@@ -74,6 +74,9 @@ enum class Stage : std::size_t {
     CpuWindow,
     DecodeIds,
     SceneStageSync,
+    // The render loop waiting on the delegate's converge signal, and the stats it reads after each wake.
+    ConvergedWait,
+    ConvergedStats,
     Count
 };
 
@@ -229,7 +232,8 @@ void writeStamp(const char* name);
 
 /**
  * @brief Writes a "span" record as it is destroyed: name, with the steady clock at construction in start_mono_ms
- * and at destruction in mono_ms, so that a reader can place the step between an edit and the frame it brings.
+ * and at destruction in mono_ms, so that a reader can place the step between an edit and the frame it brings, the
+ * thread's id in tid and the CPU time the thread spent meanwhile in thread_cpu_ms, which tells waiting from work.
  * Costs one flag test unless enabled().
  **/
 class Span {
@@ -257,12 +261,15 @@ private:
     bool _on;
     std::string _node;
     std::chrono::steady_clock::time_point _start;
+    double _startCpuMs = 0.;
 };
 
 /**
  * @brief Process-wide counts of what the caches around a render did, carried as running totals in the "counters"
  * object of the utility_profile, hydra_profile and viewer_frame records, so that a reader takes the difference
- * between two records for what happened between them.
+ * between two records for what happened between them. A "process" object beside it carries running totals of the
+ * process's CPU time and context switches, the machine's stolen and busy CPU time, and gauges of the resident set and
+ * of the GPU fences retiring and buffers quarantined.
  **/
 enum class Counter : std::size_t {
     SettingsSummaryRead,
@@ -276,6 +283,7 @@ enum class Counter : std::size_t {
     ShadeTableSetsKept,
     RenderCall,
     SceneEvaluation,
+    SpecAovsRead,
     Count
 };
 

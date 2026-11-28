@@ -212,6 +212,10 @@ public:
     static std::uint64_t settingsSummaryEvaluationCount();
     // How many summaries were taken from a read of the same one running on another thread.
     static std::uint64_t settingsSummaryJoinCount();
+    // How many AOV specs were made, not found under their key, and how many of those read the
+    // input scene for the active prim rather than taking a render's.
+    static std::uint64_t specAovsComputeCount();
+    static std::uint64_t specAovsReadCount();
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -305,12 +309,17 @@ private:
 
     /**
      * The AOVs the active prim's RenderVars ask the active renderer for, of the frame, cached under
-     * the render hash for the kRecentFrames last frames. Read from active when it is not null and the frame is not cached; null
+     * specKey() for the kRecentFrames last frames. Read from active when it is not null and the frame is not cached; null
      * when the scene cannot be read. The main thread outside a render never evaluates the input
      * for it: without active it is given, with *provisional set, the last one stored for any hash
      * and frame, or null, while the settings worker reads the frame's (readWantedSpecAovs()).
      **/
     std::shared_ptr<const SpecAovs> specAovs(double time, ViewIdx view, const ActiveSettings* active, bool* provisional = nullptr) const;
+
+    // The frame keyed on the input's render settings scope, which holds every RenderVar and
+    // product the active prim reads, so a camera edit finds the spec; on the render hash when the
+    // scope is uncertain or the node moved since the render started.
+    HashedFrameKey specKey(double time, ViewIdx view) const;
 
     void clearSpecAovs();
 
@@ -483,7 +492,7 @@ private:
     KnobChoiceWPtr _renderer;
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
-    // Under _specMutex: the specs by render hash and frame, the last one stored, the frames the main
+    // Under _specMutex: the specs by specKey(), the last one stored, the frames the main
     // thread was given a provisional one for, and a count that clearSpecAovs() moves, so that a
     // read begun before it is not stored after it.
     mutable RecentFrames<HashedFrameKey, std::shared_ptr<const SpecAovs>> _specAovs;

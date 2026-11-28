@@ -211,6 +211,26 @@ public:
     static bool retireApp(const AppInstancePtr& app,
                           int timeoutMs);
 
+    /**
+     * @brief Holds the worker's waiting job, without starting it, while a viewer render runs and
+     * for kInteractiveQuietMs after the last one ended, so that the job's scene cooks never contend
+     * with an edit stream's renders; a job waits kMaxDeferralMs at most. Off by default. Any thread.
+     **/
+    void setDefersWhileRendering(bool defers);
+
+    static const int kInteractiveQuietMs = 200;
+    static const int kMaxDeferralMs = 1000;
+
+    // Marks a viewer render running for the deferring workers, from construction to destruction. Any thread.
+    class InteractiveRender {
+    public:
+        InteractiveRender();
+        ~InteractiveRender();
+
+        InteractiveRender(const InteractiveRender&) = delete;
+        InteractiveRender& operator=(const InteractiveRender&) = delete;
+    };
+
     struct Implementation;
 
 private:

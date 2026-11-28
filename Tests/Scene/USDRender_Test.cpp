@@ -1077,6 +1077,59 @@ TEST_F(USDRenderNodeTest, AStaticSettingsScopeIsEvaluatedOnceForEveryFrame)
     EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
 }
 
+// The AOV spec is keyed on the render settings scope as the summary is: a camera edit finds it
+// without reading the scene, and an AOV tick, which moves the scope, reads it again.
+TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheAovSpecAndAnAovTickReadsItAgain)
+{
+    NodePtr settings, transform;
+    NodePtr node = createTransformedRender(&settings, &transform);
+    ASSERT_TRUE(node != nullptr);
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(translate != nullptr);
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const auto presentLayers = [&effect]() {
+        QCoreApplication::processEvents();
+
+        return std::async(std::launch::async, [effect]() {
+            std::list<ImageLayerDesc> layers;
+            effect->getPresentLayers(1., ViewIdx(0), -1, &layers);
+
+            return layers; }).get();
+    };
+    const std::list<ImageLayerDesc> before = presentLayers();
+
+    std::uint64_t reads = USDRender::specAovsReadCount();
+    const std::uint64_t computes = USDRender::specAovsComputeCount();
+    translate->setValue(0.5, ViewSpec::all(), 0);
+    std::list<ImageLayerDesc> after = presentLayers();
+    translate->setValue(-2., ViewSpec::all(), 1);
+    after = presentLayers();
+    EXPECT_EQ(reads, USDRender::specAovsReadCount());
+    EXPECT_EQ(computes, USDRender::specAovsComputeCount());
+    EXPECT_EQ(before.size(), after.size());
+
+    KnobBool* tick = nullptr;
+    for (const KnobIPtr& k : settings->getKnobs()) {
+        KnobBool* b = dynamic_cast<KnobBool*>(k.get());
+        if (b && (k->getName().find("Aov") != std::string::npos)) {
+            tick = b;
+            break;
+        }
+    }
+    if (!tick) {
+        std::printf("[  SKIPPED ] no renderer lists AOVs here, so USDRenderSettings has no AOV tick to edit\n");
+
+        return;
+    }
+    reads = USDRender::specAovsReadCount();
+    tick->setValue(!tick->getValue());
+    // The tick may lie outside the active renderer's namespaces, which leaves the render's hash:
+    // a camera edit then asks for the spec under the moved scope.
+    translate->setValue(1., ViewSpec::all(), 0);
+    (void)presentLayers();
+    EXPECT_LT(reads, USDRender::specAovsReadCount());
+}
+
 TEST_F(USDRenderNodeTest, APrimCameraTheSceneLacksIsANodeErrorNamingIt)
 {
     if (skipWithoutGL()) {

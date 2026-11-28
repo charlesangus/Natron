@@ -265,7 +265,23 @@ namespace {
         return {};
     }
 
+    std::atomic<size_t> gRetiringInProcess { 0 };
+
 } // namespace
+
+size_t
+GpuDevice::retiringFencesInProcess()
+{
+    return gRetiringInProcess.load(std::memory_order_relaxed);
+}
+
+void
+GpuDevice::setRetiringCount(size_t count)
+{
+    const size_t before = retiringCount_.exchange(count, std::memory_order_acq_rel);
+    // Wraps through unsigned arithmetic when the count falls.
+    gRetiringInProcess.fetch_add(count - before, std::memory_order_relaxed);
+}
 
 bool
 isUnifiedMemory(VkPhysicalDeviceType type)
@@ -818,7 +834,7 @@ GpuDevice::~GpuDevice()
                 }
             }
             retiring_.clear();
-            retiringCount_.store(0, std::memory_order_release);
+            setRetiringCount(0);
             reapedCount_.store(0, std::memory_order_release);
         }
         released.clear();
@@ -966,7 +982,7 @@ GpuDevice::parkRetiringLocked()
         }
     }
     retiring_.clear();
-    retiringCount_.store(0, std::memory_order_release);
+    setRetiringCount(0);
     // Their work finished, but nothing may release them once the device is abandoned: its destructor skips the
     // release, and what they refer to is parked by its owners.
     for (std::shared_ptr<void>& h : reaped_) {
@@ -994,7 +1010,7 @@ GpuDevice::retireWhenSignalled(VkFence fence, std::shared_ptr<void> holdings, st
     r.holdings = std::move(holdings);
     r.buffers = std::move(buffers);
     retiring_.push_back(std::move(r));
-    retiringCount_.store(retiring_.size(), std::memory_order_release);
+    setRetiringCount(retiring_.size());
 }
 
 void
@@ -1039,7 +1055,7 @@ GpuDevice::collectSignalled(bool block)
             }
             it = retiring_.erase(it);
         }
-        retiringCount_.store(retiring_.size(), std::memory_order_release);
+        setRetiringCount(retiring_.size());
         reapedCount_.store(reaped_.size(), std::memory_order_release);
     }
     if (lost != VK_SUCCESS) {

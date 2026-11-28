@@ -390,9 +390,63 @@ struct SceneWorker::Implementation {
     AppInstanceWPtr pendingApp;
     // Set while a job runs, for retireApp().
     AppInstanceWPtr runningApp;
+    bool defers = false;
+    // When the waiting job was posted, replacements aside, for kMaxDeferralMs.
+    std::chrono::steady_clock::time_point pendingSince;
 
     void loop();
 };
+
+namespace {
+std::atomic<int> gInteractiveRenders(0);
+std::atomic<std::chrono::steady_clock::rep> gLastInteractiveRenderEnd(0);
+
+// How long a deferring worker still holds a job posted at since, zero once it may start.
+std::chrono::steady_clock::duration
+deferralLeft(std::chrono::steady_clock::time_point since)
+{
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point now = Clock::now();
+    const Clock::time_point cap = since + std::chrono::milliseconds(SceneWorker::kMaxDeferralMs);
+    if (now >= cap) {
+        return Clock::duration::zero();
+    }
+    Clock::time_point until;
+    if (gInteractiveRenders.load() > 0) {
+        // The end of a render does not wake the worker, so it looks again a little later.
+        until = now + std::chrono::milliseconds(SceneWorker::kInteractiveQuietMs / 4);
+    } else {
+        const Clock::rep last = gLastInteractiveRenderEnd.load();
+        if (last == 0) {
+            return Clock::duration::zero();
+        }
+        until = Clock::time_point(Clock::duration(last)) + std::chrono::milliseconds(SceneWorker::kInteractiveQuietMs);
+        if (now >= until) {
+            return Clock::duration::zero();
+        }
+    }
+
+    return std::min(until, cap) - now;
+}
+} // anonymous namespace
+
+SceneWorker::InteractiveRender::InteractiveRender()
+{
+    ++gInteractiveRenders;
+}
+
+SceneWorker::InteractiveRender::~InteractiveRender()
+{
+    gLastInteractiveRenderEnd = std::chrono::steady_clock::now().time_since_epoch().count();
+    --gInteractiveRenders;
+}
+
+void
+SceneWorker::setDefersWhileRendering(bool defers)
+{
+    std::lock_guard<std::mutex> l(_imp->lock);
+    _imp->defers = defers;
+}
 
 namespace {
 // The threads of every worker, for joinAll(). Never destroyed: a thread joinAll() gave up on may
@@ -540,8 +594,19 @@ SceneWorker::Implementation::loop()
         {
             std::unique_lock<std::mutex> l(lock);
             wake.wait(l, [this]() { return stopping || pending; });
+            while (defers && pending && !stopping) {
+                const std::chrono::steady_clock::duration left = deferralLeft(pendingSince);
+                if (left <= std::chrono::steady_clock::duration::zero()) {
+                    break;
+                }
+                wake.wait_for(l, left);
+            }
             if (stopping) {
                 break;
+            }
+            // retireApp() dropped the job while it was held.
+            if (!pending) {
+                continue;
             }
             run.swap(pendingRun);
             refused.swap(pendingDropped);
@@ -608,6 +673,8 @@ SceneWorker::post(const AppInstancePtr& app,
         } else {
             if (_imp->pending) {
                 replaced.swap(_imp->pendingDropped);
+            } else {
+                _imp->pendingSince = std::chrono::steady_clock::now();
             }
             _imp->pendingRun = run;
             _imp->pendingDropped = dropped;
@@ -792,6 +859,8 @@ loadChangeReachesSearch(const SceneMenuRefresh::State& state,
 SceneMenuRefresh::SceneMenuRefresh()
     : _state(std::make_shared<State>())
 {
+    // A menu keeps its entries until the refresh ends, so the refresh waits out an edit stream.
+    _state->worker.setDefersWhileRendering(true);
     std::lock_guard<std::mutex> l(menuRefreshRegistryLock);
 
     menuRefreshRegistry.erase(std::remove_if(menuRefreshRegistry.begin(), menuRefreshRegistry.end(), [](const std::weak_ptr<State>& state) { return state.expired(); }), menuRefreshRegistry.end());

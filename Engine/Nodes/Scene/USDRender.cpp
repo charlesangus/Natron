@@ -188,6 +188,8 @@ USDRender::USDRender(NodePtr node)
     , _primIdTablesMissed()
 {
     _settingsPrimMenuRefresh.setRerun([this]() { return refreshSettingsPrimMenu(); });
+    // Its reads give the main thread what it has a provisional answer for; a render reads its own.
+    _settingsWorker.setDefersWhileRendering(true);
 }
 
 USDRender::~USDRender()
@@ -486,6 +488,8 @@ std::atomic<std::uint64_t> gSettingsSummaryReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::atomic<std::uint64_t> gSpecAovsComputations { 0 };
+std::atomic<std::uint64_t> gSpecAovsReads { 0 };
 
 // The prim fields through which a prim composes opinions from specs other than those at its own
 // path and its ancestors' in the layer stack.
@@ -1270,8 +1274,7 @@ USDRender::specAovs(double time,
                     bool* provisionalOut) const
 {
     const FrameKey frame(time, (int)view);
-    const U64 hash = getRenderHash();
-    const HashedFrameKey key(hash, frame);
+    const HashedFrameKey key = specKey(time, view);
     // A render on the main thread, as a background render's, reads it: nothing would refresh it.
     const bool provisional = !active && onMainThread() && !getFrameArgs();
     if (provisionalOut) {
@@ -1312,8 +1315,11 @@ USDRender::specAovs(double time,
 
         return given;
     }
+    ++gSpecAovsComputations;
     ActiveSettings read;
     if (!active) {
+        ++gSpecAovsReads;
+        utilityProfile::count(utilityProfile::Counter::SpecAovsRead);
         std::string error;
         if (!readActiveSettings(time, view, eSettingsLoadSettingsPrim, &read, &error)) {
             return std::shared_ptr<const SpecAovs>();
@@ -1395,7 +1401,7 @@ USDRender::specAovs(double time,
     }
     // A spec of a scene that moved, or of refused AOVs that changed, while it was read must not be
     // served under the newer state.
-    const bool current = (getRenderHash() == hash);
+    const bool current = (specKey(time, view) == key);
     std::lock_guard<std::mutex> l(_specMutex);
     if (current && (generation == _specGeneration)) {
         _specAovs.get(key) = spec;
@@ -1404,6 +1410,39 @@ USDRender::specAovs(double time,
 
     return spec;
 } // USDRender::specAovs
+
+USDRender::HashedFrameKey
+USDRender::specKey(double time,
+                   ViewIdx view) const
+{
+    const FrameKey frame(time, (int)view);
+    const U64 renderHash = getRenderHash();
+    // The live scope speaks for a render only while the node's hash is still the one the render
+    // was started on, and for no context but the empty one.
+    U64 scope = 0;
+    const NodePtr node = getNode();
+    if (node && (node->getHashValue() == renderHash) && settingsScopeKey(time, view, &scope)) {
+        ContentHasher h;
+        h.appendString("settingsScope");
+        h.appendU64(scope);
+
+        return HashedFrameKey(h.finalize(), frame);
+    }
+
+    return HashedFrameKey(renderHash, frame);
+}
+
+std::uint64_t
+USDRender::specAovsComputeCount()
+{
+    return gSpecAovsComputations.load();
+}
+
+std::uint64_t
+USDRender::specAovsReadCount()
+{
+    return gSpecAovsReads.load();
+}
 
 void
 USDRender::clearSpecAovs()

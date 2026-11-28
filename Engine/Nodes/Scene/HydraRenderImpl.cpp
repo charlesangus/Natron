@@ -2395,6 +2395,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     // let through may have changed the stage.
                     std::uint64_t seen = convergedBefore;
                     bool done = false;
+                    const utilityProfile::Span waitSpan("hydra_converged_wait");
+                    const utilityProfile::Scope waitTimed(utilityProfile::Stage::ConvergedWait);
                     while (!yieldToBarrier()) {
                         UtilityRenderBuffer::waitForConverged(seen, kConvergencePoll);
                         seen = UtilityRenderBuffer::convergedCount();
@@ -2403,11 +2405,14 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                             done = true;
                             break;
                         }
+                        std::optional<utilityProfile::Scope> statsTimed;
+                        statsTimed.emplace(utilityProfile::Stage::ConvergedStats);
                         if (restartWatch.converged() && engine->IsConverged()) {
                             done = true;
                             break;
                         }
                         const VtDictionary waited = engine->GetRenderStats();
+                        statsTimed.reset();
                         if (refines) {
                             const UtilityShownPasses progress = utilityShownPasses(waited);
                             if (progress.progressive && (progress.passes > 0) && (progress.passes < progress.wanted) && ((progress.frame != base.frame) || (progress.passes > base.passes))) {

@@ -25,6 +25,8 @@
 
 #include "UtilityProfile.h"
 
+#include "Engine/Gpu/GpuBufferPool.h"
+#include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 
 #include <algorithm>
@@ -34,6 +36,8 @@
 #include <mutex>
 #include <numeric>
 
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 NATRON_NAMESPACE_ENTER
@@ -145,6 +149,89 @@ namespace {
         return out + "\"";
     }
 
+    double
+    cpuMilliseconds(const struct rusage& usage)
+    {
+        return (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1e3 + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-3;
+    }
+
+    double
+    threadCpuMilliseconds()
+    {
+        struct rusage usage;
+
+        return (::getrusage(RUSAGE_THREAD, &usage) == 0) ? cpuMilliseconds(usage) : 0.;
+    }
+
+    long
+    threadId()
+    {
+        thread_local const long tid = static_cast<long>(::syscall(SYS_gettid));
+
+        return tid;
+    }
+
+    // The machine's stolen and its own CPU time in ms since boot, from the first line of /proc/stat: steal tells a
+    // virtual machine's host took the cores, which shows as every stage slowing at once.
+    bool
+    machineCpuMilliseconds(double* steal,
+                           double* busy)
+    {
+        std::FILE* f = std::fopen("/proc/stat", "r");
+        if (!f) {
+            return false;
+        }
+        unsigned long long user = 0, nice = 0, system = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, stolen = 0;
+        const int read = std::fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &user, &nice, &system, &idle, &iowait, &irq, &softirq, &stolen);
+        std::fclose(f);
+        if (read != 8) {
+            return false;
+        }
+        const double msPerTick = 1e3 / static_cast<double>(::sysconf(_SC_CLK_TCK));
+        *steal = static_cast<double>(stolen) * msPerTick;
+        *busy = static_cast<double>(user + nice + system + irq + softirq) * msPerTick;
+
+        return true;
+    }
+
+    double
+    residentMegabytes()
+    {
+        std::FILE* f = std::fopen("/proc/self/statm", "r");
+        if (!f) {
+            return 0.;
+        }
+        unsigned long long size = 0, resident = 0;
+        const int read = std::fscanf(f, "%llu %llu", &size, &resident);
+        std::fclose(f);
+
+        return (read == 2) ? static_cast<double>(resident) * static_cast<double>(::sysconf(_SC_PAGESIZE)) / (1024. * 1024.) : 0.;
+    }
+
+    // Running totals of the process and machine, for a reader to difference between records as with the counters:
+    // CPU time against wall time tells contention from work, involuntary switches tell preemption.
+    std::string
+    processField()
+    {
+        std::string out = ",\"process\":{";
+        struct rusage usage;
+
+        if (::getrusage(RUSAGE_SELF, &usage) == 0) {
+            out += "\"cpu_ms\":" + number(cpuMilliseconds(usage));
+            out += ",\"voluntary_switches\":" + std::to_string(usage.ru_nvcsw);
+            out += ",\"involuntary_switches\":" + std::to_string(usage.ru_nivcsw) + ",";
+        }
+        double steal = 0., busy = 0.;
+        if (machineCpuMilliseconds(&steal, &busy)) {
+            out += "\"machine_steal_ms\":" + number(steal) + ",\"machine_busy_ms\":" + number(busy) + ",";
+        }
+        out += "\"rss_mb\":" + number(residentMegabytes());
+        out += ",\"gpu_retiring_fences\":" + std::to_string(gpu::GpuDevice::retiringFencesInProcess());
+        out += ",\"gpu_quarantined_buffers\":" + std::to_string(gpu::GpuBufferPool::quarantinedBuffersInProcess());
+
+        return out + "}";
+    }
+
     std::string
     countersField()
     {
@@ -185,6 +272,8 @@ counterName(Counter counter)
         return "render_call";
     case Counter::SceneEvaluation:
         return "scene_evaluation";
+    case Counter::SpecAovsRead:
+        return "spec_aovs_read";
     case Counter::Count:
         break;
     }
@@ -255,6 +344,10 @@ stageName(Stage stage)
         return "decode_ids";
     case Stage::SceneStageSync:
         return "scene_stage_sync";
+    case Stage::ConvergedWait:
+        return "converged_wait";
+    case Stage::ConvergedStats:
+        return "converged_stats";
     case Stage::Count:
         break;
     }
@@ -403,7 +496,9 @@ UtilityProfileFrame::write()
     line += ",\"passes\":" + std::to_string(passes.size());
     line += std::string(",\"finished\":") + (_finished ? "true" : "false");
     line += ",\"timing\":\"cpu_wall\"";
+    line += ",\"tid\":" + std::to_string(threadId());
     line += countersField();
+    line += processField();
     line += ",\"total_ms\":" + number(total);
     line += ",\"outside_passes_ms\":" + number(total - passSum);
     line += ",\"unstaged_ms\":" + number(total - staged);
@@ -503,7 +598,9 @@ UtilityProfileHydraCall::write()
     line += ",\"start_mono_ms\":" + number(std::chrono::duration<double, std::milli>(_start.time_since_epoch()).count());
     line += ",\"mono_ms\":" + number(monotonicMilliseconds());
     line += ",\"total_ms\":" + number(total);
+    line += ",\"tid\":" + std::to_string(threadId());
     line += countersField();
+    line += processField();
     line += ",\"stages\":{";
 
     bool first = true;
@@ -547,7 +644,9 @@ writeViewerFrame(const std::string& viewer,
     line += std::string(",\"refining\":") + (refining ? "true" : "false");
     line += ",\"device_downloads\":" + std::to_string(UtilityRenderBuffer::deviceDownloadCount());
     line += ",\"pick_readbacks\":" + std::to_string(UtilityRenderBuffer::pickReadbackCount());
+    line += ",\"tid\":" + std::to_string(threadId());
     line += countersField();
+    line += processField();
     line += "}\n";
     appendLine(line);
 }
@@ -564,6 +663,7 @@ writeStamp(const char* name)
     line += ",\"sequence\":" + std::to_string(nextSequence());
     line += ",\"pid\":" + std::to_string(static_cast<long>(::getpid()));
     line += ",\"name\":" + jsonString(name);
+    line += ",\"tid\":" + std::to_string(threadId());
     line += ",\"mono_ms\":" + number(monotonicMilliseconds());
     line += "}\n";
     appendLine(line);
@@ -575,6 +675,7 @@ Span::Span(const char* name)
 {
     if (_on) {
         _start = std::chrono::steady_clock::now();
+        _startCpuMs = threadCpuMilliseconds();
     }
 }
 
@@ -592,6 +693,8 @@ Span::~Span()
         if (!_node.empty()) {
             line += ",\"node\":" + jsonString(_node);
         }
+        line += ",\"tid\":" + std::to_string(threadId());
+        line += ",\"thread_cpu_ms\":" + number(threadCpuMilliseconds() - _startCpuMs);
         line += ",\"start_mono_ms\":" + number(std::chrono::duration<double, std::milli>(_start.time_since_epoch()).count());
         line += ",\"mono_ms\":" + number(monotonicMilliseconds());
         line += "}\n";

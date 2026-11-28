@@ -4231,6 +4231,7 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
                                       GpuPlacementSnapshotBuilder* placementBuilder,
                                       ViewerArgs& inArgs)
 {
+    const SceneWorker::InteractiveRender interactive;
     PendingViewerRender pending;
     const ViewerRenderRetCode prepared = prepareViewerRender(view, singleThreaded, isSequentialRender, viewerHash, rotoPaintNode, useTLS, request, stats, placementBuilder, inArgs, &pending);
 

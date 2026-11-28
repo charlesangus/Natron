@@ -312,6 +312,8 @@ public:
     void finishRetiring();
 
     bool hasRetiringWork() const { return retiringCount_.load(std::memory_order_acquire) != 0; }
+    // Fences every device of the process is retiring now, for profiles.
+    static size_t retiringFencesInProcess();
 
     // Runs `destroy` once every fence retiring now has been reaped, as what it destroys may be used by their work, or
     // at once when none is retiring.
@@ -381,6 +383,7 @@ private:
     std::vector<Retiring> retiring_;
     uint64_t nextRetiringSerial_ = 0;
     std::atomic<size_t> retiringCount_ { 0 };
+    void setRetiringCount(size_t count);
     // What reaped entries held, released by the next releaseReaped().
     std::vector<std::shared_ptr<void>> reaped_;
     std::atomic<size_t> reapedCount_ { 0 };

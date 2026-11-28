@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -47,6 +48,7 @@
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -578,13 +580,19 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         return list;
     };
 
+    const auto nodeName = [this]() { return getScriptName_mt_safe(); };
     ScenePayload base = upstream;
     std::string materialPath;
     SceneGeometryProjection projection;
     std::shared_ptr<const ProjectionPlacement> placement = std::make_shared<ProjectionPlacement>();
     if (materialConnected) {
         SceneMaterialGraft graft;
-        if (!SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), &_graftMemo, &graft, errorMessage)) {
+        bool grafted = false;
+        {
+            const utilityProfile::Span timed("assign_material_graft", nodeName);
+            grafted = SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), &_graftMemo, &graft, errorMessage);
+        }
+        if (!grafted) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
@@ -640,7 +648,12 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     if (!isBlank(pattern)) {
         SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches matched;
-        if (!SceneNodeAuthoring::matchPattern(&_patternMatches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &matched, errorMessage, true)) {
+        bool matchedOk = false;
+        {
+            const utilityProfile::Span timed("assign_material_match", nodeName);
+            matchedOk = SceneNodeAuthoring::matchPattern(&_patternMatches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &matched, errorMessage, true);
+        }
+        if (!matchedOk) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
@@ -650,6 +663,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         if (!upstream.isEmpty()) {
             // The bindings already on the matches' roots and the material are read on the stage.
             if (!lease.isValid()) {
+                const utilityProfile::Span timed("assign_material_borrow", nodeName);
                 lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
             }
             stage = lease.getStage();
@@ -680,6 +694,8 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 instance.narrowMatches.push_back(narrowMatch);
             }
         };
+        std::optional<utilityProfile::Span> walk;
+        walk.emplace("assign_material_prim_walk", nodeName);
         QStringList skipped;
         std::vector<PXR_NS::SdfPath> unproxied;
         for (const PXR_NS::SdfPath& path : found) {
@@ -749,6 +765,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             // Binding the whole instance then reaches nothing the pattern left out.
             instance.wholeInstanceMatched = everyGprimMatched;
         }
+        walk.reset();
         if (!skipped.isEmpty()) {
             warnings += tr("These matches lie inside the Materials Scope /%1 and are skipped: %2")
                             .arg(QString::fromStdString(scope))
@@ -813,6 +830,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 }
             }
             if (!memoized) {
+                const utilityProfile::Span timed("assign_material_placement", nodeName);
                 std::shared_ptr<const PXR_NS::SdfPathSet> prototypes;
                 {
                     std::lock_guard<std::mutex> l(_placementMemo->lock);
@@ -1002,7 +1020,12 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
     reads.frameRange = placement->animated;
-    if (!emitSceneLayer(base, reads, author, outputScene, errorMessage)) {
+    bool emitted = false;
+    {
+        const utilityProfile::Span timed("assign_material_emit", nodeName);
+        emitted = emitSceneLayer(base, reads, author, outputScene, errorMessage);
+    }
+    if (!emitted) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;

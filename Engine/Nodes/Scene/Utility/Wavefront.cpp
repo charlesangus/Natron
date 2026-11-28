@@ -30,6 +30,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -652,6 +653,14 @@ wavefrontBounceLimit(const WavefrontFrame& frame,
 }
 
 namespace {
+template <typename T>
+bool
+sameBytes(const std::vector<T>& a,
+          const std::vector<T>& b)
+{
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
 void
 appendMotionStep(const UtilityScene::Decomposition& step,
                  std::vector<float>* rows)
@@ -858,6 +867,12 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
     }
 
     const bool recopy = !_synced || sources != _sources;
+    std::uint64_t keptGeometryData = 0;
+    std::vector<GfVec4f> previousColors;
+    std::vector<std::int32_t> previousTriangles;
+    std::vector<GfVec4f> previousPoints;
+    std::vector<GfVec2f> previousSts;
+    std::vector<GfVec4f> previousNormals;
 
     _synced = false;
     if (!updateMaterials(snapshot, stop)) {
@@ -879,7 +894,13 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             stTotal += geometry.st.size();
             normalTotal += geometry.normals.size() * std::max<std::size_t>(1, geometry.normalSteps.size());
         }
-        ++_geometryDataVersion;
+        // Bumped now so that a copy a stop cuts short is never taken for the one before it.
+        keptGeometryData = _geometryDataVersion++;
+        previousColors.swap(_colors);
+        previousTriangles.swap(_triangles);
+        previousPoints.swap(_points);
+        previousSts.swap(_sts);
+        previousNormals.swap(_normals);
         _colors.clear();
         _triangles.clear();
         _points.clear();
@@ -1001,6 +1022,12 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         pointOffset += pointCount * pointSteps;
         stOffset += stCount;
         normalOffset += normalCount * normalSteps;
+    }
+    // A stage resync hands Hydra every prim again with new versions but the same data: kept, the device keeps
+    // its copy rather than upload it again. Compared by bytes, as == takes -0 for +0.
+    if (recopy && sameBytes(_colors, previousColors) && sameBytes(_triangles, previousTriangles) && sameBytes(_points, previousPoints)
+        && sameBytes(_sts, previousSts) && sameBytes(_normals, previousNormals)) {
+        _geometryDataVersion = keptGeometryData;
     }
 
     _instanceIds.clear();

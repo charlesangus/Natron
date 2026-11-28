@@ -4770,6 +4770,11 @@ struct SceneViewportRenderer::Implementation {
         }
         budgetStats.budgetBoxCount = boxesShown;
         budgetStats.budgetBoxInstances = instancesShown;
+        if (heldShown != 0) {
+            ++budgetStats.heldBoxFrames;
+        } else if ((budgetStats.held != 0) && (mode != SceneViewportRenderer::eBudgetBoxesOff)) {
+            ++budgetStats.heldBareFrames;
+        }
         budgetStats.heldBoxCount = heldShown;
         budgetStats.budgetBoxMarkers = markersShown;
     } // drawBudgetBoxes
@@ -10150,6 +10155,9 @@ struct SceneViewport::Implementation {
     // A resize came while paints were held: QOpenGLWidget's own makes its context current.
     bool resizeOwed = false;
     QSize resizeOwedFrom;
+    // A move or resize came while paints were held: the window's image of the widget's area was
+    // painted without the widget, which leaves its frame hidden until that area is painted again.
+    bool composeAreaOwed = false;
     // A paint asked for a frame, which starts once the window has composed that paint.
     bool frameStartOwed = false;
     QTimer* frameStartFallback = nullptr;
@@ -10748,6 +10756,12 @@ SceneViewport::SceneViewport(QWidget* parent)
     // documentation of QOpenGLWidget::UpdateBehavior, which says PartialUpdate keeps the
     // framebuffer's content between paints; not checked against Qt's source.
     setUpdateBehavior(QOpenGLWidget::PartialUpdate);
+    // The window composes the widget's frame under its own image of the other widgets, in which
+    // the widget's area is cleared at each of the widget's own paints. A parent painting that area
+    // while paints are held (updates off, so the widget's clear is skipped) would fill it with its
+    // background and hide the last frame; an opaque widget is left out of its parents' backgrounds.
+    // The view always fills its whole area.
+    setAttribute(Qt::WA_OpaquePaintEvent);
 
     if (SceneDrawTiming* timing = _imp->renderer.drawTiming()) {
         // A trace is read after its frame has been shown, so its record changes once more.
@@ -11464,6 +11478,9 @@ SceneViewport::refreshPaintHold()
 
     if (hold != _imp->paintsHeld) {
         _imp->paintsHeld = hold;
+        // Whether the window shows the widget's framebuffer as it is, for scripts: held, it shows
+        // the last frame however many paints are asked for.
+        setProperty("natronScenePaintsHeld", hold);
         // With its updates off, an update() asks the window for no composition either.
         setUpdatesEnabled(!hold);
         if (!hold) {
@@ -11471,6 +11488,14 @@ SceneViewport::refreshPaintHold()
                 _imp->resizeOwed = false;
                 QResizeEvent resize(size(), _imp->resizeOwedFrom);
                 QOpenGLWidget::resizeEvent(&resize);
+            }
+            if (_imp->composeAreaOwed) {
+                _imp->composeAreaOwed = false;
+                // The widget's own update() only renders its framebuffer when nothing else in the
+                // window is to be painted, and leaves the window's image of its area as it is.
+                if (QWidget* parent = parentWidget()) {
+                    parent->update(geometry());
+                }
             }
             update();
         }
@@ -14313,6 +14338,8 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("budgetBoxInstances")] = QVariant::fromValue<qulonglong>(stats.budgetBoxInstances);
     published[QString::fromUtf8("budgetBoxMarkers")] = QVariant::fromValue<qulonglong>(stats.budgetBoxMarkers);
     published[QString::fromUtf8("heldBoxCount")] = QVariant::fromValue<qulonglong>(stats.heldBoxCount);
+    published[QString::fromUtf8("heldBoxFrames")] = QVariant::fromValue<qulonglong>(stats.heldBoxFrames);
+    published[QString::fromUtf8("heldBareFrames")] = QVariant::fromValue<qulonglong>(stats.heldBareFrames);
     published[QString::fromUtf8("cameraSerial")] = QVariant::fromValue<qulonglong>(cameraSerial);
     published[QString::fromUtf8("idlePending")] = _imp->cameraIdleTimer->isActive();
     published[QString::fromUtf8("hud")] = hud;
@@ -14920,6 +14947,7 @@ SceneViewport::resizeEvent(QResizeEvent* e)
             _imp->resizeOwed = true;
             _imp->resizeOwedFrom = e->oldSize();
         }
+        _imp->composeAreaOwed = true;
         refreshPaintHold();
 
         return;
@@ -15849,6 +15877,9 @@ SceneViewport::wheelEvent(QWheelEvent* e)
 bool
 SceneViewport::event(QEvent* e)
 {
+    if ((e->type() == QEvent::Move) && _imp->paintsHeld) {
+        _imp->composeAreaOwed = true;
+    }
     // The 3D viewer's keys win over the window shortcuts of the viewer tab around it.
     if (e->type() == QEvent::ShortcutOverride) {
         QKeyEvent* k = static_cast<QKeyEvent*>(e);

@@ -390,25 +390,24 @@ try:
         data = bytes(image.constBits())[:image.sizeInBytes()]
         return data == data[:4] * (len(data) // 4)
 
+    def paints_held():
+        v = view()
+        return bool(v.property("natronScenePaintsHeld")) if v is not None else False
+
     def grab():
-        """The view's area of the screen once the window shows the view. Under Xvfb the window is at
-        times flushed without the GL widget's texture for many seconds, leaving the view's area one
-        flat window colour while the view goes on painting, which a pixel comparison would take for a
-        change in the scene. The view came back after the script activated the window."""
+        """The view's area of the screen once the view's paints are no longer held. Held paints keep
+        the last frame on screen; a flat area once they are released is a frame the window never
+        showed, which nothing the script does to the window should be needed to bring back."""
+        ok = yield ("until", lambda: not paints_held(), POLL_TIMEOUT_S)
+        check(ok, "the view's paints are released")
         image = screen_grab()
         tries = 0
-        while (image.isNull() or flat(image)) and tries < 10:
-            if tries == 0:
-                report("NOTE the view's area of the screen is blank; activating the window")
-            v = view()
-            if v is not None:
-                v.window().raise_()
-                v.window().activateWindow()
-                v.update()
+        while (image.isNull() or flat(image)) and tries < 4:
             yield ("sleep", SETTLE_MS)
             image = screen_grab()
             tries += 1
-        check(not image.isNull() and not flat(image), "the view is on screen")
+        check(not image.isNull() and not flat(image),
+              "the view is on screen (%d grabs after the first, paints held: %r)" % (tries, paints_held()))
         return image
 
     def save(name):
@@ -992,24 +991,22 @@ try:
         # run is the grey flash, however soon the next frame covers it.
         flashes = []
         sampled = 0
-        # What the budget holds back of each chunk is drawn as budget boxes until a budget has it.
-        held_boxed = 0
-        held_bare = 0
+        # What the budget holds back of each chunk is drawn as budget boxes until a budget has it. The
+        # frames are counted as they are drawn: the published budget changes only at paints, which
+        # stay held while the render thread works, so samples of it would miss most frames.
+        held_box_frames = int(budget().get("heldBoxFrames", 0))
+        held_bare_frames = int(budget().get("heldBareFrames", 0))
         while loads_pending() and sampled < 200:
             yield ("sleep", 25)
             sampled += 1
             if blank_paints() != blank_before:
                 flashes.append(sampled)
-            b = budget()
-            if int(b.get("held", 0)) > 0:
-                if int(b.get("heldBoxCount", 0)) > 0:
-                    held_boxed += 1
-                else:
-                    held_bare += 1
-        check(held_boxed > 0, "houses the budget holds back while the city loads are drawn as budget boxes "
-              "(%d samples with boxes, %d without)" % (held_boxed, held_bare))
-        report("NOTE samples with houses held: %d with their boxes up, %d before them" % (held_boxed, held_bare))
         after = yield from settles("Load All on the city", before)
+        held_box_frames = int(budget().get("heldBoxFrames", 0)) - held_box_frames
+        held_bare_frames = int(budget().get("heldBareFrames", 0)) - held_bare_frames
+        check(held_box_frames > 0, "houses the budget holds back while the city loads are drawn as budget boxes "
+              "(%d frames with their boxes, %d without)" % (held_box_frames, held_bare_frames))
+        report("NOTE frames with houses held: %d with their boxes up, %d before them" % (held_box_frames, held_bare_frames))
         check(not flashes and blank_paints() == blank_before,
               "the view keeps its last frame while the city loads (%d blank paints, first at sample %r of %d)" %
               (blank_paints() - blank_before, flashes[0] if flashes else None, sampled))

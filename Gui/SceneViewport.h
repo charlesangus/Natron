@@ -1133,6 +1133,10 @@ public:
         unsigned long long applies = 0;
         unsigned long long budgetBoxFrames = 0;
         unsigned long long budgetBoxDrops = 0;
+        // The frames drawn while a load's prims were held: those that drew their boxes, and those
+        // that drew none of them.
+        unsigned long long heldBoxFrames = 0;
+        unsigned long long heldBareFrames = 0;
         // The camera the budget was solved for, and the distance demotion starts from (infinite
         // for none).
         double eye[3] = { 0., 0., 0. };

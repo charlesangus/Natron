@@ -504,7 +504,7 @@ try:
         yield from resolve("Polygon Limit %d" % limit, set_knob("polygonLimit", limit))
         e = eye()
         farthest = max((p for p in CENTRES if not p.startswith(INSTANCER + "[")), key=lambda p: distance(p, e))
-        require(QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", farthest), Q_ARG("QString", "full")),
+        require(QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", farthest), Q_ARG("QString", "geometry")),
                 "set %s to Full" % farthest)
         yield from resolve("Full on %s" % farthest, lambda: viewer.getParam("polygonLimit").setValue(limit - 1))
         check(farthest in paths("demotedPaths"), "%s, set to Full, is still demoted (%r)" % (farthest, paths("demotedPaths")[:5]))
@@ -539,7 +539,7 @@ try:
             target = max(demoted_meshes, key=lambda p: distance(p, e))
             counted = int(budget().get("counted", 0))
             yield from redrawn("Hidden on %s" % target,
-                               lambda: QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", target), Q_ARG("QString", "hidden")))
+                               lambda: QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", target), Q_ARG("QString", "hide")))
             check(target not in paths("demotedPaths") and target not in paths("culledPaths"),
                   "a Hidden %s is never demoted or culled" % target)
             check(target not in boxed_paths(), "a Hidden %s draws no budget box" % target)
@@ -548,7 +548,7 @@ try:
             consistent("Hidden on %s" % target)
 
             yield from redrawn("Full on %s" % target,
-                               lambda: QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", target), Q_ARG("QString", "full")))
+                               lambda: QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", target), Q_ARG("QString", "geometry")))
             check(int(budget().get("counted", 0)) == counted, "a Full %s counts again (%r, was %r)" %
                   (target, budget().get("counted"), counted))
             check(int(budget().get("drawn", TOTAL_FACES)) <= limit, "at most the limit is drawn (%r)" % budget().get("drawn"))
@@ -556,7 +556,7 @@ try:
 
             # The USDRead draws /World in full and the scene has no payload, so Load All changes no unit
             # and needs no new solve; the budget on screen must still answer the latest request.
-            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World"), Q_ARG("QString", "loadAll"))
+            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World"), Q_ARG("QString", "loadAndDraw"))
             yield settle()
             ok = yield ("until", solved, POLL_TIMEOUT_S)
             check(ok, "Load All on /World: the applied budget answers the latest request (%r)" % budget().get("serial"))
@@ -566,7 +566,7 @@ try:
             consistent("Load All on /World")
 
             yield from redrawn("Hidden on %s" % INSTANCER,
-                               lambda: QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", INSTANCER), Q_ARG("QString", "hidden")))
+                               lambda: QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", INSTANCER), Q_ARG("QString", "hide")))
             check(not any(p.startswith(INSTANCER + "[") for p in paths("demotedPaths")), "a Hidden instancer's instances are never demoted")
             check(not any(p.startswith(INSTANCER + "[") for p in boxed_paths()), "a Hidden instancer's instances draw no budget box")
             consistent("Hidden on %s" % INSTANCER)
@@ -791,7 +791,7 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows %s" % instance_scene_path)
         yield from draw_edit("Load All on /World/Island", "setDrawState", Q_ARG("QString", "/World/Island"),
-                             Q_ARG("QString", "loadAll"))
+                             Q_ARG("QString", "loadAndDraw"))
         ok = yield ("until", lambda: scene_drawn() and int(view().property("natronSceneLoadsPending") or 0) == 0,
                     POLL_TIMEOUT_S)
         check(ok, "Load All on /World/Island loads the mountain's payload")
@@ -801,21 +801,21 @@ try:
         base = yield from grab()
         changes = {}
         for part in MOUNTAIN_PARTS:
-            yield from draw_edit("Hidden on %s" % part, "setDrawState", Q_ARG("QString", part), Q_ARG("QString", "hidden"))
+            yield from draw_edit("Hidden on %s" % part, "setDrawState", Q_ARG("QString", part), Q_ARG("QString", "hide"))
             changes[part] = changed_pixels(base, (yield from grab()))
             check(bool(changes[part]), "Hidden on %s changes the image (%r)" % (part, changes[part]))
             check(int(draw_stats().get("maskedInstances", -1)) == 0,
                   "Hidden on %s masks no instance (%r)" % (part, draw_stats().get("maskedInstances")))
             if part.endswith("xgPalms"):
                 yield from save("scene-budget-instance-xg-hidden")
-            yield from draw_edit("Full on %s" % part, "setDrawState", Q_ARG("QString", part), Q_ARG("QString", "full"))
+            yield from draw_edit("Full on %s" % part, "setDrawState", Q_ARG("QString", part), Q_ARG("QString", "geometry"))
             restored = changed_pixels(base, (yield from grab()))
             check(restored == 0, "Full on %s gives back the first image (%r pixels differ)" % (part, restored))
             QMetaObject.invokeMethod(view(), "clearDrawState", Q_ARG("QString", part))
             yield settle()
         report("NOTE pixels each hidden part changed: %r" % changes)
         for part in MOUNTAIN_PARTS:
-            yield from draw_edit("Hidden on %s" % part, "setDrawState", Q_ARG("QString", part), Q_ARG("QString", "hidden"))
+            yield from draw_edit("Hidden on %s" % part, "setDrawState", Q_ARG("QString", part), Q_ARG("QString", "hide"))
         everything = changed_pixels(base, (yield from grab()))
         check(everything is not None and everything > max(v or 0 for v in changes.values()),
               "Hidden on every part hides more than any one part (%r)" % (everything,))
@@ -848,7 +848,7 @@ try:
             require(ok, "the scene view shows %s" % town_scene_path)
 
         def load_town():
-            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Town"), Q_ARG("QString", "loadAll"))
+            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Town"), Q_ARG("QString", "loadAndDraw"))
 
         all_faces = TOWN_HOUSES * HOUSE_FACES
         prune.getParam("primPattern").setValue("/World/Nothing")
@@ -987,7 +987,7 @@ try:
 
         before = churn()
         blank_before = blank_paints()
-        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "loadAll"))
+        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "loadAndDraw"))
         # Sampled between load chunks: a paint that clears the view to the background while the loads
         # run is the grey flash, however soon the next frame covers it.
         flashes = []
@@ -1027,7 +1027,7 @@ try:
         yield from settles("framing the city", before)
 
         before = churn()
-        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City/H0"), Q_ARG("QString", "hidden"))
+        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City/H0"), Q_ARG("QString", "hide"))
         ok = yield ("until", lambda: churn()["applies"] > before["applies"] and solved(), POLL_TIMEOUT_S)
         check(ok, "Hidden on a house solves the budget again")
         yield from settles("Hidden on a house", before)

@@ -336,7 +336,7 @@ traceOf(const Render& render)
 // Renders of kScene with overrides layered on top by one owner, whose engine and stage last from
 // one render to the next until the session ends: a change of time alone then reaches the delegate
 // as an edit of the scene it already holds, not as a new scene. A CPU delegate's engine renders on
-// threads threads, any count when 0.
+// `threads` threads, or on any count when it is 0.
 class Session {
 public:
     Session(const std::string& renderer,

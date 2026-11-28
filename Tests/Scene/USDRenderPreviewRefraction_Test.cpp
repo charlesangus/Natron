@@ -30,13 +30,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <list>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <OpenImageIO/imageio.h>
+
+#include <QDir>
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
@@ -74,8 +79,9 @@ NATRON_NAMESPACE_USING
  * through each path-tracing delegate. The card's left half emits red and its right half green; at
  * ior 1.5 the ball inverts it, so in the ball's left half the card shows green and in its right half
  * red. Seen straight through, as plain transparency, presence or a cutout give, the colours keep
- * their sides. The columns are those a ray traced through the ball lands on the card more than a
- * quarter of the ball's radius from the seam, so a pixel's samples all find the one colour.
+ * their sides. The ball's columns are those whose whole pixel footprint, traced through the ball,
+ * lands on the card at least 0.4 of the ball's radius from the seam, so every sample in a pixel finds
+ * the one colour whether the mesh is shaded smooth or faceted.
  */
 
 namespace {
@@ -87,8 +93,10 @@ const int kSize = 32;
 const int kRow = 16;
 const int kCardLeftColumn = 2;
 const int kCardRightColumn = 29;
-const int kBallLeftColumn = 10;
-const int kBallRightColumn = 21;
+const int kBallLeftColumn = 8;
+const int kBallRightColumn = 23;
+const float kExactAlpha = 1e-3f;
+const float kSampledAlpha = 0.15f;
 
 struct Rgba {
     float r;
@@ -165,21 +173,23 @@ expectCardSeenDirectly(const std::vector<float>& rgba)
 }
 
 void
-expectRefracted(const std::vector<float>& rgba)
+expectRefracted(const std::vector<float>& rgba,
+                float alphaTolerance = kExactAlpha)
 {
     expectCardSeenDirectly(rgba);
     EXPECT_TRUE(isGreen(at(rgba, kBallLeftColumn))) << "the ball does not invert the card behind it";
     EXPECT_TRUE(isRed(at(rgba, kBallRightColumn))) << "the ball does not invert the card behind it";
-    EXPECT_NEAR(1.f, at(rgba, kBallLeftColumn).a, 1e-3f);
+    EXPECT_NEAR(1.f, at(rgba, kBallLeftColumn).a, alphaTolerance);
 }
 
 void
-expectSeenStraightThrough(const std::vector<float>& rgba)
+expectSeenStraightThrough(const std::vector<float>& rgba,
+                          float alphaTolerance = kExactAlpha)
 {
     expectCardSeenDirectly(rgba);
     EXPECT_TRUE(isRed(at(rgba, kBallLeftColumn))) << "the ball bends the card behind it";
     EXPECT_TRUE(isGreen(at(rgba, kBallRightColumn))) << "the ball bends the card behind it";
-    EXPECT_NEAR(1.f, at(rgba, kBallLeftColumn).a, 1e-3f);
+    EXPECT_NEAR(1.f, at(rgba, kBallLeftColumn).a, alphaTolerance);
 }
 
 // Where the cutout removes the ball, the card is as bright as beside it.
@@ -216,6 +226,9 @@ class PreviewRefractionTestBase
 protected:
     virtual void TearDown() OVERRIDE
     {
+        if (::testing::Test::HasFailure() && !_rendered.empty()) {
+            dumpRendered();
+        }
         HydraRender::releaseAllCpuEngines();
         SceneQueryPool::instance().releaseIdle();
         BaseTest::TearDown();
@@ -307,11 +320,42 @@ protected:
             return false;
         }
         *rgba = planes[0].pixels;
+        _rendered = *rgba;
 
         return true;
     }
 
+    // To $NATRON_GUI_TEST_OUT, else the working directory, named for the test.
+    void dumpRendered() const
+    {
+        const ::testing::TestInfo* info = ::testing::UnitTest::GetInstance()->current_test_info();
+        const char* outDir = std::getenv("NATRON_GUI_TEST_OUT");
+        const QString dir = (outDir && *outDir) ? QString::fromUtf8(outDir) : QDir::currentPath();
+        if (!QDir().mkpath(dir)) {
+            std::cout << "[  dump    ] cannot create " << dir.toStdString() << std::endl;
+
+            return;
+        }
+        const std::string path = QDir(dir).filePath(QString::fromStdString(std::string(info->test_case_name()) + "." + info->name() + ".exr")).toStdString();
+        std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(path);
+        if (!out) {
+            std::cout << "[  dump    ] " << OIIO::geterror() << std::endl;
+
+            return;
+        }
+        // The render's rows count from the bottom, an EXR's from the top.
+        const OIIO::stride_t row = (OIIO::stride_t)kSize * 4 * (OIIO::stride_t)sizeof(float);
+        const OIIO::ImageSpec spec(kSize, kSize, 4, OIIO::TypeDesc::FLOAT);
+        if (!out->open(path, spec) || !out->write_image(OIIO::TypeDesc::FLOAT, &_rendered[(std::size_t)(kSize - 1) * kSize * 4], OIIO::AutoStride, -row) || !out->close()) {
+            std::cout << "[  dump    ] " << path << ": " << out->geterror() << std::endl;
+
+            return;
+        }
+        std::cout << "[  dump    ] the render is in " << path << std::endl;
+    }
+
     QTemporaryDir _dir;
+    std::vector<float> _rendered;
 };
 
 class USDRenderCyclesPreviewRefractionTest
@@ -457,7 +501,9 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, OpacityAtTheThresholdIsOpaque)
     expectOpaque(rgba);
 }
 
-// On the CPU, one ray through each pixel's centre, deep enough to go into the ball and out again.
+// On the CPU, deep enough to go into the ball and out again. Each sample picks one lobe and scales its
+// alpha by the inverse of that pick's probability, so a single sample's alpha lands either side of
+// one; the pixel's mean converges on it.
 class USDRenderUtilityPreviewRefractionTest
     : public PreviewRefractionTestBase {
 protected:
@@ -466,7 +512,7 @@ protected:
         PreviewRefractionTestBase::SetUp();
         std::map<std::string, PXR_NS::VtValue> settings;
         settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
-        settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(1);
+        settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(64);
         settings[kUtilitySettingSubdivLevel] = PXR_NS::VtValue(0);
         settings[kUtilitySettingMaxRayDepth] = PXR_NS::VtValue(4);
         settings[kUtilitySettingRefractionDepth] = PXR_NS::VtValue(4);
@@ -486,21 +532,21 @@ TEST_F(USDRenderUtilityPreviewRefractionTest, GlassRefractsTheCardBehindIt)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, nullptr, &rgba));
-    expectRefracted(rgba);
+    expectRefracted(rgba, kSampledAlpha);
 }
 
 TEST_F(USDRenderUtilityPreviewRefractionTest, AnIorOfOneIsPlainTransparency)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, kIorOne, &rgba));
-    expectSeenStraightThrough(rgba);
+    expectSeenStraightThrough(rgba, kSampledAlpha);
 }
 
 TEST_F(USDRenderUtilityPreviewRefractionTest, PresenceFadesWithoutRefracting)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, kPresence, &rgba));
-    expectSeenStraightThrough(rgba);
+    expectSeenStraightThrough(rgba, kSampledAlpha);
 }
 
 TEST_F(USDRenderUtilityPreviewRefractionTest, OpacityBelowTheThresholdIsCutAway)

@@ -76,25 +76,6 @@ enum PortHighlightEnum {
 };
 
 /**
- * @brief How a selected port node is drawn, from the environment variable
- * NATRON_PORT_SELECTION_STYLE: its number or name, the inset look for anything else. A switch to
- * compare the looks side by side; the port positions follow it, so a node built before a change
- * keeps its geometry until it is rebuilt.
- **/
-enum PortSelectionStyleEnum {
-    // "inset": the ports sit inside the body, and an outline hugs the body's edge.
-    ePortSelectionStyleInset = 1,
-    // "broken": an outline on the body's edge, cut around each port.
-    ePortSelectionStyleBroken = 2,
-    // "header": the header in the selection colour, with a thin border on the body's edge.
-    ePortSelectionStyleHeader = 3,
-    // "halo": a soft glow around the body, under the ports.
-    ePortSelectionStyleHalo = 4,
-    // "outside": an outline around the body far enough out to clear the ports.
-    ePortSelectionStyleOutside = 5,
-};
-
-/**
  * @brief One port row of a port node.
  **/
 struct PortNodeRow {
@@ -167,8 +148,6 @@ public:
     // How far under the body's top the port rows start: below the header and the label.
     double getRowsTop() const;
 
-    static PortSelectionStyleEnum selectionStyle();
-
     // How far inside the body's sides the port centres sit.
     static double portInset();
 
@@ -238,9 +217,6 @@ private:
     double layoutLabel(double width) const;
 
     void refreshSelectionGeometry();
-
-    // How far outside the body the widest of the node's ports reaches.
-    double portOverhang() const;
 
     void computeSize(int* w, int* h) const;
 

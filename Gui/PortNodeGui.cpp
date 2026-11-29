@@ -105,12 +105,6 @@ summaryColumnWidth()
 }
 
 double
-selectionGap()
-{
-    return TO_DPIX(3);
-}
-
-double
 selectionPenWidth()
 {
     return TO_DPIX(2);
@@ -127,16 +121,6 @@ portInsetWidth()
 {
     return TO_DPIX(8);
 }
-
-double
-haloWidth()
-{
-    return TO_DPIX(6);
-}
-
-// The halo's rings, from the outermost in; each adds its alpha to those outside it.
-const int kHaloSteps = 6;
-const int kHaloStepAlpha = 28;
 
 QColor
 bodyColor()
@@ -284,8 +268,7 @@ PortNodeTitle::paint(QPainter* painter,
     const double rowHeight = PortListLayout::rowHeight();
     const QRectF nameRect(_rect.left(), _rect.top(), _rect.width(), _caption.isEmpty() ? _rect.height() : (_rect.height() - rowHeight));
     painter->setFont(_font);
-    const bool onSelectionColor = _node->getIsSelected() && (PortNodeGui::selectionStyle() == ePortSelectionStyleHeader);
-    painter->setPen(onSelectionColor ? QColor(20, 20, 20) : (label ? label->defaultTextColor() : portTextColor()));
+    painter->setPen(label ? label->defaultTextColor() : portTextColor());
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, _text);
     if (!_caption.isEmpty()) {
         painter->setFont(portFont());
@@ -296,8 +279,8 @@ PortNodeTitle::paint(QPainter* painter,
 }
 
 /**
- * @brief The selection look of a port node, drawn as PortNodeGui::selectionStyle() says: over
- * the body and under the ports for the looks on the body's edge, under the body for the others.
+ * @brief The selection look of a port node: an outline hugging the body's edge, over the body
+ * and under the ports.
  **/
 class PortNodeSelection
     : public QGraphicsItem {
@@ -305,27 +288,21 @@ public:
     explicit PortNodeSelection(PortNodeGui* node)
         : QGraphicsItem(node)
         , _body()
-        , _overhang(0.)
-        , _ports()
     {
         setData(kPortItemDataSide, QString::fromUtf8(kPortNodeSelectionSide));
     }
 
-    void setGeometry(const QRectF& body,
-                     double overhang,
-                     const std::vector<QPointF>& ports)
+    void setGeometry(const QRectF& body)
     {
         prepareGeometryChange();
         _body = body;
-        _overhang = overhang;
-        _ports = ports;
         update();
     }
 
     virtual QRectF boundingRect() const OVERRIDE FINAL
     {
         const double pen = std::max(selectionPenWidth(), kSelectionMinDevicePixels / kSelectionMinBoundedZoom);
-        const double reach = std::max(outsideOffset() + pen / 2., haloWidth()) + 1.;
+        const double reach = pen + 1.;
 
         return _body.adjusted(-reach, -reach, reach, reach);
     }
@@ -341,15 +318,7 @@ public:
                        QWidget* widget) OVERRIDE FINAL;
 
 private:
-    // How far out the outline clearing the ports runs, at the middle of its pen.
-    double outsideOffset() const
-    {
-        return _overhang + selectionGap() + selectionPenWidth() / 2.;
-    }
-
     QRectF _body;
-    double _overhang;
-    std::vector<QPointF> _ports;
 };
 
 void
@@ -359,9 +328,7 @@ PortNodeSelection::paint(QPainter* painter,
 {
     const QTransform& t = painter->worldTransform();
     const double scale = std::max(1e-6, std::sqrt(std::abs(t.determinant())));
-    const PortSelectionStyleEnum style = PortNodeGui::selectionStyle();
-    const double minWidth = kSelectionMinDevicePixels / scale;
-    const double width = (style == ePortSelectionStyleHeader) ? std::max((double)TO_DPIX(1), minWidth) : std::max(selectionPenWidth(), minWidth);
+    const double width = std::max(selectionPenWidth(), kSelectionMinDevicePixels / scale);
     QPen pen(selectionColor());
     pen.setWidthF(width);
     painter->save();
@@ -369,43 +336,7 @@ PortNodeSelection::paint(QPainter* painter,
     painter->setPen(pen);
     painter->setBrush(Qt::NoBrush);
     // On the edge, outside the body so that none of its content is covered.
-    const QRectF edge = _body.adjusted(-width / 2., -width / 2., width / 2., width / 2.);
-    switch (style) {
-    case ePortSelectionStyleInset:
-    case ePortSelectionStyleHeader:
-        painter->drawRect(edge);
-        break;
-    case ePortSelectionStyleBroken: {
-        QPainterPath clip;
-        clip.addRect(boundingRect());
-        const double cut = _overhang + selectionGap();
-        for (const QPointF& port : _ports) {
-            QPainterPath hole;
-            hole.addEllipse(port, cut, cut);
-            clip = clip.subtracted(hole);
-        }
-        painter->setClipPath(clip, Qt::IntersectClip);
-        painter->drawRect(edge);
-        break;
-    }
-    case ePortSelectionStyleHalo: {
-        painter->setPen(Qt::NoPen);
-        QColor glow = selectionColor();
-        glow.setAlpha(kHaloStepAlpha);
-        for (int i = kHaloSteps; i > 0; --i) {
-            const double d = haloWidth() * i / kHaloSteps;
-            QPainterPath ring;
-            ring.addRoundedRect(_body.adjusted(-d, -d, d, d), d, d);
-            painter->fillPath(ring, glow);
-        }
-        break;
-    }
-    case ePortSelectionStyleOutside: {
-        const double offset = outsideOffset();
-        painter->drawRoundedRect(_body.adjusted(-offset, -offset, offset, offset), offset, offset);
-        break;
-    }
-    }
+    painter->drawRect(_body.adjusted(-width / 2., -width / 2., width / 2., width / 2.));
     painter->restore();
 } // PortNodeSelection::paint
 
@@ -456,9 +387,8 @@ PortNodeBody::paint(QPainter* painter,
     const double rowHeight = PortListLayout::rowHeight();
 
     painter->fillRect(body, bodyColor());
-    const bool headerSelected = _node->getIsSelected() && (PortNodeGui::selectionStyle() == ePortSelectionStyleHeader);
     painter->fillRect(QRectF(body.left(), body.top(), body.width(), std::min(headerHeight, body.height())),
-                      headerSelected ? selectionColor() : _node->getHeaderColor());
+                      _node->getHeaderColor());
     if (_node->isMissingPlugin()) {
         const QPen outline = NodeGui::missingPluginOutline();
         const double inset = outline.widthF() / 2.;
@@ -1178,51 +1108,14 @@ PortNodeGui::refreshTitle()
     _title->setContent(header, label ? label->font() : portFont(), getTitleText(), placeholder ? placeholder->getMissingSummary() : QString());
 }
 
-double
-PortNodeGui::portOverhang() const
-{
-    const double r = PortListLayout::portRadius();
-    double overhang = r;
-
-    for (int side = 0; side < 2; ++side) {
-        for (const PortNodeRow& row : side ? _outputs : _inputs) {
-            switch (row.look.shape) {
-            case PortShape::Circle:
-                break;
-            case PortShape::Pill:
-                overhang = std::max(overhang, r * 1.6);
-                break;
-            case PortShape::Diamond:
-                overhang = std::max(overhang, r * 1.3);
-                break;
-            }
-            if (row.look.hasRing) {
-                overhang = std::max(overhang, r + 1.);
-            }
-        }
-    }
-
-    return overhang;
-}
-
 void
 PortNodeGui::refreshSelectionGeometry()
 {
     if (_selection) {
         NodePtr node = getNode();
         _selection->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
-        const PortSelectionStyleEnum style = selectionStyle();
-        const bool underBody = (style == ePortSelectionStyleHalo) || (style == ePortSelectionStyleOutside);
-        _selection->setZValue(getBaseDepth() + (underBody ? -1. : 0.6));
-        std::vector<QPointF> ports;
-        PortListLayout* layout = portLayout();
-        for (std::size_t i = 0; i < _inputs.size(); ++i) {
-            ports.push_back(layout->inputPortPosition((int)i));
-        }
-        for (std::size_t i = 0; i < _outputs.size(); ++i) {
-            ports.push_back(layout->outputPortPosition((int)i));
-        }
-        _selection->setGeometry(bodyRect(), portOverhang(), ports);
+        _selection->setZValue(getBaseDepth() + 0.6);
+        _selection->setGeometry(bodyRect());
     }
 }
 
@@ -1238,24 +1131,10 @@ PortNodeGui::selectionLookChanged(bool selected)
     }
 }
 
-PortSelectionStyleEnum
-PortNodeGui::selectionStyle()
-{
-    const QString value = QString::fromLocal8Bit(qgetenv("NATRON_PORT_SELECTION_STYLE")).trimmed().toLower();
-    static const char* const names[] = { "inset", "broken", "header", "halo", "outside" };
-    for (int i = 0; i < 5; ++i) {
-        if ((value == QString::number(i + 1)) || (value == QLatin1String(names[i]))) {
-            return (PortSelectionStyleEnum)(i + 1);
-        }
-    }
-
-    return ePortSelectionStyleInset;
-}
-
 double
 PortNodeGui::portInset()
 {
-    return (selectionStyle() == ePortSelectionStyleInset) ? portInsetWidth() : 0.;
+    return portInsetWidth();
 }
 
 bool

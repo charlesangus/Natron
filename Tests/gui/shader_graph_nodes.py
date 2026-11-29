@@ -16,9 +16,9 @@ Then, on the BSDF:
 - label: setting the node's label knob shows it, wrapped to the node's width, between the header
   and the first port, with the ports moved down by its height and the node no wider; clearing it
   hides it and puts the ports and the node's height back; a screenshot of the labelled node;
-- selection: the selection outline clears every port, unless NATRON_PORT_SELECTION_STYLE picks a
-  look drawn on the body's edge; screenshots at 1x and zoomed out (run the script on an earlier
-  build for the "before" shots: it takes them before checking);
+- selection: the selection outline hugs the body's edge with every port inside it;
+  screenshots at 1x and zoomed out (run the script on an earlier build for the "before" shots:
+  it takes them before checking);
 - cursor: hovering an input port shows the crosshair, the node's body the open hand;
 - port order: the input ports are drawn in manifest attribute order through show, hide and show
   again, whatever order the inputs are in.
@@ -319,15 +319,13 @@ try:
             gt.shot("shader_graph_nodes_selected_%g.png" % zoom)
         set_zoom(graph, 1.0)
         outlines = [item for item in items_of(graph, "selection", bsdf_name) if item.isVisible()]
-        # The broken and header looks draw on the body's edge, through the ports' column.
-        on_edge = os.environ.get("NATRON_PORT_SELECTION_STYLE", "").strip().lower() in ("2", "broken", "3", "header")
-        if check(len(outlines) == 1, "the selected node shows one selection outline") and not on_edge:
-            outline = outlines[0].sceneBoundingRect()
+        if check(len(outlines) == 1, "the selected node shows one selection outline"):
             ports = items_of(graph, "input", bsdf_name) + items_of(graph, "output", bsdf_name)
             xs = [item.scenePos().x() for item in ports]
-            check(bool(xs) and outline.left() < min(xs) - DIAMOND_REACH and outline.right() > max(xs) + DIAMOND_REACH,
-                  "the outline runs outside the ports (outline x %.1f..%.1f, ports x %.1f..%.1f)"
-                  % (outline.left(), outline.right(), min(xs) if xs else 0, max(xs) if xs else 0))
+            x, y, w, h = node_rect(bsdf)
+            check(bool(xs) and min(xs) > x and max(xs) < x + w,
+                  "the ports sit inside the body the outline hugs (body x %.1f..%.1f, ports x %.1f..%.1f)"
+                  % (x, x + w, min(xs) if xs else 0, max(xs) if xs else 0))
         app.clearSelection(builder)
         QApplication.processEvents()
         check(not any(item.isVisible() for item in items_of(graph, "selection", bsdf_name)),

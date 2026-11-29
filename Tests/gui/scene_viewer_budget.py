@@ -199,7 +199,10 @@ try:
     SEA_ELEMENTS = ["/World/Sea/E%d" % k for k in range(SEA_INSTANCES)]
     water_path = os.path.join(fixture_dir, "budget_sea_water.usda")
     stage = Usd.Stage.CreateNew(water_path)
-    plane(stage, "/Water", WATER_CELLS)
+    # The mesh sits below the payload's root: the Xform the element authors at the payloaded prim
+    # is a stronger opinion than the payload's own type, so a Mesh root would compose as an Xform.
+    UsdGeom.Xform.Define(stage, "/Water")
+    plane(stage, "/Water/surface", WATER_CELLS)
     stage.SetDefaultPrim(stage.GetPrimAtPath("/Water"))
     stage.GetRootLayer().Save()
     stage = None

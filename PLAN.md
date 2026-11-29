@@ -712,6 +712,15 @@ future core work has solid ground to build on.
 | M651 | MoonRay Live Volume Refresh | done | M648 | | E9 | F1 | | [M651-moonray-live-volume-refresh.md](PLAN/MILESTONES/M651-moonray-live-volume-refresh.md) |
 | M652 | Cycles Shutter Dirtying Without Emulation | done | M648 | | E9 | F1 | | [M652-cycles-shutter-dirtying-without-emulation.md](PLAN/MILESTONES/M652-cycles-shutter-dirtying-without-emulation.md) |
 | M653 | Pipe Label Placement | todo | M521 |  | E10 |  | | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
+| M654 | Centred Node Icons | todo | - |  | E10 | F44 | | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
+| M655 | Geometry Submenus And Node Icons | todo | M520 |  | E10 | F44 | | [M655-geometry-submenus-and-node-icons.md](PLAN/MILESTONES/M655-geometry-submenus-and-node-icons.md) |
+| M656 | Toolbar Context Modes | todo | M655 |  | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
+| M657 | Node Graph Creation Flow | todo | - |  | E10 | F44 | | [M657-node-graph-creation-flow.md](PLAN/MILESTONES/M657-node-graph-creation-flow.md) |
+| M658 | Double-Click Panel Fallback | todo | - |  | E10 | F44 | | [M658-double-click-panel-fallback.md](PLAN/MILESTONES/M658-double-click-panel-fallback.md) |
+| M659 | Look-Through Navigation Handoff | todo | - |  | E28 | F44 | | [M659-look-through-navigation-handoff.md](PLAN/MILESTONES/M659-look-through-navigation-handoff.md) |
+| M660 | Scene Graph Unfold One Level | todo | - |  | E9 | F44 | | [M660-scene-graph-unfold-one-level.md](PLAN/MILESTONES/M660-scene-graph-unfold-one-level.md) |
+| M661 | Forced Geometry Draw States | todo | M481 |  | E9 | F44 | | [M661-forced-geometry-draw-states.md](PLAN/MILESTONES/M661-forced-geometry-draw-states.md) |
+| M662 | Type-Aware Input Wiring | todo | - |  | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 
 # Epics
 
@@ -793,6 +802,7 @@ future core work has solid ground to build on.
 | F41 | Native Geometry Scene Index | open | bosley-executor |  | feature/f41-native-geometry-scene-index | Storm draws native geometry from a Hydra scene index built from GeoUsdConvert, with no USD staging in the viewer, no flash frames and faster drags on heavy geometry. Waits for F15 - Native Geometry to land. |
 | F42 | Geometry USD Bridge Controls | open | bosley-executor |  | feature/f42-geometry-usd-bridge-controls | GeoToUSD path, placement, attribute and material controls, USDToGeo source controls and a USDGeoModify node, accepted in one UAT. |
 | F43 | USD Asset Pipeline | open |  |  | feature/f43-usd-asset-pipeline | Hand assets from lookdev to lighting in plain USD: look layers applied across stages, published components with a material layer and variants, and an asset gallery to drop them into a graph. |
+| F44 | UI Polish Batch III | open |  |  | feature/f44-ui-polish-batch-iii | Node graph, toolbar, icon, scene graph and 3D viewer follow-ups — centred and complete icons, toolbar modes, smoother creation and wiring, look-through handoff and forced draw states — on one build, one UAT and one merge. |
 
 # Open questions
 

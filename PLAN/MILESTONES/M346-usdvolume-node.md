@@ -59,12 +59,12 @@ A native `USDVolume` node that brings a `.vdb` file or sequence into the scene, 
 
 ## Phase 346.3: Delivery
 
-- [ ] M346.P3.T1 — Node docs and icon
+- [x] M346.P3.T1 — Node docs and icon
   - files: `Engine/Nodes/Scene/docs/USDVolume.md`, `Gui/Resources/Images/NativeNodes/USDVolume.png`, `Gui/GuiResources.qrc`
   - approach: Document the controls and each renderer's limits, including that MoonRay takes density, emission and velocity from one file. No Nuke references.
   - verify: The docs build lists the node, and the icon appears in the node menu.
   - size: M
-- [ ] M346.P3.T2 — GUI check across renderers
+- [x] M346.P3.T2 — GUI check across renderers
   - files: `Tests/gui/usd_volume_node.py`
   - approach: Under the GUI harness at 1920x1080, create `USDVolume` on a fixture, connect it to `USDRender`, and render with each renderer. Shoot the panel, one file per screenshot.
   - verify: The script passes through `Tests/gui/run-gui-test.sh`, and the panel screenshots go to the user for sign-off.

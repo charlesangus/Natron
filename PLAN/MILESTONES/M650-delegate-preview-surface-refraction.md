@@ -29,3 +29,4 @@ is unchecked; the user's current host can't run it, so check it on a GPU VM.
   - size: M
 
 **Verification gate:** the refraction tests pass in Cycles and MoonRay on a remote gate; the user confirms in UAT.
+- 2026-11-28 (user): MoonRay culling — hdMoonray maps USD doubleSided false/unauthored to MoonRay's native two-sided (MoonRay's own default); culling only when asked (moonray:side_type primvar, or a new Cull Backfaces setting, default off, replacing the Double Sided setting). Cause confirmed in source: hdMoonray GeometryMixin.cc:140-146 forced single-sided, MoonRay culls back faces in Embree for every ray type, so closed glass lost its exit hit.

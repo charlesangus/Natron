@@ -1,0 +1,86 @@
+# M663 - Roto Still Frame And Edit Speed
+
+Follow-up to M299 - Roto Render Performance, which shipped below two of its targets (user accepted, 2026-11-27): later frames of the 100-shape still UHD case are 2.2-2.4x faster than before M299, against a 3x target, and knob edits (`edit_color_s`, `edit_grade_s` in `tools/bench/roto_render_bench.py`) are 1.2-1.4x faster, against 1.5x. This milestone profiles those cases on current main, cuts the next largest cost, and re-benches on a cloud VM. It also makes the roto GUI stroke bench (`tools/bench/gui/run.sh --host --driver roto --ops stroke_5px,stroke_50px,stroke_300px,pen_up`) finish within the bench budget. That bench ran 40+ minutes with no records for both builds on an RTX 3060 VM, so stroke latency has never been gated.
+
+Code base: M299's direct composite in `Engine/RotoPaint.cpp` (the direct path starts ~1216, `gDirectCompositeEnabled` ~928), the mask cache in `Engine/RotoContext.cpp` (`renderMaskFromStroke`), the per-stage profile behind `NATRON_ROTO_RENDER_PROFILE` (`Engine/RotoLatencyProbe.{h,cpp}`), and stack sampling with `tools/bench/sample_stacks_gdb.sh` + `tools/bench/analyze_stacks.py`. M299's 2026-11-21 profile (before its direct composite) was: Merge compositing 30%, outside RotoPaint 22%, per-item effect nodes 19%, RGBA conversion 14%, feather 4%, fill 2%. Line numbers are from origin/main on 2026-11-29.
+
+## Scope
+
+**In:**
+- A profile of the 100-shape still UHD later frame and of the `edit_color` and `edit_grade` cases on current main, ranked by share of frame time.
+- The cut of the largest roto-owned cost that profile names, from the candidates in Phase 663.3 or a task the PM adds from the profile.
+- A roto GUI stroke bench that finishes within budget and writes records for every stroke op, even when one op times out.
+- A single command that runs the before and after builds in one sitting on a cloud VM: the render bench, then the stroke bench.
+
+**Out:**
+- GPU rasterisation of shapes and strokes. No milestone owns it yet.
+- Frame reuse of RotoPaint's whole output across frames (general engine frame variance).
+- Costs outside Roto/RotoPaint, such as the bench's Read, Grade and Write. If the profile ranks one of these first, it is recorded and filed to the inbox, not fixed here.
+- The live-stroke path while painting (`Node::getOrRenderLastStrokeImage`), unless the stroke bench shows it regressed.
+
+**Edge cases:**
+- **Edit to one item's colour:** only caches that hold that item may be invalidated. The masks of other items stay cached.
+- **Edit upstream (Grade):** the B input changes. Every mask and every frame-invariant fold of the items must stay valid.
+- **Trees the direct composite refuses** (mix ≠ 1, a connected mask, partial channels, a non-Black A edge mode, a stroke in progress): they keep the node path and must render bit-identically to before.
+- **Keyed shapes:** a cache keyed on frame invariance must miss on every frame where any item animates.
+
+**Assumptions:**
+- After M299's direct composite, the per-item fold and the RGBA conversion of inputs are still the largest roto-owned costs of the still UHD later frame. P2.T1 confirms or refutes this.
+- The stroke bench's runtime comes from building and rendering the 300-node upstream comp (`ROTO_BENCH_UPSTREAM` default `0,300`) per stroke configuration, times both formats and three brushes. P1.T1 confirms this.
+- Targets (proposed, the PM confirms them at P2.T1 against the profile): against current main (post-M299), still UHD later frame ≥1.35x and `edit_color`/`edit_grade` ≥1.15x. Together with M299's numbers, that reaches the original 3x and 1.5x. No frame median may be slower than 1.05x, and stroke latency p50/p95 may not be slower than 1.10x.
+
+## Phase 663.1: Benches within budget
+
+- [ ] M663.P1.T1 — Make the roto GUI stroke bench finish within budget and write records as it goes
+  - files: `tools/bench/gui/roto_bench.py`, `tools/bench/gui/run.sh` (roto driver only), `tools/bench/gui/README.md`
+  - approach: Run the stroke ops locally under Xvfb (`Tests/gui/run-gui-test.sh tools/bench/gui/roto_bench.py`) with `ROTO_BENCH_FORMATS=2k ROTO_BENCH_UPSTREAM=300 GUI_BENCH_REPS=1`. Timestamp setup, comp build (`comp_tail`, gen_graph), first render and each op, to find where the 40+ minutes go. Then fix the cause:
+    - build the upstream comp once per format and reuse it across brushes and `pen_up`, rather than once per configuration;
+    - wait for the first upstream render with a bounded settle rather than unbounded (`LATENCY_SETTLE_MAX_MS`);
+    - emit each op's record as soon as the op finishes, so that a later timeout still leaves records;
+    - honour a whole-run cap (`GUI_BENCH_TIMEOUT`) with a clear "capped" record rather than no output.
+    Do not shrink the default matrix to hide the cost. If the comp build itself is the cost, keep the 300-node default and record the measured split in `## Decisions`.
+  - verify: On the dev host under Xvfb, `tools/bench/gui/run.sh --xvfb --driver roto --ops stroke_5px,stroke_50px,stroke_300px,pen_up` finishes. Wait for `<out>.done` (run.sh detaches). It must write one record per op, configuration and format. The timing split is recorded in `## Decisions`. A run with `GUI_BENCH_OP_TIMEOUT_S=1` still writes the records of the ops before the timeout.
+  - size: M
+- [ ] M663.P1.T2 — One command for the before/after roto benches on a cloud VM
+  - files: `tools/bench/roto_before_after.sh` (new), `tools/bench/README.md`
+  - approach: `roto_before_after.sh <before.AppImage> <after.AppImage> <out-dir>` runs `tools/bench/roto_render_bench.sh` for both builds, alternating scenario by scenario so drift hits both equally. It then runs `tools/bench/gui/run.sh --host --driver roto --ops stroke_5px,stroke_50px,stroke_300px,pen_up` for each build, waiting on each `.done` marker before the next. Last, it prints `tools/bench/compare.py` for the render records and `tools/bench/gui/compare.py` for the stroke records. Presets: the default matrix trimmed to the gate cases (`BENCH_ROTO_COUNTS="30 100 300"`, both resolutions, still and keyed). The whole run must fit about 30 minutes per build on a 30-thread VM; print the estimated and actual wall time. Document the cloud-gpu invocation (`vast.sh run --upload` of both AppImages and `tools/bench`) in the README.
+  - verify: A dry run on the dev host with one AppImage passed twice and tiny presets (`BENCH_ROTO_COUNTS=1 BENCH_ROTO_RES=2k BENCH_FRAMES=2`, one brush) produces both comparison tables and finishes in under 10 minutes.
+  - size: M
+
+## Phase 663.2: Profile
+
+- [ ] M663.P2.T1 — Profile the still UHD later frame and the edit cases on current main, and pick the cut
+  - files: `tools/bench/BASELINE.md` ("Roto render" section), this file's `## Decisions`
+  - approach: On a cloud VM (cloud-gpu skill, one VM at a time) with a current-main release AppImage, run `BENCH_ROTO_PROFILE=1 BENCH_ROTO_COUNTS=100 BENCH_ROTO_RES=uhd BENCH_ROTO_MOTIONS=still tools/bench/roto_render_bench.sh`. Also sample stacks with `tools/bench/sample_stacks_gdb.sh` + `analyze_stacks.py` across the later frames and across the `edit_color` and `edit_grade` frames. Rank, by share of frame time:
+    - the direct-composite fold;
+    - the RGBA conversion of the B input and of the masks;
+    - mask cache lookups;
+    - per-render setup;
+    - everything outside RotoPaint;
+    - thread occupancy (M299 measured 1.6 of 30 threads before P4.T3).
+    Record in `## Decisions` the ranking, which Phase 663.3 candidates are kept or struck, and the confirmed targets. If the top roto-owned cost is none of the candidates, the PM adds a P3 task for it from the profile.
+  - verify: The ranked profile is in BASELINE.md. `## Decisions` names each P3 candidate kept or struck, and states the targets.
+  - size: M
+
+## Phase 663.3: Cut the next cost (run the tasks P2.T1 keeps)
+
+- [ ] M663.P3.T1 — Fold frame-invariant items once and reuse the folded stack across frames and upstream edits
+  - files: `Engine/RotoPaint.cpp` (direct composite path, ~1216-1455), `Engine/RotoContext.cpp`, `Engine/RotoContextPrivate.h`, `Tests/RotoPaintDirectComposite_Test.cpp`
+  - approach: Run only if P2.T1 ranks the per-item fold first. "Over" is associative, so a contiguous run of frame-invariant items, all of them over-composited, can be folded once into a premultiplied RGBA stack. That stack is then composited onto B with one over per frame, instead of one fold per item. Key the cached stack on the run's item content hashes (M299's mask key) and the output window and mip level, and keep it in the tiered cache like the masks. Keep the B input out of the key, so a Grade edit reuses the stack. A colour edit of one item invalidates only the run holding it. Runs separated by a non-over item or an animated item stay separate. Fall back to the per-item fold wherever M299's direct path already falls back.
+  - verify: New gtests check that the stacked result equals the per-item fold within 1 ulp per channel for 1, 30 and 100 still shapes, with mixed still and keyed items and a non-over item mid-stack. They also check that a Grade edit hits the stack cache (hit counter), and that a colour edit of one item misses only its run. RotoPaintDirectComposite_Test and the BezierEdit, RotoFeatherBanding and RotoPaintReference goldens are unchanged.
+  - size: L
+- [ ] M663.P3.T2 — Composite masks without converting them to RGBA float
+  - files: `Engine/RotoPaint.cpp` (direct composite path), `Engine/RotoContext.cpp` (`renderMaskFromStroke`), `Tests/RotoPaintDirectComposite_Test.cpp`
+  - approach: Run only if P2.T1 ranks RGBA conversion above the fold. Fetch each item's cached mask in its native single-channel coverage form, and apply the item's colour × opacity inside the band loop of the fold, instead of materialising an RGBA float mask per item per render. Convert the B input to the working depth once per render over the worked rectangle only (M299's 14ee63ab4f conversion), not per item. The node path keeps its RGBA masks. Bit-exactness against the node path is not required (M299's call: a single-channel mask stores coverage × opacity). Equality with the current direct path is required, within 1 ulp.
+  - verify: New gtests check the direct path before and after this change within 1 ulp on 1, 30 and 100 shapes, at 8-bit, 16-bit and float depths. Peak RSS on the 100-shape UHD bench case is not higher (bench record). RotoPaintDirectComposite_Test is unchanged.
+  - size: L
+
+## Phase 663.4: Re-bench
+
+- [ ] M663.P4.T1 — Before/after bench on a cloud VM in one sitting
+  - files: `tools/bench/BASELINE.md`, `tools/bench/baselines/roto-render.jsonl`, `tools/bench/gui/baselines/` (a roto stroke baseline, new), this file's `## Decisions`
+  - approach: Build release AppImages of the merge base and of the milestone head. Run P1.T2's `roto_before_after.sh` once on one cloud VM (cloud-gpu skill, queued through `build/vast-logs/vm-queue.sh`). Record both comparison tables in `## Decisions`. Commit the after-run render records as the new roto-render baseline, and the stroke records as the first roto stroke baseline.
+  - verify: The tables show the targets P2.T1 confirmed, met or missed, and stroke records exist for every stroke op on both builds. A miss is put to the user before the gate.
+  - size: M
+
+**Verification gate:** ctest RotoPaintDirectComposite_Test, RotoPaintReference_Test, BezierEdit and RotoFeatherBanding goldens and any new Roto tests pass; the P4.T1 cloud-VM before/after run (one command, one sitting) meets the targets recorded in `## Decisions` or the user accepts the miss; the roto GUI stroke bench writes records for every stroke op on both builds within budget.

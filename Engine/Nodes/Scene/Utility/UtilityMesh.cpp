@@ -526,8 +526,9 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
     const bool pointsPulled = pullPoints(sceneDelegate, pulled);
     bool topologyDirty = false;
 
-    // A stage resync, as a replaced layer brings, dirties every prim whatever the layer authored: what
-    // comes back as the scene already holds it is not triangulated, refined or handed to the scene again.
+    // A replaced sublayer dirties every property it authors even when the new layer gives them the
+    // old values: what comes back as the scene already holds it is not triangulated, refined or
+    // handed to the scene again.
     if (HdChangeTracker::IsTopologyDirty(pulled, id)) {
         HdMeshTopology topology(GetMeshTopology(sceneDelegate), 0);
 

@@ -199,6 +199,14 @@ ScenePayload appendLayer(const ScenePayload& base,
 SceneLinkIndex findLayerLinks(const PXR_NS::SdfLayerRefPtr& layer);
 
 /**
+ * @brief Whether a and b hold the same specs with the same fields and values: what a stage
+ * composing one would compose from the other. Reads every spec of both, nothing they sublayer
+ * or reference; false when either is null.
+ **/
+bool sameLayerContent(const PXR_NS::SdfLayerHandle& a,
+                      const PXR_NS::SdfLayerHandle& b);
+
+/**
  * @brief findLayerLinks() over layer's layer stack: layer and every layer it sublayers,
  * recursively, each once.
  **/
@@ -702,6 +710,10 @@ std::size_t authorMetricsCorrection(const PXR_NS::SdfLayerRefPtr& layer,
 void setLayerOwner(const ScenePayload& payload,
                    const NodePtr& owner,
                    bool topOnly);
+
+// Records owner as layer's author, for a layer holding content one of owner's layers authored.
+void setLayerOwner(const PXR_NS::SdfLayerHandle& layer,
+                   const NodePtr& owner);
 
 // The node recorded as layer's author, or null.
 NodePtr getLayerOwner(const PXR_NS::SdfLayerHandle& layer);

@@ -812,6 +812,9 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
+    // A viewer drag re-authors this layer per frame; as a lineage it reaches a synced stage as
+    // value edits on the transformed prims instead of a swapped sublayer.
+    reads.lineage = true;
 
     SceneLayerMemo::AuthorFunc author = [this, matches, opNames, baseOrders, mode](const SceneLayerEdit& edit,
                                                                                    std::string* error) {

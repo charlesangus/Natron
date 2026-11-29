@@ -347,19 +347,71 @@ SceneStage::sync(const ScenePayload& payload)
         return false;
     }
 
+    std::vector<std::string> composedSubLayerPaths;
+    std::vector<LineageLayer> lineageLayers;
+    // Each lineage layer to fill, by its index in lineageLayers, and the layer to fill it from.
+    std::vector<std::pair<std::size_t, PXR_NS::SdfLayerRefPtr>> transfers;
+    if (stackChanged) {
+        // A lineage's new layer swapped in as a sublayer resyncs every property it authors
+        // (UsdNotice::ObjectsChanged resynced paths), and Pcp rebuilds the root's layer stack.
+        // TransferContent into the layer already composed diffs the two layers' data instead:
+        // only the fields whose values changed are noticed, as changed info, and identical
+        // content sends no notice at all.
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(payload);
+        composedSubLayerPaths.reserve(layers.size());
+        lineageLayers.reserve(_lineageLayers.size());
+        for (std::vector<SceneLayerEntry>::const_reverse_iterator it = layers.rbegin(); it != layers.rend(); ++it) {
+            const U64 lineage = it->lineage;
+            const auto sameLineage = [lineage](const LineageLayer& other) {
+                return other.lineage == lineage;
+            };
+            if (!lineage || !it->layer || (std::find_if(lineageLayers.begin(), lineageLayers.end(), sameLineage) != lineageLayers.end())) {
+                composedSubLayerPaths.push_back(it->layer ? it->layer->GetIdentifier() : std::string());
+                continue;
+            }
+            const std::vector<LineageLayer>::const_iterator kept = std::find_if(_lineageLayers.begin(), _lineageLayers.end(), sameLineage);
+            LineageLayer composed;
+            if (kept != _lineageLayers.end()) {
+                composed = *kept;
+            } else {
+                composed.lineage = lineage;
+                composed.layer = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-lineage");
+                if (!composed.layer) {
+                    composedSubLayerPaths.push_back(it->layer->GetIdentifier());
+                    continue;
+                }
+            }
+            composedSubLayerPaths.push_back(composed.layer->GetIdentifier());
+            if (composed.source != it->layer) {
+                transfers.push_back(std::make_pair(lineageLayers.size(), it->layer));
+            }
+            lineageLayers.push_back(composed);
+        }
+    }
+
     {
-        // One change block: the stage recomposes once, after both edits, and its notices name
+        // One change block: the stage recomposes once, after every edit, and its notices name
         // only the paths whose opinions changed. SetSubLayerPaths replaces the list; USD diffs
         // the old and new layer stacks itself when it processes the change.
         PXR_NS::SdfChangeBlock block;
-        if (stackChanged) {
+        for (const std::pair<std::size_t, PXR_NS::SdfLayerRefPtr>& transfer : transfers) {
+            LineageLayer& composed = lineageLayers[transfer.first];
+            composed.layer->TransferContent(transfer.second);
+            composed.source = transfer.second;
+            SceneOps::setLayerOwner(composed.layer, SceneOps::getLayerOwner(transfer.second));
+        }
+        if (stackChanged && (composedSubLayerPaths != _composedSubLayerPaths)) {
             std::vector<std::string> rootSubLayers(1, _projections->GetIdentifier());
-            rootSubLayers.insert(rootSubLayers.end(), subLayerPaths.begin(), subLayerPaths.end());
+            rootSubLayers.insert(rootSubLayers.end(), composedSubLayerPaths.begin(), composedSubLayerPaths.end());
             _root->SetSubLayerPaths(rootSubLayers);
         }
         if (metadataChanged) {
             SceneOps::writeRootMetadata(_root, metadata, &_metadata);
         }
+    }
+    if (stackChanged) {
+        _composedSubLayerPaths.swap(composedSubLayerPaths);
+        _lineageLayers.swap(lineageLayers);
     }
 
     // The old payload goes only now: the stage has let go of layers no longer sublayered.

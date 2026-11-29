@@ -305,6 +305,61 @@ findLayerLinks(const PXR_NS::SdfLayerRefPtr& layer)
     return links;
 }
 
+bool
+sameLayerContent(const PXR_NS::SdfLayerHandle& a,
+                 const PXR_NS::SdfLayerHandle& b)
+{
+    if (!a || !b) {
+        return false;
+    }
+    if (a == b) {
+        return true;
+    }
+    bool same = true;
+    std::size_t specs = 0;
+    a->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&a, &b, &same, &specs](const PXR_NS::SdfPath& path) {
+        if (!same) {
+            return;
+        }
+        ++specs;
+        if (a->GetSpecType(path) != b->GetSpecType(path)) {
+            same = false;
+
+            return;
+        }
+        std::vector<PXR_NS::TfToken> fields = a->ListFields(path);
+        std::vector<PXR_NS::TfToken> otherFields = b->ListFields(path);
+        if (fields.size() != otherFields.size()) {
+            same = false;
+
+            return;
+        }
+        std::sort(fields.begin(), fields.end());
+        std::sort(otherFields.begin(), otherFields.end());
+        if (fields != otherFields) {
+            same = false;
+
+            return;
+        }
+        for (const PXR_NS::TfToken& field : fields) {
+            if (a->GetField(path, field) != b->GetField(path, field)) {
+                same = false;
+
+                return;
+            }
+        }
+    });
+    if (!same) {
+        return false;
+    }
+    std::size_t otherSpecs = 0;
+    b->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&otherSpecs](const PXR_NS::SdfPath& /*path*/) {
+        ++otherSpecs;
+    });
+
+    return specs == otherSpecs;
+} // sameLayerContent
+
 SceneLinkIndex
 findLayerStackLinks(const PXR_NS::SdfLayerRefPtr& layer)
 {
@@ -2293,6 +2348,18 @@ setLayerOwner(const ScenePayload& payload,
     for (const SceneLayerEntry& entry : getLayers(payload)) {
         recordLayerOwner(registry, entry.layer, owner);
     }
+}
+
+void
+setLayerOwner(const PXR_NS::SdfLayerHandle& layer,
+              const NodePtr& owner)
+{
+    if (!layer || !owner) {
+        return;
+    }
+    LayerOwnerRegistry& registry = layerOwnerRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    recordLayerOwner(registry, layer, owner);
 }
 
 NodePtr
@@ -4284,6 +4351,7 @@ struct SceneLayerMemo::Implementation {
     std::list<Slot> slots;
     U64 authorCount = 0;
     NodeWPtr owner;
+    U64 lineage = 0;
 
     // The slot of context, moved first, or a new one there, evicting the least recently used.
     Slot& use(U64 context)
@@ -4302,6 +4370,26 @@ struct SceneLayerMemo::Implementation {
         }
 
         return slots.front();
+    }
+
+    // The entry context's evaluations last produced, else the most recent of any context's.
+    const SceneLayerEntry* previousEntry(U64 context) const
+    {
+        const SceneLayerEntry* found = nullptr;
+        for (const Slot& slot : slots) {
+            const std::shared_ptr<const ScenePayloadImpl>& impl = slot.output.getImpl();
+            if (!impl || !impl->top.layer) {
+                continue;
+            }
+            if (slot.context == context) {
+                return &impl->top;
+            }
+            if (!found) {
+                found = &impl->top;
+            }
+        }
+
+        return found;
     }
 };
 
@@ -4432,6 +4520,14 @@ SceneLayerMemo::produce(const Key& key,
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;
+    // Everything else the entry carries derives from the layer's content, and the previous layer
+    // needs the anonymous layers its own references name kept alive, not the new ones.
+    const SceneLayerEntry* previous = _imp->previousEntry(context);
+    if (previous && SceneOps::sameLayerContent(previous->layer, edit.layer)) {
+        entry = *previous;
+        entry.hash = layerHash;
+    }
+    entry.lineage = _imp->lineage;
     if (keyStillValid && !keyStillValid(key)) {
         // The layer is not what key describes, so it must not hash like one authored under it:
         // stack hashes key what downstream caches hold.
@@ -4469,6 +4565,19 @@ SceneLayerMemo::setOwner(const NodePtr& owner)
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     _imp->owner = owner;
+}
+
+void
+SceneLayerMemo::setLineage(bool lineage)
+{
+    static std::atomic<U64> lastLineage(0);
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    if (!lineage) {
+        _imp->lineage = 0;
+    } else if (_imp->lineage == 0) {
+        _imp->lineage = ++lastLineage;
+    }
 }
 
 U64

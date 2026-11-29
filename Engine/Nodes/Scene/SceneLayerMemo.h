@@ -44,7 +44,8 @@ struct SceneLayerEdit;
  * @brief The one layer a scene node owns, memoized. produce() re-uses the last layer while the key
  * and the upstream stack are unchanged, so an edit at the end of a chain re-authors one layer,
  * not one per node. Otherwise it authors a new layer: a layer already handed out is never
- * edited again, since consumers' stages may still hold it.
+ * edited again, since consumers' stages may still hold it. A new layer whose content is the
+ * previous one's is dropped for the previous one, so stages composing it see no swapped sublayer.
  *
  * Authoring is serialized per memo, so per node. Free of pxr types so NativeEffectBase can hold
  * one; implemented in SceneOps.cpp.
@@ -137,6 +138,12 @@ public:
 
     // The node produce() records as the author of its layer, for SceneOps::authoringNodeOf().
     void setOwner(const NodePtr& owner);
+
+    /**
+     * @brief Whether the layers produce() authors form one lineage (SceneLayerEntry::lineage), for
+     * a node edited often and a little at a time, such as an interactive transform.
+     **/
+    void setLineage(bool lineage);
 
     // How many layers produce() has authored.
     U64 getAuthorCount() const;

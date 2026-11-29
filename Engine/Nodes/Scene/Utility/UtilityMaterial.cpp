@@ -653,7 +653,8 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
         }
         utilityProfile::count(utilityProfile::Counter::MaterialSync);
         static_cast<UtilityRenderParam*>(renderParam)->scene()->countPrimSync();
-        // A stage resync, as a replaced layer brings, dirties every material whatever the layer authored.
+        // A replaced sublayer dirties every material it authors even when the new layer gives them
+        // the old values.
         // Handing the scene the same record again would bump its version and rebuild what the frames keep.
         if (_synced && sameResource(resource, _resource)) {
             utilityProfile::count(utilityProfile::Counter::MaterialSyncUnchanged);

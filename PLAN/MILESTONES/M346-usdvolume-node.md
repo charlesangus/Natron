@@ -33,12 +33,12 @@ A native `USDVolume` node that brings a `.vdb` file or sequence into the scene, 
 
 ## Phase 346.1: Node core
 
-- [ ] M346.P1.T1 — Add the USDVolume node with file, prim path and static single-file authoring
+- [x] M346.P1.T1 — Add the USDVolume node with file, prim path and static single-file authoring
   - files: `Engine/Nodes/Scene/USDVolume.h`, `Engine/Nodes/Scene/USDVolume.cpp`, `Engine/Nodes/Scene/USDVolume.reg.inc`, `Engine/CMakeLists.txt`, `Tests/Scene/USDVolume_Test.cpp`
   - approach: Follow `USDCube` for node structure and transform handling and `USDRead` for file resolution. Author `UsdVolVolume`, an `OpenVDBAsset` per grid via `VolumeFields` from M345 - VDB Rendering Fixes, `field:<name>` relationships, `fieldName`, `fieldDataType` and `vectorDataRoleHint`, and extent from the grid bounding boxes. Check `pxr/usd/usdVol` headers before settling attribute use, and see `.local/docs/solaris` and `.local/docs/usd` for how similar tools present it.
   - verify: The new test creates the node on a fixture and asserts the composed stage's prims, relationships, `fieldName` values and extent.
   - size: L
-- [ ] M346.P1.T2 — Per-grid toggles and Field Names
+- [x] M346.P1.T2 — Per-grid toggles and Field Names
   - files: `Engine/Nodes/Scene/USDVolume.cpp`, `Engine/Nodes/Scene/USDVolume.h`, `Tests/Scene/USDVolume_Test.cpp`
   - approach: On a file change, rebuild one row per grid: a toggle and a Field Name string defaulting to the grid's name. Reuse a dynamic knob mechanism already in the tree (`RenderSettingsKnobs` is the nearest example). Labels follow script names. Rows must serialize, restore on load and support undo without re-reading the file during load.
   - verify: Tests cover toggling a grid off, renaming a field, a file change keeping matching rows, and a project save and load restoring all of it.
@@ -46,12 +46,12 @@ A native `USDVolume` node that brings a `.vdb` file or sequence into the scene, 
 
 ## Phase 346.2: Sequences
 
-- [ ] M346.P2.T1 — Share Read's frame range logic
+- [x] M346.P2.T1 — Share Read's frame range logic
   - files: `Engine/Nodes/IO/NativeRead.cpp`, new shared helper under `Engine/Nodes/IO/`, `Tests/Native/`
   - approach: Extract the Before, After, offset and missing-frame mapping behind `kKnobBefore` and `kKnobAfter` into a helper taking a frame and a range and returning the file frame or a missing-frame outcome. `NativeRead` calls it with no behaviour change.
   - verify: Existing `NativeRead` tests pass unchanged, and a new unit test covers hold, loop, bounce, black and missing-frame outcomes.
   - size: M
-- [ ] M346.P2.T2 — Author volume sequences
+- [x] M346.P2.T2 — Author volume sequences
   - files: `Engine/Nodes/Scene/USDVolume.cpp`, `Engine/Nodes/Scene/USDVolume.h`, `Tests/Scene/USDVolume_Test.cpp`
   - approach: Accept `####` and `%04d` through Natron's sequence parsing, add Before, After and Frame Offset knobs from the shared helper, and author time-sampled `filePath` and extent. Outside the range, "black" means the prim is invisible at that time.
   - verify: Tests assert the time samples for each mode on the two-frame fixture, plus a missing-frame error.
@@ -77,3 +77,4 @@ A native `USDVolume` node that brings a `.vdb` file or sequence into the scene, 
 - 2026-11-05 — All grids bound automatically with per-grid toggles (user): works immediately, and renderers load only the grids their shaders use.
 - 2026-11-05 — Sequences match the `Read` node, through shared logic (user): familiar controls and one sequence behaviour across the app; a missing frame is visible rather than hidden.
 - 2026-11-05 — Per-grid Field Name added: needed so a file whose density grid has another name still reaches renderers expecting `density`.
+- 2026-11-29 — Phases 1-2 implemented (per-grid rows as dynamic knobs with a saved gridList; filePath/extent time-sampled only when they vary). P2.T1 needed no extraction: ReadTimeDomain/ReadTimeDomainKnobs already shared (NativeRead, GeoFile, DeepRead) and reused.

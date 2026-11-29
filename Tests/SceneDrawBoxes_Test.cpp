@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -110,10 +111,13 @@ openScene()
 
 std::unique_ptr<SceneDrawBoxes>
 boxesOver(const UsdStageRefPtr& stage,
-          const std::atomic<U64>* version = nullptr)
+          const std::atomic<U64>* version = nullptr,
+          const std::atomic<U64>* loadVersion = nullptr)
 {
     return std::unique_ptr<SceneDrawBoxes>(new SceneDrawBoxes(
-        [stage, version](const SceneDrawBoxes::StageRead& read) { read(stage, version ? version->load() : 0); },
+        [stage, version, loadVersion](const SceneDrawBoxes::StageRead& read) {
+            read(stage, version ? version->load() : 0, loadVersion ? loadVersion->load() : 0);
+        },
         std::function<bool()>(),
         std::function<void()>()));
 }
@@ -339,7 +343,7 @@ TEST(SceneDrawBoxes, AListFromRulesThatChangedDuringItsPassIsDropped)
                 changed.notify_all();
                 changed.wait(lock, [&]() { return released; });
             }
-            read(stage, 0);
+            read(stage, 0, 0);
         },
         std::function<bool()>(),
         [&]() {
@@ -389,7 +393,7 @@ TEST(SceneDrawBoxes, AWaitingWriterEndsTheHoldAfterEachRowAndTheRowsToComeShowAs
         [&](const SceneDrawBoxes::StageRead& read) {
             ++reads;
             writerWaiting = true;
-            read(stage, 0);
+            read(stage, 0, 0);
         },
         [&]() { return writerWaiting.exchange(false); },
         [&]() {
@@ -815,7 +819,8 @@ TEST(SceneDrawBoxes, ALoadAloneKeepsTheDrawnGenerationAndAnyOtherChangeMovesIt)
 {
     const UsdStageRefPtr stage = openCountScene();
     std::atomic<U64> version { 0 };
-    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage, &version);
+    std::atomic<U64> loadVersion { 0 };
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage, &version, &loadVersion);
 
     boxes->setCounting(true);
     const SceneDrawBoxes::UnitsPtr first = latestUnits(*boxes);
@@ -824,7 +829,7 @@ TEST(SceneDrawBoxes, ALoadAloneKeepsTheDrawnGenerationAndAnyOtherChangeMovesIt)
     EXPECT_EQ(first->drawnGeneration, drawn);
 
     for (U64 load = 1; load <= 4; ++load) {
-        version = load;
+        loadVersion = load;
         boxes->setStageVersion(0, load);
         const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
         ASSERT_NE(units, nullptr);
@@ -839,7 +844,7 @@ TEST(SceneDrawBoxes, ALoadAloneKeepsTheDrawnGenerationAndAnyOtherChangeMovesIt)
     boxes->setStageVersion(0, 4);
     EXPECT_EQ(boxes->getGeneration(), generation);
 
-    version = 5;
+    version = 1;
     boxes->setStageVersion(1, 4);
     const U64 edited = boxes->getDrawnGeneration();
     EXPECT_GT(edited, drawn);
@@ -970,6 +975,153 @@ TEST(SceneDrawBoxes, ALiveBudgetIsSolvedAgainWhenTheUnitsChangeAndACancelledOneI
 
     EXPECT_FALSE(boxes->waitForBudget(again->serial + 1, std::chrono::milliseconds(200)));
     EXPECT_EQ(boxes->getBudget(), again);
+}
+
+namespace {
+// A Cube beside a payload holding another, unloaded.
+struct PayloadScene {
+    SdfLayerRefPtr asset;
+    UsdStageRefPtr stage;
+};
+
+PayloadScene
+openPayloadScene()
+{
+    PayloadScene scene;
+    scene.asset = SdfLayer::CreateAnonymous(".usda");
+    EXPECT_TRUE(scene.asset->ImportFromString(R"(#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+def Xform "Asset"
+{
+    def Cube "Cube"
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+    }
+}
+)"));
+    SdfLayerRefPtr root = SdfLayer::CreateAnonymous(".usda");
+    const std::string payload = "@" + scene.asset->GetIdentifier() + "@";
+    EXPECT_TRUE(root->ImportFromString(std::string("#usda 1.0\n") + "def Xform \"City\" (\n    kind = \"group\"\n)\n{\n"
+                                                                    "    def Cube \"Other\"\n    {\n"
+                                                                    "        float3[] extent = [(-1, -1, -1), (1, 1, 1)]\n    }\n"
+                                                                    "    def Xform \"Hinted\" (\n        kind = \"component\"\n        payload = "
+                                       + payload + "\n    )\n    {\n"
+                                                   "        float3[] extentsHint = [(0, 0, 0), (2, 2, 2)]\n    }\n"
+                                                   "}\n"));
+    scene.stage = UsdStage::Open(root, UsdStage::LoadNone);
+
+    return scene;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, ALoadReadsOnlyTheUnitsItChangedAndDropsNoCount)
+{
+    const PayloadScene scene = openPayloadScene();
+    ASSERT_TRUE(scene.stage);
+    std::atomic<U64> version { 0 };
+    std::atomic<U64> loadVersion { 0 };
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(scene.stage, &version, &loadVersion);
+
+    boxes->setCounting(true);
+    SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(unitOf(units, "/City/Other"), nullptr);
+    ASSERT_NE(unitOf(units, "/City/Hinted"), nullptr);
+    const U64 computed = boxes->getUnitsComputed();
+    const U64 discarded = boxes->getCountsDiscarded();
+
+    scene.stage->Load(SdfPath("/City/Hinted"));
+    loadVersion = 1;
+    boxes->setStageVersion(0, 1);
+    units = latestUnits(*boxes);
+    const SceneDrawBoxes::Unit* cube = unitOf(units, "/City/Hinted/Cube");
+    ASSERT_NE(cube, nullptr);
+    EXPECT_EQ(cube->faces, 6u);
+    EXPECT_NE(unitOf(units, "/City/Other"), nullptr);
+    EXPECT_EQ(unitOf(units, "/City/Hinted"), nullptr);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed + 1);
+    EXPECT_EQ(boxes->getCountsDiscarded(), discarded);
+    EXPECT_EQ(units->contentGeneration, boxes->getContentGeneration());
+
+    // Unloaded again, the payload is the unit it was before the load.
+    scene.stage->Unload(SdfPath("/City/Hinted"));
+    loadVersion = 2;
+    boxes->setStageVersion(0, 2);
+    units = latestUnits(*boxes);
+    const SceneDrawBoxes::Unit* hinted = unitOf(units, "/City/Hinted");
+    ASSERT_NE(hinted, nullptr);
+    EXPECT_EQ(hinted->state, SceneViewBudget::eStateUnloaded);
+    EXPECT_EQ(hinted->faces, 0u);
+    EXPECT_EQ(unitOf(units, "/City/Hinted/Cube"), nullptr);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed + 1);
+
+    // An edit reads everything again.
+    version = 1;
+    boxes->setStageVersion(1, 2);
+    units = latestUnits(*boxes);
+    EXPECT_NE(unitOf(units, "/City/Other"), nullptr);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed + 3);
+}
+
+// While a pass counts what a load brought, a budget asked for is solved at once against the units
+// from before the load, and again with the load's units once the pass publishes them; loads during
+// the pass make it walk again rather than drop it.
+TEST(SceneDrawBoxes, ABudgetIsSolvedDuringAPassThatFollowsALoad)
+{
+    const PayloadScene scene = openPayloadScene();
+    ASSERT_TRUE(scene.stage);
+    std::atomic<U64> loadVersion { 0 };
+    std::atomic<bool> stall { false };
+    std::atomic<U64> stalledReads { 0 };
+    const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
+        [&](const SceneDrawBoxes::StageRead& read) {
+            if (stall) {
+                ++stalledReads;
+            }
+            read(scene.stage, 0, loadVersion.load());
+        },
+        [&]() { return stall.load(); },
+        std::function<void()>()));
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr before = latestUnits(*boxes);
+    ASSERT_NE(before, nullptr);
+    const U64 discarded = boxes->getCountsDiscarded();
+
+    stall = true;
+    scene.stage->Load(SdfPath("/City/Hinted"));
+    loadVersion = 1;
+    boxes->setStageVersion(0, 1);
+    const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
+    while ((stalledReads == 0) && (std::chrono::steady_clock::now() - waitStart < kWait)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GT(stalledReads.load(), 0u);
+
+    SceneViewBudget::Settings settings;
+    settings.countWholeScene = true;
+    const U64 serial = boxes->requestBudget(budgetCamera(), settings);
+    ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
+    const SceneDrawBoxes::BudgetPtr first = boxes->getBudget();
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->units, before);
+    EXPECT_EQ(boxes->getUnits(), before);
+    EXPECT_TRUE(first->requestedAt <= first->solveStartedAt);
+
+    // Another load before the pass ends.
+    loadVersion = 2;
+    boxes->setStageVersion(0, 2);
+    stall = false;
+
+    ASSERT_TRUE(boxes->waitForBudget(first->serial + 1, kWait));
+    const SceneDrawBoxes::BudgetPtr again = boxes->getBudget();
+    ASSERT_NE(again, nullptr);
+    ASSERT_NE(again->units, nullptr);
+    EXPECT_NE(unitOf(again->units, "/City/Hinted/Cube"), nullptr);
+    EXPECT_EQ(boxes->getCountsDiscarded(), discarded);
+    EXPECT_TRUE(boxes->waitForUnits(boxes->getGeneration(), kWait));
+    EXPECT_EQ(boxes->getUnits()->contentGeneration, boxes->getContentGeneration());
 }
 
 TEST(SceneDrawBoxes, DemotedInstancesTooSmallToSeeApartShareABudgetBox)

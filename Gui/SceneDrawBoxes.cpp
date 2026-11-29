@@ -380,6 +380,7 @@ SceneDrawBoxes::setRules(const SceneDrawFilter::Rules& rules)
         ++_generation;
         ++_drawnGeneration;
         ++_contentGeneration;
+        ++_editGeneration;
     }
     _changed.notify_all();
 }
@@ -412,6 +413,7 @@ SceneDrawBoxes::setStageVersion(U64 version,
         // before the load still stands for what is drawn.
         if (version != _stageVersion) {
             ++_drawnGeneration;
+            ++_editGeneration;
         }
         _stageVersion = version;
         _loadVersion = loadVersion;
@@ -434,6 +436,7 @@ SceneDrawBoxes::setCounting(bool counting)
         ++_drawnGeneration;
         if (!counting) {
             ++_contentGeneration;
+            ++_editGeneration;
             _units.reset();
         }
     }
@@ -468,6 +471,7 @@ SceneDrawBoxes::requestBudget(const Camera& camera,
         _budgetLive = true;
         _budgetCamera = camera;
         _budgetSettings = settings;
+        _budgetRequestedAt = std::chrono::steady_clock::now();
         _camera = camera;
         if (!_counting) {
             _counting = true;
@@ -525,7 +529,7 @@ SceneDrawBoxes::waitForBudget(U64 serial,
 bool
 SceneDrawBoxes::budgetDue() const
 {
-    return _budgetPending && _units && (_units->generation == _generation);
+    return _budgetPending && _units && (_units->drawnGeneration == _drawnGeneration);
 }
 
 void
@@ -543,6 +547,7 @@ SceneDrawBoxes::solveBudget()
         budget->camera = _budgetCamera;
         budget->settings = _budgetSettings;
         budget->units = _units;
+        budget->requestedAt = _budgetRequestedAt;
         previous = _budget;
     }
     // Hysteresis holds only against a result for the same settings and draw states: a unit a draw
@@ -554,6 +559,7 @@ SceneDrawBoxes::solveBudget()
         && (previous->settings.fractionDistance == budget->settings.fractionDistance)
         && (previous->settings.fractionPercent == budget->settings.fractionPercent);
     const std::chrono::steady_clock::time_point solveStart = std::chrono::steady_clock::now();
+    budget->solveStartedAt = solveStart;
     budget->result = SceneViewBudget::solve(budget->units->units, budget->camera, budget->settings,
                                             comparable ? previous->result : SceneViewBudget::Result());
     budget->filter = SceneDrawFilter::budgetFrom(budget->result, budget->units->units);
@@ -566,12 +572,20 @@ SceneDrawBoxes::solveBudget()
         return (serial != _budgetSerial) || _quit;
     };
     if (!buildBudgetBoxes(budget->result, budget->units->units, budget->camera, stale, &budget->budgetBoxSet)) {
+        if (!_quit) {
+            ++_solvesDiscarded;
+        }
+
         return;
     }
     budget->boxesMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boxesStart).count();
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if ((budget->serial != _budgetSerial) || _quit) {
+            if (!_quit) {
+                ++_solvesDiscarded;
+            }
+
             return;
         }
         _budget = budget;
@@ -590,6 +604,7 @@ SceneDrawBoxes::relist()
         ++_generation;
         ++_drawnGeneration;
         ++_contentGeneration;
+        ++_editGeneration;
     }
     _changed.notify_all();
 }
@@ -620,6 +635,12 @@ U64
 SceneDrawBoxes::getUnitsComputed() const
 {
     return _unitsComputed;
+}
+
+U64
+SceneDrawBoxes::getSolvesDiscarded() const
+{
+    return _solvesDiscarded;
 }
 
 U64
@@ -1099,6 +1120,9 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
         }
     }
     std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
+    ClusterCell lastCell;
+    std::size_t lastCellAt = 0;
+    bool lastCellValid = false;
     std::vector<GfVec3d> clusterMin;
     std::vector<GfVec3d> clusterMax;
     std::vector<std::vector<float>> groupRows;
@@ -1166,23 +1190,28 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
                     key.z = std::int64_t(std::floor(centre[2] / size));
                     const GfVec3d low = centre - GfVec3d(radius);
                     const GfVec3d high = centre + GfVec3d(radius);
-                    const auto made = cellOf.emplace(key, budgetBoxSet->clusters.size());
-                    if (made.second) {
-                        BudgetBoxCluster cluster;
-                        cluster.instancer = unit.path;
-                        cluster.prototype = instances.prototypes[prototype].path;
-                        cluster.instance = index;
-                        budgetBoxSet->clusters.push_back(cluster);
-                        clusterMin.push_back(low);
-                        clusterMax.push_back(high);
-                    } else {
-                        const std::size_t at = made.first->second;
-                        for (int axis = 0; axis < 3; ++axis) {
-                            clusterMin[at][axis] = (std::min)(clusterMin[at][axis], low[axis]);
-                            clusterMax[at][axis] = (std::max)(clusterMax[at][axis], high[axis]);
+                    // Instancers mostly list neighbours in a row, and tens of millions of lookups
+                    // would dominate the build.
+                    if (!lastCellValid || !(key == lastCell)) {
+                        const auto made = cellOf.emplace(key, budgetBoxSet->clusters.size());
+                        if (made.second) {
+                            BudgetBoxCluster cluster;
+                            cluster.instancer = unit.path;
+                            cluster.prototype = instances.prototypes[prototype].path;
+                            cluster.instance = index;
+                            budgetBoxSet->clusters.push_back(cluster);
+                            clusterMin.push_back(low);
+                            clusterMax.push_back(high);
                         }
+                        lastCell = key;
+                        lastCellAt = made.first->second;
+                        lastCellValid = true;
                     }
-                    ++budgetBoxSet->clusters[made.first->second].count;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        clusterMin[lastCellAt][axis] = (std::min)(clusterMin[lastCellAt][axis], low[axis]);
+                        clusterMax[lastCellAt][axis] = (std::max)(clusterMax[lastCellAt][axis], high[axis]);
+                    }
+                    ++budgetBoxSet->clusters[lastCellAt].count;
                     continue;
                 }
             }
@@ -1564,12 +1593,20 @@ SceneDrawBoxes::run()
 
                 return;
             }
+            if (budgetDue()) {
+                // Before a pass: the units it would bring differ by loads alone, which stay held back
+                // until the budget solved again with them in is applied.
+                lock.unlock();
+                solveBudget();
+                continue;
+            }
             if (_taken != _generation) {
                 request.rules = _rules;
                 request.time = _time;
                 request.generation = _generation;
                 request.contentGeneration = _contentGeneration;
                 request.drawnGeneration = _drawnGeneration;
+                request.editGeneration = _editGeneration;
                 request.counting = _counting;
                 _taken = _generation;
                 due = true;
@@ -1610,6 +1647,7 @@ SceneDrawBoxes::compute(const Request& request)
 void
 SceneDrawBoxes::syncStage(const UsdStageRefPtr& stage,
                           U64 version,
+                          U64 loadVersion,
                           double time)
 {
     if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion)) {
@@ -1618,7 +1656,11 @@ SceneDrawBoxes::syncStage(const UsdStageRefPtr& stage,
         _bboxCache.reset();
         _entriesStage = get_pointer(stage);
         _entriesVersion = version;
+    } else if (loadVersion != _entriesLoadVersion) {
+        _entries.clear();
+        _bboxCache.reset();
     }
+    _entriesLoadVersion = loadVersion;
     const UsdTimeCode at(time);
     if (!_bboxCache) {
         _bboxCache.reset(new UsdGeomBBoxCache(at, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true));
@@ -1627,9 +1669,63 @@ SceneDrawBoxes::syncStage(const UsdStageRefPtr& stage,
     }
 }
 
+namespace {
 bool
-SceneDrawBoxes::computeBoxes(const Request& request)
+unitLoaded(const UsdPrim& prim,
+           const SceneDrawBoxes::Unit& unit)
 {
+    if (!prim.IsLoaded()) {
+        return false;
+    }
+    if (unit.instances) {
+        const UsdStageWeakPtr stage = prim.GetStage();
+        for (const SceneDrawBoxes::Prototype& prototype : unit.instances->prototypes) {
+            const UsdPrim at = stage->GetPrimAtPath(prototype.path);
+            if (at && !at.IsLoaded()) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+} // anon namespace
+
+bool
+SceneDrawBoxes::unitEntryLoadStale(const UsdPrim& prim,
+                                   UnitEntry* entry) const
+{
+    if (entry->loadVersion == _entriesLoadVersion) {
+        return false;
+    }
+    if (unitLoaded(prim, entry->unit) != entry->loaded) {
+        return true;
+    }
+    entry->loadVersion = _entriesLoadVersion;
+
+    return false;
+}
+
+bool
+SceneDrawBoxes::followLoads(Request* request)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    if (_quit || (_editGeneration != request->editGeneration)) {
+        return false;
+    }
+    if (_drawnGeneration == request->drawnGeneration) {
+        request->generation = _generation;
+        request->contentGeneration = _contentGeneration;
+    }
+
+    return true;
+}
+
+bool
+SceneDrawBoxes::computeBoxes(const Request& taken)
+{
+    Request request = taken;
     std::vector<Box> boxes;
 
     if (!_lister && !boxesAnything(request.rules)) {
@@ -1651,7 +1747,7 @@ SceneDrawBoxes::computeBoxes(const Request& request)
     while (!done && !dropped && !_quit) {
         bool yielded = false;
         bool pendingDue = false;
-        _reader([&](const UsdStageRefPtr& stage, U64 version) {
+        _reader([&](const UsdStageRefPtr& stage, U64 version, U64 loadVersion) {
             if (!stage) {
                 rows.clear();
                 boxes.clear();
@@ -1659,10 +1755,15 @@ SceneDrawBoxes::computeBoxes(const Request& request)
 
                 return;
             }
-            if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion)) {
+            if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion) || (loadVersion != _entriesLoadVersion)) {
                 listed = false;
             }
-            syncStage(stage, version, request.time);
+            syncStage(stage, version, loadVersion, request.time);
+            if (!followLoads(&request)) {
+                dropped = true;
+
+                return;
+            }
             const UsdTimeCode time(request.time);
             if (!listed) {
                 rows = _lister ? _lister(stage, request.rules) : boxedRows(stage, request.rules);
@@ -1686,7 +1787,7 @@ SceneDrawBoxes::computeBoxes(const Request& request)
             };
             // Transforms cost far less than bounds, so every row has a marker before any bound.
             while (originNext < unseen.size()) {
-                if ((_contentGeneration != request.contentGeneration) || _quit) {
+                if ((_editGeneration != request.editGeneration) || _quit) {
                     dropped = true;
 
                     return;
@@ -1701,7 +1802,7 @@ SceneDrawBoxes::computeBoxes(const Request& request)
                 }
             }
             while (next < rows.size()) {
-                if ((_contentGeneration != request.contentGeneration) || _quit) {
+                if ((_editGeneration != request.editGeneration) || _quit) {
                     dropped = true;
 
                     return;
@@ -1745,8 +1846,9 @@ SceneDrawBoxes::computeBoxes(const Request& request)
         if (yielded) {
             // A shared_mutex taken again at once can keep a waiting writer out.
             do {
+                solveBudget();
                 std::this_thread::sleep_for(kPassGap);
-            } while (_shouldYield && _shouldYield() && !_quit && (_contentGeneration == request.contentGeneration));
+            } while (_shouldYield && _shouldYield() && !_quit && (_editGeneration == request.editGeneration));
         }
     }
     if (!done || dropped) {
@@ -1771,13 +1873,15 @@ SceneDrawBoxes::computeBoxes(const Request& request)
 } // SceneDrawBoxes::computeBoxes
 
 bool
-SceneDrawBoxes::countUnits(const Request& request)
+SceneDrawBoxes::countUnits(const Request& taken)
 {
+    Request request = taken;
     std::vector<Unit> units;
     std::unique_ptr<UsdPrimRange> range;
     UsdPrimRange::iterator next;
     const void* passStage = nullptr;
     U64 passVersion = 0;
+    U64 passLoadVersion = 0;
     bool started = false;
     bool done = false;
     bool dropped = false;
@@ -1787,26 +1891,32 @@ SceneDrawBoxes::countUnits(const Request& request)
     while (!done && !dropped && !_quit) {
         bool yielded = false;
         const std::chrono::steady_clock::time_point readStart = std::chrono::steady_clock::now();
-        _reader([&](const UsdStageRefPtr& stage, U64 version) {
+        _reader([&](const UsdStageRefPtr& stage, U64 version, U64 loadVersion) {
             if (!stage) {
                 units.clear();
                 done = true;
 
                 return;
             }
-            syncStage(stage, version, request.time);
-            if (!started || (get_pointer(stage) != passStage) || (version != passVersion)) {
-                // The walk so far was of another stage, or of this one before an edit.
+            syncStage(stage, version, loadVersion, request.time);
+            if (!started || (get_pointer(stage) != passStage) || (version != passVersion) || (loadVersion != passLoadVersion)) {
+                // The walk so far was of another stage, or of this one before an edit or load.
                 range.reset(new UsdPrimRange(UsdPrimRange::Stage(stage, rowPredicate())));
                 next = range->begin();
                 units.clear();
                 passStage = get_pointer(stage);
                 passVersion = version;
+                passLoadVersion = loadVersion;
                 started = true;
+            }
+            if (!followLoads(&request)) {
+                dropped = true;
+
+                return;
             }
             const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
             while (next != range->end()) {
-                if ((_contentGeneration != request.contentGeneration) || _quit) {
+                if ((_editGeneration != request.editGeneration) || _quit) {
                     dropped = true;
 
                     return;
@@ -1815,8 +1925,11 @@ SceneDrawBoxes::countUnits(const Request& request)
                 const UnitStepEnum step = unitStep(request.rules, prim, request.time);
                 if ((step == eUnitStepUnit) || (step == eUnitStepUnitPrune)) {
                     std::unordered_map<SdfPath, UnitEntry, SdfPath::Hash>::iterator found = _unitEntries.find(prim.GetPath());
-                    if ((found == _unitEntries.end()) || (found->second.varying && (found->second.time != request.time))) {
+                    if ((found == _unitEntries.end()) || (found->second.varying && (found->second.time != request.time))
+                        || unitEntryLoadStale(prim, &found->second)) {
                         found = _unitEntries.insert_or_assign(prim.GetPath(), computeUnit(prim, request.time)).first;
+                        found->second.loaded = unitLoaded(prim, found->second.unit);
+                        found->second.loadVersion = _entriesLoadVersion;
                         ++_unitsComputed;
                     }
                     units.push_back(found->second.unit);
@@ -1836,8 +1949,9 @@ SceneDrawBoxes::countUnits(const Request& request)
         readMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count();
         if (yielded) {
             do {
+                solveBudget();
                 std::this_thread::sleep_for(kPassGap);
-            } while (_shouldYield && _shouldYield() && !_quit && (_contentGeneration == request.contentGeneration));
+            } while (_shouldYield && _shouldYield() && !_quit && (_editGeneration == request.editGeneration));
         }
     }
     if (!done || dropped) {
@@ -1965,7 +2079,7 @@ SceneDrawBoxes::readInstances(const UsdGeomPointInstancer& instancer,
 
 bool
 SceneDrawBoxes::settleInstances(const Request& request,
-                                Unit* unit) const
+                                Unit* unit)
 {
     const Instances& instances = *unit->instances;
     const std::size_t size = instances.size();
@@ -1973,9 +2087,10 @@ SceneDrawBoxes::settleInstances(const Request& request,
     U64 faces = 0;
 
     for (std::size_t begin = 0; begin < size; begin += kInstanceChunk) {
-        if ((_contentGeneration != request.contentGeneration) || _quit) {
+        if ((_editGeneration != request.editGeneration) || _quit) {
             return false;
         }
+        solveBudget();
         const std::size_t end = (std::min)(begin + kInstanceChunk, size);
         for (std::size_t index = begin; index < end; ++index) {
             if (!instances.draws(index)) {
@@ -2038,7 +2153,7 @@ SceneDrawBoxes::publish(const Request& request,
 {
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        if (request.contentGeneration != _contentGeneration) {
+        if (request.editGeneration != _editGeneration) {
             return;
         }
         std::shared_ptr<List> list = std::make_shared<List>();
@@ -2065,7 +2180,7 @@ SceneDrawBoxes::publishUnits(const Request& request,
 {
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        if ((request.contentGeneration != _contentGeneration) || !_counting) {
+        if ((request.editGeneration != _editGeneration) || !_counting) {
             ++_countsDiscarded;
 
             return;

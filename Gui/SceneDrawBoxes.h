@@ -71,7 +71,9 @@ NATRON_NAMESPACE_ENTER
  * The stage is read under the caller's lock in short holds: one ends when shouldYield says a writer
  * is waiting or after a few milliseconds, since a write waits for every reader. A change of rules or
  * of the stage drops the list in progress, so a list never mixes two of them; a change of time alone
- * lets it finish, and the next list takes the new time, so playback still sees boxes.
+ * lets it finish, and the next list takes the new time, so playback still sees boxes. A load or
+ * unload alone drops nothing: the pass walks the stage again from the start, keeping what it read
+ * of the prims the load left as they were, and answers the latest request it saw the stage for.
  *
  * A list is published whole. One that needs more than a hold goes out once early, the rows still
  * to come keeping their old box or showing as pending markers. Rows whose bounds cannot vary keep
@@ -86,9 +88,10 @@ NATRON_NAMESPACE_ENTER
  * PointInstancer's arrays are read under the lock and its world bound and face count are taken from
  * them after the walk, off the lock, a chunk of instances at a time so a dropped pass stops soon.
  *
- * A budget, once asked for, is solved on the same thread against the units published for the
- * current request, and solved again with each new list of units until it is cancelled. A request or
- * a cancellation drops a solve still running: its result is never published.
+ * A budget, once asked for, is solved on the same thread against the latest units that differ from
+ * the current request by loads alone, and solved again with each new list of units until it is
+ * cancelled; it is solved between the holds of a pass, so it never waits for the pass to end. A
+ * request or a cancellation drops a solve still running: its result is never published.
  */
 class SceneDrawBoxes {
 public:
@@ -119,8 +122,9 @@ public:
     };
 
     using ListPtr = std::shared_ptr<const List>;
-    // A null stage means there is no scene. version changes with every edit of the stage.
-    using StageRead = std::function<void(const PXR_NS::UsdStageRefPtr& stage, U64 version)>;
+    // A null stage means there is no scene. loadVersion changes with every load or unload of the
+    // stage, version with every other edit.
+    using StageRead = std::function<void(const PXR_NS::UsdStageRefPtr& stage, U64 version, U64 loadVersion)>;
     // Calls read once, under the lock that keeps the stage from changing.
     using StageReader = std::function<void(const StageRead& read)>;
     // The rows to box on a stage under rules, called under the reader's lock.
@@ -217,6 +221,9 @@ public:
         // Of solve() with budgetFrom(), and of building budgetBoxSet.
         double solveMs = 0.;
         double boxesMs = 0.;
+        // Of the requestBudget() it answers, and of the start of its solve.
+        std::chrono::steady_clock::time_point requestedAt;
+        std::chrono::steady_clock::time_point solveStartedAt;
     };
 
     struct BudgetBoxHit {
@@ -274,6 +281,8 @@ public:
     U64 getCountsDiscarded() const;
     // The units read from the stage rather than taken from those kept of an earlier pass.
     U64 getUnitsComputed() const;
+    // The solves dropped once started, by a request or a cancellation since.
+    U64 getSolvesDiscarded() const;
 
     // The latest request.
     U64 getGeneration() const;
@@ -407,6 +416,8 @@ private:
         U64 generation = 0;
         U64 contentGeneration = 0;
         U64 drawnGeneration = 0;
+        // As contentGeneration, but for a load or unload alone.
+        U64 editGeneration = 0;
         bool counting = false;
     };
 
@@ -422,6 +433,10 @@ private:
         double time = 0.;
         // A PointInstancer whose bound and faces settleInstances() has still to take.
         bool settle = false;
+        // Whether the prim, and an instancer's prototypes, were loaded as of loadVersion: a load
+        // changes nothing else of a unit it leaves loaded or unloaded.
+        bool loaded = false;
+        U64 loadVersion = 0;
     };
 
     void run();
@@ -429,10 +444,19 @@ private:
     // False when the pass was dropped.
     bool computeBoxes(const Request& request);
     // Drops what was read of another stage, or of this one before an edit, and sets the bounds'
-    // time. Needs the stage read lock.
+    // time; a load or unload drops the boxes and bounds alone, as they may enclose what it changed.
+    // Needs the stage read lock.
     void syncStage(const PXR_NS::UsdStageRefPtr& stage,
                    U64 version,
+                   U64 loadVersion,
                    double time);
+    // Under the stage read lock, for a pass that reads the stage as it is now: false when an edit
+    // since request drops the pass; otherwise a request that differs from the latest by loads alone
+    // becomes the latest.
+    bool followLoads(Request* request);
+    // Whether the walk of a unit entry read before the latest load must read it again.
+    bool unitEntryLoadStale(const PXR_NS::UsdPrim& prim,
+                            UnitEntry* entry) const;
     Entry computeEntry(const PXR_NS::UsdPrim& prim,
                        double time);
     void publish(const Request& request,
@@ -446,10 +470,12 @@ private:
     void readInstances(const PXR_NS::UsdGeomPointInstancer& instancer,
                        double time,
                        UnitEntry* entry);
-    // Off the lock. False when the pass was dropped.
+    // Off the lock, solving a budget that falls due between chunks. False when the pass was
+    // dropped.
     bool settleInstances(const Request& request,
-                         Unit* unit) const;
-    // Whether a budget is due, under _mutex.
+                         Unit* unit);
+    // Whether a budget is due, under _mutex: requested, with units that differ from the current
+    // request by loads alone, which the filter holds back until a budget with them in is applied.
     bool budgetDue() const;
     void solveBudget();
     void publishUnits(const Request& request,
@@ -485,7 +511,9 @@ private:
     U64 _orderMade = 0;
     SceneDrawFilter::Order _order;
     std::atomic<U64> _contentGeneration { 0 };
+    std::atomic<U64> _editGeneration { 0 };
     std::atomic<U64> _countsDiscarded { 0 };
+    std::atomic<U64> _solvesDiscarded { 0 };
     std::atomic<U64> _unitsComputed { 0 };
     std::atomic<bool> _quit { false };
     ListPtr _list;
@@ -496,16 +524,18 @@ private:
     bool _budgetLive = false;
     Camera _budgetCamera;
     SceneViewBudget::Settings _budgetSettings;
+    std::chrono::steady_clock::time_point _budgetRequestedAt;
     BudgetPtr _budget;
 
     // The worker's own.
     std::unordered_map<PXR_NS::SdfPath, Entry, PXR_NS::SdfPath::Hash> _entries;
-    // Kept for every unit read since the stage's last edit or load, so that rules bringing back
-    // what others took away do not read it again.
+    // Kept for every unit read since the stage's last edit, so that rules bringing back what others
+    // took away, and loads elsewhere, do not read it again.
     std::unordered_map<PXR_NS::SdfPath, UnitEntry, PXR_NS::SdfPath::Hash> _unitEntries;
     std::unique_ptr<PXR_NS::UsdGeomBBoxCache> _bboxCache;
     const void* _entriesStage = nullptr;
     U64 _entriesVersion = 0;
+    U64 _entriesLoadVersion = 0;
 
     std::thread _thread;
 };

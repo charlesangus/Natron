@@ -1250,9 +1250,18 @@ struct SceneViewportRenderer::Implementation {
     // What the stats last recorded, on the render thread.
     bool recordedBudget = false;
     U64 budgetApplies = 0;
+    // Of the budget the render thread last refused, so each is counted once.
+    U64 refusedBudgetSerial = 0;
+    // From the end of the last apply until a frame renders with it, on the render thread.
+    bool budgetFrameOwed = false;
+    std::chrono::steady_clock::time_point budgetAppliedAt;
+    U64 budgetFramesRendered = 0;
     mutable std::mutex budgetMutex;
     // Under budgetMutex.
     SceneViewBudget::Camera frameCamera;
+    // When frameCamera last changed, and how many frames had rendered by then.
+    std::chrono::steady_clock::time_point frameCameraAt;
+    U64 frameCameraFrames = 0;
     SceneViewportRenderer::BudgetStats budgetStats;
     std::atomic<unsigned long long> frameCameraSerial { 0 };
     GLuint budgetBoxProgram = 0;
@@ -4177,18 +4186,7 @@ struct SceneViewportRenderer::Implementation {
         const SceneDrawBoxes::BudgetPtr budget = currentBudget();
 
         return budget && (budgetBoxes != SceneViewportRenderer::eBudgetBoxesOff)
-            && !budget->budgetBoxSet.empty() && standsForDrawn(budget);
-    }
-
-    // A budget solved before loads still stands for what Hydra draws while the filter holds back
-    // what they bring, so its boxes stay instead of going out and back in at every load chunk.
-    bool standsForDrawn(const SceneDrawBoxes::BudgetPtr& budget) const
-    {
-        if (solvedForCurrentUnits(budget)) {
-            return true;
-        }
-
-        return budgetHolding && budget && budget->units && boxes && (budget->units->drawnGeneration == boxes->getDrawnGeneration());
+            && !budget->budgetBoxSet.empty() && solvedForCurrentUnits(budget);
     }
 
     // Needs stageMutex. A frame from another camera holds the budget as it is until the next
@@ -4205,6 +4203,8 @@ struct SceneViewportRenderer::Implementation {
                 return;
             }
             frameCamera = camera;
+            frameCameraAt = std::chrono::steady_clock::now();
+            frameCameraFrames = budgetFramesRendered;
         }
         ++frameCameraSerial;
         if (boxes) {
@@ -4232,11 +4232,76 @@ struct SceneViewportRenderer::Implementation {
         return (budget != currentBudget()) && (!budget || solvedForCurrentUnits(budget));
     }
 
-    // A draw state change, load or stage edit since the solve makes the budget's units another
-    // scene's: its boxes may stand for what is hidden now, its masks for other instances.
+    // A draw state change, time change or stage edit since the solve makes the budget's units another
+    // scene's: its boxes may stand for what is hidden now, its masks for other instances. Loads do
+    // not: what they bring is held back while a budget is in place, and a budget solved without it
+    // in decides what is drawn of everything else, so waiting for a count that a long load keeps
+    // restarting would leave the scene without one.
     bool solvedForCurrentUnits(const SceneDrawBoxes::BudgetPtr& budget) const
     {
-        return budget && budget->units && boxes && (budget->units->generation == boxes->getGeneration());
+        return budget && budget->units && boxes && (budget->units->drawnGeneration == boxes->getDrawnGeneration());
+    }
+
+    // On the render thread, once budget is applied: where the time from the camera's stop to it went.
+    void noteBudgetApplied(const SceneDrawBoxes::Budget& budget,
+                           std::chrono::steady_clock::time_point applyStart)
+    {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        budgetFrameOwed = true;
+        budgetAppliedAt = now;
+        double stopToSolveMs = 0.;
+        {
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            // A camera that moved after the request makes it another stop's.
+            const bool stopped = (frameCameraAt != std::chrono::steady_clock::time_point()) && (frameCameraAt <= budget.requestedAt);
+            stopToSolveMs = stopped ? msBetween(frameCameraAt, budget.solveStartedAt) : -1.;
+            budgetStats.stopToSolveMs = stopToSolveMs;
+            budgetStats.requestToSolveMs = msBetween(budget.requestedAt, budget.solveStartedAt);
+            budgetStats.applyMs = msBetween(applyStart, now);
+            budgetStats.solveToApplyMs = msBetween(budget.solveStartedAt, now);
+            budgetStats.firstFrameMs = -1.;
+            budgetStats.stopToFrameMs = -1.;
+        }
+        if (drawTiming) {
+            if (stopToSolveMs >= 0.) {
+                noteSpan("budgetStopToSolve", stopToSolveMs);
+            }
+            noteSpan("budgetSolve", budget.solveMs);
+            noteSpan("budgetBoxes", budget.boxesMs);
+        }
+    }
+
+    static double msBetween(std::chrono::steady_clock::time_point from,
+                            std::chrono::steady_clock::time_point to)
+    {
+        return (from == std::chrono::steady_clock::time_point()) ? -1. : std::chrono::duration<double, std::milli>(to - from).count();
+    }
+
+    // On the render thread, after the render calls of a frame.
+    void noteBudgetFrameRendered()
+    {
+        ++budgetFramesRendered;
+        if (!budgetFrameOwed) {
+            return;
+        }
+        budgetFrameOwed = false;
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        double firstFrameMs = 0.;
+        double stopToFrameMs = 0.;
+        {
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            firstFrameMs = msBetween(budgetAppliedAt, now);
+            stopToFrameMs = msBetween(frameCameraAt, now);
+            budgetStats.firstFrameMs = firstFrameMs;
+            budgetStats.stopToFrameMs = stopToFrameMs;
+            budgetStats.stopToFrameFrames = budgetFramesRendered - frameCameraFrames;
+        }
+        if (drawTiming) {
+            noteSpan("budgetFirstFrame", firstFrameMs);
+            if (stopToFrameMs >= 0.) {
+                noteSpan("budgetStopToFrame", stopToFrameMs);
+            }
+        }
     }
 
     SceneDrawBoxes::BudgetPtr currentBudget() const
@@ -4487,14 +4552,25 @@ struct SceneViewportRenderer::Implementation {
             // The worker solves again for the units now; until then what is applied holds, the
             // draw states winning over it in the filter.
             if (budget && !solvedForCurrentUnits(budget)) {
+                if (budget->serial != refusedBudgetSerial) {
+                    refusedBudgetSerial = budget->serial;
+                    std::lock_guard<std::mutex> lock(budgetMutex);
+                    ++budgetStats.solvesRefused;
+                }
                 budget = appliedBudget;
             }
             if (budget != appliedBudget) {
-                const Span span(this, "budgetApply");
-                filter->applyBudget(budget ? budget->filter : SceneDrawFilter::Budget());
+                const std::chrono::steady_clock::time_point applyStart = std::chrono::steady_clock::now();
+                {
+                    const Span span(this, "budgetApply");
+                    filter->applyBudget(budget ? budget->filter : SceneDrawFilter::Budget());
+                }
                 setAppliedBudget(budget);
                 ++budgetApplies;
                 changed = true;
+                if (budget) {
+                    noteBudgetApplied(*budget, applyStart);
+                }
             }
             const Span span(this, "budgetHolds");
             changed = serviceBudgetHolds(filter) || changed;
@@ -5320,7 +5396,7 @@ SceneViewportRenderer::SceneViewportRenderer()
         {
             std::shared_lock<std::shared_mutex> lock = imp->lockShared();
             const bool shown = imp->shown && imp->sceneStage && imp->sceneStage->isValid();
-            read(shown ? imp->sceneStage->getStage() : UsdStageRefPtr(), imp->stageEditCount + imp->stageLoadEditCount);
+            read(shown ? imp->sceneStage->getStage() : UsdStageRefPtr(), imp->stageEditCount, imp->stageLoadEditCount);
         }
         if (imp->exclusiveOwed.exchange(false) && imp->readEnded) {
             imp->readEnded();
@@ -5883,6 +5959,7 @@ SceneViewportRenderer::getBudgetStats() const
     const unsigned long long discarded = _imp->boxes ? _imp->boxes->getCountsDiscarded() : 0;
     const SceneDrawBoxes::UnitsPtr units = _imp->boxes ? _imp->boxes->getUnits() : SceneDrawBoxes::UnitsPtr();
     const unsigned long long computed = _imp->boxes ? _imp->boxes->getUnitsComputed() : 0;
+    const unsigned long long solvesDiscarded = _imp->boxes ? _imp->boxes->getSolvesDiscarded() : 0;
     std::lock_guard<std::mutex> lock(_imp->budgetMutex);
     BudgetStats stats = _imp->budgetStats;
     stats.solved = solved ? solved->serial : 0;
@@ -5890,6 +5967,7 @@ SceneViewportRenderer::getBudgetStats() const
     stats.countMs = units ? units->countMs : 0.;
     stats.countReadMs = units ? units->countReadMs : 0.;
     stats.unitsComputed = computed;
+    stats.solvesDiscarded = solvesDiscarded;
     stats.solveMs = solved ? solved->solveMs : 0.;
     stats.boxesMs = solved ? solved->boxesMs : 0.;
 
@@ -6171,6 +6249,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     if (passes == 0) {
         return false;
     }
+    _imp->noteBudgetFrameRendered();
     converged = converged && !_imp->drawFilling;
     _imp->noteAovs(converged, frame.width, frame.height, frame.frustum, frame.params);
     _imp->sceneLit = frame.params.enableSceneLights;
@@ -7790,6 +7869,9 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
             }
         }
         _imp->lastFramePasses = passes;
+        if (passes != 0) {
+            _imp->noteBudgetFrameRendered();
+        }
         _imp->paceTextures();
         _imp->texturesOwed = StormTextureBudget::texturesPending(_imp->engineInstanceId);
         converged = converged && !_imp->texturesOwed && !_imp->drawFilling;
@@ -14675,6 +14757,15 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("unitsComputed")] = QVariant::fromValue<qulonglong>(stats.unitsComputed);
     published[QString::fromUtf8("solveMs")] = stats.solveMs;
     published[QString::fromUtf8("boxesMs")] = stats.boxesMs;
+    published[QString::fromUtf8("solvesDiscarded")] = QVariant::fromValue<qulonglong>(stats.solvesDiscarded);
+    published[QString::fromUtf8("solvesRefused")] = QVariant::fromValue<qulonglong>(stats.solvesRefused);
+    published[QString::fromUtf8("stopToSolveMs")] = stats.stopToSolveMs;
+    published[QString::fromUtf8("requestToSolveMs")] = stats.requestToSolveMs;
+    published[QString::fromUtf8("solveToApplyMs")] = stats.solveToApplyMs;
+    published[QString::fromUtf8("applyMs")] = stats.applyMs;
+    published[QString::fromUtf8("firstFrameMs")] = stats.firstFrameMs;
+    published[QString::fromUtf8("stopToFrameMs")] = stats.stopToFrameMs;
+    published[QString::fromUtf8("stopToFrameFrames")] = QVariant::fromValue<qulonglong>(stats.stopToFrameFrames);
     QVariantMap spans;
     for (const std::pair<const std::string, SceneViewportRenderer::BudgetStats::Span>& span : stats.spans) {
         QVariantMap entry;

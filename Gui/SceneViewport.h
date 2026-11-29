@@ -1156,6 +1156,22 @@ public:
         // Of the latest budget the worker solved: its solve, and the building of its boxes.
         double solveMs = 0.;
         double boxesMs = 0.;
+        // The solves the worker dropped once started, as the camera moved again, and the budgets it
+        // published that the render thread would not apply, their units counted before a later draw
+        // state, time or edit.
+        unsigned long long solvesDiscarded = 0;
+        unsigned long long solvesRefused = 0;
+        // Of the latest budget applied, in ms, -1 for unknown: from the camera's last move to the
+        // start of the solve, and from the request to it; from the start of the solve to the end of
+        // the apply, and the apply alone; from the apply, and from the camera's last move, to the end
+        // of the first frame rendered with it, and the frames rendered from the move to that one.
+        double stopToSolveMs = -1.;
+        double requestToSolveMs = -1.;
+        double solveToApplyMs = -1.;
+        double applyMs = -1.;
+        double firstFrameMs = -1.;
+        double stopToFrameMs = -1.;
+        unsigned long long stopToFrameFrames = 0;
         // Only while NATRON_DRAW_STATE_TIMING is 1: by name, the render thread's work on draw
         // states and the budget, as SceneDrawTiming records it.
         struct Span {

@@ -63,6 +63,9 @@ INSTANCE_FACES = INSTANCE_CELLS * INSTANCE_CELLS
 TOTAL_FACES = GRID * GRID * MESH_FACES + INSTANCES * INSTANCE_FACES
 DEFAULT_LIMIT = 20000000
 DEFAULT_LOAD_LIMIT = 200000000
+# The frames from the camera's last move to the first drawn with the budget solved for its stop: the
+# move's own, any the renderer takes to converge, and the budget's.
+STOP_FRAMES = 10
 # Every unit is a 2 x 2 plane; its bounds reach this far from its centre.
 UNIT_RADIUS = math.sqrt(2.0)
 INSTANCER = "/World/Inst"
@@ -718,6 +721,7 @@ try:
 
         section("camera moves")
         yield from resolve("Polygon Limit %d" % limit, set_knob("polygonLimit", limit))
+        refused = int(budget().get("solvesRefused", 0))
         held = int(budget().get("serial", 0))
         changed_mid_move = False
         for _ in range(12):
@@ -729,6 +733,17 @@ try:
         check(budget().get("idlePending") is True, "a solve waits for the camera to rest")
         ok = yield ("until", lambda: int(budget().get("serial", 0)) > held and solved(), POLL_TIMEOUT_S)
         check(ok, "a new budget is applied once the camera rests (%r -> %r)" % (held, budget().get("serial")))
+        ok = yield ("until", lambda: float(budget().get("firstFrameMs", -1.0)) >= 0.0, POLL_TIMEOUT_S)
+        b = budget()
+        latency = dict((k, b.get(k)) for k in ("stopToSolveMs", "requestToSolveMs", "solveToApplyMs", "applyMs",
+                                               "firstFrameMs", "stopToFrameMs", "stopToFrameFrames"))
+        report("NOTE budget after a stop: %r, %r solves discarded" % (latency, b.get("solvesDiscarded")))
+        check(ok and 0 < int(b.get("stopToFrameFrames", 0)) <= STOP_FRAMES,
+              "the budget is drawn within %d frames of the camera's stop (%r)" % (STOP_FRAMES, latency))
+        check(float(b.get("stopToSolveMs", -1.0)) >= 0.0 and float(b.get("stopToFrameMs", -1.0)) >= float(b.get("stopToSolveMs", -1.0)),
+              "the time from the stop to the solve and to its first frame is known (%r)" % latency)
+        check(int(b.get("solvesRefused", 0)) == refused,
+              "no budget solved after the stop is refused (%d -> %r)" % (refused, b.get("solvesRefused")))
 
         section("menu")
 

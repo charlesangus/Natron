@@ -149,7 +149,8 @@ public:
 
     /**
      * @brief A read-only summary for scripts: node, output, pointCount, arrowCount, holdCount,
-     * selectedPin, fetching, space, axes, a camera key, the viewport rect, and per pin its id, its
+     * selectedPin, fetching, space, axes, a camera key, the camera's eye, pivot and up (lightness)
+     * axis in warp space, the viewport rect, and per pin its id, its
      * falloff and the widget positions (logical pixels) of its source, target and, when selected,
      * its axis handle ends and its falloff handle (Gaussian kernel only).
      **/

@@ -7,8 +7,9 @@ and redo puts it back.
 
 A Constant feeds a ColorWarp feeding the viewer, with the ColorWarp's settings panel open. One pin
 is added with a viewer click and two through the pins parameter's Python API. The first is pushed
-with Ctrl+E over the pin list and a C stroke, which has to change the viewer's colour; the second is
-dragged in the viewer; the third is selected and deleted with Delete. The first is then stepped
+with Ctrl+E over the pin list and a C stroke, which has to change the viewer's colour, then pressed
+off its centre in the viewer without moving, which has to leave it, and dragged by a known amount,
+which it has to follow; the third is selected and deleted with Delete. The first is then stepped
 through in the global mode, its strength and falloff stroked, and last it is removed with a
 right-click, while a right-click away from every pin still opens the viewer's menu. Saves a
 screenshot of every step.
@@ -35,13 +36,14 @@ STROKE_MS = 300
 POINTER_SETTLE_MS = 300
 DRAG_STEPS = 12
 DRAG_BY = (120, -60)  # viewer pixels: right and up
+GRAB_OFF = (6, 5)  # viewer pixels from the pin's centre, inside its swatch
 INPUT_RGB = (0.45, 0.25, 0.15)
 
 try:
     import faulthandler
 
     import NatronEngine
-    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer, Q_RETURN_ARG
     from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QMouseEvent, QWheelEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QMenu, QTreeWidget
@@ -399,12 +401,21 @@ try:
         gt.section("drag-in-viewer")
         start_pos = position_of(pins, 0)
         gl = visible_viewer()
-        send_mouse(gl, QEvent.MouseButtonPress, centre, Qt.LeftButton, Qt.LeftButton)
+        grab = QPointF(centre) + QPointF(*GRAB_OFF)
+        send_mouse(gl, QEvent.MouseButtonPress, grab, Qt.LeftButton, Qt.LeftButton)
+        send_mouse(gl, QEvent.MouseMove, grab, Qt.NoButton, Qt.LeftButton)
+        send_mouse(gl, QEvent.MouseButtonRelease, grab, Qt.LeftButton, Qt.NoButton)
+        yield ("sleep", RENDER_MS)
+        check(position_of(pins, 0) == start_pos,
+              "a press off the pin's centre without a drag leaves the pin where it was (%r -> %r)"
+              % (start_pos, position_of(pins, 0)))
+        factor = float(QMetaObject.invokeMethod(gl, "viewProjection", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"))[2])
+        send_mouse(gl, QEvent.MouseButtonPress, grab, Qt.LeftButton, Qt.LeftButton)
         for i in range(1, DRAG_STEPS + 1):
             f = i / float(DRAG_STEPS)
-            send_mouse(gl, QEvent.MouseMove, QPointF(centre) + QPointF(DRAG_BY[0] * f, DRAG_BY[1] * f),
+            send_mouse(gl, QEvent.MouseMove, grab + QPointF(DRAG_BY[0] * f, DRAG_BY[1] * f),
                        Qt.NoButton, Qt.LeftButton)
-        send_mouse(gl, QEvent.MouseButtonRelease, centre + QPoint(*DRAG_BY), Qt.LeftButton, Qt.NoButton)
+        send_mouse(gl, QEvent.MouseButtonRelease, grab + QPointF(*DRAG_BY), Qt.LeftButton, Qt.NoButton)
         # Drag samples land asynchronously; the move is recorded once the last one has.
         yield ("until", lambda: position_of(pins, 0) != start_pos, POLL_TIMEOUT_S)
         yield ("sleep", RENDER_MS)
@@ -412,6 +423,10 @@ try:
         check(pins.getPinCount() == 3, "a drag on a pin adds none (%d pins)" % pins.getPinCount())
         check(end_pos[0] > start_pos[0] and end_pos[1] > start_pos[1],
               "the drag moved the pin up and right (%r -> %r)" % (start_pos, end_pos))
+        # Viewer y grows downwards, canonical y upwards.
+        want = (start_pos[0] + DRAG_BY[0] / factor, start_pos[1] - DRAG_BY[1] / factor)
+        check(near(end_pos, want, 2.0 / factor),
+              "the pin moves by the drag, not to the grab point (%r, want %r)" % (end_pos, want))
         check(target_of(pins, 0) == pushed, "on a flat input the moved pin keeps its target (%r)" % (target_of(pins, 0),))
         gt.shot("m458-dragged.png")
         undo_redo(False)

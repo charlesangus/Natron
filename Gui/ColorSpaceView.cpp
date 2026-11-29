@@ -85,7 +85,9 @@ constexpr double kFieldOfViewDegrees = 35.;
 constexpr double kPickRadius = 8.;
 constexpr double kDefaultYaw = 0.7;
 constexpr double kDefaultPitch = 0.35;
-constexpr double kMaxPitch = 1.55;
+constexpr double kMaxPitch = 89. * M_PI / 180.;
+// The 3D viewer's tumble rate, 0.4 degrees per pixel.
+constexpr double kTumbleRadiansPerPixel = 0.4 * M_PI / 180.;
 constexpr double kHandleShare = 0.18;
 // How often edits upstream of the cloud are looked for; a burst of them within it costs one fetch.
 constexpr int kEditPollMs = 150;
@@ -560,9 +562,12 @@ struct ColorSpaceView::Implementation {
     QPointF lastPos;
     int dragPinId = 0;
     int dragAxis = -1;
-    QPointF grabOffset;
-    double grabDepth = 0.;
+    // The dragged point when the drag began, and where the press ray met its drag plane or line, so
+    // that motion moves it by the pointer's travel rather than snapping it under the pointer.
     QVector3D grabStart;
+    QVector3D grabAnchor;
+    double grabAlong = 0.;
+    double grabFalloff = 0.;
     std::optional<ColorWarpPinSet> dragBefore;
 
     Implementation(QWidget* widget,
@@ -766,6 +771,47 @@ struct ColorSpaceView::Implementation {
         }
 
         return p.toVector3D();
+    }
+
+    // The parameter s of the point origin + s * axis closest to the pointer ray at pos.
+    bool lineParamAt(const QMatrix4x4& m,
+                     const QPointF& pos,
+                     const QVector3D& origin,
+                     const QVector3D& axis,
+                     double* s) const
+    {
+        const QVector3D nearP = unproject(m, pos, -1.);
+        const QVector3D d = unproject(m, pos, 1.) - nearP;
+        const QVector3D w0 = origin - nearP;
+        const double a = QVector3D::dotProduct(axis, axis);
+        const double b = QVector3D::dotProduct(axis, d);
+        const double c = QVector3D::dotProduct(d, d);
+        const double denom = a * c - b * b;
+        if (!(std::fabs(denom) > 1e-12 * a * c)) {
+            return false;
+        }
+        *s = (b * QVector3D::dotProduct(d, w0) - c * QVector3D::dotProduct(axis, w0)) / denom;
+
+        return std::isfinite(*s);
+    }
+
+    // Where the pointer ray at pos crosses the plane through origin that faces the camera.
+    bool viewPlanePointAt(const QMatrix4x4& m,
+                          const QPointF& pos,
+                          const QVector3D& origin,
+                          QVector3D* out) const
+    {
+        const QVector3D normal = (target - eye()).normalized();
+        const QVector3D nearP = unproject(m, pos, -1.);
+        const QVector3D d = unproject(m, pos, 1.) - nearP;
+        const double denom = QVector3D::dotProduct(normal, d);
+        if (!(std::fabs(denom) > 1e-12)) {
+            return false;
+        }
+        const double t = QVector3D::dotProduct(normal, origin - nearP) / denom;
+        *out = nearP + (float)t * d;
+
+        return std::isfinite(out->x()) && std::isfinite(out->y()) && std::isfinite(out->z());
     }
 
     std::vector<Pin> pins() const
@@ -1197,25 +1243,21 @@ struct ColorSpaceView::Implementation {
             return;
         }
         const QMatrix4x4 m = mvp();
-        const QPointF aim = pos - grabOffset;
         QVector3D warp;
         if (dragAxis < 0) {
-            warp = unproject(m, aim, grabDepth);
-        } else {
-            const QVector3D nearP = unproject(m, aim, -1.);
-            const QVector3D farP = unproject(m, aim, 1.);
-            const QVector3D d = farP - nearP;
-            QVector3D a(0.f, 0.f, 0.f);
-            a[dragAxis] = 1.f;
-            const QVector3D w0 = grabStart - nearP;
-            const double b = QVector3D::dotProduct(a, d);
-            const double c = QVector3D::dotProduct(d, d);
-            const double denom = c - b * b;
-            if (std::fabs(denom) < 1e-12) {
+            QVector3D p;
+            if (!viewPlanePointAt(m, pos, grabStart, &p)) {
                 return;
             }
-            const double s = (b * QVector3D::dotProduct(d, w0) - c * QVector3D::dotProduct(a, w0)) / denom;
-            warp = grabStart + (float)s * a;
+            warp = grabStart + (p - grabAnchor);
+        } else {
+            QVector3D a(0.f, 0.f, 0.f);
+            a[dragAxis] = 1.f;
+            double s;
+            if (!lineParamAt(m, pos, grabStart, a, &s)) {
+                return;
+            }
+            warp = grabStart + (float)(s - grabAlong) * a;
         }
         const double w[3] = { warp.x(), warp.y(), warp.z() };
         double rgb[3];
@@ -1241,26 +1283,17 @@ struct ColorSpaceView::Implementation {
         if (!knob || !dragBefore) {
             return;
         }
-        const QMatrix4x4 m = mvp();
-        const QVector3D nearP = unproject(m, pos - grabOffset, -1.);
-        const QVector3D farP = unproject(m, pos - grabOffset, 1.);
-        const QVector3D d = farP - nearP;
-        const QVector3D a = falloffDir;
-        const QVector3D w0 = grabStart - nearP;
-        const double b = QVector3D::dotProduct(a, d);
-        const double c = QVector3D::dotProduct(d, d);
-        const double denom = c - b * b;
         const double scale = colorWarpFalloffScale(space());
-        if ((std::fabs(denom) < 1e-12) || !(scale > 0.)) {
+        double t;
+        if (!(scale > 0.) || !lineParamAt(mvp(), pos, grabStart, falloffDir, &t)) {
             return;
         }
-        const double t = (b * QVector3D::dotProduct(d, w0) - c * QVector3D::dotProduct(a, w0)) / denom;
         ColorWarpPinSet set = *dragBefore;
         const int index = set.indexOf(dragPinId);
         if (index < 0) {
             return;
         }
-        set.pins[index].falloff.set(currentTime(), colorWarpClampPinFalloff(std::fabs(t) / scale));
+        set.pins[index].falloff.set(currentTime(), colorWarpClampPinFalloff(grabFalloff + (t - grabAlong) / scale));
         knob->setPinSet(set);
     }
 
@@ -1819,12 +1852,14 @@ ColorSpaceView::mousePress(QMouseEvent* e)
                 if (part == 5) {
                     for (const Implementation::Pin& p : _imp->pins()) {
                         QVector3D at, dir;
-                        if ((p.id == pinId) && _imp->falloffHandle(p, &at, &dir)) {
+                        double along;
+                        if ((p.id == pinId) && _imp->falloffHandle(p, &at, &dir) && _imp->lineParamAt(_imp->mvp(), pos, toVec(p.source), dir, &along)) {
                             _imp->drag = Implementation::eDragFalloff;
                             _imp->dragPinId = pinId;
                             _imp->grabStart = toVec(p.source);
                             _imp->falloffDir = dir;
-                            _imp->grabOffset = pos - _imp->screenOf(_imp->mvp(), at);
+                            _imp->grabAlong = along;
+                            _imp->grabFalloff = p.falloff;
                             _imp->dragBefore = knob->getPinSet();
                             break;
                         }
@@ -1834,30 +1869,22 @@ ColorSpaceView::mousePress(QMouseEvent* e)
                         if (p.id == pinId) {
                             const QMatrix4x4 m = _imp->mvp();
                             const QVector3D t = toVec(p.target);
-                            const QVector3D screen = _imp->toScreen(m, t);
-                            _imp->drag = Implementation::eDragTarget;
-                            _imp->dragPinId = pinId;
-                            _imp->dragAxis = (part >= 2) ? (part - 2) : -1;
-                            _imp->grabStart = t;
-                            _imp->grabDepth = screen.z();
-                            _imp->grabOffset = (part == 0) ? (pos - QPointF(screen.x(), screen.y())) : QPointF(0., 0.);
-                            if (part >= 2) {
-                                // A handle grabbed away from the target keeps its offset along the axis.
-                                const QVector3D nearP = _imp->unproject(m, pos, -1.);
-                                const QVector3D farP = _imp->unproject(m, pos, 1.);
-                                const QVector3D d = farP - nearP;
+                            const int axis = (part >= 2) ? (part - 2) : -1;
+                            bool grabbed;
+                            if (axis < 0) {
+                                grabbed = _imp->viewPlanePointAt(m, pos, t, &_imp->grabAnchor);
+                            } else {
                                 QVector3D a(0.f, 0.f, 0.f);
-                                a[_imp->dragAxis] = 1.f;
-                                const QVector3D w0 = t - nearP;
-                                const double b = QVector3D::dotProduct(a, d);
-                                const double c = QVector3D::dotProduct(d, d);
-                                const double denom = c - b * b;
-                                if (std::fabs(denom) > 1e-12) {
-                                    const double s = (b * QVector3D::dotProduct(d, w0) - c * QVector3D::dotProduct(a, w0)) / denom;
-                                    _imp->grabStart = t - (float)s * a;
-                                }
+                                a[axis] = 1.f;
+                                grabbed = _imp->lineParamAt(m, pos, t, a, &_imp->grabAlong);
                             }
-                            _imp->dragBefore = knob->getPinSet();
+                            if (grabbed) {
+                                _imp->drag = Implementation::eDragTarget;
+                                _imp->dragPinId = pinId;
+                                _imp->dragAxis = axis;
+                                _imp->grabStart = t;
+                                _imp->dragBefore = knob->getPinSet();
+                            }
                             break;
                         }
                     }
@@ -1883,8 +1910,10 @@ ColorSpaceView::mouseMove(QMouseEvent* e)
 
         return false;
     case Implementation::eDragTumble:
-        _imp->yaw -= delta.x() * 0.01;
-        _imp->pitch = std::clamp(_imp->pitch + delta.y() * 0.01, -kMaxPitch, kMaxPitch);
+        // A rising yaw turns the eye clockwise about lightness seen from above, as the 3D viewer's
+        // falling azimuth does, so a drag right raises it.
+        _imp->yaw += delta.x() * kTumbleRadiansPerPixel;
+        _imp->pitch = std::clamp(_imp->pitch + delta.y() * kTumbleRadiansPerPixel, -kMaxPitch, kMaxPitch);
         break;
     case Implementation::eDragPan: {
         QVector3D u, s, f;
@@ -1897,7 +1926,7 @@ ColorSpaceView::mouseMove(QMouseEvent* e)
         break;
     }
     case Implementation::eDragDolly:
-        _imp->distance = std::max(1e-6, _imp->distance * std::exp((delta.y() - delta.x()) * 0.01));
+        _imp->distance = std::max(1e-6, _imp->distance * std::exp(-(delta.x() + delta.y()) * 0.01));
         break;
     case Implementation::eDragTarget:
         _imp->dragTargetTo(pos);
@@ -1989,6 +2018,14 @@ ColorSpaceView::state() const
     map[QString::fromUtf8("pointCount")] = (int)(_imp->cloudWarp.size() / 3);
     map[QString::fromUtf8("space")] = QString::fromUtf8(colorWarpSpaceName(space));
     map[QString::fromUtf8("selectedPin")] = selected;
+    {
+        QVector3D u, side, front;
+        _imp->lightnessFrame(&u, &side, &front);
+        const QVector3D eye = _imp->eye();
+        map[QString::fromUtf8("eye")] = QVariantList { eye.x(), eye.y(), eye.z() };
+        map[QString::fromUtf8("pivot")] = QVariantList { _imp->target.x(), _imp->target.y(), _imp->target.z() };
+        map[QString::fromUtf8("up")] = QVariantList { u.x(), u.y(), u.z() };
+    }
     map[QString::fromUtf8("camera")] = QString::fromUtf8("%1 %2 %3 %4 %5 %6")
                                            .arg(_imp->yaw, 0, 'f', 4)
                                            .arg(_imp->pitch, 0, 'f', 4)

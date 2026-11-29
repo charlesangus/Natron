@@ -145,10 +145,19 @@ ColorWarpInteract::movePin(ColorWarpPinSet* pins,
 
 void
 ColorWarpInteract::beginDrag(int id,
-                             const ColorWarpPinSet& before)
+                             const ColorWarpPinSet& before,
+                             double grabX,
+                             double grabY)
 {
     _dragId = id;
     _dragBefore = before;
+    _grabOffset[0] = 0.;
+    _grabOffset[1] = 0.;
+    const int index = before.indexOf(id);
+    if ((index >= 0) && before.pins[index].picked) {
+        _grabOffset[0] = grabX - before.pins[index].position[0];
+        _grabOffset[1] = grabY - before.pins[index].position[1];
+    }
 }
 
 void
@@ -156,6 +165,8 @@ ColorWarpInteract::endDrag()
 {
     _dragId = 0;
     _dragBefore = ColorWarpPinSet();
+    _grabOffset[0] = 0.;
+    _grabOffset[1] = 0.;
 }
 
 NATRON_NAMESPACE_EXIT

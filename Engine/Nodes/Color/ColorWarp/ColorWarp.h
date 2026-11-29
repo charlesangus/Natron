@@ -49,6 +49,7 @@
 #define kColorWarpParamWarpSpace "warpSpace"
 #define kColorWarpParamKernel "kernel"
 #define kColorWarpParamLightnessFalloff "lightnessFalloff"
+#define kColorWarpParamView3DGroup "view3D"
 #define kColorWarpParamShow3DView "show3DView"
 #define kColorWarpParamViewCorner "viewCorner"
 #define kColorWarpParamViewOutput "viewOutput"

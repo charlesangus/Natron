@@ -77,7 +77,7 @@ sets a key at the current frame, or removes the key there.
 
 ## 3D view
 
-Turn on **Show 3D View** to draw a 3D view of the node's colours as an inset in a corner of the
+The **View 3D** group, closed by default, holds the view's controls. Turn on **Show 3D View** to draw a 3D view of the node's colours as an inset in a corner of the
 viewer, while the node's settings panel is open. **View Corner** picks the corner, Bottom Right by
 default. The inset takes 40% of the viewer's width, between 240 and 640 pixels, and at most 60% of
 its height. The image keeps working outside it.

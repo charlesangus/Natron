@@ -5,15 +5,18 @@ knob picks, over the 2D image, which keeps working outside the inset.
 A CheckerBoard with four known colours (one of them above 1) feeds a Grade feeding a ColorWarp
 feeding the viewer, in a 1920x1080 main window with the ColorWarp's settings panel open. Two pins
 are added through Python: one maps the red box to another colour, one holds the blue box. The
-script checks the viewer has no Colour Space or Output button, turns Show 3D View on, and checks
+script checks the viewer has no Colour Space or Output button, that the three knobs live in a
+View 3D group that starts closed, turns Show 3D View on, and checks
 through ViewerGL::colorSpaceViewState() and colorSpaceViewProbe() that the inset fits the viewer,
 that the cloud and the pins are drawn and that each box colour has a cloud point on it. It moves the
-inset to each corner, orbits and dollies inside the inset without touching the 2D pan and zoom, and
-zooms the 2D image outside it. It switches the cloud to the output with View Output and checks the
+inset to each corner, orbits and dollies inside the inset without touching the 2D pan and zoom,
+checks a Ctrl-drag right and down turns and raises the eye the way the 3D viewer does, and zooms the
+2D image outside it. It switches the cloud to the output with View Output and checks the
 cloud follows the mix, clears when the ColorWarp cannot render, follows a Grade upstream and follows
 a frame change. It clicks a pin's target to select it and checks the panel follows, drags the
 selected target along one axis handle, edits a pin from Python, drags the target freely, and drags
-the selected pin's falloff handle, undoing each drag. Last, it checks the inset stays while the
+the selected pin's falloff handle, undoing each drag; before each drag a press without motion has to
+leave the pin, and each drag has to move it by the pointer's travel. Last, it checks the inset stays while the
 viewer shows another node, hides with the panel and with a scene in the viewer, that the 2D Red
 channel key reaches the image only away from the inset, and that turning the knob off removes it.
 Saves a screenshot of every state, one per corner.
@@ -55,6 +58,9 @@ LATER_GREEN = (0.9, 0.9, 0.1)
 # A target well outside the cloud, to check the view's bounds grow to it.
 FAR_TARGET = (4.0, 0.2, 3.0)
 FREE_DRAG = (25.0, -20.0)  # screen pixels
+GRAB_OFF = (4.0, 3.0)  # screen pixels from a target or handle, inside the pick radius
+TUMBLE_PIXELS = 80.0
+TUMBLE_DEGREES_PER_PIXEL = 0.4  # the 3D viewer's
 SCREEN_TOLERANCE = 2.0
 ON_POINT = 1e-3  # warp-space distance under which a colour counts as a point of the cloud
 
@@ -177,6 +183,43 @@ try:
             f = i / float(DRAG_STEPS)
             send_mouse(widget, QEvent.MouseMove, start + (end - start) * f, Qt.NoButton, button_, mods)
         send_mouse(widget, QEvent.MouseButtonRelease, end, button_, Qt.NoButton, mods)
+
+    def press_hold(widget, pos, mods=Qt.NoModifier):
+        """A press, a move that goes nowhere and a release: a drag without motion."""
+        send_mouse(widget, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton, mods)
+        send_mouse(widget, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton, mods)
+        send_mouse(widget, QEvent.MouseMove, pos, Qt.NoButton, Qt.LeftButton, mods)
+        send_mouse(widget, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, mods)
+
+    def camera_frame():
+        """The eye's offset from the pivot and the up (lightness) axis, in warp space."""
+        s = state()
+        eye = [float(v) for v in s.get("eye", [])]
+        pivot = [float(v) for v in s.get("pivot", [])]
+        up = [float(v) for v in s.get("up", [])]
+        if len(eye) != 3 or len(pivot) != 3 or len(up) != 3:
+            return None, None
+        return [eye[k] - pivot[k] for k in range(3)], up
+
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    def cross(a, b):
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    def flat(v, up):
+        """v with its component along up removed."""
+        d = dot(v, up)
+        return [v[k] - d * up[k] for k in range(3)]
+
+    def elevation(v, up):
+        return math.degrees(math.asin(max(-1.0, min(1.0, dot(v, up) / math.sqrt(dot(v, v))))))
+
+    def turn_about(before, after, up):
+        """The right-handed turn in degrees about up that takes before to after."""
+        a = flat(before, up)
+        b = flat(after, up)
+        return math.degrees(math.atan2(dot(cross(a, b), up), dot(a, b)))
 
     def click(widget, pos):
         send_mouse(widget, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
@@ -335,6 +378,14 @@ try:
         output = hold(warp.getParam("viewOutput"))
         require(show is not None and corner is not None and output is not None,
                 "the ColorWarp has Show 3D View, View Corner and View Output knobs")
+        group = hold(warp.getParam("view3D"))
+        require(group is not None and hasattr(group, "getIsOpened"), "the ColorWarp has a View 3D group")
+        check(group.getLabel() == "View 3D", "the group is labelled View 3D (%r)" % (group.getLabel(),))
+        check(group.getIsOpened() is False, "the View 3D group starts closed")
+        for knob in (show, corner, output):
+            parent = knob.getParent()
+            check(parent is not None and parent.getScriptName() == "view3D",
+                  "%s lives in the View 3D group (%r)" % (knob.getScriptName(), parent.getScriptName() if parent else None))
         check(show.get() is False and output.get() is False, "Show 3D View and View Output start off")
         check(corner.get() == 3, "View Corner starts on Bottom Right (%r)" % (corner.get(),))
         gl = visible_viewer()
@@ -396,6 +447,31 @@ try:
         check(state().get("camera") != orbited, "the wheel in the inset dollies the camera")
         check(close(projection(), before_2d, 1e-6), "neither moves the 2D image (%r)" % (projection(),))
         gt.shot("m459-orbited.png")
+
+        # The 3D viewer turns its eye by a falling azimuth, a left-handed turn about up, on a drag
+        # right, and raises it on a drag down, both at 0.4 degrees per pixel.
+        centre = inset_centre()
+        eye_before, up = camera_frame()
+        require(eye_before is not None, "the view reports its eye, pivot and up axis (%r)" % ({k: v for k, v in state().items() if k != "pins"},))
+        drag(gl, centre - QPointF(TUMBLE_PIXELS / 2.0, 0), centre + QPointF(TUMBLE_PIXELS / 2.0, 0), Qt.LeftButton, Qt.ControlModifier)
+        yield ("sleep", SETTLE_MS)
+        eye_after, _ = camera_frame()
+        turned = turn_about(eye_before, eye_after, up)
+        want = -TUMBLE_PIXELS * TUMBLE_DEGREES_PER_PIXEL
+        report("NOTE tumble right: turned %.3f degrees about up, elevation %.3f -> %.3f"
+               % (turned, elevation(eye_before, up), elevation(eye_after, up)))
+        check(abs(turned - want) <= 0.5,
+              "a Ctrl-drag right turns the eye about up as the 3D viewer does (%.2f degrees, want %.2f)" % (turned, want))
+        check(abs(elevation(eye_after, up) - elevation(eye_before, up)) <= 0.05, "and leaves its elevation")
+        eye_before = eye_after
+        drag(gl, centre - QPointF(0, 20), centre + QPointF(0, 20), Qt.LeftButton, Qt.ControlModifier)
+        yield ("sleep", SETTLE_MS)
+        eye_after, _ = camera_frame()
+        raised = elevation(eye_after, up) - elevation(eye_before, up)
+        check(abs(raised - 40.0 * TUMBLE_DEGREES_PER_PIXEL) <= 0.5,
+              "a Ctrl-drag down raises the eye as the 3D viewer does (%.2f degrees, want %.2f)"
+              % (raised, 40.0 * TUMBLE_DEGREES_PER_PIXEL))
+        check(abs(turn_about(eye_before, eye_after, up)) <= 0.05, "and leaves its turn about up")
 
         gt.section("2d-outside")
         dollied = state().get("camera")
@@ -513,11 +589,20 @@ try:
         unit = QPointF((hx - tx) / lengths[axis], (hy - ty) / lengths[axis])
         warp_before = list(entry["targetWarp"])
         knob_before = target_of(pins, moved)
+        press_hold(gl, grab)
+        yield ("sleep", RENDER_MS)
+        check(close(target_of(pins, moved), knob_before, 1e-6),
+              "pressing the axis handle without moving leaves the target (%r)" % (target_of(pins, moved),))
         drag(gl, grab, grab + unit * DRAG_PIXELS)
         yield ("sleep", RENDER_MS)
         entry = pin_entry(moved)
         warp_after = list(entry["targetWarp"]) if entry else warp_before
         knob_after = target_of(pins, moved)
+        moved_on_screen = (entry["target"][0] - tx, entry["target"][1] - ty) if entry else (0.0, 0.0)
+        check(math.hypot(moved_on_screen[0] - unit.x() * DRAG_PIXELS, moved_on_screen[1] - unit.y() * DRAG_PIXELS)
+              <= 0.1 * DRAG_PIXELS,
+              "the target moves by the drag, not to the grab point (%r on screen, dragged %r)"
+              % (moved_on_screen, (unit.x() * DRAG_PIXELS, unit.y() * DRAG_PIXELS)))
         report("NOTE axis %d: warp %r -> %r, knob %r -> %r" % (axis, warp_before, warp_after, knob_before, knob_after))
         check(warp_after[axis] > warp_before[axis] + 1e-4, "the drag moves the target along the handle's axis")
         check(all(abs(warp_after[k] - warp_before[k]) < 1e-4 for k in range(3) if k != axis),
@@ -562,15 +647,20 @@ try:
         require(entry is not None, "the moved pin is still listed")
         start = QPointF(entry["target"][0], entry["target"][1])
         offset = QPointF(FREE_DRAG[0], FREE_DRAG[1])
+        grab = start + QPointF(*GRAB_OFF)
         knob_free_before = target_of(pins, moved)
-        drag(gl, start, start + offset)
+        press_hold(gl, grab)
+        yield ("sleep", RENDER_MS)
+        check(close(target_of(pins, moved), knob_free_before, 1e-6),
+              "pressing beside the target without moving leaves it (%r)" % (target_of(pins, moved),))
+        drag(gl, grab, grab + offset)
         yield ("sleep", RENDER_MS)
         entry = pin_entry(moved)
         moved_to = QPointF(entry["target"][0], entry["target"][1]) if entry else start
         aim = start + offset
         report("NOTE free drag: target on screen %r -> %r, aim %r" % (start, moved_to, aim))
         check(math.hypot(moved_to.x() - aim.x(), moved_to.y() - aim.y()) <= SCREEN_TOLERANCE,
-              "dragging the target itself keeps it under the pointer (%r, aim %r)" % (moved_to, aim))
+              "dragging the target from beside it moves it by the drag (%r, aim %r)" % (moved_to, aim))
         knob_free_after = target_of(pins, moved)
         check(not close(knob_free_after, knob_free_before), "the pins parameter holds the dragged target (%r)" % (knob_free_after,))
         source = pins.getPinSource(moved)
@@ -592,6 +682,11 @@ try:
         falloff_before = pins.getPinFalloff(moved, app.timelineGetTime())
         target_before = target_of(pins, moved)
         handle = QPointF(fx, fy)
+        press_hold(gl, handle + QPointF(*GRAB_OFF))
+        yield ("sleep", RENDER_MS)
+        check(abs(pins.getPinFalloff(moved, app.timelineGetTime()) - falloff_before) < 1e-9,
+              "pressing beside the falloff handle without moving leaves the falloff (%r)"
+              % (pins.getPinFalloff(moved, app.timelineGetTime()),))
         drag(gl, handle, handle + unit * DRAG_PIXELS)
         yield ("sleep", RENDER_MS)
         falloff_after = pins.getPinFalloff(moved, app.timelineGetTime())

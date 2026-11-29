@@ -73,8 +73,14 @@ public:
                         double y,
                         double frame);
 
+    /**
+     * @brief Starts dragging the pin with id, grabbed at canonical (grabX, grabY): dragTo() then keeps
+     * that point under the pointer instead of snapping the pin's centre to it.
+     **/
     void beginDrag(int id,
-                   const ColorWarpPinSet& before);
+                   const ColorWarpPinSet& before,
+                   double grabX,
+                   double grabY);
     void endDrag();
 
     bool isDragging() const
@@ -92,9 +98,23 @@ public:
         return _dragBefore;
     }
 
+    /**
+     * @brief The pick position for the pointer at canonical (x, y) during a drag: the pin's position
+     * when the drag began moved by the pointer's motion since the press.
+     **/
+    void dragTo(double x,
+                double y,
+                double* pinX,
+                double* pinY) const
+    {
+        *pinX = x - _grabOffset[0];
+        *pinY = y - _grabOffset[1];
+    }
+
 private:
     int _dragId = 0;
     ColorWarpPinSet _dragBefore;
+    double _grabOffset[2] = { 0., 0. };
 };
 
 NATRON_NAMESPACE_EXIT

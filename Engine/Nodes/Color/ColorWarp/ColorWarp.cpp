@@ -204,6 +204,11 @@ ColorWarpOp::createKnobs(KnobHolder* h,
     page->addKnob(pinsKnob);
     pins = pinsKnob;
 
+    KnobGroupPtr viewGroup = AppManager::createKnob<KnobGroup>(h, EffectInstance::tr("View 3D").toStdString());
+    viewGroup->setName(kColorWarpParamView3DGroup);
+    viewGroup->setDefaultValue(false);
+    page->addKnob(viewGroup);
+
     KnobBoolPtr showKnob = AppManager::createKnob<KnobBool>(h, EffectInstance::tr("Show 3D View").toStdString());
     showKnob->setName(kColorWarpParamShow3DView);
     showKnob->setHintToolTip(EffectInstance::tr("Draws the warp space in 3D in a corner of the viewer: the image's colours as a cloud, "
@@ -214,7 +219,7 @@ ColorWarpOp::createKnobs(KnobHolder* h,
     showKnob->setAnimationEnabled(false);
     showKnob->setEvaluateOnChange(false);
     showKnob->setHashExempt(true);
-    page->addKnob(showKnob);
+    viewGroup->addKnob(showKnob);
     show3DView = showKnob;
 
     KnobChoicePtr cornerKnob = AppManager::createKnob<KnobChoice>(h, EffectInstance::tr("View Corner").toStdString());
@@ -232,7 +237,7 @@ ColorWarpOp::createKnobs(KnobHolder* h,
     cornerKnob->setAnimationEnabled(false);
     cornerKnob->setEvaluateOnChange(false);
     cornerKnob->setHashExempt(true);
-    page->addKnob(cornerKnob);
+    viewGroup->addKnob(cornerKnob);
     viewCorner = cornerKnob;
 
     KnobBoolPtr outputKnob = AppManager::createKnob<KnobBool>(h, EffectInstance::tr("View Output").toStdString());
@@ -244,7 +249,7 @@ ColorWarpOp::createKnobs(KnobHolder* h,
     outputKnob->setAnimationEnabled(false);
     outputKnob->setEvaluateOnChange(false);
     outputKnob->setHashExempt(true);
-    page->addKnob(outputKnob);
+    viewGroup->addKnob(outputKnob);
     viewOutput = outputKnob;
 }
 
@@ -898,7 +903,7 @@ ColorWarp::onOverlayPenDown(double time,
     if (hit != 0) {
         pinsKnob->setSelectedPinId(hit);
         _dragFirstSerial = _dragSerial + 1;
-        _interact.beginDrag(hit, pins);
+        _interact.beginDrag(hit, pins, pos.x(), pos.y());
         redrawOverlayInteract();
 
         return true;
@@ -925,7 +930,9 @@ ColorWarp::onOverlayPenMotion(double time,
     if (!pinsKnob || !_interact.isDragging()) {
         return false;
     }
-    requestDragSample(pos.x(), pos.y(), time, view);
+    double x, y;
+    _interact.dragTo(pos.x(), pos.y(), &x, &y);
+    requestDragSample(x, y, time, view);
 
     return true;
 }

@@ -68,3 +68,4 @@ Third member of F28 - Colour Warp. A viewer mode that swaps the image for a 3D v
 - 2026-11-16 — Viewer mode, not a dockable pane or in-panel widget (user).
 - 2026-11-16 — Drag existing targets only; pins are added in the image viewer (user).
 - 2026-11-16 — One cloud, input or output by toggle (user).
+- 2026-11-29 — **F28 UAT round 2 (user):** (1) put the 3D viewer knobs in a twirldown; (2) dragging the 3D axis handle jumps on the first click (destination snaps to the click, then drags) — the drag must start without moving the point; (3) Ctrl-drag camera manipulation in the 3D view feels off, maybe inverted. Being fixed on the Feature branch.

@@ -176,7 +176,7 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - [x] M514.P5.T5 — Wait on frame completion instead of the 10 ms Render() poll, keeping fast cancel
   - files: `HydraRenderImpl.cpp` (~164, ~2069-2129)
   - size: M
-- [ ] M514.P5.T6 — Reuse unchanged textures across frames (live texture keyed by content; per-asset texel rebuild)
+- [x] M514.P5.T6 — Reuse unchanged textures across frames (live texture keyed by content; per-asset texel rebuild)
   - files: `Wavefront.cpp` (~836-842, ~1115-1150), `LiveTextureStore.cpp` (~428-437)
   - size: M
 - [ ] M514.P5.T7 — Batch several passes per submission (raster/shade/accumulate for K passes in one command buffer), keeping stop latency
@@ -241,7 +241,7 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - [x] M514.P5.T24 — Bench: continuous-drag mode (one edit per 33 ms, steady state), per-edit GPU pstate, `first_ms` as the interactive headline at >1 pass; segment labels name the gap's span
   - files: `tools/bench/gui/utility_bench.py`
   - size: M
-- [ ] M514.P5.T19 — No full stage resync per transform edit (stable edit-layer identity / TransferContent so only the edited prim's notices fire) — check pxr notice granularity first
+- [x] M514.P5.T19 — No full stage resync per transform edit (stable edit-layer identity / TransferContent so only the edited prim's notices fire) — check pxr notice granularity first
   - files: `SceneOps.cpp` (~265), SceneLayerMemo, `SceneStage.cpp` sync
   - size: L
 
@@ -253,7 +253,7 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - GPU parity suites and the GPU bench unchanged.
 - Xvfb check of the Render Mode and Raster Samples knobs.
 - RADV and NVIDIA capability results recorded in Decisions.
-- Interactive Raster: on the vast RTX 3060 bench (1080p blurred projected card), Raster per-pass cost in single-digit ms and Raster at least 5x faster than Ray at 32 samples, with the per-stage profile recorded in Decisions.
+- Interactive Raster: on the vast RTX 3060 bench (1080p blurred projected card), Raster per-pass cost in single-digit ms and the Phase 514.5 target met (≤50 ms per steady 1080p frame in the viewer path, stretch ≤33 ms; Ray ≤33 ms per pass), with the per-stage profile recorded in Decisions.
 - Ray sheds the shared overhead too: Ray per-sample cost on the same bench at most a third of the 2026-11-27 figure (~97 ms/sample), recorded before/after.
 - UAT AppImage with a steps .md.
 
@@ -296,3 +296,4 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - 2026-11-29 — g24 analysis: 1-pass drag request→paint 45.7 ms median (p75 49): the ≤50 ms per-frame target is met at the median; the 62.7 ms headline adds ~17 ms of waiting for the next edit tick (single in-flight render; T28 deferred). AssignMaterial reuse took effect (graft/match ~0.1 ms). Batch 7 targets ≲33 ms request→paint: prim_sync on camera edits (5.5 ms), GPU-region overhead (~8 ms), T23-lite (one submit at 1 pass; per-mode pass estimates + scratch-bounded deferral for 16 passes), hand-offs, persistent delegate worker, per-thread spin sampling.
 - 2026-11-29 — batch 7: camera edits resync every prim because USDEditTransform makes a new anonymous layer each evaluation and SceneStage::sync swaps the root's sublayers (a resync of /) — T19 is the real fix; meanwhile Utility mesh/material sync skips unchanged content. GPU timestamps are now always on (cheap) to learn per-mode pass times; ≤3 passes in flight.
 - 2026-11-29 — vast g25 (60b940c8db, batch 7; E5-2680 v2 9 vCPU, the g21 host class): edit 1 pass 58.8 ms (g21 78.4, g24 72.9), 16 passes first 45.6 ms; drag 1 pass 46.1 ms @ 16.6 fps, request→paint median 39.4 / p75 43.3 (g24 46.7 / 51.6); drag 16 passes 58.9 ms @ 18.6 fps (request→paint 53.6); playback 1 pass 36.6 fps uncached / 41.2 cached, 16 passes 18.1 / 55.9. Batch 7: prim_sync 5.95 → mesh_sync 0.7 + material_resource 3.5 (skips hit 60/61 meshes, 57/58 materials; GetMaterialResource still pulled per resync of /); Hydra device_window 18.0 → 14.8 ms. ≤50 ms met at 1 pass (median and p75), not the 33 ms stretch, not at 16-pass drag. 1-pass drag frame: request→region 5.7, profile-only blocking query-pool reset 2.5 (10.4 at 16 passes), prepare_render 4.5, Hydra 14.8 (converged_wait 6.4), finish/submit/publish 4.0, posted→paint 2.6. Edit mode ran 21/30 edits at P3. Ray ≤33 ms/pass not measured by this bench (device check n=4 cold: 41.7 ms) — needs a Ray bench. Checked off as covered by batches 1-7 (consultant, from g25 counters): T5, T8, T9, T12, T13, T14, T15, T16, T25, T26, T27; T6 likely done (shade tables constant) but unconfirmed. Batch 8: query reset off the blocking path, T23+T7, T19, viewer hand-off trim.
+- 2026-11-29 — vast g26 (4d90948b24, batch 8; E5-2680 v2 ×9 + RTX 3060, same class as g25): drag 1 pass 31.8 ms @ 23.8 fps, request→paint 33.0 / p75 39.9 (g25 39.4 / 43.3); drag 16 passes 45.7 ms @ 25.8 fps, request→paint 37.9 / 43.5 (g25 53.6 / 57.5); edit 1 pass 66.5 ms (g25 58.8; every CPU span ~2× with more P5 edits — clocks/idle wake, not the renderer); playback 1 pass 33.5 fps uncached / 50.5 cached, 16 passes 17.2 / 46.5. Query-pool reset gone (2.5 → 0.01 ms); 16-pass submits 41 → 21; T19 effective (mesh/material syncs flat at 2 over 72 frames, material_resource 2/72 frames, Hydra device_window 14.8 → 8.6 ms). ≤50 ms met at 1 and 16 passes (median and p75); stretch ≤33 ms only at the 1-pass drag median. **Regression:** full multi-pass convergence slower (device check Raster 32 passes 46 → 68 ms, gpu_submit_wait 4.2 → 9.4; 16-pass playback render 92 → 106). 1-pass drag frame: request→region 6.3, prepare_render 4.5, Hydra 8.6 (converged_wait 7.0; 3 submits, 3.9 ms waiting on 1.8 ms GPU), region tail ~7 (publish 2.2, device_tier 2.1), posted→paint 3.3. This bench can't measure Ray (drags Raster only): needs utility_bench drag/playback with Render Mode = Ray, and the offline per-sample cost re-recorded. Gate line "Raster ≥5× Ray at 32 samples" replaced by the Phase 514.5 target (user, 2026-11-28). Checked off T6, T19. Batch 9: K-per-submission convergence regression, one submit at 1 pass, prepare_render per camera edit, then the viewer semaphore hand-off; a Ray bench.

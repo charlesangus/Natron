@@ -173,7 +173,7 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - [x] M514.P5.T4 — No host clears or publish copies for device-resident buffers
   - files: `UtilityRenderBuffer.cpp` (~1064-1135)
   - size: M
-- [ ] M514.P5.T5 — Wait on frame completion instead of the 10 ms Render() poll, keeping fast cancel
+- [x] M514.P5.T5 — Wait on frame completion instead of the 10 ms Render() poll, keeping fast cancel
   - files: `HydraRenderImpl.cpp` (~164, ~2069-2129)
   - size: M
 - [ ] M514.P5.T6 — Reuse unchanged textures across frames (live texture keyed by content; per-asset texel rebuild)
@@ -183,10 +183,10 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
   - files: `WavefrontGpu.cpp` (~1145, ~1561)
   - size: L
 
-- [ ] M514.P5.T8 — Measure the interactive USDRender(Utility) → Viewer loop on the GPU path: confirm placement stays on the device, the viewer takes deviceColor at the ZeroCopy rung, zero device downloads; a GUI bench (real Xorg on the VM) reporting per-frame time for 1 and 16 passes
+- [x] M514.P5.T8 — Measure the interactive USDRender(Utility) → Viewer loop on the GPU path: confirm placement stays on the device, the viewer takes deviceColor at the ZeroCopy rung, zero device downloads; a GUI bench (real Xorg on the VM) reporting per-frame time for 1 and 16 passes
   - files: `tools/bench/gui/` (new utility viewer bench), `HydraRenderImpl.cpp` (~3494 UtilityProfileHydraCall), viewer RenderStats
   - size: M
-- [ ] M514.P5.T9 — Event-driven convergence wait for Utility (buffer publish signals) instead of the 10 ms poll; check whether the 250 ms kIdleSettle loop applies to Utility
+- [x] M514.P5.T9 — Event-driven convergence wait for Utility (buffer publish signals) instead of the 10 ms poll; check whether the 250 ms kIdleSettle loop applies to Utility
   - files: `HydraRenderImpl.cpp` (~2038, ~2050-2140, ~168), `UtilityRenderBuffer.*`
   - size: M
 - [ ] M514.P5.T10 — Device depth/primId for the GPU path (GetResource per AOV, a picks recordWindow, primId hash paths handed back)
@@ -195,19 +195,19 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - [ ] M514.P5.T11 — Key the DeviceFrame cache by view as well as owner
   - files: `HydraRenderImpl.cpp` (~3466-3481)
   - size: S
-- [ ] M514.P5.T12 — A check that a Utility root gives the viewer deviceColor with zero deviceDownloadCount and no legacy fallback
+- [x] M514.P5.T12 — A check that a Utility root gives the viewer deviceColor with zero deviceDownloadCount and no legacy fallback
   - files: Tests/gui (natron_utility_viewer.py or a new script), `UtilityRenderBuffer.cpp` (~1239)
   - size: S
 
-- [ ] M514.P5.T13 — Instrument the edit loop end to end: stamps at knob change, viewer render request, task-graph build, region begin, prepareRender begin/end, hydra_profile start, SceneStage::sync, viewer paint/swap; GPU timestamp queries per submit; the bench samples nvidia-smi clocks/pstate
+- [x] M514.P5.T13 — Instrument the edit loop end to end: stamps at knob change, viewer render request, task-graph build, region begin, prepareRender begin/end, hydra_profile start, SceneStage::sync, viewer paint/swap; GPU timestamp queries per submit; the bench samples nvidia-smi clocks/pstate
   - size: M
-- [ ] M514.P5.T14 — Colour-only viewer renders skip the pick-film copy and its submit (picks lazy)
+- [x] M514.P5.T14 — Colour-only viewer renders skip the pick-film copy and its submit (picks lazy)
   - files: `UtilityRenderBuffer.cpp` (~1278-1330), `UtilityRenderPass.cpp` (~266)
   - size: S
-- [ ] M514.P5.T15 — prepareRender without recomposition: cache active settings and frustum by key; skip primIdTableOf on colour-only renders
+- [x] M514.P5.T15 — prepareRender without recomposition: cache active settings and frustum by key; skip primIdTableOf on colour-only renders
   - files: `USDRender.cpp` (~1164-1327)
   - size: M
-- [ ] M514.P5.T16 — After converge take the AOV without extra Render() calls
+- [x] M514.P5.T16 — After converge take the AOV without extra Render() calls
   - files: `HydraRenderImpl.cpp` render loop
   - size: S
 - [x] M514.P5.T17 — Progressive frames on the GPU viewer path: the device window returns after the first published pass, the viewer re-requests until converged; partial frames never cached as final
@@ -226,12 +226,12 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - [x] M514.P5.T22 — Upload only changed shade tables (content key, as textures do); no settlePasses when nothing uploads
   - files: `WavefrontGpu.cpp` (uploadTables ~972)
   - size: M
-- [ ] M514.P5.T25 — Settings summary without an upstream cook: key on time, view, overrides and the input's settings-scope digest (getHashNamespaces / appendNodeContentHash), look it up before evaluateSettingsPrimScene, cook only when the digest is uncertain; single-flight so the render thread and readGivenSettingsSummaries never cook it twice
+- [x] M514.P5.T25 — Settings summary without an upstream cook: key on time, view, overrides and the input's settings-scope digest (getHashNamespaces / appendNodeContentHash), look it up before evaluateSettingsPrimScene, cook only when the digest is uncertain; single-flight so the render thread and readGivenSettingsSummaries never cook it twice
   - files: `USDRender.cpp` (getSettingsSummary ~802-850, summarizeSettings ~747-760, evaluateSettingsPrimScene ~579-605, readGivenSettingsSummaries ~903-938)
   - size: M
-- [ ] M514.P5.T26 — One upstream cook per edit: spans per node in EffectInstance::evaluateScene; share cooks that don't depend on the load set across context ids (settings "nothing"/"prim only" and prepare_render's)
+- [x] M514.P5.T26 — One upstream cook per edit: spans per node in EffectInstance::evaluateScene; share cooks that don't depend on the load set across context ids (settings "nothing"/"prim only" and prepare_render's)
   - size: L
-- [ ] M514.P5.T27 — Measurement: sub-spans in computeRequestPass; batch-3/T25 cache counters in utility_profile records; the bench credits a frame to the last edit applied before its knobs were read (not before task_graph_build)
+- [x] M514.P5.T27 — Measurement: sub-spans in computeRequestPass; batch-3/T25 cache counters in utility_profile records; the bench credits a frame to the last edit applied before its knobs were read (not before task_graph_build)
   - files: `ViewerInstance.cpp` (~4403), `UtilityProfile`, `tools/bench/gui/utility_bench.py` (~654-668)
   - size: M
 - [-] M514.P5.T28 — Edits apply while a frame renders and frames overlap — deferred (user, 2026-11-28): finish M514 on per-frame cost; interactive drag fps becomes a follow-up milestone
@@ -295,3 +295,4 @@ After P4 the per-pass cost is 5.6 ms (Raster) and 10.8 ms (Ray), but every frame
 - 2026-11-29 — vast g24 (4ac0d0f111, batch 6; same E5-2699 v4 host class as g22): edit 1 pass 73 ms (g22 87); drag 1 pass 62.7 ms @ 15.4 fps (g22 87 @ 13.7); drag 16 passes 68 ms @ 18.2 fps; edit 16 passes first 50 ms; playback 1 pass 43.6 fps uncached (render 18.2 ms), 59.5 cached; playback 16 passes 16.8 fps uncached. Results build/m514-bench-g24.
 - 2026-11-29 — g24 analysis: 1-pass drag request→paint 45.7 ms median (p75 49): the ≤50 ms per-frame target is met at the median; the 62.7 ms headline adds ~17 ms of waiting for the next edit tick (single in-flight render; T28 deferred). AssignMaterial reuse took effect (graft/match ~0.1 ms). Batch 7 targets ≲33 ms request→paint: prim_sync on camera edits (5.5 ms), GPU-region overhead (~8 ms), T23-lite (one submit at 1 pass; per-mode pass estimates + scratch-bounded deferral for 16 passes), hand-offs, persistent delegate worker, per-thread spin sampling.
 - 2026-11-29 — batch 7: camera edits resync every prim because USDEditTransform makes a new anonymous layer each evaluation and SceneStage::sync swaps the root's sublayers (a resync of /) — T19 is the real fix; meanwhile Utility mesh/material sync skips unchanged content. GPU timestamps are now always on (cheap) to learn per-mode pass times; ≤3 passes in flight.
+- 2026-11-29 — vast g25 (60b940c8db, batch 7; E5-2680 v2 9 vCPU, the g21 host class): edit 1 pass 58.8 ms (g21 78.4, g24 72.9), 16 passes first 45.6 ms; drag 1 pass 46.1 ms @ 16.6 fps, request→paint median 39.4 / p75 43.3 (g24 46.7 / 51.6); drag 16 passes 58.9 ms @ 18.6 fps (request→paint 53.6); playback 1 pass 36.6 fps uncached / 41.2 cached, 16 passes 18.1 / 55.9. Batch 7: prim_sync 5.95 → mesh_sync 0.7 + material_resource 3.5 (skips hit 60/61 meshes, 57/58 materials; GetMaterialResource still pulled per resync of /); Hydra device_window 18.0 → 14.8 ms. ≤50 ms met at 1 pass (median and p75), not the 33 ms stretch, not at 16-pass drag. 1-pass drag frame: request→region 5.7, profile-only blocking query-pool reset 2.5 (10.4 at 16 passes), prepare_render 4.5, Hydra 14.8 (converged_wait 6.4), finish/submit/publish 4.0, posted→paint 2.6. Edit mode ran 21/30 edits at P3. Ray ≤33 ms/pass not measured by this bench (device check n=4 cold: 41.7 ms) — needs a Ray bench. Checked off as covered by batches 1-7 (consultant, from g25 counters): T5, T8, T9, T12, T13, T14, T15, T16, T25, T26, T27; T6 likely done (shade tables constant) but unconfirmed. Batch 8: query reset off the blocking path, T23+T7, T19, viewer hand-off trim.

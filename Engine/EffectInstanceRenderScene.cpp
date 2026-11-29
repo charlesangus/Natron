@@ -259,6 +259,7 @@ EffectInstance::evaluateScene(const EvaluateSceneArgs& args,
         bool identity;
 
         try {
+            const utilityProfile::Span identityTimed("scene_identity", [&node]() { return node->getScriptName_mt_safe(); });
             identity = isIdentity_public(true, nodeHash, args.time, RenderScale(), RectI(), args.view, &identityTime, &identityView, &identityInputNb);
         } catch (const std::exception& e) {
             setSceneError(errorMessage, getScriptName_mt_safe() + ": " + e.what());

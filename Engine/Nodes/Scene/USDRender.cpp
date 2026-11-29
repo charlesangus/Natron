@@ -493,6 +493,7 @@ struct USDRender::ActiveSettings {
 
 namespace {
 std::atomic<std::uint64_t> gSettingsSummaryReads { 0 };
+std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
@@ -586,6 +587,12 @@ std::uint64_t
 USDRender::settingsSummaryReadCount()
 {
     return gSettingsSummaryReads.load();
+}
+
+std::uint64_t
+USDRender::settingsPrimReadCount()
+{
+    return gSettingsPrimReads.load();
 }
 
 std::uint64_t
@@ -799,6 +806,7 @@ USDRender::readActiveSettings(double time,
     active->time = PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(active->scene, time, fps));
 
     std::string primError;
+    ++gSettingsPrimReads;
     active->prim = RenderSettingsPrim::activePrim(active->stage, chosenPrim, &primError);
     if (!active->prim && !primError.empty()) {
         return failWith(primError);
@@ -821,6 +829,28 @@ USDRender::readActiveSettings(double time,
 
     return true;
 } // USDRender::readActiveSettings
+
+bool
+USDRender::borrowRenderStage(double time,
+                             ActiveSettings* active,
+                             std::string* error) const
+{
+    active->lease.release();
+    active->lease = SceneQueryPool::instance().borrow(active->scene, SceneLoadSet::everything(), error);
+    active->stage = active->lease.getStage();
+    if (!active->stage) {
+        if (error->empty()) {
+            *error = tr("USD could not compose the input scene.").toStdString();
+        }
+
+        return false;
+    }
+    AppInstancePtr app = getApp();
+    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    active->time = PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(active->scene, time, fps));
+
+    return true;
+}
 
 USDRender::SettingsSummary
 USDRender::summarizeSettings(double time,
@@ -1929,6 +1959,7 @@ namespace {
 std::atomic<std::uint64_t> gRenderSetupReads { 0 };
 std::atomic<std::uint64_t> gRenderSetupReuses { 0 };
 std::atomic<std::uint64_t> gRenderSetupCameraReads { 0 };
+std::atomic<std::uint64_t> gRenderSetupStructureDigests { 0 };
 
 // Whether layer authors nothing but prim specs on camera and its ancestors, none of them in avoid,
 // with no arc or sublayer: *h then gets every field of those specs, their properties' left out.
@@ -1978,6 +2009,7 @@ cameraStructureDigest(const ScenePayload& scene,
     if (camera.IsEmpty()) {
         return 0;
     }
+    ++gRenderSetupStructureDigests;
     PXR_NS::SdfPathVector avoid = domes;
     if (!settingsPrim.IsEmpty()) {
         avoid.push_back(settingsPrim);
@@ -2025,6 +2057,12 @@ std::uint64_t
 USDRender::renderSetupCameraReadCount()
 {
     return gRenderSetupCameraReads.load();
+}
+
+std::uint64_t
+USDRender::renderSetupStructureDigestCount()
+{
+    return gRenderSetupStructureDigests.load();
 }
 
 bool
@@ -2111,19 +2149,27 @@ USDRender::prepareRender(double time,
 {
     const utilityProfile::Span timed("prepare_render");
     ActiveSettings active;
-    if (!evaluateInput(time, view, 0, SceneLoadSetPtr(), &active, error)) {
-        return false;
+    {
+        const utilityProfile::Span evaluateTimed("prepare_evaluate");
+        if (!evaluateInput(time, view, 0, SceneLoadSetPtr(), &active, error)) {
+            return false;
+        }
     }
     RenderSetupKey key;
-    const bool keyed = renderSetupKey(time, view, level, active, &key);
+    bool keyed;
+    {
+        const utilityProfile::Span keyTimed("setup_key");
+        keyed = renderSetupKey(time, view, level, active, &key);
+    }
     // Stored only when nothing the key covers moved during the read, so that it is never kept under
-    // a key it was not read for.
-    auto keep = [&]() {
+    // a key it was not read for. structure, when not 0, is setup's digest already taken of the scene.
+    auto keep = [&](U64 structure) {
+        const utilityProfile::Span keepTimed("setup_keep");
         RenderSetupKey after;
         if (!keyed || !renderSetupKey(time, view, level, active, &after) || !(after == key)) {
             return;
         }
-        after.structure = cameraStructureDigest(active.scene, setup->cameraPath, setup->domes, setup->settingsPrimPath);
+        after.structure = structure ? structure : cameraStructureDigest(active.scene, setup->cameraPath, setup->domes, setup->settingsPrimPath);
         std::shared_ptr<RenderSetup> kept = std::make_shared<RenderSetup>(*setup);
         kept->request.aborted = std::function<bool()>();
         kept->request.scene = ScenePayload();
@@ -2136,25 +2182,38 @@ USDRender::prepareRender(double time,
     };
     if (keyed) {
         std::shared_ptr<const RenderSetup> kept;
-        std::vector<KeptRenderSetup> others;
+        U64 keptStructure = 0;
+        bool sameScene = false;
         {
-            const std::lock_guard<std::mutex> l(_renderSetupsMutex);
-            for (std::list<KeptRenderSetup>::iterator it = _renderSetups.begin(); it != _renderSetups.end(); ++it) {
-                if (it->first == key) {
-                    kept = it->second;
-                    _renderSetups.splice(_renderSetups.begin(), _renderSetups, it);
-                    break;
-                }
-                if (it->first.structure && it->first.sameSettings(key)) {
-                    others.push_back(*it);
+            const utilityProfile::Span lookupTimed("setup_lookup");
+            std::vector<KeptRenderSetup> others;
+            {
+                const std::lock_guard<std::mutex> l(_renderSetupsMutex);
+                for (std::list<KeptRenderSetup>::iterator it = _renderSetups.begin(); it != _renderSetups.end(); ++it) {
+                    if (it->first == key) {
+                        kept = it->second;
+                        _renderSetups.splice(_renderSetups.begin(), _renderSetups, it);
+                        break;
+                    }
+                    if (it->first.structure && it->first.sameSettings(key)) {
+                        others.push_back(*it);
+                    }
                 }
             }
-        }
-        const bool sameScene = bool(kept);
-        for (std::size_t i = 0; !kept && (i < others.size()); ++i) {
-            const RenderSetup& other = *others[i].second;
-            if (cameraStructureDigest(active.scene, other.cameraPath, other.domes, other.settingsPrimPath) == others[i].first.structure) {
-                kept = others[i].second;
+            sameScene = bool(kept);
+            // Setups kept for one camera take the same digest of this scene, so it is walked once for them all.
+            const RenderSetup* digested = nullptr;
+            U64 digest = 0;
+            for (std::size_t i = 0; !kept && (i < others.size()); ++i) {
+                const RenderSetup& other = *others[i].second;
+                if (!digested || (other.cameraPath != digested->cameraPath) || (other.domes != digested->domes) || (other.settingsPrimPath != digested->settingsPrimPath)) {
+                    digest = cameraStructureDigest(active.scene, other.cameraPath, other.domes, other.settingsPrimPath);
+                    digested = &other;
+                }
+                if (digest == others[i].first.structure) {
+                    kept = others[i].second;
+                    keptStructure = digest;
+                }
             }
         }
         // The primId table is stored by a render that reads the stage, which a reused setup does not.
@@ -2166,7 +2225,10 @@ USDRender::prepareRender(double time,
             setup->request.owner = this;
             setup->request.aborted = [this]() { return aborted(); };
             setup->request.scene = active.scene;
-            prepareLiveTextures(active, time, setup);
+            {
+                const utilityProfile::Span texturesTimed("setup_live_textures");
+                prepareLiveTextures(active, time, setup);
+            }
             if (sameScene) {
                 return true;
             }
@@ -2175,8 +2237,10 @@ USDRender::prepareRender(double time,
             utilityProfile::count(utilityProfile::Counter::RenderSetupCameraRead);
             bool staged;
             {
+                // The kept setup's settings hold for this scene, which differs only in the camera's
+                // opinions: the stage is wanted for the camera alone.
                 const utilityProfile::Span stageTimed("setup_camera_stage");
-                staged = readActiveSettings(time, view, eSettingsLoadEverything, &active, error, true);
+                staged = borrowRenderStage(time, &active, error);
             }
             if (!staged) {
                 return false;
@@ -2189,7 +2253,7 @@ USDRender::prepareRender(double time,
             if (!cameraRead) {
                 return false;
             }
-            keep();
+            keep(keptStructure);
 
             return true;
         }
@@ -2202,7 +2266,7 @@ USDRender::prepareRender(double time,
             return false;
         }
     }
-    keep();
+    keep(0);
 
     return true;
 }

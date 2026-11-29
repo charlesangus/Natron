@@ -203,6 +203,10 @@ public:
     static std::uint64_t renderSetupReuseCount();
     // Of those reuses, how many read the camera again because only its opinions moved.
     static std::uint64_t renderSetupCameraReadCount();
+    // How many times a setup's camera structure digest walked the scene's layers.
+    static std::uint64_t renderSetupStructureDigestCount();
+    // How many times any USDRender read its active settings prim from a stage.
+    static std::uint64_t settingsPrimReadCount();
 
     // Of every settings summary not already held under the node's hash, how many composed the
     // settings prim and how many reused one read before, from the same render settings scope
@@ -449,6 +453,10 @@ private:
     // setup's camera read again from active's stage, for a setup kept from a scene whose only
     // change is to the camera's own opinions.
     bool readSetupCamera(ActiveSettings* active, RenderSetup* setup, std::string* error) const;
+
+    // A stage of active's evaluated scene with everything loaded, and the frame's time code on it:
+    // what readSetupCamera() reads, without the settings prim a kept setup already holds.
+    bool borrowRenderStage(double time, ActiveSettings* active, std::string* error) const;
 
     // prepareRender() past the evaluation of the input, which active holds.
     bool readRenderSetup(double time, ViewIdx view, unsigned int level, bool primIdPlane, ActiveSettings* active, RenderSetup* setup, std::string* error);

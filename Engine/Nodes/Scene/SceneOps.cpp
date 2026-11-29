@@ -60,6 +60,7 @@
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -4469,6 +4470,7 @@ SceneLayerMemo::produce(const Key& key,
         return true;
     }
 
+    const utilityProfile::Span authorTimed("layer_author", [&layerTag]() { return layerTag; });
     SceneLayerEdit edit;
     edit.layer = SceneOps::createNodeLayer(layerTag);
     // A node that reads nothing upstream is not handed it, so it cannot read what its key misses.

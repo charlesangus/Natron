@@ -341,6 +341,16 @@ try:
         t = ARROW_OFFSET + along
         return (dst_end[0] + dx / n * t, dst_end[1] + dy / n * t)
 
+    def on_dangling_dot_head(centre_end, free_end, along):
+        """The scene point on an unconnected Dot input's axis along px back from its arrowhead's
+        tip. Such a pipe starts at the Dot's centre, and its head starts where the axis leaves the
+        disk's bounding square."""
+        dx, dy = free_end[0] - centre_end[0], free_end[1] - centre_end[1]
+        n = (dx * dx + dy * dy) ** 0.5
+        ux, uy = dx / n, dy / n
+        to_outline = DOT_DIAMETER / 2.0 / max(abs(ux), abs(uy))
+        return on_head((centre_end[0] + ux * to_outline, centre_end[1] + uy * to_outline), free_end, along)
+
     def ring_hovered(dot):
         ring = dot_ring(dot)
         return None if ring is None else bool(ring.data(HOVER_DATA_KEY))
@@ -943,7 +953,10 @@ try:
         found = dot_input_pipe(dot)
         require(found is not None, "the Dot's unconnected input is shown")
         item, dst_end, src_end = found
-        press_scene = on_head(dst_end, src_end, 2.0)
+        press_scene = on_dangling_dot_head(dst_end, src_end, 2.0)
+        d = ((press_scene[0] - dc[0]) ** 2 + (press_scene[1] - dc[1]) ** 2) ** 0.5
+        report("NOTE unconnected Dot input head press %.1f px from the Dot's centre" % d)
+        check(d > DOT_DIAMETER / 2.0, "the press on the unconnected input's arrowhead is off the Dot's disk")
         drag_between(to_view(press_scene), to_view(centre(upper)))
         yield ("sleep", SETTLE_MS)
         fed = dot.getInput(0)

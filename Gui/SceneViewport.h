@@ -30,6 +30,7 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1146,6 +1147,24 @@ public:
         std::vector<std::string> demotedPaths;
         std::vector<std::string> culledPaths;
         std::vector<std::string> fractionedPaths;
+        // Of the box worker's latest units: the time from the start of their pass to their
+        // publication, and of that the time it read the stage; and the units it read rather than
+        // kept from an earlier pass, since it started.
+        double countMs = 0.;
+        double countReadMs = 0.;
+        unsigned long long unitsComputed = 0;
+        // Of the latest budget the worker solved: its solve, and the building of its boxes.
+        double solveMs = 0.;
+        double boxesMs = 0.;
+        // Only while NATRON_DRAW_STATE_TIMING is 1: by name, the render thread's work on draw
+        // states and the budget, as SceneDrawTiming records it.
+        struct Span {
+            double lastMs = 0.;
+            double maxMs = 0.;
+            double totalMs = 0.;
+            unsigned long long count = 0;
+        };
+        std::map<std::string, Span> spans;
     };
     BudgetStats getBudgetStats() const;
     void setRecordBudget(bool record);

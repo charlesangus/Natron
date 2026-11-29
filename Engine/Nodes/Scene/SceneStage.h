@@ -232,6 +232,9 @@ public:
     void takeCommittedLoads(PXR_NS::SdfPathVector* loaded,
                             PXR_NS::SdfPathVector* unloaded);
 
+    // The paths takeCommittedLoads() would take, loads and unloads together, left for it to take.
+    void getCommittedLoads(PXR_NS::SdfPathVector* paths) const;
+
     // Runs its argument with the owner's lock held, shared with other readers or exclusively.
     using LockedSection = std::function<void(const std::function<void()>&)>;
 
@@ -301,6 +304,10 @@ public:
 
     // How many LoadAndUnload calls edited the stage. getEditCount() does not count them.
     U64 getLoadEditCount() const;
+
+    // How many of the load edits applyLoadSet() made, which, unlike those of serviceLoads(), leave
+    // no paths for takeCommittedLoads().
+    U64 getLoadSetApplyCount() const;
 
     // How long the last serviced batch held writeLocked.
     double getLastLoadHoldMs() const;
@@ -395,6 +402,7 @@ private:
     // Shared with the callback SceneTeardown runs once idle, which may outlive the stage.
     std::shared_ptr<DeferredLoadsWake> _deferredWake;
     std::atomic<U64> _loadEditCount { 0 };
+    std::atomic<U64> _loadSetApplyCount { 0 };
     std::atomic<double> _lastLoadHoldMs { 0. };
     SceneLoadSetPtr _appliedLoadSet;
     std::vector<std::pair<std::string, PXR_NS::GfMatrix4d>> _previewDeltas;

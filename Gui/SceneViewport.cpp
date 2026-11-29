@@ -1278,9 +1278,11 @@ struct SceneViewportRenderer::Implementation {
     };
     // By the path each loaded. On the thread holding the engine.
     std::map<SdfPath, HeldArrival> heldArrivals;
-    // The drawRulesVersion and stageEditCount heldArrivals were last checked against.
+    // The drawRulesVersion and stageEditCount heldArrivals were last checked against, and the
+    // drawRules of that version. Written under rulesMutex, on the thread holding the engine alone.
     U64 heldRulesVersion = 0;
     U64 heldStageEditCount = 0;
+    SceneDrawFilter::Rules heldRules;
     // The held count budgetStats was last given.
     std::size_t publishedHeld = 0;
     // Drawn as the budget's boxes are, until a budget solved with them in is applied. Under
@@ -1304,6 +1306,46 @@ struct SceneViewportRenderer::Implementation {
     StageNoticeCounter stageNotices;
     bool stageNoticesRegistered = false;
     const std::unique_ptr<SceneDrawTiming> drawTiming { SceneDrawTiming::enabledByEnvironment() ? new SceneDrawTiming : nullptr };
+
+    // With drawTiming alone: from construction to destruction goes to the named span, in the
+    // budget stats and the open timing record.
+    class Span {
+    public:
+        Span(Implementation* imp,
+             const char* name)
+            : _imp(imp->drawTiming ? imp : nullptr)
+            , _name(name)
+            , _start(_imp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point())
+        {
+        }
+
+        ~Span()
+        {
+            if (_imp) {
+                _imp->noteSpan(_name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - _start).count());
+            }
+        }
+
+        Span(const Span&) = delete;
+        Span& operator=(const Span&) = delete;
+
+    private:
+        Implementation* _imp;
+        const char* _name;
+        std::chrono::steady_clock::time_point _start;
+    };
+
+    void noteSpan(const char* name,
+                  double ms)
+    {
+        drawTiming->addSpan(name, ms);
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        SceneViewportRenderer::BudgetStats::Span& span = budgetStats.spans[name];
+        span.lastMs = ms;
+        span.maxMs = (std::max)(span.maxMs, ms);
+        span.totalMs += ms;
+        ++span.count;
+    }
 
     std::atomic<bool> zUp;
     std::atomic<double> metersPerUnit;
@@ -1513,13 +1555,20 @@ struct SceneViewportRenderer::Implementation {
     // publish it before anyone is told of the change, and nothing else traverses, so no frame or
     // menu on the main thread walks a large stage.
     struct StageSummary {
+        // The sum of the stage's edit and load edit counts.
         U64 editCount = 0;
-        std::vector<SceneGuides::GuidePrim> guidePrims;
+        U64 stageEditCount = 0;
+        U64 loadSetApplyCount = 0;
+        const UsdStage* stage = nullptr;
+        SceneGuides::GuideScan scan;
         bool hasLights = false;
+        std::vector<SdfPath> cameras;
         std::vector<std::string> cameraPaths;
     };
     mutable std::mutex summaryMutex;
     std::shared_ptr<const StageSummary> stageSummary;
+    // Serializes the threads that refresh the summary: each builds on the one before.
+    std::mutex summaryRefreshMutex;
     // Where a stage camera turns about. Kept from the last time the scene's bounds were worked
     // out: a heuristic, not worth a walk of the stage for each pose a drag asks for.
     GfRange3d pivotBounds;
@@ -1822,34 +1871,120 @@ struct SceneViewportRenderer::Implementation {
         return stageSummary;
     }
 
-    // Traverses the stage if it changed since the last summary. Needs stageMutex, shared being
-    // enough: readers carry on meanwhile.
-    void refreshStageSummary()
+    // Traverses the whole stage if it changed since the last summary other than by the loads
+    // serviceLoads() commits, which updateStageSummaryForLoads() takes in instead. Needs stageMutex, shared
+    // being enough: readers carry on meanwhile. True if it walked the stage.
+    bool refreshStageSummary()
     {
+        const std::lock_guard<std::mutex> refreshLock(summaryRefreshMutex);
         const UsdStageRefPtr stage = currentStage();
         std::shared_ptr<StageSummary> summary;
 
         if (stage) {
-            // Loads compose prims too; both counts only grow, so their sum moves with either.
-            const U64 editCount = sceneStage->getEditCount() + sceneStage->getLoadEditCount();
             const std::shared_ptr<const StageSummary> current = getStageSummary();
-            if (current && (current->editCount == editCount)) {
-                return;
+            const U64 stageEditCount = sceneStage->getEditCount();
+            const U64 loadSetApplyCount = sceneStage->getLoadSetApplyCount();
+            // A walk of a large stage for each chunk a load commits would hold up every frame.
+            if (current && (current->stage == get_pointer(stage)) && (current->stageEditCount == stageEditCount) && (current->loadSetApplyCount == loadSetApplyCount)) {
+                return false;
             }
+            const Span span(this, "stageSummary");
             summary = std::make_shared<StageSummary>();
-            summary->editCount = editCount;
-            summary->guidePrims = SceneGuides::findGuidePrims(stage, &summary->hasLights);
-            for (const SceneGuides::GuidePrim& guidePrim : summary->guidePrims) {
-                if (guidePrim.kind == SceneGuides::eGuideKindCamera) {
-                    const UsdPrim prim = stage->GetPrimAtPath(guidePrim.path);
-                    if (prim && !prim.IsInstanceProxy()) {
-                        summary->cameraPaths.push_back(guidePrim.path.GetString());
-                    }
-                }
-            }
+            // Loads compose prims too; both counts only grow, so their sum moves with either.
+            summary->editCount = stageEditCount + sceneStage->getLoadEditCount();
+            summary->stageEditCount = stageEditCount;
+            summary->loadSetApplyCount = loadSetApplyCount;
+            summary->stage = get_pointer(stage);
+            summary->scan = SceneGuides::scanGuidesUnder(stage->GetPseudoRoot());
+            finishStageSummary(stage, nullptr, summary.get());
         }
         std::lock_guard<std::mutex> lock(summaryMutex);
         stageSummary = summary;
+
+        return true;
+    }
+
+    // Updates the summary at and below the paths a load committed, taking stageMutex shared for
+    // each, so that a frame waits for one path's walk at most.
+    void updateStageSummaryForLoads(const SdfPathVector& changed)
+    {
+        if (changed.empty()) {
+            return;
+        }
+        SdfPathVector paths = changed;
+        std::sort(paths.begin(), paths.end());
+        paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+        const Span span(this, "stageSummaryLoads");
+        // Not under summaryRefreshMutex, which refreshStageSummary() takes with stageMutex held:
+        // a summary published meanwhile is built on again instead.
+        for (;;) {
+            const std::shared_ptr<const StageSummary> current = getStageSummary();
+            if (!current) {
+                return;
+            }
+            const std::shared_ptr<StageSummary> summary = std::make_shared<StageSummary>(*current);
+            const auto stale = [this, &summary](const UsdStageRefPtr& stage) {
+                // Another stage, or an edit a full walk takes in, leaves nothing to update.
+                return !stage || (get_pointer(stage) != summary->stage) || (sceneStage->getEditCount() != summary->stageEditCount) || (sceneStage->getLoadSetApplyCount() != summary->loadSetApplyCount);
+            };
+            SdfPath scanned;
+            for (const SdfPath& path : paths) {
+                if (!scanned.IsEmpty() && path.HasPrefix(scanned)) {
+                    continue;
+                }
+                scanned = path;
+                SceneWriteBarrier::ReadScope read;
+                std::shared_lock<std::shared_mutex> lock = lockShared();
+                const UsdStageRefPtr stage = currentStage();
+                if (stale(stage)) {
+                    return;
+                }
+                SceneGuides::replaceGuidesUnder(path, SceneGuides::scanGuidesUnder(stage->GetPrimAtPath(path)), &summary->scan);
+            }
+            SceneWriteBarrier::ReadScope read;
+            std::shared_lock<std::shared_mutex> lock = lockShared();
+            const UsdStageRefPtr stage = currentStage();
+            if (stale(stage)) {
+                return;
+            }
+            // A load committed since the paths were read counts already, its paths still to
+            // come: at worst a frame is drawn with that chunk's guides missing.
+            summary->editCount = summary->stageEditCount + sceneStage->getLoadEditCount();
+            finishStageSummary(stage, current.get(), summary.get());
+            std::lock_guard<std::mutex> summaryLock(summaryMutex);
+            if (stageSummary == current) {
+                stageSummary = summary;
+
+                return;
+            }
+        }
+    }
+
+    // Fills in what summary's scan implies. Orders the cameras by traversal again only when they
+    // differ from those of previous. Needs stageMutex.
+    static void finishStageSummary(const UsdStageRefPtr& stage,
+                                   const StageSummary* previous,
+                                   StageSummary* summary)
+    {
+        summary->hasLights = !summary->scan.lights.empty();
+        summary->cameras.clear();
+        for (const SceneGuides::GuidePrim& guidePrim : summary->scan.guidePrims) {
+            if (guidePrim.kind == SceneGuides::eGuideKindCamera) {
+                const UsdPrim prim = stage->GetPrimAtPath(guidePrim.path);
+                if (prim && !prim.IsInstanceProxy()) {
+                    summary->cameras.push_back(guidePrim.path);
+                }
+            }
+        }
+        if (previous && (previous->cameras == summary->cameras)) {
+            summary->cameraPaths = previous->cameraPaths;
+
+            return;
+        }
+        summary->cameraPaths.clear();
+        for (const SdfPath& path : SceneGuides::sortInTraversalOrder(stage, summary->cameras)) {
+            summary->cameraPaths.push_back(path.GetString());
+        }
     }
 
     double guideLength() const
@@ -1874,8 +2009,8 @@ struct SceneViewportRenderer::Implementation {
             if (stage && summary) {
                 // A Hidden row takes its cameras' and lights' guides with it.
                 std::vector<SceneGuides::GuidePrim> shown;
-                shown.reserve(summary->guidePrims.size());
-                for (const SceneGuides::GuidePrim& prim : summary->guidePrims) {
+                shown.reserve(summary->scan.guidePrims.size());
+                for (const SceneGuides::GuidePrim& prim : summary->scan.guidePrims) {
                     if (!SceneDrawFilter::isUnderHiddenRow(drawRules, prim.path)) {
                         shown.push_back(prim);
                     }
@@ -2601,6 +2736,10 @@ struct SceneViewportRenderer::Implementation {
         // at all if it ends where it started.
         std::vector<const SceneDrawDelta*> deltas;
         deltas.reserve(queued.size());
+        std::optional<Span> rulesSpan;
+        if (!queued.empty()) {
+            rulesSpan.emplace(this, "rules");
+        }
         {
             std::lock_guard<std::mutex> rulesLock(rulesMutex);
             for (const QueuedDrawDelta& entry : queued) {
@@ -2618,6 +2757,7 @@ struct SceneViewportRenderer::Implementation {
             boxes->setRules(boxesBlank ? SceneDrawFilter::Rules() : drawRules);
             boxesBlanked = boxesBlank;
         }
+        rulesSpan.reset();
         if (!queued.empty() && progressive && (rendererId != kRenderDelegateStormId)) {
             std::vector<SceneDrawDelta> forwarded;
             forwarded.reserve(queued.size());
@@ -2628,6 +2768,7 @@ struct SceneViewportRenderer::Implementation {
         }
         if (!queued.empty()) {
             if (filter) {
+                const Span span(this, "filterApply");
                 filter->applyDeltas(deltas, drawRevealBatch);
             }
             SceneBudgetProbe::service(engineInstanceId);
@@ -2683,8 +2824,11 @@ struct SceneViewportRenderer::Implementation {
                             filter ? (filter->getShownSentCount() - shownBefore) : 0, stepped != 0);
         }
         serviceBudget(filter);
-        refreshLightsHidden();
-        refreshDrawStats();
+        {
+            const Span span(this, "drawStats");
+            refreshLightsHidden();
+            refreshDrawStats();
+        }
     }
 
     // Needs stageMutex. After the renders of a frame: a load landing in one starts a reveal there.
@@ -4190,11 +4334,13 @@ struct SceneViewportRenderer::Implementation {
                     ++it;
                 }
             }
+            const Span span(this, "heldCheck");
             changed = dropGoneHeldBoxes(arrived) || changed;
         }
         if (!changed) {
             return;
         }
+        const Span span(this, "heldRebuild");
         std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> set;
         if (!heldArrivals.empty()) {
             std::vector<SceneDrawBoxes::Box> all;
@@ -4220,35 +4366,43 @@ struct SceneViewportRenderer::Implementation {
 
     /**
      * Needs stageMutex. Drops the held boxes of prims the rules take away or the stage no longer
-     * has, and the entries of roots no longer loaded: all of them after an edit of the rules or the
-     * stage, otherwise those of arrived alone, which the load thread boxed under rules that may not
-     * be the current ones. An unload comes in as an arrival. Returns whether any went.
+     * has, and the entries of roots no longer loaded: all of them after an edit of the stage;
+     * after an edit of the rules alone, those the rules that changed reach; and those of arrived,
+     * which the load thread boxed under rules that may not be the current ones. An unload comes
+     * in as an arrival. Returns whether any went.
      */
     bool dropGoneHeldBoxes(const std::vector<SdfPath>& arrived)
     {
-        SceneDrawFilter::Rules rules;
+        // Only this thread writes heldRules, so reading it past rulesMutex is safe.
+        const SceneDrawFilter::Rules& rules = heldRules;
+        std::vector<SdfPath> changed;
         bool all = false;
         {
             std::lock_guard<std::mutex> lock(rulesMutex);
-            all = (drawRulesVersion != heldRulesVersion) || (stageEditCount != heldStageEditCount);
-            heldRulesVersion = drawRulesVersion;
+            all = (stageEditCount != heldStageEditCount);
             heldStageEditCount = stageEditCount;
-            if (heldArrivals.empty() || (!all && arrived.empty())) {
+            if (drawRulesVersion != heldRulesVersion) {
+                if (!all && !heldArrivals.empty()) {
+                    changed = SceneDrawFilter::changedRules(heldRules, drawRules);
+                }
+                heldRules = drawRules;
+                heldRulesVersion = drawRulesVersion;
+            }
+            if (heldArrivals.empty() || (!all && changed.empty() && arrived.empty())) {
                 return false;
             }
-            rules = drawRules;
         }
         const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
-        bool changed = false;
+        bool changedBoxes = false;
         const auto check = [&](std::map<SdfPath, HeldArrival>::iterator it) {
             const UsdPrim root = stage ? stage->GetPrimAtPath(it->first) : UsdPrim();
             if (root && root.IsLoaded() && !rulesTakeAway(rules, it->first)) {
-                changed = dropHeldBoxes(&it->second.boxes, [&rules, &stage](const SdfPath& path) { return !stage->GetPrimAtPath(path) || rulesTakeAway(rules, path); }) || changed;
+                changedBoxes = dropHeldBoxes(&it->second.boxes, [&rules, &stage](const SdfPath& path) { return !stage->GetPrimAtPath(path) || rulesTakeAway(rules, path); }) || changedBoxes;
                 if (!it->second.boxes.empty()) {
                     return std::next(it);
                 }
             }
-            changed = true;
+            changedBoxes = true;
 
             return heldArrivals.erase(it);
         };
@@ -4256,16 +4410,43 @@ struct SceneViewportRenderer::Implementation {
             for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.begin(); it != heldArrivals.end();) {
                 it = check(it);
             }
-        } else {
-            for (const SdfPath& path : arrived) {
-                const std::map<SdfPath, HeldArrival>::iterator found = heldArrivals.find(path);
-                if (found != heldArrivals.end()) {
-                    check(found);
-                }
+
+            return changedBoxes;
+        }
+        for (const SdfPath& path : arrived) {
+            const std::map<SdfPath, HeldArrival>::iterator found = heldArrivals.find(path);
+            if (found != heldArrivals.end()) {
+                check(found);
+            }
+        }
+        if (changed.empty()) {
+            return changedBoxes;
+        }
+        // The stage is as it was at the last check, so only what the changed rules reach can go.
+        for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.begin(); it != heldArrivals.end();) {
+            const SceneDrawFilter::RuleReachEnum reach = SceneDrawFilter::ruleChangeReach(changed, it->first);
+            if (reach == SceneDrawFilter::eRuleReachNone) {
+                ++it;
+                continue;
+            }
+            if ((reach == SceneDrawFilter::eRuleReachAll) && rulesTakeAway(rules, it->first)) {
+                it = heldArrivals.erase(it);
+                changedBoxes = true;
+                continue;
+            }
+            changedBoxes = dropHeldBoxes(&it->second.boxes, [&rules, &changed](const SdfPath& path) {
+                               return (SceneDrawFilter::ruleChangeReach(changed, path) == SceneDrawFilter::eRuleReachAll) && rulesTakeAway(rules, path);
+                           })
+                || changedBoxes;
+            if (it->second.boxes.empty()) {
+                it = heldArrivals.erase(it);
+                changedBoxes = true;
+            } else {
+                ++it;
             }
         }
 
-        return changed;
+        return changedBoxes;
     }
 
     std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> currentHeldBoxes() const
@@ -4288,6 +4469,7 @@ struct SceneViewportRenderer::Implementation {
     // Needs stageMutex, on the thread holding the engine. Storm's filter alone takes the budget.
     void serviceBudget(SceneDrawFilter* filter)
     {
+        const Span serviceSpan(this, "budgetService");
         const bool storm = (rendererId == kRenderDelegateStormId);
         bool changed = false;
         budgetServiceable = filter && storm;
@@ -4308,11 +4490,13 @@ struct SceneViewportRenderer::Implementation {
                 budget = appliedBudget;
             }
             if (budget != appliedBudget) {
+                const Span span(this, "budgetApply");
                 filter->applyBudget(budget ? budget->filter : SceneDrawFilter::Budget());
                 setAppliedBudget(budget);
                 ++budgetApplies;
                 changed = true;
             }
+            const Span span(this, "budgetHolds");
             changed = serviceBudgetHolds(filter) || changed;
         }
         const bool record = recordBudget;
@@ -5697,10 +5881,17 @@ SceneViewportRenderer::getBudgetStats() const
 {
     const SceneDrawBoxes::BudgetPtr solved = _imp->boxes ? _imp->boxes->getBudget() : SceneDrawBoxes::BudgetPtr();
     const unsigned long long discarded = _imp->boxes ? _imp->boxes->getCountsDiscarded() : 0;
+    const SceneDrawBoxes::UnitsPtr units = _imp->boxes ? _imp->boxes->getUnits() : SceneDrawBoxes::UnitsPtr();
+    const unsigned long long computed = _imp->boxes ? _imp->boxes->getUnitsComputed() : 0;
     std::lock_guard<std::mutex> lock(_imp->budgetMutex);
     BudgetStats stats = _imp->budgetStats;
     stats.solved = solved ? solved->serial : 0;
     stats.countsDiscarded = discarded;
+    stats.countMs = units ? units->countMs : 0.;
+    stats.countReadMs = units ? units->countReadMs : 0.;
+    stats.unitsComputed = computed;
+    stats.solveMs = solved ? solved->solveMs : 0.;
+    stats.boxesMs = solved ? solved->boxesMs : 0.;
 
     return stats;
 }
@@ -6221,8 +6412,12 @@ SceneViewportRenderer::countCommittedStageLoads(const std::function<bool()>& can
             const UsdStageRefPtr usdStage = stage->getStage();
             const UsdPrim prim = usdStage ? usdStage->GetPrimAtPath(path) : UsdPrim();
             if (prim && prim.IsLoaded()) {
-                faces[path] = sceneFacesUnder(prim, &prototypes, cancelled);
+                {
+                    const Implementation::Span span(_imp.get(), "loadFaces");
+                    faces[path] = sceneFacesUnder(prim, &prototypes, cancelled);
+                }
                 if (boxArrivals) {
+                    const Implementation::Span span(_imp.get(), "loadedBoxes");
                     boxed = SceneDrawBoxes::loadedBoxes(prim, rules, time, cancelled);
                 }
             } else {
@@ -6381,9 +6576,17 @@ SceneViewportRenderer::serviceStageLoads(const std::function<bool()>& cancelled)
     if (cancelled && cancelled()) {
         return serviced;
     }
-    SceneWriteBarrier::ReadScope read;
-    std::shared_lock<std::shared_mutex> lock = imp->lockShared();
-    imp->refreshStageSummary();
+    SdfPathVector committedPaths;
+    stage->getCommittedLoads(&committedPaths);
+    bool walked = false;
+    {
+        SceneWriteBarrier::ReadScope read;
+        std::shared_lock<std::shared_mutex> lock = imp->lockShared();
+        walked = imp->refreshStageSummary();
+    }
+    if (!walked) {
+        imp->updateStageSummaryForLoads(committedPaths);
+    }
 
     return serviced;
 }
@@ -14467,6 +14670,21 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("hud")] = hud;
     published[QString::fromUtf8("eye")] = QVariantList { stats.eye[0], stats.eye[1], stats.eye[2] };
     published[QString::fromUtf8("demoteDistance")] = stats.demoteDistance;
+    published[QString::fromUtf8("countMs")] = stats.countMs;
+    published[QString::fromUtf8("countReadMs")] = stats.countReadMs;
+    published[QString::fromUtf8("unitsComputed")] = QVariant::fromValue<qulonglong>(stats.unitsComputed);
+    published[QString::fromUtf8("solveMs")] = stats.solveMs;
+    published[QString::fromUtf8("boxesMs")] = stats.boxesMs;
+    QVariantMap spans;
+    for (const std::pair<const std::string, SceneViewportRenderer::BudgetStats::Span>& span : stats.spans) {
+        QVariantMap entry;
+        entry[QString::fromUtf8("lastMs")] = span.second.lastMs;
+        entry[QString::fromUtf8("maxMs")] = span.second.maxMs;
+        entry[QString::fromUtf8("totalMs")] = span.second.totalMs;
+        entry[QString::fromUtf8("count")] = QVariant::fromValue<qulonglong>(span.second.count);
+        spans[QString::fromStdString(span.first)] = entry;
+    }
+    published[QString::fromUtf8("spans")] = spans;
     const auto pathList = [](const std::vector<std::string>& paths) {
         QStringList list;
         for (const std::string& path : paths) {

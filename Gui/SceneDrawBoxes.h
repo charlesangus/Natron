@@ -142,6 +142,10 @@ public:
         U64 drawnGeneration = 0;
         double time = 0.;
         std::vector<Unit> units;
+        // From the start of the pass to its publication, the waits for the stage's readers and
+        // writers included; and of that, the time it held the stage.
+        double countMs = 0.;
+        double countReadMs = 0.;
     };
 
     using UnitsPtr = std::shared_ptr<const Units>;
@@ -210,6 +214,9 @@ public:
         // What it was solved against.
         UnitsPtr units;
         BudgetBoxSet budgetBoxSet;
+        // Of solve() with budgetFrom(), and of building budgetBoxSet.
+        double solveMs = 0.;
+        double boxesMs = 0.;
     };
 
     struct BudgetBoxHit {
@@ -265,6 +272,8 @@ public:
     UnitsPtr getUnits() const;
     // The counts dropped before they published, as a change of the stage or rules made them stale.
     U64 getCountsDiscarded() const;
+    // The units read from the stage rather than taken from those kept of an earlier pass.
+    U64 getUnitsComputed() const;
 
     // The latest request.
     U64 getGeneration() const;
@@ -444,7 +453,9 @@ private:
     bool budgetDue() const;
     void solveBudget();
     void publishUnits(const Request& request,
-                      std::vector<Unit>&& units);
+                      std::vector<Unit>&& units,
+                      double countMs,
+                      double countReadMs);
 
     SceneDrawBoxes(const SceneDrawBoxes&) = delete;
     SceneDrawBoxes& operator=(const SceneDrawBoxes&) = delete;
@@ -475,6 +486,7 @@ private:
     SceneDrawFilter::Order _order;
     std::atomic<U64> _contentGeneration { 0 };
     std::atomic<U64> _countsDiscarded { 0 };
+    std::atomic<U64> _unitsComputed { 0 };
     std::atomic<bool> _quit { false };
     ListPtr _list;
     UnitsPtr _units;
@@ -488,6 +500,8 @@ private:
 
     // The worker's own.
     std::unordered_map<PXR_NS::SdfPath, Entry, PXR_NS::SdfPath::Hash> _entries;
+    // Kept for every unit read since the stage's last edit or load, so that rules bringing back
+    // what others took away do not read it again.
     std::unordered_map<PXR_NS::SdfPath, UnitEntry, PXR_NS::SdfPath::Hash> _unitEntries;
     std::unique_ptr<PXR_NS::UsdGeomBBoxCache> _bboxCache;
     const void* _entriesStage = nullptr;

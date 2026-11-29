@@ -907,6 +907,15 @@ SceneStage::takeCommittedLoads(PXR_NS::SdfPathVector* loaded,
     unloaded->swap(_committedUnloads);
 }
 
+void
+SceneStage::getCommittedLoads(PXR_NS::SdfPathVector* paths) const
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    *paths = _committedLoads;
+    paths->insert(paths->end(), _committedUnloads.begin(), _committedUnloads.end());
+}
+
 bool
 SceneStage::hasPendingLoads() const
 {
@@ -1530,6 +1539,7 @@ SceneStage::applyLoadSet(const SceneLoadSetPtr& loadSet)
     if (!SceneOps::applyLoadSet(_stage, loadSet.get())) {
         return false;
     }
+    ++_loadSetApplyCount;
     ++_loadEditCount;
 
     return true;
@@ -1559,6 +1569,12 @@ U64
 SceneStage::getLoadEditCount() const
 {
     return _loadEditCount;
+}
+
+U64
+SceneStage::getLoadSetApplyCount() const
+{
+    return _loadSetApplyCount;
 }
 
 double

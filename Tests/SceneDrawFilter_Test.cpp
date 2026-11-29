@@ -3478,3 +3478,42 @@ TEST_F(SceneDrawFilterTest, RowsInsideUsdNativeInstancesGovernWhatTheirPrototype
     EXPECT_TRUE(drawnIn(*usdFilter, main));
     EXPECT_TRUE(drawnIn(*usdFilter, sharedMesh));
 }
+
+TEST(SceneDrawFilterRules, TheChangedRulesAreThoseGainedLostOrChangedInPathOrder)
+{
+    SceneDrawFilter::Rules before;
+    before[SdfPath("/World/a")] = SceneDrawFilter::eRuleHide;
+    before[SdfPath("/World/b")] = SceneDrawFilter::eRulePassThrough;
+    before[SdfPath("/World/c")] = SceneDrawFilter::eRuleShow;
+    SceneDrawFilter::Rules after;
+    after[SdfPath("/World/a")] = SceneDrawFilter::eRuleHide;
+    after[SdfPath("/World/b")] = SceneDrawFilter::eRuleHidden;
+    after[SdfPath("/World/b/x")] = SceneDrawFilter::eRuleShow;
+    after[SdfPath("/World/d")] = SceneDrawFilter::eRuleHide;
+
+    const std::vector<SdfPath> changed = SceneDrawFilter::changedRules(before, after);
+    const std::vector<SdfPath> expected { SdfPath("/World/b"), SdfPath("/World/b/x"), SdfPath("/World/c"), SdfPath("/World/d") };
+    EXPECT_EQ(changed, expected);
+    EXPECT_TRUE(SceneDrawFilter::changedRules(after, after).empty());
+    EXPECT_EQ(SceneDrawFilter::changedRules(SceneDrawFilter::Rules(), after).size(), after.size());
+    EXPECT_EQ(SceneDrawFilter::changedRules(before, SceneDrawFilter::Rules()).size(), before.size());
+}
+
+TEST(SceneDrawFilterRules, AChangeReachesAllOfItsOwnPathAndBelowAndOnlyPartOfWhatLiesAboveIt)
+{
+    const std::vector<SdfPath> changed { SdfPath("/World/a/x"), SdfPath("/World/c") };
+
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/x")), SceneDrawFilter::eRuleReachAll);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/x/deep")), SceneDrawFilter::eRuleReachAll);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a")), SceneDrawFilter::eRuleReachBelow);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World")), SceneDrawFilter::eRuleReachBelow);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/y")), SceneDrawFilter::eRuleReachNone);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/b")), SceneDrawFilter::eRuleReachNone);
+    // A sibling whose name starts with a changed one's lies outside it.
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/c2")), SceneDrawFilter::eRuleReachNone);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/x2")), SceneDrawFilter::eRuleReachNone);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(std::vector<SdfPath>(), SdfPath("/World")), SceneDrawFilter::eRuleReachNone);
+
+    const std::vector<SdfPath> root { SdfPath::AbsoluteRootPath() };
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(root, SdfPath("/World/b")), SceneDrawFilter::eRuleReachAll);
+}

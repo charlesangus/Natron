@@ -553,9 +553,12 @@ SceneDrawBoxes::solveBudget()
         && (previous->settings.cullDistance == budget->settings.cullDistance)
         && (previous->settings.fractionDistance == budget->settings.fractionDistance)
         && (previous->settings.fractionPercent == budget->settings.fractionPercent);
+    const std::chrono::steady_clock::time_point solveStart = std::chrono::steady_clock::now();
     budget->result = SceneViewBudget::solve(budget->units->units, budget->camera, budget->settings,
                                             comparable ? previous->result : SceneViewBudget::Result());
     budget->filter = SceneDrawFilter::budgetFrom(budget->result, budget->units->units);
+    const std::chrono::steady_clock::time_point boxesStart = std::chrono::steady_clock::now();
+    budget->solveMs = std::chrono::duration<double, std::milli>(boxesStart - solveStart).count();
     const U64 serial = budget->serial;
     const auto stale = [this, serial]() {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -565,6 +568,7 @@ SceneDrawBoxes::solveBudget()
     if (!buildBudgetBoxes(budget->result, budget->units->units, budget->camera, stale, &budget->budgetBoxSet)) {
         return;
     }
+    budget->boxesMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boxesStart).count();
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if ((budget->serial != _budgetSerial) || _quit) {
@@ -610,6 +614,12 @@ U64
 SceneDrawBoxes::getCountsDiscarded() const
 {
     return _countsDiscarded;
+}
+
+U64
+SceneDrawBoxes::getUnitsComputed() const
+{
+    return _unitsComputed;
 }
 
 U64
@@ -1771,9 +1781,12 @@ SceneDrawBoxes::countUnits(const Request& request)
     bool started = false;
     bool done = false;
     bool dropped = false;
+    const std::chrono::steady_clock::time_point passStart = std::chrono::steady_clock::now();
+    double readMs = 0.;
 
     while (!done && !dropped && !_quit) {
         bool yielded = false;
+        const std::chrono::steady_clock::time_point readStart = std::chrono::steady_clock::now();
         _reader([&](const UsdStageRefPtr& stage, U64 version) {
             if (!stage) {
                 units.clear();
@@ -1804,6 +1817,7 @@ SceneDrawBoxes::countUnits(const Request& request)
                     std::unordered_map<SdfPath, UnitEntry, SdfPath::Hash>::iterator found = _unitEntries.find(prim.GetPath());
                     if ((found == _unitEntries.end()) || (found->second.varying && (found->second.time != request.time))) {
                         found = _unitEntries.insert_or_assign(prim.GetPath(), computeUnit(prim, request.time)).first;
+                        ++_unitsComputed;
                     }
                     units.push_back(found->second.unit);
                 }
@@ -1819,6 +1833,7 @@ SceneDrawBoxes::countUnits(const Request& request)
             }
             done = true;
         });
+        readMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count();
         if (yielded) {
             do {
                 std::this_thread::sleep_for(kPassGap);
@@ -1850,16 +1865,7 @@ SceneDrawBoxes::countUnits(const Request& request)
         found->second.settle = false;
         unit = found->second.unit;
     }
-    std::unordered_map<SdfPath, UnitEntry, SdfPath::Hash> kept;
-    kept.reserve(units.size());
-    for (const Unit& unit : units) {
-        std::unordered_map<SdfPath, UnitEntry, SdfPath::Hash>::iterator found = _unitEntries.find(unit.path);
-        if (found != _unitEntries.end()) {
-            kept.insert(*found);
-        }
-    }
-    _unitEntries.swap(kept);
-    publishUnits(request, std::move(units));
+    publishUnits(request, std::move(units), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count(), readMs);
 
     return true;
 } // SceneDrawBoxes::countUnits
@@ -2053,7 +2059,9 @@ SceneDrawBoxes::publish(const Request& request,
 
 void
 SceneDrawBoxes::publishUnits(const Request& request,
-                             std::vector<Unit>&& units)
+                             std::vector<Unit>&& units,
+                             double countMs,
+                             double countReadMs)
 {
     {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -2068,6 +2076,8 @@ SceneDrawBoxes::publishUnits(const Request& request,
         published->drawnGeneration = request.drawnGeneration;
         published->time = request.time;
         published->units = std::move(units);
+        published->countMs = countMs;
+        published->countReadMs = countReadMs;
         _units = published;
         if (_budgetLive) {
             ++_budgetSerial;

@@ -188,6 +188,24 @@ public:
     // Whether the rule governing path, its own or its nearest ancestor's, is Hidden.
     static bool isUnderHiddenRow(const Rules& rules, const PXR_NS::SdfPath& path);
 
+    // The paths whose rule one of before and after has and the other has not or has another of,
+    // sorted.
+    static std::vector<PXR_NS::SdfPath> changedRules(const Rules& before,
+                                                     const Rules& after);
+
+    enum RuleReachEnum {
+        // No rule changed at or under path.
+        eRuleReachNone,
+        // Some changed below path alone: what lies under them may be governed otherwise.
+        eRuleReachBelow,
+        // One changed at path or above it: everything at or under path may be.
+        eRuleReachAll
+    };
+
+    // How far the rules changed at changed, as changedRules() gives them, reach path's subtree.
+    static RuleReachEnum ruleChangeReach(const std::vector<PXR_NS::SdfPath>& changed,
+                                         const PXR_NS::SdfPath& path);
+
     ~SceneDrawFilter() override;
 
     PXR_NS::HdSceneIndexPrim GetPrim(const PXR_NS::SdfPath& primPath) const override;

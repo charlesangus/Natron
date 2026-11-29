@@ -454,6 +454,51 @@ SceneDrawFilter::applyToRules(const SceneDrawDelta& delta,
     }
 }
 
+std::vector<SdfPath>
+SceneDrawFilter::changedRules(const Rules& before,
+                              const Rules& after)
+{
+    std::vector<SdfPath> changed;
+    Rules::const_iterator was = before.begin();
+    Rules::const_iterator now = after.begin();
+
+    while ((was != before.end()) || (now != after.end())) {
+        if ((now == after.end()) || ((was != before.end()) && (was->first < now->first))) {
+            changed.push_back(was->first);
+            ++was;
+        } else if ((was == before.end()) || (now->first < was->first)) {
+            changed.push_back(now->first);
+            ++now;
+        } else {
+            if (was->second != now->second) {
+                changed.push_back(now->first);
+            }
+            ++was;
+            ++now;
+        }
+    }
+
+    return changed;
+}
+
+SceneDrawFilter::RuleReachEnum
+SceneDrawFilter::ruleChangeReach(const std::vector<SdfPath>& changed,
+                                 const SdfPath& path)
+{
+    if (changed.empty()) {
+        return eRuleReachNone;
+    }
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        if (std::binary_search(changed.begin(), changed.end(), at)) {
+            return eRuleReachAll;
+        }
+    }
+    // SdfPath orders a prefix before every path below it.
+    const std::vector<SdfPath>::const_iterator below = std::upper_bound(changed.begin(), changed.end(), path);
+
+    return ((below != changed.end()) && below->HasPrefix(path)) ? eRuleReachBelow : eRuleReachNone;
+}
+
 SceneDrawFilter::SceneDrawFilter(const HdSceneIndexBaseRefPtr& input)
     : HdSingleInputFilteringSceneIndexBase(input)
 {

@@ -736,6 +736,31 @@ TEST(SceneDrawBoxes, OnlyWhatTheRulesDrawIsAUnit)
     EXPECT_EQ(units->units[0].path, SdfPath("/World/Cube"));
 }
 
+TEST(SceneDrawBoxes, UnitsTheRulesTookAwayComeBackWithoutBeingReadAgain)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    const std::size_t all = units->units.size();
+    ASSERT_GT(all, 1u);
+    const U64 computed = boxes->getUnitsComputed();
+    EXPECT_GE(computed, all);
+
+    boxes->setRules(rules({ { "/World", SceneDrawFilter::eRulePassThrough } }));
+    units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_LT(units->units.size(), all);
+
+    boxes->setRules(SceneDrawFilter::Rules());
+    units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_EQ(units->units.size(), all);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed);
+}
+
 TEST(SceneDrawBoxes, AnUnloadedPayloadCountsNoFacesUntilItLoads)
 {
     SdfLayerRefPtr asset = SdfLayer::CreateAnonymous(".usda");

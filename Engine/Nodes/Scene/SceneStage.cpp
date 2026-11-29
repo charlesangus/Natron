@@ -341,6 +341,62 @@ facesUnder(const PXR_NS::UsdPrim& root,
 
     return faces;
 }
+
+// What loading an instance with its descendants brings in.
+struct PrototypePayloads {
+    std::size_t payloads = 0;
+    std::vector<std::string> assets;
+};
+
+/*
+ * Instances sharing a prototype share the load state of every payload below them, so one walk of
+ * the prototype answers for all of them. Cancelled, it returns null and caches nothing.
+ */
+const PrototypePayloads*
+getPrototypePayloads(const PXR_NS::UsdPrim& prototype,
+                     std::map<PXR_NS::SdfPath, PrototypePayloads>* prototypes,
+                     const std::function<bool()>& poll,
+                     int nesting)
+{
+    static const PrototypePayloads none;
+
+    if (!prototype || (nesting >= kMaxFaceCountNesting)) {
+        return &none;
+    }
+    const std::map<PXR_NS::SdfPath, PrototypePayloads>::const_iterator found = prototypes->find(prototype.GetPath());
+    if (found != prototypes->end()) {
+        return &found->second;
+    }
+    PrototypePayloads below;
+    std::set<std::string> assets;
+    const PXR_NS::UsdPrimRange range(prototype, PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract);
+    for (PXR_NS::UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
+        if (poll()) {
+            return nullptr;
+        }
+        if (isUnloadedPayload(*it)) {
+            ++below.payloads;
+            const std::vector<std::string> own = getPayloadAssets(*it);
+            assets.insert(own.begin(), own.end());
+            // Its children do not compose until it is loaded.
+            it.PruneChildren();
+        } else if (it->IsInstance()) {
+            const PrototypePayloads* nested = getPrototypePayloads(it->GetPrototype(), prototypes, poll, nesting + 1);
+            if (!nested) {
+                return nullptr;
+            }
+            below.payloads += nested->payloads;
+            assets.insert(nested->assets.begin(), nested->assets.end());
+            it.PruneChildren();
+        }
+    }
+    below.assets.assign(assets.begin(), assets.end());
+
+    PrototypePayloads& cached = (*prototypes)[prototype.GetPath()];
+    cached = std::move(below);
+
+    return &cached;
+}
 } // anonymous namespace
 
 // What the callback SceneTeardown runs once idle shares with the stage.
@@ -1028,6 +1084,9 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> foundBy;
     // The payloads found past the chunk, asked for with their descendants once the walk is done.
     std::map<PXR_NS::SdfPath, SplitLoad> pastChunk;
+    // The instances loaded with their descendants for the payloads of their prototype, whose
+    // assets are those payloads' and not their own.
+    PXR_NS::SdfPathSet instanceLoads;
     std::size_t taken = 0;
     const auto originOf = [&origins](const PXR_NS::SdfPath& request) {
         const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::const_iterator found = origins.find(request);
@@ -1048,6 +1107,10 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
         composition = _editCount;
         rules = _stage->GetLoadRules();
         std::size_t visited = 0;
+        const std::function<bool()> poll = [&visited, &isCancelled]() { return ((++visited % kCancelPollPrims) == 0) && isCancelled(); };
+        std::map<PXR_NS::SdfPath, PrototypePayloads> prototypes;
+        // The prototypes whose nested payloads this batch has charged to the chunk.
+        PXR_NS::SdfPathSet charged;
         for (const std::pair<const PXR_NS::SdfPath, PendingLoadEnum>& request : batch) {
             const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(request.first);
             if (!prim) {
@@ -1067,10 +1130,21 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                 const std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet>::const_iterator excludedFound = exclusions.find(request.first);
                 const PXR_NS::SdfPathSet noExclusions;
                 const PXR_NS::SdfPathSet& excluded = (excludedFound != exclusions.end()) ? excludedFound->second : noExclusions;
-                // The predicate leaves IsLoaded out, or the walk would not see what it looks for.
-                const PXR_NS::UsdPrimRange range(prim, PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract);
+                // SdfPath order puts a path's descendants right after it.
+                const auto excludedBelow = [&excluded](const PXR_NS::SdfPath& path) {
+                    PXR_NS::SdfPathSet below;
+                    for (PXR_NS::SdfPathSet::const_iterator candidate = excluded.upper_bound(path); (candidate != excluded.end()) && candidate->HasPrefix(path); ++candidate) {
+                        below.insert(*candidate);
+                    }
+
+                    return below;
+                };
+                // The predicate leaves IsLoaded out, or the walk would not see what it looks for. It
+                // goes into an instance only for the exclusions below it, which take loading its
+                // nested payloads at their instance proxy paths, one instance at a time.
+                const PXR_NS::UsdPrimRange range(prim, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract));
                 for (PXR_NS::UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
-                    if (((++visited % kCancelPollPrims) == 0) && isCancelled()) {
+                    if (poll()) {
                         walkCancelled = true;
 
                         return;
@@ -1081,11 +1155,7 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                         continue;
                     }
                     if (isUnloadedPayload(*it)) {
-                        // SdfPath order puts a path's descendants right after it.
-                        PXR_NS::SdfPathSet below;
-                        for (PXR_NS::SdfPathSet::const_iterator candidate = excluded.upper_bound(path); (candidate != excluded.end()) && candidate->HasPrefix(path); ++candidate) {
-                            below.insert(*candidate);
-                        }
+                        PXR_NS::SdfPathSet below = excludedBelow(path);
                         foundBy[path] = request.first;
                         if (chunk != 0) {
                             if (taken < chunk) {
@@ -1104,6 +1174,40 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                         }
                         // Its children do not compose until it is loaded.
                         it.PruneChildren();
+                    } else if (it->IsInstance()) {
+                        const PXR_NS::UsdPrim prototype = it->GetPrototype();
+                        const PrototypePayloads* nested = getPrototypePayloads(prototype, &prototypes, poll, 0);
+                        if (!nested) {
+                            walkCancelled = true;
+
+                            return;
+                        }
+                        if ((nested->payloads != 0) && !excludedBelow(path).empty()) {
+                            continue;
+                        }
+                        it.PruneChildren();
+                        if (nested->payloads == 0) {
+                            continue;
+                        }
+                        /*
+                         * Loaded at its root with its descendants, an instance's relative load rules
+                         * are those of every other instance so loaded, which then share one
+                         * prototype. The files a prototype's payloads open are read once a batch,
+                         * so its first instance charges them to the chunk and the others of the
+                         * batch come with it, recomposed and instanced again in one commit.
+                         */
+                        foundBy[path] = request.first;
+                        const bool first = (charged.count(prototype.GetPath()) == 0);
+                        if (first && (chunk != 0) && (taken >= chunk)) {
+                            pastChunk[path] = SplitLoad { request.first, PXR_NS::SdfPathSet() };
+                            continue;
+                        }
+                        if (first) {
+                            charged.insert(prototype.GetPath());
+                            taken += nested->payloads;
+                        }
+                        opened.descendantLoads[path] = nested->assets;
+                        instanceLoads.insert(path);
                     }
                 }
                 break;
@@ -1316,13 +1420,22 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
         // A sync while the files were opening may have taken a prim away, or composed another
         // payload at its path, which was not asked for there and whose files are not open.
         const bool recomposed = (_editCount != composition);
-        const auto keepComposed = [this, recomposed](PXR_NS::SdfPathSet* paths, const PathAssets* assets) {
+        std::map<PXR_NS::SdfPath, PrototypePayloads> composedPrototypes;
+        const std::function<bool()> never = []() { return false; };
+        const auto composedAssets = [&](const PXR_NS::UsdPrim& prim, const PXR_NS::SdfPath& path) {
+            if (instanceLoads.count(path) == 0) {
+                return getPayloadAssets(prim);
+            }
+
+            return prim.IsInstance() ? getPrototypePayloads(prim.GetPrototype(), &composedPrototypes, never, 0)->assets : std::vector<std::string>();
+        };
+        const auto keepComposed = [this, recomposed, &composedAssets](PXR_NS::SdfPathSet* paths, const PathAssets* assets) {
             for (PXR_NS::SdfPathSet::iterator it = paths->begin(); it != paths->end();) {
                 const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(*it);
                 bool keep = bool(prim);
                 if (keep && recomposed && assets) {
                     const PathAssets::const_iterator found = assets->find(*it);
-                    keep = (found != assets->end()) && (getPayloadAssets(prim) == found->second);
+                    keep = (found != assets->end()) && (composedAssets(prim, *it) == found->second);
                 }
                 it = keep ? std::next(it) : paths->erase(it);
             }

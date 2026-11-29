@@ -803,6 +803,34 @@ const int kBudgetBoxRowFloats = 12;
 // What one frame copies of a budget's boxes, a few milliseconds' worth, so that tens of millions of
 // them take frames rather than stall one.
 const std::size_t kBudgetBoxUploadBytes = std::size_t(8) << 20;
+
+// Whether the rules leave Hydra nothing to draw of path's own: it is boxed or hidden, or a Pass
+// Through row above it shows only itself. The rule nearest path, its own included, decides.
+bool
+rulesTakeAway(const SceneDrawFilter::Rules& rules,
+              const SdfPath& path)
+{
+    if (rules.empty()) {
+        return false;
+    }
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        const SceneDrawFilter::Rules::const_iterator found = rules.find(at);
+        if (found == rules.end()) {
+            continue;
+        }
+        switch (found->second) {
+        case SceneDrawFilter::eRuleShow:
+            return false;
+        case SceneDrawFilter::eRulePassThrough:
+            return at != path;
+        case SceneDrawFilter::eRuleHide:
+        case SceneDrawFilter::eRuleHidden:
+            return true;
+        }
+    }
+
+    return false;
+}
 } // anon namespace
 
 std::atomic<U64> engineConstructionCount(0);
@@ -1250,6 +1278,11 @@ struct SceneViewportRenderer::Implementation {
     };
     // By the path each loaded. On the thread holding the engine.
     std::map<SdfPath, HeldArrival> heldArrivals;
+    // The drawRulesVersion and stageEditCount heldArrivals were last checked against.
+    U64 heldRulesVersion = 0;
+    U64 heldStageEditCount = 0;
+    // The held count budgetStats was last given.
+    std::size_t publishedHeld = 0;
     // Drawn as the budget's boxes are, until a budget solved with them in is applied. Under
     // budgetMutex.
     std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> heldBoxSet;
@@ -4107,7 +4140,9 @@ struct SceneViewportRenderer::Implementation {
     /**
      * After the boxes are fed, on the thread holding the engine. Takes in what the load thread boxed,
      * and drops what the budget solved against applied's content generation, or a later one, takes
-     * in, as the filter releases its holds; without held, everything.
+     * in, as the filter releases its holds; without held, everything. A box also goes once the
+     * rules take its prim away, or the stage no longer has it loaded: no budget need be solved for
+     * that, and none may be while the camera moves.
      */
     void serviceHeldArrivals(bool held,
                              U64 applied)
@@ -4122,14 +4157,23 @@ struct SceneViewportRenderer::Implementation {
             changed = !heldArrivals.empty();
             heldArrivals.clear();
         } else {
+            std::vector<SdfPath> arrived;
             for (std::pair<SdfPath, std::vector<SceneDrawBoxes::Box>>& arrival : taken) {
                 for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.lower_bound(arrival.first); (it != heldArrivals.end()) && it->first.HasPrefix(arrival.first);) {
                     it = heldArrivals.erase(it);
                     changed = true;
                 }
+                // An earlier arrival above it boxed what this one brings, as an unloaded payload.
+                for (SdfPath at = arrival.first.GetParentPath(); !at.IsEmpty(); at = at.GetParentPath()) {
+                    const std::map<SdfPath, HeldArrival>::iterator above = heldArrivals.find(at);
+                    if (above != heldArrivals.end()) {
+                        changed = dropHeldBoxes(&above->second.boxes, [&arrival](const SdfPath& path) { return path.HasPrefix(arrival.first); }) || changed;
+                    }
+                }
                 if (!arrival.second.empty()) {
                     HeldArrival& entry = heldArrivals[arrival.first];
                     entry.boxes = std::move(arrival.second);
+                    arrived.push_back(arrival.first);
                     changed = true;
                 }
             }
@@ -4146,6 +4190,7 @@ struct SceneViewportRenderer::Implementation {
                     ++it;
                 }
             }
+            changed = dropGoneHeldBoxes(arrived) || changed;
         }
         if (!changed) {
             return;
@@ -4160,6 +4205,67 @@ struct SceneViewportRenderer::Implementation {
         }
         std::lock_guard<std::mutex> lock(budgetMutex);
         heldBoxSet = set;
+    }
+
+    // Returns whether any of boxes went.
+    static bool dropHeldBoxes(std::vector<SceneDrawBoxes::Box>* boxes,
+                              const std::function<bool(const SdfPath&)>& gone)
+    {
+        const std::size_t before = boxes->size();
+
+        boxes->erase(std::remove_if(boxes->begin(), boxes->end(), [&gone](const SceneDrawBoxes::Box& box) { return gone(box.path); }), boxes->end());
+
+        return boxes->size() != before;
+    }
+
+    /**
+     * Needs stageMutex. Drops the held boxes of prims the rules take away or the stage no longer
+     * has, and the entries of roots no longer loaded: all of them after an edit of the rules or the
+     * stage, otherwise those of arrived alone, which the load thread boxed under rules that may not
+     * be the current ones. An unload comes in as an arrival. Returns whether any went.
+     */
+    bool dropGoneHeldBoxes(const std::vector<SdfPath>& arrived)
+    {
+        SceneDrawFilter::Rules rules;
+        bool all = false;
+        {
+            std::lock_guard<std::mutex> lock(rulesMutex);
+            all = (drawRulesVersion != heldRulesVersion) || (stageEditCount != heldStageEditCount);
+            heldRulesVersion = drawRulesVersion;
+            heldStageEditCount = stageEditCount;
+            if (heldArrivals.empty() || (!all && arrived.empty())) {
+                return false;
+            }
+            rules = drawRules;
+        }
+        const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
+        bool changed = false;
+        const auto check = [&](std::map<SdfPath, HeldArrival>::iterator it) {
+            const UsdPrim root = stage ? stage->GetPrimAtPath(it->first) : UsdPrim();
+            if (root && root.IsLoaded() && !rulesTakeAway(rules, it->first)) {
+                changed = dropHeldBoxes(&it->second.boxes, [&rules, &stage](const SdfPath& path) { return !stage->GetPrimAtPath(path) || rulesTakeAway(rules, path); }) || changed;
+                if (!it->second.boxes.empty()) {
+                    return std::next(it);
+                }
+            }
+            changed = true;
+
+            return heldArrivals.erase(it);
+        };
+        if (all) {
+            for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.begin(); it != heldArrivals.end();) {
+                it = check(it);
+            }
+        } else {
+            for (const SdfPath& path : arrived) {
+                const std::map<SdfPath, HeldArrival>::iterator found = heldArrivals.find(path);
+                if (found != heldArrivals.end()) {
+                    check(found);
+                }
+            }
+        }
+
+        return changed;
     }
 
     std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> currentHeldBoxes() const
@@ -4210,10 +4316,13 @@ struct SceneViewportRenderer::Implementation {
             changed = serviceBudgetHolds(filter) || changed;
         }
         const bool record = recordBudget;
-        if (!changed && (record == recordedBudget)) {
+        // The filter forgets the holds of prims Hydra lost after a render, which none of the above sees.
+        const std::size_t held = filter ? filter->getBudgetHeldCount() : 0;
+        if (!changed && (record == recordedBudget) && (held == publishedHeld)) {
             return;
         }
         recordedBudget = record;
+        publishedHeld = held;
         std::lock_guard<std::mutex> lock(budgetMutex);
         SceneViewportRenderer::BudgetStats& stats = budgetStats;
         stats.bound = filter && filter->isBudgetBound();
@@ -4230,7 +4339,7 @@ struct SceneViewportRenderer::Implementation {
         stats.hidden = filter ? filter->getBudgetHiddenCount() : 0;
         stats.masked = filter ? filter->getBudgetMaskedInstanceCount() : 0;
         stats.facedMeshes = filter ? filter->getBudgetFacedMeshCount() : 0;
-        stats.held = filter ? filter->getBudgetHeldCount() : 0;
+        stats.held = held;
         stats.applies = budgetApplies;
         for (int axis = 0; axis < 3; ++axis) {
             stats.eye[axis] = appliedBudget ? appliedBudget->camera.eye[axis] : 0.;
@@ -6087,9 +6196,22 @@ SceneViewportRenderer::countCommittedStageLoads(const std::function<bool()>& can
     }
     const double time = _imp->timeCode();
     std::map<SdfPath, U64> prototypes;
+    // A path's walk counts every loaded face below it, payloads a later chunk loaded below it
+    // included, so neither the paths below it in the same take nor those counted before may count
+    // again.
+    std::sort(loaded.begin(), loaded.end());
+    loaded.erase(std::unique(loaded.begin(), loaded.end()), loaded.end());
+    SdfPath counted;
     for (const SdfPath& path : loaded) {
         if (cancelled && cancelled()) {
             break;
+        }
+        if (!counted.IsEmpty() && path.HasPrefix(counted)) {
+            continue;
+        }
+        counted = path;
+        for (std::map<SdfPath, U64>::iterator it = faces.upper_bound(path); (it != faces.end()) && it->first.HasPrefix(path);) {
+            it = faces.erase(it);
         }
         std::vector<SceneDrawBoxes::Box> boxed;
         {

@@ -1248,3 +1248,101 @@ TEST(SceneStageLoads, ASyncToAnotherSceneDropsTheHeldLoadsItNoLongerHas)
     EXPECT_FALSE(stage.hasHeldLoads());
     EXPECT_FALSE(stage.hasPendingLoads());
 }
+
+namespace {
+// Instanceable copies of one payloaded element, whose water meshes are payloads of their own.
+class PayloadSea {
+public:
+    PayloadSea(int instances,
+               int meshes)
+    {
+        static std::atomic<int> counter(0);
+
+        _dir = std::filesystem::temp_directory_path() / ("scene_stage_seaPath" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
+        std::filesystem::create_directories(_dir);
+        _dir = std::filesystem::canonical(_dir);
+        std::ofstream root((_dir / "root.usda").string());
+        root << "#usda 1.0\n(\n    defaultPrim = \"World\"\n)\ndef Xform \"World\"\n{\n    def Xform \"Sea\"\n    {\n";
+        for (int i = 0; i < instances; ++i) {
+            root << "        def Xform \"I" << i << "\" (\n            instanceable = true\n            prepend payload = @./element.usda@\n        )\n        {\n        }\n";
+        }
+        root << "    }\n}\n";
+        std::ofstream element((_dir / "element.usda").string());
+        element << "#usda 1.0\n(\n    defaultPrim = \"Ocean\"\n)\ndef Xform \"Ocean\"\n{\n    def Scope \"geometry\"\n    {\n";
+        for (int m = 0; m < meshes; ++m) {
+            element << "        def Mesh \"water" << m << "\" (\n            prepend payload = @./model.usda@\n        )\n        {\n        }\n";
+        }
+        element << "    }\n}\n";
+        std::ofstream((_dir / "model.usda").string())
+            << "#usda 1.0\n(\n    defaultPrim = \"Water\"\n)\ndef Mesh \"Water\"\n{\n    int[] faceVertexCounts = [4, 4, 4]\n}\n";
+    }
+
+    ~PayloadSea()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(_dir, ignored);
+    }
+
+    ScenePayload payload() const
+    {
+        const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen((_dir / "root.usda").string());
+
+        EXPECT_TRUE(bool(layer));
+
+        return stack({ layer });
+    }
+
+private:
+    std::filesystem::path _dir;
+};
+} // anonymous namespace
+
+TEST(SceneStageLoads, AChunkedLoadReachesThePayloadsInsideNativeInstances)
+{
+    const int instances = 6;
+    const int meshes = 3;
+    PayloadSea sea(instances, meshes);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(sea.payload()));
+    stage.setLoadChunk(2);
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_LT(serviceUntilSettled(stage, 40), 40);
+
+    const PXR_NS::UsdStageRefPtr& usd = stage.getStage();
+    const PXR_NS::SdfPath seaPath("/World/Sea");
+    PXR_NS::SdfPath prototype;
+    for (int i = 0; i < instances; ++i) {
+        const PXR_NS::SdfPath root = seaPath.AppendChild(PXR_NS::TfToken("I" + std::to_string(i)));
+        const PXR_NS::UsdPrim instance = usd->GetPrimAtPath(root);
+        EXPECT_TRUE(instance.IsValid() && instance.IsInstance()) << root;
+        if (instance.IsValid() && instance.IsInstance()) {
+            if (prototype.IsEmpty()) {
+                prototype = instance.GetPrototype().GetPath();
+            }
+            EXPECT_EQ(instance.GetPrototype().GetPath(), prototype) << root;
+        }
+        for (int m = 0; m < meshes; ++m) {
+            const PXR_NS::SdfPath path = root.AppendPath(PXR_NS::SdfPath("geometry/water" + std::to_string(m)));
+            const PXR_NS::UsdPrim water = usd->GetPrimAtPath(path);
+            EXPECT_TRUE(water.IsValid() && water.IsLoaded()) << path;
+        }
+    }
+    EXPECT_EQ(usd->GetPrototypes().size(), std::size_t(1));
+    std::map<PXR_NS::SdfPath, U64> prototypes;
+    EXPECT_EQ(sceneFacesUnder(usd->GetPrimAtPath(PXR_NS::SdfPath("/World")), &prototypes), U64(instances * meshes * 3));
+
+    // A rule for each instance root and the stage's own, none for the payloads inside them.
+    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::UsdStageLoadRules::Rule>>& rules = usd->GetLoadRules().GetRules();
+    EXPECT_LE(rules.size(), std::size_t(instances + 1));
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::UsdStageLoadRules::Rule>& rule : rules) {
+        EXPECT_TRUE((rule.first == PXR_NS::SdfPath::AbsoluteRootPath()) || (rule.first.GetParentPath() == seaPath)) << rule.first;
+    }
+
+    PXR_NS::SdfPathVector loaded;
+    PXR_NS::SdfPathVector unloaded;
+    stage.takeCommittedLoads(&loaded, &unloaded);
+    for (const PXR_NS::SdfPath& path : loaded) {
+        EXPECT_EQ(path.GetParentPath(), seaPath) << path;
+    }
+}

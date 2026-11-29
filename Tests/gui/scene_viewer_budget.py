@@ -27,7 +27,10 @@ natronSceneBoxes lists the budget boxes drawn while natronSceneRecordBoxes is se
     the houses each load chunk brings in are drawn as budget boxes while the budget holds them
     back, Load All ends with part of the scene drawn as budget boxes, and Load All, framing the scene and a
     Hidden row set and cleared each end with nothing held back, budget boxes that went out at most
-    once, and no budget applied nor Storm frame rendered once settled.
+    once, and no budget applied nor Storm frame rendered once settled;
+  - on a fifth scene of instanceable elements whose payload holds a nested payload, Load All counts
+    the faces of every instance, and once the camera rests, after Hidden on each element and after
+    unloading, no held box is left.
 
 Screenshots for sign-off: scene-budget-none, scene-budget-boxes-box-wire,
 scene-budget-boxes-box-shaded, scene-budget-boxes-marker, scene-budget-boxes-off,
@@ -185,6 +188,40 @@ try:
         house = UsdGeom.Xform.Define(stage, "/World/City/H%d" % k)
         house.AddTranslateOp().Set(Gf.Vec3d(3.0 * (k % 16), 0.0, 3.0 * (k // 16)))
         house.GetPrim().GetPayloads().AddInternalPayload(Sdf.Path("/House"))
+    stage.GetRootLayer().Save()
+    stage = None
+
+    # Instanceable elements whose payload is on the instance and whose prototype holds a payload of
+    # its own, so that the water loads with the instance's descendants once the instance is loaded.
+    SEA_INSTANCES = 3
+    WATER_CELLS = 4
+    WATER_FACES = WATER_CELLS * WATER_CELLS
+    SEA_ELEMENTS = ["/World/Sea/E%d" % k for k in range(SEA_INSTANCES)]
+    water_path = os.path.join(fixture_dir, "budget_sea_water.usda")
+    stage = Usd.Stage.CreateNew(water_path)
+    plane(stage, "/Water", WATER_CELLS)
+    stage.SetDefaultPrim(stage.GetPrimAtPath("/Water"))
+    stage.GetRootLayer().Save()
+    stage = None
+    element_path = os.path.join(fixture_dir, "budget_sea_element.usda")
+    stage = Usd.Stage.CreateNew(element_path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.Xform.Define(stage, "/Ocean")
+    UsdGeom.Scope.Define(stage, "/Ocean/geometry")
+    UsdGeom.Xform.Define(stage, "/Ocean/geometry/water").GetPrim().GetPayloads().AddPayload("./budget_sea_water.usda")
+    stage.SetDefaultPrim(stage.GetPrimAtPath("/Ocean"))
+    stage.GetRootLayer().Save()
+    stage = None
+    sea_scene_path = os.path.join(fixture_dir, "budget_sea_scene.usda")
+    stage = Usd.Stage.CreateNew(sea_scene_path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.Xform.Define(stage, "/World")
+    UsdGeom.Xform.Define(stage, "/World/Sea")
+    for k, path in enumerate(SEA_ELEMENTS):
+        element = UsdGeom.Xform.Define(stage, path)
+        element.AddTranslateOp().Set(Gf.Vec3d(3.0 * k, 0.0, 0.0))
+        element.GetPrim().GetPayloads().AddPayload("./budget_sea_element.usda")
+        element.GetPrim().SetInstanceable(True)
     stage.GetRootLayer().Save()
     stage = None
 
@@ -1033,6 +1070,40 @@ try:
         ok = yield ("until", lambda: churn()["applies"] > before["applies"] and solved(), POLL_TIMEOUT_S)
         check(ok, "clearing the house solves the budget again")
         yield from settles("clearing the house", before)
+
+        section("payloads inside native instances")
+
+        def held_boxes():
+            return int(budget().get("heldBoxCount", 0))
+
+        # Below the faces of one element, so that the budget has something to hold back.
+        viewer.getParam("polygonLimit").setValue(WATER_FACES // 2)
+        usd.getParam("filename").setValue(sea_scene_path)
+        yield settle()
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the scene view shows %s" % sea_scene_path)
+        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Sea"), Q_ARG("QString", "loadAndDraw"))
+        sea_faces = SEA_INSTANCES * WATER_FACES
+        ok = yield ("until", lambda: not loads_pending() and loaded_faces() == sea_faces, POLL_TIMEOUT_S)
+        check(ok, "Load All loads the water inside every instance (%d of %d faces)" % (loaded_faces(), sea_faces))
+        frame_all()
+        yield settle()
+        ok = yield ("until", lambda: solved() and churn()["held"] == 0 and held_boxes() == 0, POLL_TIMEOUT_S)
+        check(ok, "once the camera rests nothing is held back, nor drawn as a held box (%r held, %d held boxes)" %
+              (churn()["held"], held_boxes()))
+        # Hidden, an element's held boxes go with it whether or not a budget is solved.
+        for path in SEA_ELEMENTS:
+            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", path), Q_ARG("QString", "hide"))
+        ok = yield ("until", lambda: held_boxes() == 0 and churn()["held"] == 0, POLL_TIMEOUT_S)
+        check(ok, "Hidden on every element leaves no held box (%d held boxes, %r held)" % (held_boxes(), churn()["held"]))
+        for path in SEA_ELEMENTS:
+            QMetaObject.invokeMethod(view(), "clearDrawState", Q_ARG("QString", path))
+        yield settle()
+        QMetaObject.invokeMethod(view(), "clearDrawState", Q_ARG("QString", "/World/Sea"))
+        QMetaObject.invokeMethod(view(), "requestUnload", Q_ARG("QStringList", ["/World/Sea"]))
+        ok = yield ("until", lambda: not loads_pending() and loaded_faces() == 0 and held_boxes() == 0, POLL_TIMEOUT_S)
+        check(ok, "unloading the sea gives back its faces and leaves no held box (%d faces, %d held boxes)" %
+              (loaded_faces(), held_boxes()))
 
         viewer.getParam("polygonLimit").setValue(DEFAULT_LIMIT)
         viewer.getParam("countWholeScene").setValue(False)

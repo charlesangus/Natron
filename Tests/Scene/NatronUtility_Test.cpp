@@ -772,9 +772,10 @@ TEST(NatronUtility, EditingOnePointUpdatesOnlyThatMesh)
     EXPECT_GT(render.stat(kUtilityStatSceneVersion), version);
 }
 
-// A camera edit reaches the stage as a replaced layer: SceneStage::sync swaps the root's sublayer
-// paths, which resyncs every prim, and the mesh and its material sync again and find what the
-// scene already holds.
+// A camera edit reaches the stage as a replaced layer. Swapping a sublayer resyncs only the prims
+// the swapped layers author, so the camera layer alone would resync only the camera; the mesh and
+// its material resync because a node downstream of the camera, keyed on the whole stack,
+// re-authors its layer with the same content. They sync again and find what the scene already holds.
 TEST(NatronUtility, ReplacingALayerThatMovesOnlyTheCameraLeavesTheSceneAsItWas)
 {
     UtilityRender render("#usda 1.0\n");
@@ -792,11 +793,16 @@ TEST(NatronUtility, ReplacingALayerThatMovesOnlyTheCameraLeavesTheSceneAsItWas)
                                "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
                                "}\n");
     };
-    const ScenePayload meshes = SceneOps::appendLayer(ScenePayload(), makeLayer(cubeAt("Cube", kRedColor) + kEmitDisplayColorMaterial), 1);
+    const auto sceneAfterCamera = [&makeLayer, &cameraLayer](const char* x,
+                                                             U64 hash) {
+        const ScenePayload camera = SceneOps::appendLayer(ScenePayload(), cameraLayer(x), hash);
+
+        return SceneOps::appendLayer(camera, makeLayer(cubeAt("Cube", kRedColor) + kEmitDisplayColorMaterial), hash + 1);
+    };
     SceneStage sceneStage;
 
     ASSERT_TRUE(sceneStage.isValid());
-    sceneStage.sync(SceneOps::appendLayer(meshes, cameraLayer("0"), 2));
+    ASSERT_TRUE(sceneStage.sync(sceneAfterCamera("0", 1)));
     render.stage = sceneStage.getStage();
     render.render();
 
@@ -805,7 +811,7 @@ TEST(NatronUtility, ReplacingALayerThatMovesOnlyTheCameraLeavesTheSceneAsItWas)
     const std::size_t builds = render.stat(kUtilityStatTopologyBuilds);
     const std::size_t updates = render.stat(kUtilityStatPointUpdates);
 
-    EXPECT_TRUE(sceneStage.sync(SceneOps::appendLayer(meshes, cameraLayer("1"), 3)));
+    EXPECT_TRUE(sceneStage.sync(sceneAfterCamera("1", 3)));
     render.render();
     EXPECT_GE(render.stat(kUtilityStatPrimSyncs), syncs + 2) << "the replaced layer resyncs the mesh and the material";
     EXPECT_EQ(version, render.stat(kUtilityStatSceneVersion));

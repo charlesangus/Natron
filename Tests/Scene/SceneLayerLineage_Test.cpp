@@ -202,7 +202,10 @@ TEST(SceneLayerLineage, ReauthoringTheSameContentKeepsTheLayer)
     const ScenePayload second = produce(memo, 2, base, translateBy(5.));
 
     EXPECT_EQ((U64)2, memo.getAuthorCount());
-    EXPECT_FALSE(first.isSameStack(second));
+    // The key moved the hash caches use, but the layer, which is what isSameStack compares and
+    // what stages compose, is the one already handed out.
+    EXPECT_TRUE(first.isSameStack(second));
+    EXPECT_NE(first.getStackHash(), second.getStackHash());
     ASSERT_TRUE(bool(topEntry(first).layer));
     EXPECT_EQ(topEntry(first).layer, topEntry(second).layer);
     EXPECT_FALSE(topEntry(second).layer->PermissionToEdit());

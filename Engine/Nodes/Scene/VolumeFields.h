@@ -41,6 +41,11 @@ struct Grid {
     std::string name;
     // OpenVDB's name for the grid's value type: float, double, vec3s, int32, bool and so on.
     std::string valueType;
+    // OpenVDB's names for the grid class ("level set", "fog volume", "staggered", "unknown") and,
+    // for a vector grid only, how its values transform ("invariant", "covariant", "covariant
+    // normalize", "contravariant relative", "contravariant absolute").
+    std::string gridClass;
+    std::string vectorType;
     // The world-space box around the active voxels' extents, as the writer recorded it; false when
     // the grid is empty or the file records no bounds.
     bool hasBounds = false;

@@ -9,7 +9,8 @@ test) and USDRender, with Viewer1 on the USDRender.
 Checks:
   - the panel lists a Grid toggle and a Field Name for the density and velocity grids; shot
     usd-volume-panel.png;
-  - per renderer (one that is not listed, or whose delegate cannot load, is skipped with a NOTE):
+  - per renderer (one missing from the Default Renderer menu is skipped with a NOTE; one that is
+    listed but writes no image fails):
     frames 1 and 2 are rendered through a Write to <renderer>-frame<N>-render.png; each must have
     alpha in at least 0.5% of its pixels, and the alpha's centre moves right by at least 3% of the
     width from frame 1 to frame 2. The viewer is shot once per renderer as usd-volume-<renderer>.png.
@@ -293,7 +294,7 @@ try:
             yield ("sleep", SETTLE_MS)
             first = render_frame(name, 1)
             if first is None:
-                report("NOTE %s wrote no image for frame 1 (renderer unavailable in this build); skipped" % name)
+                check(False, "%s: frame 1 wrote an image" % name)
                 continue
             second = render_frame(name, 2)
             check(second is not None, "%s: frame 2 was rendered" % name)

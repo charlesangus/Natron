@@ -273,7 +273,8 @@ TEST_F(USDVolumeTest, TransformIsAuthored)
     KnobDoublePtr translate = getKnob<KnobDouble>(node, "translate");
     ASSERT_TRUE(bool(translate));
     translate->setValue(2., ViewSpec::all(), 1);
-    const PXR_NS::UsdGeomXformable xformable(volumeOf(compose(node), node));
+    const PXR_NS::UsdStageRefPtr stage = compose(node);
+    const PXR_NS::UsdGeomXformable xformable(volumeOf(stage, node));
     ASSERT_TRUE(bool(xformable));
     PXR_NS::GfMatrix4d matrix;
     bool resetsStack = false;
@@ -378,7 +379,8 @@ TEST_F(USDVolumeTest, CollidingFieldNamesAreMadeDistinct)
     NodePtr node = createVolume(kSphere1);
     ASSERT_TRUE(bool(node));
     setFieldName(node, "temperature", "density");
-    const PXR_NS::UsdPrim volume = volumeOf(compose(node), node);
+    const PXR_NS::UsdStageRefPtr stage = compose(node);
+    const PXR_NS::UsdPrim volume = volumeOf(stage, node);
     ASSERT_TRUE(bool(volume));
     EXPECT_EQ((std::vector<std::string> { "density", "density_2", "velocity" }), fieldNames(volume));
 }
@@ -411,7 +413,8 @@ TEST_F(USDVolumeTest, FileChangeKeepsTheRowsOfGridsStillThere)
     ASSERT_TRUE(bool(velocity));
     EXPECT_EQ(std::string("vel"), velocity->getValue());
     EXPECT_FALSE(bool(node->getKnobByName("cdGrid")));
-    const PXR_NS::UsdPrim volume = volumeOf(compose(node), node);
+    const PXR_NS::UsdStageRefPtr stage = compose(node);
+    const PXR_NS::UsdPrim volume = volumeOf(stage, node);
     ASSERT_TRUE(bool(volume));
     EXPECT_EQ((std::vector<std::string> { "heat", "vel" }), fieldNames(volume));
 }

@@ -155,6 +155,9 @@ struct GpuDeviceInfo {
     // formats are never blended, so it does not imply rasterFloatBlend. Raster users take their CPU path when it
     // is false.
     bool rasterVisibility = false;
+    // Vulkan 1.2 hostQueryReset, enabled whenever the device offers it: query pools reset with vkResetQueryPool
+    // from the host instead of through a submission waited for.
+    bool hostQueryReset = false;
     // Without it an indirect draw of several commands is recorded as one draw per command.
     bool multiDrawIndirect = false;
     uint32_t maxDrawIndirectCount = 1;

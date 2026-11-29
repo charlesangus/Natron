@@ -2019,6 +2019,121 @@ GPU_TEST_F(NatronUtilityRaster, PassesLeftRunningDrawWhatPassesWaitedForDraw)
 }
 
 namespace {
+WavefrontFrame
+batchedRasterFrame()
+{
+    WavefrontFrame frame = perspectiveFrame();
+
+    frame.raster = true;
+    frame.rasterSamples = 8;
+    frame.sampling.samplesPerSide = 3;
+    frame.sampling.filter = eKernelPixelFilterBlackmanHarris;
+    frame.sampling.filterWidth = 2.f;
+
+    return frame;
+}
+
+int
+colourMismatches(const std::vector<GfVec4f>& colour,
+                 const std::vector<GfVec4f>& expected)
+{
+    int mismatches = 0;
+
+    for (std::size_t pixel = 0; pixel < colour.size(); ++pixel) {
+        if (colour[pixel] != expected[pixel]) {
+            if (++mismatches <= 8) {
+                ADD_FAILURE() << "pixel " << pixel << ": " << colour[pixel] << ", expected " << expected[pixel];
+            }
+        }
+    }
+
+    return mismatches;
+}
+} // anon namespace
+
+// Once the device has timed a pass, the passes the film does not show go several to a submission, and draw what
+// passes submitted and waited for one by one draw.
+GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWaitedForDraw)
+{
+    UtilityScene scene;
+
+    cardAndCube(scene);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    const std::atomic<bool> stop(false);
+
+    for (const bool interactive : { false, true }) {
+        SCOPED_TRACE(interactive ? "interactive" : "final");
+
+        WavefrontFrame frame = batchedRasterFrame();
+
+        frame.interactive = interactive;
+
+        DeviceFilm waited;
+        LastPassFilm batched;
+
+        ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+
+        const std::size_t joinedBefore = executor.batchesJoined();
+
+        ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), batched, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+        EXPECT_GT(executor.batchesJoined(), joinedBefore);
+        ASSERT_TRUE(batched.resolved);
+
+        const std::vector<GfVec4f> expected = waited.read<GfVec4f>(waited.color);
+        const std::vector<GfVec4f> colour = batched.read<GfVec4f>(batched.color);
+
+        ASSERT_EQ(expected.size(), colour.size());
+        EXPECT_EQ(0, colourMismatches(colour, expected));
+    }
+}
+
+// A stop between submissions ends the frame at once, dropping the passes recorded and not yet submitted, and the
+// next frame draws all its passes as though none had been.
+GPU_TEST_F(NatronUtilityRaster, AStopBetweenBatchedSubmissionsEndsTheFrameAndTheNextDrawsWhole)
+{
+    UtilityScene scene;
+
+    cardAndCube(scene);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    std::atomic<bool> stop(false);
+    const WavefrontFrame frame = batchedRasterFrame();
+    DeviceFilm waited;
+
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+
+    const std::size_t joinedBefore = executor.batchesJoined();
+    std::size_t passesDone = 0;
+    LastPassFilm stopped;
+    const auto stopAfterFour = [&stop, &passesDone](std::size_t done) {
+        passesDone = done;
+        if (done == 4) {
+            stop.store(true);
+        }
+    };
+
+    EXPECT_FALSE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), stopped, stop, 2, stopAfterFour));
+    EXPECT_EQ(Tracer::Status::Stopped, executor.status().status) << executor.status().message;
+    EXPECT_EQ(4u, passesDone);
+    EXPECT_GT(executor.batchesJoined(), joinedBefore);
+    EXPECT_FALSE(stopped.resolved);
+
+    stop.store(false);
+
+    LastPassFilm whole;
+
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), whole, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    ASSERT_TRUE(whole.resolved);
+
+    const std::vector<GfVec4f> expected = waited.read<GfVec4f>(waited.color);
+    const std::vector<GfVec4f> colour = whole.read<GfVec4f>(whole.color);
+
+    ASSERT_EQ(expected.size(), colour.size());
+    EXPECT_EQ(0, colourMismatches(colour, expected));
+}
+
+namespace {
 // cardAndCube() unlit: both black, fully metallic and emitting their displayColor, under a sun, so that what a
 // camera ray hits first decides its pixel whatever the lights and the bounces.
 void

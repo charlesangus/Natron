@@ -3460,6 +3460,9 @@ private:
                 _downloadQuery[s] = pairs++;
             }
         }
+        if ((pairs == 1) && !timeMembers) {
+            return true;
+        }
         std::uint32_t recorded = 0;
         for (const Member& member : _members) {
             recorded += (member.identity || !timeMembers) ? 0 : 1;
@@ -3475,13 +3478,18 @@ private:
 
             return true;
         }
-        // The device does not enable host query resets, and the queries are written from both queues, so they are
-        // reset on the device before any strip starts.
-        std::unique_ptr<gpu::GpuRecordContext> reset;
-        gpu::GpuStatus resetStatus = _runtime.newRecordContext(reset);
-        if (resetStatus) {
-            reset->resetQueries(_queries, 0, info.queryCount);
-            resetStatus = _runtime.note(reset->submitAndWait(30'000'000'000ull, stopWhenAborted()));
+        gpu::GpuStatus resetStatus;
+        if (device.info().hostQueryReset) {
+            vkResetQueryPool(device.device(), _queries, 0, info.queryCount);
+        } else {
+            // The queries are written from both queues, so without host resets they are reset on the device, and
+            // waited for, before any strip starts.
+            std::unique_ptr<gpu::GpuRecordContext> reset;
+            resetStatus = _runtime.newRecordContext(reset);
+            if (resetStatus) {
+                reset->resetQueries(_queries, 0, info.queryCount);
+                resetStatus = _runtime.note(reset->submitAndWait(30'000'000'000ull, stopWhenAborted()));
+            }
         }
         if (noteStopped(resetStatus)) {
             return false;
@@ -4372,8 +4380,13 @@ runGpuRegion(const FrameRenderContextPtr& context,
             int inFlight = 1;
             {
                 const gpu::GpuRegionFaultScope faultScope;
+                // Before run, so that it times the run's teardown as well.
+                std::optional<utilityProfile::Span> teardownTimed;
+                std::optional<utilityProfile::Span> setupTimed(std::in_place, "gpu_region_setup");
                 RegionRun run(context, graph, region, *runtime, forcedRows, !serial, report);
+                setupTimed.reset();
                 const EffectInstance::RenderRoIRetCode code = run.run(rootPlanes);
+                teardownTimed.emplace("gpu_region_teardown");
                 if (code != EffectInstance::eRenderRoIRetCodeFailed) {
                     report->retries = retries;
                     if (serial || (forcedRows > 0)) {

@@ -2483,6 +2483,8 @@ RenderScheduler::executeRegion(const FramePtr& frame,
     }
 
     if (runsBody) {
+        // The host time either side of the region, when the device idles and may lower its clocks.
+        std::optional<utilityProfile::Span> enterTimed(std::in_place, "gpu_region_enter");
         // As executeTask(): should the member fall back to the CPU, its renderRoI neither probes again nor misses
         // the extension's outputs.
         const FrameRenderContextPtr& renderContext = continuation ? continuation->context : frame->context;
@@ -2503,6 +2505,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
         if (continuation) {
             report.continuationInputs = continuation->inputs;
         }
+        enterTimed.reset();
         try {
             retCode = body(frame->context, frame->graph, region, [this](int* cpuBudget) { return leaseCpuFallback(cpuBudget); }, &planes, &report);
         } catch (const std::exception&) {
@@ -2511,6 +2514,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
             retCode = EffectInstance::eRenderRoIRetCodeFailed;
         }
         --_tasksRendering;
+        const utilityProfile::Span exitTimed("gpu_region_exit");
         ProfileSink& sink = profileSink();
         if (sink.isEnabled()) {
             const std::vector<int>& members = frame->graph.regions[region].members;

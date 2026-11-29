@@ -613,6 +613,8 @@ struct DeferredPass {
     // makes the time to its end that of the work alone.
     std::uint64_t work = 0;
     std::uint64_t estimatedNs = 0;
+    // The batches recorded into it, each holding its scratch buffers until it is done.
+    std::size_t batches = 1;
     bool alone = false;
     bool raster = false;
     std::chrono::steady_clock::time_point submittedAt;
@@ -717,15 +719,19 @@ struct WavefrontGpu::Implementation {
      * one that defer() leaves running. The
      * contexts submitted are kept until the recorder goes away, as they hold the scratch buffers later
      * submissions bind. A stop during a wait leaves that submission to finish on the device on its own.
+     * A recorder whose last batch is neither finished nor deferred goes on recording the batches after it, of
+     * the same pass or of the frame's next ones, into the same submission.
      **/
     class Recorder {
     public:
         Recorder(Implementation& imp,
                  const std::atomic<bool>& stop,
-                 std::uint64_t work)
+                 std::uint64_t work,
+                 bool raster)
             : _imp(imp)
             , _stop(stop)
             , _work(work)
+            , _raster(raster)
         {
         }
 
@@ -742,9 +748,14 @@ struct WavefrontGpu::Implementation {
         bool finish(const std::string& what);
         // Submits what is recorded without waiting for it, handing the batch's contexts to the passes left
         // running. False when the frame was stopped or the submission failed.
-        bool defer(const std::string& what,
-                   bool raster);
+        bool defer(const std::string& what);
         const std::atomic<bool>& stop() const { return _stop; }
+        // Whether what it records is left unsubmitted, for the batches after it to join.
+        bool pending() const { return _current && !_ended; }
+        void batchRecorded() { ++_batches; }
+        std::size_t batches() const { return _batches; }
+        std::uint64_t recorded() const { return _recorded; }
+        bool raster() const { return _raster; }
 
     private:
         bool next();
@@ -753,10 +764,13 @@ struct WavefrontGpu::Implementation {
         Implementation& _imp;
         const std::atomic<bool>& _stop;
         const std::uint64_t _work;
+        const bool _raster;
         std::uint32_t _timestamp = kNoTimestamp;
         std::vector<std::unique_ptr<gpu::GpuRecordContext>> _submitted;
         std::unique_ptr<gpu::GpuRecordContext> _current;
         std::uint64_t _recorded = 0;
+        std::size_t _batches = 0;
+        bool _ended = false;
     };
 
     bool warm(const std::atomic<bool>& stop);
@@ -828,10 +842,17 @@ struct WavefrontGpu::Implementation {
     void retirePasses();
     bool waitPass(DeferredPass& pass,
                   const std::atomic<bool>* stop);
-    // Waits for every pass left running; with no stop flag, as long as the device takes.
+    // Submits the batches left recorded, then waits for every pass left running; with no stop flag, as long as the
+    // device takes. A stop drops the batches left recorded unsubmitted.
     bool finishPasses(const std::atomic<bool>* stop);
-    // Before anything the passes left running read is replaced.
-    bool settlePasses() { return deferred.empty() || finishPasses(nullptr); }
+    // Before anything the passes left running, or the batches left recorded, read is replaced.
+    bool settlePasses() { return (deferred.empty() && !open) || finishPasses(nullptr); }
+    // Whether the batch just recorded leaves room in its submission for one more like it.
+    bool keepsOpen(const WavefrontFrame& frame,
+                   const Recorder& rec) const;
+    // The work a recorder of the frame's is given: in Raster mode, once its passes are timed on the device, what
+    // they show fits the submission's time, as the learned submission work overstates a raster pass's by far.
+    std::uint64_t recordWorkFor(const WavefrontFrame& frame) const;
     // The pair of timestamps a submission writes at its start and end; kNoTimestamp on a device without them.
     std::uint32_t takeTimestamp();
     // The device time between a pair's timestamps, once the device has written them, added to the profile too; 0
@@ -906,6 +927,7 @@ struct WavefrontGpu::Implementation {
     // Since the executor was made: the shading tables uploaded, and the times a new scene found none changed.
     std::size_t shadeTablesUploaded = 0;
     std::size_t shadeTableSetsKept = 0;
+    std::size_t batchesJoined = 0;
     std::shared_ptr<PassTimeline> passTimeline;
     VkQueryPool timestamps = VK_NULL_HANDLE;
     bool timestampsTried = false;
@@ -915,8 +937,11 @@ struct WavefrontGpu::Implementation {
     // The scene version the passes left running draw, whose structures stay until they are done.
     std::uint64_t deferredVersion = 0;
     bool deferredTraces = false;
-    // Last, so that the passes left running are waited for before anything they read goes.
+    // Last but for open, so that the passes left running are waited for before anything they read goes.
     std::deque<std::unique_ptr<DeferredPass>> deferred;
+    // The batches render() recorded and left unsubmitted, for the frame's next pass to add to. Dropped first: the
+    // visibility passes it waits for are waited for as it goes.
+    std::unique_ptr<Recorder> open;
 };
 
 /**
@@ -1496,13 +1521,16 @@ WavefrontGpu::Implementation::Recorder::reserve(std::uint64_t work)
 bool
 WavefrontGpu::Implementation::Recorder::finish(const std::string& what)
 {
+    _ended = true;
+
     return submit(what);
 }
 
 bool
-WavefrontGpu::Implementation::Recorder::defer(const std::string& what,
-                                              bool raster)
+WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
 {
+    _ended = true;
+
     if (!_imp.passTimeline) {
         std::shared_ptr<PassTimeline> timeline = std::make_shared<PassTimeline>(_imp.device);
 
@@ -1518,8 +1546,9 @@ WavefrontGpu::Implementation::Recorder::defer(const std::string& what,
     pass->timeline = _imp.passTimeline;
     pass->value = _imp.passTimeline->submitted + 1;
     pass->work = _recorded;
-    pass->estimatedNs = _imp.estimatedNs(_recorded, raster);
-    pass->raster = raster;
+    pass->estimatedNs = _imp.estimatedNs(_recorded, _raster);
+    pass->batches = std::max<std::size_t>(1, _batches);
+    pass->raster = _raster;
     pass->alone = _imp.deferred.empty();
     pass->submittedAt = std::chrono::steady_clock::now();
     pass->timestamp = _timestamp;
@@ -1579,6 +1608,35 @@ WavefrontGpu::Implementation::submitWorkFor(const WavefrontFrame& frame) const
     }
 
     return std::max<std::uint64_t>(1, static_cast<std::uint64_t>(static_cast<double>(submitWork) * static_cast<double>(kInteractiveSubmitTargetNs) / static_cast<double>(kSubmitTargetNs)));
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::recordWorkFor(const WavefrontFrame& frame) const
+{
+    const std::uint64_t learned = submitWorkFor(frame);
+
+    if (!frame.raster || passNsPerWork[1] <= 0.) {
+        return learned;
+    }
+
+    const double target = static_cast<double>(frame.interactive ? kInteractiveSubmitTargetNs : kSubmitTargetNs);
+    const double timed = target / passNsPerWork[1];
+
+    return timed >= static_cast<double>(kMaxLearnedSubmitWork) ? kMaxLearnedSubmitWork : std::max(learned, static_cast<std::uint64_t>(timed));
+}
+
+bool
+WavefrontGpu::Implementation::keepsOpen(const WavefrontFrame& frame,
+                                        const Recorder& rec) const
+{
+    const std::size_t batches = std::max<std::size_t>(1, rec.batches());
+    const std::uint64_t perBatch = rec.recorded() / batches;
+    const double perWork = passNsPerWork[frame.raster ? 1 : 0];
+    const std::uint64_t batchNs = perWork > 0. ? std::max<std::uint64_t>(1, static_cast<std::uint64_t>(static_cast<double>(perBatch) * perWork)) : 0;
+    const std::uint64_t target = frame.interactive ? kInteractiveSubmitTargetNs : kSubmitTargetNs;
+
+    // A batch that would not fit would split the submission, and wait for its first part, when it reserved its work.
+    return (batches < wavefrontBatchesPerSubmission(batchNs, target, kMaxPassesAhead)) && (rec.recorded() + perBatch <= rec.work());
 }
 
 std::uint64_t
@@ -1740,12 +1798,14 @@ WavefrontGpu::Implementation::throttlePasses(const WavefrontFrame& frame,
     retirePasses();
     for (;;) {
         std::uint64_t running = 0;
+        std::size_t batches = 0;
 
         for (const std::unique_ptr<DeferredPass>& pass : deferred) {
             running += pass->estimatedNs;
+            batches += pass->batches;
         }
         // The last pass alone may be over the bound: a pass is never split by this.
-        if (deferred.size() <= 1 || (running <= ahead && deferred.size() <= kMaxPassesAhead)) {
+        if (deferred.size() <= 1 || (running <= ahead && batches <= kMaxPassesAhead)) {
             return true;
         }
         if (!waitPass(*deferred.front(), &stop)) {
@@ -1758,6 +1818,16 @@ WavefrontGpu::Implementation::throttlePasses(const WavefrontFrame& frame,
 bool
 WavefrontGpu::Implementation::finishPasses(const std::atomic<bool>* stop)
 {
+    if (open) {
+        std::unique_ptr<Recorder> rec = std::move(open);
+
+        if (stop && stop->load(std::memory_order_relaxed)) {
+            return stopped();
+        }
+        if (!rec->defer("WavefrontGpu could not render the passes it held")) {
+            return false;
+        }
+    }
     while (!deferred.empty()) {
         if (!waitPass(*deferred.front(), stop)) {
             return false;
@@ -2542,7 +2612,12 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     if (defers) {
         deepest = ran;
 
-        return rec.defer("WavefrontGpu could not render a batch of " + rayCount, frame.raster) && throttlePasses(frame, rec.stop());
+        rec.batchRecorded();
+        if (keepsOpen(frame, rec)) {
+            return true;
+        }
+
+        return rec.defer("WavefrontGpu could not render a batch of " + rayCount) && throttlePasses(frame, rec.stop());
     }
     if (!rec.finish("WavefrontGpu could not render a batch of " + rayCount)) {
         return false;
@@ -2723,6 +2798,27 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
 
         return false;
     }
+    // Batches left recorded go on only into the passes of the frame that recorded them, which every render() of
+    // shares its stop flag; a frame that ends before its last pass drops them along with its film.
+    if (imp.open && (&imp.open->stop() != &stop)) {
+        imp.open.reset();
+    }
+    if (imp.open && !frame.passesMayRun && !imp.finishPasses(&stop)) {
+        return false;
+    }
+
+    struct DropOpen {
+        Implementation& imp;
+        bool keep = false;
+
+        ~DropOpen()
+        {
+            if (!keep) {
+                imp.open.reset();
+            }
+        }
+    } dropOpen { imp };
+
     if (!imp.warm(stop)) {
         return false;
     }
@@ -2801,17 +2897,25 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
     UtilityRenderBuffer* deviceColor = imp.deviceColorOf(film);
     UtilityDeviceAovs* deviceAovs = nullptr;
     int row = 0;
+    std::unique_ptr<Implementation::Recorder> recorder = std::move(imp.open);
 
     while (row < window.height) {
         if (stop.load(std::memory_order_relaxed)) {
             return imp.stopped();
         }
-
-        Implementation::Recorder rec(imp, stop, imp.submitWorkFor(frame));
-
-        if (!rec.begin()) {
-            return false;
+        if (recorder && recorder->pending()) {
+            // The batches already recorded accumulate into the same film as this one.
+            recorder->ctx().computeBarrier();
+            ++imp.batchesJoined;
+        } else {
+            recorder.reset();
+            recorder = std::make_unique<Implementation::Recorder>(imp, stop, imp.recordWorkFor(frame), frame.raster);
+            if (!recorder->begin()) {
+                return false;
+            }
         }
+
+        Implementation::Recorder& rec = *recorder;
         if (deviceColor && (row == 0)) {
             bool halted = false;
             const auto record = [&rec, &halted](std::uint64_t work) -> gpu::GpuRecordContext* {
@@ -2876,6 +2980,10 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
     if (deviceAovs) {
         deviceAovs->endPass();
     }
+    if (recorder && recorder->pending()) {
+        imp.open = std::move(recorder);
+    }
+    dropOpen.keep = true;
 
     return true;
 }
@@ -2890,6 +2998,12 @@ std::size_t
 WavefrontGpu::submissions() const
 {
     return _imp->submissions;
+}
+
+std::size_t
+WavefrontGpu::batchesJoined() const
+{
+    return _imp->batchesJoined;
 }
 
 std::size_t

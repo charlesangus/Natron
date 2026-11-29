@@ -158,6 +158,8 @@ public:
     std::size_t shadeTablesUploaded() const;
     // The scenes since the executor was made whose shading tables were all as before, so that none went up.
     std::size_t shadeTableSetsKept() const;
+    // The batches since the executor was made recorded into the submission of the batches before them.
+    std::size_t batchesJoined() const;
 
 private:
     struct Implementation;

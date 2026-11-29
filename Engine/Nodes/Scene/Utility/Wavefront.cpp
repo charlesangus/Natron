@@ -1393,6 +1393,18 @@ sampleFilter(float u,
 }
 } // anon namespace
 
+std::size_t
+wavefrontBatchesPerSubmission(std::uint64_t batchNs,
+                              std::uint64_t targetNs,
+                              std::size_t maxBatches)
+{
+    if ((batchNs == 0) || (maxBatches <= 1)) {
+        return 1;
+    }
+
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(targetNs / batchNs, 1, maxBatches));
+}
+
 WavefrontRasterPass
 wavefrontRasterPass(const WavefrontSampling& sampling,
                     int index,

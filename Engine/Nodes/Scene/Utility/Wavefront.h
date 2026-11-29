@@ -178,7 +178,8 @@ struct WavefrontFrame {
     int rasterSamples = kWavefrontDefaultRasterSamples;
     WavefrontRasterPass rasterPass;
     // Set by wavefrontDrawSamples(), which calls WavefrontExecutor::finishPasses() before the film shows a pass:
-    // render() may then return with the pass's last submission still running on the device.
+    // render() may then return with the pass's last submission still running on the device, or with the pass
+    // recorded and not yet submitted, to go in one submission with the passes after it.
     bool passesMayRun = false;
     // A frame someone is waiting to see, whose submissions are kept short so that its first pass shows and a stop
     // takes hold soon, rather than one rendered for a file.
@@ -287,8 +288,8 @@ public:
         = 0;
 
     /**
-     * @brief Waits for the work the frame's render() calls left running, for a frame with passesMayRun set, so
-     * that what they wrote may be read. False when stop ended the wait or the work failed; render()'s outcome
+     * @brief Submits what the frame's render() calls recorded and left unsubmitted, then waits for the work they
+     * left running, for a frame with passesMayRun set, so that what they wrote may be read. False when stop ended the wait or the work failed; render()'s outcome
      * then says why.
      **/
     virtual bool finishPasses(const std::atomic<bool>& stop)
@@ -395,6 +396,16 @@ WavefrontFrame wavefrontFrameAt(const WavefrontFrame& frame,
  **/
 std::vector<float> wavefrontCameraSteps(const WavefrontFrame& frame,
                                         const WavefrontMotion& motion);
+
+/**
+ * @brief How many batches of a frame's passes one submission takes, when each keeps the device busy for about
+ * batchNs: as many as fit in targetNs, at least one and at most maxBatches. One while batchNs is unknown (0), so
+ * that the device times a batch alone before batches go together. A stop that lands while a submission runs then
+ * waits for at most targetNs of the device's work.
+ **/
+std::size_t wavefrontBatchesPerSubmission(std::uint64_t batchNs,
+                                          std::uint64_t targetNs,
+                                          std::size_t maxBatches);
 
 /**
  * @brief Draws every sample of the frame, one per pixel per executor call, from one scene taken at the

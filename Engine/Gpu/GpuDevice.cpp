@@ -696,6 +696,7 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
         && formatBlendsAsAttachment(dev->physical_, VK_FORMAT_R32G32B32A32_SFLOAT)
         && formatBlendsAsAttachment(dev->physical_, VK_FORMAT_R32_SFLOAT);
     dev->info_.geometryShader = avail.f2.features.geometryShader == VK_TRUE;
+    dev->info_.hostQueryReset = avail.f12.hostQueryReset == VK_TRUE;
     {
         constexpr VkFormatFeatureFlags idTarget = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
             | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
@@ -710,6 +711,7 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     want.f11.storageBuffer16BitAccess = VK_TRUE;
     want.f12.timelineSemaphore = VK_TRUE;
     want.f12.shaderFloat16 = avail.f12.shaderFloat16;
+    want.f12.hostQueryReset = avail.f12.hostQueryReset;
     want.f13.synchronization2 = VK_TRUE;
     if (dev->info_.rayQuery) {
         want.chainRayQuery();

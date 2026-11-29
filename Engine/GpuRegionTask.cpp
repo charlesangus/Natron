@@ -458,12 +458,19 @@ public:
     {
         const EffectInstance::RenderRoIRetCode code = runPlanned(rootPlanes);
         const utilityProfile::Span publishTimed("gpu_region_publish");
-        reportIntervals();
-        reportTimesByTask();
+        {
+            const utilityProfile::Span reportTimed("gpu_region_report");
+            reportIntervals();
+            reportTimesByTask();
+        }
         // An unfinished frame is shown once and asked for again, never cached as the output of its key.
         const AbortableRenderInfoPtr& abortInfo = _context->getAbortInfo();
         if ((code == EffectInstance::eRenderRoIRetCodeOk) && !(abortInfo && abortInfo->isRefining())) {
-            publishToDeviceTier();
+            {
+                const utilityProfile::Span deviceTierTimed("gpu_region_device_tier");
+                publishToDeviceTier();
+            }
+            const utilityProfile::Span hostTierTimed("gpu_region_host_tier");
             admitToHostTier();
         }
         if (_report) {
@@ -501,9 +508,22 @@ private:
             _report->stripsInFlight = strips.empty() ? 0 : _inFlight;
             _report->overlapStrips = _overlapped;
         }
-        importSources();
+        {
+            const utilityProfile::Span importTimed("gpu_region_import");
+            importSources();
+        }
         if (strips.empty()) {
-            if (!timeTransfersForProfile(1) || !acquireUploadBuffers()) {
+            bool timed;
+            {
+                const utilityProfile::Span queriesTimed("gpu_region_queries");
+                timed = timeTransfersForProfile(1);
+            }
+            bool acquired = false;
+            if (timed) {
+                const utilityProfile::Span acquireTimed("gpu_region_acquire");
+                acquired = acquireUploadBuffers();
+            }
+            if (!acquired) {
                 return failed();
             }
             EffectInstance::RenderRoIRetCode recorded;

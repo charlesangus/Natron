@@ -115,7 +115,46 @@ UtilityRenderParam::UtilityRenderParam(UtilityScene* scene,
 UtilityRenderParam::~UtilityRenderParam()
 {
     cancelFrameAndWait();
+    {
+        const std::lock_guard<std::mutex> l(_workMutex);
+
+        _workerQuit = true;
+    }
+    _workPosted.notify_all();
+    if (_worker.joinable()) {
+        _worker.join();
+    }
     dropGpuExecutor();
+}
+
+void
+UtilityRenderParam::workerLoop()
+{
+    std::unique_lock<std::mutex> l(_workMutex);
+
+    for (;;) {
+        _workPosted.wait(l, [this]() { return _workerQuit || static_cast<bool>(_work); });
+        if (!_work) {
+            return;
+        }
+
+        std::function<void()> work = std::move(_work);
+
+        _work = nullptr;
+        l.unlock();
+        work();
+        l.lock();
+        _workBusy = false;
+        _workDone.notify_all();
+    }
+}
+
+void
+UtilityRenderParam::waitForWorkerIdle()
+{
+    std::unique_lock<std::mutex> l(_workMutex);
+
+    _workDone.wait(l, [this]() { return !_workBusy; });
 }
 
 UtilityScene*
@@ -448,9 +487,7 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
 {
     const std::lock_guard<std::mutex> l(_threadMutex);
 
-    if (_thread.joinable()) {
-        _thread.join();
-    }
+    waitForWorkerIdle();
     // In this order, or a stop landing between the two could be wiped out.
     _cancel.store(false);
     if (_stop.load()) {
@@ -460,16 +497,23 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
     }
     _frameRunning.store(true);
     try {
-        _thread = std::thread([this, body]() {
+        const std::lock_guard<std::mutex> w(_workMutex);
+
+        if (!_worker.joinable()) {
+            _worker = std::thread([this]() { workerLoop(); });
+        }
+        _work = [this, body]() {
             body();
             _frameRunning.store(false);
             // A frame that ended without converging leaves a caller waiting for it to start the next one.
             UtilityRenderBuffer::wakeConvergedWaiters();
-        });
+        };
+        _workBusy = true;
     } catch (...) {
         _frameRunning.store(false);
         throw;
     }
+    _workPosted.notify_one();
 
     return true;
 }
@@ -498,9 +542,7 @@ UtilityRenderParam::waitForFrame()
 {
     const std::lock_guard<std::mutex> l(_threadMutex);
 
-    if (_thread.joinable()) {
-        _thread.join();
-    }
+    waitForWorkerIdle();
 }
 
 UtilityRenderDelegate::UtilityRenderDelegate()
@@ -818,6 +860,7 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatPointUpdates] = VtValue(stats.pointUpdates);
     dictionary[kUtilityStatColorUpdates] = VtValue(stats.colorUpdates);
     dictionary[kUtilityStatSceneVersion] = VtValue(stats.version);
+    dictionary[kUtilityStatPrimSyncs] = VtValue(stats.primSyncs);
 
     std::string device;
     std::string warning;

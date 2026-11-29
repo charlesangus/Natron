@@ -394,6 +394,28 @@ valueAt(const HdIntArrayDataSourceHandle& source,
 {
     return source ? source->GetTypedValue(time) : fallback;
 }
+
+bool
+samePointMotion(const std::shared_ptr<const UtilityScene::PointMotion>& a,
+                const std::shared_ptr<const UtilityScene::PointMotion>& b)
+{
+    if (!a || !b || (a == b)) {
+        return a == b;
+    }
+
+    return (a->times == b->times) && (a->points == b->points) && (a->normals == b->normals);
+}
+
+bool
+sameTransformMotion(const std::shared_ptr<const UtilityScene::TransformMotion>& a,
+                    const std::shared_ptr<const UtilityScene::TransformMotion>& b)
+{
+    if (!a || !b || (a == b)) {
+        return a == b;
+    }
+
+    return (a->times == b->times) && (a->transforms == b->transforms);
+}
 } // anon namespace
 
 UtilityMesh::UtilityMesh(const SdfPath& id)
@@ -456,7 +478,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
                   HdDirtyBits* dirtyBits,
                   const TfToken& /*reprToken*/)
 {
-    const utilityProfile::Scope syncTimed(utilityProfile::Stage::PrimSync);
+    const utilityProfile::Scope syncTimed(utilityProfile::Stage::MeshSync);
     const SdfPath& id = GetId();
     const HdDirtyBits bits = *dirtyBits;
     UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);
@@ -468,6 +490,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         _subdiv.reset();
         _refinedPoints = VtVec3fArray();
         _normals = VtVec3fArray();
+        _contentSynced = false;
         param->syncAgain(id, (bits & HdChangeTracker::AllSceneDirtyBits) | HdChangeTracker::DirtyTopology | HdChangeTracker::DirtyPoints);
         *dirtyBits &= ~HdChangeTracker::AllSceneDirtyBits;
     };
@@ -476,7 +499,13 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         scene->setPrimId(_geometry, GetPrimId());
     } else {
         _geometry = scene->addGeometry(id, GetPrimId());
+        _contentSynced = false;
+        _transformMotion.reset();
     }
+    utilityProfile::count(utilityProfile::Counter::MeshSync);
+    scene->countPrimSync();
+    // Other prims syncing meanwhile bump the version too, so this undercounts the unchanged syncs.
+    const std::uint64_t versionBefore = utilityProfile::enabled() ? scene->version() : 0;
     scene->setRenderTag(_geometry, GetRenderTag());
     _UpdateVisibility(sceneDelegate, dirtyBits);
     if (!IsVisible()) {
@@ -489,27 +518,38 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
     }
 
     const std::size_t previousPointCount = _points.size();
+    const VtVec3fArray previousPoints = _points;
+    const bool wasMidShutter = _midShutter;
     // A mid-shutter mesh replaced the frame's points and topology, which are needed again to tell
     // whether the topology still varies.
     const HdDirtyBits pulled = _midShutter ? (bits | HdChangeTracker::DirtyPoints | HdChangeTracker::DirtyTopology) : bits;
-    const bool pointsDirty = pullPoints(sceneDelegate, pulled);
+    const bool pointsPulled = pullPoints(sceneDelegate, pulled);
     bool topologyDirty = false;
 
+    // A stage resync, as a replaced layer brings, dirties every prim whatever the layer authored: what
+    // comes back as the scene already holds it is not triangulated, refined or handed to the scene again.
     if (HdChangeTracker::IsTopologyDirty(pulled, id)) {
-        _topology = HdMeshTopology(GetMeshTopology(sceneDelegate), 0);
+        HdMeshTopology topology(GetMeshTopology(sceneDelegate), 0);
+
         // Hydra serves creases, corners and the interpolation rules apart from the topology.
-        _topology.SetSubdivTags(sceneDelegate->GetSubdivTags(id));
-        topologyDirty = true;
+        topology.SetSubdivTags(sceneDelegate->GetSubdivTags(id));
+        topologyDirty = !_contentSynced || wasMidShutter || !(topology == _topology);
+        _topology = topology;
     }
     if (bits & HdChangeTracker::DirtyMaterialId) {
         SetMaterialId(sceneDelegate->GetMaterialId(id));
         scene->setMaterialId(_geometry, GetMaterialId());
     }
+    bool pointsDirty = false;
+
     // A topology that changes within the shutter is replaced by the shutter's middle one, and that
     // is the one to refine.
-    if (pointsDirty || topologyDirty) {
-        _coarseMotion = samplePointMotion(sceneDelegate);
+    if (pointsPulled || topologyDirty) {
+        const std::shared_ptr<const UtilityScene::PointMotion> motion = samplePointMotion(sceneDelegate);
+
         topologyDirty = topologyDirty || _midShutter;
+        pointsDirty = topologyDirty || !_contentSynced || wasMidShutter || _points != previousPoints || !samePointMotion(motion, _coarseMotion);
+        _coarseMotion = motion;
     }
     // The level primvar and the face-varying channels are primvars, and the material names the
     // texture coordinates' one.
@@ -618,6 +658,10 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         }
         scene->setCategories(_geometry, categories);
     }
+    if (utilityProfile::enabled() && _contentSynced && (scene->version() == versionBefore)) {
+        utilityProfile::count(utilityProfile::Counter::MeshSyncUnchanged);
+    }
+    _contentSynced = true;
     *dirtyBits &= ~HdChangeTracker::AllSceneDirtyBits;
 }
 
@@ -1116,7 +1160,10 @@ UtilityMesh::syncInstances(HdSceneDelegate* sceneDelegate,
             motion->transforms.push_back(at);
         }
     }
-    scene->setTransformMotion(_geometry, motion);
+    if (!sameTransformMotion(motion, _transformMotion)) {
+        scene->setTransformMotion(_geometry, motion);
+    }
+    _transformMotion = motion;
 }
 
 TfToken

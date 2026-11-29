@@ -547,6 +547,17 @@ private:
     UtilityMaterialDesc _desc;
     std::set<std::string> _unsupported;
 };
+
+bool
+sameResource(const VtValue& a,
+             const VtValue& b)
+{
+    if (a.IsHolding<HdMaterialNetworkMap>() && b.IsHolding<HdMaterialNetworkMap>()) {
+        return a.UncheckedGet<HdMaterialNetworkMap>() == b.UncheckedGet<HdMaterialNetworkMap>();
+    }
+
+    return a.IsEmpty() && b.IsEmpty();
+}
 } // anon namespace
 
 const UtilityMaterialDesc&
@@ -632,9 +643,24 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
                       HdRenderParam* renderParam,
                       HdDirtyBits* dirtyBits)
 {
-    const utilityProfile::Scope syncTimed(utilityProfile::Stage::PrimSync);
+    const utilityProfile::Scope syncTimed(utilityProfile::Stage::MaterialSync);
     if (*dirtyBits & (HdMaterial::DirtyResource | HdMaterial::DirtyParams)) {
-        const VtValue resource = sceneDelegate->GetMaterialResource(GetId());
+        VtValue resource;
+        {
+            const utilityProfile::Scope pullTimed(utilityProfile::Stage::MaterialResource);
+
+            resource = sceneDelegate->GetMaterialResource(GetId());
+        }
+        utilityProfile::count(utilityProfile::Counter::MaterialSync);
+        static_cast<UtilityRenderParam*>(renderParam)->scene()->countPrimSync();
+        // A stage resync, as a replaced layer brings, dirties every material whatever the layer authored.
+        // Handing the scene the same record again would bump its version and rebuild what the frames keep.
+        if (_synced && sameResource(resource, _resource)) {
+            utilityProfile::count(utilityProfile::Counter::MaterialSyncUnchanged);
+            *dirtyBits = HdMaterial::Clean;
+
+            return;
+        }
         std::shared_ptr<UtilityMaterialDesc> desc = std::make_shared<UtilityMaterialDesc>();
 
         if (resource.IsHolding<HdMaterialNetworkMap>()) {
@@ -652,6 +678,8 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
         }
         _stPrimvar = stPrimvar;
         static_cast<UtilityRenderParam*>(renderParam)->scene()->setMaterial(GetId(), desc);
+        _resource = resource;
+        _synced = true;
     }
     *dirtyBits = HdMaterial::Clean;
 }

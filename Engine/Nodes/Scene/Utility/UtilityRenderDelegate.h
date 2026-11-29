@@ -29,11 +29,14 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -55,6 +58,7 @@
 #define kUtilityStatPointUpdates "utilityPointUpdates"
 #define kUtilityStatColorUpdates "utilityColorUpdates"
 #define kUtilityStatSceneVersion "utilitySceneVersion"
+#define kUtilityStatPrimSyncs "utilityPrimSyncs"
 // The device the last frame rendered on, as a std::string.
 #define kUtilityStatDevice "utilityDevice"
 // Why the last frame did not render on the device asked for, as a std::string; empty when it did.
@@ -295,9 +299,18 @@ private:
     std::atomic<bool> _frameRunning { false };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
-    // Guards _thread, and is held only for as long as a cancelled frame takes to return.
+    // Serializes starting and waiting for frames, and is held only for as long as a cancelled frame takes to return.
     std::mutex _threadMutex;
-    std::thread _thread;
+    // One thread draws every frame, so a frame does not pay for a thread's creation.
+    void workerLoop();
+    void waitForWorkerIdle();
+    std::mutex _workMutex;
+    std::condition_variable _workPosted;
+    std::condition_variable _workDone;
+    std::function<void()> _work;
+    bool _workBusy = false;
+    bool _workerQuit = false;
+    std::thread _worker;
 };
 
 /**

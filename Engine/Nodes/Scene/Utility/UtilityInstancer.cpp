@@ -200,7 +200,7 @@ UtilityInstancer::Sync(HdSceneDelegate* delegate,
                        HdRenderParam* /*renderParam*/,
                        HdDirtyBits* dirtyBits)
 {
-    const utilityProfile::Scope syncTimed(utilityProfile::Stage::PrimSync);
+    const utilityProfile::Scope syncTimed(utilityProfile::Stage::InstancerSync);
     if (*dirtyBits & HdChangeTracker::DirtyVisibility) {
         _visible = delegate->GetVisible(GetId());
     }

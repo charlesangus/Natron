@@ -33,9 +33,11 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <numeric>
 
+#include <dirent.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -208,6 +210,85 @@ namespace {
         return (read == 2) ? static_cast<double>(resident) * static_cast<double>(::sysconf(_SC_PAGESIZE)) / (1024. * 1024.) : 0.;
     }
 
+    // A sample costs a few hundred small /proc reads, so only one record in this many carries one.
+    constexpr unsigned kThreadSampleEvery = 16;
+
+    // Running totals of each of the process's threads, under its name, so a reader can tell which ones spin.
+    std::string
+    threadsField()
+    {
+        static std::atomic<unsigned> records { 0 };
+
+        if (records.fetch_add(1, std::memory_order_relaxed) % kThreadSampleEvery != 0) {
+            return std::string();
+        }
+
+        DIR* tasks = ::opendir("/proc/self/task");
+
+        if (!tasks) {
+            return std::string();
+        }
+
+        const double msPerTick = 1e3 / static_cast<double>(::sysconf(_SC_CLK_TCK));
+        std::string out = ",\"threads\":[";
+        bool first = true;
+
+        while (const struct dirent* entry = ::readdir(tasks)) {
+            if (entry->d_name[0] < '0' || entry->d_name[0] > '9') {
+                continue;
+            }
+
+            const std::string dir = std::string("/proc/self/task/") + entry->d_name;
+            char buffer[1024];
+            std::FILE* f = std::fopen((dir + "/stat").c_str(), "r");
+
+            if (!f) {
+                continue;
+            }
+
+            const std::size_t length = std::fread(buffer, 1, sizeof(buffer) - 1, f);
+
+            std::fclose(f);
+            buffer[length] = 0;
+
+            // The name sits in parentheses and may itself hold spaces and parentheses.
+            const char* open = std::strchr(buffer, '(');
+            const char* close = std::strrchr(buffer, ')');
+
+            if (!open || !close || close < open) {
+                continue;
+            }
+
+            unsigned long long utime = 0, stime = 0;
+
+            if (std::sscanf(close + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &utime, &stime) != 2) {
+                continue;
+            }
+
+            unsigned long long voluntary = 0, involuntary = 0;
+
+            if ((f = std::fopen((dir + "/status").c_str(), "r"))) {
+                char line[256];
+
+                while (std::fgets(line, sizeof(line), f)) {
+                    std::sscanf(line, "voluntary_ctxt_switches: %llu", &voluntary);
+                    std::sscanf(line, "nonvoluntary_ctxt_switches: %llu", &involuntary);
+                }
+                std::fclose(f);
+            }
+            out += first ? "" : ",";
+            first = false;
+            out += "{\"tid\":" + std::string(entry->d_name);
+            out += ",\"comm\":" + jsonString(std::string(open + 1, close));
+            out += ",\"cpu_ms\":" + number(static_cast<double>(utime + stime) * msPerTick);
+            out += ",\"voluntary_switches\":" + std::to_string(voluntary);
+            out += ",\"involuntary_switches\":" + std::to_string(involuntary) + "}";
+        }
+        ::closedir(tasks);
+
+        return out + "]";
+    }
+
     // Running totals of the process and machine, for a reader to difference between records as with the counters:
     // CPU time against wall time tells contention from work, involuntary switches tell preemption.
     std::string
@@ -228,6 +309,7 @@ namespace {
         out += "\"rss_mb\":" + number(residentMegabytes());
         out += ",\"gpu_retiring_fences\":" + std::to_string(gpu::GpuDevice::retiringFencesInProcess());
         out += ",\"gpu_quarantined_buffers\":" + std::to_string(gpu::GpuBufferPool::quarantinedBuffersInProcess());
+        out += threadsField();
 
         return out + "}";
     }
@@ -274,6 +356,14 @@ counterName(Counter counter)
         return "scene_evaluation";
     case Counter::SpecAovsRead:
         return "spec_aovs_read";
+    case Counter::MeshSync:
+        return "mesh_syncs";
+    case Counter::MeshSyncUnchanged:
+        return "mesh_syncs_unchanged";
+    case Counter::MaterialSync:
+        return "material_syncs";
+    case Counter::MaterialSyncUnchanged:
+        return "material_syncs_unchanged";
     case Counter::Count:
         break;
     }
@@ -348,8 +438,16 @@ stageName(Stage stage)
         return "converged_wait";
     case Stage::ConvergedStats:
         return "converged_stats";
-    case Stage::PrimSync:
-        return "prim_sync";
+    case Stage::MeshSync:
+        return "mesh_sync";
+    case Stage::MaterialSync:
+        return "material_sync";
+    case Stage::MaterialResource:
+        return "material_resource";
+    case Stage::LightSync:
+        return "light_sync";
+    case Stage::InstancerSync:
+        return "instancer_sync";
     case Stage::PassExecute:
         return "pass_execute";
     case Stage::SceneSnapshot:

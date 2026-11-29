@@ -180,9 +180,12 @@ const std::uint64_t kSubmitTargetNs = 50'000'000ull;
 // The same for an interactive frame, whose first pass is waited for and whose stop must take hold within a frame
 // of the display. The device runs at most about this much of a frame's passes ahead of the host as well.
 const std::uint64_t kInteractiveSubmitTargetNs = 16'000'000ull;
+// The passes left running at most, whatever their estimated time: each holds its batch's scratch buffers, and a
+// stop waits for them all.
+const std::size_t kMaxPassesAhead = 3;
 // How long a wait for a pass left running sleeps between looks at the stop flag.
 const std::uint64_t kPassWaitSliceNs = 2'000'000ull;
-// The timestamp pairs a profiled executor cycles through, far more than it has submissions in flight.
+// The timestamp pairs an executor cycles through, far more than it has submissions in flight.
 const std::uint32_t kTimestampPairs = 512;
 const std::uint32_t kNoTimestamp = ~0u;
 // The threads one ray of a batch costs at most in its largest dispatches, the camera rays and their hits
@@ -611,6 +614,7 @@ struct DeferredPass {
     std::uint64_t work = 0;
     std::uint64_t estimatedNs = 0;
     bool alone = false;
+    bool raster = false;
     std::chrono::steady_clock::time_point submittedAt;
     std::uint32_t timestamp = kNoTimestamp;
 };
@@ -738,7 +742,8 @@ struct WavefrontGpu::Implementation {
         bool finish(const std::string& what);
         // Submits what is recorded without waiting for it, handing the batch's contexts to the passes left
         // running. False when the frame was stopped or the submission failed.
-        bool defer(const std::string& what);
+        bool defer(const std::string& what,
+                   bool raster);
         const std::atomic<bool>& stop() const { return _stop; }
 
     private:
@@ -814,7 +819,11 @@ struct WavefrontGpu::Implementation {
     void learnSubmitWork(std::uint64_t work,
                          std::uint64_t ns);
     std::uint64_t submitWorkFor(const WavefrontFrame& frame) const;
-    std::uint64_t estimatedNs(std::uint64_t work) const;
+    std::uint64_t estimatedNs(std::uint64_t work,
+                              bool raster) const;
+    // Learns a mode's device time per kernel thread from a pass the device timed.
+    void learnPassNs(const DeferredPass& pass,
+                     std::uint64_t ns);
     // Drops the passes left running that the device has finished, learning from them.
     void retirePasses();
     bool waitPass(DeferredPass& pass,
@@ -823,10 +832,11 @@ struct WavefrontGpu::Implementation {
     bool finishPasses(const std::atomic<bool>* stop);
     // Before anything the passes left running read is replaced.
     bool settlePasses() { return deferred.empty() || finishPasses(nullptr); }
-    // The pair of timestamps a profiled submission writes at its start and end; kNoTimestamp when not profiled.
+    // The pair of timestamps a submission writes at its start and end; kNoTimestamp on a device without them.
     std::uint32_t takeTimestamp();
-    // Adds the device time between a pair's timestamps to the profile, once the device has written them.
-    void readTimestamp(std::uint32_t pair);
+    // The device time between a pair's timestamps, once the device has written them, added to the profile too; 0
+    // when there is none.
+    std::uint64_t readTimestamp(std::uint32_t pair);
     // Keeps the device no further ahead of the host than one submission of the frame's.
     bool throttlePasses(const WavefrontFrame& frame,
                         const std::atomic<bool>& stop);
@@ -888,6 +898,10 @@ struct WavefrontGpu::Implementation {
     gpu::GpuBufferHandle cameraStepsBuffer;
     // The kernel threads a submission holds, learned from how long the frames' submissions take on this device.
     std::uint64_t submitWork = kMaxSubmitWork;
+    // The device nanoseconds a kernel thread of a pass left running takes, by mode (Ray, Raster); 0 until timed.
+    // The learned submission work is timed on the host around blocking submissions of Ray mode batches, which
+    // overstates a raster pass by far.
+    double passNsPerWork[2] = { 0., 0. };
     std::size_t submissions = 0;
     // Since the executor was made: the shading tables uploaded, and the times a new scene found none changed.
     std::size_t shadeTablesUploaded = 0;
@@ -1486,7 +1500,8 @@ WavefrontGpu::Implementation::Recorder::finish(const std::string& what)
 }
 
 bool
-WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
+WavefrontGpu::Implementation::Recorder::defer(const std::string& what,
+                                              bool raster)
 {
     if (!_imp.passTimeline) {
         std::shared_ptr<PassTimeline> timeline = std::make_shared<PassTimeline>(_imp.device);
@@ -1503,7 +1518,8 @@ WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
     pass->timeline = _imp.passTimeline;
     pass->value = _imp.passTimeline->submitted + 1;
     pass->work = _recorded;
-    pass->estimatedNs = _imp.estimatedNs(_recorded);
+    pass->estimatedNs = _imp.estimatedNs(_recorded, raster);
+    pass->raster = raster;
     pass->alone = _imp.deferred.empty();
     pass->submittedAt = std::chrono::steady_clock::now();
     pass->timestamp = _timestamp;
@@ -1566,8 +1582,13 @@ WavefrontGpu::Implementation::submitWorkFor(const WavefrontFrame& frame) const
 }
 
 std::uint64_t
-WavefrontGpu::Implementation::estimatedNs(std::uint64_t work) const
+WavefrontGpu::Implementation::estimatedNs(std::uint64_t work,
+                                          bool raster) const
 {
+    if (const double perWork = passNsPerWork[raster ? 1 : 0]; perWork > 0.) {
+        return static_cast<std::uint64_t>(static_cast<double>(work) * perWork);
+    }
+
     return static_cast<std::uint64_t>(static_cast<double>(work) * static_cast<double>(kSubmitTargetNs) / static_cast<double>(std::max<std::uint64_t>(1, submitWork)));
 }
 
@@ -1582,7 +1603,7 @@ WavefrontGpu::Implementation::retirePasses()
 
     while (!deferred.empty() && (!deferred.front()->signalled || deferred.front()->value <= reached)) {
         if (deferred.front()->signalled) {
-            readTimestamp(deferred.front()->timestamp);
+            learnPassNs(*deferred.front(), readTimestamp(deferred.front()->timestamp));
         }
         deferred.pop_front();
     }
@@ -1591,9 +1612,6 @@ WavefrontGpu::Implementation::retirePasses()
 std::uint32_t
 WavefrontGpu::Implementation::takeTimestamp()
 {
-    if (!utilityProfile::enabled() || !utilityProfile::currentFrame()) {
-        return kNoTimestamp;
-    }
     if (!timestampsTried) {
         timestampsTried = true;
 
@@ -1633,19 +1651,40 @@ WavefrontGpu::Implementation::takeTimestamp()
     return pair;
 }
 
-void
+std::uint64_t
 WavefrontGpu::Implementation::readTimestamp(std::uint32_t pair)
 {
     if (pair == kNoTimestamp || timestamps == VK_NULL_HANDLE) {
-        return;
+        return 0;
     }
 
     std::uint64_t ticks[2] = { 0, 0 };
 
     if (vkGetQueryPoolResults(device.device(), timestamps, 2 * pair, 2, sizeof(ticks), ticks, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+        return 0;
+    }
+
+    const double ns = static_cast<double>((ticks[1] - ticks[0]) & timestampMask) * timestampPeriodNs;
+
+    if (utilityProfile::enabled()) {
+        utilityProfile::addGpuTime(utilityProfile::Stage::GpuSubmitWait, ns / 1e6);
+    }
+
+    return static_cast<std::uint64_t>(ns);
+}
+
+void
+WavefrontGpu::Implementation::learnPassNs(const DeferredPass& pass,
+                                          std::uint64_t ns)
+{
+    if (ns == 0 || pass.work == 0) {
         return;
     }
-    utilityProfile::addGpuTime(utilityProfile::Stage::GpuSubmitWait, static_cast<double>((ticks[1] - ticks[0]) & timestampMask) * timestampPeriodNs / 1e6);
+
+    const double sample = static_cast<double>(ns) / static_cast<double>(pass.work);
+    double& learned = passNsPerWork[pass.raster ? 1 : 0];
+
+    learned = (learned > 0.) ? (learned * 3. + sample) / 4. : sample;
 }
 
 bool
@@ -1656,7 +1695,7 @@ WavefrontGpu::Implementation::waitPass(DeferredPass& pass,
         return true;
     }
     if (pass.timeline->reached() >= pass.value) {
-        readTimestamp(pass.timestamp);
+        learnPassNs(pass, readTimestamp(pass.timestamp));
 
         return true;
     }
@@ -1683,7 +1722,7 @@ WavefrontGpu::Implementation::waitPass(DeferredPass& pass,
     if (!waited) {
         return fail("WavefrontGpu could not wait for a pass", waited);
     }
-    readTimestamp(pass.timestamp);
+    learnPassNs(pass, readTimestamp(pass.timestamp));
     // Waited for, the device was still on it, so the time since it went is what the work alone took.
     if (pass.alone) {
         learnSubmitWork(pass.work, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - pass.submittedAt).count()));
@@ -1706,7 +1745,7 @@ WavefrontGpu::Implementation::throttlePasses(const WavefrontFrame& frame,
             running += pass->estimatedNs;
         }
         // The last pass alone may be over the bound: a pass is never split by this.
-        if (deferred.size() <= 1 || running <= ahead) {
+        if (deferred.size() <= 1 || (running <= ahead && deferred.size() <= kMaxPassesAhead)) {
             return true;
         }
         if (!waitPass(*deferred.front(), &stop)) {
@@ -2503,7 +2542,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     if (defers) {
         deepest = ran;
 
-        return rec.defer("WavefrontGpu could not render a batch of " + rayCount) && throttlePasses(frame, rec.stop());
+        return rec.defer("WavefrontGpu could not render a batch of " + rayCount, frame.raster) && throttlePasses(frame, rec.stop());
     }
     if (!rec.finish("WavefrontGpu could not render a batch of " + rayCount)) {
         return false;

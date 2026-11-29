@@ -4577,6 +4577,32 @@ NodeGui::setNameItemHtmlNow(const QString& name,
         return;
     }
 
+    const NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
+    _nameItemHasUserFontColor = text.hasUserFontColor;
+    inputs.userFontColor = text.userFontColor;
+    const bool hadContentLayout = _nameItemInputsSet;
+    _nameItemInputs = inputs;
+    _nameItemInputsSet = true;
+
+    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getDrawnBodyColor()));
+    _nameItem->setFont(text.font);
+    _nameItem->setHtml(text.html);
+    if (!mustFrameName()) {
+        indentWrappedLabelLines(_nameItem);
+    }
+    _nameItem->adjustSize();
+    nameItemTextChanged();
+
+    resizeToContent(!label.isEmpty(), hadContentLayout);
+} // setNameItemHtml
+
+NodeGui::NodeLabelText
+NodeGui::makeNodeLabelText(const QString& name,
+                           const QString& label,
+                           const QString& channelsExtraLabel,
+                           bool framed,
+                           bool antialias)
+{
     QString textLabel;
 
     if ( !label.isEmpty() ) {
@@ -4591,8 +4617,7 @@ NodeGui::setNameItemHtmlNow(const QString& name,
             QString endCustomTag = QString::fromUtf8(NATRON_CUSTOM_HTML_TAG_END);
             int endCustomData = labelCopy.indexOf(endCustomTag, startCustomData);
             assert(endCustomData != -1);
-            labelCopy.remove( endCustomData, endCustomTag.size() );
-            //labelCopy.insert( endCustomData, QLatin1Char('\n') );
+            labelCopy.remove(endCustomData, endCustomTag.size());
         }
 
         ///add the node name into the html encoded label
@@ -4608,12 +4633,12 @@ NodeGui::setNameItemHtmlNow(const QString& name,
             // is there really something before the closing font tag? if yes, insert a newline
             if (endFontTag != -1) {
                 labelEndPos = labelCopy.indexOf(QString::fromUtf8("</font>"), endFontTag);
-                if (labelEndPos != endFontTag) {
+                if ((labelEndPos != endFontTag) && !toInsert.isEmpty()) {
                     toInsert += QLatin1Char('\n');
                 }
             }
-            if (!_channelsExtraLabel.isEmpty()) {
-                QString extra = QLatin1Char('\n') + _channelsExtraLabel;
+            if (!channelsExtraLabel.isEmpty()) {
+                QString extra = QLatin1Char('\n') + channelsExtraLabel;
                 if (labelEndPos != -1) {
                     labelCopy.insert(labelEndPos, extra);
                 } else {
@@ -4622,28 +4647,16 @@ NodeGui::setNameItemHtmlNow(const QString& name,
             }
             labelCopy.insert(endFontTag == -1 ? 0 : endFontTag, toInsert);
         } else {
-            labelCopy.prepend( name.trimmed() + QLatin1Char('\n') );
-            if ( !_channelsExtraLabel.isEmpty() ) {
-                labelCopy.append( QLatin1Char('\n') + _channelsExtraLabel.trimmed() );
+            if (!name.trimmed().isEmpty()) {
+                labelCopy.prepend(name.trimmed() + QLatin1Char('\n'));
             }
-            ///Default to something not too bad
-            /*QString fontTag = (QString("<font size=\"%1\" color=\"%2\" face=\"%3\">")
-                               .arg(6)
-                               .arg( QColor(Qt::black).name() )
-                               .arg(QApplication::font().family()));
-               labelCopy.prepend(fontTag);
-               labelCopy.append("</font>");*/
+            if (!channelsExtraLabel.isEmpty()) {
+                labelCopy.append(QLatin1Char('\n') + channelsExtraLabel.trimmed());
+            }
         }
         textLabel.append(labelCopy);
     } else {
-        ///Default to something not too bad
-        /*QString fontTag = (QString("<font size=\"%1\" color=\"%2\" face=\"%3\">")
-                           .arg(6)
-                           .arg( QColor(Qt::black).name() )
-                           .arg(QApplication::font().family()));
-           textLabel.append(fontTag);*/
-        textLabel.append(name + QLatin1Char('\n') + _channelsExtraLabel);
-        //textLabel.append("</font>");
+        textLabel.append(name + QLatin1Char('\n') + channelsExtraLabel);
     }
     QString finalText;
     finalText += textLabel.trimmed();
@@ -4651,39 +4664,36 @@ NodeGui::setNameItemHtmlNow(const QString& name,
     replaceLineBreaksWithHtmlParagraph(finalText);
 
     // A backdrop's framed title stays centred; every other node's label reads left-aligned.
-    finalText.prepend(QString::fromUtf8(mustFrameName() ? "<div align=\"center\">" : "<div align=\"left\">"));
+    finalText.prepend(QString::fromUtf8(framed ? "<div align=\"center\">" : "<div align=\"left\">"));
     finalText.append( QString::fromUtf8("</div>") );
 
-    QColor userFontColor;
-    _nameItemHasUserFontColor = takeUserLabelFontColor(&finalText, &userFontColor);
-    const bool hasFontTag = finalText.indexOf(QString::fromUtf8(kFontSizeTag)) != -1;
-
-    inputs.userFontColor = userFontColor;
-    const bool hadContentLayout = _nameItemInputsSet;
-    _nameItemInputs = inputs;
-    _nameItemInputsSet = true;
-
-    QFont f;
-    QColor color = _nameItemHasUserFontColor ? userFontColor : contrastingLabelTextColor(getDrawnBodyColor());
-    if (hasFontTag) {
+    NodeLabelText text;
+    text.hasUserFontColor = takeUserLabelFontColor(&finalText, &text.userFontColor);
+    if (finalText.indexOf(QString::fromUtf8(kFontSizeTag)) != -1) {
         QColor colorFromTag;
-        KnobGuiString::parseFont(finalText, &f, &colorFromTag);
+        KnobGuiString::parseFont(finalText, &text.font, &colorFromTag);
     } else {
-        f = QApplication::font();
+        text.font = QApplication::font();
     }
-    if (!inputs.antialias) {
-        f.setStyleStrategy(QFont::NoAntialias);
+    if (!antialias) {
+        text.font.setStyleStrategy(QFont::NoAntialias);
     }
-    _nameItem->setDefaultTextColor(color);
-    _nameItem->setFont(f);
-    _nameItem->setHtml(finalText);
-    if (!mustFrameName()) {
-        applyLabelHangingIndent(_nameItem->document(), TO_DPIX(NATRON_NODE_LABEL_WRAP_INDENT));
-    }
-    _nameItem->adjustSize();
+    text.html = finalText;
 
-    resizeToContent(!label.isEmpty(), hadContentLayout);
-} // setNameItemHtml
+    return text;
+} // NodeGui::makeNodeLabelText
+
+NodeGui::NodeLabelText
+NodeGui::getUserLabelText() const
+{
+    return makeNodeLabelText(QString(), _nodeLabel, QString(), false, appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled());
+}
+
+void
+NodeGui::indentWrappedLabelLines(NodeGraphTextItem* item)
+{
+    applyLabelHangingIndent(item->document(), TO_DPIX(NATRON_NODE_LABEL_WRAP_INDENT));
+}
 
 void
 NodeGui::onLayerSelectionChanged()

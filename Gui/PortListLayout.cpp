@@ -103,6 +103,14 @@ PortListLayout::nodeHeaderHeight() const
     return headerHeight() + (isMissingPlugin() ? rowHeight() : 0.);
 }
 
+double
+PortListLayout::rowsTop() const
+{
+    const PortNodeGui* portNode = dynamic_cast<const PortNodeGui*>(_node);
+
+    return portNode ? portNode->getRowsTop() : nodeHeaderHeight();
+}
+
 std::string
 PortListLayout::outputReadBy(const NodePtr& node,
                              int inputNb)
@@ -142,7 +150,7 @@ PortListLayout::inputPortPosition(int inputNb) const
     const PortNodeGui* portNode = dynamic_cast<const PortNodeGui*>(_node);
     const int row = portNode ? portNode->getInputRow(inputNb) : std::max(0, inputNb);
 
-    return QPointF(body.left() + PortNodeGui::portInset(), body.top() + nodeHeaderHeight() + rowHeight() * (row + 0.5));
+    return QPointF(body.left() + PortNodeGui::portInset(), body.top() + rowsTop() + rowHeight() * (row + 0.5));
 }
 
 QPointF
@@ -150,7 +158,7 @@ PortListLayout::outputPortPosition(int outputIndex) const
 {
     const QRectF body = _node->bodyRect();
 
-    return QPointF(body.right() - PortNodeGui::portInset(), body.top() + nodeHeaderHeight() + rowHeight() * (std::max(0, outputIndex) + 0.5));
+    return QPointF(body.right() - PortNodeGui::portInset(), body.top() + rowsTop() + rowHeight() * (std::max(0, outputIndex) + 0.5));
 }
 
 int

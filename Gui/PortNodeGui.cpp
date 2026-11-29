@@ -42,6 +42,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPolygonF>
 #include <QStringList>
 #include <QTextDocument>
+#include <QTextOption>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -136,6 +137,12 @@ haloWidth()
 // The halo's rings, from the outermost in; each adds its alpha to those outside it.
 const int kHaloSteps = 6;
 const int kHaloStepAlpha = 28;
+
+QColor
+bodyColor()
+{
+    return QColor(42, 42, 42);
+}
 
 // The main graph's selection colour, the state indicator's selected fill.
 QColor
@@ -445,9 +452,10 @@ PortNodeBody::paint(QPainter* painter,
 {
     const QRectF body = _node->bodyRect();
     const double headerHeight = _node->getHeaderHeight();
+    const double rowsTop = _node->getRowsTop();
     const double rowHeight = PortListLayout::rowHeight();
 
-    painter->fillRect(body, QColor(42, 42, 42));
+    painter->fillRect(body, bodyColor());
     const bool headerSelected = _node->getIsSelected() && (PortNodeGui::selectionStyle() == ePortSelectionStyleHeader);
     painter->fillRect(QRectF(body.left(), body.top(), body.width(), std::min(headerHeight, body.height())),
                       headerSelected ? selectionColor() : _node->getHeaderColor());
@@ -479,7 +487,7 @@ PortNodeBody::paint(QPainter* painter,
         painter->save();
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             if (node && node->getInput((int)i)) {
-                const double y = body.top() + headerHeight + rowHeight * (inputs[i].row + 0.5);
+                const double y = body.top() + rowsTop + rowHeight * (inputs[i].row + 0.5);
                 painter->setPen(QPen(toQColor(inputs[i].look.fill), kPipeStubWidth));
                 painter->drawLine(QPointF(body.left(), y), QPointF(body.left() + inset - r, y));
             }
@@ -487,7 +495,7 @@ PortNodeBody::paint(QPainter* painter,
         const std::vector<PortNodeRow>& outputs = _node->getOutputRows();
         for (std::size_t i = 0; i < outputs.size(); ++i) {
             if (_node->isOutputConnected((int)i)) {
-                const double y = body.top() + headerHeight + rowHeight * (i + 0.5);
+                const double y = body.top() + rowsTop + rowHeight * (i + 0.5);
                 painter->setPen(QPen(toQColor(outputs[i].look.fill), kPipeStubWidth));
                 painter->drawLine(QPointF(body.right() - inset + r, y), QPointF(body.right(), y));
             }
@@ -508,7 +516,7 @@ PortNodeBody::paint(QPainter* painter,
     const double summaryWidth = _node->getSummaryWidth();
     const std::vector<PortNodeRow>& inputs = _node->getInputRows();
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        const double top = body.top() + headerHeight + rowHeight * inputs[i].row;
+        const double top = body.top() + rowsTop + rowHeight * inputs[i].row;
         const QRectF labelRect(labelLeft, top, summaryLeft - labelLeft, rowHeight);
         painter->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, inputs[i].label);
         if (inputs[i].knob && (summaryWidth > 0.) && node && !node->getInput((int)i)) {
@@ -520,7 +528,7 @@ PortNodeBody::paint(QPainter* painter,
     const double labelRight = body.right() - inset - PortListLayout::portRadius() - textPadding();
     const std::vector<PortNodeRow>& outputs = _node->getOutputRows();
     for (std::size_t i = 0; i < outputs.size(); ++i) {
-        const double top = body.top() + headerHeight + rowHeight * i;
+        const double top = body.top() + rowsTop + rowHeight * i;
         painter->drawText(QRectF(body.left(), top, labelRight - body.left(), rowHeight), Qt::AlignRight | Qt::AlignVCenter, outputs[i].label);
     }
 } // PortNodeBody::paint
@@ -636,6 +644,7 @@ PortNodeGui::PortNodeGui(QGraphicsItem* parent)
     : NodeGui(parent)
     , _body(0)
     , _title(0)
+    , _label(0)
     , _selection(0)
     , _portItems()
     , _inputs()
@@ -646,6 +655,7 @@ PortNodeGui::PortNodeGui(QGraphicsItem* parent)
     , _inputLabelWidth(0.)
     , _outputLabelWidth(0.)
     , _hasSummaries(false)
+    , _hasLabel(false)
 {
     setConnectorLayout(std::unique_ptr<ConnectorLayout>(new PortListLayout(this)));
 }
@@ -686,6 +696,18 @@ PortNodeGui::createGui()
     if (NodeGraphTextItem* label = getNameItem()) {
         label->hide();
     }
+    _label = new NodeGraphTextItem(getDagGui(), this, false);
+    _label->setZValue(getBaseDepth() + 1);
+    _label->setData(kPortItemDataSide, QString::fromUtf8(kPortNodeLabelSide));
+    // Clicks and hovers on the label belong to the node underneath, as on the body.
+    _label->setAcceptedMouseButtons(Qt::NoButton);
+    _label->setAcceptHoverEvents(false);
+    QTextOption wrap = _label->document()->defaultTextOption();
+    // A word longer than the node is broken rather than let out past the body's side.
+    wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    _label->document()->setDefaultTextOption(wrap);
+    _label->hide();
+    refreshLabel();
 
     NodePtr node = getNode();
     if (node) {
@@ -722,6 +744,55 @@ double
 PortNodeGui::getHeaderHeight() const
 {
     return portLayout()->nodeHeaderHeight();
+}
+
+double
+PortNodeGui::getLabelHeight() const
+{
+    return (_label && _hasLabel) ? _label->boundingRect().height() : 0.;
+}
+
+double
+PortNodeGui::getRowsTop() const
+{
+    return getHeaderHeight() + getLabelHeight();
+}
+
+void
+PortNodeGui::nameItemTextChanged()
+{
+    refreshLabel();
+}
+
+void
+PortNodeGui::refreshLabel()
+{
+    if (!_label) {
+        return;
+    }
+    const NodeLabelText text = getUserLabelText();
+    _label->setFont(text.font);
+    _label->setDefaultTextColor(text.hasUserFontColor ? text.userFontColor : contrastingLabelTextColor(bodyColor()));
+    _label->setHtml(text.html);
+    indentWrappedLabelLines(_label);
+    // The label editor wraps even an empty label in a font tag, so only visible text counts.
+    const QString plain = _label->document()->toPlainText().trimmed();
+    _hasLabel = !plain.isEmpty();
+    _label->setVisible(_hasLabel);
+    _label->setData(kPortItemDataName, plain);
+    NodePtr node = getNode();
+    _label->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
+}
+
+double
+PortNodeGui::layoutLabel(double width) const
+{
+    if (!_label || !_hasLabel) {
+        return 0.;
+    }
+    _label->setTextWidth(std::max(0., width - 2 * textPadding()));
+
+    return _label->boundingRect().height();
 }
 
 bool
@@ -1029,8 +1100,11 @@ PortNodeGui::computeSize(int* w,
     width = std::max(width, std::min(titleWidth, (double)TO_DPIX(NODE_MAX_WIDTH)));
     width = std::max(width, (double)TO_DPIX(NODE_WIDTH) * 1.5);
 
+    // The label wraps to the width the ports and title give the node, and only makes it taller.
+    const double labelHeight = layoutLabel(width);
+
     const std::size_t rows = std::max(_inputs.size(), _outputs.size());
-    const double height = getHeaderHeight() + PortListLayout::rowHeight() * rows + (rows ? TO_DPIY(4) : 0);
+    const double height = getHeaderHeight() + labelHeight + PortListLayout::rowHeight() * rows + (rows ? TO_DPIY(4) : 0);
 
     *w = (int)std::ceil(width);
     *h = (int)std::ceil(height);
@@ -1057,6 +1131,10 @@ PortNodeGui::resizeExtraContent(int /*w*/,
                                 bool /*forceResize*/)
 {
     refreshTitle();
+    if (_label) {
+        const QRectF body = bodyRect();
+        _label->setPos(body.left() + textPadding(), body.top() + getHeaderHeight());
+    }
     refreshSelectionGeometry();
     if (_body) {
         placePortItems();

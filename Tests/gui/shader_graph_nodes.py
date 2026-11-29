@@ -13,6 +13,9 @@ DwaBaseMaterial in it. For each shader node, the port items in the scene must ma
 Then, on the BSDF:
 - title: a long label is elided with "..." inside the header, the full label in the tool tip, at
   three zoom levels; a short label is drawn whole, and renaming back to it shrinks the node;
+- label: setting the node's label knob shows it, wrapped to the node's width, between the header
+  and the first port, with the ports moved down by its height and the node no wider; clearing it
+  hides it and puts the ports and the node's height back; a screenshot of the labelled node;
 - selection: the selection outline clears every port, unless NATRON_PORT_SELECTION_STYLE picks a
   look drawn on the body's edge; screenshots at 1x and zoomed out (run the script on an earlier
   build for the "before" shots: it takes them before checking);
@@ -42,11 +45,13 @@ SELECTION_ZOOMS = (1.0, 0.4)
 PORT_RADIUS = 5.0
 DIAMOND_REACH = PORT_RADIUS * 1.3
 SHOWN_PORT = "diffuse_roughness"
+LABEL_KNOB = "userTextArea"
+NODE_LABEL = "Skin shader for the hero character, wrapped across more than one line of the node"
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QFocusEvent, QMouseEvent
+    from PySide6.QtGui import QFocusEvent, QFontMetricsF, QMouseEvent
     from PySide6.QtWidgets import QApplication
 
     import guitest as gt
@@ -185,6 +190,17 @@ try:
         check(title.toolTip() == label, "zoom %g: the tool tip is the full label (got %r)" % (zoom, title.toolTip()))
         return text
 
+    def first_port_top(graph, node_name):
+        """The top of the first input port as drawn; a port item's bounds also hold its halo."""
+        ys = input_port_ys(graph, node_name)
+        return ys[0] - DIAMOND_REACH if ys else None
+
+    def input_port_ys(graph, node_name):
+        return sorted(item.scenePos().y() for item in items_of(graph, "input", node_name) if item.isVisible())
+
+    def visible_labels(graph, node_name):
+        return [item for item in items_of(graph, "label", node_name) if item.isVisible()]
+
     def frame(graph, node):
         x, y = node.getPosition()[0:2]
         w, h = node.getSize()[0:2]
@@ -249,6 +265,48 @@ try:
         check(node_rect(bsdf)[2] <= long_width, "renaming to a short label does not widen the node")
         bsdf.setLabel(original_label)
         QApplication.processEvents()
+
+        gt.section("label")
+        set_zoom(graph, 1.0)
+        label_knob = bsdf.getParam(LABEL_KNOB)
+        gt.require(label_knob is not None, "the BSDF has a %s knob" % LABEL_KNOB)
+        titles = items_of(graph, "title", bsdf_name)
+        gt.require(len(titles) == 1, "the BSDF has one title item")
+        check(not visible_labels(graph, bsdf_name), "an unlabelled node shows no label")
+        bare_ys = input_port_ys(graph, bsdf_name)
+        bare_x, bare_y, bare_w, bare_h = node_rect(bsdf)
+        label_knob.setValue(NODE_LABEL)
+        QApplication.processEvents()
+        labels = visible_labels(graph, bsdf_name)
+        if check(len(labels) == 1, "setting the label shows one label item"):
+            label = labels[0]
+            r = label.sceneBoundingRect()
+            header_bottom_y = titles[0].sceneBoundingRect().bottom()
+            port_top = first_port_top(graph, bsdf_name)
+            x, y, w, h = node_rect(bsdf)
+            report("NOTE label rect %r, header bottom %r, first port top %r, node %r"
+                   % ((r.left(), r.top(), r.width(), r.height()), header_bottom_y, port_top, (x, y, w, h)))
+            check(label.data(1) == NODE_LABEL, "the label item holds the label's text (got %r)" % label.data(1))
+            check(r.top() >= header_bottom_y - 0.5, "the label starts under the header")
+            check(port_top is not None and r.bottom() <= port_top + 0.5, "the label ends above the first port")
+            check(r.left() >= x and r.right() <= x + w, "the label stays inside the node's width")
+            check(w == bare_w, "the label does not widen the node (%r -> %r)" % (bare_w, w))
+            line = QFontMetricsF(QApplication.font()).lineSpacing()
+            check(r.height() > 2 * line, "the long label wraps onto more than one line (height %.1f, line %.1f)" % (r.height(), line))
+            ys = input_port_ys(graph, bsdf_name)
+            moved = [b - a for a, b in zip(bare_ys, ys)]
+            check(len(ys) == len(bare_ys) and all(abs(d - r.height()) < 0.5 for d in moved),
+                  "the ports move down by the label's height %.1f (moved %r)" % (r.height(), moved))
+            check(abs((h - bare_h) - r.height()) <= 1.0,
+                  "the node grows by the label's height (%r -> %r, label %.1f)" % (bare_h, h, r.height()))
+        frame(graph, bsdf)
+        yield ("sleep", SETTLE_MS)
+        gt.shot("shader_graph_nodes_label.png")
+        label_knob.setValue("")
+        QApplication.processEvents()
+        check(not visible_labels(graph, bsdf_name), "clearing the label hides it")
+        check(input_port_ys(graph, bsdf_name) == bare_ys, "clearing the label puts the ports back")
+        check(node_rect(bsdf)[3] == bare_h, "clearing the label puts the node's height back")
 
         gt.section("selection")
         app.selectNode(bsdf, True)

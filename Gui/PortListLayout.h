@@ -65,6 +65,9 @@ public:
     // The height of the node's header, which also holds a missing plug-in's caption.
     double nodeHeaderHeight() const;
 
+    // How far under the body's top the port rows start.
+    double rowsTop() const;
+
     /**
      * @brief The name of the output of its upstream node that input inputNb of node reads, empty
      * for the default output: what a network node names, or what a missing one saved.

@@ -64,6 +64,8 @@ class PortItem;
 #define kPortNodeTitleSide "title"
 // The kPortItemDataSide of the node's selection outline.
 #define kPortNodeSelectionSide "selection"
+// The kPortItemDataSide of the node's label, whose kPortItemDataName is its plain text.
+#define kPortNodeLabelSide "label"
 
 enum PortHighlightEnum {
     ePortHighlightNone,
@@ -109,8 +111,9 @@ struct PortNodeRow {
 
 /**
  * @brief The graph item of a network node: a header in the node's category colour with a stripe
- * per target, then one row per port, inputs on the left and named outputs on the right. An
- * unconnected input with a value shows it read-only beside its label.
+ * per target, the node's label when it has one, then one row per port, inputs on the left and
+ * named outputs on the right. An unconnected input with a value shows it read-only beside its
+ * label.
  **/
 class PortNodeGui
     : public NodeGui {
@@ -155,8 +158,14 @@ public:
     // The hidden name item, whose font and colour the header's title takes.
     using NodeGui::getNameItem;
 
-    // The height of the header the rows start under.
+    // The height of the header the label starts under.
     double getHeaderHeight() const;
+
+    // The height of the label wrapped to the node's width, 0 when the label is empty.
+    double getLabelHeight() const;
+
+    // How far under the body's top the port rows start: below the header and the label.
+    double getRowsTop() const;
 
     static PortSelectionStyleEnum selectionStyle();
 
@@ -221,6 +230,13 @@ private:
 
     void refreshTitle();
 
+    virtual void nameItemTextChanged() OVERRIDE FINAL;
+
+    void refreshLabel();
+
+    // Wraps the label to a node width wide and returns its height, 0 when it is empty.
+    double layoutLabel(double width) const;
+
     void refreshSelectionGeometry();
 
     // How far outside the body the widest of the node's ports reaches.
@@ -242,6 +258,7 @@ private:
 
     PortNodeBody* _body;
     PortNodeTitle* _title;
+    NodeGraphTextItem* _label;
     PortNodeSelection* _selection;
     std::vector<PortItem*> _portItems;
     std::vector<PortNodeRow> _inputs;
@@ -254,6 +271,7 @@ private:
     double _inputLabelWidth;
     double _outputLabelWidth;
     bool _hasSummaries;
+    bool _hasLabel;
 };
 
 NATRON_NAMESPACE_EXIT

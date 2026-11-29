@@ -665,6 +665,36 @@ protected:
 
     NodeGraphTextItem* getNameItem() const { return _nameItem; }
 
+    /**
+     * @brief Text as the node graph draws it on a node: HTML for a text item, the font it is set
+     * in, and a font colour the user picked, which wins over a colour contrasting with the body.
+     **/
+    struct NodeLabelText {
+        QString html;
+        QFont font;
+        bool hasUserFontColor = false;
+        QColor userFontColor;
+    };
+
+    /**
+     * @brief The name, then the label knob's text, then the channels summary, as the name item
+     * shows them; an empty name or summary is left out.
+     **/
+    static NodeLabelText makeNodeLabelText(const QString& name,
+                                           const QString& label,
+                                           const QString& channelsExtraLabel,
+                                           bool framed,
+                                           bool antialias);
+
+    // The label knob's text alone, set as the name item sets it under the name.
+    NodeLabelText getUserLabelText() const;
+
+    // Gives the lines of label text that wrap the hanging indent the name item's lines get.
+    static void indentWrappedLabelLines(NodeGraphTextItem* item);
+
+    // Called once the name item holds new text, before the node is resized to it.
+    virtual void nameItemTextChanged() { }
+
     virtual void getInitialSize(int *w, int *h) const;
 
     void getSizeWithPreview(int *w, int *h) const;

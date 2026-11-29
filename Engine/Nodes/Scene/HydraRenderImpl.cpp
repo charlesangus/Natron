@@ -3774,8 +3774,10 @@ namespace {
 
     // An owner's last frame left on the device, which every strip of a region copies its window from.
     // The mutex is held across the render, so strips running at once wait for the one that renders.
+    // Timed, so a waiter wakes as the render lets go rather than on its next abort poll: a playing
+    // frame waits here for the one before it, and the device idles until the waiter wakes.
     struct DeviceFrame {
-        std::mutex mutex;
+        std::timed_mutex mutex;
         bool valid = false;
         DeviceFrameKey key;
         // Whether the frame is a pass of a render still refining, and the request (Request::sequence) it was taken for.
@@ -3852,15 +3854,16 @@ recordDeviceWindow(const Request& request,
     std::array<float, 8> depthFromWindow {};
     {
         // A strip waiting for the one that renders must still see its own abort.
-        std::unique_lock<std::mutex> frameLock(frame->mutex, std::try_to_lock);
-        while (!frameLock.owns_lock()) {
-            if (request.aborted && request.aborted()) {
-                *error = "The render was cancelled while it waited for its frame.";
+        std::unique_lock<std::timed_mutex> frameLock(frame->mutex, std::defer_lock);
+        {
+            const utilityProfile::Span waitSpan("device_window_frame_wait");
+            while (!frameLock.try_lock_for(std::chrono::milliseconds(5))) {
+                if (request.aborted && request.aborted()) {
+                    *error = "The render was cancelled while it waited for its frame.";
 
-                return false;
+                    return false;
+                }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            (void)frameLock.try_lock();
         }
         if (frame->valid) {
             frame->film.releaseIfLost();
@@ -3907,7 +3910,10 @@ recordDeviceWindow(const Request& request,
             const int threadBudget = AppTLS::currentThreadBudget();
             bool fellBack = false;
             bool renderedPartial = false;
+            const std::chrono::steady_clock::time_point posted = utilityProfile::enabled() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
             const bool ran = thread.runAndWait([&]() {
+                utilityProfile::writeSpanSince("device_window_queued", posted);
+                const utilityProfile::Span jobSpan("device_window_job");
                 // The budget is the waiting caller's, and a delegate parallelising on this thread must see it.
                 AppTLS::ThreadBudgetScope budget(threadBudget);
                 const LiveTextureStore::ExportAbortScope exportAbort([&cancel]() { return cancel.abortExport(); });
@@ -4037,6 +4043,7 @@ recordDeviceWindow(const Request& request,
         return true;
     }
     const std::int64_t origin = (std::int64_t)(output.byteOffset / sizeof(float)) + ((std::int64_t)(outputRect.y1 - output.bounds.y1) * output.rowStrideFloats) + (std::int64_t)(outputRect.x1 - output.bounds.x1) * output.nComps;
+    const utilityProfile::Span copySpan("device_window_copy");
     const gpu::GpuStatus status = (window.plane == ePlaneColor)
         ? film.recordWindow(context, window.x1, window.y1, window.x2, window.y2, window.nComps, *output.buffer, (std::uint64_t)origin, (std::uint32_t)output.rowStrideFloats)
         : picks.recordWindow(context, window.x1, window.y1, window.x2, window.y2, window.nComps, *output.buffer, (std::uint64_t)origin, (std::uint32_t)output.rowStrideFloats, depthFromWindow, (window.plane == ePlanePrimId) ? ids : std::shared_ptr<const UtilityDeviceIds>());

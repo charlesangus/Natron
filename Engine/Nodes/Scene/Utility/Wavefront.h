@@ -408,6 +408,18 @@ std::size_t wavefrontBatchesPerSubmission(std::uint64_t batchNs,
                                           std::size_t maxBatches);
 
 /**
+ * @brief The device time per unit of work a mode's passes take, after one more timed pass of work units: the pass's
+ * rate taken as is while previous is 0 (none timed yet), else previous moved a quarter of the way to it. A Raster
+ * pass's time is its compute submission's, computeNs, and that of the visibility draws it waited for on the graphics
+ * queue, rasterNs: the compute queue starts only once they are done, so its own timestamps never see them.
+ * previous unchanged when computeNs or work is 0.
+ **/
+double wavefrontLearnPassNsPerWork(double previous,
+                                   std::uint64_t computeNs,
+                                   std::uint64_t rasterNs,
+                                   std::uint64_t work);
+
+/**
  * @brief Draws every sample of the frame, one per pixel per executor call, from one scene taken at the
  * ends of the shutter's segments and the camera at the same ends; each ray has its own time over the
  * shutter. progress, when set, hears how many samples are done after each. Returns false when stop

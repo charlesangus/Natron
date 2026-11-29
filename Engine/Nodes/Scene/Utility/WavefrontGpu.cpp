@@ -619,6 +619,8 @@ struct DeferredPass {
     bool raster = false;
     std::chrono::steady_clock::time_point submittedAt;
     std::uint32_t timestamp = kNoTimestamp;
+    // The pairs the visibility draws it waits for wrote on the graphics queue, read once it is done.
+    std::vector<std::uint32_t> rasterTimestamps;
 };
 } // anon namespace
 
@@ -643,6 +645,9 @@ struct WavefrontGpu::Implementation {
         deferred.clear();
         if (timestamps != VK_NULL_HANDLE) {
             vkDestroyQueryPool(device.device(), timestamps, nullptr);
+        }
+        if (rasterTimestamps != VK_NULL_HANDLE) {
+            vkDestroyQueryPool(device.device(), rasterTimestamps, nullptr);
         }
         if (warmUpThread.joinable()) {
             warmUp->abandon.store(true, std::memory_order_relaxed);
@@ -756,6 +761,8 @@ struct WavefrontGpu::Implementation {
         std::size_t batches() const { return _batches; }
         std::uint64_t recorded() const { return _recorded; }
         bool raster() const { return _raster; }
+        // Notes the timestamp pair of a visibility draw what it records waits for.
+        void addRasterTimestamp(std::uint32_t pair) { _rasterTimestamps.push_back(pair); }
 
     private:
         bool next();
@@ -771,6 +778,7 @@ struct WavefrontGpu::Implementation {
         std::uint64_t _recorded = 0;
         std::size_t _batches = 0;
         bool _ended = false;
+        std::vector<std::uint32_t> _rasterTimestamps;
     };
 
     bool warm(const std::atomic<bool>& stop);
@@ -835,8 +843,9 @@ struct WavefrontGpu::Implementation {
     std::uint64_t submitWorkFor(const WavefrontFrame& frame) const;
     std::uint64_t estimatedNs(std::uint64_t work,
                               bool raster) const;
-    // Learns a mode's device time per kernel thread from a pass the device timed.
-    void learnPassNs(const DeferredPass& pass,
+    // Learns a mode's device time per kernel thread from a pass the device timed, ns on the compute queue, and
+    // from the visibility draws it waited for.
+    void learnPassNs(DeferredPass& pass,
                      std::uint64_t ns);
     // Drops the passes left running that the device has finished, learning from them.
     void retirePasses();
@@ -858,6 +867,15 @@ struct WavefrontGpu::Implementation {
     // The device time between a pair's timestamps, once the device has written them, added to the profile too; 0
     // when there is none.
     std::uint64_t readTimestamp(std::uint32_t pair);
+    // The pair of timestamps a visibility draw's submission writes on the graphics queue; kNoTimestamp on a device
+    // without them there, or while the draw that last wrote the pair may still be running.
+    std::uint32_t takeRasterTimestamp();
+    // The device time of the visibility draws whose pairs these are, each added to the profile; the pairs are
+    // then cleared, as each is read once.
+    std::uint64_t readRasterTimestamps(std::vector<std::uint32_t>& pairs);
+    std::uint64_t readPair(VkQueryPool pool,
+                           std::uint32_t pair,
+                           std::uint64_t mask) const;
     // Keeps the device no further ahead of the host than one submission of the frame's.
     bool throttlePasses(const WavefrontFrame& frame,
                         const std::atomic<bool>& stop);
@@ -934,6 +952,13 @@ struct WavefrontGpu::Implementation {
     std::uint32_t nextTimestamp = 0;
     double timestampPeriodNs = 1.;
     std::uint64_t timestampMask = 0;
+    // The graphics queue's timestamps have their own valid bits. A pair is reset from the host when the device
+    // allows it, which is invalid while a draw may still write it, so each pair keeps the draw that last took it.
+    VkQueryPool rasterTimestamps = VK_NULL_HANDLE;
+    bool rasterTimestampsTried = false;
+    std::uint32_t nextRasterTimestamp = 0;
+    std::uint64_t rasterTimestampMask = 0;
+    std::vector<std::weak_ptr<PendingRaster>> rasterTimestampHolders;
     // The scene version the passes left running draw, whose structures stay until they are done.
     std::uint64_t deferredVersion = 0;
     bool deferredTraces = false;
@@ -1480,6 +1505,7 @@ WavefrontGpu::Implementation::Recorder::submit(const std::string& what)
         return _imp.fail(what, submitted);
     }
     _imp.readTimestamp(_timestamp);
+    _imp.readRasterTimestamps(_rasterTimestamps);
     _imp.learnSubmitWork(_recorded, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count()));
 
     return true;
@@ -1552,6 +1578,8 @@ WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
     pass->alone = _imp.deferred.empty();
     pass->submittedAt = std::chrono::steady_clock::now();
     pass->timestamp = _timestamp;
+    pass->rasterTimestamps.swap(_rasterTimestamps);
+    _rasterTimestamps.clear();
     if (_timestamp != kNoTimestamp) {
         _current->writeTimestamp(_imp.timestamps, 2 * _timestamp + 1);
     }
@@ -1712,37 +1740,102 @@ WavefrontGpu::Implementation::takeTimestamp()
 std::uint64_t
 WavefrontGpu::Implementation::readTimestamp(std::uint32_t pair)
 {
-    if (pair == kNoTimestamp || timestamps == VK_NULL_HANDLE) {
+    const std::uint64_t ns = readPair(timestamps, pair, timestampMask);
+
+    if ((ns > 0) && utilityProfile::enabled()) {
+        utilityProfile::addGpuTime(utilityProfile::Stage::GpuSubmitWait, static_cast<double>(ns) / 1e6);
+    }
+
+    return ns;
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::readPair(VkQueryPool pool,
+                                       std::uint32_t pair,
+                                       std::uint64_t mask) const
+{
+    if (pair == kNoTimestamp || pool == VK_NULL_HANDLE) {
         return 0;
     }
 
     std::uint64_t ticks[2] = { 0, 0 };
 
-    if (vkGetQueryPoolResults(device.device(), timestamps, 2 * pair, 2, sizeof(ticks), ticks, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+    if (vkGetQueryPoolResults(device.device(), pool, 2 * pair, 2, sizeof(ticks), ticks, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
         return 0;
     }
 
-    const double ns = static_cast<double>((ticks[1] - ticks[0]) & timestampMask) * timestampPeriodNs;
+    return static_cast<std::uint64_t>(static_cast<double>((ticks[1] - ticks[0]) & mask) * timestampPeriodNs);
+}
 
-    if (utilityProfile::enabled()) {
-        utilityProfile::addGpuTime(utilityProfile::Stage::GpuSubmitWait, ns / 1e6);
+std::uint32_t
+WavefrontGpu::Implementation::takeRasterTimestamp()
+{
+    if (!rasterTimestampsTried) {
+        rasterTimestampsTried = true;
+
+        std::uint32_t families = 0;
+
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &families, nullptr);
+
+        std::vector<VkQueueFamilyProperties> properties(families);
+
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &families, properties.data());
+
+        const std::uint32_t family = device.queueFamily(gpu::QueueKind::Graphics);
+        const std::uint32_t bits = family < families ? properties[family].timestampValidBits : 0;
+        VkPhysicalDeviceProperties limits;
+
+        vkGetPhysicalDeviceProperties(device.physicalDevice(), &limits);
+        if (bits != 0) {
+            VkQueryPoolCreateInfo info { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+
+            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount = 2 * kTimestampPairs;
+            if (vkCreateQueryPool(device.device(), &info, nullptr, &rasterTimestamps) != VK_SUCCESS) {
+                rasterTimestamps = VK_NULL_HANDLE;
+            }
+            rasterTimestampMask = bits >= 64 ? ~0ull : ((1ull << bits) - 1);
+            timestampPeriodNs = limits.limits.timestampPeriod;
+            rasterTimestampHolders.resize(kTimestampPairs);
+        }
+    }
+    if (rasterTimestamps == VK_NULL_HANDLE) {
+        return kNoTimestamp;
     }
 
-    return static_cast<std::uint64_t>(ns);
+    const std::uint32_t pair = nextRasterTimestamp;
+
+    nextRasterTimestamp = (nextRasterTimestamp + 1) % kTimestampPairs;
+
+    return rasterTimestampHolders[pair].expired() ? pair : kNoTimestamp;
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::readRasterTimestamps(std::vector<std::uint32_t>& pairs)
+{
+    std::uint64_t total = 0;
+
+    for (const std::uint32_t pair : pairs) {
+        const std::uint64_t ns = readPair(rasterTimestamps, pair, rasterTimestampMask);
+
+        total += ns;
+        if ((ns > 0) && utilityProfile::enabled()) {
+            utilityProfile::addRasterGpuTime(static_cast<double>(ns) / 1e6);
+        }
+    }
+    pairs.clear();
+
+    return total;
 }
 
 void
-WavefrontGpu::Implementation::learnPassNs(const DeferredPass& pass,
+WavefrontGpu::Implementation::learnPassNs(DeferredPass& pass,
                                           std::uint64_t ns)
 {
-    if (ns == 0 || pass.work == 0) {
-        return;
-    }
-
-    const double sample = static_cast<double>(ns) / static_cast<double>(pass.work);
+    const std::uint64_t rasterNs = readRasterTimestamps(pass.rasterTimestamps);
     double& learned = passNsPerWork[pass.raster ? 1 : 0];
 
-    learned = (learned > 0.) ? (learned * 3. + sample) / 4. : sample;
+    learned = wavefrontLearnPassNsPerWork(learned, ns, rasterNs, pass.work);
 }
 
 bool
@@ -2064,6 +2157,17 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
         return stop.load(std::memory_order_relaxed);
     });
 
+    const std::uint32_t rasterTimestamp = takeRasterTimestamp();
+
+    if (rasterTimestamp != kNoTimestamp) {
+        if (device.info().hostQueryReset) {
+            vkResetQueryPool(device.device(), rasterTimestamps, 2 * rasterTimestamp, 2);
+        } else {
+            ctx->resetQueries(rasterTimestamps, 2 * rasterTimestamp, 2);
+        }
+        ctx->writeTimestamp(rasterTimestamps, 2 * rasterTimestamp);
+    }
+
     std::array<const gpu::GpuBuffer*, 6> cutoutBuffers {};
 
     if (cutouts) {
@@ -2184,6 +2288,10 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     if (gpu::GpuStatus s = device.createTimelineSemaphore(0, pending->semaphore); !s) {
         return fail("WavefrontGpu could not create the semaphore of a visibility pass", s);
     }
+    if (rasterTimestamp != kNoTimestamp) {
+        ctx->writeTimestamp(rasterTimestamps, 2 * rasterTimestamp + 1);
+        rasterTimestampHolders[rasterTimestamp] = pending;
+    }
 
     const gpu::TimelineValue drawn { pending->semaphore, 1 };
     gpu::GpuStatus submitted;
@@ -2203,6 +2311,9 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     // The compute work waits on the device rather than the host, and holds the raster context until it is done.
     rec.ctx().waitTimeline(drawn);
     rec.ctx().hold(pending);
+    if (rasterTimestamp != kNoTimestamp) {
+        rec.addRasterTimestamp(rasterTimestamp);
+    }
     for (const auto& [buffer, bytes] : handed) {
         if (gpu::GpuStatus s = rec.ctx().acquireFromOtherQueue(*buffer, 0, bytes); !s) {
             return failUnlessStopped("WavefrontGpu could not take a visibility pass's hits on its compute queue", s);

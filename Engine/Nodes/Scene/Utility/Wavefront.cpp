@@ -1405,6 +1405,21 @@ wavefrontBatchesPerSubmission(std::uint64_t batchNs,
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(targetNs / batchNs, 1, maxBatches));
 }
 
+double
+wavefrontLearnPassNsPerWork(double previous,
+                            std::uint64_t computeNs,
+                            std::uint64_t rasterNs,
+                            std::uint64_t work)
+{
+    if ((computeNs == 0) || (work == 0)) {
+        return previous;
+    }
+
+    const double sample = (static_cast<double>(computeNs) + static_cast<double>(rasterNs)) / static_cast<double>(work);
+
+    return (previous > 0.) ? (previous * 3. + sample) / 4. : sample;
+}
+
 WavefrontRasterPass
 wavefrontRasterPass(const WavefrontSampling& sampling,
                     int index,

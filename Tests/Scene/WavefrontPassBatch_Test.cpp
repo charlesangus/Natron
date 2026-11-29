@@ -111,3 +111,45 @@ TEST(WavefrontPassBatch, NoSubmissionTakesMoreThanTheCap)
     EXPECT_EQ(1u, wavefrontBatchesPerSubmission(1, 50 * kMs, 1));
     EXPECT_EQ(1u, wavefrontBatchesPerSubmission(1, 50 * kMs, 0));
 }
+
+TEST(WavefrontPassBatch, TheFirstTimedPassSetsTheRate)
+{
+    EXPECT_DOUBLE_EQ(2., wavefrontLearnPassNsPerWork(0., 2000, 0, 1000));
+    EXPECT_DOUBLE_EQ(5., wavefrontLearnPassNsPerWork(0., 2000, 3000, 1000));
+}
+
+TEST(WavefrontPassBatch, LaterPassesMoveTheRateAQuarterOfTheWay)
+{
+    EXPECT_DOUBLE_EQ(3., wavefrontLearnPassNsPerWork(2., 6000, 0, 1000));
+    EXPECT_DOUBLE_EQ(3., wavefrontLearnPassNsPerWork(2., 2000, 4000, 1000));
+}
+
+// A pass whose compute time or work is unknown teaches nothing, whatever its visibility draws took.
+TEST(WavefrontPassBatch, AnUntimedPassLeavesTheRate)
+{
+    EXPECT_DOUBLE_EQ(2., wavefrontLearnPassNsPerWork(2., 0, 4000, 1000));
+    EXPECT_DOUBLE_EQ(2., wavefrontLearnPassNsPerWork(2., 2000, 4000, 0));
+    EXPECT_DOUBLE_EQ(0., wavefrontLearnPassNsPerWork(0., 0, 4000, 1000));
+}
+
+// The compute queue waits for a Raster pass's visibility draws, so a submission's passes take both on the device:
+// sized from the compute time alone, a 16-pass frame would go in submissions far past the target.
+TEST(WavefrontPassBatch, RasterDrawTimeSizesRasterSubmissions)
+{
+    const std::uint64_t work = 1'000'000;
+    const std::uint64_t computeNs = 2 * kMs;
+    const std::uint64_t rasterNs = 3 * kMs;
+    const std::uint64_t target = 16 * kMs;
+    const double computeOnly = wavefrontLearnPassNsPerWork(0., computeNs, 0, work);
+    const double withDraws = wavefrontLearnPassNsPerWork(0., computeNs, rasterNs, work);
+    const std::uint64_t understatedNs = static_cast<std::uint64_t>(computeOnly * static_cast<double>(work));
+    const std::uint64_t passNs = static_cast<std::uint64_t>(withDraws * static_cast<double>(work));
+
+    EXPECT_EQ(computeNs + rasterNs, passNs);
+    EXPECT_EQ(8u, wavefrontBatchesPerSubmission(understatedNs, target, 8));
+    EXPECT_EQ(3u, wavefrontBatchesPerSubmission(passNs, target, 8));
+    for (const std::size_t taken : split(16, passNs, target, 8)) {
+        EXPECT_LE(taken * passNs, target);
+    }
+    EXPECT_EQ(6u, split(16, passNs, target, 8).size());
+}

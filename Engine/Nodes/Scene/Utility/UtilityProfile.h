@@ -115,6 +115,9 @@ struct FrameState {
     std::array<std::uint64_t, kStageCount> calls {};
     // Device time of the submissions waited for under each stage, from timestamps the device wrote around them.
     std::array<double, kStageCount> gpuMs {};
+    // Device time of each visibility draw submission on the graphics queue, which gpuMs, timed on the compute queue,
+    // leaves out.
+    std::vector<double> rasterGpuMs;
     std::vector<double> passMs;
     bool inPass = false;
     Clock::time_point passStart;
@@ -126,6 +129,10 @@ FrameState* currentFrame();
 // Adds ms of device time to stage of the frame open on this thread; nothing outside one.
 void addGpuTime(Stage stage,
                 double ms);
+
+// Adds ms of graphics queue time, of one visibility draw submission, to the frame open on this thread; nothing outside
+// one.
+void addRasterGpuTime(double ms);
 
 // The thread's state for scopes outside a frame's draw, which its outermost scope adds to the process-wide one.
 FrameState* looseFrame();
@@ -239,6 +246,14 @@ void writeViewerFrame(const std::string& viewer,
 namespace utilityProfile {
 // Writes a "stamp" record: name at the steady clock's now, in mono_ms. Does nothing unless enabled().
 void writeStamp(const char* name);
+
+/**
+ * @brief Writes a "span" record from start until now for a wait that began on another thread, such as a job's time
+ * in a queue, written by the thread that ends it. It has no thread_cpu_ms, since no one thread spent the time.
+ * Does nothing unless enabled().
+ **/
+void writeSpanSince(const char* name,
+                    std::chrono::steady_clock::time_point start);
 
 /**
  * @brief Writes a "span" record as it is destroyed: name, with the steady clock at construction in start_mono_ms

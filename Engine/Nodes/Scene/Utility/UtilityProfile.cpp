@@ -480,6 +480,14 @@ addGpuTime(Stage stage,
     }
 }
 
+void
+addRasterGpuTime(double ms)
+{
+    if (FrameState* frame = currentFrame()) {
+        frame->rasterGpuMs.push_back(ms);
+    }
+}
+
 FrameState*
 looseFrame()
 {
@@ -586,6 +594,7 @@ UtilityProfileFrame::write()
     const double passSum = std::accumulate(passes.begin(), passes.end(), 0.);
     const double staged = std::accumulate(_state.ms.begin(), _state.ms.end(), 0.);
     const double gpu = std::accumulate(_state.gpuMs.begin(), _state.gpuMs.end(), 0.);
+    const double rasterGpu = std::accumulate(_state.rasterGpuMs.begin(), _state.rasterGpuMs.end(), 0.);
     const double drawn = passes.empty() ? 1. : static_cast<double>(passes.size());
     const std::uint64_t submits = _state.calls[static_cast<std::size_t>(Stage::GpuSubmitWait)] + _state.calls[static_cast<std::size_t>(Stage::RasterSubmitWait)];
     std::string line = "{\"record\":\"utility_profile\"";
@@ -608,6 +617,13 @@ UtilityProfileFrame::write()
     line += ",\"unstaged_ms\":" + number(total - staged);
     line += ",\"submits\":" + std::to_string(submits);
     line += ",\"gpu_ms\":" + number(gpu);
+    line += ",\"raster_gpu_ms\":" + number(rasterGpu);
+    line += ",\"raster_gpu_ms_per_pass\":" + number(passes.empty() ? 0. : rasterGpu / drawn);
+    line += ",\"raster_gpu_submissions_ms\":[";
+    for (std::size_t i = 0; i < _state.rasterGpuMs.size(); ++i) {
+        line += (i ? "," : "") + number(_state.rasterGpuMs[i]);
+    }
+    line += "]";
     line += ",\"pass_ms\":{\"sum\":" + number(passSum) + ",\"mean\":" + number(passes.empty() ? 0. : passSum / drawn);
     line += ",\"min\":" + number(passes.empty() ? 0. : *std::min_element(passes.begin(), passes.end()));
     line += ",\"max\":" + number(passes.empty() ? 0. : *std::max_element(passes.begin(), passes.end())) + "}";
@@ -768,6 +784,26 @@ writeStamp(const char* name)
     line += ",\"pid\":" + std::to_string(static_cast<long>(::getpid()));
     line += ",\"name\":" + jsonString(name);
     line += ",\"tid\":" + std::to_string(threadId());
+    line += ",\"mono_ms\":" + number(monotonicMilliseconds());
+    line += "}\n";
+    appendLine(line);
+}
+
+void
+writeSpanSince(const char* name,
+               std::chrono::steady_clock::time_point start)
+{
+    if (!enabled()) {
+        return;
+    }
+
+    std::string line = "{\"record\":\"span\"";
+
+    line += ",\"sequence\":" + std::to_string(nextSequence());
+    line += ",\"pid\":" + std::to_string(static_cast<long>(::getpid()));
+    line += ",\"name\":" + jsonString(name);
+    line += ",\"tid\":" + std::to_string(threadId());
+    line += ",\"start_mono_ms\":" + number(std::chrono::duration<double, std::milli>(start.time_since_epoch()).count());
     line += ",\"mono_ms\":" + number(monotonicMilliseconds());
     line += "}\n";
     appendLine(line);

@@ -1,10 +1,5 @@
 ## Pending
 
-### 2026-11-27 — change-request — Delegate light-level mismatches outside Cycles (from M365)
-- from: bosley-executor (cat-pm)
-- refs: M365
-- body: Found while matching Cycles light levels to Storm/MoonRay in M365 - Delegate Display Transform (UsdLux used as the reference): (1) MoonRay's *normalized* distant light renders π brighter than UsdLux and Storm (unnormalized all agree) — hdMoonray fork translation; (2) Storm treats a normalized sphere light as a point light, 4× UsdLux; (3) hdCycles doesn't scale the sphere light radius by metersPerUnit, so unnormalized sphere lights are the wrong size in cm stages. Proposed small milestone "Delegate Light Unit Parity": fix each in its fork / Storm path with a per-light-type level test like Tests/Scene/CyclesLightLevels_Test.cpp.
-
 ### 2026-11-27 — change-request — Quiet Info Messages: fix Node::postPersistentMessage itself (from M514)
 - from: bosley-executor (cat-pm)
 - refs: M641, M514

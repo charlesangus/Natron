@@ -1,0 +1,76 @@
+# M664 - Delegate Light Unit Parity
+
+Three light-level mismatches outside Cycles, found while matching Cycles to Storm and MoonRay in M365 - Delegate Display Transform. UsdLux is the reference (the 2026-11-27 PM call in M365):
+
+1. MoonRay renders a **normalized distant light** π times brighter than UsdLux and Storm. Unnormalized, all three agree. This is in the hdMoonray fork's light translation. `Tests/Scene/CyclesLightLevels_Test.cpp` leaves this case out of its MoonRay comparison (`LightCase::moonRay = false`).
+2. Storm treats a **normalized sphere light** as a point light, which gives 4× the UsdLux level.
+3. hdCycles does not scale the **sphere light radius** by metersPerUnit, so unnormalized sphere lights have the wrong size in centimetre stages.
+
+This milestone fixes each where it lives and adds a per-light-type level test for every delegate, modelled on `CyclesLightLevels_Test.cpp`. The test uses a card at a known distance, analytic UsdLux irradiance, and the mean level within 5%.
+
+Where each fix lives:
+- **MoonRay:** Natron's fork of openmoonray, `github.com/charlesangus/openmoonray`, branch `natron/v2026.29.1`. It is a super-repository whose `hdMoonray` submodule is also a Natron fork. It is pinned by `ARG NATRON_MOONRAY_COMMIT` in `tools/ci/local/Dockerfile` (~70) and built by `tools/ci/local/build-moonray.sh`. The re-pin steps are in `tools/ci/local/README.md` (~108-130).
+- **Cycles:** Natron's fork `github.com/charlesangus/cycles` (the Natron branch on v5.2.0; hdCycles is under `src/hydra/`). It is pinned by `ARG NATRON_CYCLES_COMMIT` / `NATRON_CYCLES_SHA256` in `tools/ci/local/Dockerfile` (~46-47) and built by `tools/ci/local/build-cycles.sh`. The re-pin steps are in `tools/ci/local/README.md` (~190).
+- **Storm:** OpenUSD comes from the ASWF base image and is not forked. The fix is a Natron-side Storm-only filtering scene index, registered for Storm the way `Engine/Nodes/Scene/StormPtexBindingFilter.cpp` (~356, `RegisterSceneIndexForRenderer` with display name "GL") registers its filter.
+
+## Scope
+
+**In:**
+- A shared level-test helper and a per-light-type, per-delegate level test (dome, sphere, rect, disk, distant; normalize on and off; metres and centimetre stages) against analytic UsdLux levels.
+- The three fixes above, each flipping its test case from "known deviation" to "matches".
+
+**Out:**
+- Any other mismatch the new test turns up. It is recorded in `## Decisions` and filed to the inbox, not fixed here.
+- Cycles' own Match Light Levels setting (M365, done) and the Natron Utility renderer (`Tests/Scene/NatronUtilityLights_Test.cpp` covers it).
+- IES profiles, shaping and light filters.
+
+**Edge cases:**
+- **Live edits of `inputs:normalize`, `inputs:radius` or the intensity** on a Storm light must reach the filter's output (dirty locators forwarded), so the viewer updates without an engine rebuild.
+- **Animated intensity:** the Storm correction is a per-sample scale, so it applies at every time sample.
+- **Centimetre stage with an unnormalized sphere:** the radius must be in stage units, consistently with the light's transform, on every delegate.
+- **Lights inside native instances or point instancers:** the Storm filter sees them as instanced light prims and must scale them the same way.
+
+**Assumptions:**
+- Storm's normalized sphere factor is a constant 4 (irradiance I/d² instead of UsdLux's I/(4d²)), independent of the radius. P1.T2's test measures it at two radii before P2.T1 hard-codes any factor.
+- The Cycles radius bug is in hdCycles' light sync (`src/hydra/light.cpp`), not in Natron's own `stageMetersPerUnit = 1.0` (`Engine/Nodes/Scene/CyclesAovs.cpp` ~730, `CyclesAovs::configureEngine`). P2.T3 decides which, before changing anything.
+- A Dockerfile pin bump publishes a new natron-dev image for remote gates, which `tools/ci/local/check-image-pins.sh` checks.
+
+## Phase 664.1: Level tests
+
+- [ ] M664.P1.T1 — Move the light-level scene and measurement helpers into a shared test header
+  - files: `Tests/Scene/LightLevelsTestUtils.h` (new), `Tests/Scene/CyclesLightLevels_Test.cpp`, `Tests/CMakeLists.txt` if headers are listed
+  - approach: Move `WhiteEnvironment`, `meanLevel`, `stormOrSkip`, `moonRayOrSkip`, `pointEGLAtMesa`, `moonRaySettings`, `LightCase` and `lightCases` from `CyclesLightLevels_Test.cpp` into the header, under a `LightLevelsTestUtils` namespace. Extend `lightCases` with a stage `metersPerUnit` parameter and normalized variants of sphere, rect and disk. CyclesLightLevels keeps its two tests and the cases it runs today, unchanged. The bundled gtest is old: no GTEST_SKIP (keep the `...OrSkip` print-and-return pattern) and no ASSERT_TRUE on a raw pointer.
+  - verify: ctest CyclesLightLevels passes with the same printed levels as before the move.
+  - size: M
+- [ ] M664.P1.T2 — Per-delegate light-level test with the three known deviations pinned
+  - files: `Tests/Scene/DelegateLightLevels_Test.cpp` (new), `Tests/CMakeLists.txt`
+  - approach: For Storm, Cycles (Match Light Levels on) and MoonRay, render every light case at normalize on and off, at metersPerUnit 1 and 0.01. In the centimetre stage, the light, card and distances are scaled by 100, so the expected irradiance is unchanged. Compare each case's mean level with the analytic UsdLux level within 5%. Write the cases as a table with a per-delegate `knownFactor` (default 1):
+    - MoonRay normalized distant π;
+    - Storm normalized sphere 4 (measured at radius 2 and 4 to confirm it is constant);
+    - the Cycles centimetre-stage unnormalized sphere at the factor measured here.
+    Each pinned case asserts it still deviates by that factor, so its fix task flips it to 1. Print every level. MoonRay and Storm skip as `CyclesLightLevels` does. Any unexpected deviation beyond 5% fails, and is recorded in `## Decisions` and filed to the inbox (Scope Out).
+  - verify: ctest DelegateLightLevels passes locally (Storm on llvmpipe, Cycles CPU, MoonRay where the image has it), with the three known factors measured and recorded in `## Decisions`.
+  - size: M
+
+## Phase 664.2: Fixes
+
+- [ ] M664.P2.T1 — Storm: light a normalized sphere at the UsdLux level
+  - files: `Engine/Nodes/Scene/StormLightUnitsFilter.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/Scene/DelegateLightLevels_Test.cpp`
+  - approach: Add a filtering scene index that Storm alone loads, following `StormPtexBindingFilter.cpp`: registered in a static initialiser through `HdSceneIndexPluginRegistry::RegisterSceneIndexForRenderer` for Storm's display name. For each sphere light whose `normalize` is true, it serves the light's `intensity` scaled by the factor P1.T2 measured (expected 1/4) through an overlay data source. It forwards dirtying of `intensity`, `normalize` and `radius` as a dirty `intensity` locator. Other lights and non-light prims pass through untouched. No change to unnormalized lights.
+  - verify: DelegateLightLevels' Storm normalized-sphere case is flipped to factor 1 and passes at both radii. A live edit of `normalize` on the stage changes the Storm level by the factor without a fresh engine. StormPtexBindingFilter_Test and USDRenderStorm tests pass.
+  - size: M
+- [ ] M664.P2.T2 — MoonRay: render a normalized distant light at the UsdLux level
+  - files: hdMoonray fork (light translation of `DistantLight`, under the openmoonray super-repo's `hdMoonray/` submodule), the super-repo's submodule pointer, `tools/ci/local/Dockerfile` (`NATRON_MOONRAY_COMMIT`), `Tests/Scene/DelegateLightLevels_Test.cpp`, `Tests/Scene/CyclesLightLevels_Test.cpp`
+  - approach: Find where hdMoonray maps UsdLux `normalize` on a distant light onto MoonRay's DistantLight attributes, and correct the π so the irradiance is the intensity, as UsdLux defines it. Commit it to the hdMoonray fork's Natron branch, bump the submodule in `charlesangus/openmoonray` `natron/v2026.29.1`, and re-pin `NATRON_MOONRAY_COMMIT` per `tools/ci/local/README.md`. Flip DelegateLightLevels' MoonRay normalized-distant case to factor 1, and set CyclesLightLevels' normalized-distant `moonRay` flag to true with its comment removed.
+  - verify: On the rebuilt image, DelegateLightLevels and CyclesLightLevels pass with MoonRay present (`NATRON_TEST_REQUIRE_MOONRAY=1`). MoonRayDelegate and USDRenderMoonRay tests pass.
+  - size: M
+- [ ] M664.P2.T3 — Cycles: size sphere lights in stage units in centimetre stages
+  - files: Cycles fork `src/hydra/light.cpp` (sphere radius sync) or `Engine/Nodes/Scene/CyclesAovs.cpp` (`configureEngine`, ~730), `tools/ci/local/Dockerfile` (`NATRON_CYCLES_COMMIT`, `NATRON_CYCLES_SHA256`) if the fork changes, `Tests/Scene/DelegateLightLevels_Test.cpp`
+  - approach: First find where the scale is lost. With `stageMetersPerUnit` forced to 1 by Natron, check whether hdCycles scales a light's transform, its size or its strength by a unit factor that the radius misses. Trace one centimetre-stage sphere through hdCycles' light sync, and record the cause in `## Decisions`. Fix it where it lives:
+    - if in the fork, scale the radius consistently with the light's transform on the fork's Natron branch, then re-pin `NATRON_CYCLES_COMMIT` and `NATRON_CYCLES_SHA256` per `tools/ci/local/README.md`;
+    - if in Natron, correct the setting there.
+    Flip the Cycles centimetre-stage sphere case to factor 1.
+  - verify: On the rebuilt image (or the local build if Natron-side), DelegateLightLevels' Cycles centimetre-stage sphere case passes, and CyclesLightLevels, CyclesDelegate and USDRenderCycles tests pass.
+  - size: L
+
+**Verification gate:** on the image with both new pins, ctest DelegateLightLevels, CyclesLightLevels, CyclesDelegate, MoonRayDelegate, USDRenderStorm, USDRenderMoonRay, USDRenderCycles and StormPtexBindingFilter pass with `NATRON_TEST_REQUIRE_MOONRAY=1`, with no known-factor cases left other than ones filed under `## Decisions`.

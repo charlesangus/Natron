@@ -725,6 +725,7 @@ future core work has solid ground to build on.
 | M664 | Delegate Light Unit Parity | todo | M365 |  | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
 | M665 | Python Destroy Auto-Reconnect | todo | - |  | E14 |  | | [M665-python-destroy-auto-reconnect.md](PLAN/MILESTONES/M665-python-destroy-auto-reconnect.md) |
 | M666 | Viewer UI Context Teardown Race | todo | - |  | E14 |  | | [M666-viewer-ui-context-teardown-race.md](PLAN/MILESTONES/M666-viewer-ui-context-teardown-race.md) |
+| M667 | Stable Cycles Thread Count | todo | - |  | E6 |  | | [M667-stable-cycles-thread-count.md](PLAN/MILESTONES/M667-stable-cycles-thread-count.md) |
 
 # Epics
 

@@ -68,7 +68,7 @@ public:
         .description = "Read geometry from native geometry files (.ngeo), as written by GeoFileCache: "
                        "a single file, or a sequence with the frame number in the name as ####, "
                        "%04d or $F4. Every attribute, group and packed primitive is read back exactly.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

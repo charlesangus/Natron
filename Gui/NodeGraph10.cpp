@@ -50,6 +50,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/CreateNodeArgs.h"
 
 #include "Gui/BackdropGui.h"
+#include "Gui/DotGui.h"
 #include "Gui/Edge.h"
 #include "Gui/GpuOverlay.h"
 #include "Gui/Gui.h"
@@ -537,16 +538,18 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
     // if mouse is exactly on node, select it
     // do not select text that may go beyond the Node box
     // see https://github.com/MrKepzie/Natron/issues/1604
-    // The broad-phase square reaches as far as the largest grab radius below (a dangling edge's)
-    // on every side of the cursor. It still runs against each edge's drawn shape; the radii that
-    // decide which one actually wins are applied afterwards, against the nearest point on its line.
+    // The broad-phase square reaches as far as the largest grab radius below (a dangling edge's,
+    // or a Dot ring's reach) on every side of the cursor. It still runs against each edge's drawn
+    // shape; the radii that decide which one actually wins are applied afterwards, against the
+    // nearest point on its line.
     // Grab radii are kept in viewport pixels (not scene units) so they don't shrink when the
     // graph is zoomed out. An arrowhead grows with the zoom, so the radius never falls short of
     // half its width in scene units.
     const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
     assert(zoomFactor != 0);
     const double headReach = Edge::arrowheadWidthPixels() / 2.;
-    double tolerance = std::max(Edge::grabRadiusPixels(true), headReach * zoomFactor);
+    const double ringReach = Edge::kDotRingReachPerGrabRadius * std::max(Edge::grabRadiusPixels(false), headReach * zoomFactor);
+    double tolerance = std::max(std::max(Edge::grabRadiusPixels(true), headReach * zoomFactor), ringReach);
     QRect toleranceRect(mousePosViewport.x() - tolerance,
                         mousePosViewport.y() - tolerance,
                         2. * tolerance,
@@ -582,6 +585,11 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
         if ((*it)->isVisible()) {
             BackdropGui* isBd = dynamic_cast<BackdropGui*>(*it);
             if (!isBd) {
+                // A selected Dot's indicator reaches past its disk over the arrowheads of its
+                // inputs, which must stay grabbable: only the disk picks a Dot.
+                if (dynamic_cast<DotGui*>(*it) && !(*it)->contains((*it)->mapFromScene(mapToScene(mousePosViewport)))) {
+                    continue;
+                }
                 *node = *it;
 
                 return eNearbyItemNode;
@@ -618,8 +626,10 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
             EdgeNearbyCandidate candidate;
             candidate.line = QLineF((*it)->mapToScene((*it)->line().p1()), (*it)->mapToScene((*it)->line().p2()));
             candidate.isDangling = (*it)->isDangling();
-            // A Dot's ring is grabbed from its disk's edge out to a grab radius past the ring.
+            // A Dot's ring is grabbed from its disk's edge out to a multiple of the grab radius past
+            // the ring.
             candidate.onNub = (*it)->isScenePointOnNub(scenePos, grabRadius);
+            candidate.onArrowhead = (*it)->isScenePointOnArrowhead(scenePos);
             candidate.isDotRing = (*it)->isDotRing();
             candidates.push_back(candidate);
         }

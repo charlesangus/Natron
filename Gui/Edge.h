@@ -87,8 +87,13 @@ public:
 
     // Whether scenePoint is on the drawn output nub; false for every edge not drawn as one. For a
     // Dot's ring (isDotRing()) it is whether scenePoint is outside the Dot's disk and at most
-    // ringReach, in scene units, outside the ring.
-    bool isScenePointOnNub(const QPointF& scenePoint, double ringReach = 0.) const;
+    // kDotRingReachPerGrabRadius times grabRadius, in scene units, outside the ring.
+    bool isScenePointOnNub(const QPointF& scenePoint, double grabRadius = 0.) const;
+
+    static constexpr double kDotRingReachPerGrabRadius = 2.;
+
+    // Whether scenePoint is inside the arrowhead as laid out, drawn or not.
+    bool isScenePointOnArrowhead(const QPointF& scenePoint) const;
 
     // The output of a Dot in the Nub style: a ring around the disk, drawn only while hovered.
     bool isDotRing() const;
@@ -202,6 +207,9 @@ struct EdgeNearbyCandidate {
     // scenePos is on the candidate's drawn output nub. The pipes a connected output feeds leave from
     // under its nub, so a press there must pull a new pipe rather than pick one of them up.
     bool onNub = false;
+    // scenePos is on the candidate's arrowhead, which picks it over pipes that pass nearer, whatever
+    // its grab radius; a Dot's input arrowhead sits among the pipes leaving the Dot's centre.
+    bool onArrowhead = false;
     // The candidate is a Dot's ring: it is picked only when scenePos is in its hit area (onNub),
     // and then only when no other candidate is within its grab radius.
     bool isDotRing = false;
@@ -210,8 +218,9 @@ struct EdgeNearbyCandidate {
 /**
  * @brief Returns the index into candidates of the one whose line is closest to scenePos, among
  * those within their own grab radius (danglingGrabRadius for an unconnected input or output stub,
- * grabRadius for everything else), or -1 if none qualify. A candidate with onNub set wins over
- * every one without it, except that a Dot's ring loses to every other qualifying candidate.
+ * grabRadius for everything else) or with onArrowhead set, or -1 if none qualify. A candidate with
+ * onNub set wins over every one without it, then one with onArrowhead set over the rest, except
+ * that a Dot's ring loses to every other qualifying candidate.
  **/
 int pickNearestEdgeCandidate(const QPointF& scenePos,
                              const std::vector<EdgeNearbyCandidate>& candidates,

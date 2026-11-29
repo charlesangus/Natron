@@ -2205,7 +2205,7 @@ NodeGui::initializeInputs()
     int emptyInputsCount = 0;
     for (U32 i = 0; i < inputs.size(); ++i) {
         Edge* edge = new Edge(i, 0., thisShared, edgeParent());
-        edge->setUseSelected(getIsSelected());
+        edge->setUseSelected(getIsSelected() && selectionColorsEdges());
         if ( ( node && node->getEffectInstance()->isInputRotoBrush(i) ) || !isVisible() ) {
             edge->setActive(false);
             edge->hide();
@@ -3159,7 +3159,7 @@ NodeGui::refreshStateIndicator()
     if (showIndicator) {
         _stateIndicator->setBrush(brush);
     }
-    if (selectionChanged) {
+    if (selectionChanged && selectionColorsEdges()) {
         if (_outputEdge) {
             _outputEdge->setUseSelected(isSelected);
         }

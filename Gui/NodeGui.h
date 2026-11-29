@@ -843,6 +843,11 @@ protected:
     virtual bool drawsUserColorAsBody() const { return false; }
 
     /**
+     * @brief True when the node's pipes are drawn in the selected colour while it is selected.
+     **/
+    virtual bool selectionColorsEdges() const { return true; }
+
+    /**
      * @brief Called whenever the node's colours are refreshed, for a subclass whose label is not
      * _nameItem (e.g. DotGui, whose label sits beside the disk) to keep that label readable.
      **/

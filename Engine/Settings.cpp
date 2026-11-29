@@ -2064,10 +2064,10 @@ Settings::setDefaultValues()
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
-    _pipeWidth->setDefaultValue(3);
-    _arrowheadWidth->setDefaultValue(5.);
-    _arrowheadLength->setDefaultValue(8.);
-    _disconnectedArrowLength->setDefaultValue(40);
+    _pipeWidth->setDefaultValue(4);
+    _arrowheadWidth->setDefaultValue(5.5);
+    _arrowheadLength->setDefaultValue(5.);
+    _disconnectedArrowLength->setDefaultValue(35);
     _outputStubLength->setDefaultValue(20);
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
     _useInputAForMergeAutoConnect->setDefaultValue(true);

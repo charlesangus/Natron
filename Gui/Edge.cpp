@@ -71,7 +71,7 @@
 // The nub's radius as a fraction of the Output Stub Length.
 #define OUTPUT_NUB_RADIUS_PER_STUB_LENGTH 0.6
 // Viewport pixels between a Dot's disk and the inner edge of its output ring.
-#define DOT_RING_GAP 3.
+#define DOT_RING_GAP 6.
 
 NATRON_NAMESPACE_ENTER
 
@@ -240,8 +240,8 @@ Edge::Edge(const NodeGuiPtr & src,
     setPen(QPen(Qt::black, pipeWidthPreference(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setAcceptedMouseButtons(Qt::LeftButton);
     initLine();
-    //setFlag(QGraphicsItem::ItemStacksBehindParent);
-    setZValue(15);
+    // Above the pipes, which leave from under a node's nub or through a Dot's ring.
+    setZValue(16);
 }
 
 Edge::~Edge()
@@ -941,17 +941,23 @@ Edge::isDangling() const
 
 bool
 Edge::isScenePointOnNub(const QPointF& scenePoint,
-                        double ringReach) const
+                        double grabRadius) const
 {
     if (!_imp->ringRect.isNull()) {
         const QPointF p = mapFromScene(scenePoint);
         const double d = QLineF(_imp->ringRect.center(), p).length();
-        const double outer = _imp->ringRect.width() / 2. + pen().widthF() / 2. + ringReach;
+        const double outer = _imp->ringRect.width() / 2. + pen().widthF() / 2. + kDotRingReachPerGrabRadius * grabRadius;
 
         return (d > _imp->dotRadius) && (d <= outer);
     }
 
     return !_imp->nubRect.isNull() && nubPath(_imp->nubRect).contains(mapFromScene(scenePoint));
+}
+
+bool
+Edge::isScenePointOnArrowhead(const QPointF& scenePoint) const
+{
+    return (_imp->arrowHead.size() == 3) && _imp->arrowHead.containsPoint(mapFromScene(scenePoint), Qt::OddEvenFill);
 }
 
 bool
@@ -973,6 +979,18 @@ Edge::refreshPipeWidth()
     setPen(p);
 }
 
+// Higher wins over lower whatever the distances: a press on a drawn nub, then on a drawn
+// arrowhead, picks that item over pipes that merely pass nearer.
+static int
+pickPriority(const EdgeNearbyCandidate& candidate)
+{
+    if (candidate.onNub) {
+        return 2;
+    }
+
+    return candidate.onArrowhead ? 1 : 0;
+}
+
 int
 pickNearestEdgeCandidate(const QPointF& scenePos,
                          const std::vector<EdgeNearbyCandidate>& candidates,
@@ -980,35 +998,33 @@ pickNearestEdgeCandidate(const QPointF& scenePos,
                          double danglingGrabRadius)
 {
     int nearestIndex = -1;
+    int nearestPriority = 0;
     double nearestDist2 = 0.;
+    int ringIndex = -1;
 
     for (std::size_t i = 0; i < candidates.size(); ++i) {
-        double d2 = Edge::dist2ToSegment(candidates[i].line, scenePos);
         if (candidates[i].isDotRing) {
             // A Dot's ring has no line to grab along, only its own hit area, and gives way to every
             // pipe within reach.
-            if (!candidates[i].onNub) {
-                continue;
-            }
-            if (nearestIndex == -1) {
-                nearestIndex = (int)i;
-                nearestDist2 = d2;
+            if (candidates[i].onNub && (ringIndex == -1)) {
+                ringIndex = (int)i;
             }
             continue;
         }
+        double d2 = Edge::dist2ToSegment(candidates[i].line, scenePos);
         double radius = candidates[i].isDangling ? danglingGrabRadius : grabRadius;
-        if (d2 > radius * radius) {
+        if (!candidates[i].onArrowhead && (d2 > radius * radius)) {
             continue;
         }
-        const bool nearestIsRing = (nearestIndex != -1) && candidates[nearestIndex].isDotRing;
-        const bool beatsNearest = (nearestIndex == -1) || nearestIsRing || (candidates[i].onNub && !candidates[nearestIndex].onNub) || ((candidates[i].onNub == candidates[nearestIndex].onNub) && (d2 < nearestDist2));
-        if (beatsNearest) {
+        const int priority = pickPriority(candidates[i]);
+        if ((nearestIndex == -1) || (priority > nearestPriority) || ((priority == nearestPriority) && (d2 < nearestDist2))) {
             nearestIndex = (int)i;
+            nearestPriority = priority;
             nearestDist2 = d2;
         }
     }
 
-    return nearestIndex;
+    return (nearestIndex != -1) ? nearestIndex : ringIndex;
 }
 
 void

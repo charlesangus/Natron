@@ -236,7 +236,8 @@ try:
         graph = root_graph()
         view_at(graph, dot_centre)
         # The Grade's free input tip sweeps over the Dot, which makes the Dot a connection target.
-        aim_end = (dot_centre[0], dot_centre[1] + 40.0)
+        arrow_length = NatronEngine.natron.getSettings().getParam("disconnectedArrowLength").getValue()
+        aim_end = (dot_centre[0], dot_centre[1] + float(arrow_length))
         sweep_start = to_vp(graph, aim_start)
         sweep_end = to_vp(graph, aim_end)
         ctrl_drag(graph, sweep_start, sweep_end,

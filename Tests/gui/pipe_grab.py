@@ -1,14 +1,16 @@
 """Checks the node graph pipe preferences: Pipe Width sets the pen of every pipe, connected or not,
 Disconnected Arrow Length and Output Stub Length set where a dangling input and an output stub end,
-and the grab radii grow with the width (12 / 24 viewport pixels for a connected / dangling pipe at
-the default width 3) but never shrink below 10 / 18, nor below half the arrowhead's width. Arrowhead
-Width and Arrowhead Length size the heads in pipe widths (5 and 8 by default). Output Style draws an
+and the grab radii grow with the width (16 / 32 viewport pixels for a connected / dangling pipe at
+the default width 4) but never shrink below 10 / 18, nor below half the arrowhead's width. Arrowhead
+Width and Arrowhead Length size the heads in pipe widths (5.5 and 5 by default). Output Style draws an
 output that feeds nothing as an arrow stub, or any output as a nub, a half circle under the node (the
 default), which is grabbed to drag a connection like the stub; on a node that already feeds another,
 the nub adds a connection and leaves the existing one. In the Nub style every pipe a node feeds
 leaves from the nub's centre. A Dot has no nub: hovering it shows a ring around its disk, a drag
 from the ring pulls a new pipe and a drag from the disk moves the Dot, whose pipes leave from its
-centre. With no button down, the pipe a click would pick up is highlighted.
+centre and are drawn under the ring. Selecting a Dot leaves its pipes in their normal colour, and a
+press on the arrowhead of a Dot's input grabs it, selected or not, to re-route or disconnect it.
+With no button down, the pipe a click would pick up is highlighted.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     NATRON_GUI_TEST_OUT=build/pipe-grab/out Tests/gui/run-gui-test.sh Tests/gui/pipe_grab.py build/fast/App/Natron
@@ -17,7 +19,8 @@ Shots (the node graph viewport): pipe-grab-nub-geometry.png, pipe-grab-nub.png a
 preference at its default: a Blur feeding two others through its nub, their unconnected outputs'
 nubs and the pipes' arrow heads), pipe-grab-nub-hover.png (a connected output's nub highlighted
 under the cursor), pipe-grab-hover.png (a dangling input highlighted under the cursor),
-pipe-grab-dot.png and pipe-grab-dot-ring.png (a Dot without and with the pointer on it).
+pipe-grab-dot.png and pipe-grab-dot-ring.png (a Dot without and with the pointer on it),
+pipe-grab-dot-selected.png (a selected Dot, its pipes in their normal colour).
 """
 import os
 import sys
@@ -31,8 +34,8 @@ SETTLE_MS = 400
 LINE_ITEM_TYPE = 6
 # Pipe ends are laid out from the node's outline, which can sit a pixel or two off getSize().
 POSITION_TOLERANCE = 3.0
-DEFAULTS = {"pipeWidth": 3, "disconnectedArrowLength": 40, "outputStubLength": 20,
-            "arrowheadWidth": 5, "arrowheadLength": 8}
+DEFAULTS = {"pipeWidth": 4, "disconnectedArrowLength": 35, "outputStubLength": 20,
+            "arrowheadWidth": 5.5, "arrowheadLength": 5}
 LABELS = {"pipeWidth": "Pipe Width", "disconnectedArrowLength": "Disconnected Arrow Length",
           "outputStubLength": "Output Stub Length", "outputStyle": "Output Style",
           "arrowheadWidth": "Arrowhead Width", "arrowheadLength": "Arrowhead Length"}
@@ -41,8 +44,8 @@ OUTPUT_STYLE_NUB = 1
 OUTPUT_STYLE_IDS = ["arrow", "nub"]
 # Edge.cpp: the nub's radius is 0.6 of the Output Stub Length.
 NUB_RADIUS = 0.6 * DEFAULTS["outputStubLength"]
-GRAB_RADIUS_DEFAULT = 12.0
-DANGLING_RADIUS_DEFAULT = 24.0
+GRAB_RADIUS_DEFAULT = 16.0
+DANGLING_RADIUS_DEFAULT = 32.0
 # Edge.cpp: an arrow head is Arrowhead Width pipe widths across its base and Arrowhead Length pipe
 # widths long; its bounds are padded a pixel each side.
 ARROW_HEAD_WIDTH_DEFAULT = DEFAULTS["arrowheadWidth"] * DEFAULTS["pipeWidth"]
@@ -51,7 +54,9 @@ ARROW_OFFSET = 3.0
 # DotGui.cpp DOT_GUI_DIAMETER; a Dot cannot be resized, so getSize() can report 0 x 0.
 DOT_DIAMETER = 15.0
 # Edge.cpp DOT_RING_GAP: between the disk and the inner edge of the ring.
-DOT_RING_GAP = 3.0
+DOT_RING_GAP = 6.0
+# DotGui.cpp: the selection indicator reaches NATRON_STATE_INDICATOR_OFFSET past the disk.
+DOT_INDICATOR_RADIUS = DOT_DIAMETER / 2.0 + 5.0
 GRAB_RADIUS_MIN = 10.0
 DANGLING_RADIUS_MIN = 18.0
 # Edge::kHoverHighlightDataKey
@@ -274,6 +279,67 @@ try:
             except RuntimeError:
                 continue
         return None
+
+    def line_item(p1_scene, p2_scene):
+        """The visible line item from scene point p1_scene to p2_scene, or None."""
+        graph = root_graph()
+        for it in (list(graph.items()) if graph is not None else []):
+            try:
+                if it.type() != LINE_ITEM_TYPE or not it.isVisible():
+                    continue
+                line = it.line()
+                p1 = it.mapToScene(line.p1())
+                p2 = it.mapToScene(line.p2())
+                if near((p1.x(), p1.y()), p1_scene, 0.5) and near((p2.x(), p2.y()), p2_scene, 0.5):
+                    return it
+            except RuntimeError:
+                continue
+        return None
+
+    def is_white(c):
+        return c.red() >= 235 and c.green() >= 235 and c.blue() >= 235
+
+    def whitest_pixel(scene_pt):
+        """The whitest pixel of the node graph viewport within a pixel of the scene point."""
+        image = root_graph().viewport().grab().toImage()
+        dpr = image.devicePixelRatio()
+        v = to_view(scene_pt)
+        best = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                x, y = int(round((v[0] + dx) * dpr)), int(round((v[1] + dy) * dpr))
+                if 0 <= x < image.width() and 0 <= y < image.height():
+                    c = image.pixelColor(x, y)
+                    if best is None or min(c.red(), c.green(), c.blue()) > min(best.red(), best.green(), best.blue()):
+                        best = c
+        return best
+
+    def dot_input_pipe(dot):
+        """The pipe into a Dot's input as (item, dst end, src end), or None. The Dot's own pipes and
+        ring have their source end at its centre."""
+        c = dot_centre(dot)
+        reach = DOT_DIAMETER / 2.0 * 2 ** 0.5 + POSITION_TOLERANCE
+        graph = root_graph()
+        for it in (list(graph.items()) if graph is not None else []):
+            try:
+                if it.type() != LINE_ITEM_TYPE or not it.isVisible():
+                    continue
+                line = it.line()
+                p1 = it.mapToScene(line.p1())
+                p2 = it.mapToScene(line.p2())
+                a, b = (p1.x(), p1.y()), (p2.x(), p2.y())
+                if near(a, c, reach) and not near(b, c, reach):
+                    return (it, a, b)
+            except RuntimeError:
+                continue
+        return None
+
+    def on_head(dst_end, src_end, along):
+        """The scene point on a pipe's axis along px back from its arrowhead's tip."""
+        dx, dy = src_end[0] - dst_end[0], src_end[1] - dst_end[1]
+        n = (dx * dx + dy * dy) ** 0.5
+        t = ARROW_OFFSET + along
+        return (dst_end[0] + dx / n * t, dst_end[1] + dy / n * t)
 
     def ring_hovered(dot):
         ring = dot_ring(dot)
@@ -682,14 +748,17 @@ try:
               "at the default Arrowhead Length the head holds a point %g px back from its tip" % (0.75 * default_length))
         check(not head_contains(item, 1.2 * default_length, across),
               "at the default Arrowhead Length the head ends %g px back from its tip" % default_length)
-        set_pref("arrowheadLength", 4)
+        short_length = DEFAULTS["arrowheadLength"] / 2.0
+        set_pref("arrowheadLength", short_length)
         yield ("sleep", SETTLE_MS)
         item = pipe_item(bottom_centre(feeder), taker, POSITION_TOLERANCE)
-        require(item is not None, "the feeder-to-taker pipe is shown at Arrowhead Length 4")
+        require(item is not None, "the feeder-to-taker pipe is shown at Arrowhead Length %g" % short_length)
         check(not head_contains(item, 0.75 * default_length, across),
-              "at Arrowhead Length 4 the head no longer reaches %g px back from its tip" % (0.75 * default_length))
-        check(head_contains(item, 0.75 * 4 * pw, across),
-              "at Arrowhead Length 4 the head holds a point %g px back from its tip" % (0.75 * 4 * pw))
+              "at Arrowhead Length %g the head no longer reaches %g px back from its tip"
+              % (short_length, 0.75 * default_length))
+        check(head_contains(item, 0.75 * short_length * pw, across),
+              "at Arrowhead Length %g the head holds a point %g px back from its tip"
+              % (short_length, 0.75 * short_length * pw))
         set_pref("arrowheadLength", DEFAULTS["arrowheadLength"])
         # A head wider than twice the grab radius widens the radius to half the head.
         set_pref("arrowheadWidth", 12)
@@ -759,6 +828,35 @@ try:
         yield ("sleep", SETTLE_MS)
         check(ring_hovered(dot) is False, "the ring is hidden with the pointer away from the Dot")
         shoot("pipe-grab-dot.png")
+        through = pipe_item(dc, right, POSITION_TOLERANCE)
+        require(through is not None, "the Dot's pipe into the Blur is shown")
+        check(ring.zValue() > through.zValue(),
+              "the Dot's ring is drawn above the pipes (z %g over %g)" % (ring.zValue(), through.zValue()))
+        stub = output_stub(right)
+        require(stub is not None, "the Blur's unconnected output is shown")
+        stub_item = line_item(stub[0], stub[1])
+        require(stub_item is not None, "the Blur's output nub item is found")
+        check(stub_item.zValue() > through.zValue(),
+              "a node's output nub is drawn above the pipes (z %g over %g)" % (stub_item.zValue(), through.zValue()))
+        into_dot = (dc[0], dc[1] - 70.0)
+        out_of_dot = (dc[0] + 80.0, dc[1])
+        app.selectNode(dot, False)
+        yield ("sleep", SETTLE_MS)
+        for where, pt in (("into", into_dot), ("out of", out_of_dot)):
+            c = whitest_pixel(pt)
+            check(c is not None and not is_white(c),
+                  "with the Dot selected its pipe %s it keeps its normal colour (%r)"
+                  % (where, c.name() if c is not None else None))
+        shoot("pipe-grab-dot-selected.png")
+        app.clearSelection()
+        app.selectNode(right, False)
+        yield ("sleep", SETTLE_MS)
+        c = whitest_pixel(out_of_dot)
+        check(c is not None and is_white(c),
+              "with the Blur the Dot feeds selected, the pipe into it is drawn white (%r)"
+              % (c.name() if c is not None else None))
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
         send_mouse(QEvent.MouseMove, to_view(dc), Qt.NoButton, Qt.NoButton)
         yield ("sleep", SETTLE_MS)
         check(ring_hovered(dot) is True, "the ring shows with the pointer on the Dot's disk")
@@ -798,6 +896,60 @@ try:
             check(fed is not None and fed.getScriptName() == dot.getScriptName(),
                   "moving the Dot keeps it feeding %s (input %r)"
                   % (taker_node.getScriptName(), fed.getScriptName() if fed else None))
+
+        gt.section("dot-input-arrowhead")
+        dc = dot_centre(dot)
+        other = create("Blur", dc[0] - 250.0, dc[1] - 250.0)
+        yield ("sleep", SETTLE_MS)
+        root_graph().centerOn(dc[0], dc[1])
+        app.clearSelection()
+        app.selectNode(dot, False)
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        found = dot_input_pipe(dot)
+        require(found is not None, "the Dot's input pipe is shown")
+        item, dst_end, src_end = found
+        press_scene = on_head(dst_end, src_end, 2.0)
+        d = ((press_scene[0] - dc[0]) ** 2 + (press_scene[1] - dc[1]) ** 2) ** 0.5
+        report("NOTE Dot input head press %.1f px from the Dot's centre (indicator %.1f px)" % (d, DOT_INDICATOR_RADIUS))
+        check(head_contains(item, 2.0, 0.0), "the press lies on the Dot input's arrowhead")
+        check(d > DOT_DIAMETER / 2.0, "the press is off the Dot's disk")
+        before = dot.getPosition()
+        drag_between(to_view(press_scene), to_view(centre(other)))
+        yield ("sleep", SETTLE_MS)
+        fed = dot.getInput(0)
+        check(fed is not None and fed.getScriptName() == other.getScriptName(),
+              "a drag from the selected Dot's input arrowhead onto a Blur re-routes the input to it (input %r)"
+              % (fed.getScriptName() if fed else None))
+        check(dot.getPosition() == before, "the arrowhead drag left the Dot in place")
+
+        app.clearSelection()
+        app.selectNode(dot, False)
+        yield ("sleep", SETTLE_MS)
+        found = dot_input_pipe(dot)
+        require(found is not None, "the Dot's re-routed input pipe is shown")
+        item, dst_end, src_end = found
+        press_scene = on_head(dst_end, src_end, 2.0)
+        empty = (dc[0] + 120.0, dc[1] + 120.0)
+        drag_between(to_view(press_scene), to_view(empty))
+        yield ("sleep", SETTLE_MS)
+        check(dot.getInput(0) is None, "a drag from the Dot's input arrowhead over empty graph disconnects it")
+        check(dot.getPosition() == before, "the disconnecting drag left the Dot in place")
+
+        app.clearSelection()
+        app.selectNode(dot, False)
+        yield ("sleep", SETTLE_MS)
+        found = dot_input_pipe(dot)
+        require(found is not None, "the Dot's unconnected input is shown")
+        item, dst_end, src_end = found
+        press_scene = on_head(dst_end, src_end, 2.0)
+        drag_between(to_view(press_scene), to_view(centre(upper)))
+        yield ("sleep", SETTLE_MS)
+        fed = dot.getInput(0)
+        check(fed is not None and fed.getScriptName() == upper.getScriptName(),
+              "a drag from the unconnected Dot input's arrowhead onto a Blur connects it (input %r)"
+              % (fed.getScriptName() if fed else None))
+        app.clearSelection()
 
         for name, value in sorted(DEFAULTS.items()):
             set_pref(name, value)

@@ -245,6 +245,8 @@ const std::uint32_t kKernelMaterialDiffuseFromDisplayColor = 1u;
 const std::uint32_t kKernelMaterialOpacityFromDisplayOpacity = 2u;
 const std::uint32_t kKernelMaterialEmissiveFromDisplayColor = 4u;
 const std::uint32_t kKernelMaterialOpacityPresence = 8u;
+// A Project3D material whose plate may be less than opaque somewhere, so that it may show what lies behind it.
+const std::uint32_t kKernelMaterialPlateTranslucent = 16u;
 
 // Mirrors MaterialRecord in Kernels/UtilityTypes.slang.
 struct KernelMaterialRecord {

@@ -399,12 +399,15 @@ makeLightRecord(const UtilityLightDesc& desc,
     return record;
 }
 
-// Whether a geometry's material may let light through it somewhere, as Kernels/Surface.slang's
-// surfaceTransmission() decides it per hit.
+// Whether a geometry's material may let light through it somewhere: a PreviewSurface as Kernels/Surface.slang's
+// surfaceTransmission() decides it per hit, a Project3D where its plate is not opaque.
 bool
 mayTransmit(const KernelMaterialRecord& material,
             const UtilityScene::Geometry& geometry)
 {
+    if (material.kind[0] == static_cast<std::uint32_t>(UtilityMaterialDesc::eKindProject3D)) {
+        return (material.kind[2] & kKernelMaterialPlateTranslucent) != 0;
+    }
     if (material.kind[0] != static_cast<std::uint32_t>(UtilityMaterialDesc::eKindPreviewSurface) || material.coverage[1] > 0.f) {
         return false;
     }
@@ -418,8 +421,24 @@ mayTransmit(const KernelMaterialRecord& material,
     return material.coverage[0] < 1.f;
 }
 
-// Whether a geometry's hits on its material take nothing from lights or from other surfaces. Project3D and
-// a material with no shading model end their paths unlit. A PreviewSurface does when it is opaque, fully
+// Whether a Project3D plate read through ref may sample an alpha below 1 anywhere. Filtering only averages
+// texels, so a plate whose texels are all opaque stays opaque at every footprint.
+bool
+plateMayBeTranslucent(const UtilityTextureRef& ref,
+                      const UtilityTextureAsset* asset)
+{
+    if (ref.firstChannel != 0 || ref.scale[3] != 1.f || ref.bias[3] != 0.f) {
+        return true;
+    }
+    if (!asset || !asset->loaded()) {
+        return ref.fallback[3] < 1.f;
+    }
+
+    return std::any_of(asset->tiles.cbegin(), asset->tiles.cend(), [&ref](const UtilityTextureImageConstPtr& tile) { return tile ? tile->translucent : ref.fallback[3] < 1.f; });
+}
+
+// Whether a geometry's hits on its material take nothing from lights or from other surfaces. Project3D with
+// an opaque plate and a material with no shading model end their paths unlit. A PreviewSurface does when it is opaque, fully
 // metallic and black, with no clearcoat: Kernels/PreviewSurface.slang's diffuse lobe then weighs 1 - metallic
 // and its specular one the diffuse colour, both nothing, whatever the lights and the bounces.
 bool
@@ -427,7 +446,7 @@ materialShadesUnlit(const KernelMaterialRecord& material,
                     const UtilityScene::Geometry& geometry)
 {
     if (material.kind[0] != static_cast<std::uint32_t>(UtilityMaterialDesc::eKindPreviewSurface)) {
-        return true;
+        return !mayTransmit(material, geometry);
     }
     if (mayTransmit(material, geometry) || material.specularColor[3] != 0.f || (material.kind[2] & kKernelMaterialDiffuseFromDisplayColor) != 0) {
         return false;
@@ -743,8 +762,11 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
         KernelMaterialRecord record {};
         const int firstBinding = static_cast<int>(_textureBindings.size());
 
+        std::vector<UtilityTextureAssetConstPtr> bound;
+
+        bound.reserve(desc.textureRefs.size());
         for (const UtilityTextureRef& ref : desc.textureRefs) {
-            addBinding(ref);
+            bound.push_back(addBinding(ref));
         }
 
         store(desc.diffuseColor, desc.normal[0], record.diffuseColor);
@@ -777,6 +799,9 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
             projection.settings[3] = p.clip;
             projection.plate[0] = p.outside;
             projection.plate[1] = p.plate >= 0 ? firstBinding + p.plate : -1;
+            if (p.plate >= 0 && plateMayBeTranslucent(desc.textureRefs[static_cast<std::size_t>(p.plate)], bound[static_cast<std::size_t>(p.plate)].get())) {
+                record.kind[2] |= kKernelMaterialPlateTranslucent;
+            }
             record.kind[1] = static_cast<std::uint32_t>(_projections.size());
             _projections.push_back(projection);
         }

@@ -66,11 +66,13 @@ struct SceneLayerEdit;
 /**
  * @brief Authors a UsdVolVolume reading an OpenVDB file or frame sequence, with one OpenVDBAsset
  * per grid of the file: the volume's field:<Field Name> relationship targets the asset, whose
- * fieldName is the grid's name. Each grid has a row of knobs, a toggle and a Field Name, built
+ * fieldName is the grid's name. Each grid has a row of knobs, a toggle and a Field Name, listed
  * from the grids of the first and last files of the sequence when the file changes and saved with
- * the project, so loading one does not read the files. A sequence maps output frames onto files
- * as Read does, and authors filePath and extent as time samples; a frame Black makes is one the
- * volume is invisible at.
+ * the project, so loading one does not read the files. A row whose grid the files no longer have
+ * is hidden rather than deleted, so its values and the undo history of its knobs outlive a file
+ * change. The files are listed on a worker and the result applied on the main thread. A sequence
+ * maps output frames onto files as Read does, and authors filePath and extent as time samples; a
+ * frame Black makes is one the volume is invisible at.
  **/
 class USDVolume
     : public NativeEffectBase {
@@ -100,10 +102,12 @@ public:
     explicit USDVolume(NodePtr node);
     virtual ~USDVolume();
 
-    // A grid of the files, with which of the grids of its name it is, from 0 in file order.
+    // A grid of the files, with which of the grids of its name it is, from 0 in file order. present
+    // is false for a row kept, hidden, for a grid the current files do not have.
     struct GridEntry {
         VolumeFields::Grid grid;
         int occurrence = 0;
+        bool present = true;
     };
 
     // The grid list knob's text for grids and back, one grid per line.
@@ -113,6 +117,10 @@ public:
     // The name a grid's row knobs start with: the grid's name in camel case, numbered past its first occurrence.
     static std::vector<std::string> getRowNames(const std::vector<GridEntry>& grids);
 
+    // Whether a listing of the files started by a file change, Reload or a change on disk has yet
+    // to be applied to the rows and the original frame range.
+    bool isListingFiles() const;
+
 private:
     struct Row {
         GridEntry entry;
@@ -121,17 +129,26 @@ private:
         KnobStringWPtr fieldName;
     };
 
-    // What a row the file no longer has was set to, kept for when a file that has it comes back.
-    struct RowValues {
-        bool enabled = true;
-        std::string fieldName;
-    };
-
     struct CachedGrids {
         FileIdentity identity;
         bool ok = false;
         std::vector<VolumeFields::Grid> grids;
         std::string error;
+    };
+
+    // What a worker found on disk for a pattern.
+    struct FileListing {
+        bool hasRange = false;
+        int firstFrame = 1;
+        int lastFrame = 1;
+        // Every file of the pattern on disk.
+        std::set<std::string> files;
+        bool listedGrids = false;
+        bool ok = true;
+        std::string error;
+        // The union of the grids of the first and last files, in the order first seen.
+        std::vector<GridEntry> grids;
+        std::map<std::string, CachedGrids> reads;
     };
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -171,9 +188,17 @@ private:
                          std::vector<VolumeFields::Grid>* grids,
                          std::string* error) const;
 
-    // Reads the grids of the first and last files and rebuilds the rows on them.
-    void refreshGridsFromFile();
-    void refreshOriginalFrameRange();
+    static FileListing listFiles(const std::string& pattern,
+                                 const std::vector<std::string>& viewNames,
+                                 bool listGrids);
+
+    // Lists the files on a worker; with relistGrids, the rows are updated from their grids too.
+    void startListing(bool relistGrids);
+    void applyListing(int generation,
+                      const FileListing& listing);
+
+    // Shows the rows of grids, appending rows for new ones and hiding those of grids it lacks.
+    void showGrids(const std::vector<GridEntry>& grids);
 
     // Makes the rows match grids, keeping the knobs of rows grids still has.
     void applyGridList(const std::vector<GridEntry>& grids);
@@ -199,12 +224,16 @@ private:
 
     mutable std::mutex _rowsLock;
     std::vector<Row> _rows;
-    std::map<std::pair<std::string, int>, RowValues> _droppedRows;
+    // Why the last listing of the grids failed, shown until one succeeds.
+    std::string _listingError;
 
     mutable std::mutex _cacheLock;
     mutable std::map<std::string, CachedGrids> _gridCache;
 
     std::atomic<bool> _guiRefreshPending { false };
+    std::atomic<int> _listingGeneration { 0 };
+    std::atomic<int> _appliedListing { 0 };
+    std::atomic<bool> _relistPending { false };
 };
 
 NATRON_NAMESPACE_EXIT

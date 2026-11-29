@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <set>
@@ -36,7 +37,12 @@
 
 #include <QCoreApplication>
 #include <QString>
+#include <QThread>
+#include <QtConcurrentRun>
 
+#include <SequenceParsing.h>
+
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
@@ -47,6 +53,7 @@
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
 #include "Serialization/KnobSerialization.h"
 #include "Serialization/NodeSerialization.h"
 
@@ -245,7 +252,8 @@ USDVolume::encodeGridList(const std::vector<GridEntry>& grids)
         if (!text.empty()) {
             text += '\n';
         }
-        text += escapeField(entry.grid.name) + '\t' + escapeField(entry.grid.valueType) + '\t' + escapeField(entry.grid.gridClass) + '\t' + escapeField(entry.grid.vectorType);
+        text += escapeField(entry.grid.name) + '\t' + escapeField(entry.grid.valueType) + '\t' + escapeField(entry.grid.gridClass) + '\t' + escapeField(entry.grid.vectorType)
+            + '\t' + std::to_string(entry.occurrence) + '\t' + (entry.present ? '1' : '0');
     }
 
     return text;
@@ -258,6 +266,7 @@ USDVolume::decodeGridList(const std::string& text)
     if (text.empty()) {
         return grids;
     }
+    bool numbered = true;
     for (const std::string& line : splitOn(text, '\n')) {
         const std::vector<std::string> fields = splitOn(line, '\t');
         GridEntry entry;
@@ -265,9 +274,17 @@ USDVolume::decodeGridList(const std::string& text)
         entry.grid.valueType = (fields.size() > 1) ? unescapeField(fields[1]) : std::string();
         entry.grid.gridClass = (fields.size() > 2) ? unescapeField(fields[2]) : std::string();
         entry.grid.vectorType = (fields.size() > 3) ? unescapeField(fields[3]) : std::string();
+        if (fields.size() > 4) {
+            entry.occurrence = std::max(0, std::atoi(fields[4].c_str()));
+        } else {
+            numbered = false;
+        }
+        entry.present = (fields.size() <= 5) || (fields[5] != "0");
         grids.push_back(entry);
     }
-    numberOccurrences(&grids);
+    if (!numbered) {
+        numberOccurrences(&grids);
+    }
 
     return grids;
 }
@@ -312,7 +329,8 @@ USDVolume::initializeKnobs()
     file->setName(kUSDVolumeParamFile);
     file->setHintToolTip(tr("The OpenVDB file the volume reads. For a sequence, write the frame number as #### (one # per "
                             "digit) or %04d. Changing the file lists its grids again: the rows of grids it still has keep "
-                            "their settings. For a sequence the grids are those of its first and last files."));
+                            "their settings, and the rows of grids it lacks are hidden until a file with them is loaded. "
+                            "For a sequence the grids are those of its first and last files."));
     file->setFileExtensions({ "vdb" });
     file->setOpensSequences();
     file->setAnimationEnabled(false);
@@ -448,60 +466,156 @@ USDVolume::readGridsCached(const std::string& path,
     return cached.ok;
 }
 
-void
-USDVolume::refreshOriginalFrameRange()
+USDVolume::FileListing
+USDVolume::listFiles(const std::string& pattern,
+                     const std::vector<std::string>& viewNames,
+                     bool listGrids)
 {
-    const KnobIntPtr range = _originalFrameRange.lock();
-    const std::string pattern = currentPattern();
-    if (!range || pattern.empty()) {
-        return;
+    FileListing listing;
+    listing.listedGrids = listGrids;
+    if (pattern.empty()) {
+        return listing;
     }
     // Read's rule: a single file, or a sequence with no frame on disk, is frame 1.
-    int first = 1;
-    int last = 1;
-    const std::set<int> frames = getFramesOnDisk(pattern);
-    if (!frames.empty()) {
-        first = *frames.begin();
-        last = *frames.rbegin();
+    listing.hasRange = true;
+    std::vector<std::string> paths;
+    if (GeoFile::isFrameSequencePattern(pattern)) {
+        std::set<int> frames;
+        const std::shared_ptr<const std::vector<SequenceFile>> files = FileStampRegistry::instance().sequenceFiles(pattern);
+        if (files) {
+            for (const SequenceFile& file : *files) {
+                if (file.identity.exists) {
+                    frames.insert(file.frame);
+                }
+            }
+        }
+        for (int frame : frames) {
+            listing.files.insert(SequenceParsing::generateFileNameFromPattern(pattern, viewNames, frame, 0));
+        }
+        if (frames.empty()) {
+            listing.ok = false;
+            listing.error = tr("No file of the sequence '%1' exists").arg(QString::fromStdString(pattern)).toStdString();
+        } else {
+            listing.firstFrame = *frames.begin();
+            listing.lastFrame = *frames.rbegin();
+            paths.push_back(SequenceParsing::generateFileNameFromPattern(pattern, viewNames, listing.firstFrame, 0));
+            if (listing.lastFrame != listing.firstFrame) {
+                paths.push_back(SequenceParsing::generateFileNameFromPattern(pattern, viewNames, listing.lastFrame, 0));
+            }
+        }
+    } else {
+        listing.files.insert(pattern);
+        paths.push_back(pattern);
     }
-    if ((range->getValue(0) != first) || (range->getValue(1) != last)) {
-        range->setValues(first, last, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    if (!listGrids) {
+        return listing;
     }
+
+    std::set<std::pair<std::string, int>> listed;
+    for (const std::string& path : paths) {
+        CachedGrids read;
+        read.identity = FileStampRegistry::instance().identity(path);
+        read.ok = VolumeFields::readGrids(path, &read.grids, &read.error);
+        listing.reads[path] = read;
+        if (!read.ok) {
+            if (listing.ok) {
+                listing.ok = false;
+                listing.error = read.error.empty() ? tr("Could not read the grids of '%1'").arg(QString::fromStdString(path)).toStdString() : read.error;
+            }
+            continue;
+        }
+        for (const GridEntry& entry : entriesOf(read.grids)) {
+            if (listed.insert(std::make_pair(entry.grid.name, entry.occurrence)).second) {
+                listing.grids.push_back(entry);
+            }
+        }
+    }
+
+    return listing;
+} // USDVolume::listFiles
+
+bool
+USDVolume::isListingFiles() const
+{
+    return _listingGeneration.load() != _appliedListing.load();
 }
 
 void
-USDVolume::refreshGridsFromFile()
+USDVolume::startListing(bool relistGrids)
 {
+    if (relistGrids) {
+        _relistPending.store(true);
+    }
+    const bool listGrids = _relistPending.load();
+    const int generation = ++_listingGeneration;
     const std::string pattern = currentPattern();
-    std::vector<std::string> paths;
-    if (GeoFile::isFrameSequencePattern(pattern)) {
-        const std::set<int> frames = getFramesOnDisk(pattern);
-        if (!frames.empty()) {
-            paths.push_back(GeoFile::resolvePath(this, pattern, *frames.begin(), ViewIdx(0)));
-            if (*frames.rbegin() != *frames.begin()) {
-                paths.push_back(GeoFile::resolvePath(this, pattern, *frames.rbegin(), ViewIdx(0)));
+    std::vector<std::string> viewNames;
+    if (getApp() && getApp()->getProject()) {
+        viewNames = getApp()->getProject()->getProjectViewNames();
+    }
+    NodeWPtr weakNode = getNode();
+
+    // Listing a sequence's directory and opening its files can stall on a network mount.
+    QtConcurrent::run([weakNode, generation, pattern, viewNames, listGrids]() {
+        const FileListing listing = listFiles(pattern, viewNames, listGrids);
+        if (!qApp) {
+            return;
+        }
+        QMetaObject::invokeMethod(qApp, [weakNode, generation, listing]() {
+            NodePtr node = weakNode.lock();
+            USDVolume* effect = node ? dynamic_cast<USDVolume*>( node->getEffectInstance().get() ) : NULL;
+            if (effect) {
+                effect->applyListing(generation, listing);
+            } }, Qt::QueuedConnection);
+    });
+} // USDVolume::startListing
+
+void
+USDVolume::applyListing(int generation,
+                        const FileListing& listing)
+{
+    if (generation != _listingGeneration.load()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> l(_cacheLock);
+        for (std::map<std::string, CachedGrids>::iterator it = _gridCache.begin(); it != _gridCache.end();) {
+            if (listing.files.count(it->first)) {
+                ++it;
+            } else {
+                it = _gridCache.erase(it);
             }
         }
-    } else if (!pattern.empty()) {
-        paths.push_back(pattern);
+        for (const std::pair<const std::string, CachedGrids>& read : listing.reads) {
+            _gridCache[read.first] = read.second;
+        }
     }
 
-    std::vector<GridEntry> grids;
-    std::set<std::pair<std::string, int>> listed;
-    for (const std::string& path : paths) {
-        std::vector<VolumeFields::Grid> read;
-        std::string error;
-        if (!readGridsCached(path, &read, &error)) {
-            continue;
+    const KnobIntPtr range = _originalFrameRange.lock();
+    if (range && listing.hasRange && ((range->getValue(0) != listing.firstFrame) || (range->getValue(1) != listing.lastFrame))) {
+        range->setValues(listing.firstFrame, listing.lastFrame, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    }
+
+    if (listing.listedGrids) {
+        _relistPending.store(false);
+        // A failed read keeps the rows, so a file that is briefly missing loses no settings.
+        std::string previousError;
+        {
+            std::lock_guard<std::mutex> l(_rowsLock);
+            previousError = _listingError;
+            _listingError = listing.ok ? std::string() : listing.error;
         }
-        for (const GridEntry& entry : entriesOf(read)) {
-            if (listed.insert(std::make_pair(entry.grid.name, entry.occurrence)).second) {
-                grids.push_back(entry);
+        if (!listing.ok) {
+            setPersistentMessage(eMessageTypeError, listing.error);
+        } else {
+            if (!previousError.empty()) {
+                clearPersistentMessage(false);
             }
+            showGrids(listing.grids);
         }
     }
-    applyGridList(grids);
-}
+    _appliedListing.store(generation);
+} // USDVolume::applyListing
 
 std::vector<USDVolume::Row>
 USDVolume::getRows() const
@@ -516,6 +630,9 @@ USDVolume::getRowValues(std::vector<GridEntry>* all,
                         std::vector<std::pair<GridEntry, std::string>>* enabled) const
 {
     for (const Row& row : getRows()) {
+        if (!row.entry.present) {
+            continue;
+        }
         all->push_back(row.entry);
         const KnobBoolPtr toggle = row.enabled.lock();
         const KnobStringPtr fieldName = row.fieldName.lock();
@@ -523,6 +640,33 @@ USDVolume::getRowValues(std::vector<GridEntry>* all,
             enabled->push_back(std::make_pair(row.entry, fieldName->getValue()));
         }
     }
+}
+
+void
+USDVolume::showGrids(const std::vector<GridEntry>& grids)
+{
+    std::vector<GridEntry> entries;
+    for (const Row& row : getRows()) {
+        entries.push_back(row.entry);
+        entries.back().present = false;
+    }
+    // Appended, never inserted, so that the row names of the existing rows stay the same.
+    for (const GridEntry& grid : grids) {
+        bool found = false;
+        for (GridEntry& entry : entries) {
+            if ((entry.grid.name == grid.grid.name) && (entry.occurrence == grid.occurrence)) {
+                entry.grid = grid.grid;
+                entry.present = true;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            entries.push_back(grid);
+            entries.back().present = true;
+        }
+    }
+    applyGridList(entries);
 }
 
 void
@@ -538,6 +682,7 @@ USDVolume::applyGridList(const std::vector<GridEntry>& grids)
     std::vector<Row> rows(grids.size());
     std::vector<bool> kept(previous.size(), false);
     std::vector<bool> reused(grids.size(), false);
+    bool changed = false;
     for (std::size_t i = 0; i < grids.size(); ++i) {
         for (std::size_t j = 0; j < previous.size(); ++j) {
             const Row& old = previous[j];
@@ -547,27 +692,21 @@ USDVolume::applyGridList(const std::vector<GridEntry>& grids)
             }
             rows[i] = old;
             rows[i].entry = grids[i];
+            changed = changed || (old.entry.present != grids[i].present);
             kept[j] = true;
             reused[i] = true;
             break;
         }
     }
 
-    bool changed = false;
+    bool rebuilt = false;
     for (std::size_t j = 0; j < previous.size(); ++j) {
         if (kept[j]) {
             continue;
         }
-        changed = true;
+        rebuilt = true;
         const KnobBoolPtr enabled = previous[j].enabled.lock();
         const KnobStringPtr fieldName = previous[j].fieldName.lock();
-        if (enabled && fieldName) {
-            RowValues values;
-            values.enabled = enabled->getValue();
-            values.fieldName = fieldName->getValue();
-            std::lock_guard<std::mutex> l(_rowsLock);
-            _droppedRows[std::make_pair(previous[j].entry.grid.name, previous[j].entry.occurrence)] = values;
-        }
         if (enabled) {
             deleteKnob(enabled.get(), false);
         }
@@ -581,7 +720,7 @@ USDVolume::applyGridList(const std::vector<GridEntry>& grids)
         if (reused[i] || !group) {
             continue;
         }
-        changed = true;
+        rebuilt = true;
         const GridEntry& entry = grids[i];
         const QString gridName = QString::fromStdString(entry.grid.name);
         const std::string toggleName = names[i] + kUSDVolumeGridToggleSuffix;
@@ -606,25 +745,20 @@ USDVolume::applyGridList(const std::vector<GridEntry>& grids)
         fieldName->setAnimationEnabled(false);
         group->addKnob(fieldName);
 
-        RowValues remembered;
-        bool hasRemembered = false;
-        {
-            std::lock_guard<std::mutex> l(_rowsLock);
-            const std::map<std::pair<std::string, int>, RowValues>::const_iterator found = _droppedRows.find(std::make_pair(entry.grid.name, entry.occurrence));
-            if (found != _droppedRows.end()) {
-                remembered = found->second;
-                hasRemembered = true;
-            }
-        }
-        if (hasRemembered) {
-            enabled->setValue(remembered.enabled);
-            fieldName->setValue(remembered.fieldName);
-        }
-
         rows[i].entry = entry;
         rows[i].name = names[i];
         rows[i].enabled = enabled;
         rows[i].fieldName = fieldName;
+    }
+    for (const Row& row : rows) {
+        const KnobBoolPtr enabled = row.enabled.lock();
+        const KnobStringPtr fieldName = row.fieldName.lock();
+        if (enabled) {
+            enabled->setSecret(!row.entry.present);
+        }
+        if (fieldName) {
+            fieldName->setSecret(!row.entry.present);
+        }
     }
     {
         std::lock_guard<std::mutex> l(_rowsLock);
@@ -636,12 +770,15 @@ USDVolume::applyGridList(const std::vector<GridEntry>& grids)
     if (gridList && (gridList->getValue() != text)) {
         gridList->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
     }
-    if (!changed) {
+    if (!changed && !rebuilt) {
         return;
     }
     NodePtr node = getNode();
     if (node) {
         node->markHashDirty();
+    }
+    if (!rebuilt) {
+        return;
     }
 
     // Deferred: the knob that triggered the rebuild may be the one whose GUI is being edited.
@@ -670,11 +807,10 @@ USDVolume::knobChanged(KnobI* k,
         if (reason == eValueChangedReasonTimeChanged) {
             return false;
         }
-        refreshOriginalFrameRange();
-        // A project being loaded has its rows saved with it.
+        // A project being loaded has its rows saved with it, and onKnobsLoaded() lists the range.
         NodePtr node = getNode();
         if (!node || !node->isRestoringKnobs()) {
-            refreshGridsFromFile();
+            startListing(true);
         }
 
         return true;
@@ -701,8 +837,7 @@ USDVolume::knobChanged(KnobI* k,
     if (node) {
         node->markHashDirty();
     }
-    refreshOriginalFrameRange();
-    refreshGridsFromFile();
+    startListing(true);
 
     return true;
 } // USDVolume::knobChanged
@@ -736,11 +871,11 @@ void
 USDVolume::onKnobsLoaded()
 {
     _timeDomain.refreshKnobState();
-    refreshOriginalFrameRange();
     const KnobStringPtr gridList = _gridList.lock();
     if (gridList) {
         applyGridList(decodeGridList(gridList->getValue()));
     }
+    startListing(false);
 }
 
 void
@@ -753,13 +888,18 @@ USDVolume::onEffectCreated(bool /*mayCreateFileDialog*/,
 void
 USDVolume::onFilesReloaded()
 {
-    refreshOriginalFrameRange();
+    startListing(true);
 }
 
 void
 USDVolume::appendNodeContentHash(ContentHasher& h) const
 {
     h.appendU64(GeoFile::patternStamp(currentPattern()));
+    for (const Row& row : getRows()) {
+        if (row.entry.present) {
+            h.appendString(row.name);
+        }
+    }
 }
 
 bool
@@ -771,7 +911,8 @@ USDVolume::refreshFileDependencies(const std::vector<std::string>& paths)
     purgeCaches();
     clearActionsCache();
     clearPersistentMessage(false);
-    refreshOriginalFrameRange();
+    // A sequence grown on disk may add grids on its new last frame.
+    startListing(true);
 
     return true;
 }
@@ -1024,23 +1165,27 @@ USDVolume::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     };
 
+    std::vector<std::string> warnings;
     const std::string pattern = currentPattern();
+    std::vector<GridEntry> frameGrids;
+    bool hasFrameGrids = false;
+    std::string frameFile;
     if (!pattern.empty()) {
-        std::string file;
-        const ReadTimeDomain::Result result = resolveFrame(pattern, args.time, getFramesOnDisk(pattern), &file);
+        const ReadTimeDomain::Result result = resolveFrame(pattern, args.time, getFramesOnDisk(pattern), &frameFile);
         if (result.kind == ReadTimeDomain::Result::eError) {
             return fail(result.message);
         }
         if (result.kind == ReadTimeDomain::Result::eFile) {
             std::vector<VolumeFields::Grid> grids;
             std::string error;
-            if (!readGridsCached(file, &grids, &error)) {
+            if (!readGridsCached(frameFile, &grids, &error)) {
                 return fail(error);
             }
+            frameGrids = entriesOf(grids);
+            hasFrameGrids = true;
         }
     }
 
-    std::vector<std::string> warnings;
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadNothing;
     if (!emitSceneLayer(ScenePayload(), reads, [this, &warnings](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, &warnings, error); }, outputScene, errorMessage)) {
@@ -1054,12 +1199,38 @@ USDVolume::renderScene(const SceneRenderActionArgs& args,
         std::vector<std::pair<GridEntry, std::string>> enabled;
         getRowValues(&all, &enabled);
         (void)getFieldBindings(all, enabled, &warnings);
-    }
-    if (!warnings.empty()) {
-        std::string text;
-        for (const std::string& warning : warnings) {
-            text += (text.empty() ? std::string() : std::string("\n")) + warning;
+        // A grid missing at one frame of a sequence leaves its field bound to that frame's file, as a
+        // warning rather than a node error; the renderer warns about the field as well.
+        for (const std::pair<GridEntry, std::string>& row : enabled) {
+            if (!hasFrameGrids) {
+                break;
+            }
+            bool found = false;
+            for (const GridEntry& entry : frameGrids) {
+                if ((entry.grid.name == row.first.grid.name) && (entry.occurrence == row.first.occurrence)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                warnings.push_back(tr("The file '%1' has no grid \"%2\", so the field bound to it is missing at this frame.")
+                                       .arg(QString::fromStdString(frameFile), QString::fromStdString(row.first.grid.name))
+                                       .toStdString());
+            }
         }
+    }
+    std::string listingError;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        listingError = _listingError;
+    }
+    std::string text = listingError;
+    for (const std::string& warning : warnings) {
+        text += (text.empty() ? std::string() : std::string("\n")) + warning;
+    }
+    if (!listingError.empty()) {
+        setPersistentMessage(eMessageTypeError, text);
+    } else if (!warnings.empty()) {
         setPersistentMessage(eMessageTypeWarning, text);
     } else {
         clearPersistentMessage(false);

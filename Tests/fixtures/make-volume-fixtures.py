@@ -22,6 +22,9 @@
 #   temperature  float fog volume at index (0, 10, 0)
 #   heat map     float level set at index (0, 0, 10), a name that is no USD identifier
 #   Cd           vec3s, invariant, at index (10, 10, 10)
+# volume-mixed.0001.vdb and volume-mixed.0002.vdb: a sequence whose frames have different grids, in
+# the same 2^3 blocks: density on both frames, temperature on frame 1 only and velocity (vec3s,
+# contravariant relative) on frame 2 only.
 # Floats are saved as half and the files are zip-compressed, a few tens of KB each.
 #
 # The image has no OpenVDB Python module, so this compiles a small writer against the image's
@@ -84,10 +87,37 @@ int writeGrids(const char* path)
     return 0;
 }
 
+int writeMixed(const char* path,
+               int frame)
+{
+    openvdb::initialize();
+    openvdb::GridPtrVec grids;
+    grids.push_back(block<openvdb::FloatGrid>("density", openvdb::GRID_FOG_VOLUME, openvdb::Coord(0, 0, 0), 1.f));
+    if (frame == 1) {
+        grids.push_back(block<openvdb::FloatGrid>("temperature", openvdb::GRID_FOG_VOLUME, openvdb::Coord(0, 10, 0), 3.f));
+    } else {
+        openvdb::Vec3SGrid::Ptr velocity = block<openvdb::Vec3SGrid>("velocity", openvdb::GRID_UNKNOWN, openvdb::Coord(10, 0, 0), openvdb::Vec3s(1.f, 0.f, 0.f));
+        velocity->setVectorType(openvdb::VEC_CONTRAVARIANT_RELATIVE);
+        grids.push_back(velocity);
+    }
+    for (const openvdb::GridBase::Ptr& grid : grids) {
+        grid->setSaveFloatAsHalf(true);
+    }
+    openvdb::io::File file(path);
+    file.setCompression(openvdb::io::COMPRESS_ZIP | openvdb::io::COMPRESS_ACTIVE_MASK);
+    file.write(grids);
+    file.close();
+
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 2) {
         return writeGrids(argv[1]);
+    }
+    if (argc == 3) {
+        return writeMixed(argv[1], std::atoi(argv[2]));
     }
     if (argc != 4) {
         return 2;
@@ -159,6 +189,8 @@ FIXTURES = (
     ("volume-sphere.0002.vdb", 0.625, 0.0),
     ("volume-sphere-dilated.0001.vdb", -0.625, 0.5),
     ("volume-grids.vdb", None, None),
+    ("volume-mixed.0001.vdb", "mixed", 1),
+    ("volume-mixed.0002.vdb", "mixed", 2),
 )
 
 
@@ -185,6 +217,8 @@ def main(directory, names):
             path = os.path.join(directory, name)
             if centre is None:
                 subprocess.check_call([binary, path])
+            elif centre == "mixed":
+                subprocess.check_call([binary, path, str(band)])
             else:
                 subprocess.check_call([binary, path, repr(centre), repr(band)])
             print("%s: %d bytes" % (path, os.path.getsize(path)))

@@ -7,10 +7,10 @@ to x = +0.625), into a USDMerge, USDRenderSettings (camera /World/Cam, 640x360, 
 test) and USDRender, with Viewer1 on the USDRender.
 
 Checks:
-  - the panel lists a Grid toggle and a Field Name for the density and velocity grids; shot
-    usd-volume-panel.png;
-  - per renderer (one missing from the Default Renderer menu is skipped with a NOTE; one that is
-    listed but writes no image fails):
+  - the panel shows the labels Density Grid, Density Field Name, Velocity Grid and Velocity Field
+    Name; shot usd-volume-panel.png;
+  - per renderer (one missing from the Default Renderer menu fails, as does one that is listed
+    but writes no image):
     frames 1 and 2 are rendered through a Write to <renderer>-frame<N>-render.png; the volume's
     region (alpha for a transparent background, else colour difference from the border colour,
     as Cycles' opaque dome-lit frame needs) must cover at least 0.5% of the pixels, and its
@@ -297,13 +297,18 @@ try:
         opened = yield from open_panel(volume)
         check(opened, "the USDVolume's settings panel opens")
         yield ("sleep", SETTLE_MS)
-        panel = panel_of(volume)
-        texts = labels_in(panel) if panel is not None else []
+        wanted = ["%s %s" % (grid, part) for grid in ("Density", "Velocity") for part in ("Grid", "Field Name")]
+
+        def shown_labels():
+            panel = panel_of(volume)
+            return [str(t).strip().rstrip(":").strip() for t in labels_in(panel)] if panel is not None else []
+
+        # The rows are listed from the files on a worker, so they may reach the panel after it opens.
+        yield ("until", lambda: all(w in shown_labels() for w in wanted), POLL_TIMEOUT_S)
+        texts = shown_labels()
         report("NOTE panel labels: %r" % (texts,))
-        for grid in ("Density", "Velocity"):
-            check(any(t.startswith(grid) and "Grid" in t for t in texts) or param_named(volume, grid.lower() + "Grid") is not None,
-                  "the panel has a Grid toggle for %s" % grid.lower())
-            check(param_named(volume, grid.lower() + "FieldName") is not None, "the panel has a Field Name for %s" % grid.lower())
+        for label in wanted:
+            check(label in texts, "the panel shows the label %s" % label)
         shot("usd-volume-panel.png")
         close_all_panels()
 
@@ -318,7 +323,7 @@ try:
         for name, renderer_id, labels in RENDERERS:
             section(name)
             if not choose(renderer, renderer_id):
-                report("NOTE %s is not listed by the Default Renderer menu (%r); skipped" % (name, options(renderer)))
+                check(False, "%s is listed by the Default Renderer menu (%r)" % (name, options(renderer)))
                 continue
             samples = param_named(settings, name + "Samples", name + "PixelSamples")
             if samples is not None:

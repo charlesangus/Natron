@@ -34,10 +34,14 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include "BaseTest.h"
 
@@ -62,6 +66,7 @@ namespace {
 const char* const kSphere1 = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb";
 const char* const kSphereSequence = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.####.vdb";
 const char* const kGrids = NATRON_TESTS_FIXTURES_DIR "/volume-grids.vdb";
+const char* const kMixedSequence = NATRON_TESTS_FIXTURES_DIR "/volume-mixed.####.vdb";
 
 std::string
 anchored(const std::string& path)
@@ -70,10 +75,11 @@ anchored(const std::string& path)
 }
 
 std::string
-sequenceFile(int frame)
+sequenceFile(int frame,
+             const char* stem = "volume-sphere")
 {
-    char name[32];
-    std::snprintf(name, sizeof(name), "/volume-sphere.%04d.vdb", frame);
+    char name[64];
+    std::snprintf(name, sizeof(name), "/%s.%04d.vdb", stem, frame);
 
     return anchored(std::string(NATRON_TESTS_FIXTURES_DIR) + name);
 }
@@ -155,6 +161,39 @@ protected:
         KnobFilePtr knob = getKnob<KnobFile>(node, kUSDVolumeParamFile);
         ASSERT_TRUE(bool(knob));
         knob->setValue(file, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+        waitForListing(node);
+    }
+
+    // The files are listed on a worker whose result is applied through the event loop.
+    static void waitForListing(const NodePtr& node)
+    {
+        USDVolume* volume = dynamic_cast<USDVolume*>(node->getEffectInstance().get());
+        ASSERT_TRUE(volume != NULL);
+        QElapsedTimer timer;
+        timer.start();
+        while (volume->isListingFiles() && (timer.elapsed() < 30000)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(2);
+        }
+        EXPECT_FALSE(volume->isListingFiles());
+    }
+
+    static std::string persistentMessage(const NodePtr& node,
+                                         int* type)
+    {
+        QString message;
+        *type = -1;
+        node->getPersistentMessage(&message, type, false);
+
+        return message.toStdString();
+    }
+
+    static std::string gridListOf(const NodePtr& node)
+    {
+        KnobStringPtr gridList = getKnob<KnobString>(node, kUSDVolumeParamGridList);
+        EXPECT_TRUE(bool(gridList));
+
+        return gridList ? gridList->getValue() : std::string();
     }
 
     void setProjectRange(int first,
@@ -392,6 +431,10 @@ TEST_F(USDVolumeTest, FileChangeKeepsTheRowsOfGridsStillThere)
     setRow(node, "density", false);
     setFieldName(node, "temperature", "heat");
     setFieldName(node, "velocity", "vel");
+    KnobBoolPtr velocityGrid = getKnob<KnobBool>(node, "velocityGrid");
+    KnobStringPtr velocityFieldName = getKnob<KnobString>(node, "velocityFieldName");
+    ASSERT_TRUE(bool(velocityGrid));
+    ASSERT_TRUE(bool(velocityFieldName));
 
     setFile(node, kGrids);
     KnobBoolPtr density = getKnob<KnobBool>(node, "densityGrid");
@@ -399,24 +442,113 @@ TEST_F(USDVolumeTest, FileChangeKeepsTheRowsOfGridsStillThere)
     ASSERT_TRUE(bool(density));
     ASSERT_TRUE(bool(temperature));
     EXPECT_FALSE(density->getValue());
+    EXPECT_FALSE(density->getIsSecret());
     EXPECT_EQ(std::string("heat"), temperature->getValue());
-    EXPECT_FALSE(bool(node->getKnobByName("velocityGrid")));
-    EXPECT_FALSE(bool(node->getKnobByName("velocityFieldName")));
+    // The file has no velocity grid: its row is hidden, the same knobs keeping their values.
+    EXPECT_TRUE(velocityGrid == getKnob<KnobBool>(node, "velocityGrid"));
+    EXPECT_TRUE(velocityFieldName == getKnob<KnobString>(node, "velocityFieldName"));
+    EXPECT_TRUE(velocityGrid->getIsSecret());
+    EXPECT_TRUE(velocityFieldName->getIsSecret());
+    EXPECT_EQ(std::string("vel"), velocityFieldName->getValue());
     KnobStringPtr cd = getKnob<KnobString>(node, "cdFieldName");
     ASSERT_TRUE(bool(cd));
     EXPECT_EQ(std::string("Cd"), cd->getValue());
     EXPECT_TRUE(getKnob<KnobBool>(node, "density2Grid")->getValue());
+    {
+        const PXR_NS::UsdStageRefPtr stage = compose(node);
+        const PXR_NS::UsdPrim volume = volumeOf(stage, node);
+        ASSERT_TRUE(bool(volume));
+        EXPECT_EQ((std::vector<std::string> { "Cd", "density2", "heat", "heat_map" }), fieldNames(volume));
+    }
 
-    // Going back, as an undo of the change does, brings the dropped row back as it was.
     setFile(node, kSphere1);
-    KnobStringPtr velocity = getKnob<KnobString>(node, "velocityFieldName");
-    ASSERT_TRUE(bool(velocity));
-    EXPECT_EQ(std::string("vel"), velocity->getValue());
-    EXPECT_FALSE(bool(node->getKnobByName("cdGrid")));
+    EXPECT_TRUE(velocityFieldName == getKnob<KnobString>(node, "velocityFieldName"));
+    EXPECT_FALSE(velocityGrid->getIsSecret());
+    EXPECT_FALSE(velocityFieldName->getIsSecret());
+    EXPECT_EQ(std::string("vel"), velocityFieldName->getValue());
+    ASSERT_TRUE(bool(getKnob<KnobBool>(node, "cdGrid")));
+    EXPECT_TRUE(getKnob<KnobBool>(node, "cdGrid")->getIsSecret());
     const PXR_NS::UsdStageRefPtr stage = compose(node);
     const PXR_NS::UsdPrim volume = volumeOf(stage, node);
     ASSERT_TRUE(bool(volume));
     EXPECT_EQ((std::vector<std::string> { "heat", "vel" }), fieldNames(volume));
+}
+
+TEST_F(USDVolumeTest, FailedReadKeepsTheRowsAndReportsTheFile)
+{
+    NodePtr node = createVolume(kSphere1);
+    ASSERT_TRUE(bool(node));
+    setFieldName(node, "temperature", "heat");
+    const std::string savedList = gridListOf(node);
+    ASSERT_FALSE(savedList.empty());
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString garbage = tmp.path() + QString::fromUtf8("/garbage.vdb");
+    {
+        QFile file(garbage);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        file.write("not an OpenVDB file");
+    }
+    const std::string missing = tmp.path().toStdString() + "/missing.vdb";
+    const std::string emptySequence = tmp.path().toStdString() + "/none.####.vdb";
+
+    for (const std::string& path : { missing, garbage.toStdString(), emptySequence }) {
+        setFile(node, path);
+        for (const char* row : { "density", "temperature", "velocity" }) {
+            KnobBoolPtr toggle = getKnob<KnobBool>(node, std::string(row) + kUSDVolumeGridToggleSuffix);
+            ASSERT_TRUE(bool(toggle)) << path << " " << row;
+            EXPECT_FALSE(toggle->getIsSecret()) << path << " " << row;
+        }
+        EXPECT_EQ(std::string("heat"), getKnob<KnobString>(node, "temperatureFieldName")->getValue()) << path;
+        EXPECT_EQ(savedList, gridListOf(node)) << path;
+        int type = -1;
+        const std::string message = persistentMessage(node, &type);
+        EXPECT_EQ((int)eMessageTypeError, type) << path;
+        const std::string name = QFileInfo(QString::fromStdString(path)).fileName().toStdString();
+        EXPECT_NE(std::string::npos, message.find(name)) << path << ": " << message;
+    }
+
+    setFile(node, kSphere1);
+    int type = -1;
+    EXPECT_TRUE(persistentMessage(node, &type).empty());
+    EXPECT_EQ(savedList, gridListOf(node));
+}
+
+TEST_F(USDVolumeTest, HiddenRowsSurviveSaveAndLoad)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createVolume(kSphere1);
+    ASSERT_TRUE(bool(node));
+    const std::string name = node->getScriptName();
+    setRow(node, "velocity", false);
+    setFieldName(node, "velocity", "vel");
+    setFile(node, kGrids);
+    ASSERT_TRUE(getKnob<KnobBool>(node, "velocityGrid")->getIsSecret());
+
+    ProjectPtr project = getApp()->getProject();
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("hidden.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    node.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    waitForListing(loaded);
+    KnobBoolPtr velocity = getKnob<KnobBool>(loaded, "velocityGrid");
+    ASSERT_TRUE(bool(velocity));
+    EXPECT_TRUE(velocity->getIsSecret());
+    EXPECT_FALSE(getKnob<KnobBool>(loaded, "cdGrid")->getIsSecret());
+
+    setFile(loaded, kSphere1);
+    EXPECT_FALSE(velocity->getIsSecret());
+    EXPECT_FALSE(velocity->getValue());
+    EXPECT_EQ(std::string("vel"), getKnob<KnobString>(loaded, "velocityFieldName")->getValue());
+    EXPECT_TRUE(getKnob<KnobBool>(loaded, "cdGrid")->getIsSecret());
 }
 
 TEST_F(USDVolumeTest, RowsSurviveSaveAndLoadWithoutTheFile)
@@ -446,6 +578,7 @@ TEST_F(USDVolumeTest, RowsSurviveSaveAndLoadWithoutTheFile)
 
     NodePtr loaded = project->getNodeByName(name);
     ASSERT_TRUE(bool(loaded));
+    waitForListing(loaded);
     KnobBoolPtr density = getKnob<KnobBool>(loaded, "densityGrid");
     KnobBoolPtr temperature = getKnob<KnobBool>(loaded, "temperatureGrid");
     KnobStringPtr velocity = getKnob<KnobString>(loaded, "velocityFieldName");
@@ -512,6 +645,39 @@ TEST_F(USDVolumeTest, SequenceAuthorsTimeSamplesForEachMode)
     }
 }
 
+TEST_F(USDVolumeTest, SequenceGridsDifferBetweenFrames)
+{
+    setProjectRange(1, 2);
+    NodePtr node = createVolume(kMixedSequence);
+    ASSERT_TRUE(bool(node));
+    for (const char* row : { "density", "temperature", "velocity" }) {
+        KnobBoolPtr toggle = getKnob<KnobBool>(node, std::string(row) + kUSDVolumeGridToggleSuffix);
+        ASSERT_TRUE(bool(toggle)) << row;
+        EXPECT_FALSE(toggle->getIsSecret()) << row;
+    }
+
+    const struct {
+        double frame;
+        const char* missingGrid;
+    } frames[] = { { 1., "velocity" }, { 2., "temperature" } };
+    for (const auto& expected : frames) {
+        const PXR_NS::UsdStageRefPtr stage = compose(node, expected.frame);
+        const PXR_NS::UsdPrim volume = volumeOf(stage, node);
+        ASSERT_TRUE(bool(volume)) << expected.frame;
+        EXPECT_EQ((std::vector<std::string> { "density", "temperature", "velocity" }), fieldNames(volume));
+        const PXR_NS::UsdPrim missing = stage->GetPrimAtPath(volume.GetPath().AppendChild(PXR_NS::TfToken(expected.missingGrid)));
+        ASSERT_TRUE(bool(missing)) << expected.missingGrid;
+        const PXR_NS::UsdTimeCode time(expected.frame);
+        EXPECT_EQ(sequenceFile((int)expected.frame, "volume-mixed"), attributeValue<PXR_NS::SdfAssetPath>(missing, "filePath", time).GetAssetPath())
+            << expected.missingGrid;
+
+        int type = -1;
+        const std::string message = persistentMessage(node, &type);
+        EXPECT_EQ((int)eMessageTypeWarning, type) << expected.frame << ": " << message;
+        EXPECT_NE(std::string::npos, message.find(std::string("\"") + expected.missingGrid + "\"")) << message;
+    }
+}
+
 TEST_F(USDVolumeTest, MissingFrameIsAnError)
 {
     setProjectRange(1, 3);
@@ -552,6 +718,7 @@ TEST_F(USDVolumeTest, GridListRoundTrips)
     grids[0].grid.gridClass = "fog volume";
     grids[1].grid.name = "density";
     grids[1].occurrence = 1;
+    grids[1].present = false;
     grids[2].grid.name = "odd\tname\\with\nbreaks";
     grids[2].grid.valueType = "vec3s";
     grids[2].grid.vectorType = "contravariant relative";
@@ -563,6 +730,7 @@ TEST_F(USDVolumeTest, GridListRoundTrips)
         EXPECT_EQ(grids[i].grid.gridClass, decoded[i].grid.gridClass);
         EXPECT_EQ(grids[i].grid.vectorType, decoded[i].grid.vectorType);
         EXPECT_EQ(grids[i].occurrence, decoded[i].occurrence);
+        EXPECT_EQ(grids[i].present, decoded[i].present);
     }
     EXPECT_EQ((std::vector<std::string> { "density", "density2", "oddNameWithBreaks" }), USDVolume::getRowNames(decoded));
     EXPECT_TRUE(USDVolume::decodeGridList(std::string()).empty());

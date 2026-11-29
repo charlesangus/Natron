@@ -26,13 +26,19 @@ list is the union of the grids of its first and last files. Each row has:
   Two grids of one name in a file each get a row and are told apart by
   `fieldIndex`.
 
-Changing the file lists the grids again. A row whose grid is still in the file
-keeps its Grid and Field Name; the rows of grids that are gone are dropped. The rows
-are saved with the project, so loading one does not read the files.
+Changing the file, pressing Reload or a change to the file on disk lists the grids
+again. A row whose grid is still in the file keeps its Grid and Field Name; the row
+of a grid that is gone is hidden, keeping its values, and shows again when a file
+with that grid is loaded. The rows, hidden ones too, are saved with the project, so
+loading one does not read the files. A file that is missing, is not an OpenVDB file
+or cannot be read sets a node error naming it and leaves the rows as they were.
 
 Each field is an `OpenVDBAsset` carrying the file, the grid's `fieldName`,
-`fieldDataType` and, for vector grids, `vectorDataRoleHint`. The volume's extent is
-the grids' bounding box, read from the file's metadata, so no voxel data is loaded.
+`fieldDataType`, `fieldClass` (`levelSet` for a level set, `fogVolume` for a fog
+volume, `staggered` for a staggered grid, otherwise `unknown`), for vector grids
+`vectorDataRoleHint` and, where the file has two grids of one name, `fieldIndex`.
+The volume's extent is the grids' bounding box, read from the file's metadata, so no
+voxel data is loaded.
 
 ## Sequences
 
@@ -45,9 +51,10 @@ are authored as time samples only where they vary; a single file authors them on
   onto the range as Read does.
 - Black makes the volume invisible at those frames.
 - On Missing Frame is Hold previous, Load next, Load nearest, Error or Black. Error
-  sets a node error naming the frame.
-- A grid missing from some frames of a sequence is not a node error: the renderer's
-  field warning names it.
+  sets a node error naming the missing file.
+- The rows are the grids of the first and last files of the sequence. A grid missing
+  from the file at a frame is a node warning naming the file and the grid; its field
+  stays bound to that frame's file, and the renderer leaves it empty there.
 
 There is no cap on the number of frames or the size of a file.
 

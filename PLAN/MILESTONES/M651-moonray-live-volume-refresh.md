@@ -14,10 +14,11 @@ Acceptance sketch:
 
 ## Phase 651.1: Fix
 
-- [ ] M651.P1.T1 — MoonRay field edits reach volumes through scene-index dependencies
+- [x] M651.P1.T1 — MoonRay field edits reach volumes through scene-index dependencies
   - files: the openmoonray fork's hdMoonray sources (field/volume sync, renderer plugin registration), `tools/ci/local/Dockerfile` (NATRON_MOONRAY_COMMIT and its checksum), `Tests/Scene/VolumeRender_Test.cpp` (re-enable `VolumeRenderMoonRay.ALiveFieldEditMovesTheVolume`)
   - approach: mirror the Cycles fork's `src/hydra/dependency_scene_index.{h,cpp}` + plugin.cpp registration (e42c0987f8) for hdMoonray's renderer display name; remove MarkRprimDirty/MarkAllRprimsDirty (and any other emulation-only HdChangeTracker calls) from hdMoonray; grep for the rest.
   - verify: the re-enabled test passes with no "emulation" coding error and no volume warning, the volume moves, no engine remake; all VolumeRender/USDRenderMoonRay tests green.
   - size: M
 
 **Verification gate:** remote gate on the F1 branch with the new MoonRay pin, full ctest green (MoonRay load flakes excepted only if they pass on rerun); PR CI into F1 green.
+- 2026-11-29 — Merged into F1 (PR #416, squash).

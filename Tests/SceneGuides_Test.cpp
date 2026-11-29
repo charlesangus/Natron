@@ -350,9 +350,17 @@ describe(const SceneGuides::GuideScan& scan)
 }
 
 // /World/Top, a camera, then three payloads of a camera and a disk light each, the last instanced.
-PXR_NS::UsdStageRefPtr
+struct PayloadStage {
+    // The payloads name the asset by its anonymous identifier, which resolves only while the layer
+    // lives, so the asset is held for as long as the stage may load it.
+    PXR_NS::SdfLayerRefPtr asset;
+    PXR_NS::UsdStageRefPtr stage;
+};
+
+PayloadStage
 openPayloadStage()
 {
+    PayloadStage opened;
     PXR_NS::SdfLayerRefPtr asset = PXR_NS::SdfLayer::CreateAnonymous(".usda");
     if (!asset->ImportFromString(R"(#usda 1.0
 (
@@ -368,7 +376,7 @@ def Xform "Asset"
     }
 }
 )")) {
-        return PXR_NS::UsdStageRefPtr();
+        return opened;
     }
     const std::string payload = "@" + asset->GetIdentifier() + "@";
     PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
@@ -379,10 +387,12 @@ def Xform "Asset"
         + "    def Xform \"C\" (\n        instanceable = true\n        payload = " + payload + "\n    )\n    {\n    }\n"
         + "}\n";
     if (!root->ImportFromString(text)) {
-        return PXR_NS::UsdStageRefPtr();
+        return opened;
     }
+    opened.asset = asset;
+    opened.stage = PXR_NS::UsdStage::Open(root, PXR_NS::UsdStage::LoadNone);
 
-    return PXR_NS::UsdStage::Open(root, PXR_NS::UsdStage::LoadNone);
+    return opened;
 }
 
 void
@@ -402,7 +412,8 @@ loadAndUpdate(const PXR_NS::UsdStageRefPtr& stage,
 
 TEST(SceneGuides, AScanKeptByLoadsAndUnloadsMatchesAScanOfTheWholeStage)
 {
-    const PXR_NS::UsdStageRefPtr stage = openPayloadStage();
+    const PayloadStage opened = openPayloadStage();
+    const PXR_NS::UsdStageRefPtr& stage = opened.stage;
     ASSERT_TRUE(stage);
     SceneGuides::GuideScan scan = SceneGuides::scanGuidesUnder(stage->GetPseudoRoot());
     EXPECT_EQ(describe(scan), std::vector<std::string>({ "/World/Top camera" }));
@@ -433,7 +444,8 @@ TEST(SceneGuides, AScanKeptByLoadsAndUnloadsMatchesAScanOfTheWholeStage)
 
 TEST(SceneGuides, AScanOfAPrimTheTraversalDoesNotReachFindsNothing)
 {
-    const PXR_NS::UsdStageRefPtr stage = openPayloadStage();
+    const PayloadStage opened = openPayloadStage();
+    const PXR_NS::UsdStageRefPtr& stage = opened.stage;
     ASSERT_TRUE(stage);
     EXPECT_TRUE(SceneGuides::scanGuidesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A"))).guidePrims.empty()) << "unloaded";
     stage->Load(PXR_NS::SdfPath("/World/A"));

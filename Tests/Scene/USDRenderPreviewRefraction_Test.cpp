@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,9 +47,16 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include <unistd.h>
+
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/value.h>
+#include <pxr/usd/sdf/attributeSpec.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/sdf/types.h>
 
 #include "BaseTest.h"
 #include "Engine/EffectInstance.h"
@@ -59,12 +67,15 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
+#include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
@@ -81,7 +92,8 @@ NATRON_NAMESPACE_USING
  * red. Seen straight through, as plain transparency, presence or a cutout give, the colours keep
  * their sides. The ball's columns are those whose whole pixel footprint, traced through the ball,
  * lands on the card at least 0.4 of the ball's radius from the seam, so every sample in a pixel finds
- * the one colour whether the mesh is shaded smooth or faceted.
+ * the one colour whether the mesh is shaded smooth or faceted. Storm rasterises: it blends the ball
+ * over the card without bending it.
  */
 
 namespace {
@@ -104,6 +116,16 @@ struct Rgba {
     float b;
     float a;
 };
+
+// The dev image's /usr/local glvnd lists only NVIDIA; the system directory holds Mesa. Set before
+// the first EGL use, as the render thread's context is made once.
+void
+pointEGLAtMesa()
+{
+    if (!std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") && !std::getenv("__EGL_VENDOR_LIBRARY_DIRS") && (::access("/usr/share/glvnd/egl_vendor.d", F_OK) == 0) && (::access("/usr/local/share/glvnd/egl_vendor.d", F_OK) == 0)) {
+        ::setenv("__EGL_VENDOR_LIBRARY_DIRS", "/usr/share/glvnd/egl_vendor.d", 1);
+    }
+}
 
 // The bundled gtest has no GTEST_SKIP, so the test returns early on false; requireVar=1 turns that
 // skip into a failure.
@@ -131,6 +153,25 @@ moonRayOrSkip()
     return pluginOrSkip("hd_moonray", "NATRON_TEST_REQUIRE_MOONRAY",
                         "OpenUSD has no hd_moonray plug-in registered; this build image predates the "
                         "MoonRay render delegate (tools/ci/local/build-moonray.sh), or the CPU lacks AVX2");
+}
+
+// False when no 4.5 context could be made, which fails the test only under NATRON_TEST_REQUIRE_GL=1.
+bool
+glOrSkip()
+{
+    pointEGLAtMesa();
+    std::string error;
+    if (!HydraRender::contextDescription(&error).empty()) {
+        return true;
+    }
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << error << " (NATRON_TEST_REQUIRE_GL=1)";
+    } else {
+        std::printf("[  SKIPPED ] %s\n", error.c_str());
+    }
+
+    return false;
 }
 
 // Rows count from the bottom; kRow is the middle one either way.
@@ -219,6 +260,36 @@ const char* const kIorOne = "float inputs:ior = 1";
 const char* const kPresence = "token inputs:opacityMode = \"presence\"";
 const char* const kThresholdAbove = "float inputs:opacityThreshold = 0.5";
 const char* const kThresholdBelow = "float inputs:opacityThreshold = 0.05";
+const char* const kBlueEmission = "color3f inputs:emissiveColor = (0, 0, 1)";
+const char* const kBlueEmissionOpaque = "color3f inputs:emissiveColor = (0, 0, 1)\n                float inputs:opacity = 1";
+
+// The emission of a refracting glass is as bright as that of the same glass made opaque: opacity
+// does not scale it.
+void
+expectEmissionUndimmed(const std::vector<float>& glass,
+                       const std::vector<float>& opaque)
+{
+    const int columns[] = { kBallLeftColumn, kBallRightColumn };
+    for (int column : columns) {
+        EXPECT_GT(at(opaque, column).b, 0.5f) << "the opaque ball does not emit at column " << column;
+        EXPECT_GT(at(glass, column).b, 0.8f * at(opaque, column).b) << "opacity dims the emission at column " << column;
+    }
+}
+
+// base with input of the glass's surface set to value, as a node downstream would.
+ScenePayload
+withGlassInput(const ScenePayload& base,
+               const char* input,
+               const PXR_NS::SdfValueTypeName& type,
+               const PXR_NS::VtValue& value,
+               U64 hash)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("PreviewRefractionTestEdit");
+    PXR_NS::SdfPrimSpecHandle prim = PXR_NS::SdfCreatePrimInLayer(layer, PXR_NS::SdfPath(kGlass));
+    PXR_NS::SdfAttributeSpec::New(prim, input, type)->SetDefaultValue(value);
+
+    return SceneOps::appendLayer(base, layer, hash);
+}
 } // anon namespace
 
 class PreviewRefractionTestBase
@@ -274,7 +345,8 @@ protected:
     // False after a gtest failure.
     bool render(const std::string& renderer,
                 const char* glassInput,
-                std::vector<float>* rgba)
+                std::vector<float>* rgba,
+                const char* fileName = "glass.usda")
     {
         std::string scene = kFixture;
         if (glassInput) {
@@ -283,7 +355,7 @@ protected:
             text += "            over \"Surface\"\n            {\n";
             text += std::string("                ") + glassInput + "\n";
             text += "            }\n        }\n    }\n}\n";
-            if (!writeScene("glass.usda", text, &scene)) {
+            if (!writeScene(fileName, text, &scene)) {
                 return false;
             }
         }
@@ -336,6 +408,29 @@ protected:
         std::string scene;
 
         return writeScene("cards.usda", text, &scene) && renderScene(renderer, scene, rgba);
+    }
+
+    // The fixture with the glass's opacity read from a constant primvar of the ball, of value
+    // opacity, through renderer.
+    bool renderOpacityFromPrimvar(const std::string& renderer,
+                                  const char* opacity,
+                                  std::vector<float>* rgba)
+    {
+        std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
+        text += "over \"World\"\n{\n";
+        text += std::string("    over \"Ball\"\n    {\n        float primvars:glassOpacity = ") + opacity + " (\n";
+        text += "            interpolation = \"constant\"\n        )\n    }\n";
+        text += "    over \"Looks\"\n    {\n        over \"Glass\"\n        {\n";
+        text += "            def Shader \"Opacity\"\n            {\n";
+        text += "                uniform token info:id = \"UsdPrimvarReader_float\"\n";
+        text += "                string inputs:varname = \"glassOpacity\"\n";
+        text += "                float outputs:result\n            }\n";
+        text += "            over \"Surface\"\n            {\n";
+        text += "                float inputs:opacity.connect = </World/Looks/Glass/Opacity.outputs:result>\n";
+        text += "            }\n        }\n    }\n}\n";
+        std::string scene;
+
+        return writeScene("primvar.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
     bool renderScene(const std::string& renderer,
@@ -491,6 +586,117 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, OpacityAtTheThresholdIsOpaque)
     expectOpaque(rgba);
 }
 
+// A connected opacity drives the glass as a constant one does: low, it refracts, and at 1 the black
+// surface hides the card.
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedOpacityRefractsBelowOne)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderOpacityFromPrimvar(kCyclesRendererId, "0.1", &rgba));
+    expectRefracted(rgba);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedOpacityOfOneIsOpaque)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderOpacityFromPrimvar(kCyclesRendererId, "1", &rgba));
+    expectOpaque(rgba);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, EmissionSurvivesRefraction)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> glass, opaque;
+    ASSERT_TRUE(render(kCyclesRendererId, kBlueEmission, &glass, "emissive-glass.usda"));
+    expectRefracted(glass);
+    ASSERT_TRUE(render(kCyclesRendererId, kBlueEmissionOpaque, &opaque, "emissive-opaque.usda"));
+    expectEmissionUndimmed(glass, opaque);
+}
+
+// Edits of the glass on one live engine, each on top of the fixture as a downstream node's layer.
+// The renders go to HydraRender directly, under one thread count: a node's render asks for as many
+// threads as the pool has free, and a count other than its engine's makes that Cycles engine again.
+TEST_F(USDRenderCyclesPreviewRefractionTest, EditsOfTheGlassReachTheLiveEngine)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    ASSERT_TRUE(bool(read));
+    KnobFile* file = dynamic_cast<KnobFile*>(read->getKnobByName(kUSDReadParamFile).get());
+    ASSERT_TRUE(file);
+    file->setValue(std::string(kFixture));
+
+    static const int owner = 0;
+    HydraRender::Request request;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, read->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &request.scene, &error)) << error;
+    request.time = PXR_NS::UsdTimeCode(1.);
+    {
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(request.scene, SceneLoadSet::everything(), &error);
+        ASSERT_TRUE(bool(lease.getStage())) << error;
+        ASSERT_TRUE(HydraRender::cameraFrustum(lease.getStage(), PXR_NS::SdfPath(kCamera), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) << error;
+    }
+    request.owner = &owner;
+    request.width = kSize;
+    request.height = kSize;
+    request.renderer = kCyclesRendererId;
+    request.settings = CyclesTestUtils::fixedSampling(16);
+    request.threads = 2;
+    const ScenePayload base = request.scene;
+
+    const std::size_t floats = (std::size_t)kSize * (std::size_t)kSize * 4;
+    auto renderEdit = [&](const ScenePayload& scene, std::vector<float>* rgba) {
+        request.scene = scene;
+        HydraRender::Result result;
+        TestWatchdog::setPhase("render");
+        const bool ok = HydraRender::render(request, &result, &error);
+        TestWatchdog::setPhase("test body");
+        if (!ok) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+        if (result.rgba.size() != floats) {
+            ADD_FAILURE() << "the render is not one RGBA plane of the format";
+
+            return false;
+        }
+        *rgba = result.rgba;
+        _rendered = result.rgba;
+
+        return true;
+    };
+
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderEdit(base, &rgba));
+    expectRefracted(rgba);
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+
+    ASSERT_TRUE(renderEdit(withGlassInput(base, "inputs:emissiveColor", PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(0.f, 0.f, 1.f)), 0x656d6973ULL), &rgba));
+    expectRefracted(rgba);
+    EXPECT_GT(at(rgba, kBallLeftColumn).b, 0.5f) << "the emissive colour did not reach the glass";
+    EXPECT_GT(at(rgba, kBallRightColumn).b, 0.5f) << "the emissive colour did not reach the glass";
+    EXPECT_LT(at(rgba, kCardLeftColumn).b, 0.1f);
+
+    ASSERT_TRUE(renderEdit(withGlassInput(base, "inputs:opacity", PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(0.9f), 0x6f706163ULL), &rgba));
+    expectOpaque(rgba);
+
+    // A weak lens: the card stays within its focal length, so it is seen upright.
+    ASSERT_TRUE(renderEdit(withGlassInput(base, "inputs:ior", PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(1.1f), 0x696f72ULL), &rgba));
+    expectSeenStraightThrough(rgba);
+
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "an edit made the engine again instead of reaching it";
+    HydraRender::release(&owner);
+}
+
 // Four samples a pixel: presence below one is sampled, not blended.
 class USDRenderMoonRayPreviewRefractionTest
     : public PreviewRefractionTestBase {
@@ -572,6 +778,29 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, CullBackfacesHidesCardsSeenFromBeh
         EXPECT_LT(p.r, 0.05f) << "column " << column;
         EXPECT_LT(p.g, 0.05f) << "column " << column;
     }
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, CullBackfacesKeepsAuthoredDoubleSidedGlass)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    setCullBackfaces(true);
+    std::vector<float> rgba;
+    ASSERT_TRUE(render(kMoonRayRendererId, nullptr, &rgba));
+    expectRefracted(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, EmissionSurvivesRefraction)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> glass, opaque;
+    ASSERT_TRUE(render(kMoonRayRendererId, kBlueEmission, &glass, "emissive-glass.usda"));
+    expectRefracted(glass);
+    ASSERT_TRUE(render(kMoonRayRendererId, kBlueEmissionOpaque, &opaque, "emissive-opaque.usda"));
+    expectEmissionUndimmed(glass, opaque);
 }
 
 TEST_F(USDRenderMoonRayPreviewRefractionTest, AnIorOfOneIsPlainTransparency)
@@ -674,4 +903,18 @@ TEST_F(USDRenderUtilityPreviewRefractionTest, OpacityAtTheThresholdIsOpaque)
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, kThresholdBelow, &rgba));
     expectOpaque(rgba);
+}
+
+class USDRenderStormPreviewRefractionTest
+    : public PreviewRefractionTestBase {
+};
+
+TEST_F(USDRenderStormPreviewRefractionTest, GlassBlendsWithoutRefracting)
+{
+    if (!glOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(render(kRenderDelegateStormId, nullptr, &rgba));
+    expectSeenStraightThrough(rgba, kSampledAlpha);
 }

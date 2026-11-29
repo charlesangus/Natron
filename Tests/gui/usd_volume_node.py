@@ -11,9 +11,10 @@ Checks:
     usd-volume-panel.png;
   - per renderer (one missing from the Default Renderer menu is skipped with a NOTE; one that is
     listed but writes no image fails):
-    frames 1 and 2 are rendered through a Write to <renderer>-frame<N>-render.png; each must have
-    alpha in at least 0.5% of its pixels, and the alpha's centre moves right by at least 3% of the
-    width from frame 1 to frame 2. The viewer is shot once per renderer as usd-volume-<renderer>.png.
+    frames 1 and 2 are rendered through a Write to <renderer>-frame<N>-render.png; the volume's
+    region (alpha for a transparent background, else colour difference from the border colour,
+    as Cycles' opaque dome-lit frame needs) must cover at least 0.5% of the pixels, and its
+    centre moves right by at least 3% of the width from frame 1 to frame 2. The viewer is shot once per renderer as usd-volume-<renderer>.png.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -31,6 +32,7 @@ STARTUP_TIMEOUT_S = 60.0
 RENDER_SIZE = (640, 360)
 MIN_COVERAGE = 0.005
 MIN_SHIFT = 0.03
+BACKGROUND_TOLERANCE = 24
 RENDERERS = [
     ("storm", "HdStormRendererPlugin", ("Storm",)),
     ("cycles", "HdCyclesPlugin", ("Cycles",)),
@@ -206,22 +208,52 @@ try:
         dims.set(size[0], size[1])
 
     def analyse(path):
-        """(alpha share, alpha centre x as a share of the width) of the PNG at path, or None."""
+        """(covered share, covered centre x as a share of the width) of the PNG at path, or None.
+
+        A pixel is covered when it differs from the background. The background is the median
+        colour of the image border. With a transparent background (border alpha below half) the
+        test is alpha above 8; with an opaque one (a dome light fills the frame) it is a channel
+        difference from the border colour above BACKGROUND_TOLERANCE.
+        """
         image = QImage(path)
         if image.isNull():
             return None
+        width = image.width()
+        height = image.height()
+        edge = []
+        for x in range(0, width, 4):
+            edge.append(image.pixelColor(x, 0))
+            edge.append(image.pixelColor(x, height - 1))
+        for y in range(0, height, 4):
+            edge.append(image.pixelColor(0, y))
+            edge.append(image.pixelColor(width - 1, y))
+
+        def median(values):
+            values = sorted(values)
+            return values[len(values) // 2]
+
+        bg = [median([c.red() for c in edge]), median([c.green() for c in edge]),
+              median([c.blue() for c in edge]), median([c.alpha() for c in edge])]
+        by_alpha = bg[3] < 128
+
         covered = 0
         total = 0
         sum_x = 0
-        for y in range(0, image.height(), 2):
-            for x in range(0, image.width(), 2):
+        for y in range(0, height, 2):
+            for x in range(0, width, 2):
                 total += 1
-                if image.pixelColor(x, y).alpha() > 8:
+                c = image.pixelColor(x, y)
+                if by_alpha:
+                    hit = c.alpha() > 8
+                else:
+                    hit = max(abs(c.red() - bg[0]), abs(c.green() - bg[1]), abs(c.blue() - bg[2]),
+                              abs(c.alpha() - bg[3])) > BACKGROUND_TOLERANCE
+                if hit:
                     covered += 1
                     sum_x += x
         if not covered:
             return 0.0, 0.0
-        return covered / float(total), sum_x / float(covered) / image.width()
+        return covered / float(total), sum_x / float(covered) / width
 
     writer_state = {}
 
@@ -298,9 +330,9 @@ try:
                 continue
             second = render_frame(name, 2)
             check(second is not None, "%s: frame 2 was rendered" % name)
-            check(first[0] >= MIN_COVERAGE, "%s: frame 1 has alpha in the volume's region (%.2f%%)" % (name, first[0] * 100.0))
+            check(first[0] >= MIN_COVERAGE, "%s: frame 1 has the volume's region (%.2f%%)" % (name, first[0] * 100.0))
             if second is not None:
-                check(second[0] >= MIN_COVERAGE, "%s: frame 2 has alpha in the volume's region (%.2f%%)" % (name, second[0] * 100.0))
+                check(second[0] >= MIN_COVERAGE, "%s: frame 2 has the volume's region (%.2f%%)" % (name, second[0] * 100.0))
                 shift = second[1] - first[1]
                 check(shift >= MIN_SHIFT, "%s: the volume moves right between the frames (%.1f%% of the width)" % (name, shift * 100.0))
             yield from show_and_shoot("usd-volume-" + name)

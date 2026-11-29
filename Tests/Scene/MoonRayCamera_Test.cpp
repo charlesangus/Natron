@@ -42,10 +42,12 @@
 
 #include <pxr/base/plug/registry.h>
 
+#include "CyclesTestUtils.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
@@ -158,6 +160,16 @@ const char* const kOpenShutter = "over \"World\"\n"
                                  "        double shutter:close = 0.25\n"
                                  "    }\n"
                                  "}\n";
+
+// The shutter closed, authored so that a live edit can open it.
+const char* const kClosedShutter = "over \"World\"\n"
+                                   "{\n"
+                                   "    over \"Cam\"\n"
+                                   "    {\n"
+                                   "        double shutter:open = 0\n"
+                                   "        double shutter:close = 0\n"
+                                   "    }\n"
+                                   "}\n";
 
 // A wall of quads of distinct colours, nearer and farther ones mixed, spread past what any fit
 // of the camera shows, so each fit and image aspect frames a different part of it.
@@ -366,6 +378,152 @@ countDifferent(const std::vector<float>& a,
 
     return different;
 }
+
+struct LiveRender {
+    std::vector<float> rgba;
+    // Every TfError posted while it rendered, on any thread, function first.
+    std::string codingErrors;
+    HydraRender::RenderTrace trace;
+};
+
+std::string
+traceOf(const LiveRender& render)
+{
+    const HydraRender::RenderTrace& t = render.trace;
+
+    return std::string(" (") + (t.freshEngine ? "fresh" : "reused") + " engine, " + std::to_string(t.passes) + " passes, " + std::to_string(t.remakes) + " remakes, " + (t.converged ? "converged" : "not converged") + ")";
+}
+
+/**
+ * kCameraAndLight under kMovingCube and kClosedShutter, rendered by MoonRay at frame 1 through
+ * kCamera by one owner, whose engine and stage last from one render to the next until it is
+ * destroyed. The renders keep one thread count, since a count other than its engine's makes the
+ * engine again.
+ **/
+class LiveCube {
+public:
+    LiveCube()
+    {
+        PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+        PXR_NS::SdfLayerRefPtr cube = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+        _overrides = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+        if (!root->ImportFromString(kCameraAndLight) || !cube->ImportFromString(std::string("#usda 1.0\n") + kMovingCube) || !_overrides->ImportFromString(std::string("#usda 1.0\n") + kClosedShutter)) {
+            ADD_FAILURE() << "the live cube scene does not parse";
+
+            return;
+        }
+        root->InsertSubLayerPath(cube->GetIdentifier(), 0);
+        root->InsertSubLayerPath(_overrides->GetIdentifier(), 0);
+        _stage = PXR_NS::UsdStage::Open(root);
+        if (!_stage) {
+            ADD_FAILURE() << "the live cube scene did not open";
+
+            return;
+        }
+        _scene = SceneOps::appendLayer(ScenePayload(), root, 1);
+        _scene = SceneOps::appendLayer(_scene, cube, (U64)std::hash<std::string>()(kMovingCube) | 2);
+        _scene = SceneOps::appendLayer(_scene, _overrides, (U64)std::hash<std::string>()(kClosedShutter) | 2);
+        _valid = true;
+    }
+
+    ~LiveCube()
+    {
+        HydraRender::release(this);
+    }
+
+    LiveCube(const LiveCube&) = delete;
+    LiveCube& operator=(const LiveCube&) = delete;
+
+    // False after a gtest failure.
+    bool render(LiveRender* render)
+    {
+        if (!_valid) {
+            return false;
+        }
+        HydraRender::Request request;
+        request.owner = this;
+        request.scene = _scene;
+        request.time = PXR_NS::UsdTimeCode(1.);
+        request.width = kWidth;
+        request.height = kHeight;
+        request.renderer = kMoonRayRendererId;
+        request.threads = 2;
+        std::string error;
+        if (!HydraRender::cameraFrustum(_stage, PXR_NS::SdfPath(kCamera), request.time, (double)kWidth / kHeight, HydraRender::eFitModeExpand, &request.frustum, &error)) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+        request.camera = PXR_NS::SdfPath(kCamera);
+        request.fit = HydraRender::eFitModeExpand;
+        request.pixelAspect = 1.;
+        HydraRender::Result result;
+        bool rendered = false;
+        {
+            const CyclesTestUtils::CodingErrors codingErrors;
+            rendered = HydraRender::render(request, &result, &error);
+            render->codingErrors = codingErrors.text();
+        }
+        if (!rendered) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+        if (result.rgba.size() != (std::size_t)kWidth * (std::size_t)kHeight * 4) {
+            ADD_FAILURE() << "MoonRay rendered " << result.rgba.size() << " values";
+
+            return false;
+        }
+        render->rgba = result.rgba;
+        render->trace = result.trace;
+
+        return true;
+    }
+
+    // Authors the camera's shutter in the overrides layer behind the write barrier, as a reload
+    // edits a layer read from a file. False after a gtest failure.
+    bool setShutter(double open,
+                    double close)
+    {
+        if (!_valid) {
+            return false;
+        }
+        const PXR_NS::SdfLayerRefPtr overrides = _overrides;
+        const std::function<void()> write = [&]() {
+            overrides->SetField(PXR_NS::SdfPath("/World/Cam.shutter:open"), PXR_NS::SdfFieldKeys->Default, PXR_NS::VtValue(open));
+            overrides->SetField(PXR_NS::SdfPath("/World/Cam.shutter:close"), PXR_NS::SdfFieldKeys->Default, PXR_NS::VtValue(close));
+        };
+        std::string error;
+        if (!SceneWriteBarrier::runExclusive(write, &error)) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+
+        return true;
+    }
+
+    static const int kWidth = 64;
+    static const int kHeight = 48;
+
+private:
+    PXR_NS::UsdStageRefPtr _stage;
+    PXR_NS::SdfLayerRefPtr _overrides;
+    ScenePayload _scene;
+    bool _valid = false;
+};
+
+// render was made by the engine of the render before it, after a live edit, with no dirtying
+// Hydra rejects and no failed check of the delegate's.
+void
+expectTheSameEngine(const LiveRender& render,
+                    const char* what)
+{
+    EXPECT_FALSE(CyclesTestUtils::hasHydraDirtyingError(render.codingErrors)) << what << ": " << render.codingErrors;
+    EXPECT_EQ(std::string::npos, render.codingErrors.find("Failed verification")) << what << ": " << render.codingErrors;
+    EXPECT_FALSE(render.trace.freshEngine) << what << traceOf(render);
+    EXPECT_EQ(0, render.trace.remakes) << what << traceOf(render);
+}
 } // anon namespace
 
 // At 64 x 48 the still cube's front face spans about columns 22 to 42; with the shutter open it
@@ -402,6 +560,50 @@ TEST(MoonRayCamera, TheShutterBlursAMovingCube)
 // MoonRay frames the scene camera by its path as by the frustum cameraFrustum() gives for it at
 // the fill fit, for an image wider and one narrower than the aperture; fill and expand differ, so
 // the fit reaches the render.
+// The shutter opened and closed again on the live stage blurs the cube and then stops, on the
+// engine of the closed render: only the cube's transform sampled again over each new window can
+// blur it, and the delegate dirties it for that outside Hydra's sync. Columns as for
+// TheShutterBlursAMovingCube.
+TEST(MoonRayCamera, ALiveShutterEditBlursTheCubeOnTheSameEngine)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int width = LiveCube::kWidth;
+    const MoonRaySampling sampling(16);
+    LiveRender closed;
+    LiveRender open;
+    LiveRender reclosed;
+    {
+        LiveCube live;
+        ASSERT_TRUE(live.render(&closed));
+        ASSERT_TRUE(live.setShutter(-0.25, 0.25));
+        ASSERT_TRUE(live.render(&open));
+        ASSERT_TRUE(live.setShutter(0., 0.));
+        ASSERT_TRUE(live.render(&reclosed));
+    }
+    EXPECT_FALSE(CyclesTestUtils::hasHydraDirtyingError(closed.codingErrors)) << "closed: " << closed.codingErrors;
+    expectTheSameEngine(open, "opened");
+    expectTheSameEngine(reclosed, "closed again");
+
+    const int y0 = 20;
+    const int y1 = 28;
+    const float closedMiddle = meanOf(closed.rgba, width, 30, 34, y0, y1);
+    ASSERT_GT(closedMiddle, 0.1f) << "MoonRay does not draw the cube" << traceOf(closed);
+    EXPECT_GT(meanOf(open.rgba, width, 30, 34, y0, y1), 0.1f) << "the blurred cube's middle is dark" << traceOf(open);
+
+    const float closedRight = meanOf(closed.rgba, width, 44, 46, y0, y1);
+    const float closedLeft = meanOf(closed.rgba, width, 17, 19, y0, y1);
+    const float openRight = meanOf(open.rgba, width, 44, 46, y0, y1);
+    const float openLeft = meanOf(open.rgba, width, 17, 19, y0, y1);
+    const float reclosedRight = meanOf(reclosed.rgba, width, 44, 46, y0, y1);
+    const float reclosedLeft = meanOf(reclosed.rgba, width, 17, 19, y0, y1);
+    EXPECT_GT(openRight, closedRight + 0.1f * closedMiddle) << "right trail: opened " << openRight << ", closed " << closedRight << traceOf(open);
+    EXPECT_GT(openLeft, closedLeft + 0.1f * closedMiddle) << "left trail: opened " << openLeft << ", closed " << closedLeft << traceOf(open);
+    EXPECT_LT(reclosedRight, closedRight + 0.05f * closedMiddle) << "right trail: closed again " << reclosedRight << ", closed " << closedRight << traceOf(reclosed);
+    EXPECT_LT(reclosedLeft, closedLeft + 0.05f * closedMiddle) << "left trail: closed again " << reclosedLeft << ", closed " << closedLeft << traceOf(reclosed);
+}
+
 TEST(MoonRayCamera, TheFillFitFramesAsTheFrustum)
 {
     if (!moonRayOrSkip()) {

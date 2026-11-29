@@ -84,7 +84,9 @@ struct SceneTransformDrag;
  * Another delegate, such as a path tracer, renders progressively in the background
  * (HydraRender::ProgressiveRender): each edit of the stage, the view or Max Samples restarts it, it
  * refines until it converges, reaches Max Samples or is paused, and render() draws its latest
- * frame, uploaded to a texture, under the grid and handles.
+ * frame, uploaded to a half-float texture and graded by the display transform as Storm's colour
+ * is, under the grid and handles. Its lights follow the lighting mode, and a change of the mode
+ * restarts it, while a change of the display transform only redraws its last frame.
  *
  * Owns one long-lived stage (SceneStage) for its whole life and syncs each new scene into it, so
  * an edit upstream reaches the engine as the stage's change notices, which it applies to the
@@ -194,6 +196,10 @@ public:
         U64 frames = 0;
         // The samples per pixel of the frame drawn last, -1 if unknown or none was.
         int drawnSamples = -1;
+        // Whether the lighting mode asked the delegate for the headlight, and whether it lights
+        // with one: a delegate that cannot renders the stage's lights instead.
+        bool headlightAsked = false;
+        bool headlight = false;
     };
 
     /**
@@ -491,6 +497,14 @@ public:
 
     void requestStageUnload(const std::vector<std::string>& paths);
 
+    /**
+     * @brief SceneStage::requestLoadToKind() or requestUnloadBelowKind() on the stage. False, asking
+     * nothing, before the first sync has made the stage: a walk to a kind needs one to walk.
+     **/
+    bool requestStageLoadToKind(const std::vector<std::string>& roots, const std::string& kind);
+
+    bool requestStageUnloadBelowKind(const std::vector<std::string>& roots, const std::string& kind);
+
     void cancelStageLoads();
 
     // Drops the load requests at paths that no batch has taken yet.
@@ -590,6 +604,8 @@ public:
         std::string look;
         double gain = 1.;
         double gamma = 1.;
+        // Multiplies the exposure of the camera looked through in with the gain.
+        bool applyCameraExposure = true;
     };
 
     /**
@@ -737,6 +753,24 @@ public:
 
     // Whether the camera looked through is drawn from setLookThroughTransform().
     bool hasLookThroughTransform() const;
+
+    // The exposure of the camera looked through at the shown time, as the last render read it.
+    struct CameraExposure {
+        // The camera authors an exposure attribute: exposure, or one of the exposure:* terms.
+        bool authored = false;
+        // log2 of scale.
+        double stops = 0.;
+        // The camera's linear exposure scale as USD computes it, 1 when nothing is authored.
+        double scale = 1.;
+
+        bool operator==(const CameraExposure& other) const
+        {
+            return (authored == other.authored) && (stops == other.stops) && (scale == other.scale);
+        }
+    };
+
+    // The free camera has none.
+    CameraExposure getCameraExposure() const;
 
     // The highlighted prims, in selection order: the last is the current one.
     void setSelectedPrims(const std::vector<std::string>& paths);
@@ -1489,6 +1523,9 @@ public:
      **/
     bool isDrawPolicyPending() const;
 
+    // unloadRows(), with *queued set to whether it asked for an unload.
+    QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
+
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
@@ -1502,8 +1539,8 @@ public Q_SLOTS:
     void cancelPendingLoads();
 
     /**
-     * @brief This viewer's draw state on a prim path, by script name: bbox, children, full, loadAll
-     * or hidden. False if the path or the name is not one. Never edits a stage or waits on Hydra.
+     * @brief This viewer's draw state on a prim path, by script name: bbox, expand, geometry, loadAndDraw
+     * or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
      **/
     bool setDrawState(const QString& path, const QString& state);
     void clearDrawState(const QString& path);
@@ -1519,6 +1556,38 @@ public Q_SLOTS:
     bool setDrawStateOnRows(const QStringList& paths, const QString& state);
     void clearDrawStatesBelowRows(const QStringList& paths);
     void resetDrawStatesToGraphOnRows(const QStringList& paths);
+    /**
+     * @brief Scoped load, unload and draw state edits on rows, for the scene graph's bulk commands.
+     * scope is "selected", the rows themselves; "below", the rows and everything below them; or a
+     * kind token (assembly, component, subcomponent or a registered custom kind), the prims of that
+     * kind under the rows as walkToKind() finds them: a row of that kind stands for the nearest
+     * prims of the kind strictly below it, except for unloadRows(). Each returns what it did as one line for a
+     * status line, or an empty string, having done nothing, if a path, the scope or the state is
+     * not one, or the scope does not apply.
+     *
+     * loadRows() with a kind loads down to and including that kind, level by level, and unloadRows()
+     * with one unloads the payloads below each prim of that kind; "below" does not apply to
+     * unloadRows(), which unloads everything below already. setDrawStateOnRowsScoped() takes a
+     * draw state's script name, or "clearBelow" to clear the states below; "below" sets the state on
+     * the rows and clears every state below them, in one edit, and does not apply to clearBelow. A
+     * kind scope edits the loaded prims of that kind only, and the line counts the unloaded
+     * payloads the walk could not look inside.
+     *
+     * With a kind scope, setDrawStateOnRowsScoped() walks the stage a slice at a time on the main
+     * thread, each slice bounded by a time budget and letting go of the stage after it, and makes
+     * its edits, as one, once the walk is done. The first slice runs at once: a walk it finishes
+     * returns what it did, a longer one what it has found so far, and scopedDrawProgress() reports
+     * it from then on. A new call, cancelScopedDraw(), another stage or an edit to the stage stops the
+     * walk, which then has changed nothing. Loads between slices do not stop it.
+     **/
+    QString loadRows(const QStringList& paths, const QString& scope);
+    QString unloadRows(const QStringList& paths, const QString& scope);
+    QString setDrawStateOnRowsScoped(const QStringList& paths, const QString& state, const QString& scope);
+    // Stops the walk of a kind-scoped draw state edit under way, if any; nothing is changed.
+    void cancelScopedDraw();
+    bool isScopedDrawRunning() const;
+    // How long one slice of that walk may run for, in milliseconds; 0 walks one prim per slice.
+    void setScopedDrawSliceMs(int ms);
     void clearDrawStates();
     // The state a path resolves to, effective or inherited. Waits for an edit under way.
     QString resolvedDrawState(const QString& path) const;
@@ -1554,6 +1623,10 @@ Q_SIGNALS:
     // Whenever the natronSceneSamples family of properties is published.
     void refineStateChanged();
 
+    // The exposure of the camera looked through changed (getRenderer().getCameraExposure()), or
+    // the camera did. Queued after the paint that read it.
+    void cameraExposureChanged();
+
     // The renderer's stage holds the latest requested scene, or none (main thread).
     void sceneSynced();
 
@@ -1574,6 +1647,10 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // What a kind-scoped draw state edit's walk has done, after each slice and when it ends or
+    // stops (main thread).
+    void scopedDrawProgress(const QString& text, bool running);
+
 protected:
     void initializeGL() override;
     void resizeGL(int w, int h) override;
@@ -1591,6 +1668,9 @@ protected:
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:
+    // Walks on with the kind-scoped draw state edit under way; returns its status line.
+    QString stepScopedDraw();
+
     // Mirrors the error, whether a scene is shown, whether every request is synced, how many
     // engines the renderer made, whether it holds one, its delegate and that delegate's error into
     // the natronSceneError, natronSceneShown, natronSceneSynced, natronSceneEngineCount,
@@ -1598,11 +1678,14 @@ private:
     // properties, the display settings into natronSceneDrawMode, natronSceneShowGrid,
     // natronSceneShowGuides, natronScenePurposes and natronSceneLighting, and the progressive
     // render's state into natronSceneSamples, natronSceneMaxSamples, natronSceneRefining,
-    // natronSceneRefinementStopped, natronSceneRefineConverged, natronSceneRestartCount and
-    // natronSceneUploadMs, and the main thread's blocking waits (see
-    // SceneViewportRenderer::getMainThreadWaitMs()) into natronSceneMainWaitMs and
+    // natronSceneRefinementStopped, natronSceneRefineConverged, natronSceneRestartCount,
+    // natronSceneUploadMs and natronSceneLightingEffective, and the main thread's blocking waits
+    // (see SceneViewportRenderer::getMainThreadWaitMs()) into natronSceneMainWaitMs and
     // natronSceneMainWaitMaxMs.
     void publishState();
+
+    // Each gate that keeps a new frame from starting now, into natronSceneFrameHolds.
+    void publishFrameHolds();
 
     void publishRefineState();
 
@@ -1740,6 +1823,13 @@ private:
 
     // Main thread: the render thread took in draw changes posted to it.
     void onDrawChangesTakenIn();
+
+    /**
+     * @brief Main thread: something that kept a frame from starting has let go. Every such end comes
+     * here, so that once the last one goes a frame starts, or the paint asked for owes one: nothing
+     * else asks again, and the view would keep what it last showed, the background included.
+     **/
+    void onFrameHoldCleared();
 
     // Main thread: asks for the paint that shows the frame on the GPU once the render thread has
     // found it finished. Makes no context current.

@@ -249,6 +249,27 @@ protected:
         return false;
     }
 
+    // text as name in the temporary directory, its path in *path. False after a gtest failure.
+    bool writeScene(const char* name,
+                    const std::string& text,
+                    std::string* path)
+    {
+        if (!_dir.isValid()) {
+            ADD_FAILURE() << "no temporary directory";
+
+            return false;
+        }
+        *path = _dir.filePath(QString::fromUtf8(name)).toStdString();
+        QFile file(QString::fromStdString(*path));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || (file.write(text.c_str()) <= 0)) {
+            ADD_FAILURE() << "could not write " << *path;
+
+            return false;
+        }
+
+        return true;
+    }
+
     // The fixture, or with glassInput authored on the glass, through renderer: its RGBA in *rgba.
     // False after a gtest failure.
     bool render(const std::string& renderer,
@@ -257,24 +278,70 @@ protected:
     {
         std::string scene = kFixture;
         if (glassInput) {
-            if (!_dir.isValid()) {
-                ADD_FAILURE() << "no temporary directory";
-
-                return false;
-            }
-            scene = _dir.filePath(QString::fromUtf8("glass.usda")).toStdString();
             std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
             text += "over \"World\"\n{\n    over \"Looks\"\n    {\n        over \"Glass\"\n        {\n";
             text += "            over \"Surface\"\n            {\n";
             text += std::string("                ") + glassInput + "\n";
             text += "            }\n        }\n    }\n}\n";
-            QFile file(QString::fromStdString(scene));
-            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || (file.write(text.c_str()) <= 0)) {
-                ADD_FAILURE() << "could not write " << scene;
-
+            if (!writeScene("glass.usda", text, &scene)) {
                 return false;
             }
         }
+
+        return renderScene(renderer, scene, rgba);
+    }
+
+    // The fixture with the ball's doubleSided line removed, so the ball takes the schema's default,
+    // through renderer.
+    bool renderBallNotDoubleSided(const std::string& renderer,
+                                  std::vector<float>* rgba)
+    {
+        QFile fixture(QString::fromUtf8(kFixture));
+        if (!fixture.open(QIODevice::ReadOnly)) {
+            ADD_FAILURE() << "could not read " << kFixture;
+
+            return false;
+        }
+        std::string text = fixture.readAll().toStdString();
+        const std::string line = "uniform bool doubleSided = 1";
+        const std::size_t at = text.find(line);
+        if ((at == std::string::npos) || (text.find("doubleSided", at + line.size()) != std::string::npos)) {
+            ADD_FAILURE() << kFixture << " no longer authors doubleSided once, on the ball";
+
+            return false;
+        }
+        text.erase(at, line.size());
+        std::string scene;
+
+        return writeScene("ball.usda", text, &scene) && renderScene(renderer, scene, rgba);
+    }
+
+    // The fixture with each card turned half a turn about its own vertical axis: each covers the
+    // same region as before but faces away from the camera, and neither authors doubleSided.
+    bool renderCardsFacingAway(const std::string& renderer,
+                               std::vector<float>* rgba)
+    {
+        std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
+        text += "over \"World\"\n{\n";
+        const char* const cards[] = { "CardLeft", "CardRight" };
+        const char* const offsets[] = { "(-4, 0, -6)", "(4, 0, -6)" };
+        for (int i = 0; i < 2; ++i) {
+            text += std::string("    over \"") + cards[i] + "\"\n    {\n";
+            text += std::string("        double3 xformOp:translate = ") + offsets[i] + "\n";
+            text += "        float xformOp:rotateY = 180\n";
+            text += "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateY\"]\n";
+            text += "    }\n";
+        }
+        text += "}\n";
+        std::string scene;
+
+        return writeScene("cards.usda", text, &scene) && renderScene(renderer, scene, rgba);
+    }
+
+    bool renderScene(const std::string& renderer,
+                     const std::string& scene,
+                     std::vector<float>* rgba)
+    {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
         NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
@@ -448,6 +515,14 @@ protected:
         _watchdog.stop();
     }
 
+    static void setCullBackfaces(bool cull)
+    {
+        std::map<std::string, PXR_NS::VtValue> settings;
+        settings["moonray:sceneVariable:pixel_samples"] = PXR_NS::VtValue(4);
+        settings["cullBackfaces"] = PXR_NS::VtValue(cull);
+        HydraRender::setRendererSettings(kMoonRayRendererId, settings);
+    }
+
     TestWatchdog _watchdog;
 };
 
@@ -459,6 +534,44 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, GlassRefractsTheCardBehindIt)
     std::vector<float> rgba;
     ASSERT_TRUE(render(kMoonRayRendererId, nullptr, &rgba));
     expectRefracted(rgba);
+}
+
+// USD's doubleSided defaults to false; MoonRay still sees the faces the refracted ray leaves through.
+TEST_F(USDRenderMoonRayPreviewRefractionTest, GlassNotAuthoredDoubleSidedRefracts)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderBallNotDoubleSided(kMoonRayRendererId, &rgba));
+    expectRefracted(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, CardsSeenFromBehindShowByDefault)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderCardsFacingAway(kMoonRayRendererId, &rgba));
+    expectCardSeenDirectly(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, CullBackfacesHidesCardsSeenFromBehind)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    setCullBackfaces(true);
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderCardsFacingAway(kMoonRayRendererId, &rgba));
+    const int columns[] = { kCardLeftColumn, kCardRightColumn };
+    for (int column : columns) {
+        const Rgba p = at(rgba, column);
+        EXPECT_LT(p.a, 0.05f) << "a card seen from behind is not culled at column " << column;
+        EXPECT_LT(p.r, 0.05f) << "column " << column;
+        EXPECT_LT(p.g, 0.05f) << "column " << column;
+    }
 }
 
 TEST_F(USDRenderMoonRayPreviewRefractionTest, AnIorOfOneIsPlainTransparency)

@@ -6,6 +6,7 @@
 
 **In:**
 - Every node posting an informational (not error or warning) persistent message, moved to the quiet info message.
+- `Node::postPersistentMessage` stores info messages quietly in the GUI as batch mode already does, so a node that clears a warning by posting an info message clears it everywhere (M514 - Utility Raster Mode finding, 2026-11-27).
 
 **Out:**
 - The general non-modal notification system (M590 - Non-Modal Notifications).
@@ -13,6 +14,7 @@
 
 **Edge cases:**
 - **A node that really needs the user's attention:** stays a warning, not quiet info; the audit says which.
+- **A hidden node inside a group posting info:** the group's forwarded message is stored quietly too, never shown as a dialog.
 
 ## Phase 641.1: Move to quiet info
 
@@ -27,4 +29,16 @@
   - verify: the new test passes; the nodes' existing tests pass; under Xvfb, cooking USDToGeo on the main thread opens no dialog
   - size: M
 
-**Verification gate:** full build and ctest green; no informational dialog appears during a GUI check that cooks USDToGeo and USDRender.
+- [ ] M641.P1.T3 — Store info messages quietly in Node::postPersistentMessage
+  - files: `Engine/Node.cpp` (`postPersistentMessage` ~7307, `setQuietInfoMessage` ~7248), `Tests/` test of the node message state
+  - approach: in the GUI branch, replace the `eMessageTypeInfo` hand-off to `message()` with the same path as `setQuietInfoMessage`: `storePersistentMessage(eMessageTypeInfo, ...)`, then emit `persistentMessageChanged()` when it changed. Keep the group forwarding and the destroyed-node and silent-creation early returns. Every caller that posts info then stores it, and a later info replaces an earlier warning.
+  - verify: a gtest posts a warning and then an info message on a node and expects the info stored (`hasPersistentMessage`, type info) with the warning gone. Batch mode behaves as before. The nodes' existing message tests pass.
+  - size: M
+
+- [ ] M641.P1.T4 — GUI check: a clean render after a warning clears the warning
+  - files: `Tests/gui/m641_quiet_info_messages.py` (new)
+  - approach: under Xvfb, pick a node from T1's list that posts a warning and later an info message (for example USDToGeo with an unreadable and then a readable input). Make it warn, check the node shows the warning, fix the input so it renders cleanly, and check the warning is cleared with no modal dialog open.
+  - verify: the script passes under Xvfb on the milestone build.
+  - size: M
+
+**Verification gate:** full build and ctest green; GUI script `Tests/gui/m641_quiet_info_messages.py` passes under Xvfb; no informational dialog appears during a GUI check that cooks USDToGeo and USDRender.

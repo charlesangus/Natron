@@ -75,6 +75,8 @@
 #include <QTemporaryDir>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
@@ -770,35 +772,40 @@ TEST(NatronUtility, EditingOnePointUpdatesOnlyThatMesh)
     EXPECT_GT(render.stat(kUtilityStatSceneVersion), version);
 }
 
-// A camera edit reaches the stage as a replaced sublayer, which resyncs every prim: the mesh and its
-// material sync again and find what the scene already holds.
+// A camera edit reaches the stage as a replaced layer: SceneStage::sync swaps the root's sublayer
+// paths, which resyncs every prim, and the mesh and its material sync again and find what the
+// scene already holds.
 TEST(NatronUtility, ReplacingALayerThatMovesOnlyTheCameraLeavesTheSceneAsItWas)
 {
-    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
-    const auto cameraLayer = [](const char* x) {
-        SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
+    UtilityRender render("#usda 1.0\n");
+    const auto makeLayer = [](const std::string& body) {
+        SdfLayerRefPtr layer = SceneOps::createNodeLayer("NatronUtilityTest");
 
-        EXPECT_TRUE(layer->ImportFromString(std::string("#usda 1.0\n"
-                                                        "def Camera \"Cam\" {\n"
-                                                        "    double3 xformOp:translate = (")
-                                            + x + ", 0, 10)\n"
-                                                  "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-                                                  "}\n"));
+        EXPECT_TRUE(layer->ImportFromString("#usda 1.0\n" + body));
 
         return layer;
     };
-    const SdfLayerRefPtr first = cameraLayer("0");
+    const auto cameraLayer = [&makeLayer](const char* x) {
+        return makeLayer(std::string("def Camera \"Cam\" {\n"
+                                     "    double3 xformOp:translate = (")
+                         + x + ", 0, 10)\n"
+                               "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                               "}\n");
+    };
+    const ScenePayload meshes = SceneOps::appendLayer(ScenePayload(), makeLayer(cubeAt("Cube", kRedColor) + kEmitDisplayColorMaterial), 1);
+    SceneStage sceneStage;
 
-    render.stage->GetRootLayer()->SetSubLayerPaths({ first->GetIdentifier() });
+    ASSERT_TRUE(sceneStage.isValid());
+    sceneStage.sync(SceneOps::appendLayer(meshes, cameraLayer("0"), 2));
+    render.stage = sceneStage.getStage();
     render.render();
 
     const std::size_t syncs = render.stat(kUtilityStatPrimSyncs);
     const std::size_t version = render.stat(kUtilityStatSceneVersion);
     const std::size_t builds = render.stat(kUtilityStatTopologyBuilds);
     const std::size_t updates = render.stat(kUtilityStatPointUpdates);
-    const SdfLayerRefPtr second = cameraLayer("1");
 
-    render.stage->GetRootLayer()->SetSubLayerPaths({ second->GetIdentifier() });
+    EXPECT_TRUE(sceneStage.sync(SceneOps::appendLayer(meshes, cameraLayer("1"), 3)));
     render.render();
     EXPECT_GE(render.stat(kUtilityStatPrimSyncs), syncs + 2) << "the replaced layer resyncs the mesh and the material";
     EXPECT_EQ(version, render.stat(kUtilityStatSceneVersion));

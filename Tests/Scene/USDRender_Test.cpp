@@ -1087,14 +1087,32 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheAovSpecAndAnAovTickReadsItAgain
     KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
     ASSERT_TRUE(translate != nullptr);
     const EffectInstancePtr effect = node->getEffectInstance();
-    const auto presentLayers = [&effect]() {
-        QCoreApplication::processEvents();
+    const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+    ASSERT_TRUE(render != nullptr);
+    // The settings worker reads specs the main thread was given provisionally, and what it
+    // finds posts main-thread refreshes that may post it again: counters are read once both rest.
+    const auto settle = [render]() {
+        for (int i = 0; i < 20; ++i) {
+            QCoreApplication::processEvents();
+            const std::uint64_t computes = USDRender::specAovsComputeCount();
+            EXPECT_TRUE(render->waitForSettingsReads(10000));
+            QCoreApplication::processEvents();
+            EXPECT_TRUE(render->waitForSettingsReads(10000));
+            if (computes == USDRender::specAovsComputeCount()) {
+                return;
+            }
+        }
+    };
+    const auto presentLayers = [&effect, &settle]() {
+        settle();
+        std::list<ImageLayerDesc> layers = std::async(std::launch::async, [effect]() {
+            std::list<ImageLayerDesc> found;
+            effect->getPresentLayers(1., ViewIdx(0), -1, &found);
 
-        return std::async(std::launch::async, [effect]() {
-            std::list<ImageLayerDesc> layers;
-            effect->getPresentLayers(1., ViewIdx(0), -1, &layers);
+            return found; }).get();
+        settle();
 
-            return layers; }).get();
+        return layers;
     };
     const std::list<ImageLayerDesc> before = presentLayers();
 

@@ -373,7 +373,8 @@ USDRender::onInputChanged(int inputNo)
 void
 USDRender::onNodeHashChanged(U64 hash)
 {
-    clearSpecAovs();
+    // The spec is not cleared: specKey() moves with the hash unless the settings scope is known
+    // to hold, and a camera edit, which moves the hash only, must find the spec under that scope.
     NativeEffectBase::onNodeHashChanged(hash);
     scheduleSettingsPrimMenuRefresh();
 }
@@ -1442,6 +1443,12 @@ std::uint64_t
 USDRender::specAovsReadCount()
 {
     return gSpecAovsReads.load();
+}
+
+bool
+USDRender::waitForSettingsReads(int timeoutMs) const
+{
+    return _settingsWorker.waitIdle(timeoutMs);
 }
 
 void

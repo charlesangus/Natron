@@ -390,6 +390,7 @@ struct SceneWorker::Implementation {
     AppInstanceWPtr pendingApp;
     // Set while a job runs, for retireApp().
     AppInstanceWPtr runningApp;
+    bool running = false;
     bool defers = false;
     // When the waiting job was posted, replacements aside, for kMaxDeferralMs.
     std::chrono::steady_clock::time_point pendingSince;
@@ -617,6 +618,7 @@ SceneWorker::Implementation::loop()
             }
             if (app) {
                 runningApp = pendingApp;
+                running = true;
                 refused = Task();
             } else {
                 run = Task();
@@ -625,6 +627,7 @@ SceneWorker::Implementation::loop()
         }
         if (!app) {
             callDropped(refused);
+            notifySettled();
             continue;
         }
         try {
@@ -638,6 +641,7 @@ SceneWorker::Implementation::loop()
         {
             std::lock_guard<std::mutex> l(lock);
             runningApp.reset();
+            running = false;
         }
         notifySettled();
     }
@@ -705,6 +709,22 @@ SceneWorker::post(const AppInstancePtr& app,
     }
     _imp->wake.notify_one();
     callDropped(replaced);
+}
+
+bool
+SceneWorker::waitIdle(int timeoutMs) const
+{
+    const std::shared_ptr<Implementation> imp = _imp;
+    const auto idle = [&imp]() {
+        std::lock_guard<std::mutex> w(imp->lock);
+
+        return imp->stopping || (!imp->pending && !imp->running);
+    };
+    PythonUnlockedWhileJoining unlocked;
+    SceneJobsSettled& settled = sceneJobsSettled();
+    std::unique_lock<std::mutex> l(settled.lock);
+
+    return settled.settled.wait_for(l, std::chrono::milliseconds(timeoutMs), idle);
 }
 
 void

@@ -195,6 +195,12 @@ public:
     void stop();
 
     /**
+     * @brief Waits, with the Python GIL released, up to timeoutMs until the worker holds no job,
+     * neither running nor waiting (a deferred one included), or has stopped. False on timeout.
+     **/
+    bool waitIdle(int timeoutMs) const;
+
+    /**
      * @brief Stops every worker and waits, with the Python GIL released, up to timeoutMs for
      * their threads to end. After it, post() drops its job at once. Called at application
      * shutdown, before the statics the jobs read are torn down. False if a thread still runs.

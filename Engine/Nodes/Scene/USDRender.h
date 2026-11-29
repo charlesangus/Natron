@@ -216,6 +216,8 @@ public:
     // input scene for the active prim rather than taking a render's.
     static std::uint64_t specAovsComputeCount();
     static std::uint64_t specAovsReadCount();
+    // Waits up to timeoutMs for the settings worker's summary and spec reads to end. False on timeout.
+    bool waitForSettingsReads(int timeoutMs) const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

@@ -863,7 +863,14 @@ Edge::shape() const
 {
     QPainterPath path = QGraphicsLineItem::shape();
 
-    path.addPolygon(_imp->arrowHead);
+    if (_imp->arrowHead.size() == 3) {
+        // The head winds against the pipe's stroke, so simply adding it would cancel the winding
+        // where the pipe runs through the head and leave a hole along its axis.
+        QPainterPath head;
+        head.addPolygon(_imp->arrowHead);
+        head.closeSubpath();
+        path = path.united(head);
+    }
     if (!_imp->nubRect.isNull()) {
         path.addPath(nubPath(_imp->nubRect));
     }

@@ -507,9 +507,10 @@ try:
         yield ("sleep", SETTLE_MS)
         after_inp, after_stub = dangling_input(lone), output_stub(lone)
         require(after_inp is not None and after_stub is not None, "the dangling input and output stub are still shown")
-        check(abs((before_inp[1][1] - after_inp[1][1]) - 20.0) < 0.5,
-              "Disconnected Arrow Length 40 -> 60 moves the free end 20 px up (%g -> %g)"
-              % (before_inp[1][1], after_inp[1][1]))
+        rise = 60 - DEFAULTS["disconnectedArrowLength"]
+        check(abs((before_inp[1][1] - after_inp[1][1]) - rise) < 0.5,
+              "Disconnected Arrow Length %d -> 60 moves the free end %d px up (%g -> %g)"
+              % (DEFAULTS["disconnectedArrowLength"], rise, before_inp[1][1], after_inp[1][1]))
         check(abs((after_stub[0][1] - before_stub[0][1]) - 15.0) < 0.5,
               "Output Stub Length 20 -> 35 moves the free end 15 px down (%g -> %g)"
               % (before_stub[0][1], after_stub[0][1]))

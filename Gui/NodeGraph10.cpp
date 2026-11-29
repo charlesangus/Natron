@@ -586,8 +586,9 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
             BackdropGui* isBd = dynamic_cast<BackdropGui*>(*it);
             if (!isBd) {
                 // A selected Dot's indicator reaches past its disk over the arrowheads of its
-                // inputs, which must stay grabbable: only the disk picks a Dot.
-                if (dynamic_cast<DotGui*>(*it) && !(*it)->contains((*it)->mapFromScene(mapToScene(mousePosViewport)))) {
+                // inputs, which must stay grabbable: only the disk picks a Dot. contains() would
+                // accept a padded square around the disk, which covers the arrowheads' tips.
+                if (dynamic_cast<DotGui*>(*it) && !(*it)->shape().contains((*it)->mapFromScene(mapToScene(mousePosViewport)))) {
                     continue;
                 }
                 *node = *it;

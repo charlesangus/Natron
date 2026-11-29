@@ -68,7 +68,7 @@ try:
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QImage
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
 
     from guitest import FIXTURES, OUT, check, close_all_panels, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
@@ -146,7 +146,7 @@ try:
         for panel in widgets_of("NodeSettingsPanel"):
             if not panel.isVisible():
                 continue
-            for w in panel.findChildren(QLabel):
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
                 try:
                     if w.text() == label:
                         return hold(panel)
@@ -263,7 +263,7 @@ try:
         section("panel")
         yield ("sleep", SETTLE_MS)
         opened = yield from open_panel(volume)
-        require(opened, "the USDVolume's settings panel opens")
+        check(opened, "the USDVolume's settings panel opens")
         yield ("sleep", SETTLE_MS)
         panel = panel_of(volume)
         texts = labels_in(panel) if panel is not None else []

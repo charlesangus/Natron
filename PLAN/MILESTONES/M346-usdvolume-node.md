@@ -78,3 +78,4 @@ A native `USDVolume` node that brings a `.vdb` file or sequence into the scene, 
 - 2026-11-05 — Sequences match the `Read` node, through shared logic (user): familiar controls and one sequence behaviour across the app; a missing frame is visible rather than hidden.
 - 2026-11-05 — Per-grid Field Name added: needed so a file whose density grid has another name still reaches renderers expecting `density`.
 - 2026-11-29 — Phases 1-2 implemented (per-grid rows as dynamic knobs with a saved gridList; filePath/extent time-sampled only when they vary). P2.T1 needed no extraction: ReadTimeDomain/ReadTimeDomainKnobs already shared (NativeRead, GeoFile, DeepRead) and reused.
+- 2026-11-29 — Merged into feature/f1-vdb-volumes as e6961c1b83 (PR #418; gate3 green apart from a MoonRay subdivision timeout that passed on rerun; review r1: 9 findings fixed). Panel screenshots go to F1's UAT.

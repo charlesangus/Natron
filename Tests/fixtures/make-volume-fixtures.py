@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Regenerates the OpenVDB fixtures VolumeFields_Test.cpp and VolumeRender_Test.cpp read:
+# Regenerates the OpenVDB fixtures VolumeFields_Test.cpp, VolumeRender_Test.cpp and USDVolume_Test.cpp read:
 #
 #   python3 Tests/fixtures/make-volume-fixtures.py Tests/fixtures [file name ...]
 #
@@ -16,6 +16,15 @@
 # density, as simulation output carries a dilated velocity band: the 0.3125 units a shutter open a
 # quarter frame either side of the frame moves the sphere, and a margin. A renderer that reads the
 # velocity where it shades blurs the density only as far as the velocity reaches.
+# volume-grids.vdb: grid names USDVolume_Test.cpp reads, each a 2^3 block of voxels of 0.1:
+#   density      float fog volume at index (0, 0, 0)
+#   density      float fog volume at index (10, 0, 0), a second grid of the same name
+#   temperature  float fog volume at index (0, 10, 0)
+#   heat map     float level set at index (0, 0, 10), a name that is no USD identifier
+#   Cd           vec3s, invariant, at index (10, 10, 10)
+# volume-mixed.0001.vdb and volume-mixed.0002.vdb: a sequence whose frames have different grids, in
+# the same 2^3 blocks: density on both frames, temperature on frame 1 only and velocity (vec3s,
+# contravariant relative) on frame 2 only.
 # Floats are saved as half and the files are zip-compressed, a few tens of KB each.
 #
 # The image has no OpenVDB Python module, so this compiles a small writer against the image's
@@ -33,8 +42,83 @@ WRITER = r"""
 
 #include <openvdb/openvdb.h>
 
+template <typename GRID>
+typename GRID::Ptr
+block(const char* name,
+      openvdb::GridClass gridClass,
+      const openvdb::Coord& origin,
+      const typename GRID::ValueType& value)
+{
+    typename GRID::Ptr grid = GRID::create(typename GRID::ValueType(0));
+    typename GRID::Accessor a = grid->getAccessor();
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            for (int k = 0; k < 2; ++k) {
+                a.setValue(origin.offsetBy(i, j, k), value);
+            }
+        }
+    }
+    grid->setName(name);
+    grid->setGridClass(gridClass);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(0.1));
+
+    return grid;
+}
+
+int writeGrids(const char* path)
+{
+    openvdb::initialize();
+    openvdb::Vec3SGrid::Ptr cd = block<openvdb::Vec3SGrid>("Cd", openvdb::GRID_UNKNOWN, openvdb::Coord(10, 10, 10), openvdb::Vec3s(1.f, 0.5f, 0.25f));
+    cd->setVectorType(openvdb::VEC_INVARIANT);
+    openvdb::GridPtrVec grids;
+    grids.push_back(block<openvdb::FloatGrid>("density", openvdb::GRID_FOG_VOLUME, openvdb::Coord(0, 0, 0), 1.f));
+    grids.push_back(block<openvdb::FloatGrid>("density", openvdb::GRID_FOG_VOLUME, openvdb::Coord(10, 0, 0), 2.f));
+    grids.push_back(block<openvdb::FloatGrid>("temperature", openvdb::GRID_FOG_VOLUME, openvdb::Coord(0, 10, 0), 3.f));
+    grids.push_back(block<openvdb::FloatGrid>("heat map", openvdb::GRID_LEVEL_SET, openvdb::Coord(0, 0, 10), -0.1f));
+    grids.push_back(cd);
+    for (const openvdb::GridBase::Ptr& grid : grids) {
+        grid->setSaveFloatAsHalf(true);
+    }
+    openvdb::io::File file(path);
+    file.setCompression(openvdb::io::COMPRESS_ZIP | openvdb::io::COMPRESS_ACTIVE_MASK);
+    file.write(grids);
+    file.close();
+
+    return 0;
+}
+
+int writeMixed(const char* path,
+               int frame)
+{
+    openvdb::initialize();
+    openvdb::GridPtrVec grids;
+    grids.push_back(block<openvdb::FloatGrid>("density", openvdb::GRID_FOG_VOLUME, openvdb::Coord(0, 0, 0), 1.f));
+    if (frame == 1) {
+        grids.push_back(block<openvdb::FloatGrid>("temperature", openvdb::GRID_FOG_VOLUME, openvdb::Coord(0, 10, 0), 3.f));
+    } else {
+        openvdb::Vec3SGrid::Ptr velocity = block<openvdb::Vec3SGrid>("velocity", openvdb::GRID_UNKNOWN, openvdb::Coord(10, 0, 0), openvdb::Vec3s(1.f, 0.f, 0.f));
+        velocity->setVectorType(openvdb::VEC_CONTRAVARIANT_RELATIVE);
+        grids.push_back(velocity);
+    }
+    for (const openvdb::GridBase::Ptr& grid : grids) {
+        grid->setSaveFloatAsHalf(true);
+    }
+    openvdb::io::File file(path);
+    file.setCompression(openvdb::io::COMPRESS_ZIP | openvdb::io::COMPRESS_ACTIVE_MASK);
+    file.write(grids);
+    file.close();
+
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2) {
+        return writeGrids(argv[1]);
+    }
+    if (argc == 3) {
+        return writeMixed(argv[1], std::atoi(argv[2]));
+    }
     if (argc != 4) {
         return 2;
     }
@@ -104,6 +188,9 @@ FIXTURES = (
     ("volume-sphere.0001.vdb", -0.625, 0.0),
     ("volume-sphere.0002.vdb", 0.625, 0.0),
     ("volume-sphere-dilated.0001.vdb", -0.625, 0.5),
+    ("volume-grids.vdb", None, None),
+    ("volume-mixed.0001.vdb", "mixed", 1),
+    ("volume-mixed.0002.vdb", "mixed", 2),
 )
 
 
@@ -128,7 +215,12 @@ def main(directory, names):
             if names and name not in names:
                 continue
             path = os.path.join(directory, name)
-            subprocess.check_call([binary, path, repr(centre), repr(band)])
+            if centre is None:
+                subprocess.check_call([binary, path])
+            elif centre == "mixed":
+                subprocess.check_call([binary, path, str(band)])
+            else:
+                subprocess.check_call([binary, path, repr(centre), repr(band)])
             print("%s: %d bytes" % (path, os.path.getsize(path)))
 
 

@@ -52,6 +52,10 @@ namespace {
         Grid described;
         described.name = grid.getName();
         described.valueType = grid.valueType();
+        described.gridClass = openvdb::GridBase::gridClassToString(grid.getGridClass());
+        if (described.valueType.compare(0, 3, "vec") == 0) {
+            described.vectorType = openvdb::GridBase::vecTypeToString(grid.getVectorType());
+        }
         const openvdb::Vec3d voxel = grid.voxelSize();
         for (int i = 0; i < 3; ++i) {
             described.voxelSize[i] = voxel[i];

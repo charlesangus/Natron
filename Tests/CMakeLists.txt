@@ -444,6 +444,7 @@ set(GuiTests_SOURCES
     ThemedIcon_Test.cpp
     TransformGroupGlobalModeTarget_Test.cpp
     UndoHistory_Test.cpp
+    USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
     ValueKnobGlobalModeTarget_Test.cpp
     ViewerPixelGrid_Test.cpp

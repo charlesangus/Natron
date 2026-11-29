@@ -727,6 +727,7 @@ future core work has solid ground to build on.
 | M666 | Viewer UI Context Teardown Race | todo | - |  | E14 |  | | [M666-viewer-ui-context-teardown-race.md](PLAN/MILESTONES/M666-viewer-ui-context-teardown-race.md) |
 | M667 | Stable Cycles Thread Count | todo | - |  | E6 |  | | [M667-stable-cycles-thread-count.md](PLAN/MILESTONES/M667-stable-cycles-thread-count.md) |
 | M668 | Cycles Empty Volume Race | todo | M652 |  | E9 |  | | [M668-cycles-empty-volume-race.md](PLAN/MILESTONES/M668-cycles-empty-volume-race.md) |
+| M669 | Layered Read Breakout | todo | M79 |  | E3 |  | | [M669-layered-read-breakout.md](PLAN/MILESTONES/M669-layered-read-breakout.md) |
 
 # Epics
 

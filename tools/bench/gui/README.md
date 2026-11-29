@@ -495,7 +495,8 @@ showed a newer edit), `frame_rate` (every viewer frame) and `unshown_edits`. `UT
 runs the drag alone.
 
 The run ends with one `NOTE utility raster ...` line per pass count, and one per drag, in
-`results.txt`. Knobs: `UTILITY_BENCH_PASSES`, `UTILITY_BENCH_EDITS` (30),
+`results.txt`. Knobs: `UTILITY_BENCH_MODE` (`raster`, or `ray` to sweep Pixel Samples instead of Raster Samples; records carry
+`render_mode` and Ray ops are named `utility_ray_<n>p`), `UTILITY_BENCH_PASSES`, `UTILITY_BENCH_EDITS` (30),
 `UTILITY_BENCH_WARMUPS` (3), `UTILITY_BENCH_QUIET_MS` (400), `UTILITY_BENCH_NUDGE` (`camera` or
 `seed`), `UTILITY_BENCH_SIZE`, `UTILITY_BENCH_DEVICE`, `UTILITY_BENCH_TARGET_MS`,
 `UTILITY_BENCH_STRETCH_MS`, `UTILITY_BENCH_DRAG_MS` (0), `UTILITY_BENCH_DRAG_EDITS`,

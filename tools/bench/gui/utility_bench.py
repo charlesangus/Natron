@@ -1,4 +1,4 @@
-"""Utility bench: edit-to-viewer frame time of Natron Utility in Raster mode, interactive in the viewer.
+"""Utility bench: edit-to-viewer frame time of Natron Utility in Raster or Ray mode, interactive in the viewer.
 
 Runs inside the Natron GUI, normally through tools/bench/gui/run.sh --driver utility, which wraps
 Tests/gui/run-gui-test.sh (Xvfb) or runs an AppImage on the host display. The numbers only mean
@@ -9,7 +9,7 @@ viewer has no device hand-off and the device is lavapipe.
 
 Graph: USDRead of a generated stage (a camera at the origin facing a card ten units away) into
 USDEditTransform on /World/Cam, into USDAssignMaterial binding a USDProject3D (a CheckerBoard seen
-through a USDCamera at the origin) to the card, into USDRenderSettings (Natron Utility, Raster)
+through a USDCamera at the origin) to the card, into USDRenderSettings (Natron Utility, Raster or Ray)
 into USDRender into Viewer1, whose Full Frame is on so every frame renders the whole 1920x1080
 image at full resolution whatever the zoom.
 
@@ -38,7 +38,10 @@ Configured by the environment:
     GUI_BENCH_OUT (default $NATRON_GUI_TEST_OUT/utility_bench.jsonl), GUI_BENCH_MODE,
     GUI_BENCH_BUILD_TYPE, GUI_BENCH_GIT_SHA, GUI_BENCH_APPIMAGE, GUI_BENCH_WATCHDOG_S,
     GUI_BENCH_OP_TIMEOUT_S: as for gui_bench.py
-    UTILITY_BENCH_PASSES     Raster Samples counts, comma separated (default 1,16)
+    UTILITY_BENCH_MODE       raster (default) or ray: the Natron Utility Render Mode (renderMode) knob
+    UTILITY_BENCH_PASSES     counts to sweep, comma separated (default 1,16): Raster Samples (rasterSamples) in
+                             raster; in ray, Pixel Samples (pixelSamples), the side of each pixel's sample grid, so
+                             N takes N*N samples a pixel, and Raster Samples is left alone
     UTILITY_BENCH_EDITS      timed edits per pass count (default 30)
     UTILITY_BENCH_WARMUPS    untimed edits first (default 3)
     UTILITY_BENCH_QUIET_MS   how long without a new viewer frame ends an edit (default 400)
@@ -53,6 +56,9 @@ Configured by the environment:
     UTILITY_BENCH_PLAY_FPS   the Viewer's Desired Fps while playing (default 240, above what a frame renders at)
     NATRON_UTILITY_PROFILE   required: the renderer's profile, read back for viewer_frame and hydra_profile
     NATRON_RENDER_PROFILE    optional: the scheduler's task log, read back for the USDRender's placement
+
+Every record carries render_mode (raster or ray), and in ray mode the op names read utility_ray_<n>p, so the two
+modes can share an output directory and compare.py keys them apart.
 
 Output: one host record, then per edit a "frame" record and per pass count one "summary" record:
     first_ms, last_ms   edit to the first and to the last viewer frame of the edit
@@ -96,7 +102,7 @@ With nvidia-smi on the PATH, nvidia_smi.csv beside the output holds the GPU's cl
 The summary's headline field names what its median_ms and p95_ms are of, the figures compare.py diffs against
 the target: first_ms past one pass, where the first pass is what an interactive edit waits for, else last_ms.
 last_median_ms and last_p95_ms always hold last_ms's.
-Exit status is non-zero when any edit brought no viewer frame, did not converge, or Raster fell back to Ray.
+Exit status is non-zero when any edit brought no viewer frame, did not converge, or (in raster mode) Raster fell back to Ray.
 """
 import atexit
 import glob
@@ -122,6 +128,12 @@ POLL_MS = 5
 UTILITY_ID = "HdNatronUtilityRendererPlugin"
 FALLBACK_TEXT = "Render Mode is Raster, but"
 NUDGE_STEP = 0.02
+
+
+MODE = os.environ.get("UTILITY_BENCH_MODE", "raster").strip().lower()
+if MODE not in ("raster", "ray"):
+    raise SystemExit("UTILITY_BENCH_MODE must be raster or ray, not %r" % MODE)
+SWEEP_KNOB = "RasterSamples" if MODE == "raster" else "PixelSamples"
 
 
 def env_list(name, default):
@@ -195,6 +207,7 @@ try:
     _out = open(OUT_PATH, "a")
 
     def emit(record):
+        record.setdefault("render_mode", MODE)
         _out.write(json.dumps(record, sort_keys=True) + "\n")
         _out.flush()
 
@@ -431,7 +444,7 @@ try:
         med = median(head)
         return {
             "type": "summary",
-            "op": "utility_raster_%dp" % passes,
+            "op": "utility_%s_%dp" % (MODE, passes),
             "topology": "utility-%dx%d" % SIZE,
             "n": passes,
             "passes": passes,
@@ -565,8 +578,9 @@ try:
         settings.getParam("NatronParamFormatSize").set(SIZE[0], SIZE[1])
         knobs = utility_knobs(settings)
         knobs["Device"].set(DEVICE)
-        knobs["RenderMode"].set("Raster")
-        knobs["PixelSamples"].set(1)
+        knobs["RenderMode"].set(MODE.capitalize())
+        if MODE == "raster":
+            knobs["PixelSamples"].set(1)
 
         utility = Tail(PROFILE)
         tasks = Tail(RENDER_PROFILE + ".*") if RENDER_PROFILE else None
@@ -767,7 +781,7 @@ try:
                 state["work"] = seen[-1]["counters"]
             return {
                 "type": "summary",
-                "op": "utility_raster_%dp_drag" % passes,
+                "op": "utility_%s_%dp_drag" % (MODE, passes),
                 "topology": "utility-%dx%d" % SIZE,
                 "n": passes,
                 "passes": passes,
@@ -851,7 +865,7 @@ try:
                     failures.append("the %s loop did not reach frame %d" % (loop, last))
                 record = {
                     "type": "summary",
-                    "op": "utility_raster_%dp_play_%s" % (passes, loop),
+                    "op": "utility_%s_%dp_play_%s" % (MODE, passes, loop),
                     "topology": "utility-%dx%d" % SIZE,
                     "n": passes,
                     "passes": passes,
@@ -891,8 +905,8 @@ try:
             enable_fps.set(True)
             desired_fps.set(PLAY_FPS)
         for round_index, passes in enumerate(PASSES):
-            gt.section("raster-%dp" % passes)
-            knobs["RasterSamples"].set(passes)
+            gt.section("%s-%dp" % (MODE, passes))
+            knobs[SWEEP_KNOB].set(passes)
             yield ("sleep", SETTLE_MS)
             for _ in range(WARMUPS):
                 yield from edit()
@@ -921,7 +935,7 @@ try:
             if EDITS > 0:
                 record = summary(passes, frames, placement, failures)
                 emit(record)
-                report("NOTE utility raster %d passes at %dx%d: median %s %s ms, p95 %s ms (target %g, stretch %g), "
+                report("NOTE utility " + MODE + " %d passes at %dx%d: median %s %s ms, p95 %s ms (target %g, stretch %g), "
                        "first frame median %s ms, last frame median %s ms, hydra median %s ms, rungs %s, "
                        "device colour %d/%d, fallback %d, downloads %d, pstates %s, placement %s" % (
                            passes, SIZE[0], SIZE[1], record["headline"], record["median_ms"], record["p95_ms"],
@@ -929,12 +943,12 @@ try:
                            record["hydra_median_ms"], ",".join(record["rungs"]) or "-", record["device_color_edits"],
                            len(frames), record["fallback_edits"], record["downloads"], record["pstates"] or "-",
                            placement))
-                check(not failures, "every edit at %d passes brought a Raster viewer frame (%s)" % (passes, "; ".join(failures[:3])))
+                check(not failures, "every edit at %d passes brought a %s viewer frame (%s)" % (passes, MODE.capitalize(), "; ".join(failures[:3])))
             if DRAG_MS > 0 and DRAG_EDITS > 0:
                 yield ("sleep", SETTLE_MS)
                 record = yield from drag(passes)
                 emit(record)
-                report("NOTE utility raster %d passes at %dx%d dragged every %g ms: latency median %s ms, p95 %s ms "
+                report("NOTE utility " + MODE + " %d passes at %dx%d dragged every %g ms: latency median %s ms, p95 %s ms "
                        "(target %g, stretch %g), %s fps (%s viewer frames/s), %d of %d edits unshown, pstates %s" % (
                            passes, SIZE[0], SIZE[1], DRAG_MS, record["median_ms"], record["p95_ms"], TARGET_MS,
                            STRETCH_MS, record["fps"], record["frame_rate"], record["unshown_edits"], record["edits"],
@@ -944,7 +958,7 @@ try:
                 yield ("sleep", SETTLE_MS)
                 loops = yield from play(passes, round_index)
                 for record in loops:
-                    report("NOTE utility raster %d passes at %dx%d played %d frames %s: %s fps, frame interval median %s ms, "
+                    report("NOTE utility " + MODE + " %d passes at %dx%d played %d frames %s: %s fps, frame interval median %s ms, "
                            "p95 %s ms, render median %s ms, p95 %s ms, %d dropped, %d refining frames" % (
                                passes, SIZE[0], SIZE[1], PLAY_FRAMES, record["op"].rsplit("_", 1)[-1], record["fps"],
                                record["median_ms"], record["p95_ms"], record["render_median_ms"], record["render_p95_ms"],

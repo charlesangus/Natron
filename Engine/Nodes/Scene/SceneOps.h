@@ -340,6 +340,18 @@ PXR_NS::SdfLayerRefPtr createStackLayer(const ScenePayload& input,
 std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 
 /**
+ * @brief A digest of what in the payload decides which prims its stage composes and what a prim
+ * pattern or a binding walk reads of them: prim paths and order, specifiers, types, applied
+ * schemas, kinds, activation, instancing, variant selections and material binding properties,
+ * and the stage metadata. Attribute values, transforms included, are left out: two stacks that
+ * differ only in those digest equal. A layer that composes anything from outside itself
+ * (references, payloads, sublayers, inherits, specializes, variant sets), authors a field the
+ * digest does not know or is too large to walk counts by its hash instead. Each layer's part is
+ * remembered by layer and hash. 0 only for the empty payload.
+ **/
+U64 getStructureDigest(const ScenePayload& payload);
+
+/**
  * @brief Every live texture the payload's layers record, those of the stacks they compose from
  * (a grafted material's) included, each layer's once.
  **/

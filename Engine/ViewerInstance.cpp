@@ -4299,6 +4299,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     ViewerParallelRenderArgsSetterPtr& frameArgs = pending->frameArgs;
 
     if (useTLS) {
+        const utilityProfile::Span argsTimed("viewer_frame_args");
         frameArgs = std::make_shared<ViewerParallelRenderArgsSetter>(inArgs.params->time,
                                                                      inArgs.params->view,
                                                                      !isSequentialRender,
@@ -4408,6 +4409,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
             return eViewerRenderRetCodeFail;
         }
 
+        const utilityProfile::Span updateTimed("viewer_update_requests");
         frameArgs->updateNodesRequest(*requestPassData);
     }
 
@@ -4494,6 +4496,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     pending->splitRoi = splitRoi;
 
     if (!inArgs.deepUpstream) {
+        const utilityProfile::Span submitTimed("viewer_submit");
         pending->firstRectSubmitted = true;
         pending->future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[0], requestedComponents, imageDepth, stats, _imp->uiContext, placementBuilder, !pending->driven, &pending->frameContext);
         if (!pending->future && pending->driven) {
@@ -4605,7 +4608,11 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 if (future) {
                     // A playback frame is completed on a pool thread, where wait() is forbidden, once its futures
                     // finished; the fallback worker completes one whose other input it renders itself, and waits.
-                    retCode = future->isFinished() ? future->result() : future->wait();
+                    {
+                        const utilityProfile::Span waitTimed("viewer_frame_wait");
+                        retCode = future->isFinished() ? future->result() : future->wait();
+                    }
+                    const utilityProfile::Span collectTimed("viewer_frame_collect");
                     if (placementBuilder) {
                         const std::unordered_set<const Node*> renderedNodes = frameContext ? frameContext->renderedNodes() : std::unordered_set<const Node*>();
                         placementBuilder->finishGraph(retCode, future->getRegionFallbacks(), frameContext ? &renderedNodes : nullptr);
@@ -4626,6 +4633,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                             if ((found != devicePlanes.end()) && found->second) {
                                 const ViewerHandoffFormat format = (inArgs.params->depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
                                 // Compiled here so that the main thread drawing the root never has to.
+                                const utilityProfile::Span handoffTimed("viewer_handoff_prepare");
                                 const ViewerHandoffResult prepared = _imp->uiContext->prepareHandoff(inArgs.params->displayProcessor, format);
                                 if (prepared) {
                                     deviceColor = found->second;
@@ -6341,6 +6349,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
+    const utilityProfile::Span timed("viewer_update");
     uiContext->makeOpenGLcontextCurrent();
 #ifdef NATRON_HAVE_GPU
     pollCacheReadbacks();
@@ -6387,6 +6396,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     if (params->deviceColor) {
         assert(!params->isPartialRect);
         deviceFrame = true;
+        const utilityProfile::Span presentTimed("viewer_present_device_frame");
         presentDeviceFrame(params, &texture, &deviceDownload);
     }
 #endif

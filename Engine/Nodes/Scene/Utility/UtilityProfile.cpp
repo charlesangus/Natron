@@ -348,6 +348,12 @@ stageName(Stage stage)
         return "converged_wait";
     case Stage::ConvergedStats:
         return "converged_stats";
+    case Stage::PrimSync:
+        return "prim_sync";
+    case Stage::PassExecute:
+        return "pass_execute";
+    case Stage::SceneSnapshot:
+        return "scene_snapshot";
     case Stage::Count:
         break;
     }

@@ -201,6 +201,13 @@ USDRender::~USDRender()
 }
 
 void
+USDRender::quitBackgroundWork(bool blocking)
+{
+    _settingsPrimMenuRefresh.quit(blocking);
+    _settingsWorker.drain(blocking);
+}
+
+void
 USDRender::purgeCaches()
 {
     {
@@ -2166,7 +2173,20 @@ USDRender::prepareRender(double time,
             const utilityProfile::Span camera("setup_camera");
             ++gRenderSetupCameraReads;
             utilityProfile::count(utilityProfile::Counter::RenderSetupCameraRead);
-            if (!readActiveSettings(time, view, eSettingsLoadEverything, &active, error, true) || !readSetupCamera(&active, setup, error)) {
+            bool staged;
+            {
+                const utilityProfile::Span stageTimed("setup_camera_stage");
+                staged = readActiveSettings(time, view, eSettingsLoadEverything, &active, error, true);
+            }
+            if (!staged) {
+                return false;
+            }
+            bool cameraRead;
+            {
+                const utilityProfile::Span frustumTimed("setup_camera_frustum");
+                cameraRead = readSetupCamera(&active, setup, error);
+            }
+            if (!cameraRead) {
                 return false;
             }
             keep();

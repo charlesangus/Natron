@@ -201,6 +201,17 @@ public:
     bool waitIdle(int timeoutMs) const;
 
     /**
+     * @brief Drops the waiting job and, when blocking, waits like waitIdle() for the running one.
+     * The worker keeps running, since a deactivated node may be activated again. False on
+     * timeout. Any thread.
+     **/
+    bool drain(bool blocking,
+               int timeoutMs = kDrainTimeoutMs);
+
+    // Long enough for a job to return, short enough that a node delete never hangs on one.
+    static const int kDrainTimeoutMs = 5000;
+
+    /**
      * @brief Stops every worker and waits, with the Python GIL released, up to timeoutMs for
      * their threads to end. After it, post() drops its job at once. Called at application
      * shutdown, before the statics the jobs read are torn down. False if a thread still runs.
@@ -330,6 +341,13 @@ public:
 
     // The id for an input that a refresh evaluates on another load set than getContext()'s.
     U64 getMappedContextId() const;
+
+    /**
+     * @brief Cancels the running refresh, drops the waiting one and, when blocking, waits for the
+     * running one to return (SceneWorker::drain()). For the node's quitBackgroundWork(), so that
+     * no refresh still walks the graph once the node's effect is torn down. Any thread.
+     **/
+    void quit(bool blocking);
 
     /**
      * @brief Cancels the refresh still running and runs work, which searches on context, on a

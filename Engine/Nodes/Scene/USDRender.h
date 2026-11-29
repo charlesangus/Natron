@@ -118,6 +118,8 @@ public:
 
     virtual ~USDRender();
 
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
+
     virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;

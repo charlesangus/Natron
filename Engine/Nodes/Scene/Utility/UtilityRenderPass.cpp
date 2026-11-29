@@ -661,6 +661,7 @@ void
 UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                             const TfTokenVector& renderTags)
 {
+    const utilityProfile::Scope executeTimed(utilityProfile::Stage::PassExecute);
     const HdRenderPassAovBindingVector& bindings = renderPassState->GetAovBindings();
 
     {
@@ -795,7 +796,12 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
     _renderParam->beginFrameProgress(samplesWanted, progressive);
 
-    const std::shared_ptr<const UtilityScene::Snapshot> snapshot = std::make_shared<UtilityScene::Snapshot>(scene->snapshot());
+    std::shared_ptr<const UtilityScene::Snapshot> snapshot;
+    {
+        const utilityProfile::Scope snapshotTimed(utilityProfile::Stage::SceneSnapshot);
+
+        snapshot = std::make_shared<UtilityScene::Snapshot>(scene->snapshot());
+    }
 
     key.version = snapshot->version;
     _frameKey = key;

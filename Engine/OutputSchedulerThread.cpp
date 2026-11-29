@@ -3501,6 +3501,7 @@ public:
                                                                boost_adaptbx::floating_point::exception_trapping::invalid |
                                                                boost_adaptbx::floating_point::exception_trapping::overflow);
 #endif
+        utilityProfile::writeStamp("viewer_render_thread");
         ///The viewer always uses the scheduler thread to regulate the output rate, @see ViewerInstance::renderViewer_internal
         ///it calls appendToBuffer by itself
         ViewerInstance::ViewerRenderRetCode stat = ViewerInstance::eViewerRenderRetCodeFail;
@@ -3605,6 +3606,7 @@ public:
                 Q_UNUSED(deviceFrame);
             }
 #endif
+            utilityProfile::writeStamp("viewer_frame_produced");
             _args->scheduler->notifyFrameProduced(ret, _args->stats, _args->request->age, strokeMark);
         } else {
             assert( QThread::currentThread() == qApp->thread() );
@@ -3743,6 +3745,7 @@ ViewerCurrentFrameRequestScheduler::threadLoopOnce(const GenericThreadStartArgsP
         return state;
     }
 
+    utilityProfile::writeStamp("viewer_frame_posted");
     requestExecutionOnMainThread(mtArgs);
 
 #ifdef TRACE_CURRENT_FRAME_SCHEDULER
@@ -3759,6 +3762,7 @@ ViewerCurrentFrameRequestScheduler::executeOnMainThread(const GenericThreadExecO
 
     assert(args);
     if (args) {
+        const utilityProfile::Span timed("viewer_process_frame");
         _imp->processProducedFrame(args->stats, args->frames, args->strokeMark);
     }
 }
@@ -3860,6 +3864,7 @@ void
 ViewerCurrentFrameRequestScheduler::renderCurrentFrame(bool enableRenderStats,
                                                        bool canAbort)
 {
+    const utilityProfile::Span timed("viewer_schedule");
     int frame = _imp->viewer->getTimeline()->currentFrame();
     int viewsCount = _imp->viewer->getRenderViewsCount();
     ViewIdx view = viewsCount > 0 ? _imp->viewer->getViewerCurrentView() : ViewIdx(0);
@@ -3902,6 +3907,7 @@ ViewerCurrentFrameRequestScheduler::renderCurrentFrame(bool enableRenderStats,
         bool clearTexture[2] = {false, false};
 
         for (int i = 0; i < 2; ++i) {
+            const utilityProfile::Span argsTimed("viewer_args");
             args[i] = std::make_shared<ViewerArgs>();
             status[i] = _imp->viewer->getRenderViewerArgsAndCheckCache_public( frame, false, view, i, viewerHash, canAbort, rotoPaintNode, stats, args[i].get() );
 

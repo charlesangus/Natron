@@ -51,6 +51,7 @@
 
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -455,6 +456,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
                   HdDirtyBits* dirtyBits,
                   const TfToken& /*reprToken*/)
 {
+    const utilityProfile::Scope syncTimed(utilityProfile::Stage::PrimSync);
     const SdfPath& id = GetId();
     const HdDirtyBits bits = *dirtyBits;
     UtilityRenderParam* param = static_cast<UtilityRenderParam*>(renderParam);

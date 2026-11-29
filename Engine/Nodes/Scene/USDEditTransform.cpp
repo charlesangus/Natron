@@ -209,6 +209,18 @@ USDEditTransform::~USDEditTransform()
     _imp->pivotWorker.stop();
 }
 
+void
+USDEditTransform::quitBackgroundWork(bool blocking)
+{
+    {
+        std::lock_guard<std::mutex> l(_imp->lock);
+        if (_imp->pivotJob) {
+            _imp->pivotJob->cancel();
+        }
+    }
+    _imp->pivotWorker.drain(blocking);
+}
+
 const NodeSpec*
 USDEditTransform::nodeSpec() const
 {

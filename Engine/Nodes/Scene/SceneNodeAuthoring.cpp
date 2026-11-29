@@ -727,6 +727,27 @@ SceneWorker::waitIdle(int timeoutMs) const
     return settled.settled.wait_for(l, std::chrono::milliseconds(timeoutMs), idle);
 }
 
+bool
+SceneWorker::drain(bool blocking,
+                   int timeoutMs)
+{
+    Task dropped;
+    {
+        std::lock_guard<std::mutex> l(_imp->lock);
+        if (_imp->pending) {
+            dropped.swap(_imp->pendingDropped);
+            _imp->pendingRun = Task();
+            _imp->pendingApp.reset();
+            _imp->pending = false;
+        }
+    }
+    _imp->wake.notify_one();
+    callDropped(dropped);
+    notifySettled();
+
+    return !blocking || waitIdle(timeoutMs);
+}
+
 void
 SceneWorker::stop()
 {
@@ -930,6 +951,18 @@ SceneMenuRefresh::getMappedContextId() const
     return _state->mappedId;
 }
 
+void
+SceneMenuRefresh::quit(bool blocking)
+{
+    {
+        std::lock_guard<std::mutex> l(_state->lock);
+        if (_state->current) {
+            _state->current->cancel();
+        }
+    }
+    _state->worker.drain(blocking);
+}
+
 std::shared_ptr<SceneMenuJob>
 SceneMenuRefresh::start(EffectInstance* effect,
                         const SceneEvaluationContext& context,
@@ -1074,6 +1107,8 @@ struct PrimPatternCache::State {
     struct Entry {
         U64 context = 0;
         ScenePayload upstream;
+        // SceneOps::getStructureDigest() of upstream when the caller keyed on it, else 0.
+        U64 structureDigest = 0;
         std::string pattern;
         U64 filterKey = 0;
         SceneLoadSetPtr loadSet;
@@ -1158,7 +1193,8 @@ matchPattern(PrimPatternCache* cache,
              SceneQueryPool::Lease* lease,
              PatternMatches* matches,
              std::string* errorMessage,
-             bool traverseInstanceProxies)
+             bool traverseInstanceProxies,
+             U64 structureDigest)
 {
     *matches = PatternMatches();
     if (traverseInstanceProxies) {
@@ -1179,8 +1215,11 @@ matchPattern(PrimPatternCache* cache,
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         for (std::list<PrimPatternCache::State::Entry>::iterator it = state.entries.begin(); it != state.entries.end(); ++it) {
-            if ((it->pattern != pattern) || (it->filterKey != filterKey) || !it->upstream.isSameStack(upstream)
-                || (it->upstream.getStackHash() != upstream.getStackHash())) {
+            if ((it->pattern != pattern) || (it->filterKey != filterKey)) {
+                continue;
+            }
+            const bool sameStack = it->upstream.isSameStack(upstream) && (it->upstream.getStackHash() == upstream.getStackHash());
+            if (!sameStack && (!structureDigest || (it->structureDigest != structureDigest))) {
                 continue;
             }
             const bool sameLoadSet = it->loadSet ? (context.loadSet && (*it->loadSet == *context.loadSet)) : !context.loadSet;
@@ -1195,6 +1234,7 @@ matchPattern(PrimPatternCache* cache,
             PrimPatternCache::State::Entry entry = *it;
             entry.context = context.id;
             entry.upstream = upstream;
+            entry.structureDigest = structureDigest;
             entry.loadSet = context.loadSet;
             state.entries.erase(it);
             for (std::list<PrimPatternCache::State::Entry>::iterator own = state.entries.begin(); own != state.entries.end(); ++own) {
@@ -1275,6 +1315,7 @@ matchPattern(PrimPatternCache* cache,
     PrimPatternCache::State::Entry entry;
     entry.context = context.id;
     entry.upstream = upstream;
+    entry.structureDigest = structureDigest;
     entry.pattern = pattern;
     entry.filterKey = filterKey;
     entry.loadSet = context.loadSet;
@@ -1533,6 +1574,18 @@ authorTransform(const SceneTransformKnobs& knobs,
 } // authorTransform
 
 namespace {
+    void
+    appendGraftFacts(SceneMaterialGraft* graft)
+    {
+        ContentHasher facts;
+        appendUpstreamMetadata(graft->payload, &facts);
+        facts.appendString(graft->materialPath);
+        facts.appendString(graft->projection.framePrimvar);
+        facts.appendBool(graft->projection.held);
+        facts.appendDouble(graft->projection.holdFrame);
+        graft->factsDigest = facts.finalize();
+    }
+
     bool
     graftMaterial(const ScenePayload& material,
                   const SceneReparentArgs& args,
@@ -1556,6 +1609,24 @@ namespace {
                     rootPaths.push_back(root.sourcePath);
                 }
                 materialContext.reach->add(rootPaths);
+            }
+            ContentHasher graftsHasher;
+            graftsHasher.appendU64(grafts.size());
+            for (const SceneRootGraft& root : grafts) {
+                graftsHasher.appendString(root.sourcePath);
+                graftsHasher.appendString(root.graftedPath);
+            }
+            const U64 graftsKey = graftsHasher.finalize();
+            SceneGraftMemo::FoundMaterial found;
+            if (memo->findMaterial(material, materialContext.loadSet, graftsKey, &found)) {
+                graft->materialPath = found.materialPath;
+                graft->projection.framePrimvar = found.framePrimvar;
+                graft->projection.referencePrimvar = found.referencePrimvar;
+                graft->projection.held = found.held;
+                graft->projection.holdFrame = found.holdFrame;
+                appendGraftFacts(graft);
+
+                return true;
             }
             SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(material, materialContext.loadSet, errorMessage);
             const PXR_NS::UsdStageRefPtr stage = lease.getStage();
@@ -1582,15 +1653,14 @@ namespace {
                     break;
                 }
             }
+            found.materialPath = graft->materialPath;
+            found.framePrimvar = graft->projection.framePrimvar;
+            found.referencePrimvar = graft->projection.referencePrimvar;
+            found.held = graft->projection.held;
+            found.holdFrame = graft->projection.holdFrame;
+            memo->rememberMaterial(material, materialContext.loadSet, graftsKey, found);
         }
-
-        ContentHasher facts;
-        appendUpstreamMetadata(graft->payload, &facts);
-        facts.appendString(graft->materialPath);
-        facts.appendString(graft->projection.framePrimvar);
-        facts.appendBool(graft->projection.held);
-        facts.appendDouble(graft->projection.holdFrame);
-        graft->factsDigest = facts.finalize();
+        appendGraftFacts(graft);
 
         return true;
     }

@@ -33,6 +33,7 @@
 #include <string>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -178,6 +179,31 @@ public:
 
     // How many times reparentRoots() has composed an input to read its roots and links.
     U64 getInputReadCount() const;
+
+    /**
+     * @brief What a material graft found on its input's composed stage: where the first material
+     * landed and the projection fields read on it. The same stack composed on the same load set,
+     * grafted to the same paths (graftsKey), finds the same, so it is remembered per stack.
+     **/
+    struct FoundMaterial {
+        std::string materialPath;
+        std::string framePrimvar;
+        std::string referencePrimvar;
+        bool held = false;
+        double holdFrame = 0.;
+    };
+
+    bool findMaterial(const ScenePayload& material,
+                      const SceneLoadSetPtr& loadSet,
+                      U64 graftsKey,
+                      FoundMaterial* found) const;
+    void rememberMaterial(const ScenePayload& material,
+                          const SceneLoadSetPtr& loadSet,
+                          U64 graftsKey,
+                          const FoundMaterial& found);
+
+    // How many times a graft has searched its input's stage for the material.
+    U64 getMaterialSearchCount() const;
 
     // SceneOps' view of the memoized layers; defined in SceneOps.cpp.
     struct State;

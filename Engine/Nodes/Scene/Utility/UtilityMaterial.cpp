@@ -43,6 +43,7 @@
 #include <pxr/usd/sdr/shaderNode.h>
 
 #include "Engine/Nodes/Scene/USDProject3D.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -631,6 +632,7 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
                       HdRenderParam* renderParam,
                       HdDirtyBits* dirtyBits)
 {
+    const utilityProfile::Scope syncTimed(utilityProfile::Stage::PrimSync);
     if (*dirtyBits & (HdMaterial::DirtyResource | HdMaterial::DirtyParams)) {
         const VtValue resource = sceneDelegate->GetMaterialResource(GetId());
         std::shared_ptr<UtilityMaterialDesc> desc = std::make_shared<UtilityMaterialDesc>();

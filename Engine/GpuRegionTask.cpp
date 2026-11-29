@@ -63,6 +63,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OpenMPThreads.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderStats.h"
@@ -456,6 +457,7 @@ public:
     EffectInstance::RenderRoIRetCode run(std::map<ImageLayerDesc, ImagePtr>* rootPlanes)
     {
         const EffectInstance::RenderRoIRetCode code = runPlanned(rootPlanes);
+        const utilityProfile::Span publishTimed("gpu_region_publish");
         reportIntervals();
         reportTimesByTask();
         // An unfinished frame is shown once and asked for again, never cached as the output of its key.
@@ -486,8 +488,11 @@ private:
         const gpu::HostImportStats importStatsBefore = _runtime.transfer().hostImportStats();
         const gpu::StagedReasonCounts stagedBefore = _runtime.transfer().stagedReasons();
         std::vector<GpuStrip> strips;
-        if (!plan() || !resolveInputs() || !planStrips(&strips) || !allocateDownloadImages(strips)) {
-            return failed();
+        {
+            const utilityProfile::Span planTimed("gpu_region_plan");
+            if (!plan() || !resolveInputs() || !planStrips(&strips) || !allocateDownloadImages(strips)) {
+                return failed();
+            }
         }
         const Clock::time_point begin = Clock::now();
         if (_report) {
@@ -501,20 +506,34 @@ private:
             if (!timeTransfersForProfile(1) || !acquireUploadBuffers()) {
                 return failed();
             }
-            const EffectInstance::RenderRoIRetCode recorded = record();
+            EffectInstance::RenderRoIRetCode recorded;
+            {
+                const utilityProfile::Span recordTimed("gpu_region_record");
+                recorded = record();
+            }
             if (recorded != EffectInstance::eRenderRoIRetCodeOk) {
                 return (recorded == EffectInstance::eRenderRoIRetCodeFailed) ? failed() : recorded;
             }
             if (isAborted()) {
                 return EffectInstance::eRenderRoIRetCodeAborted;
             }
-            if (!submitChain()) {
+            bool submitted;
+            {
+                const utilityProfile::Span submitTimed("gpu_region_submit");
+                submitted = submitChain();
+            }
+            if (!submitted) {
                 return failed();
             }
             if (isAborted()) {
                 return EffectInstance::eRenderRoIRetCodeAborted;
             }
-            if (!finishChain()) {
+            bool chainFinished;
+            {
+                const utilityProfile::Span finishTimed("gpu_region_finish");
+                chainFinished = finishChain();
+            }
+            if (!chainFinished) {
                 return failed();
             }
         } else {
@@ -544,7 +563,12 @@ private:
         if (isAborted()) {
             return EffectInstance::eRenderRoIRetCodeAborted;
         }
-        if (!storeOutputs(rootPlanes)) {
+        bool stored;
+        {
+            const utilityProfile::Span storeTimed("gpu_region_store");
+            stored = storeOutputs(rootPlanes);
+        }
+        if (!stored) {
             return failed();
         }
         noteSuccess();

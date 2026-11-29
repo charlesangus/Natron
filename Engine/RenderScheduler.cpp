@@ -1861,6 +1861,7 @@ RenderScheduler::executeTask(const FramePtr& frame,
     }
 
     const FrameGraph::Task& task = frame->graph.tasks[taskIndex];
+    const utilityProfile::Span timed("scheduler_task", [&task]() { return task.key.node ? task.key.node->getScriptName_mt_safe() : std::string(); });
     EffectInstance::RenderRoIRetCode retCode = EffectInstance::eRenderRoIRetCodeFailed;
     std::map<ImageLayerDesc, ImagePtr> planes;
     std::map<ImageLayerDesc, DeviceImagePtr> deviceLayers;
@@ -2414,6 +2415,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
                                int budget,
                                std::vector<FramePtr>* finished)
 {
+    const utilityProfile::Span timed("scheduler_region");
     const FrameGraph::Task& unit = frame->graph.tasks[taskIndex];
     const int region = taskIndex - frame->regionTasksBegin;
     EffectInstance::RenderRoIRetCode retCode = EffectInstance::eRenderRoIRetCodeFailed;

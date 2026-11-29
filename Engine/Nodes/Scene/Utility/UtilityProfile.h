@@ -77,6 +77,11 @@ enum class Stage : std::size_t {
     // The render loop waiting on the delegate's converge signal, and the stats it reads after each wake.
     ConvergedWait,
     ConvergedStats,
+    // Summed over every thread Hydra syncs the delegate's prims on, so it can exceed the call's wall time.
+    PrimSync,
+    // The render pass's Execute on the calling thread, up to handing the frame to its own thread.
+    PassExecute,
+    SceneSnapshot,
     Count
 };
 

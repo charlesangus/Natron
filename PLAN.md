@@ -708,7 +708,7 @@ future core work has solid ground to build on.
 | M647 | Template Compare Layout | done | M104 | | E12 | F33 | | [M647-template-compare-layout.md](PLAN/MILESTONES/M647-template-compare-layout.md) |
 | M648 | Cycles Live Volume Refresh | done | M554 | | E9 | F1 | | [M648-cycles-live-volume-refresh.md](PLAN/MILESTONES/M648-cycles-live-volume-refresh.md) |
 | M649 | On-Graph Merge Resolution | done | M104, M647 | | E12 | F33 | | [M649-on-graph-merge-resolution.md](PLAN/MILESTONES/M649-on-graph-merge-resolution.md) |
-| M650 | Delegate Preview Surface Refraction | doing | - | bosley-executor | E9 | | | [M650-delegate-preview-surface-refraction.md](PLAN/MILESTONES/M650-delegate-preview-surface-refraction.md) |
+| M650 | Delegate Preview Surface Refraction | doing | - | bosley-executor | E9 | | uat | [M650-delegate-preview-surface-refraction.md](PLAN/MILESTONES/M650-delegate-preview-surface-refraction.md) |
 | M651 | MoonRay Live Volume Refresh | done | M648 | | E9 | F1 | | [M651-moonray-live-volume-refresh.md](PLAN/MILESTONES/M651-moonray-live-volume-refresh.md) |
 | M652 | Cycles Shutter Dirtying Without Emulation | done | M648 | | E9 | F1 | | [M652-cycles-shutter-dirtying-without-emulation.md](PLAN/MILESTONES/M652-cycles-shutter-dirtying-without-emulation.md) |
 | M653 | Pipe Label Placement | todo | M521 |  | E10 |  | | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |

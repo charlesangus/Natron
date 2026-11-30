@@ -25,7 +25,7 @@ Decides how M263 - Expression Interpreter Overhead resolves bare sibling-node na
   - verify: the test builds and prints the timing table, the Python version and a pass or fail for every check and form.
   - size: M
 
-- [ ] M266.P1.T2 — Record the decision and the numbers
+- [x] M266.P1.T2 — Record the decision and the numbers
   - files: .plan/PLAN/MILESTONES/M266-expression-namespace-spike.md
   - approach: Paste the table into `## Decisions`. Apply the rule: keep the shim if it is no slower than referenced-names-only at N=5000 and within 1 µs of it at N=10, and passes every check that referenced-names-only passes; otherwise referenced-names-only is the Python-path mechanism and the native resolver waits for M265 - Native Expression Evaluator. Name the chosen form and cite the rule. Delete the spike source file and its CMake entry in the same change.
   - verify: `## Decisions` names the chosen form with its numbers; the spike source file is gone.
@@ -43,3 +43,4 @@ Decides how M263 - Expression Interpreter Overhead resolves bare sibling-node na
 
   Checklist: every form passes all six checks (helper in `__main__`, builtins, unknown-name NameError text, renamed/deleted sibling not found on the 2nd call — prelude/referenced raise UnboundLocalError, shim raises NameError —, unrelated deletion harmless, listener pass registers the same reads).
   Rule: shim no slower than referenced-names at N=5000 — **no** (1655 vs 375); within 1 µs at N=10 — yes; passes every check — yes. **Chosen form: referenced-names-only** (M263.P2.T3); the native resolver waits for M265 - Native Expression Evaluator. Note for M263: a cached shim (b+) came within ~130 ns of referenced-names at N=5000, but the rule as written compares the uncached shim.
+- 2026-11-30 (PM) — Spike test removed (f8f35daade); the branch has no net change against feature/f12-expression-speed, so there is nothing to merge. Done. M263's Phase 263.2 strike filed to the inbox.

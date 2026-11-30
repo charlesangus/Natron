@@ -33,7 +33,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 413.1: Cleanup and polygon ops
 
-- [ ] M413.P1.T1 — `GeoClean` and `GeoDivide`
+- [x] M413.P1.T1 — `GeoClean` and `GeoDivide`
   - files: `Engine/Nodes/Geometry/GeoClean.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoDivide.{h,cpp,reg.inc}`, `Tests/GeoClean_Test.cpp`, `Tests/GeoDivide_Test.cpp`
   - approach: Follow `GeoDelete`'s structure. Clean: per-option passes over prims and the reverse topology (consistent winding by BFS over shared edges). Divide: convex split and ear-clip triangulation preserving vertex attributes; bricker cuts by axis planes.
   - verify: tests cover each Clean option on crafted defects, and triangulation of a concave L-shape giving n−2 triangles with preserved `uv`.

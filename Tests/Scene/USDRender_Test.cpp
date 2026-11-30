@@ -990,6 +990,28 @@ TEST_F(USDRenderNodeTest, ACameraEditReusesTheSettingsWhileASettingsEditReadsThe
     EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
 }
 
+namespace {
+// The settings worker's debounced reads post main-thread refreshes that may schedule it again, so
+// the counters are only stable once it is idle and a further event pass leaves its read count alone.
+void
+settleSettingsWorker(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+    ASSERT_TRUE(render != nullptr);
+    for (int i = 0; i < 20; ++i) {
+        QCoreApplication::processEvents();
+        const std::uint64_t reads = USDRender::settingsSummaryReadCount();
+        EXPECT_TRUE(render->waitForSettingsReads(10000));
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(render->waitForSettingsReads(10000));
+        if (reads == USDRender::settingsSummaryReadCount()) {
+            return;
+        }
+    }
+}
+} // namespace
+
 // No node between the settings and the render authors the settings scope, so the summary is
 // found without evaluating the scene.
 TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatingTheScene)
@@ -1003,6 +1025,7 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatin
     EXPECT_EQ((double)kWidth, rod.x2);
     EXPECT_EQ((double)kHeight, rod.y2);
 
+    settleSettingsWorker(node);
     const std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
     const std::uint64_t reads = USDRender::settingsSummaryReadCount();
     const std::uint64_t reuses = USDRender::settingsSummaryReuseCount();
@@ -1010,6 +1033,7 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatin
     rod = rodOf(node);
     translate->setValue(-2., ViewSpec::all(), 1);
     rod = rodOf(node);
+    settleSettingsWorker(node);
     EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
     EXPECT_EQ(reads, USDRender::settingsSummaryReadCount());
     EXPECT_LT(reuses, USDRender::settingsSummaryReuseCount());
@@ -1047,15 +1071,18 @@ TEST_F(USDRenderNodeTest, ASettingsScopeWithAFileIsEvaluatedOncePerFrame)
     KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
     ASSERT_TRUE(translate != nullptr);
     (void)rodAt(node, 1.);
+    settleSettingsWorker(node);
 
     std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
     EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
 
+    settleSettingsWorker(node);
     evaluations = USDRender::settingsSummaryEvaluationCount();
     translate->setValue(1., ViewSpec::all(), 0);
     EXPECT_EQ((double)kHeight, rodAt(node, 1.).y2);
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
+    settleSettingsWorker(node);
     EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
 }
 

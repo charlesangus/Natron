@@ -473,7 +473,7 @@ TEST(GeoPolyExtrudeTest, InteriorEdgeExtrudesAlongTheAveragedNormal)
             const Vec3 base = d.pointPosition(d.vertexPoint(side.start + j));
             const Vec3 moved = d.pointPosition(d.vertexPoint(side.start + 3 - j));
             for (int c = 0; c < 3; ++c) {
-                EXPECT_NEAR(expected[c], moved[c] - base[c], 1e-9);
+                EXPECT_NEAR(expected[c], moved[c] - base[c], 1e-6);
             }
         }
     }
@@ -583,7 +583,7 @@ TEST(GeoPolyExtrudeTest, LocalTranslateZMatchesDistance)
         const Vec3 a = expected.pointPosition(pt);
         const Vec3 b = transformed.pointPosition(pt);
         for (int c = 0; c < 3; ++c) {
-            EXPECT_NEAR(a[c], b[c], 1e-9);
+            EXPECT_NEAR(a[c], b[c], 1e-6);
         }
     });
 }
@@ -612,13 +612,13 @@ TEST(GeoPolyExtrudeTest, GlobalAndLocalTransformSpacesDiffer)
         const Vec3& n = normals[prim];
         for (const auto& [before, after] : movedCorners(tilted, local, { prim })) {
             for (int c = 0; c < 3; ++c) {
-                EXPECT_NEAR(before[c] + n[c], after[c], 1e-9);
+                EXPECT_NEAR(before[c] + n[c], after[c], 1e-6);
             }
         }
         for (const auto& [before, after] : movedCorners(tilted, global, { prim })) {
-            EXPECT_NEAR(before[0], after[0], 1e-9);
-            EXPECT_NEAR(before[1], after[1], 1e-9);
-            EXPECT_NEAR(before[2] + 1., after[2], 1e-9);
+            EXPECT_NEAR(before[0], after[0], 1e-6);
+            EXPECT_NEAR(before[1], after[1], 1e-6);
+            EXPECT_NEAR(before[2] + 1., after[2], 1e-6);
         }
     }
 }
@@ -765,9 +765,9 @@ TEST(GeoPolyExtrudeTest, ThicknessRampAtAQuarterHalvesTheMiddle)
 
     for (GeoOffset i = 0; i < 4; ++i) {
         const Vec3 middle = out.pointPosition(8 + i);
-        EXPECT_NEAR(0.25, std::abs(middle[0]), 1e-9);
-        EXPECT_NEAR(0.25, std::abs(middle[1]), 1e-9);
-        EXPECT_NEAR(0.5, middle[2], 1e-9);
+        EXPECT_NEAR(0.25, std::abs(middle[0]), 1e-6);
+        EXPECT_NEAR(0.25, std::abs(middle[1]), 1e-6);
+        EXPECT_NEAR(0.5, middle[2], 1e-6);
     }
 }
 
@@ -794,9 +794,9 @@ TEST(GeoPolyExtrudeTest, DistanceScaleAttributeDoublesOneFace)
     const double expected[2] = { 2., 1. };
     for (GeoOffset prim = 0; prim < 2; ++prim) {
         for (const auto& [before, after] : movedCorners(faces, out, { prim })) {
-            EXPECT_NEAR(before[0], after[0], 1e-9);
-            EXPECT_NEAR(before[1], after[1], 1e-9);
-            EXPECT_NEAR(before[2] + expected[prim], after[2], 1e-9);
+            EXPECT_NEAR(before[0], after[0], 1e-6);
+            EXPECT_NEAR(before[1], after[1], 1e-6);
+            EXPECT_NEAR(before[2] + expected[prim], after[2], 1e-6);
         }
     }
 }

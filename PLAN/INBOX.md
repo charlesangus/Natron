@@ -25,3 +25,9 @@ M266 - Expression Namespace Spike chose **referenced-names-only** by its rule (u
 - from: bosley-executor
 
 Not a flake: a real re-entrant deadlock in main's USDRender. PR #417's debug ctest timed out in `USDRenderNodeTest.MetadataNamesInstancerPrototypesAndSkipsGuides` (passed on retry). The watchdog stack (run 46375451191, job 141706420696) shows the main thread blocked forever in `std::mutex::lock` inside `USDRender::clearSpecAovs()`, reached as: `USDRender::specAovs()` (holds the spec-AOV mutex) → `EffectInstance::getHash()` → `Node::getContentHash()` → `refreshDirtyHashes()` → `recomputeHashIfDirty()` → `USDRender::onNodeHashChanged()` → `clearSpecAovs()` → lock the same non-recursive mutex. Path: `Node::connectInput` → `refreshAllInputRelatedData` → `registerProducedLayers` → `getComponentsNeededAndProduced`. It only fires when the node hash is dirty at the moment specAovs reads it, hence intermittent; the GUI can hit it the same way (connecting an input to a USDRender) and hang. Fix: read the hash before taking the lock (or invalidate without locking from the hash callback, e.g. a generation counter), and add a regression test that connects an input while the hash is dirty. Small bug-fix milestone under the render/USD epic; also the "USDRenderNodeTest segfault in the legacy leg" noted in M423's Decisions (2026-11-20) may be related.
+
+### 2026-11-30 — change-request — Natron Utility CPU path-tracing is very slow in debug builds
+- refs: M650
+- from: bosley-executor
+
+USDRenderUtilityPreviewRefractionTest renders 32×32 at 64 samples (ray depth 4, refraction depth 4) on the CPU Utility delegate and takes ~60-75 s per render in the debug PR CI build (watchdog shows the time in the wavefront workers' utilityShadeSurface). That's ~1 ms per sample path — worth profiling (debug asserts in hot loops? per-sample allocations?) and, if justified, making the CPU shade path cheaper; the M650 tests were split into one suite each as a stopgap.

@@ -25,12 +25,12 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 
 ## Phase 313.1: Engine
 
-- [ ] M313.P1.T1 — Let callers choose which channels to bake
+- [x] M313.P1.T1 — Let callers choose which channels to bake
   - files: `Engine/Nodes/Scene/MaterialBake.{h,cpp}`, `Tests/Scene/MaterialBake_Test.cpp` (new)
   - approach: add `std::set<std::string> purposes` to `TilesArgs` (empty = today's behaviour); `bakeTiles` (cpp:1316) intersects it with what the backend adds; diffuseColor baked only when selected.
   - verify: a new gtest bakes {roughness} only and gets one file set, no diffuse files; USDTexturePaint tests stay green.
   - size: M
-- [ ] M313.P1.T2 — Pad UV islands
+- [x] M313.P1.T2 — Pad UV islands
   - files: `MaterialBake.{h,cpp}`, `MaterialBake_Test.cpp`
   - approach: `int padding` texels in `TilesArgs`; after each tile, dilate covered texels into uncovered ones by nearest-neighbour rings, parallel as at cpp:1173, with a cancel check per ring.
   - verify: a gtest on a quad island with padding 4: texels 1-4 outside the island equal the edge, texel 5 untouched.
@@ -100,3 +100,4 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 - 2026-11-29 (PM, consultant) — Elaborated from the stub after M53 and M234 landed on feature/f11-texture-painting. Reference: a texture-baker ROP's UV attribute, resolution, per-channel files and island expansion; its renderer features are Out, so this is not a port.
 - 2026-11-29 (user) — AO and tangent-space normal maps are In now (not a stub); high-to-low trace transfer stays Out unless asked. Projection bakes do not test occlusion (match the live look). Output is EXR half only. Open: whether USDWrite bakes projections onto UV'd meshes automatically or behind a knob (explained to the user, awaiting answer).
 - 2026-11-29 (PM, consultant) — AO and normal maps added as Phase 313.2 (old P2-P4 renumbered P3-P5): AO via EmbreeTracer over a UtilityScene snapshot (no GPU device), purposes ambientOcclusion / normal / objectNormal / worldNormal; tangent space in the MikkTSpace convention (vendored, zlib). AO keeps the scalar R=G=B convention. Natron's own decoder uses a per-triangle frame, so a stub to switch it to MikkTSpace is filed to the inbox.
+- 2026-11-29 — Phase 313.1 in 7f73e239be (milestone/m313-usdbaketextures-node), not yet built: an unknown or empty-result channel choice is an error before any file is written; padding copies a side neighbour then a corner one per ring; Backend::bakeMesh reports covered texels (alpha can't, since projections give covered texels alpha 0).

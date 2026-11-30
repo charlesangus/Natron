@@ -13,12 +13,14 @@ Checks:
     but writes no image), frame 1 is rendered through a Write three times:
       base:  the material's defaults, <renderer>-base-render.png;
       dense: Density 4, <renderer>-dense-render.png;
-      red:   Density 4, Color (1, 0.1, 0.1) and Absorption Color white, <renderer>-red-render.png.
+      red:   Density 4, Color (1, 0.1, 0.1) and Absorption Color black, <renderer>-red-render.png.
     The volume's region of the base render (alpha for a transparent background, else colour
     difference from the border colour, as Cycles' opaque dome-lit frame needs) must cover at
     least 0.5% of the pixels. Over that region the dense render's mean colour must differ from the
     base one, and the red render's red-minus-blue from the dense one's, by at least
-    MIN_CHANGE / 255. The viewer is shot on the red look as usd-volume-material-<renderer>.png.
+    MIN_CHANGE / 255; the red render's mean red must also exceed its mean green and mean blue by
+    at least MIN_CHANGE / 255. The viewer is shot on the red look as
+    usd-volume-material-<renderer>.png.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -363,7 +365,10 @@ try:
             dense = render_frame(name + "-dense")
             check(dense is not None, "%s: the dense look wrote an image" % name)
 
-            set_look(4.0, (1.0, 0.1, 0.1), (1.0, 1.0, 1.0))
+            # A black Absorption Color absorbs what Color does not scatter, so Color is the
+            # medium's albedo. A white one absorbs nothing: every channel then scatters all its
+            # light, red just more densely, and against the bright dome the volume transmits cyan.
+            set_look(4.0, (1.0, 0.1, 0.1), (0.0, 0.0, 0.0))
             yield ("sleep", SETTLE_MS)
             red = render_frame(name + "-red")
             check(red is not None, "%s: the red look wrote an image" % name)
@@ -380,6 +385,8 @@ try:
                 change = abs((tinted[0] - tinted[2]) - (plain[0] - plain[2]))
                 report("NOTE %s: red mean %r" % (name, tinted))
                 check(change >= MIN_CHANGE, "%s: a red Color changes the volume's red against its blue (%.1f / 255)" % (name, change))
+                excess = tinted[0] - max(tinted[1], tinted[2])
+                check(excess >= MIN_CHANGE, "%s: the red look is red, its red above its green and blue (%.1f / 255)" % (name, excess))
             if red is not None:
                 yield from show_and_shoot("usd-volume-material-" + name)
 

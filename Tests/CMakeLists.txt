@@ -68,6 +68,7 @@ set(Tests_SOURCES
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
+    GeoAttribPromote_Test.cpp
     GeoAttribute_Test.cpp
     GeoBench_Test.cpp
     GeoCopyToPoints_Test.cpp

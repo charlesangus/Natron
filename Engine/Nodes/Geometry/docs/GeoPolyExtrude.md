@@ -72,6 +72,20 @@ Each division row gets an even share of the transform: translation, rotation and
 - **Front Group**, **Back Group** and **Side Group** put the front, back and side polygons in primitive groups. **Front Boundary Group** and **Back Boundary Group** put the edges where the sides meet the front and the original geometry in edge groups. With **Preserve Groups** off, an output group that already exists is emptied first.
 - **Copy Edge Groups** adds the new front edges and side row edges to the edge groups of the edges they copy. **Copy Point Groups** adds the new points to the groups of the points they copy. **Copy Primitive Groups** adds the back and side polygons to the groups of the polygon they come from.
 
+## Normals
+
+With **Add Vertex Normals** on, the output gets a vertex normal `N` on every polygon, replacing any other `N`. Polygons around a point share a normal unless they meet at more than **Cusp Angle** degrees. **Cusp All Front Boundary Edges** and **Cusp All Back Boundary Edges** make the edges between the sides and the front, and between the sides and the original geometry, hard whatever the angle, so a box face extruded with a cusp angle of 60 keeps flat sides.
+
+## Side texture coordinates
+
+When the Source has a vertex `uv` and **Generate Unwrapped Texture Coordinates for Sides** is on, the side polygons get new `uv` values; without a vertex `uv` the sides get none. Boundary edges that meet end to start form one loop, and U runs along it by cumulative edge length.
+
+- **Rectangular**: U is the distance along the loop, V the distance along the extrusion from the back.
+- **Unit Square**: every side polygon spans 0 to 1 in U and V. **Scaling** has no effect.
+- **Proportional**: like Rectangular, but with U and V normalised by the same factor under Fit Unit Square.
+
+**Scaling** **Match 3D Scale** makes texture lengths equal lengths in space. **Fit Unit Square** fits each loop's sides into 0 to 1: Rectangular scales U and V separately, Proportional scales both by the longer of the two. **Match Incident UV Scale** scales U and V alike so the loop's U length equals the length of the same edges in the polygons' own texture space; without such polygons it matches 3D scale.
+
 Original points that no polygon uses any more are deleted. Element numbers of deleted elements stay free, and elements are visited in element number order.
 
 ## Controls
@@ -80,4 +94,3 @@ Original points that no polygon uses any more are deleted. Element numbers of de
 - **Divide Into**, **Split Group** and **Split Group Name** gather the polygons or edges into fronts.
 - **Distance**, **Inset**, **Twist**, **Divisions** and **Extrusion Mode** shape the extrusion; the Transform page transforms the front.
 - **Spine Shape** and the Spine page shape the path the rows follow; the Local Control page shapes the thickness and twist along the spine and reads per-front attributes.
-- **Add Vertex Normals** with its cusp controls, and **Generate Unwrapped Texture Coordinates for Sides** with **Style** and **Scaling**, are present but currently have no effect.

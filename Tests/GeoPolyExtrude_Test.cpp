@@ -373,6 +373,7 @@ TEST(GeoPolyExtrudeTest, TextureCoordinatesAndPrimitiveGroupsCarryOver)
     GeoPolyExtrudeParams p;
     p.distance = 1.;
     p.copyPrimitiveGroups = true;
+    p.generateSideUVs = false;
     const GeoDetail d = run(g, p);
     ASSERT_EQ(5, d.primitiveCount());
     EXPECT_EQ(std::vector<GeoOffset>({ 0, 1, 2, 3, 4 }), groupMembers(d, "tagged"));
@@ -798,4 +799,109 @@ TEST(GeoPolyExtrudeTest, DistanceScaleAttributeDoublesOneFace)
             EXPECT_NEAR(before[2] + expected[prim], after[2], 1e-9);
         }
     }
+}
+
+TEST(GeoPolyExtrudeTest, CuspedSideNormalsStayFlat)
+{
+    const GeoDetail cube = unitCube();
+    GeoPolyExtrudeParams p;
+    p.group = "";
+    p.distance = 0.5;
+    p.addVertexNormals = true;
+    p.cuspAngle = 60.;
+    GeoDetail input;
+    {
+        GeoDetailBuilder builder(cube);
+        builder.addGroup(eGeoAttribClassPrimitive, "top").add(topFace(cube));
+        input = builder.finish();
+    }
+    p.group = "top";
+    const GeoDetail d = run(input, p);
+
+    const GeoAttribute* n = d.findAttribute(eGeoAttribClassVertex, "N");
+    ASSERT_TRUE(n != nullptr);
+    int sides = 0;
+    d.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (prim < 6) {
+            return;
+        }
+        ++sides;
+        const std::array<double, 3> face = unitVector(geoExtrudeNewellNormal(d, prim));
+        const GeoVertexRange range = d.primitiveVertices(prim);
+        for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(face[std::size_t(c)], n->get<float>(std::size_t(v), c), 1e-5);
+            }
+        }
+    });
+    EXPECT_EQ(4, sides);
+}
+
+TEST(GeoPolyExtrudeTest, UnitSquareSideUVsSpanZeroToOne)
+{
+    GeoPolyExtrudeParams p;
+    p.distance = 3.;
+    p.uvStyle = eGeoPolyExtrudeUVStyleUnitSquare;
+    const GeoDetail d = run(grid(1, 2), p);
+    ASSERT_EQ(5, d.primitiveCount());
+
+    const GeoAttribute* uv = d.findAttribute(eGeoAttribClassVertex, "uv");
+    ASSERT_TRUE(uv != nullptr);
+    for (GeoOffset side = 1; side <= 4; ++side) {
+        const GeoVertexRange range = d.primitiveVertices(side);
+        double lo[2] = { 1e30, 1e30 };
+        double hi[2] = { -1e30, -1e30 };
+        for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
+            for (int c = 0; c < 2; ++c) {
+                const double value = uv->get<float>(std::size_t(v), c);
+                lo[c] = std::min(lo[c], value);
+                hi[c] = std::max(hi[c], value);
+            }
+        }
+        for (int c = 0; c < 2; ++c) {
+            EXPECT_NEAR(0., lo[c], 1e-6);
+            EXPECT_NEAR(1., hi[c], 1e-6);
+        }
+    }
+}
+
+TEST(GeoPolyExtrudeTest, Match3DSideUVLengthsEqualEdgeLengths)
+{
+    GeoPolyExtrudeParams p;
+    p.distance = 3.;
+    p.uvStyle = eGeoPolyExtrudeUVStyleRectangular;
+    p.uvScaling = eGeoPolyExtrudeUVScalingMatch3D;
+    const GeoDetail d = run(grid(1, 2), p);
+    ASSERT_EQ(5, d.primitiveCount());
+
+    const GeoAttribute* uv = d.findAttribute(eGeoAttribClassVertex, "uv");
+    ASSERT_TRUE(uv != nullptr);
+    const auto distance = [&](GeoOffset a, GeoOffset b) {
+        const std::array<double, 3> pa = d.pointPosition(d.vertexPoint(a));
+        const std::array<double, 3> pb = d.pointPosition(d.vertexPoint(b));
+
+        return std::sqrt((pa[0] - pb[0]) * (pa[0] - pb[0]) + (pa[1] - pb[1]) * (pa[1] - pb[1]) + (pa[2] - pb[2]) * (pa[2] - pb[2]));
+    };
+    for (GeoOffset side = 1; side <= 4; ++side) {
+        const GeoOffset first = d.primitiveVertices(side).start;
+        const double du = uv->get<float>(std::size_t(first + 1), 0) - uv->get<float>(std::size_t(first), 0);
+        const double dv = uv->get<float>(std::size_t(first + 3), 1) - uv->get<float>(std::size_t(first), 1);
+        EXPECT_NEAR(distance(first, first + 1), std::abs(du), 1e-5);
+        EXPECT_NEAR(distance(first, first + 3), std::abs(dv), 1e-5);
+    }
+}
+
+TEST(GeoPolyExtrudeTest, NoInputUVMeansNoSideUVs)
+{
+    GeoDetail input;
+    {
+        GeoDetailBuilder builder(grid(1, 1));
+        builder.removeAttribute(eGeoAttribClassVertex, "uv");
+        input = builder.finish();
+    }
+    GeoPolyExtrudeParams p;
+    p.distance = 1.;
+    const GeoDetail d = run(input, p);
+    ASSERT_EQ(5, d.primitiveCount());
+    EXPECT_TRUE(d.findAttribute(eGeoAttribClassVertex, "uv") == nullptr);
 }

@@ -350,6 +350,9 @@ struct VertexSource {
     GeoOffset from = GeoIndexMap::kInvalidOffset;
     GeoOffset to = GeoIndexMap::kInvalidOffset;
     double t = 0.;
+    bool hasUV = false;
+    double u = 0.;
+    double v = 0.;
 };
 
 enum NewPrimKindEnum {
@@ -376,6 +379,87 @@ vertexOfPoint(const GeoDetail& detail,
     }
 
     return GeoIndexMap::kInvalidOffset;
+}
+
+/** @brief Where a boundary edge sits along its loop, and the loop's lengths. */
+struct EdgeLoopLengths {
+    std::vector<double> start;
+    std::vector<double> end;
+    std::vector<std::size_t> loop;
+    std::vector<double> loopLength;
+    // Length of the loop in the incident polygons' texture space, zero when unknown.
+    std::vector<double> loopIncidentUV;
+};
+
+/**
+ * @brief Chains the boundary edges that meet end to start into loops and measures each edge's
+ * start and end along its loop on the original geometry. Edges are visited in the order given,
+ * with open runs starting at their first edge.
+ **/
+EdgeLoopLengths
+measureBoundaryLoops(const GeoDetail& input,
+                     const std::vector<GeoExtrudeBoundaryEdge>& boundary,
+                     const GeoAttribute* uv)
+{
+    const std::size_t count = boundary.size();
+    EdgeLoopLengths out;
+    out.start.assign(count, 0.);
+    out.end.assign(count, 0.);
+    out.loop.assign(count, 0);
+
+    std::map<GeoOffset, std::size_t> startingAt;
+    std::set<GeoOffset> endingAt;
+    for (std::size_t b = 0; b < count; ++b) {
+        startingAt.emplace(boundary[b].from, b);
+        endingAt.insert(boundary[b].to);
+    }
+    const auto uvDistance = [&](const GeoExtrudeBoundaryEdge& e) {
+        if (!uv || e.fromVertex == GeoIndexMap::kInvalidOffset || e.toVertex == GeoIndexMap::kInvalidOffset) {
+            return 0.;
+        }
+        std::vector<double> a(std::size_t(uv->desc().tupleSize));
+        std::vector<double> b(a.size());
+        geoReadNumeric(*uv, std::size_t(e.fromVertex), a);
+        geoReadNumeric(*uv, std::size_t(e.toVertex), b);
+
+        return std::hypot(b[0] - a[0], b[1] - a[1]);
+    };
+
+    std::vector<char> visited(count, 0);
+    const auto walk = [&](std::size_t first) {
+        const std::size_t id = out.loopLength.size();
+        double length = 0.;
+        double incident = 0.;
+        std::size_t b = first;
+        while (!visited[b]) {
+            visited[b] = 1;
+            const GeoExtrudeBoundaryEdge& e = boundary[b];
+            out.loop[b] = id;
+            out.start[b] = length;
+            length += std::sqrt(dot(sub(input.pointPosition(e.to), input.pointPosition(e.from)), sub(input.pointPosition(e.to), input.pointPosition(e.from))));
+            out.end[b] = length;
+            incident += uvDistance(e);
+            const auto next = startingAt.find(e.to);
+            if (next == startingAt.end()) {
+                break;
+            }
+            b = next->second;
+        }
+        out.loopLength.push_back(length);
+        out.loopIncidentUV.push_back(incident);
+    };
+    for (std::size_t b = 0; b < count; ++b) {
+        if (!visited[b] && !endingAt.count(boundary[b].from)) {
+            walk(b);
+        }
+    }
+    for (std::size_t b = 0; b < count; ++b) {
+        if (!visited[b]) {
+            walk(b);
+        }
+    }
+
+    return out;
 }
 
 // Rows can sit far apart along a tight bend; carrying the axes through smaller steps keeps
@@ -874,6 +958,17 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
         return plan.firstRowPoint[i] + GeoOffset(row - 1);
     };
 
+    const auto pointPositionOf = [&](GeoOffset point) {
+        return point >= firstNewPoint ? newPointPosition[std::size_t(point - firstNewPoint)] : input.pointPosition(point);
+    };
+    const GeoAttribute* sideUVAttribute = nullptr;
+    if (params.outputSide && params.generateSideUVs) {
+        const GeoAttribute* uv = input.findAttribute(eGeoAttribClassVertex, "uv");
+        if (uv && geoIsNumeric(*uv) && uv->desc().tupleSize >= 2) {
+            sideUVAttribute = uv;
+        }
+    }
+
     std::map<GeoEdge, std::vector<GeoOffset>> edgeFaces;
     if (params.outputSide && input.attributeCount(eGeoAttribClassVertex) > 0) {
         geoForEachEdge(input, [&](const GeoEdge& edge, GeoOffset prim) {
@@ -927,7 +1022,34 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
                 }
             }
         }
+        EdgeLoopLengths loops;
+        std::vector<std::vector<double>> rowDistance;
+        std::vector<double> loopExtrusion;
+        if (sideUVAttribute && params.outputSide) {
+            loops = measureBoundaryLoops(input, front.boundary, sideUVAttribute);
+            loopExtrusion.assign(loops.loopLength.size(), 0.);
+            rowDistance.resize(front.boundary.size());
+            for (std::size_t b = 0; b < front.boundary.size(); ++b) {
+                const GeoExtrudeBoundaryEdge& be = front.boundary[b];
+                std::vector<double>& cumulative = rowDistance[b];
+                cumulative.assign(std::size_t(divisions) + 1, 0.);
+                Vec3 previousFrom = pointPositionOf(rowPoint(f, be.from, 0));
+                Vec3 previousTo = pointPositionOf(rowPoint(f, be.to, 0));
+                for (int row = 1; row <= divisions; ++row) {
+                    const Vec3 currentFrom = pointPositionOf(rowPoint(f, be.from, row));
+                    const Vec3 currentTo = pointPositionOf(rowPoint(f, be.to, row));
+                    const Vec3 stepFrom = sub(currentFrom, previousFrom);
+                    const Vec3 stepTo = sub(currentTo, previousTo);
+                    cumulative[std::size_t(row)] = cumulative[std::size_t(row - 1)] + 0.5 * (std::sqrt(dot(stepFrom, stepFrom)) + std::sqrt(dot(stepTo, stepTo)));
+                    previousFrom = currentFrom;
+                    previousTo = currentTo;
+                }
+                loopExtrusion[loops.loop[b]] = std::max(loopExtrusion[loops.loop[b]], cumulative.back());
+            }
+        }
+        std::size_t boundaryIndex = 0;
         for (const GeoExtrudeBoundaryEdge& be : front.boundary) {
+            const std::size_t b = boundaryIndex++;
             if (buildFront) {
                 frontBoundaryEdges.emplace_back(rowPoint(f, be.from, divisions), rowPoint(f, be.to, divisions));
             }
@@ -952,6 +1074,47 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
                 newVertexSources.push_back({ baseTo, be.toVertex, t0 });
                 newVertexSources.push_back({ baseTo, be.toVertex, t1 });
                 newVertexSources.push_back({ baseFrom, be.fromVertex, t1 });
+                if (sideUVAttribute) {
+                    const std::size_t loop = loops.loop[b];
+                    const double v0 = rowDistance[b][std::size_t(row)];
+                    const double v1 = rowDistance[b][std::size_t(row + 1)];
+                    double u0 = loops.start[b];
+                    double u1 = loops.end[b];
+                    double w0 = v0;
+                    double w1 = v1;
+                    const double loopLength = loops.loopLength[loop];
+                    const double extrusionLength = loopExtrusion[loop];
+                    if (params.uvStyle == eGeoPolyExtrudeUVStyleUnitSquare) {
+                        u0 = 0.;
+                        u1 = 1.;
+                        w0 = 0.;
+                        w1 = 1.;
+                    } else {
+                        double scaleU = 1.;
+                        double scaleV = 1.;
+                        if (params.uvScaling == eGeoPolyExtrudeUVScalingFitUnitSquare) {
+                            scaleU = loopLength > 0. ? 1. / loopLength : 1.;
+                            scaleV = extrusionLength > 0. ? 1. / extrusionLength : 1.;
+                            if (params.uvStyle == eGeoPolyExtrudeUVStyleProportional) {
+                                scaleU = scaleV = 1. / std::max({ loopLength, extrusionLength, std::numeric_limits<double>::min() });
+                            }
+                        } else if (params.uvScaling == eGeoPolyExtrudeUVScalingMatchIncident && loopLength > 0. && loops.loopIncidentUV[loop] > 0.) {
+                            scaleU = scaleV = loops.loopIncidentUV[loop] / loopLength;
+                        }
+                        u0 *= scaleU;
+                        u1 *= scaleU;
+                        w0 *= scaleV;
+                        w1 *= scaleV;
+                    }
+                    const double us[4] = { u0, u1, u1, u0 };
+                    const double vs[4] = { w0, w0, w1, w1 };
+                    for (std::size_t k = 0; k < 4; ++k) {
+                        VertexSource& vs4 = newVertexSources[newVertexSources.size() - 4 + k];
+                        vs4.hasUV = true;
+                        vs4.u = us[k];
+                        vs4.v = vs[k];
+                    }
+                }
             }
         }
     }
@@ -968,6 +1131,7 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
             const GeoAttribute& source = input.attribute(eGeoAttribClassVertex, a);
             vertexAttributes.emplace_back(&source, builder.attributeForWriting(eGeoAttribClassVertex, source.name()));
         }
+        GeoAttribute* uvDestination = sideUVAttribute ? builder.attributeForWriting(eGeoAttribClassVertex, "uv") : nullptr;
         std::size_t vertexIndex = 0;
         for (std::size_t k = 0; k < newPrims.size(); ++k) {
             const GeoOffset prim = firstNewPrim + GeoOffset(k);
@@ -988,6 +1152,13 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
                         const double weights[2] = { 1. - vs.t, vs.t };
                         geoBlendElement(*destination, v, *source, offsets, weights);
                     }
+                }
+                if (vs.hasUV) {
+                    std::vector<double> value(std::size_t(uvDestination->desc().tupleSize));
+                    geoReadNumeric(*uvDestination, v, value);
+                    value[0] = vs.u;
+                    value[1] = vs.v;
+                    geoWriteNumeric(*uvDestination, v, value);
                 }
             }
         }
@@ -1115,6 +1286,23 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
         builder.deletePrimitives(frontPrims);
     }
     builder.deletePoints(unusedCandidates, eGeoPointDeleteKeepReferenced);
+
+    if (params.addVertexNormals) {
+        std::set<GeoEdge> hardEdges;
+        if (params.cuspAllFrontBoundaryEdges) {
+            hardEdges.insert(frontBoundaryEdges.begin(), frontBoundaryEdges.end());
+        }
+        if (params.cuspAllBackBoundaryEdges) {
+            hardEdges.insert(backBoundaryEdges.begin(), backBoundaryEdges.end());
+        }
+        GeoNormalsParams normals;
+        normals.target = eGeoNormalsTargetVertices;
+        normals.weighting = eGeoNormalsWeightingArea;
+        normals.cuspAngleDegrees = params.cuspAngle;
+        normals.hardEdges = &hardEdges;
+
+        return GeoNormals::computeNormals(builder, normals, error);
+    }
 
     return true;
 }

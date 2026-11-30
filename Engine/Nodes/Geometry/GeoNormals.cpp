@@ -173,6 +173,35 @@ private:
     std::vector<Vec3> _unitNormals;
 };
 
+// The points before and after @p vertex around its polygon.
+std::array<GeoOffset, 2>
+cornerNeighbours(const GeoDetail& detail,
+                 GeoOffset vertex)
+{
+    const GeoOffset prim = detail.vertexPrimitive(vertex);
+    const GeoVertexRange range = detail.primitiveVertices(prim);
+    const GeoOffset i = vertex - range.start;
+
+    return { detail.vertexPoint(range.start + (i + range.count - 1) % range.count),
+             detail.vertexPoint(range.start + (i + 1) % range.count) };
+}
+
+// True when two polygons at @p point have an edge from it in common that is in @p hard.
+bool
+sharesHardEdge(const std::set<GeoEdge>& hard,
+               GeoOffset point,
+               const std::array<GeoOffset, 2>& a,
+               const std::array<GeoOffset, 2>& b)
+{
+    for (const GeoOffset x : a) {
+        if ((x == b[0] || x == b[1]) && hard.count(GeoEdge(point, x))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 GeoAttributeDesc
 normalDesc()
 {
@@ -300,13 +329,18 @@ GeoNormals::computeNormals(GeoDetailBuilder& builder,
             const GeoVertexRange range = detail.primitiveVertices(prim);
             for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
                 Vec3 sum { 0., 0., 0. };
-                for (GeoOffset w : reverse->pointVertices(detail.vertexPoint(v))) {
+                const GeoOffset point = detail.vertexPoint(v);
+                const std::array<GeoOffset, 2> ownNeighbours = cornerNeighbours(detail, v);
+                for (GeoOffset w : reverse->pointVertices(point)) {
                     const GeoOffset other = detail.vertexPrimitive(w);
                     if (!faces.contributes(other)) {
                         continue;
                     }
                     // A small tolerance keeps faces exactly at the cusp angle smooth.
                     if (other != prim && dot(own, faces.unitNormal(other)) < cosCusp - 1e-9) {
+                        continue;
+                    }
+                    if (other != prim && params.hardEdges && sharesHardEdge(*params.hardEdges, point, ownNeighbours, cornerNeighbours(detail, w))) {
                         continue;
                     }
                     const Vec3 c = faces.contribution(w);

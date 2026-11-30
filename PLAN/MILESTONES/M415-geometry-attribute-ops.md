@@ -47,17 +47,17 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 415.2: Nodes
 
-- [ ] M415.P2.T1 — `GeoAttribTransfer` and `GeoRay`
+- [x] M415.P2.T1 — `GeoAttribTransfer` and `GeoRay`
   - files: `Engine/Nodes/Geometry/GeoAttribTransfer.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoRay.{h,cpp,reg.inc}`, `Tests/GeoAttribTransfer_Test.cpp`, `Tests/GeoRay_Test.cpp`
   - approach: Follow the SOPs' knob sets. Transfer by point tree for points, BVH for prims/vertices, with threshold, blend width and kernel falloff. Ray by direction, `N` or minimum distance, writing `hitprim`, `hitu/v`, `dist`.
   - verify: tests: `Cd` transferred from a coloured plane onto a grid above it within distance; ray-projecting a grid onto a sphere puts every point on its surface.
   - size: M
-- [ ] M415.P2.T2 — `GeoAttribNoise`, `GeoAttribBlur`, `GeoAttribRandomize`
+- [x] M415.P2.T2 — `GeoAttribNoise`, `GeoAttribBlur`, `GeoAttribRandomize`
   - files: `Engine/Nodes/Geometry/GeoAttribNoise.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoAttribBlur.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoAttribRandomize.{h,cpp,reg.inc}`, `Tests/GeoAttribOps_Test.cpp`
   - approach: Page-batched loops over the chosen attribute class; blur over connectivity (reverse topology) or proximity (point tree); randomize seeded from `id` when present for stability across topology changes.
   - verify: `GeoAttribOps_Test`: noise is deterministic per seed and changes with offset; blur of a delta spreads symmetrically and conserves the sum in connectivity mode; randomized directions are unit length.
   - size: M
-- [ ] M415.P2.T3 — `GeoMeasure`, `GeoConnectivity`, `GeoSort`
+- [x] M415.P2.T3 — `GeoMeasure`, `GeoConnectivity`, `GeoSort`
   - files: `Engine/Nodes/Geometry/GeoMeasure.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoConnectivity.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoSort.{h,cpp,reg.inc}`, `Tests/GeoMeasure_Test.cpp`
   - approach: Measure area/perimeter/volume (divergence theorem), curvature (cotangent Laplacian), gradient; Connectivity wraps the shared helper; Sort reorders by building a permuted detail through `GeoDetailBuilder`.
   - verify: `GeoMeasure_Test`: unit-cube area 6 and volume 1; sphere curvature ≈ 1/r; three merged boxes get classes 0–2; sorting by `P.x` orders points ascending.
@@ -79,5 +79,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-11-12 — **Adds `intersect`, `minpos`, `xyzdist`, `primuv` wrangle builtins (user).**
 
 - 2026-11-30 — `intersect` and `xyzdist`'s prim/uv outputs need by-reference output arguments, which the kernel language lacked; split into M415.P1.T2 (PM). `GeoDetail::bvh()` is cached beside the point tree. No GPU flag exists on builtins yet, so M408 - Kernel Language GPU Backend marks them when it adds one.
+
+- 2026-11-30 — Phase 1 build: `GeoBVHTest` and `KernelParserTest` failures were test expectations (float32 point storage vs double reference corners; an untyped `@dir` defaulting to float), fixed in the tests (PM, via fixer). Node choices (implementers): AttribTransfer is serial for thread-count independence; AttribBlur's connectivity mode conserves the sum with symmetric weights over max weighted degree; the Connectivity node's class is `GeoConnectivityNode` (id `GeoConnectivity`); GeoSort returns a new detail rebuilt from an empty builder; shared helpers live in `GeoAttribOpsCommon`.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

@@ -256,8 +256,9 @@ reduceNumeric(const GeoAttribute& src,
 {
     const std::size_t n = sources.size();
     const int ts = src.tupleSize();
-    std::vector<std::vector<T>> cols(std::size_t(ts), std::vector<T>(n));
-    for (std::size_t c = 0; c < std::size_t(ts); ++c) {
+    const std::size_t tsCount = static_cast<std::size_t>(ts);
+    std::vector<std::vector<T>> cols(tsCount, std::vector<T>(n));
+    for (std::size_t c = 0; c < tsCount; ++c) {
         for (std::size_t i = 0; i < n; ++i) {
             cols[c][i] = readComponent<T>(src, sources[i], int(c));
         }
@@ -273,15 +274,15 @@ reduceNumeric(const GeoAttribute& src,
         std::set<std::vector<std::uint64_t>> seen;
         for (const std::size_t i : order) {
             if (method == eGeoReduceUniqueValues) {
-                std::vector<std::uint64_t> key(std::size_t(ts));
-                for (std::size_t c = 0; c < std::size_t(ts); ++c) {
+                std::vector<std::uint64_t> key(tsCount);
+                for (std::size_t c = 0; c < tsCount; ++c) {
                     key[c] = keyOf(cols[c][i]);
                 }
                 if (!seen.insert(std::move(key)).second) {
                     continue;
                 }
             }
-            for (std::size_t c = 0; c < std::size_t(ts); ++c) {
+            for (std::size_t c = 0; c < tsCount; ++c) {
                 flat.push_back(cols[c][i]);
             }
         }
@@ -290,15 +291,15 @@ reduceNumeric(const GeoAttribute& src,
         return true;
     }
 
-    std::vector<T> same(std::size_t(ts), T {});
-    std::vector<double> real(std::size_t(ts), 0.);
+    std::vector<T> same(tsCount, T {});
+    std::vector<double> real(tsCount, 0.);
     std::size_t winner = kGeoReduceNoWinner;
     double weightSum = 0.;
     for (const double x : w) {
         weightSum += x;
     }
 
-    for (std::size_t c = 0; c < std::size_t(ts); ++c) {
+    for (std::size_t c = 0; c < tsCount; ++c) {
         const std::vector<T>& v = cols[c];
         std::size_t pick = kGeoReduceNoWinner;
         switch (method) {

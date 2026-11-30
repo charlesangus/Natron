@@ -55,9 +55,9 @@ namespace LensTrace {
     struct TracedKernel {
         static const int kRings = 8;
         // Vertices per side of a spot mesh, by LensTableQuality.
-        static const int kMeshDraft = 25;
-        static const int kMeshHigh = 41;
-        static const int kMeshMax = kMeshHigh;
+        static constexpr int kMeshDraft = 25;
+        static constexpr int kMeshHigh = 41;
+        static constexpr int kMeshMax = kMeshHigh;
 
         // The map (x', y') = a (x, y) from stop coordinates, relative to the thin-lens signed blur
         // radius, so a caller multiplies by the radius it computed from depth.

@@ -161,13 +161,13 @@ are from `milestone/m336-heavy-scene-acceptance` as of 2026-11-17. Re-check them
 
 ## Phase 481.4: Bench and UAT
 
-- [ ] M481.P4.T1 — Budget bench scenario
+- [x] M481.P4.T1 — Budget bench scenario
   - files: `tools/bench/heavy_scene_bench.py`, `tools/bench/README.md`
   - approach: add a `budget_orbit` scenario to the long scenario set. On the loaded 1M city and on Island (textures staged) it uses the default settings. It orbits, stops, waits for the budget to apply, and repeats 10 times. For each stop it records the main-thread stall and worst frame, and over the whole run the orbit frame rate. The budgets are a stall of at most 100 ms per stop and an orbit of at least 30 fps.
   - verify: the scenario runs locally under Xvfb on the city (numbers not judged). The GPU-host or VM run passes, and its JSON is recorded under `## Decisions`.
   - size: M
 
-- [ ] M481.P4.T2 — UAT AppImage and steps
+- [x] M481.P4.T2 — UAT AppImage and steps
   - files: `build/appimages/` (AppImage plus same-named steps `.md`)
   - approach: a stripped release AppImage. The steps walk Island with the default budget: orbit, then stop and check the HUD and the stand-ins. Then they change each control, compare the Stand-in looks, pick a stand-in, and turn the budget off. Ask whether 20M suits the user's GPU.
   - verify: the user's report is recorded here, with any fixes filed as tasks.
@@ -177,7 +177,7 @@ are from `milestone/m336-heavy-scene-acceptance` as of 2026-11-17. Re-check them
 
 ## Phase 481.5: UAT round 1 fixes
 
-- [ ] M481.P5.T1 — No main-thread stall when the budget applies
+- [x] M481.P5.T1 — No main-thread stall when the budget applies
   - files: `Gui/SceneViewport.cpp`, `Engine/Nodes/Scene/SceneDrawFilter.*`, `Gui/SceneDrawBoxes.*`, the budget apply path
   - approach: on Island every camera stop freezes the UI about 1.65 s and the budget takes 11-14 s to reach the screen (bench and user, both objectionable). Profile where the main thread spends the stop (draw-filter change delivery, stand-in box upload, Storm re-sync, the budgetMutex copy) and move or slice it so no stop blocks the main thread more than 100 ms; Storm's own sync cost must be spread across frames or kept incremental (send only the demotion delta since the last applied budget)
   - verify: budget_orbit on Island: per-stop stall ≤ 100 ms, orbit ≥ 30 fps; GUI script still passes
@@ -187,7 +187,7 @@ are from `milestone/m336-heavy-scene-acceptance` as of 2026-11-17. Re-check them
   - approach: Island's HUD shows about 13.8 billion counted; find the overcount (instances multiplied twice, nested instancers, or overflow) and fix it
   - verify: ctest with a nested PointInstancer fixture checks the counted figure; Island's figure is in the low hundreds of millions at most
   - size: M
-- [ ] M481.P5.T3 — Viewer draw matches the Scene Graph's draw states
+- [x] M481.P5.T3 — Viewer draw matches the Scene Graph's draw states
   - files: the Scene Graph panel's Draw column, `SceneDrawStates.h`, `SceneDrawFilter.*`, the budget layer
   - approach: with only USDRead → Viewer, prims marked Hidden sometimes still drew, and prims set Full with Load All sometimes did not draw (user, UAT round 1). Find how the budget layer and the draw-state layer disagree (budget state applied over a stale draw state, a budget result solved against old draw states then applied after a draw-state change, a restore that re-shows Hidden prims, or Full/loaded prims left demoted without the budget tint); Hidden must always win, and a draw-state change must re-solve the budget
   - verify: GUI script on a budget-engaged scene toggles Hidden/Full/Load All from the Scene Graph and checks the viewer's drawn set each time
@@ -261,3 +261,4 @@ are from `milestone/m336-heavy-scene-acceptance` as of 2026-11-17. Re-check them
 - 2026-11-30 — **UAT round 9 (user):** the budget is working; add a stale-viewer marker while loading or while the view holds a frame, so the user knows work is being done. Being added.
 - 2026-11-30 — Round 10 (6cc6190bee + test fixes f067f7e3f7): stale marker names loading / budget / held-frame work at the view's top right. m481-uat10 release (ctest 58/58, scene_draw_instances 36/36) + GUI rerun scene_viewer_budget 267/267. AppImage + steps staged; Needs: uat.
 - 2026-11-30 (user) — UAT round 10 approved (from the screenshots).
+- 2026-11-30 — budget_orbit on a cloud RTX 3090 (3bd958f72e, default budget 20M): city 5.6M polys, stall ≤35 ms, orbit 18 fps; Island 13.8 G counted / 19.9 M drawn, stall 110-127 ms per stop, orbit 10.7 fps, budget applied ~9.5 s after a stop. Gate's ≥30 fps and ≤100 ms stall not met. **User:** merge on the UAT approval; orbit fps and Island stall/apply time go to a follow-up.

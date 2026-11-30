@@ -37,3 +37,9 @@ USDRenderUtilityPreviewRefractionTest renders 32×32 at 64 samples (ray depth 4,
 - from: bosley-executor
 
 PR #423's debug ctest timed out `USDRenderMoonRaySubdivisionTest.ForcePolygonGatesTheScheme` at 300 s (passed in 13.5 s on ctest's retry). Watchdog stack (run 46433068192, job 141904327349): the test thread waits forever in `RenderThread::runAndWait` ← `HydraRender::render` ← `USDRender::render`, i.e. the hdMoonray/Arras render never signals completion. Likely the same class as the arras orphaned-process / "Waiting for engine" issues fixed earlier (openmoonray d169038). Needs: a bounded wait with a clear error instead of hanging, and finding why the engine sometimes never completes (capture the mcrt/arras logs on timeout). Not caused by M460's deep changes as far as the stack shows (no deep output in that test).
+
+### 2026-11-30 — change-request — Viewer polygon budget: orbit frame rate and Island stall/apply time
+- refs: M481
+- from: bosley-executor (user: merge M481, follow up)
+
+budget_orbit on a cloud RTX 3090 with the default 20M budget (results .local/vast/runs/cloud-gpu-20261130T153146Z): the city scene (5.6M polys, nothing demoted) orbits at 18 fps; Island (13.8 billion polys counted, 19.9M drawn) stalls 110-127 ms per camera stop, orbits at 10.7 fps, and the budget takes ~9.5 s to apply after a stop. M481's gate wanted ≥30 fps orbit and ≤100 ms stall. New milestone: profile the Storm draw of budgeted scenes (instancing, budget boxes draw cost, whether 20M is a sane default for 30 fps on this class of GPU and on modest GPUs), cut the per-stop main-thread stall below 100 ms, and bring the apply time down (the remaining O(scene) paths noted in M481's Decisions: held-box rebuild, applyBudget at a stop, SceneGraphModel::refresh per chunk). Re-run budget_orbit (build/vast-logs/m481-orbit.sh) as its gate.

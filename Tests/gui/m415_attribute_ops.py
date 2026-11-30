@@ -107,6 +107,7 @@ try:
     link(merged, 1, moved)
     connectivity = make("GeoConnectivity")
     connectivity.getParam("attribute").setValue("piece")
+    connectivity.getParam("connectivityType").setValue(0)
     link(connectivity, 0, merged)
 
     sort = make("GeoSort")

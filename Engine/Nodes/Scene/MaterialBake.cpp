@@ -26,9 +26,11 @@
 #include "MaterialBake.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -42,6 +44,7 @@
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MaterialBakeMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/USDLayerMaterial.h"
@@ -54,24 +57,31 @@ NATRON_NAMESPACE_ENTER
 namespace MaterialBake {
 namespace {
     const char* const kUdimToken = "<UDIM>";
+    const char* const kGroupToken = "<group>";
+    const char* const kChannelToken = "<channel>";
 
     struct PurposeInfo {
         const char* name;
         bool colour;
         // UsdPreviewSurface's own default for the input.
-        float fallback;
+        float fallback[3];
+        // The value comes from the mesh rather than its material, so the purpose bakes only when
+        // chosen by name. normal still reads its material's input, which the mesh's frame turns.
+        bool fromMesh;
     };
 
     const PurposeInfo kPurposes[] = {
-        { kMaterialBakePurposeDiffuseColor, true, 0.18f },
-        { "emissiveColor", true, 0.f },
-        { "specularColor", true, 0.f },
-        { "metallic", false, 0.f },
-        { "roughness", false, 0.5f },
-        { "clearcoat", false, 0.f },
-        { "clearcoatRoughness", false, 0.01f },
-        { "opacity", false, 1.f },
-        { "occlusion", false, 1.f },
+        { kMaterialBakePurposeDiffuseColor, true, { 0.18f, 0.18f, 0.18f }, false },
+        { "emissiveColor", true, { 0.f, 0.f, 0.f }, false },
+        { "specularColor", true, { 0.f, 0.f, 0.f }, false },
+        { "metallic", false, { 0.f, 0.f, 0.f }, false },
+        { "roughness", false, { 0.5f, 0.5f, 0.5f }, false },
+        { "clearcoat", false, { 0.f, 0.f, 0.f }, false },
+        { "clearcoatRoughness", false, { 0.01f, 0.01f, 0.01f }, false },
+        { "opacity", false, { 1.f, 1.f, 1.f }, false },
+        { "occlusion", false, { 1.f, 1.f, 1.f }, false },
+        { kMaterialBakePurposeAmbientOcclusion, false, { 1.f, 1.f, 1.f }, true },
+        { kMaterialBakePurposeNormal, true, { 0.f, 0.f, 1.f }, true },
     };
 
     const PurposeInfo*
@@ -110,6 +120,12 @@ namespace {
         }
 
         return false;
+    }
+
+    int
+    threadCount()
+    {
+        return appPTR ? appPTR->getNCPUsAvailableForEffect() : QThreadPool::globalInstance()->maxThreadCount();
     }
 
     std::string
@@ -770,7 +786,7 @@ namespace {
         {
             Source source;
             source.colour = info.colour;
-            source.constant = PXR_NS::GfVec4f(info.fallback, info.fallback, info.fallback, 1.f);
+            source.constant = PXR_NS::GfVec4f(info.fallback[0], info.fallback[1], info.fallback[2], 1.f);
             const Resolved resolved = resolveInput(surface.GetInput(PXR_NS::TfToken(info.name)), _time);
             if (!resolved.shader) {
                 PXR_NS::GfVec4f value;
@@ -1071,7 +1087,9 @@ namespace {
                 return;
             }
             const int depth = layerDepth(material);
-            for (const std::string& purpose : optionalPurposes()) {
+            std::vector<std::string> read = optionalPurposes();
+            read.push_back(kMaterialBakePurposeNormal);
+            for (const std::string& purpose : read) {
                 const PXR_NS::UsdShadeInput input = surface.GetInput(PXR_NS::TfToken(purpose));
                 bool painted = false;
                 for (int k = 1; !painted && (k <= depth); ++k) {
@@ -1086,6 +1104,7 @@ namespace {
         virtual bool bakeMesh(const MeshArgs& args,
                               const std::vector<std::string>& purposes,
                               std::vector<std::vector<float>>* planes,
+                              std::vector<std::uint8_t>* covered,
                               std::vector<std::string>* warnings,
                               std::string* error) OVERRIDE FINAL
         {
@@ -1105,6 +1124,9 @@ namespace {
                     return fail(error, "The bake was given a plane of the wrong size.");
                 }
             }
+            if (covered->size() != count) {
+                return fail(error, "The bake was given a coverage mask of the wrong size.");
+            }
 
             MaterialReader reader(prim, args.stName, args.time);
             const PXR_NS::UsdShadeShader surface = boundSurface(prim);
@@ -1121,7 +1143,7 @@ namespace {
                 }
                 Source source;
                 source.colour = info->colour;
-                source.constant = PXR_NS::GfVec4f(info->fallback, info->fallback, info->fallback, 1.f);
+                source.constant = PXR_NS::GfVec4f(info->fallback[0], info->fallback[1], info->fallback[2], 1.f);
                 if (preview) {
                     source = reader.inputSource(surface, *info);
                 } else if (projection && (purpose == kMaterialBakePurposeDiffuseColor)) {
@@ -1170,14 +1192,14 @@ namespace {
             const float v0 = (float)(tileIndex / 10);
             const int size = args.size;
             const bool reads = !buffers.readerSt.empty();
-            const int threads = appPTR ? appPTR->getNCPUsAvailableForEffect() : QThreadPool::globalInstance()->maxThreadCount();
-            parallelForOnGlobalPool(size, threads, [&](int y) {
+            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
                 Texel texel;
                 for (int x = 0; x < size; ++x) {
                     const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
                     if (!buffers.coverage[i]) {
                         continue;
                     }
+                    (*covered)[i] = 1;
                     texel.st = PXR_NS::GfVec2f(u0 + (x + 0.5f) / size, v0 + (y + 0.5f) / size);
                     texel.readerSt = reads ? buffers.readerSt[i] : PXR_NS::GfVec2f(0.f);
                     texel.position = PXR_NS::GfVec3d(buffers.worldPosition[i]);
@@ -1214,6 +1236,76 @@ namespace {
             return true;
         } // bakeMesh
     };
+
+    bool
+    padIslands(int size,
+               int padding,
+               std::vector<std::uint8_t>* covered,
+               std::vector<std::vector<float>>* planes,
+               const std::function<bool()>& cancelled,
+               std::string* error)
+    {
+        static const int kNeighbours[8][2] = {
+            { -1, 0 },
+            { 1, 0 },
+            { 0, -1 },
+            { 0, 1 },
+            { -1, -1 },
+            { 1, -1 },
+            { -1, 1 },
+            { 1, 1 },
+        };
+        const std::size_t count = (std::size_t)size * (std::size_t)size;
+        std::vector<std::int64_t> from(count, -1);
+
+        for (int ring = 0; ring < padding; ++ring) {
+            if (isCancelled(cancelled, error)) {
+                return false;
+            }
+            std::atomic<bool> grew(false);
+            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+                for (int x = 0; x < size; ++x) {
+                    const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
+                    from[i] = -1;
+                    if ((*covered)[i]) {
+                        continue;
+                    }
+                    for (const int* d : kNeighbours) {
+                        const int nx = x + d[0];
+                        const int ny = y + d[1];
+                        if ((nx < 0) || (ny < 0) || (nx >= size) || (ny >= size)) {
+                            continue;
+                        }
+                        const std::size_t j = (std::size_t)nx + (std::size_t)ny * (std::size_t)size;
+                        if ((*covered)[j]) {
+                            from[i] = (std::int64_t)j;
+                            grew = true;
+                            break;
+                        }
+                    }
+                }
+            });
+            if (!grew) {
+                break;
+            }
+            // Sources are covered texels and targets uncovered ones, so no row reads what another writes.
+            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+                for (int x = 0; x < size; ++x) {
+                    const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
+                    if (from[i] < 0) {
+                        continue;
+                    }
+                    const std::size_t j = (std::size_t)from[i];
+                    for (std::vector<float>& plane : *planes) {
+                        std::copy(plane.begin() + j * 4, plane.begin() + j * 4 + 4, plane.begin() + i * 4);
+                    }
+                    (*covered)[i] = 1;
+                }
+            });
+        }
+
+        return true;
+    } // padIslands
 
     bool
     writeImage(const std::string& path,
@@ -1267,7 +1359,7 @@ optionalPurposes()
         std::vector<std::string> names;
 
         for (const PurposeInfo& info : kPurposes) {
-            if (std::string(info.name) != kMaterialBakePurposeDiffuseColor) {
+            if (!info.fromMesh && (std::string(info.name) != kMaterialBakePurposeDiffuseColor)) {
                 names.push_back(info.name);
             }
         }
@@ -1298,7 +1390,13 @@ purposePath(const std::string& pattern,
     if (at == std::string::npos) {
         return fail(error, "The path " + pattern + " holds no " + token + " token for the tile number.");
     }
-    if (purpose != kMaterialBakePurposeDiffuseColor) {
+    const std::string channel(kChannelToken);
+    if (result.find(channel) != std::string::npos) {
+        for (std::size_t c = result.find(channel); c != std::string::npos; c = result.find(channel, c + purpose.size())) {
+            result.replace(c, channel.size(), purpose);
+        }
+        at = result.find(token);
+    } else if (purpose != kMaterialBakePurposeDiffuseColor) {
         if ((at > 0) && ((result[at - 1] == '.') || (result[at - 1] == '_'))) {
             result.insert(at - 1, "_" + purpose);
         } else {
@@ -1310,6 +1408,118 @@ purposePath(const std::string& pattern,
     *path = result;
 
     return true;
+}
+
+std::map<PXR_NS::SdfPath, std::string>
+pathFileNames(const std::vector<PXR_NS::SdfPath>& paths)
+{
+    std::vector<PXR_NS::SdfPath> sorted = paths;
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+
+    std::vector<std::string> bases;
+    std::set<std::string> taken;
+    for (const PXR_NS::SdfPath& path : sorted) {
+        std::string name = path.GetString();
+        if (!name.empty() && (name[0] == '/')) {
+            name.erase(0, 1);
+        }
+        for (char& c : name) {
+            const unsigned char u = (unsigned char)c;
+            if (!((u < 128) && (std::isalnum(u) || (c == '_')))) {
+                c = '_';
+            }
+        }
+        if (name.empty()) {
+            name = "root";
+        }
+        bases.push_back(name);
+    }
+    // Every first holder of a name keeps it, so that a suffixed name never takes one a later path
+    // gives as it is.
+    std::map<PXR_NS::SdfPath, std::string> names;
+    for (std::size_t i = 0; i < sorted.size(); ++i) {
+        if (taken.insert(bases[i]).second) {
+            names[sorted[i]] = bases[i];
+        }
+    }
+    for (std::size_t i = 0; i < sorted.size(); ++i) {
+        if (names.count(sorted[i])) {
+            continue;
+        }
+        std::string name;
+        for (int n = 2; name.empty() || taken.count(name); ++n) {
+            name = bases[i] + "_" + std::to_string(n);
+        }
+        taken.insert(name);
+        names[sorted[i]] = name;
+    }
+
+    return names;
+}
+
+std::string
+groupPathPattern(const std::string& pattern,
+                 const std::string& name,
+                 bool insert)
+{
+    const std::string token(kGroupToken);
+    std::string result = pattern;
+
+    if (result.find(token) == std::string::npos) {
+        if (insert) {
+            const std::size_t slash = result.rfind('/');
+            result.insert((slash == std::string::npos) ? 0 : slash + 1, name + "/");
+        }
+
+        return result;
+    }
+    for (std::size_t at = result.find(token); at != std::string::npos; at = result.find(token, at + name.size())) {
+        result.replace(at, token.size(), name);
+    }
+
+    return result;
+}
+
+std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>
+bakeGroups(const PXR_NS::UsdStageRefPtr& stage,
+           const std::vector<PXR_NS::SdfPath>& meshes,
+           bool perMaterial)
+{
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> groups;
+
+    for (const PXR_NS::SdfPath& mesh : meshes) {
+        PXR_NS::SdfPath group = mesh;
+        if (perMaterial && stage) {
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(mesh);
+            const PXR_NS::UsdShadeMaterial material = prim ? PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(PXR_NS::UsdShadeTokens->preview) : PXR_NS::UsdShadeMaterial();
+            if (material) {
+                group = material.GetPath();
+            }
+        }
+        groups[mesh] = group;
+    }
+
+    return groups;
+}
+
+std::map<PXR_NS::SdfPath, std::string>
+groupPathPatterns(const std::string& pattern,
+                  const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>& groupOfMesh)
+{
+    std::vector<PXR_NS::SdfPath> groups;
+    for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& entry : groupOfMesh) {
+        groups.push_back(entry.second);
+    }
+    const std::map<PXR_NS::SdfPath, std::string> names = pathFileNames(groups);
+    const bool insert = names.size() > 1;
+    std::map<PXR_NS::SdfPath, std::string> patterns;
+
+    for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& entry : groupOfMesh) {
+        patterns[entry.first] = groupPathPattern(pattern, names.at(entry.second), insert);
+    }
+
+    return patterns;
 }
 
 bool
@@ -1327,63 +1537,204 @@ bakeTiles(Backend& backend,
     if (args.size <= 0) {
         return fail(error, "The tiles to bake are empty.");
     }
-    std::string probe;
-    if (!purposePath(args.pathPattern, kMaterialBakePurposeDiffuseColor, 1001, &probe, error)) {
-        return false;
+    if (args.padding < 0) {
+        return fail(error, "The padding of the tiles to bake is negative.");
+    }
+    for (const std::string& purpose : args.purposes) {
+        if (!purposeInfo(purpose)) {
+            return fail(error, "The bake has no purpose named " + purpose + ".");
+        }
+    }
+    const bool wantOcclusion = args.purposes.count(kMaterialBakePurposeAmbientOcclusion) > 0;
+    const bool wantNormal = args.purposes.count(kMaterialBakePurposeNormal) > 0;
+    if (wantOcclusion && ((args.occlusionSamples <= 0) || !(args.occlusionDistance > 0.))) {
+        return fail(error, "Ambient occlusion needs at least one sample and a distance above zero.");
+    }
+    // The file sets to write, each with the meshes of each tile it covers.
+    struct FileSet {
+        std::string pattern;
+        std::map<int, std::vector<PXR_NS::SdfPath>> tiles;
+    };
+    std::vector<FileSet> sets;
+    std::map<std::string, std::size_t> setOfPattern;
+    std::vector<std::size_t> setOfMesh;
+    for (const PXR_NS::SdfPath& mesh : args.meshes) {
+        std::string pattern = args.pathPattern;
+        if (!args.meshPatterns.empty()) {
+            const std::map<PXR_NS::SdfPath, std::string>::const_iterator found = args.meshPatterns.find(mesh);
+            if (found == args.meshPatterns.end()) {
+                return fail(error, "There are no files to bake " + mesh.GetString() + " into.");
+            }
+            pattern = found->second;
+        }
+        const std::pair<std::map<std::string, std::size_t>::iterator, bool> added = setOfPattern.insert(std::make_pair(pattern, sets.size()));
+        if (added.second) {
+            std::string probe;
+            if (!purposePath(pattern, kMaterialBakePurposeDiffuseColor, 1001, &probe, error)) {
+                return false;
+            }
+            FileSet set;
+            set.pattern = pattern;
+            sets.push_back(set);
+        }
+        setOfMesh.push_back(added.first->second);
     }
 
     std::set<std::string> extra;
-    std::map<int, std::vector<PXR_NS::SdfPath>> tiles;
-    for (const PXR_NS::SdfPath& mesh : args.meshes) {
-        backend.addPurposes(args.stage, mesh, args.time, &extra);
+    bool anyTile = false;
+    std::vector<std::string> flat;
+    for (std::size_t m = 0; m < args.meshes.size(); ++m) {
+        const PXR_NS::SdfPath& mesh = args.meshes[m];
+        std::set<std::string> own;
+        backend.addPurposes(args.stage, mesh, args.time, &own);
+        if (wantNormal && !own.count(kMaterialBakePurposeNormal)) {
+            flat.push_back(mesh.GetString() + " has no normal input: its normal map is flat.");
+        }
+        own.erase(kMaterialBakePurposeNormal);
+        extra.insert(own.begin(), own.end());
         std::set<int> covered;
         if (!SceneRaster::udimTiles(args.stage, mesh, args.stName, args.time, &covered, error)) {
             return false;
         }
         for (int tile : covered) {
-            tiles[tile].push_back(mesh);
+            sets[setOfMesh[m]].tiles[tile].push_back(mesh);
+            anyTile = true;
         }
     }
-    if (tiles.empty()) {
+    if (!anyTile) {
         return fail(error, "The meshes' UV layouts cover no UDIM tile.");
     }
-    std::vector<std::string> purposes(1, kMaterialBakePurposeDiffuseColor);
+    const auto chosen = [&args](const std::string& purpose) -> bool {
+        return args.purposes.empty() || (args.purposes.count(purpose) > 0);
+    };
+    std::vector<std::string> purposes;
+    if (chosen(kMaterialBakePurposeDiffuseColor)) {
+        purposes.push_back(kMaterialBakePurposeDiffuseColor);
+    }
+    std::vector<std::string> unavailable;
     for (const std::string& purpose : optionalPurposes()) {
+        if (!chosen(purpose)) {
+            continue;
+        }
         if (extra.count(purpose)) {
             purposes.push_back(purpose);
+        } else if (!args.purposes.empty()) {
+            unavailable.push_back(purpose);
         }
+    }
+    if (purposes.empty() && !wantOcclusion && !wantNormal) {
+        return fail(error, "No material bound to the meshes gives a value to any of the purposes chosen to bake.");
+    }
+
+    // The backend evaluates the material purposes and the normal input; each is filed under
+    // names[p], the normal one in the space chosen, and ambient occlusion comes after them.
+    const std::size_t materialCount = purposes.size();
+    std::vector<std::string> names = purposes;
+    if (wantNormal) {
+        purposes.push_back(kMaterialBakePurposeNormal);
+        const char* name = kMaterialBakePurposeNormal;
+        if (args.normalSpace == eNormalSpaceObject) {
+            name = kMaterialBakePurposeObjectNormal;
+        } else if (args.normalSpace == eNormalSpaceWorld) {
+            name = kMaterialBakePurposeWorldNormal;
+        }
+        names.push_back(name);
+    }
+    if (wantOcclusion) {
+        names.push_back(kMaterialBakePurposeAmbientOcclusion);
+    }
+    for (const std::string& warning : flat) {
+        warnings->push_back(warning);
+    }
+    if (!unavailable.empty()) {
+        std::string joined;
+        for (const std::string& purpose : unavailable) {
+            joined += (joined.empty() ? "" : ", ") + purpose;
+        }
+        warnings->push_back("No material gives " + joined + "; it was not baked.");
+    }
+
+    MaterialBakeMaps::OcclusionScene occlusionScene;
+    if (wantOcclusion && !occlusionScene.build(args.stage, args.meshes, args.time, args.occlusionScope, args.cancelled, error)) {
+        return false;
     }
 
     const std::size_t count = (std::size_t)args.size * (std::size_t)args.size;
-    for (const std::pair<const int, std::vector<PXR_NS::SdfPath>>& tile : tiles) {
-        std::vector<std::vector<float>> planes(purposes.size(), std::vector<float>(count * 4, 0.f));
-        for (const PXR_NS::SdfPath& mesh : tile.second) {
-            MeshArgs meshArgs;
-            meshArgs.stage = args.stage;
-            meshArgs.mesh = mesh;
-            meshArgs.stName = args.stName;
-            meshArgs.time = args.time;
-            meshArgs.udimTile = tile.first;
-            meshArgs.size = args.size;
-            meshArgs.cancelled = args.cancelled;
-            if (!backend.bakeMesh(meshArgs, purposes, &planes, warnings, error)) {
+    for (const FileSet& set : sets) {
+        for (const std::pair<const int, std::vector<PXR_NS::SdfPath>>& tile : set.tiles) {
+            std::vector<std::vector<float>> planes(purposes.size(), std::vector<float>(count * 4, 0.f));
+            std::vector<float> occlusion(wantOcclusion ? count * 4 : 0, 0.f);
+            std::vector<std::uint8_t> covered(count, 0);
+            for (const PXR_NS::SdfPath& mesh : tile.second) {
+                if (!purposes.empty()) {
+                    MeshArgs meshArgs;
+                    meshArgs.stage = args.stage;
+                    meshArgs.mesh = mesh;
+                    meshArgs.stName = args.stName;
+                    meshArgs.time = args.time;
+                    meshArgs.udimTile = tile.first;
+                    meshArgs.size = args.size;
+                    meshArgs.cancelled = args.cancelled;
+                    if (!backend.bakeMesh(meshArgs, purposes, &planes, &covered, warnings, error)) {
+                        return false;
+                    }
+                }
+                if (wantOcclusion || wantNormal) {
+                    MaterialBakeMaps::MeshMapsArgs mapsArgs;
+                    mapsArgs.stage = args.stage;
+                    mapsArgs.mesh = mesh;
+                    mapsArgs.stName = args.stName;
+                    mapsArgs.time = args.time;
+                    mapsArgs.udimTile = tile.first;
+                    mapsArgs.size = args.size;
+                    mapsArgs.occlusion = wantOcclusion ? &occlusionScene : nullptr;
+                    mapsArgs.occlusionSamples = args.occlusionSamples;
+                    mapsArgs.occlusionDistance = args.occlusionDistance;
+                    mapsArgs.occlusionScope = args.occlusionScope;
+                    mapsArgs.normalSpace = args.normalSpace;
+                    mapsArgs.cancelled = args.cancelled;
+                    if (!MaterialBakeMaps::bakeMeshMaps(mapsArgs, wantOcclusion ? &occlusion : nullptr, wantNormal ? &planes[materialCount] : nullptr, &covered, error)) {
+                        return false;
+                    }
+                }
+            }
+            if (wantOcclusion) {
+                planes.push_back(std::move(occlusion));
+            }
+            if (!padIslands(args.size, args.padding, &covered, &planes, args.cancelled, error)) {
                 return false;
             }
-        }
-        for (std::size_t p = 0; p < purposes.size(); ++p) {
-            if (isCancelled(args.cancelled, error)) {
-                return false;
+            if (args.unpremultiplyDiffuse) {
+                for (std::size_t p = 0; p < names.size(); ++p) {
+                    if (names[p] != kMaterialBakePurposeDiffuseColor) {
+                        continue;
+                    }
+                    std::vector<float>& plane = planes[p];
+                    for (std::size_t i = 0; i + 3 < plane.size(); i += 4) {
+                        const float alpha = plane[i + 3];
+                        if (alpha > 0.f) {
+                            plane[i] /= alpha;
+                            plane[i + 1] /= alpha;
+                            plane[i + 2] /= alpha;
+                        }
+                    }
+                }
             }
-            BakedFile file;
-            file.purpose = purposes[p];
-            file.udimTile = tile.first;
-            if (!purposePath(args.pathPattern, file.purpose, file.udimTile, &file.path, error)) {
-                return false;
+            for (std::size_t p = 0; p < names.size(); ++p) {
+                if (isCancelled(args.cancelled, error)) {
+                    return false;
+                }
+                BakedFile file;
+                file.purpose = names[p];
+                file.udimTile = tile.first;
+                if (!purposePath(set.pattern, file.purpose, file.udimTile, &file.path, error)) {
+                    return false;
+                }
+                if (!writeImage(file.path, args.size, planes[p], args.cancelled, error)) {
+                    return false;
+                }
+                files->push_back(file);
             }
-            if (!writeImage(file.path, args.size, planes[p], args.cancelled, error)) {
-                return false;
-            }
-            files->push_back(file);
         }
     }
 

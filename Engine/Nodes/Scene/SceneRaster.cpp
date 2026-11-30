@@ -50,6 +50,8 @@
 #include "Engine/PoolParallelFor.h"
 #include "Engine/RectI.h"
 
+#include "mikktspace.h"
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -239,6 +241,7 @@ namespace {
         VtVec3iArray triangles;
         VtIntArray primitiveParams;
         std::vector<GfVec3f> worldPoints;
+        GfMatrix4d toWorld = GfMatrix4d(1.);
         // Whether the world transform mirrors, which turns the winding's normal inward.
         bool mirrored = false;
     };
@@ -268,6 +271,7 @@ namespace {
         util.ComputeTriangleIndices(&data->triangles, &data->primitiveParams);
 
         const GfMatrix4d toWorld = xformCache->GetLocalToWorldTransform(mesh.GetPrim());
+        data->toWorld = toWorld;
         data->mirrored = toWorld.GetDeterminant3() < 0.;
         data->worldPoints.resize(points.size());
         for (std::size_t i = 0; i < points.size(); ++i) {
@@ -562,6 +566,207 @@ namespace {
 
         return true;
     }
+
+    // The mesh's authored normals, primvars:normals before the normals attribute, in world space at
+    // the three corners of each of its triangles; (*valid)[t] is 0 for a triangle they do not cover.
+    // False when the mesh authors none.
+    bool
+    readCornerNormals(const UsdGeomMesh& mesh,
+                      UsdTimeCode time,
+                      const MeshData& data,
+                      std::vector<GfVec3f>* corners,
+                      std::vector<std::uint8_t>* valid)
+    {
+        VtVec3fArray normals;
+        TfToken interpolation;
+        const UsdGeomPrimvar primvar = UsdGeomPrimvarsAPI(mesh.GetPrim()).GetPrimvar(UsdGeomTokens->normals);
+        VtValue value;
+
+        if (primvar && primvar.HasValue() && primvar.ComputeFlattened(&value, time) && value.IsHolding<VtVec3fArray>()) {
+            normals = value.UncheckedGet<VtVec3fArray>();
+            interpolation = primvar.GetInterpolation();
+        } else {
+            mesh.GetNormalsAttr().Get(&normals, time);
+            interpolation = mesh.GetNormalsInterpolation();
+        }
+        if (normals.empty()) {
+            return false;
+        }
+
+        VtVec3fArray faceVarying;
+        if (interpolation == UsdGeomTokens->faceVarying) {
+            HdMeshUtil util(&data.topology, mesh.GetPath());
+            VtValue triangulated;
+            const HdMeshComputationResult result = util.ComputeTriangulatedFaceVaryingPrimvar(normals.cdata(), (int)normals.size(), HdTypeFloatVec3, &triangulated);
+            if (result == HdMeshComputationResult::Success) {
+                faceVarying = triangulated.Get<VtVec3fArray>();
+            } else if (result == HdMeshComputationResult::Unchanged) {
+                faceVarying = normals;
+            }
+            if (faceVarying.size() != data.triangles.size() * 3) {
+                return false;
+            }
+        }
+
+        const GfMatrix4d toWorld = data.toWorld.GetInverse().GetTranspose();
+        corners->assign(data.triangles.size() * 3, GfVec3f(0.f));
+        valid->assign(data.triangles.size(), 0);
+        for (std::size_t t = 0; t < data.triangles.size(); ++t) {
+            const GfVec3i& tri = data.triangles[t];
+            bool ok = true;
+            for (int k = 0; (k < 3) && ok; ++k) {
+                std::size_t index = 0;
+                if (interpolation == UsdGeomTokens->faceVarying) {
+                    index = t * 3 + k;
+                } else if (interpolation == UsdGeomTokens->constant) {
+                    index = 0;
+                } else if (interpolation == UsdGeomTokens->uniform) {
+                    index = (std::size_t)HdMeshUtil::DecodeFaceIndexFromCoarseFaceParam(data.primitiveParams[t]);
+                } else {
+                    ok = tri[k] >= 0;
+                    index = (std::size_t)tri[k];
+                }
+                const VtVec3fArray& source = (interpolation == UsdGeomTokens->faceVarying) ? faceVarying : normals;
+                ok = ok && (index < source.size());
+                if (!ok) {
+                    break;
+                }
+                const GfVec3f world(toWorld.TransformDir(GfVec3d(source[index])));
+                const float length = world.GetLength();
+                ok = (length > 0.f) && std::isfinite(length);
+                (*corners)[t * 3 + k] = ok ? world / length : GfVec3f(0.f);
+            }
+            (*valid)[t] = ok ? 1 : 0;
+        }
+
+        return true;
+    } // readCornerNormals
+
+    // What genTangSpaceDefault() reads a mesh's triangles from and writes their corners' tangents to.
+    struct TangentMesh {
+        const TriangulatedMesh* mesh = nullptr;
+        const std::vector<GfVec3f>* normals = nullptr;
+        std::vector<GfVec4f>* tangents = nullptr;
+    };
+
+    const TangentMesh&
+    tangentMesh(const SMikkTSpaceContext* context)
+    {
+        return *static_cast<const TangentMesh*>(context->m_pUserData);
+    }
+
+    int
+    mikkNumFaces(const SMikkTSpaceContext* context)
+    {
+        return (int)tangentMesh(context).mesh->triangles.size();
+    }
+
+    int
+    mikkNumVerticesOfFace(const SMikkTSpaceContext* /*context*/,
+                          const int /*face*/)
+    {
+        return 3;
+    }
+
+    void
+    mikkPosition(const SMikkTSpaceContext* context,
+                 float out[],
+                 const int face,
+                 const int vert)
+    {
+        const TriangulatedMesh& mesh = *tangentMesh(context).mesh;
+        const GfVec3f& p = mesh.worldPoints[mesh.triangles[face][vert]];
+
+        out[0] = p[0];
+        out[1] = p[1];
+        out[2] = p[2];
+    }
+
+    void
+    mikkNormal(const SMikkTSpaceContext* context,
+               float out[],
+               const int face,
+               const int vert)
+    {
+        const GfVec3f& n = (*tangentMesh(context).normals)[(std::size_t)face * 3 + vert];
+
+        out[0] = n[0];
+        out[1] = n[1];
+        out[2] = n[2];
+    }
+
+    void
+    mikkTexCoord(const SMikkTSpaceContext* context,
+                 float out[],
+                 const int face,
+                 const int vert)
+    {
+        const GfVec2f& st = tangentMesh(context).mesh->st[(std::size_t)face * 3 + vert];
+
+        out[0] = st[0];
+        out[1] = st[1];
+    }
+
+    void
+    mikkSetTangent(const SMikkTSpaceContext* context,
+                   const float tangent[],
+                   const float sign,
+                   const int face,
+                   const int vert)
+    {
+        (*tangentMesh(context).tangents)[(std::size_t)face * 3 + vert] = GfVec4f(tangent[0], tangent[1], tangent[2], (sign < 0.f) ? -1.f : 1.f);
+    }
+
+    /**
+     * The MikkTSpace tangent at each corner of each of mesh's triangles, from the corner normals
+     * normals (three per triangle) and mesh.st; false when MikkTSpace could not allocate its tables.
+     **/
+    bool
+    cornerTangents(const TriangulatedMesh& mesh,
+                   const std::vector<GfVec3f>& normals,
+                   std::vector<GfVec4f>* tangents)
+    {
+        tangents->assign(mesh.triangles.size() * 3, GfVec4f(0.f, 0.f, 0.f, 1.f));
+        if (mesh.triangles.empty()) {
+            return true;
+        }
+        TangentMesh user;
+        user.mesh = &mesh;
+        user.normals = &normals;
+        user.tangents = tangents;
+        SMikkTSpaceInterface callbacks;
+        callbacks.m_getNumFaces = mikkNumFaces;
+        callbacks.m_getNumVerticesOfFace = mikkNumVerticesOfFace;
+        callbacks.m_getPosition = mikkPosition;
+        callbacks.m_getNormal = mikkNormal;
+        callbacks.m_getTexCoord = mikkTexCoord;
+        callbacks.m_setTSpaceBasic = mikkSetTangent;
+        callbacks.m_setTSpace = nullptr;
+        SMikkTSpaceContext context;
+        context.m_pInterface = &callbacks;
+        context.m_pUserData = &user;
+
+        return genTangSpaceDefault(&context) != 0;
+    }
+
+    // A unit vector perpendicular to the unit vector n.
+    GfVec3f
+    perpendicular(const GfVec3f& n)
+    {
+        const GfVec3f axis = (std::abs(n[0]) < 0.9f) ? GfVec3f(1.f, 0.f, 0.f) : GfVec3f(0.f, 1.f, 0.f);
+        const GfVec3f t = GfCross(axis, n);
+        const float length = t.GetLength();
+
+        return (length > 0.f) ? t / length : GfVec3f(1.f, 0.f, 0.f);
+    }
+
+    // What a texel interpolates its shading frame from: a UV layout triangle's corners and face.
+    struct ShadingCorners {
+        GfVec3f normal[3];
+        GfVec4f tangent[3];
+        GfVec3f dpdu;
+        GfVec3f dpdv;
+    };
 } // anonymous namespace
 
 bool
@@ -763,8 +968,10 @@ renderCamera(const UsdStageRefPtr& stage,
 struct UVLayout::Data {
     BakeArgs args;
     bool wantReader = false;
-    // In tile pixels, rows over the whole tile.
+    // In tile pixels, rows over the whole tile. With a shading frame each triangle's prim indexes
+    // its corners in frames.
     std::vector<RasterTriangle> tris;
+    std::vector<ShadingCorners> frames;
 };
 
 UVLayout::UVLayout()
@@ -784,6 +991,7 @@ UVLayout::prepare(const UsdStageRefPtr& stage,
     const std::string primName = args.primPath.GetString();
 
     _data->tris.clear();
+    _data->frames.clear();
     if ((args.width <= 0) || (args.height <= 0)) {
         *errorMessage = "The texture size is empty.";
 
@@ -812,6 +1020,26 @@ UVLayout::prepare(const UsdStageRefPtr& stage,
     std::vector<std::uint8_t> readerCovered;
     if (wantReader && !readTriangleTexCoords(mesh, args.readerStName, args.time, &data, &readerCorners, &readerCovered, errorMessage)) {
         return false;
+    }
+
+    std::vector<GfVec3f> shadingNormals;
+    std::vector<GfVec4f> tangents;
+    if (args.shadingFrame) {
+        std::vector<GfVec3f> authored;
+        std::vector<std::uint8_t> authoredValid;
+        const bool hasNormals = readCornerNormals(mesh, args.time, data, &authored, &authoredValid);
+        shadingNormals.resize(triangulated.triangles.size() * 3);
+        for (std::size_t t = 0; t < triangulated.triangles.size(); ++t) {
+            const std::size_t source = sources[t];
+            for (int k = 0; k < 3; ++k) {
+                shadingNormals[t * 3 + k] = (hasNormals && authoredValid[source]) ? authored[source * 3 + k] : triangulated.normals[t];
+            }
+        }
+        if (!cornerTangents(triangulated, shadingNormals, &tangents)) {
+            *errorMessage = "The tangents of " + primName + " could not be computed.";
+
+            return false;
+        }
     }
 
     const float tileU = (float)((args.udimTile - 1001) % 10);
@@ -845,6 +1073,26 @@ UVLayout::prepare(const UsdStageRefPtr& stage,
         }
         tri.normal = triangulated.normals[t];
         tri.prim = 0;
+        if (args.shadingFrame) {
+            ShadingCorners frame;
+            for (int k = 0; k < 3; ++k) {
+                frame.normal[k] = shadingNormals[t * 3 + k];
+                frame.tangent[k] = tangents[t * 3 + k];
+            }
+            const GfVec3f dp1 = tri.world[1] - tri.world[0];
+            const GfVec3f dp2 = tri.world[2] - tri.world[0];
+            const GfVec2f duv1 = uv[1] - uv[0];
+            const GfVec2f duv2 = uv[2] - uv[0];
+            const float det = duv1[0] * duv2[1] - duv1[1] * duv2[0];
+            frame.dpdu = GfVec3f(0.f);
+            frame.dpdv = GfVec3f(0.f);
+            if (std::abs(det) >= 1e-12f) {
+                frame.dpdu = (dp1 * duv2[1] - dp2 * duv1[1]) / det;
+                frame.dpdv = (dp2 * duv1[0] - dp1 * duv2[0]) / det;
+            }
+            tri.prim = (std::int32_t)_data->frames.size();
+            _data->frames.push_back(frame);
+        }
         tris.push_back(tri);
     }
     _data->args = args;
@@ -861,6 +1109,8 @@ UVLayout::bakeRows(int firstRow,
 {
     const BakeArgs& args = _data->args;
     const bool wantReader = _data->wantReader;
+    const bool wantFrame = args.shadingFrame;
+    const std::vector<ShadingCorners>& frames = _data->frames;
 
     firstRow = std::max(0, firstRow);
     rowCount = std::max(0, std::min(rowCount, args.height - firstRow));
@@ -891,13 +1141,37 @@ UVLayout::bakeRows(int firstRow,
     if (wantReader) {
         buffers->readerSt.assign(numTexels, GfVec2f(0.f));
     }
+    buffers->worldShadingNormal.clear();
+    buffers->worldTangent.clear();
+    buffers->worldDpDu.clear();
+    buffers->worldDpDv.clear();
+    if (wantFrame) {
+        buffers->worldShadingNormal.assign(numTexels, GfVec3f(0.f));
+        buffers->worldTangent.assign(numTexels, GfVec4f(0.f));
+        buffers->worldDpDu.assign(numTexels, GfVec3f(0.f));
+        buffers->worldDpDv.assign(numTexels, GfVec3f(0.f));
+    }
 
-    const bool drawn = rasterize(args.width, rowCount, band, args.cancelled, [buffers, wantReader](const RasterTriangle& tri, std::size_t i, const float w[3]) {
+    const bool drawn = rasterize(args.width, rowCount, band, args.cancelled, [buffers, wantReader, wantFrame, &frames](const RasterTriangle& tri, std::size_t i, const float w[3]) {
         buffers->coverage[i] = 1;
         buffers->worldPosition[i] = tri.world[0] * w[0] + tri.world[1] * w[1] + tri.world[2] * w[2];
         buffers->worldNormal[i] = tri.normal;
         if (wantReader) {
             buffers->readerSt[i] = tri.hasSt ? (tri.st[0] * w[0] + tri.st[1] * w[1] + tri.st[2] * w[2]) : GfVec2f(0.f);
+        }
+        if (wantFrame) {
+            const ShadingCorners& frame = frames[(std::size_t)tri.prim];
+            GfVec3f normal = frame.normal[0] * w[0] + frame.normal[1] * w[1] + frame.normal[2] * w[2];
+            const float normalLength = normal.GetLength();
+            normal = (normalLength > 1e-12f) ? normal / normalLength : tri.normal;
+            const GfVec4f t4 = frame.tangent[0] * w[0] + frame.tangent[1] * w[1] + frame.tangent[2] * w[2];
+            GfVec3f tangent(t4[0], t4[1], t4[2]);
+            const float tangentLength = tangent.GetLength();
+            tangent = (tangentLength > 1e-12f) ? tangent / tangentLength : perpendicular(normal);
+            buffers->worldShadingNormal[i] = normal;
+            buffers->worldTangent[i] = GfVec4f(tangent[0], tangent[1], tangent[2], (t4[3] < 0.f) ? -1.f : 1.f);
+            buffers->worldDpDu[i] = frame.dpdu;
+            buffers->worldDpDv[i] = frame.dpdv;
         }
     });
     if (!drawn) {

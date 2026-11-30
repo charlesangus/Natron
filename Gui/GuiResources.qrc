@@ -51,6 +51,7 @@
         <file alias="LICENSE-libpng.txt">../tools/license/components/LICENSE-libpng.txt</file>
         <file alias="LICENSE-libspeex.txt">../tools/license/components/LICENSE-libspeex.txt</file>
         <file alias="LICENSE-libtess.txt">../tools/license/components/LICENSE-libtess.txt</file>
+        <file alias="LICENSE-mikktspace.txt">../tools/license/components/LICENSE-mikktspace.txt</file>
         <file alias="LICENSE-Lucide.txt">../tools/license/components/LICENSE-Lucide.txt</file>
         <file alias="LICENSE-libtheora.txt">../tools/license/components/LICENSE-libtheora.txt</file>
         <file alias="LICENSE-libtiff.txt">../tools/license/components/LICENSE-libtiff.txt</file>

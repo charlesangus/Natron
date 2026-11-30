@@ -56,6 +56,8 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
+    USDTexturePaintTest 600
 )
 
 set(_natron_long_suites "")

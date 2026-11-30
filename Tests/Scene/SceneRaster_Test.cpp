@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdio>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -118,6 +119,52 @@ bakeArgs(const std::string& prim,
 const char* const kVertexSt = "    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n"
                               "        interpolation = \"vertex\"\n"
                               "    )\n";
+
+// A unit sphere about the origin, columns by u = longitude / 2 pi and rows by v from the south pole
+// (0) to the north (1), with a seam and poles of their own points, and its positions as its vertex
+// normals.
+std::string
+uvSphere(const std::string& name,
+         int columns,
+         int rows)
+{
+    std::ostringstream points;
+    std::ostringstream st;
+    std::ostringstream counts;
+    std::ostringstream indices;
+
+    for (int j = 0; j <= rows; ++j) {
+        const double v = (double)j / rows;
+        const double z = -std::cos(M_PI * v);
+        const double r = std::sin(M_PI * v);
+        for (int i = 0; i <= columns; ++i) {
+            const double u = (double)i / columns;
+            const double phi = 2. * M_PI * u;
+            points << ((i || j) ? ", " : "") << "(" << r * std::cos(phi) << ", " << r * std::sin(phi) << ", " << z << ")";
+            st << ((i || j) ? ", " : "") << "(" << u << ", " << v << ")";
+        }
+    }
+    for (int j = 0; j < rows; ++j) {
+        for (int i = 0; i < columns; ++i) {
+            const int a = j * (columns + 1) + i;
+            const int b = (j + 1) * (columns + 1) + i;
+            counts << ((i || j) ? ", " : "") << 4;
+            indices << ((i || j) ? ", " : "") << a << ", " << a + 1 << ", " << b + 1 << ", " << b;
+        }
+    }
+
+    const std::string vertex = " (\n        interpolation = \"vertex\"\n    )\n";
+    std::ostringstream mesh;
+    mesh << "def Mesh \"" << name << "\"\n{\n";
+    mesh << "    int[] faceVertexCounts = [" << counts.str() << "]\n";
+    mesh << "    int[] faceVertexIndices = [" << indices.str() << "]\n";
+    mesh << "    point3f[] points = [" << points.str() << "]\n";
+    mesh << "    normal3f[] normals = [" << points.str() << "]" << vertex;
+    mesh << "    texCoord2f[] primvars:st = [" << st.str() << "]" << vertex;
+    mesh << "}\n";
+
+    return mesh.str();
+}
 } // anonymous namespace
 
 TEST(SceneRaster, ACameraFacingQuadFillsItsPixelRect)
@@ -652,4 +699,82 @@ TEST(SceneRaster, DrawnMeshesLeaveOutInvisibleMeshes)
     const std::vector<PXR_NS::SdfPath> meshes = SceneRaster::drawnMeshes(stage, std::vector<PXR_NS::SdfPath>(), PXR_NS::UsdTimeCode::Default());
     ASSERT_EQ((std::size_t)1, meshes.size());
     EXPECT_EQ(PXR_NS::SdfPath("/card"), meshes[0]);
+}
+
+TEST(SceneRaster, AUVSphereBakesItsInterpolatedNormalsAndAlongUTangents)
+{
+    PXR_NS::UsdStageRefPtr stage = openStage(uvSphere("ball", 64, 32));
+    ASSERT_TRUE(bool(stage));
+
+    SceneRaster::BakeArgs args = bakeArgs("/ball", 128);
+    args.shadingFrame = true;
+    SceneRaster::BakeBuffers buffers;
+    std::string error;
+    ASSERT_TRUE(SceneRaster::bakeUV(stage, args, &buffers, &error)) << error;
+    const std::size_t count = (std::size_t)128 * 128;
+    ASSERT_EQ(count, buffers.worldShadingNormal.size());
+    ASSERT_EQ(count, buffers.worldTangent.size());
+    ASSERT_EQ(count, buffers.worldDpDu.size());
+    ASSERT_EQ(count, buffers.worldDpDv.size());
+
+    int checked = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!buffers.coverage[i]) {
+            continue;
+        }
+        const PXR_NS::GfVec3f p = buffers.worldPosition[i];
+        // Near the poles the rows narrow to points and dP/du vanishes.
+        if (std::abs(p[2]) > 0.8f) {
+            continue;
+        }
+        const PXR_NS::GfVec3f n = buffers.worldShadingNormal[i];
+        const PXR_NS::GfVec3f expected = p.GetNormalized();
+        ASSERT_NEAR(expected[0], n[0], 1e-3) << i;
+        ASSERT_NEAR(expected[1], n[1], 1e-3) << i;
+        ASSERT_NEAR(expected[2], n[2], 1e-3) << i;
+
+        const PXR_NS::GfVec4f t4 = buffers.worldTangent[i];
+        const PXR_NS::GfVec3f t(t4[0], t4[1], t4[2]);
+        const PXR_NS::GfVec3f alongU = PXR_NS::GfVec3f(-p[1], p[0], 0.f).GetNormalized();
+        ASSERT_NEAR(1.f, t.GetLength(), 1e-4) << i;
+        ASSERT_GT(PXR_NS::GfDot(t, alongU), 0.995f) << i;
+        ASSERT_GT(PXR_NS::GfDot(t, buffers.worldDpDu[i].GetNormalized()), 0.995f) << i;
+        // v runs north, as cross(normal, tangent) does.
+        ASSERT_EQ(1.f, t4[3]) << i;
+        ++checked;
+    }
+    EXPECT_GT(checked, 1000);
+}
+
+TEST(SceneRaster, AQuadWithoutNormalsBakesItsFaceNormalAndAPlusXTangent)
+{
+    PXR_NS::UsdStageRefPtr stage = openStage(quad("card", 0., 0., 2., 2., kFlat, kVertexSt));
+    ASSERT_TRUE(bool(stage));
+
+    SceneRaster::BakeArgs args = bakeArgs("/card", 16);
+    args.shadingFrame = true;
+    SceneRaster::BakeBuffers buffers;
+    std::string error;
+    ASSERT_TRUE(SceneRaster::bakeUV(stage, args, &buffers, &error)) << error;
+
+    int covered = 0;
+    for (std::size_t i = 0; i < buffers.coverage.size(); ++i) {
+        if (!buffers.coverage[i]) {
+            EXPECT_EQ(PXR_NS::GfVec4f(0.f), buffers.worldTangent[i]);
+            continue;
+        }
+        ++covered;
+        EXPECT_NEAR(0.f, (buffers.worldShadingNormal[i] - PXR_NS::GfVec3f(0.f, 0.f, 1.f)).GetLength(), 1e-5) << i;
+        EXPECT_NEAR(0.f, (buffers.worldTangent[i] - PXR_NS::GfVec4f(1.f, 0.f, 0.f, 1.f)).GetLength(), 1e-5) << i;
+        EXPECT_NEAR(0.f, (buffers.worldDpDu[i] - PXR_NS::GfVec3f(2.f, 0.f, 0.f)).GetLength(), 1e-5) << i;
+        EXPECT_NEAR(0.f, (buffers.worldDpDv[i] - PXR_NS::GfVec3f(0.f, 2.f, 0.f)).GetLength(), 1e-5) << i;
+    }
+    EXPECT_EQ(16 * 16, covered);
+
+    args.shadingFrame = false;
+    ASSERT_TRUE(SceneRaster::bakeUV(stage, args, &buffers, &error)) << error;
+    EXPECT_TRUE(buffers.worldShadingNormal.empty());
+    EXPECT_TRUE(buffers.worldTangent.empty());
+    EXPECT_TRUE(buffers.worldDpDu.empty());
+    EXPECT_TRUE(buffers.worldDpDv.empty());
 }

@@ -431,4 +431,94 @@ geoReplaceWithSampledPolylines(GeoDetailBuilder& builder,
     dropCurveIntrinsicsIfUnused(builder);
 }
 
+GeoElementMix
+geoSampleVertexMix(const GeoDetail& detail,
+                   GeoOffset primitive,
+                   const GeoCurveSample& sample)
+{
+    const GeoVertexRange range = detail.primitiveVertices(primitive);
+    const GeoOffset last = std::max<GeoOffset>(range.count - 1, 0);
+    GeoElementMix mix;
+    mix.a = range.start + std::clamp<GeoOffset>(sample.a, 0, last);
+    mix.b = range.start + std::clamp<GeoOffset>(sample.b, 0, last);
+    mix.t = sample.t;
+
+    return mix;
+}
+
+GeoElementMix
+geoSamplePointMix(const GeoDetail& detail,
+                  GeoOffset primitive,
+                  const GeoCurveSample& sample)
+{
+    GeoElementMix mix = geoSampleVertexMix(detail, primitive, sample);
+    mix.a = detail.vertexPoint(mix.a);
+    mix.b = detail.vertexPoint(mix.b);
+
+    return mix;
+}
+
+GeoAttributePairs
+geoCarriedAttributes(const GeoDetail& from,
+                     GeoDetailBuilder& builder,
+                     GeoAttribClassEnum cls,
+                     bool addMissing,
+                     const GeoDetail* clashWith)
+{
+    GeoAttributePairs pairs;
+    for (std::size_t i = 0; i < from.attributeCount(cls); ++i) {
+        const GeoAttribute& src = from.attribute(cls, i);
+        if ((cls == eGeoAttribClassPoint && src.name() == GeoDetail::kPositionName) || isCurveIntrinsic(cls, src.name())) {
+            continue;
+        }
+        if (clashWith && clashWith->findAttribute(cls, src.name())) {
+            continue;
+        }
+        if (addMissing && !builder.detail().findAttribute(cls, src.name())) {
+            builder.addAttribute(cls, src.desc());
+        }
+        GeoAttribute* dst = builder.attributeForWriting(cls, src.name());
+        if (dst && dst->desc() == src.desc()) {
+            pairs.emplace_back(&src, dst);
+        }
+    }
+
+    return pairs;
+}
+
+void
+geoCarryMix(const GeoAttributePairs& pairs,
+            std::size_t destination,
+            const GeoElementMix& mix)
+{
+    for (const auto& [src, dst] : pairs) {
+        if (mix.a == mix.b || mix.t <= 0.) {
+            geoCopyElement(*dst, destination, *src, std::size_t(mix.a));
+        } else if (mix.t >= 1.) {
+            geoCopyElement(*dst, destination, *src, std::size_t(mix.b));
+        } else {
+            const GeoOffset offsets[2] = { mix.a, mix.b };
+            const double weights[2] = { 1. - mix.t, mix.t };
+            geoBlendElement(*dst, destination, *src, offsets, weights);
+        }
+    }
+}
+
+void
+geoCarryGroups(const GeoDetail& from,
+               GeoDetailBuilder& builder,
+               GeoAttribClassEnum cls,
+               GeoOffset sourceElement,
+               GeoOffset first,
+               GeoOffset count)
+{
+    for (const std::string& name : from.groupNames(cls)) {
+        const GeoElementGroup* group = from.findGroup(cls, name);
+        if (!group || !group->contains(sourceElement)) {
+            continue;
+        }
+        builder.addGroup(cls, name).addRange(first, first + count);
+    }
+}
+
 NATRON_NAMESPACE_EXIT

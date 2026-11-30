@@ -162,6 +162,53 @@ void geoReplaceWithSampledPolylines(GeoDetailBuilder& builder,
                                     std::span<const GeoOffset> removed,
                                     const GeoSampledAttributes& attributes);
 
+/** @brief Two elements of one class of a detail and the weight of the second; a == b for a single element. */
+struct GeoElementMix {
+    GeoOffset a = 0;
+    GeoOffset b = 0;
+    double t = 0.;
+};
+
+/** @brief The points bounding @p sample on curve @p primitive of @p detail, with its weight. */
+GeoElementMix geoSamplePointMix(const GeoDetail& detail,
+                                GeoOffset primitive,
+                                const GeoCurveSample& sample);
+
+/** @brief The vertices bounding @p sample on curve @p primitive of @p detail, with its weight. */
+GeoElementMix geoSampleVertexMix(const GeoDetail& detail,
+                                 GeoOffset primitive,
+                                 const GeoCurveSample& sample);
+
+typedef std::vector<std::pair<const GeoAttribute*, GeoAttribute*>> GeoAttributePairs;
+
+/**
+ * @brief The attributes of class @p cls of @p from paired with the builder's attribute of the
+ * same description, P and the curve intrinsics excepted. Names @p from shares with @p clashWith
+ * are left out when it is given. One the builder lacks is created when @p addMissing is set;
+ * otherwise, and when the builder's has another description, it is left out.
+ **/
+GeoAttributePairs geoCarriedAttributes(const GeoDetail& from,
+                                       GeoDetailBuilder& builder,
+                                       GeoAttribClassEnum cls,
+                                       bool addMissing,
+                                       const GeoDetail* clashWith = nullptr);
+
+/** @brief Writes element @p destination of every pair from the mix: a copy for a single element, a blend otherwise. */
+void geoCarryMix(const GeoAttributePairs& pairs,
+                 std::size_t destination,
+                 const GeoElementMix& mix);
+
+/**
+ * @brief Adds elements [@p first, @p first + @p count) of class @p cls to each group of @p from
+ * that holds @p sourceElement, creating the group when the builder lacks it.
+ **/
+void geoCarryGroups(const GeoDetail& from,
+                    GeoDetailBuilder& builder,
+                    GeoAttribClassEnum cls,
+                    GeoOffset sourceElement,
+                    GeoOffset first,
+                    GeoOffset count);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Geo_GeoCurveArc_h

@@ -32,3 +32,11 @@ A face's normal is the direction of turning crossed with the direction along the
 ## Compute UVs
 
 Writes the `uv` vertex attribute: U from 0 to 1 around the turn and V from 0 to 1 along the profile by length. Caps are mapped flat from the profile.
+
+## Attributes And Groups
+
+- **Points**: every revolved copy of a profile point takes that point's point attributes and point groups, blended between the neighbouring profile points where a Bezier profile is sampled between them (integer, string and array attributes take the nearer one).
+- **Primitives**: each face, cap included, takes the primitive attributes and primitive groups of the profile it was revolved from.
+- **Vertices**: each face vertex takes the vertex attributes of the profile vertex it lies on.
+
+`P` is always the revolved position, and `uv` is the generated one when **Compute UVs** is on. Detail attributes are kept as they are.

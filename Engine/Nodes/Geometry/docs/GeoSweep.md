@@ -42,3 +42,14 @@ For quads and triangles, an open backbone swept with a closed cross section can 
 ## Compute UVs
 
 Writes the `uv` vertex attribute. U runs along the backbone and V along the cross section, both by length; a closed backbone or cross section has a seam where its last column or row meets the first. Off, **Scale UVs To Length** gives each a range of 0 to 1; on, they are lengths in the unit of P, so a texture keeps its proportions. Caps are mapped flat from the cross section.
+
+## Attributes And Groups
+
+The output keeps the backbone's attribute classes and groups.
+
+- **Points**: each point takes the point attributes of the backbone point behind its row, blended between the two neighbouring backbone points where a Bezier backbone is sampled between them (integer, string and array attributes take the nearer one). With a second input, the cross section's point attributes are added too, blended the same way; where a name is on both, the backbone's value wins. Backbone point groups hold every point of the rows they hold. Cap centre points take the backbone's values for their end.
+- **Primitives**: each new primitive takes the primitive attributes and primitive groups of the backbone it was swept from.
+- **Vertices**: each vertex takes the vertex attributes of the cross-section vertex it lies on, from the second input.
+
+`P` is always the swept position, and `uv` is the generated one when **Compute UVs** is on. Detail attributes are kept as they are.
+

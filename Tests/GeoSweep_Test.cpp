@@ -237,6 +237,62 @@ tubeParams(double radius,
 
     return p;
 }
+/** A curve whose points carry the float attribute @p name, valued by the entries of @p values, and whose primitive has int attribute "tag" 42 and group "keep". */
+GeoDetail
+makeTaggedCurve(GeoPrimitiveTypeEnum type,
+                const std::vector<Vec>& points,
+                const std::string& name,
+                const std::vector<float>& values)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(GeoIndex(points.size()));
+    std::vector<GeoOffset> ids;
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageFloat32;
+    desc.tupleSize = 1;
+    GeoAttribute& attribute = builder.addAttribute(eGeoAttribClassPoint, desc);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        builder.setPointPosition(first + GeoOffset(i), points[i][0], points[i][1], points[i][2]);
+        attribute.set<float>(std::size_t(first) + i, values[i], 0);
+        ids.push_back(first + GeoOffset(i));
+    }
+    const GeoOffset prim = builder.appendPrimitive(type, ids);
+    GeoAttributeDesc tagDesc;
+    tagDesc.name = "tag";
+    tagDesc.storage = eGeoStorageInt32;
+    tagDesc.tupleSize = 1;
+    builder.addAttribute(eGeoAttribClassPrimitive, tagDesc).set<std::int32_t>(std::size_t(prim), 42, 0);
+    builder.addGroup(eGeoAttribClassPrimitive, "keep").add(prim);
+    builder.addGroup(eGeoAttribClassPoint, "ends").add(first);
+
+    return builder.finish();
+}
+
+/** Calls f(point offset) for each live point of @p d. */
+template <typename F>
+void
+forEachPoint(const GeoDetail& d,
+             F&& f)
+{
+    d.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) { f(point); });
+}
+
+void
+expectPrimitivesCarryTag(const GeoDetail& out)
+{
+    const GeoAttribute* tag = out.findAttribute(eGeoAttribClassPrimitive, "tag");
+    const GeoElementGroup* keep = out.findGroup(eGeoAttribClassPrimitive, "keep");
+    ASSERT_NE(nullptr, tag);
+    ASSERT_NE(nullptr, keep);
+    std::size_t count = 0;
+    out.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        ++count;
+        EXPECT_EQ(tag->get<std::int32_t>(std::size_t(prim), 0), 42);
+        EXPECT_TRUE(keep->contains(prim));
+    });
+    EXPECT_GT(count, std::size_t(0));
+}
 } // anonymous namespace
 
 TEST(GeoSweep, CircleAlongLineIsCylinder)
@@ -529,4 +585,96 @@ TEST(GeoRevolve, RejectsZeroAxis)
     std::string error;
     EXPECT_FALSE(GeoRevolve::revolve(builder, p, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST(GeoSweep, BackbonePointAttributesReachEachRow)
+{
+    const GeoDetail backbone = makeTaggedCurve(eGeoPrimitivePolyline, kLine, "Cd", { 1.f, 2.f, 3.f });
+    GeoSweepParams p;
+    p.surfaceShape = eGeoSweepSurfaceShapeRoundTube;
+    p.columns = 6;
+    const GeoDetail out = swept(backbone, nullptr, p);
+
+    const GeoAttribute* cd = out.findAttribute(eGeoAttribClassPoint, "Cd");
+    ASSERT_NE(nullptr, cd);
+    const GeoElementGroup* ends = out.findGroup(eGeoAttribClassPoint, "ends");
+    ASSERT_NE(nullptr, ends);
+    std::size_t count = 0;
+    forEachPoint(out, [&](GeoOffset point) {
+        ++count;
+        const double x = out.pointPosition(point)[0];
+        const float expected = x < 1. ? 1.f : (x < 6. ? 2.f : 3.f);
+        EXPECT_FLOAT_EQ(cd->get<float>(std::size_t(point), 0), expected);
+        EXPECT_EQ(ends->contains(point), x < 1.);
+    });
+    EXPECT_EQ(count, std::size_t(3 * 6));
+}
+
+TEST(GeoSweep, BackbonePrimitiveAttributesAndGroupsReachFaces)
+{
+    const GeoDetail backbone = makeTaggedCurve(eGeoPrimitivePolyline, kLine, "Cd", { 1.f, 2.f, 3.f });
+    GeoSweepParams p;
+    p.surfaceShape = eGeoSweepSurfaceShapeSquareTube;
+    p.endCaps = eGeoSweepEndCapsUnified;
+    expectPrimitivesCarryTag(swept(backbone, nullptr, p));
+}
+
+TEST(GeoSweep, CrossSectionPointAttributesYieldToTheBackbone)
+{
+    const GeoDetail backbone = makeTaggedCurve(eGeoPrimitivePolyline, kLine, "Cd", { 1.f, 2.f, 3.f });
+    const std::vector<Vec> square = { { 1, 0, 0 }, { 0, 1, 0 }, { -1, 0, 0 }, { 0, -1, 0 } };
+    const GeoDetail section = makeTaggedCurve(eGeoPrimitivePolygon, square, "Cd", { 7.f, 7.f, 7.f, 7.f });
+    GeoDetailBuilder withExtra(section);
+    GeoAttributeDesc desc;
+    desc.name = "w";
+    desc.storage = eGeoStorageFloat32;
+    desc.tupleSize = 1;
+    GeoAttribute& w = withExtra.addAttribute(eGeoAttribClassPoint, desc);
+    for (std::size_t i = 0; i < square.size(); ++i) {
+        w.set<float>(i, float(10 + i), 0);
+    }
+    const GeoDetail crossSection = withExtra.finish();
+
+    const GeoDetail out = swept(backbone, &crossSection, GeoSweepParams());
+
+    const GeoAttribute* cd = out.findAttribute(eGeoAttribClassPoint, "Cd");
+    const GeoAttribute* carried = out.findAttribute(eGeoAttribClassPoint, "w");
+    ASSERT_NE(nullptr, cd);
+    ASSERT_NE(nullptr, carried);
+    forEachPoint(out, [&](GeoOffset point) {
+        const double x = out.pointPosition(point)[0];
+        EXPECT_FLOAT_EQ(cd->get<float>(std::size_t(point), 0), x < 1. ? 1.f : (x < 6. ? 2.f : 3.f));
+        EXPECT_GE(carried->get<float>(std::size_t(point), 0), 10.f);
+        EXPECT_LE(carried->get<float>(std::size_t(point), 0), 13.f);
+    });
+}
+
+TEST(GeoRevolve, ProfilePointAttributesReachEachCopy)
+{
+    const std::vector<Vec> segment = { { 1, 0, 0 }, { 1, 2, 0 } };
+    const GeoDetail profile = makeTaggedCurve(eGeoPrimitivePolyline, segment, "h", { 7.f, 9.f });
+    GeoRevolveParams p;
+    p.divisions = 12;
+    const GeoDetail out = revolved(profile, p);
+
+    const GeoAttribute* h = out.findAttribute(eGeoAttribClassPoint, "h");
+    const GeoElementGroup* ends = out.findGroup(eGeoAttribClassPoint, "ends");
+    ASSERT_NE(nullptr, h);
+    ASSERT_NE(nullptr, ends);
+    std::size_t count = 0;
+    forEachPoint(out, [&](GeoOffset point) {
+        ++count;
+        const bool bottom = out.pointPosition(point)[1] < 1.;
+        EXPECT_FLOAT_EQ(h->get<float>(std::size_t(point), 0), bottom ? 7.f : 9.f);
+        EXPECT_EQ(ends->contains(point), bottom);
+    });
+    EXPECT_EQ(count, std::size_t(2 * 12));
+}
+
+TEST(GeoRevolve, ProfilePrimitiveAttributesAndGroupsReachFaces)
+{
+    const std::vector<Vec> segment = { { 1, 0, 0 }, { 1, 2, 0 } };
+    GeoRevolveParams p;
+    p.divisions = 12;
+    expectPrimitivesCarryTag(revolved(makeTaggedCurve(eGeoPrimitivePolyline, segment, "h", { 7.f, 9.f }), p));
 }

@@ -118,6 +118,8 @@ bool
 readProfile(const GeoDetail& detail,
             GeoOffset prim,
             std::vector<Vec3>* points,
+            std::vector<GeoElementMix>* pointMix,
+            std::vector<GeoElementMix>* vertexMix,
             bool* closed)
 {
     const GeoCurveArc arc(detail, prim, true);
@@ -130,8 +132,13 @@ readProfile(const GeoDetail& detail,
         parameters.push_back(arc.parameterEnd());
     }
     points->clear();
+    pointMix->clear();
+    vertexMix->clear();
     for (const double u : parameters) {
-        points->push_back(arc.atParameter(u).position);
+        const GeoCurveSample sample = arc.atParameter(u);
+        points->push_back(sample.position);
+        pointMix->push_back(geoSamplePointMix(detail, prim, sample));
+        vertexMix->push_back(geoSampleVertexMix(detail, prim, sample));
     }
     *closed = arc.wraps() && points->size() >= 3;
 
@@ -142,6 +149,8 @@ struct Corner {
     GeoOffset point;
     double u;
     double v;
+    // The profile point the corner lies on.
+    std::size_t profilePoint = 0;
 };
 
 /** Drops corners that repeat the point before them, around the polygon; false when fewer than three remain. */
@@ -206,17 +215,27 @@ GeoRevolve::revolve(GeoDetailBuilder& builder,
 
     std::vector<std::int32_t> counts;
     std::vector<Corner> corners;
-    const auto addPolygon = [&counts, &corners](std::vector<Corner> polygon) {
+    // The profile primitive and the vertex mixes behind each polygon's corners.
+    std::vector<GeoOffset> origins;
+    std::vector<std::vector<GeoElementMix>> vertexMixes;
+    std::vector<std::size_t> profileOfPolygon;
+    GeoOffset currentOrigin = 0;
+    std::size_t currentProfile = 0;
+    const auto addPolygon = [&](std::vector<Corner> polygon) {
         if (removeRepeats(&polygon)) {
+            origins.push_back(currentOrigin);
+            profileOfPolygon.push_back(currentProfile);
             counts.push_back(std::int32_t(polygon.size()));
             corners.insert(corners.end(), polygon.begin(), polygon.end());
         }
     };
     std::vector<GeoOffset> removed;
     std::vector<Vec3> profile;
+    std::vector<GeoElementMix> pointMix;
+    std::vector<GeoElementMix> vertexMix;
     source.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
         bool closed = false;
-        if (!isSelected(mask, prim) || !readProfile(source, prim, &profile, &closed)) {
+        if (!isSelected(mask, prim) || !readProfile(source, prim, &profile, &pointMix, &vertexMix, &closed)) {
             return;
         }
         const std::size_t n = profile.size();
@@ -266,6 +285,23 @@ GeoRevolve::revolve(GeoDetailBuilder& builder,
             }
         }
 
+        const GeoAttributePairs pointPairs = geoCarriedAttributes(source, builder, eGeoAttribClassPoint, false);
+        for (std::size_t i = 0; i < n; ++i) {
+            const GeoOffset origin = pointMix[i].t < 0.5 ? pointMix[i].a : pointMix[i].b;
+            if (onAxis[i]) {
+                geoCarryMix(pointPairs, std::size_t(ids[i][0]), pointMix[i]);
+                geoCarryGroups(source, builder, eGeoAttribClassPoint, origin, ids[i][0], 1);
+                continue;
+            }
+            for (std::size_t k = 0; k < rings; ++k) {
+                geoCarryMix(pointPairs, std::size_t(ids[i][k]), pointMix[i]);
+            }
+            geoCarryGroups(source, builder, eGeoAttribClassPoint, origin, ids[i][0], GeoOffset(rings));
+        }
+
+        currentOrigin = prim;
+        currentProfile = vertexMixes.size();
+        vertexMixes.push_back(vertexMix);
         std::vector<double> v(1, 0.);
         const std::size_t segments = closed ? n : n - 1;
         for (std::size_t j = 0; j < segments; ++j) {
@@ -276,7 +312,7 @@ GeoRevolve::revolve(GeoDetailBuilder& builder,
             value = profileLength > 0. ? value / profileLength : 0.;
         }
         const auto corner = [&](std::size_t i, std::size_t k) {
-            return Corner { ids[i % n][k % rings], double(k) / double(d), v[i] };
+            return Corner { ids[i % n][k % rings], double(k) / double(d), v[i], i % n };
         };
 
         for (std::size_t i = 0; i < segments; ++i) {
@@ -304,7 +340,7 @@ GeoRevolve::revolve(GeoDetailBuilder& builder,
                 Vec3 normal = { 0., 0., 0. };
                 Vec3 centre = { 0., 0., 0. };
                 for (std::size_t i = 0; i < n; ++i) {
-                    cap.push_back(Corner { ids[i][ring], (radii[i] - minR) / capExtent, (heights[i] - minH) / capExtent });
+                    cap.push_back(Corner { ids[i][ring], (radii[i] - minR) / capExtent, (heights[i] - minH) / capExtent, i });
                     const Vec3& a = placed[i][ring];
                     const Vec3& b = placed[(i + 1) % n][ring];
                     normal = normal + cross(a, b);
@@ -332,7 +368,20 @@ GeoRevolve::revolve(GeoDetailBuilder& builder,
             points.push_back(c.point);
         }
         const GeoOffset firstVertex = builder.detail().vertexMap().offsetSize();
+        const GeoOffset firstPrimitive = builder.detail().primitiveMap().offsetSize();
         builder.appendPrimitives(eGeoPrimitivePolygon, counts, points);
+        const GeoAttributePairs primitivePairs = geoCarriedAttributes(source, builder, eGeoAttribClassPrimitive, false);
+        const GeoAttributePairs vertexPairs = geoCarriedAttributes(source, builder, eGeoAttribClassVertex, false);
+        std::size_t corner = 0;
+        for (std::size_t p = 0; p < counts.size(); ++p) {
+            GeoElementMix whole;
+            whole.a = whole.b = origins[p];
+            geoCarryMix(primitivePairs, std::size_t(firstPrimitive) + p, whole);
+            geoCarryGroups(source, builder, eGeoAttribClassPrimitive, origins[p], firstPrimitive + GeoOffset(p), 1);
+            for (std::int32_t j = 0; j < counts[p]; ++j, ++corner) {
+                geoCarryMix(vertexPairs, std::size_t(firstVertex) + corner, vertexMixes[profileOfPolygon[p]][corners[corner].profilePoint]);
+            }
+        }
         if (params.computeUVs) {
             GeoAttribute* uv = builder.attributeForWriting(eGeoAttribClassVertex, "uv");
             if (!uv || uv->isArray() || uv->tupleSize() < 2

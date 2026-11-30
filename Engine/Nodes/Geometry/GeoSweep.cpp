@@ -213,6 +213,9 @@ struct CrossSection {
     std::vector<Vec3> points;
     bool closed = false;
     std::vector<double> lengths;
+    // The cross-section detail's points and vertices behind each of points; empty for generated shapes.
+    std::vector<GeoElementMix> pointMix;
+    std::vector<GeoElementMix> vertexMix;
 };
 
 void
@@ -228,6 +231,10 @@ finishCrossSection(CrossSection* section)
         }
         if (area < 0.) {
             std::reverse(section->points.begin() + 1, section->points.end());
+            if (section->pointMix.size() == section->points.size()) {
+                std::reverse(section->pointMix.begin() + 1, section->pointMix.end());
+                std::reverse(section->vertexMix.begin() + 1, section->vertexMix.end());
+            }
         }
     }
     section->lengths = cumulativeLengths(section->points, section->closed);
@@ -243,6 +250,8 @@ struct Backbone {
     std::vector<Vec3> ups;
     std::vector<Vec3> sides;
     std::vector<double> scales;
+    // The backbone's points behind each row.
+    std::vector<GeoElementMix> pointMix;
 };
 
 /**
@@ -430,20 +439,28 @@ struct Corner {
     GeoOffset point;
     double u;
     double v;
+    // The cross section and the index of its point the corner lies on, for the vertex attributes.
+    const CrossSection* section = nullptr;
+    std::size_t sectionPoint = 0;
 };
 
 struct PrimitiveBuffer {
     std::vector<std::int32_t> counts;
     std::vector<Corner> corners;
+    // The backbone primitive each primitive comes from.
+    std::vector<GeoOffset> origins;
+    GeoOffset origin = 0;
 
     void add(std::initializer_list<Corner> polygon)
     {
+        origins.push_back(origin);
         counts.push_back(std::int32_t(polygon.size()));
         corners.insert(corners.end(), polygon.begin(), polygon.end());
     }
 
     void add(const std::vector<Corner>& polygon)
     {
+        origins.push_back(origin);
         counts.push_back(std::int32_t(polygon.size()));
         corners.insert(corners.end(), polygon.begin(), polygon.end());
     }
@@ -454,8 +471,55 @@ struct Output {
     PrimitiveBuffer polylines;
 };
 
+struct PointCarry {
+    GeoAttributePairs backbone;
+    GeoAttributePairs cross;
+};
+
+PointCarry
+pointCarry(GeoDetailBuilder& builder,
+           const GeoDetail& source,
+           const GeoDetail* crossSections)
+{
+    PointCarry carry;
+    carry.backbone = geoCarriedAttributes(source, builder, eGeoAttribClassPoint, false);
+    if (crossSections) {
+        carry.cross = geoCarriedAttributes(*crossSections, builder, eGeoAttribClassPoint, true, &source);
+    }
+
+    return carry;
+}
+
+/** The backbone row's attributes, then the cross-section point's for names the backbone lacks. */
+void
+carryPoint(const PointCarry& carry,
+           const Backbone& bb,
+           std::size_t row,
+           GeoOffset point,
+           const CrossSection* section,
+           std::size_t sectionPoint)
+{
+    geoCarryMix(carry.backbone, std::size_t(point), bb.pointMix[row]);
+    if (section && sectionPoint < section->pointMix.size()) {
+        geoCarryMix(carry.cross, std::size_t(point), section->pointMix[sectionPoint]);
+    }
+}
+
+void
+carryPointGroups(GeoDetailBuilder& builder,
+                 const GeoDetail& source,
+                 const Backbone& bb,
+                 std::size_t row,
+                 GeoOffset first,
+                 GeoOffset count)
+{
+    const GeoElementMix& mix = bb.pointMix[row];
+    geoCarryGroups(source, builder, eGeoAttribClassPoint, mix.t < 0.5 ? mix.a : mix.b, first, count);
+}
+
 void
 addCaps(GeoDetailBuilder& builder,
+        const GeoDetail& source,
         const Backbone& bb,
         const CrossSection& section,
         const GeoSweepParams& params,
@@ -475,8 +539,8 @@ addCaps(GeoDetailBuilder& builder,
     }
     centre = (1. / double(n)) * centre;
     const double extent = std::max(maxX - minX, maxY - minY) > 0. ? std::max(maxX - minX, maxY - minY) : 1.;
-    const auto planar = [&](const Vec3& q, GeoOffset point) {
-        return Corner { point, (q[0] - minX) / extent, (q[1] - minY) / extent };
+    const auto planar = [&](const Vec3& q, GeoOffset point, std::size_t sectionPoint = 0, const CrossSection* owner = nullptr) {
+        return Corner { point, (q[0] - minX) / extent, (q[1] - minY) / extent, owner, sectionPoint };
     };
     const bool grid = params.endCaps == eGeoSweepEndCapsGrid && n > 4;
     const bool triangles = params.surfaceType == eGeoSweepSurfaceTypeTriangles;
@@ -484,7 +548,7 @@ addCaps(GeoDetailBuilder& builder,
     for (int end = 0; end < 2; ++end) {
         const std::size_t ring = end == 0 ? 0 : m - 1;
         const auto ringCorner = [&](std::size_t k) {
-            return planar(section.points[k], firstPoint + GeoOffset(ring * n + k));
+            return planar(section.points[k], firstPoint + GeoOffset(ring * n + k), k, &section);
         };
         // The end cap faces along the tangent, the start cap against it.
         const bool reverse = end == 0;
@@ -503,6 +567,8 @@ addCaps(GeoDetailBuilder& builder,
         const Vec3 position = bb.curve.positions[ring]
             + bb.scales[ring] * (centre[0] * bb.sides[ring] + centre[1] * bb.ups[ring] + centre[2] * bb.tangents[ring]);
         builder.setPointPosition(centrePoint, position[0], position[1], position[2]);
+        carryPoint(pointCarry(builder, source, nullptr), bb, ring, centrePoint, nullptr, 0);
+        carryPointGroups(builder, source, bb, ring, centrePoint, 1);
         const Corner c = planar(centre, centrePoint);
         for (std::size_t k = 0; k < n; k += 2) {
             std::vector<Corner> fan = { c, ringCorner(k), ringCorner((k + 1) % n) };
@@ -524,6 +590,8 @@ addCaps(GeoDetailBuilder& builder,
 
 void
 sweepOne(GeoDetailBuilder& builder,
+         const GeoDetail& source,
+         const GeoDetail* crossSections,
          const Backbone& bb,
          const CrossSection& section,
          const GeoSweepParams& params,
@@ -535,12 +603,15 @@ sweepOne(GeoDetailBuilder& builder,
     const bool wrapAcross = section.closed;
     const GeoOffset first = builder.appendPoints(GeoIndex(m * n));
     std::vector<Vec3> placed(m * n);
+    const PointCarry carry = pointCarry(builder, source, crossSections);
     for (std::size_t i = 0; i < m; ++i) {
+        carryPointGroups(builder, source, bb, i, first + GeoOffset(i * n), GeoOffset(n));
         for (std::size_t k = 0; k < n; ++k) {
             const Vec3& q = section.points[k];
             placed[i * n + k] = bb.curve.positions[i] + bb.scales[i] * (q[0] * bb.sides[i] + q[1] * bb.ups[i] + q[2] * bb.tangents[i]);
             const Vec3& w = placed[i * n + k];
             builder.setPointPosition(first + GeoOffset(i * n + k), w[0], w[1], w[2]);
+            carryPoint(carry, bb, i, first + GeoOffset(i * n + k), &section, k);
         }
     }
 
@@ -566,7 +637,7 @@ sweepOne(GeoDetailBuilder& builder,
     // but take the UV of the far end.
     const auto corner = [&](std::size_t i, std::size_t k) {
         const std::size_t ring = i % m;
-        return Corner { first + GeoOffset(ring * n + k % n), uAlong[i], vAcross[ring][k] };
+        return Corner { first + GeoOffset(ring * n + k % n), uAlong[i], vAcross[ring][k], &section, k % n };
     };
 
     const std::size_t along = wrapAlong ? m : m - 1;
@@ -618,7 +689,7 @@ sweepOne(GeoDetailBuilder& builder,
             }
         }
         if (params.endCaps != eGeoSweepEndCapsNone && wrapAcross && !wrapAlong) {
-            addCaps(builder, bb, section, params, first, out);
+            addCaps(builder, source, bb, section, params, first, out);
         }
         break;
     }
@@ -640,11 +711,17 @@ uvAttribute(GeoDetailBuilder& builder)
     return builder.addAttribute(eGeoAttribClassVertex, desc);
 }
 
+struct WrittenBuffer {
+    GeoOffset firstVertex;
+    GeoOffset firstPrimitive;
+    const PrimitiveBuffer* buffer;
+};
+
 void
 appendBuffer(GeoDetailBuilder& builder,
              GeoPrimitiveTypeEnum type,
              const PrimitiveBuffer& buffer,
-             std::vector<std::pair<GeoOffset, const PrimitiveBuffer*>>* written)
+             std::vector<WrittenBuffer>* written)
 {
     if (buffer.counts.empty()) {
         return;
@@ -655,18 +732,49 @@ appendBuffer(GeoDetailBuilder& builder,
         points.push_back(c.point);
     }
     const GeoOffset firstVertex = builder.detail().vertexMap().offsetSize();
+    const GeoOffset firstPrimitive = builder.detail().primitiveMap().offsetSize();
     builder.appendPrimitives(type, buffer.counts, points);
-    written->emplace_back(firstVertex, &buffer);
+    written->push_back(WrittenBuffer { firstVertex, firstPrimitive, &buffer });
+}
+
+/** Backbone primitive attributes and groups for each new primitive, cross-section vertex attributes for each new vertex. */
+void
+carryPrimitiveAndVertexAttributes(GeoDetailBuilder& builder,
+                                  const GeoDetail& source,
+                                  const GeoDetail* crossSections,
+                                  const std::vector<WrittenBuffer>& written)
+{
+    const GeoAttributePairs primitivePairs = geoCarriedAttributes(source, builder, eGeoAttribClassPrimitive, false);
+    GeoAttributePairs vertexPairs;
+    if (crossSections) {
+        vertexPairs = geoCarriedAttributes(*crossSections, builder, eGeoAttribClassVertex, true);
+    }
+    for (const WrittenBuffer& w : written) {
+        for (std::size_t p = 0; p < w.buffer->origins.size(); ++p) {
+            const GeoOffset origin = w.buffer->origins[p];
+            GeoElementMix mix;
+            mix.a = mix.b = origin;
+            geoCarryMix(primitivePairs, std::size_t(w.firstPrimitive) + p, mix);
+            geoCarryGroups(source, builder, eGeoAttribClassPrimitive, origin, w.firstPrimitive + GeoOffset(p), 1);
+        }
+        for (std::size_t j = 0; j < w.buffer->corners.size(); ++j) {
+            const Corner& corner = w.buffer->corners[j];
+            if (corner.section && corner.sectionPoint < corner.section->vertexMix.size()) {
+                geoCarryMix(vertexPairs, std::size_t(w.firstVertex) + j, corner.section->vertexMix[corner.sectionPoint]);
+            }
+        }
+    }
 }
 
 void
 writeUVs(GeoDetailBuilder& builder,
-         const std::vector<std::pair<GeoOffset, const PrimitiveBuffer*>>& written)
+         const std::vector<WrittenBuffer>& written)
 {
     GeoAttribute& uv = uvAttribute(builder);
-    for (const auto& [firstVertex, buffer] : written) {
+    for (const WrittenBuffer& w : written) {
+        const PrimitiveBuffer* buffer = w.buffer;
         for (std::size_t j = 0; j < buffer->corners.size(); ++j) {
-            const std::size_t vertex = std::size_t(firstVertex) + j;
+            const std::size_t vertex = std::size_t(w.firstVertex) + j;
             if (uv.storage() == eGeoStorageFloat64) {
                 uv.set<double>(vertex, buffer->corners[j].u, 0);
                 uv.set<double>(vertex, buffer->corners[j].v, 1);
@@ -737,6 +845,10 @@ GeoSweep::sweep(GeoDetailBuilder& builder,
                 CrossSection section;
                 section.points = std::move(curve.positions);
                 section.closed = curve.closed;
+                for (const GeoCurveSample& sample : curve.samples) {
+                    section.pointMix.push_back(geoSamplePointMix(*crossSections, prim, sample));
+                    section.vertexMix.push_back(geoSampleVertexMix(*crossSections, prim, sample));
+                }
                 finishCrossSection(&section);
                 sections.push_back(std::move(section));
             });
@@ -791,25 +903,31 @@ GeoSweep::sweep(GeoDetailBuilder& builder,
         if (!readCurve(source, prim, &bb.curve) || !buildFrames(source, params, upAttribute, &bb)) {
             return;
         }
+        for (const GeoCurveSample& sample : bb.curve.samples) {
+            bb.pointMix.push_back(geoSamplePointMix(source, prim, sample));
+        }
         backbones.push_back(std::move(bb));
     });
 
     Output out;
     std::vector<GeoOffset> removed;
+    const GeoDetail* sectionDetail = params.surfaceShape == eGeoSweepSurfaceShapeSecondInput ? crossSections : nullptr;
     for (const Backbone& bb : backbones) {
+        out.polygons.origin = out.polylines.origin = bb.prim;
         if (params.crossSectionOrder == eGeoSweepCrossSectionOrderCycle) {
-            sweepOne(builder, bb, sections[std::size_t(bb.index) % sections.size()], params, &out);
+            sweepOne(builder, source, sectionDetail, bb, sections[std::size_t(bb.index) % sections.size()], params, &out);
         } else {
             for (const CrossSection& section : sections) {
-                sweepOne(builder, bb, section, params, &out);
+                sweepOne(builder, source, sectionDetail, bb, section, params, &out);
             }
         }
         removed.push_back(bb.prim);
     }
 
-    std::vector<std::pair<GeoOffset, const PrimitiveBuffer*>> written;
+    std::vector<WrittenBuffer> written;
     appendBuffer(builder, eGeoPrimitivePolygon, out.polygons, &written);
     appendBuffer(builder, eGeoPrimitivePolyline, out.polylines, &written);
+    carryPrimitiveAndVertexAttributes(builder, source, sectionDetail, written);
     if (params.computeUVs && !written.empty()) {
         writeUVs(builder, written);
     }

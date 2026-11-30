@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <set>
@@ -81,13 +82,15 @@ public:
     /**
      * @brief Evaluates the material bound to args.mesh at each texel of the tile the mesh's UV
      * layout covers, for each of purposes into the image (*planes)[i] of purposes[i], which hold
-     * args.size * args.size texels already; texels not covered are left as they are. Inputs it
-     * stands a fallback in for are named in *warnings. False with *error set when the mesh cannot be
-     * baked, and with *error empty once args.cancelled returns true.
+     * args.size * args.size texels already, and sets (*covered)[t] to 1 for each texel t it writes;
+     * texels not covered are left as they are. Inputs it stands a fallback in for are named in
+     * *warnings. False with *error set when the mesh cannot be baked, and with *error empty once
+     * args.cancelled returns true.
      **/
     virtual bool bakeMesh(const MeshArgs& args,
                           const std::vector<std::string>& purposes,
                           std::vector<std::vector<float>>* planes,
+                          std::vector<std::uint8_t>* covered,
                           std::vector<std::string>* warnings,
                           std::string* error)
         = 0;
@@ -109,6 +112,10 @@ struct TilesArgs {
     int size = 0;
     // An absolute path holding the <UDIM> token; see purposePath().
     std::string pathPattern;
+    // Names from kMaterialBakePurposeDiffuseColor and optionalPurposes(); empty bakes every one.
+    std::set<std::string> purposes;
+    // How many texels beyond the meshes' UV islands take the value of the nearest covered texel.
+    int padding = 0;
     std::function<bool()> cancelled;
 };
 
@@ -119,9 +126,13 @@ struct BakedFile {
 };
 
 /**
- * @brief Bakes every purpose backend gives any of args.meshes, diffuseColor always, into one
- * half-float OpenEXR file per UDIM tile the meshes cover, at the path purposePath() gives. Where
- * meshes' UV layouts overlap the later mesh wins. *files receives the files written, and
+ * @brief Bakes every purpose backend gives any of args.meshes, and diffuseColor, that
+ * args.purposes holds (all of them when it is empty) into one half-float OpenEXR file per UDIM tile
+ * the meshes cover, at the path purposePath() gives. Where meshes' UV layouts overlap the later
+ * mesh wins. Each tile then grows its covered texels args.padding rings outwards, a ring's texel
+ * copying a neighbour of the ring within, edge neighbours before corner ones; texels further out
+ * stay zero. A name in args.purposes that is no purpose, or a choice that leaves nothing to bake,
+ * is an error before any file is written. *files receives the files written, and
  * *warnings the backend's warnings, each once. False with *error set on failure, and with *error
  * empty once args.cancelled returns true; files already written stay.
  **/

@@ -26,9 +26,11 @@
 #include "MaterialBake.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -110,6 +112,12 @@ namespace {
         }
 
         return false;
+    }
+
+    int
+    threadCount()
+    {
+        return appPTR ? appPTR->getNCPUsAvailableForEffect() : QThreadPool::globalInstance()->maxThreadCount();
     }
 
     std::string
@@ -1086,6 +1094,7 @@ namespace {
         virtual bool bakeMesh(const MeshArgs& args,
                               const std::vector<std::string>& purposes,
                               std::vector<std::vector<float>>* planes,
+                              std::vector<std::uint8_t>* covered,
                               std::vector<std::string>* warnings,
                               std::string* error) OVERRIDE FINAL
         {
@@ -1104,6 +1113,9 @@ namespace {
                 if (plane.size() != count * 4) {
                     return fail(error, "The bake was given a plane of the wrong size.");
                 }
+            }
+            if (covered->size() != count) {
+                return fail(error, "The bake was given a coverage mask of the wrong size.");
             }
 
             MaterialReader reader(prim, args.stName, args.time);
@@ -1170,14 +1182,14 @@ namespace {
             const float v0 = (float)(tileIndex / 10);
             const int size = args.size;
             const bool reads = !buffers.readerSt.empty();
-            const int threads = appPTR ? appPTR->getNCPUsAvailableForEffect() : QThreadPool::globalInstance()->maxThreadCount();
-            parallelForOnGlobalPool(size, threads, [&](int y) {
+            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
                 Texel texel;
                 for (int x = 0; x < size; ++x) {
                     const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
                     if (!buffers.coverage[i]) {
                         continue;
                     }
+                    (*covered)[i] = 1;
                     texel.st = PXR_NS::GfVec2f(u0 + (x + 0.5f) / size, v0 + (y + 0.5f) / size);
                     texel.readerSt = reads ? buffers.readerSt[i] : PXR_NS::GfVec2f(0.f);
                     texel.position = PXR_NS::GfVec3d(buffers.worldPosition[i]);
@@ -1214,6 +1226,76 @@ namespace {
             return true;
         } // bakeMesh
     };
+
+    bool
+    padIslands(int size,
+               int padding,
+               std::vector<std::uint8_t>* covered,
+               std::vector<std::vector<float>>* planes,
+               const std::function<bool()>& cancelled,
+               std::string* error)
+    {
+        static const int kNeighbours[8][2] = {
+            { -1, 0 },
+            { 1, 0 },
+            { 0, -1 },
+            { 0, 1 },
+            { -1, -1 },
+            { 1, -1 },
+            { -1, 1 },
+            { 1, 1 },
+        };
+        const std::size_t count = (std::size_t)size * (std::size_t)size;
+        std::vector<std::int64_t> from(count, -1);
+
+        for (int ring = 0; ring < padding; ++ring) {
+            if (isCancelled(cancelled, error)) {
+                return false;
+            }
+            std::atomic<bool> grew(false);
+            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+                for (int x = 0; x < size; ++x) {
+                    const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
+                    from[i] = -1;
+                    if ((*covered)[i]) {
+                        continue;
+                    }
+                    for (const int* d : kNeighbours) {
+                        const int nx = x + d[0];
+                        const int ny = y + d[1];
+                        if ((nx < 0) || (ny < 0) || (nx >= size) || (ny >= size)) {
+                            continue;
+                        }
+                        const std::size_t j = (std::size_t)nx + (std::size_t)ny * (std::size_t)size;
+                        if ((*covered)[j]) {
+                            from[i] = (std::int64_t)j;
+                            grew = true;
+                            break;
+                        }
+                    }
+                }
+            });
+            if (!grew) {
+                break;
+            }
+            // Sources are covered texels and targets uncovered ones, so no row reads what another writes.
+            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+                for (int x = 0; x < size; ++x) {
+                    const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
+                    if (from[i] < 0) {
+                        continue;
+                    }
+                    const std::size_t j = (std::size_t)from[i];
+                    for (std::vector<float>& plane : *planes) {
+                        std::copy(plane.begin() + j * 4, plane.begin() + j * 4 + 4, plane.begin() + i * 4);
+                    }
+                    (*covered)[i] = 1;
+                }
+            });
+        }
+
+        return true;
+    } // padIslands
 
     bool
     writeImage(const std::string& path,
@@ -1327,6 +1409,14 @@ bakeTiles(Backend& backend,
     if (args.size <= 0) {
         return fail(error, "The tiles to bake are empty.");
     }
+    if (args.padding < 0) {
+        return fail(error, "The padding of the tiles to bake is negative.");
+    }
+    for (const std::string& purpose : args.purposes) {
+        if (!purposeInfo(purpose)) {
+            return fail(error, "The bake has no purpose named " + purpose + ".");
+        }
+    }
     std::string probe;
     if (!purposePath(args.pathPattern, kMaterialBakePurposeDiffuseColor, 1001, &probe, error)) {
         return false;
@@ -1347,16 +1437,26 @@ bakeTiles(Backend& backend,
     if (tiles.empty()) {
         return fail(error, "The meshes' UV layouts cover no UDIM tile.");
     }
-    std::vector<std::string> purposes(1, kMaterialBakePurposeDiffuseColor);
+    const auto chosen = [&args](const std::string& purpose) -> bool {
+        return args.purposes.empty() || (args.purposes.count(purpose) > 0);
+    };
+    std::vector<std::string> purposes;
+    if (chosen(kMaterialBakePurposeDiffuseColor)) {
+        purposes.push_back(kMaterialBakePurposeDiffuseColor);
+    }
     for (const std::string& purpose : optionalPurposes()) {
-        if (extra.count(purpose)) {
+        if (extra.count(purpose) && chosen(purpose)) {
             purposes.push_back(purpose);
         }
+    }
+    if (purposes.empty()) {
+        return fail(error, "No material bound to the meshes gives a value to any of the purposes chosen to bake.");
     }
 
     const std::size_t count = (std::size_t)args.size * (std::size_t)args.size;
     for (const std::pair<const int, std::vector<PXR_NS::SdfPath>>& tile : tiles) {
         std::vector<std::vector<float>> planes(purposes.size(), std::vector<float>(count * 4, 0.f));
+        std::vector<std::uint8_t> covered(count, 0);
         for (const PXR_NS::SdfPath& mesh : tile.second) {
             MeshArgs meshArgs;
             meshArgs.stage = args.stage;
@@ -1366,9 +1466,12 @@ bakeTiles(Backend& backend,
             meshArgs.udimTile = tile.first;
             meshArgs.size = args.size;
             meshArgs.cancelled = args.cancelled;
-            if (!backend.bakeMesh(meshArgs, purposes, &planes, warnings, error)) {
+            if (!backend.bakeMesh(meshArgs, purposes, &planes, &covered, warnings, error)) {
                 return false;
             }
+        }
+        if (!padIslands(args.size, args.padding, &covered, &planes, args.cancelled, error)) {
+            return false;
         }
         for (std::size_t p = 0; p < purposes.size(); ++p) {
             if (isCancelled(args.cancelled, error)) {

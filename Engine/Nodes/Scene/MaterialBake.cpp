@@ -1561,6 +1561,22 @@ bakeTiles(Backend& backend,
         if (!padIslands(args.size, args.padding, &covered, &planes, args.cancelled, error)) {
             return false;
         }
+        if (args.unpremultiplyDiffuse) {
+            for (std::size_t p = 0; p < names.size(); ++p) {
+                if (names[p] != kMaterialBakePurposeDiffuseColor) {
+                    continue;
+                }
+                std::vector<float>& plane = planes[p];
+                for (std::size_t i = 0; i + 3 < plane.size(); i += 4) {
+                    const float alpha = plane[i + 3];
+                    if (alpha > 0.f) {
+                        plane[i] /= alpha;
+                        plane[i + 1] /= alpha;
+                        plane[i + 2] /= alpha;
+                    }
+                }
+            }
+        }
         for (std::size_t p = 0; p < names.size(); ++p) {
             if (isCancelled(args.cancelled, error)) {
                 return false;

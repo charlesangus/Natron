@@ -1426,7 +1426,7 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                     }
                 }
             }
-            // The files hold the projection premultiplied, as it shows live, with its alpha.
+            // The files hold the projection's straight colour with its alpha, which the surface reads as opacity.
             const PXR_NS::SdfPath targetPath = target ? target.GetPath() : PXR_NS::SdfPath();
             PXR_NS::UsdShadeShader surface = ok ? PXR_NS::UsdShadeShader::Define(out, targetPath.AppendChild(PXR_NS::TfToken("BakedSurface"))) : PXR_NS::UsdShadeShader();
             PXR_NS::UsdShadeShader reader = surface ? PXR_NS::UsdShadeShader::Define(out, targetPath.AppendChild(PXR_NS::TfToken("BakedTextureReader"))) : PXR_NS::UsdShadeShader();
@@ -2295,6 +2295,8 @@ USDWrite::writeFrameRange(int firstFrame,
             args.purposes.insert(kMaterialBakePurposeDiffuseColor);
             // Rings beyond the UV islands, so that a renderer filtering the files finds no black at their seams.
             args.padding = 4;
+            // The surface reads the alpha as opacity as well, which the premultiplied colour would darken twice.
+            args.unpremultiplyDiffuse = true;
             args.cancelled = cancelled;
             for (const PXR_NS::SdfPath& mesh : bake.meshes) {
                 if ((i == 0) || bake.varyingMeshes.count(mesh)) {

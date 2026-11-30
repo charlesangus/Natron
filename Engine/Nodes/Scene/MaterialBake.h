@@ -152,6 +152,9 @@ struct TilesArgs {
     OcclusionScopeEnum occlusionScope = eOcclusionScopeScene;
     // Which of normal, objectNormal and worldNormal choosing normal bakes.
     NormalSpaceEnum normalSpace = eNormalSpaceTangent;
+    // Divides the diffuseColor tiles' rgb by their alpha where it is above zero, for files read
+    // together with that alpha as opacity; texels of alpha zero stay as they are.
+    bool unpremultiplyDiffuse = false;
     std::function<bool()> cancelled;
 };
 

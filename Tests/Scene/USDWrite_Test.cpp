@@ -2167,7 +2167,7 @@ TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
     ASSERT_TRUE(bool(assign));
     KnobColor* colour = getKnob<KnobColor>(plate, kConstantParamColor);
     ASSERT_NE(colour, nullptr);
-    const double plateColour[4] = { 0.25, 0.5, 0.75, 1. };
+    const double plateColour[4] = { 0.25, 0.5, 0.75, 0.5 };
     for (int c = 0; c < 4; ++c) {
         colour->setValue(plateColour[c], ViewSpec::all(), c);
     }
@@ -2231,10 +2231,10 @@ TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
         EXPECT_EQ(QStringList() << QString::fromUtf8("scene_proj.1001.exr") << QString::fromUtf8("scene_proj.1002.exr"),
                   fileNames(dir).filter(QString::fromUtf8("_proj.")));
 
-        // The projected cap reads the plate, as the live projection's premultiplied colour.
+        // The projected cap holds the plate's straight colour and its alpha: the surface reads that alpha as opacity.
         const PXR_NS::GfVec4f front = bakedTexel(tile1001, resolution, resolution * 3 / 4, resolution * 3 / 4);
         for (int c = 0; c < 4; ++c) {
-            EXPECT_NEAR(plateColour[c] * plateColour[3], front[c], 1e-3f) << "channel " << c;
+            EXPECT_NEAR(plateColour[c], front[c], 1e-3f) << "channel " << c;
         }
         // Behind the projector, Outside Black.
         const PXR_NS::GfVec4f back = bakedTexel(tile1002, resolution, resolution / 2, resolution / 2);

@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -78,6 +79,8 @@ struct OutCorner {
     int corner = 0;
     // When valid, the vertex attributes are copied from this vertex of the merged input.
     GeoOffset sourceVertex = GeoIndexMap::kInvalidOffset;
+    // The seam classes of the polygon side from this corner to the next.
+    std::uint8_t seamMask = 0;
 };
 
 struct OutPolygon {
@@ -235,19 +238,321 @@ negateIfNormal(GeoAttribute& attribute,
     geoWriteNumeric(attribute, offset, v);
 }
 
-const char*
-modeName(GeoBooleanOperationEnum op)
+enum : std::uint8_t {
+    kSeamAA = 1,
+    kSeamBB = 2,
+    kSeamAB = 4,
+};
+
+std::uint64_t
+pairKey(std::int32_t a,
+        std::int32_t b)
 {
-    switch (op) {
-    case eGeoBooleanOperationSeam:
-        return "Seam";
-    case eGeoBooleanOperationDetect:
-        return "Detect";
-    case eGeoBooleanOperationResolve:
-        return "Resolve";
-    default:
-        return "";
+    if (a > b) {
+        std::swap(a, b);
     }
+
+    return (std::uint64_t(std::uint32_t(a)) << 32) | std::uint64_t(std::uint32_t(b));
+}
+
+// A seam is between two sets of A when only A's triangles use its edge, and so on. With one set
+// operating on itself every seam is within A.
+std::uint8_t
+seamClassOf(const GeoMeshArrangement& arr,
+            const GeoMeshArrangement::Edge& edge,
+            bool allA)
+{
+    if (allA) {
+        return kSeamAA;
+    }
+    bool has[2] = { false, false };
+    for (std::int32_t i = 0; i < edge.triangleCount; ++i) {
+        const std::int32_t operand = arr.triangles[std::size_t(arr.edgeTriangles[std::size_t(edge.firstTriangle + i)])].operand;
+        if (operand == 0 || operand == 1) {
+            has[operand] = true;
+        }
+    }
+    if (has[0] && has[1]) {
+        return kSeamAB;
+    }
+
+    return has[1] ? kSeamBB : kSeamAA;
+}
+
+std::size_t
+sharedPoints(const GeoMeshArrangementInput::Triangle& x,
+             const GeoMeshArrangementInput::Triangle& y)
+{
+    std::size_t shared = 0;
+    for (std::int32_t px : x.points) {
+        shared += std::count(y.points.begin(), y.points.end(), px);
+    }
+
+    return shared;
+}
+
+// The seam edges of the classes in @p wanted chained into maximal polylines. A chain ends where
+// the curve branches or stops; a curve that loops comes out closed, repeating its first point.
+GeoDetail
+seamCurves(const GeoMeshArrangement& arr,
+           const std::vector<std::uint8_t>& edgeClass,
+           std::uint8_t wanted)
+{
+    std::vector<std::int32_t> start(arr.points.size() + 1, 0);
+    std::vector<std::int32_t> selected;
+    for (std::size_t e = 0; e < arr.edges.size(); ++e) {
+        if (arr.edges[e].seam && (edgeClass[e] & wanted)) {
+            selected.push_back(std::int32_t(e));
+            ++start[std::size_t(arr.edges[e].points[0]) + 1];
+            ++start[std::size_t(arr.edges[e].points[1]) + 1];
+        }
+    }
+    for (std::size_t i = 1; i < start.size(); ++i) {
+        start[i] += start[i - 1];
+    }
+    std::vector<std::int32_t> incident(std::size_t(start.back()));
+    std::vector<std::int32_t> fill(start.begin(), start.end() - 1);
+    for (std::int32_t e : selected) {
+        for (std::int32_t pt : arr.edges[std::size_t(e)].points) {
+            incident[std::size_t(fill[std::size_t(pt)]++)] = e;
+        }
+    }
+    const auto degree = [&](std::int32_t pt) {
+        return start[std::size_t(pt) + 1] - start[std::size_t(pt)];
+    };
+
+    std::vector<char> used(arr.edges.size(), 0);
+    std::vector<std::vector<std::int32_t>> chains;
+    const auto walk = [&](std::int32_t from, std::int32_t edge) {
+        std::vector<std::int32_t> chain = { from };
+        std::int32_t at = from;
+        std::int32_t e = edge;
+        for (;;) {
+            used[std::size_t(e)] = 1;
+            const auto& ends = arr.edges[std::size_t(e)].points;
+            at = ends[0] == at ? ends[1] : ends[0];
+            chain.push_back(at);
+            if (degree(at) != 2 || at == chain[0]) {
+                break;
+            }
+            std::int32_t next = -1;
+            for (std::int32_t k = start[std::size_t(at)]; k < start[std::size_t(at) + 1]; ++k) {
+                if (!used[std::size_t(incident[std::size_t(k)])]) {
+                    next = incident[std::size_t(k)];
+                    break;
+                }
+            }
+            if (next < 0) {
+                break;
+            }
+            e = next;
+        }
+        chains.push_back(std::move(chain));
+    };
+    for (std::size_t pt = 0; pt < arr.points.size(); ++pt) {
+        const std::int32_t d = degree(std::int32_t(pt));
+        if (d == 0 || d == 2) {
+            continue;
+        }
+        for (std::int32_t k = start[pt]; k < start[pt + 1]; ++k) {
+            if (!used[std::size_t(incident[std::size_t(k)])]) {
+                walk(std::int32_t(pt), incident[std::size_t(k)]);
+            }
+        }
+    }
+    for (std::int32_t e : selected) {
+        if (!used[std::size_t(e)]) {
+            walk(arr.edges[std::size_t(e)].points[0], e);
+        }
+    }
+
+    std::vector<std::int32_t> slot(arr.points.size(), -1);
+    std::vector<std::int32_t> usedPoints;
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> corners;
+    for (const std::vector<std::int32_t>& chain : chains) {
+        counts.push_back(std::int32_t(chain.size()));
+        for (std::int32_t pt : chain) {
+            if (slot[std::size_t(pt)] < 0) {
+                slot[std::size_t(pt)] = std::int32_t(usedPoints.size());
+                usedPoints.push_back(pt);
+            }
+            corners.push_back(slot[std::size_t(pt)]);
+        }
+    }
+    GeoDetailBuilder builder;
+    if (!usedPoints.empty()) {
+        const GeoOffset first = builder.appendPoints(GeoIndex(usedPoints.size()));
+        for (std::size_t i = 0; i < usedPoints.size(); ++i) {
+            const Vec3& pos = arr.points[std::size_t(usedPoints[i])];
+            builder.setPointPosition(first + GeoOffset(i), pos[0], pos[1], pos[2]);
+        }
+        for (GeoOffset& c : corners) {
+            c += first;
+        }
+        builder.appendPrimitives(eGeoPrimitivePolyline, counts, corners);
+    }
+
+    return builder.finish();
+}
+
+// Whether q, p, r run straight on, p between q and r.
+bool
+isInline(const Vec3& q,
+         const Vec3& p,
+         const Vec3& r)
+{
+    const Vec3 u = { p[0] - q[0], p[1] - q[1], p[2] - q[2] };
+    const Vec3 v = { r[0] - p[0], r[1] - p[1], r[2] - p[2] };
+    const double lu = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    const double lv = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (lu == 0. || lv == 0.) {
+        return false;
+    }
+    const Vec3 c = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+    const double dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+
+    return dot > 0. && std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) <= 1e-9 * lu * lv;
+}
+
+// A seam point is dropped from the polygons using it only when it is inline in all of them, and
+// every one of them has more than three corners: a neighbour that keeps the point as a corner
+// would be left with a T-junction.
+void
+dropInlineSeamPoints(const GeoMeshArrangement& arr,
+                     const std::vector<char>& seamPoint,
+                     std::vector<OutPolygon>& polygons)
+{
+    const auto keyOf = [](const OutPolygon& poly, const OutCorner& c) {
+        return (std::uint64_t(std::uint32_t(poly.piece)) << 32) | std::uint64_t(std::uint32_t(c.point));
+    };
+    // Per (piece, point): corners using it, and corners where it is inline.
+    std::unordered_map<std::uint64_t, std::pair<int, int>> uses;
+    for (const OutPolygon& poly : polygons) {
+        const std::size_t n = poly.corners.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const OutCorner& c = poly.corners[i];
+            if (!seamPoint[std::size_t(c.point)]) {
+                continue;
+            }
+            std::pair<int, int>& use = uses[keyOf(poly, c)];
+            ++use.first;
+            if (n > 3 && isInline(arr.points[std::size_t(poly.corners[(i + n - 1) % n].point)], arr.points[std::size_t(c.point)], arr.points[std::size_t(poly.corners[(i + 1) % n].point)])) {
+                ++use.second;
+            }
+        }
+    }
+    for (OutPolygon& poly : polygons) {
+        const std::size_t n = poly.corners.size();
+        std::vector<char> drop(n, 0);
+        std::size_t kept = n;
+        for (std::size_t i = 0; i < n; ++i) {
+            const OutCorner& c = poly.corners[i];
+            if (seamPoint[std::size_t(c.point)]) {
+                const std::pair<int, int>& use = uses[keyOf(poly, c)];
+                drop[i] = use.first == use.second;
+            }
+            if (!drop[i] && kept == n) {
+                kept = i;
+            }
+        }
+        const std::size_t dropped = std::size_t(std::count(drop.begin(), drop.end(), 1));
+        if (dropped == 0 || n - dropped < 3) {
+            continue;
+        }
+        std::vector<OutCorner> out;
+        for (std::size_t j = 0; j < n; ++j) {
+            const std::size_t i = (kept + j) % n;
+            if (drop[i]) {
+                out.back().seamMask |= poly.corners[i].seamMask;
+            } else {
+                out.push_back(poly.corners[i]);
+            }
+        }
+        poly.corners = std::move(out);
+    }
+}
+
+// Fuses the points of polygon sides shorter than @p threshold when either end is on a seam,
+// until no such side is left, then removes the polygons that shrink below three corners. A
+// fused point stays where the seam point (or else the lower numbered point) is.
+void
+collapseTinySeamSides(const GeoMeshArrangement& arr,
+                      std::vector<char>& seamPoint,
+                      double threshold,
+                      std::vector<OutPolygon>& polygons)
+{
+    std::vector<std::pair<std::int32_t, std::int32_t>> sides;
+    for (const OutPolygon& poly : polygons) {
+        const std::size_t n = poly.corners.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::int32_t a = poly.corners[i].point;
+            const std::int32_t b = poly.corners[(i + 1) % n].point;
+            sides.emplace_back(std::min(a, b), std::max(a, b));
+        }
+    }
+    std::sort(sides.begin(), sides.end());
+    sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
+
+    std::vector<std::int32_t> parent(arr.points.size());
+    std::iota(parent.begin(), parent.end(), 0);
+    const auto find = [&parent](std::int32_t x) {
+        while (parent[std::size_t(x)] != x) {
+            parent[std::size_t(x)] = parent[std::size_t(parent[std::size_t(x)])];
+            x = parent[std::size_t(x)];
+        }
+
+        return x;
+    };
+    bool changed = true;
+    bool any = false;
+    while (changed) {
+        changed = false;
+        for (const auto& [x, y] : sides) {
+            const std::int32_t a = find(x);
+            const std::int32_t b = find(y);
+            if (a == b || !(seamPoint[std::size_t(a)] || seamPoint[std::size_t(b)])) {
+                continue;
+            }
+            const Vec3& pa = arr.points[std::size_t(a)];
+            const Vec3& pb = arr.points[std::size_t(b)];
+            const double dx = pa[0] - pb[0];
+            const double dy = pa[1] - pb[1];
+            const double dz = pa[2] - pb[2];
+            if (std::sqrt(dx * dx + dy * dy + dz * dz) >= threshold) {
+                continue;
+            }
+            const bool keepA = seamPoint[std::size_t(a)] != seamPoint[std::size_t(b)] ? seamPoint[std::size_t(a)] != 0 : a < b;
+            const std::int32_t root = keepA ? a : b;
+            parent[std::size_t(keepA ? b : a)] = root;
+            seamPoint[std::size_t(root)] = 1;
+            changed = true;
+            any = true;
+        }
+    }
+    if (!any) {
+        return;
+    }
+
+    for (OutPolygon& poly : polygons) {
+        std::vector<OutCorner> out;
+        for (OutCorner c : poly.corners) {
+            c.point = find(c.point);
+            if (!out.empty() && out.back().point == c.point) {
+                out.back().seamMask = c.seamMask;
+            } else {
+                out.push_back(c);
+            }
+        }
+        if (out.size() > 1 && out.back().point == out.front().point) {
+            out.pop_back();
+        }
+        poly.corners = std::move(out);
+    }
+    polygons.erase(std::remove_if(polygons.begin(), polygons.end(), [](const OutPolygon& poly) {
+                       return poly.corners.size() < 3;
+                   }),
+                   polygons.end());
 }
 
 } // namespace
@@ -274,14 +579,16 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         }
     };
 
-    if (p.operation == eGeoBooleanOperationSeam || p.operation == eGeoBooleanOperationDetect || p.operation == eGeoBooleanOperationResolve) {
-        return fail(std::string(modeName(p.operation)) + " mode unavailable.");
-    }
     if (!a) {
         *out = GeoDetail();
 
         return true;
     }
+
+    const bool seamMode = p.operation == eGeoBooleanOperationSeam;
+    const bool detectMode = p.operation == eGeoBooleanOperationDetect;
+    const bool resolveMode = p.operation == eGeoBooleanOperationResolve;
+    const bool builds = !seamMode && !detectMode;
 
     const std::pair<bool, const std::string*> outputGroups[] = {
         { p.aInsideB, &p.aInsideBName },
@@ -289,10 +596,37 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         { p.bInsideA, &p.bInsideAName },
         { p.bOutsideA, &p.bOutsideAName },
     };
-    for (const auto& [on, name] : outputGroups) {
-        if (on && !geoIsValidAttribName(*name)) {
-            return fail("\"" + *name + "\" is not a valid group name.");
+    const std::pair<bool, const std::string*> seamGroups[] = {
+        { p.aaSeams, &p.aaSeamsName },
+        { p.bbSeams, &p.bbSeamsName },
+        { p.abSeams, &p.abSeamsName },
+    };
+    const std::pair<bool, const std::string*> detectNames[] = {
+        { p.axaPolygons, &p.axaPolygonsName },
+        { p.axbPolygons, &p.axbPolygonsName },
+        { p.axaList, &p.axaListName },
+        { p.axbList, &p.axbListName },
+    };
+    const auto checkNames = [&](const auto& names) {
+        for (const auto& [on, name] : names) {
+            if (on && !geoIsValidAttribName(*name)) {
+                return "\"" + *name + "\" is not a valid name.";
+            }
         }
+
+        return std::string();
+    };
+    std::string nameError;
+    if (builds) {
+        nameError = checkNames(outputGroups);
+        if (nameError.empty()) {
+            nameError = checkNames(seamGroups);
+        }
+    } else if (detectMode) {
+        nameError = checkNames(detectNames);
+    }
+    if (!nameError.empty()) {
+        return fail(nameError);
     }
 
     const GeoDetail& inputA = *a;
@@ -352,6 +686,8 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         keepPolygons(inputA, maskA, &maskB);
     }
     const bool bIsA = !twoInputs && maskA == maskB;
+    // One set cut by itself must not meet a copy of itself.
+    const bool singleOperand = bIsA && (seamMode || detectMode || resolveMode);
 
     GeoDetail merged;
     // Offsets in the merged detail of B's primitives, and back.
@@ -400,7 +736,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         input.positions = std::move(all.positions);
         // Both operands' triangles in operand then primitive order, so that every primitive's
         // output triangles of one operand stay contiguous.
-        for (std::int32_t k = 0; k < 2; ++k) {
+        for (std::int32_t k = 0; k < (singleOperand ? 1 : 2); ++k) {
             for (const GeoMeshArrangementInput::Triangle& t : all.triangles) {
                 if (inMask(operandMask[std::size_t(k)], t.primitive)) {
                     GeoMeshArrangementInput::Triangle copy = t;
@@ -412,10 +748,103 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     }
 
     const GeoMeshArrangement arr = geoMeshArrangement(input);
-    const GeoWindingLabels labels = geoWindingLabels(arr);
     if (arr.failedTriangles > 0) {
         warn(std::to_string(arr.failedTriangles) + " triangles could not be cut cleanly and were kept whole.");
     }
+
+    std::vector<std::uint8_t> edgeClass(arr.edges.size(), 0);
+    std::vector<char> seamPoint(arr.points.size(), 0);
+    for (std::size_t e = 0; e < arr.edges.size(); ++e) {
+        if (arr.edges[e].seam) {
+            edgeClass[e] = seamClassOf(arr, arr.edges[e], bIsA);
+            seamPoint[std::size_t(arr.edges[e].points[0])] = 1;
+            seamPoint[std::size_t(arr.edges[e].points[1])] = 1;
+        }
+    }
+
+    if (seamMode) {
+        const std::uint8_t wanted = std::uint8_t((p.generateAASeams ? kSeamAA : 0) | (p.generateBBSeams ? kSeamBB : 0) | (p.generateABSeams ? kSeamAB : 0));
+        *out = seamCurves(arr, edgeClass, wanted);
+
+        return true;
+    }
+
+    if (detectMode) {
+        // Pairs of primitives that cross: A with A, and A with B (merged offsets).
+        std::map<GeoOffset, std::set<GeoOffset>> crossesA;
+        std::map<GeoOffset, std::set<GeoOffset>> crossesB;
+        std::vector<std::int32_t> sources;
+        for (const GeoMeshArrangement::Edge& edge : arr.edges) {
+            if (!edge.seam) {
+                continue;
+            }
+            sources.clear();
+            for (std::int32_t i = 0; i < edge.triangleCount; ++i) {
+                const std::int32_t s = arr.triangles[std::size_t(arr.edgeTriangles[std::size_t(edge.firstTriangle + i)])].sourceTriangle;
+                if (s >= 0) {
+                    sources.push_back(s);
+                }
+            }
+            std::sort(sources.begin(), sources.end());
+            sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
+            for (std::size_t x = 0; x < sources.size(); ++x) {
+                for (std::size_t y = x + 1; y < sources.size(); ++y) {
+                    const GeoMeshArrangementInput::Triangle& sx = arr.sourceTriangles[std::size_t(sources[x])];
+                    const GeoMeshArrangementInput::Triangle& sy = arr.sourceTriangles[std::size_t(sources[y])];
+                    // Faces meeting along a shared edge touch without crossing.
+                    if ((sx.operand == sy.operand && sx.primitive == sy.primitive) || sharedPoints(sx, sy) >= 2) {
+                        continue;
+                    }
+                    if (sx.operand == 0 && sy.operand == 0) {
+                        crossesA[sx.primitive].insert(sy.primitive);
+                        crossesA[sy.primitive].insert(sx.primitive);
+                    } else if (sx.operand != sy.operand) {
+                        const GeoMeshArrangementInput::Triangle& inA = sx.operand == 0 ? sx : sy;
+                        const GeoMeshArrangementInput::Triangle& inB = sx.operand == 0 ? sy : sx;
+                        crossesB[inA.primitive].insert(inB.primitive);
+                    }
+                }
+            }
+        }
+
+        GeoDetailBuilder builder(inputA);
+        const GeoIndexMap& primsA = inputA.primitiveMap();
+        const auto numberInB = [&](GeoOffset mergedPrim) {
+            return twoInputs ? b->primitiveMap().indexFromOffset(mergedToB[std::size_t(mergedPrim)]) : primsA.indexFromOffset(mergedPrim);
+        };
+        const auto addGroup = [&](bool on, const std::string& name, const std::map<GeoOffset, std::set<GeoOffset>>& crosses) {
+            if (!on) {
+                return;
+            }
+            GeoElementGroup& group = builder.addGroup(eGeoAttribClassPrimitive, name);
+            for (const auto& entry : crosses) {
+                group.add(entry.first);
+            }
+        };
+        const auto addList = [&](bool on, const std::string& name, const std::map<GeoOffset, std::set<GeoOffset>>& crosses, bool otherIsB) {
+            if (!on) {
+                return;
+            }
+            GeoAttribute& attribute = builder.addAttribute(eGeoAttribClassPrimitive, GeoAttributeDesc { name, eGeoStorageInt32, 1, eGeoTypeInfoNone, true });
+            std::vector<std::int32_t> numbers;
+            for (const auto& [prim, others] : crosses) {
+                numbers.clear();
+                for (GeoOffset other : others) {
+                    numbers.push_back(std::int32_t(otherIsB ? numberInB(other) : primsA.indexFromOffset(other)));
+                }
+                attribute.setArray<std::int32_t>(std::size_t(prim), numbers);
+            }
+        };
+        addGroup(p.axaPolygons, p.axaPolygonsName, crossesA);
+        addGroup(p.axbPolygons, p.axbPolygonsName, crossesB);
+        addList(p.axaList, p.axaListName, crossesA, false);
+        addList(p.axbList, p.axbListName, crossesB, true);
+        *out = builder.finish();
+
+        return true;
+    }
+
+    const GeoWindingLabels labels = resolveMode ? GeoWindingLabels() : geoWindingLabels(arr);
 
     const bool surface[2] = { p.aTreatAs == eGeoBooleanTreatAsSurface, p.bTreatAs == eGeoBooleanTreatAsSurface };
     const bool resolve[2] = { p.aResolveSelfIntersections, p.bResolveSelfIntersections };
@@ -426,7 +855,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         return arr.triangles[std::size_t(t)].points[std::size_t(c)] == arr.edges[std::size_t(e)].points[0] ? 1 : -1;
     };
     for (int k = 0; k < 2; ++k) {
-        if (surface[k] || (k == 1 && bIsA)) {
+        if (resolveMode || surface[k] || (k == 1 && bIsA)) {
             continue;
         }
         std::vector<std::int32_t> balance(arr.edges.size(), 0);
@@ -548,6 +977,12 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         }
         const int k = tri.operand;
         const int o = 1 - k;
+        if (resolveMode) {
+            Emission e;
+            e.triangle = t;
+            emissions.push_back(e);
+            continue;
+        }
         const std::int32_t front = labels.triangleCells[ti][0];
         const std::int32_t back = labels.triangleCells[ti][1];
         if (front < 0 || back < 0) {
@@ -620,7 +1055,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     }
 
     // Coincident faces of a sheet would come out more than once: keep one patch per sheet.
-    {
+    if (!resolveMode) {
         const std::int64_t sheetCount = std::max<std::int64_t>(labels.sheetCount, 1);
         const std::int64_t patchCount = std::max<std::int64_t>(arr.patchCount, 1);
         std::unordered_map<std::int64_t, std::int64_t> best;
@@ -865,6 +1300,33 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         i = pieceEnd;
     }
 
+    std::unordered_map<std::uint64_t, std::uint8_t> seamSides;
+    for (std::size_t e = 0; e < arr.edges.size(); ++e) {
+        if (edgeClass[e] != 0) {
+            seamSides.emplace(pairKey(arr.edges[e].points[0], arr.edges[e].points[1]), edgeClass[e]);
+        }
+    }
+    if (!seamSides.empty()) {
+        for (OutPolygon& poly : polygons) {
+            const std::size_t n = poly.corners.size();
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto found = seamSides.find(pairKey(poly.corners[i].point, poly.corners[(i + 1) % n].point));
+                if (found != seamSides.end()) {
+                    poly.corners[i].seamMask = found->second;
+                }
+            }
+        }
+    }
+    if (!resolveMode) {
+        if (p.assumeSeamPolygonsAreFlat) {
+            dropInlineSeamPoints(arr, seamPoint, polygons);
+        }
+        if (p.collapseTinySeamAdjacentEdges && p.edgeLengthThreshold > 0.) {
+            collapseTinySeamSides(arr, seamPoint, p.edgeLengthThreshold, polygons);
+        }
+    }
+    const bool splitSeamPoints = p.uniquePointsAlongSeams && !resolveMode;
+
     struct NewPoint {
         std::int32_t point;
         std::int32_t triangle;
@@ -874,12 +1336,28 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     std::vector<NewPoint> newPoints;
     std::vector<std::int32_t> pointSlot(arr.points.size(), -1);
     std::vector<std::int32_t> pointSlotPiece(arr.points.size(), -1);
+    // With split seam points, a seam point has one copy per patch that reaches it.
+    std::map<std::pair<std::int32_t, std::int32_t>, std::int32_t> patchSlot;
+    std::int32_t patchSlotPiece = -1;
     std::vector<std::int32_t> vertexCounts;
     std::vector<GeoOffset> polygonPoints;
     for (const OutPolygon& poly : polygons) {
         vertexCounts.push_back(std::int32_t(poly.corners.size()));
+        if (poly.piece != patchSlotPiece) {
+            patchSlot.clear();
+            patchSlotPiece = poly.piece;
+        }
+        const std::int32_t patch = arr.patches[std::size_t(poly.corners[0].triangle)];
         for (const OutCorner& c : poly.corners) {
             const std::size_t pt = std::size_t(c.point);
+            if (splitSeamPoints && seamPoint[pt]) {
+                const auto [it, inserted] = patchSlot.try_emplace(std::make_pair(c.point, patch), std::int32_t(newPoints.size()));
+                if (inserted) {
+                    newPoints.push_back({ c.point, c.triangle, c.corner, poly.flip });
+                }
+                polygonPoints.push_back(it->second);
+                continue;
+            }
             if (pointSlotPiece[pt] != poly.piece) {
                 pointSlotPiece[pt] = poly.piece;
                 pointSlot[pt] = std::int32_t(newPoints.size());
@@ -1020,6 +1498,30 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
                 group.add(firstPrim + GeoOffset(i));
             }
         }
+    }
+
+    const std::pair<bool, const std::string*> seamEdgeGroups[] = {
+        { p.aaSeams, &p.aaSeamsName },
+        { p.bbSeams, &p.bbSeamsName },
+        { p.abSeams, &p.abSeamsName },
+    };
+    const std::uint8_t seamEdgeBits[] = { kSeamAA, kSeamBB, kSeamAB };
+    for (std::size_t g = 0; g < 3; ++g) {
+        if (!seamEdgeGroups[g].first) {
+            continue;
+        }
+        std::vector<GeoEdge> edges;
+        std::size_t base = 0;
+        for (const OutPolygon& poly : polygons) {
+            const std::size_t n = poly.corners.size();
+            for (std::size_t i = 0; i < n; ++i) {
+                if (poly.corners[i].seamMask & seamEdgeBits[g]) {
+                    edges.emplace_back(polygonPoints[base + i], polygonPoints[base + (i + 1) % n]);
+                }
+            }
+            base += n;
+        }
+        builder.addEdgeGroup(*seamEdgeGroups[g].second).add(edges);
     }
 
     std::vector<GeoOffset> consumed;
@@ -1276,11 +1778,12 @@ GeoBoolean::updateVisibility()
     enable(_shatter.lock(), op == (int)eGeoBooleanOperationShatter);
     const bool builds = op != (int)eGeoBooleanOperationSeam && op != (int)eGeoBooleanOperationDetect;
     enable(_detriangulate.lock(), builds);
+    const bool cleans = builds && op != (int)eGeoBooleanOperationResolve;
     for (const KnobIPtr& k : { KnobIPtr(_assumeSeamPolygonsAreFlat.lock()), KnobIPtr(_uniquePointsAlongSeams.lock()),
                                KnobIPtr(_collapseTinySeamAdjacentEdges.lock()) }) {
-        enable(k, op != (int)eGeoBooleanOperationDetect);
+        enable(k, cleans);
     }
-    enable(_edgeLengthThreshold.lock(), op != (int)eGeoBooleanOperationDetect && isOn(_collapseTinySeamAdjacentEdges));
+    enable(_edgeLengthThreshold.lock(), cleans && isOn(_collapseTinySeamAdjacentEdges));
 
     const bool custom = op == (int)eGeoBooleanOperationCustom;
     for (const KnobIPtr& k : { KnobIPtr(_aDepthMin.lock()), KnobIPtr(_aDepthMax.lock()), KnobIPtr(_bDepthMin.lock()),
@@ -1321,8 +1824,8 @@ GeoBoolean::updateVisibility()
         { _abSeams, _abSeamsName },
     };
     for (const auto& [toggle, name] : seamGroups) {
-        enable(toggle.lock(), !detect);
-        enable(name.lock(), !detect && isOn(toggle));
+        enable(toggle.lock(), builds);
+        enable(name.lock(), builds && isOn(toggle));
     }
 }
 

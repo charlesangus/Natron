@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -406,13 +407,180 @@ TEST(GeoBoolean, OutsideGroupHoldsTheUncutFacesOfA)
     EXPECT_NEAR(bArea, 5.25, kTolerance);
 }
 
-TEST(GeoBoolean, UnavailableModesFail)
+namespace {
+
+// The A-B seam of unitCube() and offsetCube(): a hexagon of six edges 0.5 long.
+const Vec3 kSeamLoop[6] = {
+    { 1., .5, .5 },
+    { 1., .5, 1. },
+    { .5, .5, 1. },
+    { .5, 1., 1. },
+    { .5, 1., .5 },
+    { 1., 1., .5 },
+};
+
+double
+distanceToSeam(const Vec3& p)
 {
-    for (GeoBooleanOperationEnum op : { eGeoBooleanOperationSeam, eGeoBooleanOperationDetect, eGeoBooleanOperationResolve }) {
-        GeoDetail out;
-        std::string error;
-        EXPECT_FALSE(GeoBoolean::apply(unitCube(), offsetCube(), operation(op), &out, &error, nullptr, nullptr));
-        EXPECT_NE(error.find("mode unavailable"), std::string::npos) << error;
+    double best = 1e30;
+    for (int i = 0; i < 6; ++i) {
+        const Vec3& a = kSeamLoop[i];
+        const Vec3& b = kSeamLoop[(i + 1) % 6];
+        Vec3 ab = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+        const Vec3 ap = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
+        const double len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        const double t = std::clamp((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2, 0., 1.);
+        const double dx = ap[0] - t * ab[0];
+        const double dy = ap[1] - t * ab[1];
+        const double dz = ap[2] - t * ab[2];
+        best = std::min(best, std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+
+    return best;
+}
+
+std::size_t
+pointsOnSeam(const GeoDetail& d)
+{
+    std::size_t count = 0;
+    d.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        if (distanceToSeam(d.pointPosition(offset)) < 1e-5) {
+            ++count;
+        }
+    });
+
+    return count;
+}
+
+GeoBooleanParams
+unionWithoutCleanup()
+{
+    GeoBooleanParams p = operation(eGeoBooleanOperationUnion);
+    p.assumeSeamPolygonsAreFlat = false;
+    p.collapseTinySeamAdjacentEdges = false;
+    p.uniquePointsAlongSeams = false;
+
+    return p;
+}
+
+} // namespace
+
+TEST(GeoBoolean, SeamOfOffsetCubesIsOneClosedPolyline)
+{
+    const GeoDetail out = run(unitCube(), offsetCube(), operation(eGeoBooleanOperationSeam));
+    const std::vector<GeoOffset> prims = livePrimitives(out);
+    ASSERT_EQ(prims.size(), std::size_t(1));
+    const std::vector<GeoOffset> pts = polygonPoints(out, prims[0]);
+    ASSERT_GE(pts.size(), std::size_t(7));
+    EXPECT_EQ(pts.front(), pts.back());
+    double length = 0.;
+    for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
+        const Vec3 a = out.pointPosition(pts[i]);
+        const Vec3 b = out.pointPosition(pts[i + 1]);
+        length += std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+        EXPECT_LT(distanceToSeam(a), 1e-5);
+    }
+    EXPECT_NEAR(length, 3., 1e-4);
+}
+
+TEST(GeoBoolean, SeamHonoursTheSeamKinds)
+{
+    GeoBooleanParams p = operation(eGeoBooleanOperationSeam);
+    p.generateABSeams = false;
+    const GeoDetail out = run(unitCube(), offsetCube(), p);
+    EXPECT_TRUE(livePrimitives(out).empty());
+}
+
+TEST(GeoBoolean, DetectGroupsAndListsTheCrossingFaces)
+{
+    GeoBooleanParams p = operation(eGeoBooleanOperationDetect);
+    p.axbList = true;
+    p.axaList = true;
+    const GeoDetail out = run(unitCube(), offsetCube(), p);
+    EXPECT_EQ(livePrimitives(out).size(), std::size_t(6));
+    const GeoElementGroup* axb = out.findGroup(eGeoAttribClassPrimitive, p.axbPolygonsName);
+    const GeoElementGroup* axa = out.findGroup(eGeoAttribClassPrimitive, p.axaPolygonsName);
+    ASSERT_TRUE(axb != nullptr);
+    ASSERT_TRUE(axa != nullptr);
+    EXPECT_TRUE(axa->empty());
+    const GeoAttribute* list = out.findAttribute(eGeoAttribClassPrimitive, p.axbListName);
+    ASSERT_TRUE(list != nullptr);
+    // The faces of A at the high ends cross the faces of B at its low ends.
+    const std::map<GeoOffset, std::vector<std::int32_t>> expected = {
+        { 1, { 2, 4 } },
+        { 3, { 0, 4 } },
+        { 5, { 0, 2 } },
+    };
+    for (GeoOffset prim = 0; prim < 6; ++prim) {
+        std::vector<std::int32_t> numbers;
+        list->getArray<std::int32_t>(std::size_t(prim), numbers);
+        const auto found = expected.find(prim);
+        EXPECT_EQ(axb->contains(prim), found != expected.end());
+        EXPECT_EQ(numbers, found != expected.end() ? found->second : std::vector<std::int32_t>());
+    }
+}
+
+TEST(GeoBoolean, ResolveKeepsEveryCutFace)
+{
+    GeoBooleanParams p = operation(eGeoBooleanOperationResolve);
+    p.detriangulate = eGeoBooleanDetriangulateNone;
+    const GeoDetail out = run(unitCube(), offsetCube(), p);
+    double total = 0.;
+    for (GeoOffset prim : livePrimitives(out)) {
+        EXPECT_EQ(out.primitiveVertices(prim).count, 3);
+        total += area(out, prim);
+    }
+    EXPECT_NEAR(total, 12., kTolerance);
+    EXPECT_GT(livePrimitives(out).size(), std::size_t(12));
+}
+
+TEST(GeoBoolean, UniquePointsAlongSeamsDoublesTheSeamPoints)
+{
+    const GeoDetail shared = run(unitCube(), offsetCube(), unionWithoutCleanup());
+    GeoBooleanParams p = unionWithoutCleanup();
+    p.uniquePointsAlongSeams = true;
+    const GeoDetail split = run(unitCube(), offsetCube(), p);
+    const std::size_t onSeam = pointsOnSeam(shared);
+    EXPECT_GE(onSeam, std::size_t(6));
+    EXPECT_EQ(pointsOnSeam(split), 2 * onSeam);
+    EXPECT_EQ(std::size_t(split.pointCount()), std::size_t(shared.pointCount()) + onSeam);
+    EXPECT_NEAR(signedVolume(split), 1.875, kTolerance);
+}
+
+TEST(GeoBoolean, SeamEdgeGroupsHoldTheCrossingEdges)
+{
+    GeoBooleanParams p = unionWithoutCleanup();
+    p.abSeams = true;
+    p.aaSeams = true;
+    const GeoDetail out = run(unitCube(), offsetCube(), p);
+    const GeoEdgeGroup* ab = out.findEdgeGroup(p.abSeamsName);
+    const GeoEdgeGroup* aa = out.findEdgeGroup(p.aaSeamsName);
+    ASSERT_TRUE(ab != nullptr);
+    ASSERT_TRUE(aa != nullptr);
+    EXPECT_TRUE(aa->empty());
+    EXPECT_GE(ab->size(), std::size_t(6));
+    for (const GeoEdge& edge : ab->edges()) {
+        EXPECT_LT(distanceToSeam(out.pointPosition(edge.p0)), 1e-5);
+        EXPECT_LT(distanceToSeam(out.pointPosition(edge.p1)), 1e-5);
+    }
+}
+
+TEST(GeoBoolean, NearlyAlignedCubesLeaveNoTinyEdges)
+{
+    const GeoDetailConstPtr nudged = box({ 1e-7, 1e-7, 1e-7 }, { 1. + 1e-7, 1. + 1e-7, 1. + 1e-7 });
+    GeoBooleanParams p = operation(eGeoBooleanOperationUnion);
+    p.edgeLengthThreshold = 1e-5;
+    const GeoDetail out = run(unitCube(), nudged, p);
+    EXPECT_NEAR(signedVolume(out), 1., 1e-3);
+    ASSERT_FALSE(livePrimitives(out).empty());
+    for (GeoOffset prim : livePrimitives(out)) {
+        const std::vector<GeoOffset> pts = polygonPoints(out, prim);
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Vec3 a = out.pointPosition(pts[i]);
+            const Vec3 b = out.pointPosition(pts[(i + 1) % pts.size()]);
+            const double length = std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+            EXPECT_GE(length, 1e-5 * 0.99);
+        }
     }
 }
 

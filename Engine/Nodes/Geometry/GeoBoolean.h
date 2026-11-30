@@ -222,8 +222,8 @@ public:
      * @brief Runs the operation on @p a and @p b (null when B is not connected) into @p out.
      * Problems with the input (not closed solids, failed triangulations) add lines to
      * @p warnings; primitives that are not polygons pass through and add a line to @p notes.
-     * False with @p error set for a malformed group pattern, an invalid output group name or a
-     * mode that is not available.
+     * False with @p error set for a malformed group pattern or an invalid output group or
+     * attribute name. Seam outputs only the intersection polylines, Detect only A.
      **/
     static bool apply(const GeoDetailConstPtr& a,
                       const GeoDetailConstPtr& b,

@@ -137,13 +137,13 @@ Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
   - verify: `Tests/Native/NativeZDefocus_Test.cpp` cases: Procedural is bit-identical to the existing goldens; Double-Gauss renders differ between centre and corner cells; a bad lens file gives a persistent node error and identity output.
   - size: L
 
-- [ ] M292.P3.T2 — Defocus Lens knobs and traced kernels (CPU)
+- [x] M292.P3.T2 — Defocus Lens knobs and traced kernels (CPU)
   - files: `Engine/Nodes/Filter/Defocus.h`, `Engine/Nodes/Filter/Defocus.cpp`
   - approach: Add the same lens knobs to the Bokeh tab, and `focusSide` (Behind/In Front) and `relativeDefocus` (default 1). The table parameters come from the Lens tab knobs that M292.P3.T3 adds; until that task lands, use 50 mm, f/2.8, 36 mm film back and 5 m focus as constants. u = ±relativeDefocus, and the radius comes from `size` (with `radiusAtInfinity` = size ÷ relativeDefocus). Use M133's cell grid for ρ, with kernels cached per cell and channel.
   - verify: `Tests/Native/NativeDefocus_Test.cpp` cases: Procedural is bit-identical to the goldens; Behind and In Front give different kernels for a Petzval lens; a corner cell shows a cat-eye.
   - size: M
 
-- [ ] M292.P3.T3 — Defocus Lens tab: optional size from lens geometry
+- [x] M292.P3.T3 — Defocus Lens tab: optional size from lens geometry
   - files: `Engine/Nodes/Filter/Defocus.h`, `Engine/Nodes/Filter/Defocus.cpp`, `Engine/Nodes/Filter/DepthOfField.h`
   - approach: Add a second page, "Lens", with `sizeFromLens` (bool, default off, label "Size From Lens"), `focalLength` (mm, 50), `fStop` (2.8), `filmBackWidth` (mm, 36), `focusDistance` (m, 5) and `objectDistance` (m, 10). Labels follow the script names. When `sizeFromLens` is on, compute the signed CoC through `DepthOfField.h`'s Lens-mode function. Use the absolute value as the size in place of `size`, and the sign as the focus side. Disable `size`, `focusSide` and `relativeDefocus`. Use these knobs as the traced lens's table parameters in place of P3.T2's constants. The GPU path reads the resolved size, so it needs no shader change. With the toggle off, behaviour is unchanged.
   - verify: `Tests/Native/NativeDefocus_Test.cpp` cases: toggle off is bit-identical to the goldens; toggle on with 50 mm, f/2.8, 36 mm, focus 5 m, object 10 m gives the size `DepthOfField.h` predicts, matching a plain Defocus at that size exactly; object at the focus distance is identity; object in front picks the In Front traced kernel.

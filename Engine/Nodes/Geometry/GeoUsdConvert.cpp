@@ -47,7 +47,9 @@
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4i.h>
+#include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/stringUtils.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/curves.h>
@@ -60,6 +62,8 @@
 #define emit
 #endif
 
+#include "Engine/Geo/GeoDict.h"
+#include "Engine/Geo/GeoDictJson.h"
 #include "Engine/Hash64.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -517,7 +521,7 @@ hashPages(Hash64& h,
           const GeoAttribute& a,
           const std::vector<std::size_t>& pages)
 {
-    if (a.storage() == eGeoStorageString || a.isArray()) {
+    if (a.storage() == eGeoStorageString || a.storage() == eGeoStorageDict || a.isArray()) {
         h.append(a.contentHash());
 
         return;
@@ -610,6 +614,178 @@ forEachLive(const GeoIndexMap& map,
     }
 }
 
+// USD dictionaries have no array of dictionaries, so one is a dictionary keyed by index with
+// this marker entry.
+const char* const kDictArrayMarker = "natron:dictArray";
+const char* const kDictPrimvarTag = "natron:dict";
+
+VtDictionary
+geoDictToVt(const GeoDict& dict);
+
+VtValue
+geoDictValueToVt(const GeoDictValue& v)
+{
+    switch (v.type()) {
+    case eGeoDictValueTypeInt:
+        return VtValue(v.asInt());
+    case eGeoDictValueTypeFloat:
+        return VtValue(v.asFloat());
+    case eGeoDictValueTypeString:
+        return VtValue(v.asString());
+    case eGeoDictValueTypeIntArray: {
+        const std::vector<std::int64_t>& a = v.asIntArray();
+
+        return VtValue(VtArray<std::int64_t>(a.begin(), a.end()));
+    }
+    case eGeoDictValueTypeFloatArray: {
+        const std::vector<double>& a = v.asFloatArray();
+
+        return VtValue(VtArray<double>(a.begin(), a.end()));
+    }
+    case eGeoDictValueTypeStringArray: {
+        const std::vector<std::string>& a = v.asStringArray();
+
+        return VtValue(VtStringArray(a.begin(), a.end()));
+    }
+    case eGeoDictValueTypeDict:
+        return VtValue(geoDictToVt(*v.asDict()));
+    case eGeoDictValueTypeDictArray: {
+        VtDictionary array;
+        array[kDictArrayMarker] = VtValue(true);
+        const std::vector<GeoDictConstPtr>& list = v.asDictArray();
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            array[std::to_string(i)] = VtValue(geoDictToVt(*list[i]));
+        }
+
+        return VtValue(array);
+    }
+    }
+
+    return VtValue();
+}
+
+VtDictionary
+geoDictToVt(const GeoDict& dict)
+{
+    VtDictionary out;
+    for (const GeoDict::Entry& e : dict.entries()) {
+        out[e.first] = geoDictValueToVt(e.second);
+    }
+
+    return out;
+}
+
+bool
+geoDictFromVt(const VtDictionary& in,
+              GeoDictConstPtr* out);
+
+bool
+geoDictValueFromVt(const VtValue& v,
+                   GeoDictValue* out)
+{
+    if (v.IsHolding<std::int64_t>()) {
+        *out = GeoDictValue(v.UncheckedGet<std::int64_t>());
+    } else if (v.IsHolding<int>()) {
+        *out = GeoDictValue(std::int64_t(v.UncheckedGet<int>()));
+    } else if (v.IsHolding<bool>()) {
+        *out = GeoDictValue(std::int64_t(v.UncheckedGet<bool>() ? 1 : 0));
+    } else if (v.IsHolding<double>()) {
+        *out = GeoDictValue(v.UncheckedGet<double>());
+    } else if (v.IsHolding<float>()) {
+        *out = GeoDictValue(double(v.UncheckedGet<float>()));
+    } else if (v.IsHolding<std::string>()) {
+        *out = GeoDictValue(v.UncheckedGet<std::string>());
+    } else if (v.IsHolding<TfToken>()) {
+        *out = GeoDictValue(v.UncheckedGet<TfToken>().GetString());
+    } else if (v.IsHolding<VtArray<std::int64_t>>()) {
+        const VtArray<std::int64_t>& a = v.UncheckedGet<VtArray<std::int64_t>>();
+        *out = GeoDictValue(std::vector<std::int64_t>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtIntArray>()) {
+        const VtIntArray& a = v.UncheckedGet<VtIntArray>();
+        *out = GeoDictValue(std::vector<std::int64_t>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtArray<double>>()) {
+        const VtArray<double>& a = v.UncheckedGet<VtArray<double>>();
+        *out = GeoDictValue(std::vector<double>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtFloatArray>()) {
+        const VtFloatArray& a = v.UncheckedGet<VtFloatArray>();
+        *out = GeoDictValue(std::vector<double>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtStringArray>()) {
+        const VtStringArray& a = v.UncheckedGet<VtStringArray>();
+        *out = GeoDictValue(std::vector<std::string>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtDictionary>()) {
+        const VtDictionary& d = v.UncheckedGet<VtDictionary>();
+        if (d.count(kDictArrayMarker)) {
+            std::vector<GeoDictConstPtr> list;
+            for (std::size_t i = 0; i + 1 < d.size(); ++i) {
+                const auto item = d.find(std::to_string(i));
+                GeoDictConstPtr element;
+                if (item == d.end() || !item->second.IsHolding<VtDictionary>() || !geoDictFromVt(item->second.UncheckedGet<VtDictionary>(), &element)) {
+                    return false;
+                }
+                list.push_back(std::move(element));
+            }
+            *out = GeoDictValue(std::move(list));
+        } else {
+            GeoDictConstPtr nested;
+            if (!geoDictFromVt(d, &nested)) {
+                return false;
+            }
+            *out = GeoDictValue(std::move(nested));
+        }
+    } else {
+        return false;
+    }
+
+    return true;
+}
+
+bool
+geoDictFromVt(const VtDictionary& in,
+              GeoDictConstPtr* out)
+{
+    std::vector<GeoDict::Entry> entries;
+    entries.reserve(in.size());
+    for (const auto& kv : in) {
+        GeoDictValue value;
+        if (!geoDictValueFromVt(kv.second, &value)) {
+            return false;
+        }
+        entries.emplace_back(kv.first, std::move(value));
+    }
+    *out = GeoDict::make(std::move(entries));
+
+    return true;
+}
+
+VtDictionary
+dictPrimvarCustomData()
+{
+    VtDictionary tag;
+    tag["dict"] = VtValue(true);
+    VtDictionary out;
+    out["natron"] = VtValue(tag);
+
+    return out;
+}
+
+// Whether every one of @p offsets holds the same dict.
+bool
+uniformDict(const GeoAttribute& a,
+            const std::vector<std::size_t>& offsets)
+{
+    if (offsets.empty()) {
+        return false;
+    }
+    const GeoDictConstPtr first = a.getDict(offsets.front());
+    for (std::size_t off : offsets) {
+        if (!(*a.getDict(off) == *first)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 } // namespace
 
 GfMatrix4d
@@ -657,6 +833,7 @@ struct GeoUsdConvert::PropertyPlan {
     const GeoUsdType* type = nullptr;
     bool toTexCoord2 = false;
     bool toFloat32 = false;
+    bool dictJson = false;
     VtValue staticDefault;
     bool relationship = false;
     SdfPathVector targets;
@@ -706,6 +883,10 @@ struct GeoUsdConvert::Partition {
     std::vector<std::size_t> points;
     std::vector<PropertyPlan> properties;
     std::vector<std::pair<TfToken, std::string>> subsets;
+    // Dict attributes the prim carries whole, and the names the reader may take back.
+    VtDictionary customData;
+    std::vector<std::string> detailDictKeys;
+    std::vector<std::string> primitiveDictKeys;
     std::vector<std::int32_t> instancePrototype;
     std::vector<GeoDetailConstPtr> prototypeDetails;
     std::vector<std::shared_ptr<const GeoUsdConvert>> prototypes;
@@ -1101,6 +1282,9 @@ GeoUsdConvert::addProperty(const SdfPath& primPath,
         if (plan.elementSize > 1) {
             e.set(UsdGeomTokens->elementSize, VtValue(plan.elementSize));
         }
+        if (plan.dictJson) {
+            e.set(SdfFieldKeys->CustomData, VtValue(dictPrimvarCustomData()));
+        }
         if (plan.source == eGeoUsdSourceStatic) {
             e.set(SdfFieldKeys->Default, plan.staticDefault);
         } else {
@@ -1221,6 +1405,22 @@ GeoUsdConvert::planProperties(Partition& p)
                 _warnings.push_back("The array attribute " + name + " is not exported");
                 continue;
             }
+            if (a.storage() == eGeoStorageDict) {
+                if (a.tupleSize() != 1) {
+                    _warnings.push_back("The dict attribute " + name + " has several components and is not exported");
+                    continue;
+                }
+                if (cls == eGeoAttribClassDetail || (cls == eGeoAttribClassPrimitive && uniformDict(a, p.primitives))) {
+                    if (name == "natron" || p.customData.count(name)) {
+                        _warnings.push_back("The dict attribute " + name + " collides with another customData key and is not exported");
+                        continue;
+                    }
+                    const std::size_t element = cls == eGeoAttribClassDetail ? 0 : p.primitives.front();
+                    p.customData[name] = VtValue(geoDictToVt(*a.getDict(element)));
+                    (cls == eGeoAttribClassDetail ? p.detailDictKeys : p.primitiveDictKeys).push_back(name);
+                    continue;
+                }
+            }
             PropertyPlan plan;
             plan.source = eGeoUsdSourceAttribute;
             plan.cls = cls;
@@ -1248,7 +1448,10 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.toFloat32 = !f32;
             } else {
                 plan.name = TfToken("primvars:" + TfMakeValidIdentifier(name));
-                if (a.storage() == eGeoStorageString) {
+                if (a.storage() == eGeoStorageDict) {
+                    plan.typeName = n->StringArray;
+                    plan.dictJson = true;
+                } else if (a.storage() == eGeoStorageString) {
                     if (a.tupleSize() != 1) {
                         _warnings.push_back("The string attribute " + name + " has several components and is not exported");
                         continue;
@@ -1273,6 +1476,19 @@ GeoUsdConvert::planProperties(Partition& p)
             }
             p.properties.push_back(std::move(plan));
         }
+    }
+
+    if (!p.detailDictKeys.empty() || !p.primitiveDictKeys.empty()) {
+        VtDictionary keys;
+        if (!p.detailDictKeys.empty()) {
+            keys["detail"] = VtValue(VtStringArray(p.detailDictKeys.begin(), p.detailDictKeys.end()));
+        }
+        if (!p.primitiveDictKeys.empty()) {
+            keys["primitive"] = VtValue(VtStringArray(p.primitiveDictKeys.begin(), p.primitiveDictKeys.end()));
+        }
+        VtDictionary ns;
+        ns["dictKeys"] = VtValue(keys);
+        p.customData["natron"] = VtValue(ns);
     }
 
     if (p.kind == eGeoUsdPrimPoints && !used.count(UsdGeomTokens->widths)) {
@@ -1455,7 +1671,11 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
             typeName = TfToken();
         }
     }
-    ensurePrim(p.path, specifier, typeName).partition = pi;
+    SpecEntry& primEntry = ensurePrim(p.path, specifier, typeName);
+    primEntry.partition = pi;
+    if (!p.customData.empty()) {
+        primEntry.set(SdfFieldKeys->CustomData, VtValue(p.customData));
+    }
     for (const PropertyPlan& plan : p.properties) {
         addProperty(p.path, plan).partition = pi;
     }
@@ -1866,6 +2086,26 @@ GeoUsdConvert::buildValues(const Partition& p,
             continue;
         }
         const std::vector<std::size_t>& elems = elementsOf(plan.cls, plan.interpolation);
+        if (a->storage() == eGeoStorageDict) {
+            std::unordered_map<const GeoDict*, std::string> cache;
+            VtStringArray json(elems.size());
+            for (std::size_t i = 0; i < elems.size(); ++i) {
+                const GeoDictConstPtr dict = a->getDict(elems[i]);
+                auto it = cache.find(dict.get());
+                if (it == cache.end()) {
+                    std::string text = "{}";
+                    try {
+                        text = geoDictToJson(*dict);
+                    } catch (const std::invalid_argument& e) {
+                        TF_WARN("The dict attribute %s holds a value JSON cannot represent: %s", plan.attribute.c_str(), e.what());
+                    }
+                    it = cache.emplace(dict.get(), std::move(text)).first;
+                }
+                json[i] = it->second;
+            }
+            values[path] = VtValue(json);
+            continue;
+        }
         if (a->storage() == eGeoStorageString) {
             VtStringArray strings(elems.size());
             for (std::size_t i = 0; i < elems.size(); ++i) {
@@ -2574,6 +2814,105 @@ readValue(ReadTarget& t,
     scatterComponents(*a, offsets, flat);
 }
 
+bool
+isDictPrimvar(const UsdGeomPrimvar& pv)
+{
+    const VtValue tag = pv.GetAttr().GetCustomDataByKey(TfToken(kDictPrimvarTag));
+
+    return tag.IsHolding<bool>() && tag.UncheckedGet<bool>();
+}
+
+void
+writeDict(ReadTarget& t,
+          GeoAttribClassEnum cls,
+          const std::string& name,
+          const std::vector<GeoDictConstPtr>& dicts,
+          const std::vector<std::size_t>& offsets)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageDict;
+    GeoAttribute* a = writableAttribute(t, cls, desc);
+    if (!a) {
+        return;
+    }
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+        a->setDict(offsets[i], dicts[i]);
+    }
+}
+
+void
+readDictPrimvar(ReadTarget& t,
+                GeoAttribClassEnum cls,
+                const std::string& name,
+                const VtValue& value,
+                const std::vector<std::size_t>& offsets)
+{
+    const std::size_t expected = offsets.size();
+    if (!value.IsHolding<VtStringArray>()) {
+        t.warn("the dict primvar " + name + " holds an unexpected value and is skipped");
+
+        return;
+    }
+    const VtStringArray& strings = value.UncheckedGet<VtStringArray>();
+    if (strings.size() < expected || (cls != eGeoAttribClassDetail && strings.size() != expected)) {
+        t.warn("the dict primvar " + name + " does not match its interpolation and is skipped");
+
+        return;
+    }
+    std::unordered_map<std::string, GeoDictConstPtr> cache;
+    std::vector<GeoDictConstPtr> dicts;
+    dicts.reserve(expected);
+    for (std::size_t i = 0; i < expected; ++i) {
+        auto it = cache.find(strings[i]);
+        if (it == cache.end()) {
+            try {
+                it = cache.emplace(strings[i], geoDictFromJson(strings[i])).first;
+            } catch (const GeoDictJsonError& e) {
+                t.warn("the dict primvar " + name + " is not valid JSON (" + e.what() + ") and is skipped");
+
+                return;
+            }
+        }
+        dicts.push_back(it->second);
+    }
+    writeDict(t, cls, name, dicts, offsets);
+}
+
+// Takes back the dicts the bridge wrote as customData; only the names it recorded are read, so
+// other customData stays where it is.
+void
+readDictCustomData(ReadTarget& t,
+                   const UsdPrim& prim,
+                   const std::vector<std::size_t>& primOffsets)
+{
+    const VtDictionary data = prim.GetCustomData();
+    const std::vector<std::size_t> detailOffsets { 0 };
+    const std::pair<const char*, GeoAttribClassEnum> classes[] = {
+        { "detail", eGeoAttribClassDetail },
+        { "primitive", eGeoAttribClassPrimitive },
+    };
+    for (const auto& [label, cls] : classes) {
+        const VtValue names = prim.GetCustomDataByKey(TfToken(std::string("natron:dictKeys:") + label));
+        if (!names.IsHolding<VtStringArray>()) {
+            continue;
+        }
+        const std::vector<std::size_t>& offsets = cls == eGeoAttribClassDetail ? detailOffsets : primOffsets;
+        for (const std::string& name : names.UncheckedGet<VtStringArray>()) {
+            const auto it = data.find(name);
+            GeoDictConstPtr dict;
+            if (it == data.end() || !it->second.IsHolding<VtDictionary>() || !geoDictFromVt(it->second.UncheckedGet<VtDictionary>(), &dict)) {
+                t.warn("the customData dict " + name + " is missing or holds a value a dict cannot and is skipped");
+                continue;
+            }
+            if (offsets.empty()) {
+                continue;
+            }
+            writeDict(t, cls, name, std::vector<GeoDictConstPtr>(offsets.size(), dict), offsets);
+        }
+    }
+}
+
 } // namespace
 
 bool
@@ -2738,6 +3077,8 @@ geoUsdReadPrim(const UsdPrim& prim,
         return nullptr;
     };
 
+    readDictCustomData(target, prim, primOffsets);
+
     const UsdGeomPrimvarsAPI primvars(prim);
     std::vector<std::string> detailNames;
     for (const UsdGeomPrimvar& pv : primvars.GetPrimvarsWithValues()) {
@@ -2755,6 +3096,10 @@ geoUsdReadPrim(const UsdPrim& prim,
         const std::vector<std::size_t>* offsets = classFor(pv.GetInterpolation(), &cls);
         if (!offsets) {
             target.warn("the primvar " + name + " has an interpolation geometry cannot hold and is skipped");
+            continue;
+        }
+        if (isDictPrimvar(pv)) {
+            readDictPrimvar(target, cls, name, value, *offsets);
             continue;
         }
         readValue(target, cls, name, pv.GetTypeName(), pv.GetElementSize(), value, *offsets);

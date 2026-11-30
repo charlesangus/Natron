@@ -109,6 +109,7 @@ public:
         .grouping = PLUGIN_GROUP_3D_USD,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDBakeTextures.png",
         .isWriter = true,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

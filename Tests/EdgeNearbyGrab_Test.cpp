@@ -318,7 +318,8 @@ TEST(EdgeNearbyGrab, ADotRingArcStopsAtItsGap)
     const DotRingGeometry ring = makeRing(true, up);
     const QPainterPath arc = dotRingArcPath(ring, radius);
 
-    EXPECT_NEAR(2. * M_PI * radius * (1. - kDotRingGapFraction), arc.length(), 0.05);
+    // QPainterPath stores arcs as Bezier segments, whose length overshoots the true arc slightly.
+    EXPECT_NEAR(2. * M_PI * radius * (1. - kDotRingGapFraction), arc.length(), 0.005 * 2. * M_PI * radius * (1. - kDotRingGapFraction));
     for (int i = 0; i <= 100; ++i) {
         const QPointF d = arc.pointAtPercent(i / 100.) - ring.centre;
         const double fromGap = std::abs(std::remainder(std::atan2(d.y(), d.x()) - up, 2. * M_PI));
@@ -327,5 +328,5 @@ TEST(EdgeNearbyGrab, ADotRingArcStopsAtItsGap)
     }
 
     const QPainterPath circle = dotRingArcPath(makeRing(false, 0.), radius);
-    EXPECT_NEAR(2. * M_PI * radius, circle.length(), 0.05);
+    EXPECT_NEAR(2. * M_PI * radius, circle.length(), 0.005 * 2. * M_PI * radius);
 }

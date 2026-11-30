@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
 set(Tests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
@@ -67,6 +67,37 @@ set(Tests_SOURCES
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
+    GeoAttribute_Test.cpp
+    GeoBench_Test.cpp
+    GeoCopyToPoints_Test.cpp
+    GeoDetail_Test.cpp
+    GeoDetailCache_Test.cpp
+    GeoDelete_Test.cpp
+    GeoDisplace_Test.cpp
+    GeoFileFormat_Test.cpp
+    GeoFileCache_Test.cpp
+    GeoFile_Test.cpp
+    GeoEdit_Test.cpp
+    GeoGroup_Test.cpp
+    GeoGroupOps_Test.cpp
+    GeoImportOBJ_Test.cpp
+    GeoIndexMap_Test.cpp
+    GeoKernelRunner_Test.cpp
+    GeoKernelTopology_Test.cpp
+    GeoMerge_Test.cpp
+    GeoNormals_Test.cpp
+    GeoOpUtils_Test.cpp
+    GeoPacked_Test.cpp
+    GeoPrimitive_Test.cpp
+    GeoPython_Test.cpp
+    GeoRender_Test.cpp
+    GeoScatter_Test.cpp
+    GeoSpreadsheet_Test.cpp
+    GeoSubdivide_Test.cpp
+    GeoTransform_Test.cpp
+    GeoUVProject_Test.cpp
+    GeoWrangleParams_Test.cpp
+    GeoWrangle_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp
@@ -88,6 +119,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
     KnobFile_Test.cpp
     KnobValueRole_Test.cpp
@@ -102,6 +134,7 @@ set(Tests_SOURCES
     LinkedNode_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
+    NodeConvert_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
     GraphEditRecorder_Test.cpp
@@ -126,9 +159,14 @@ set(Tests_SOURCES
     RippleEditModes_Test.cpp
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
+    RotoInsertPointDrag_Test.cpp
     RotoOverlayHomography_Test.cpp
     RotoDragRenderThrottle_Test.cpp
     RotoKeyDuringRender_Test.cpp
+    RotoRenderProfile_Test.cpp
+    RotoMaskCache_Test.cpp
+    RotoPaintDirectComposite_Test.cpp
+    RotoStrokeBands_Test.cpp
     RotoPaintExtraBgRoD_Test.cpp
     StrokeRenderCoalescer_Test.cpp
     Knob_Test.cpp
@@ -168,6 +206,7 @@ set(Tests_SOURCES
     NodeColorSampler_Test.cpp
     OSGLContext_Test.cpp
     PersistentMessage_Test.cpp
+    PlaybackTimer_Test.cpp
     PluginIdentity_Test.cpp
     ImagePasteBands_Test.cpp
     PoolParallelFor_Test.cpp
@@ -216,7 +255,6 @@ set(Tests_SOURCES
     RenderRange_Test.cpp
     RenderScheduler_Test.cpp
     RenderSchedulerAbort_Test.cpp
-    RenderSchedulerMode_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
     RotoLayer_Test.cpp
@@ -231,6 +269,7 @@ set(Tests_SOURCES
     Tracker_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
+    UserKnobEdit_Test.cpp
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
@@ -246,6 +285,7 @@ set(Tests_SOURCES
     OverlayDrawList_Test.cpp
     OverlayImage_Test.cpp
     OverlayPath_Test.cpp
+    TestExitReport.cpp
     wmain.cpp
 )
 # Per-node native tests are picked up without editing this list; CONFIGURE_DEPENDS re-globs on
@@ -286,6 +326,8 @@ natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
 # executable only exports what a linked library happens to reference unless told to.
 target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=getaddrinfo,--export-dynamic-symbol=connect")
+# TestExitReport.cpp replaces these for the libraries too.
+target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 if(NATRON_GPU)
     include(${CMAKE_SOURCE_DIR}/cmake/FetchSlang.cmake)
     include(${CMAKE_SOURCE_DIR}/cmake/SlangKernels.cmake)
@@ -363,6 +405,7 @@ set(GuiTests_SOURCES
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
+    GeoSpreadsheetModel_Test.cpp
     GlobalModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
@@ -408,7 +451,9 @@ set(GuiTests_SOURCES
     ValueKnobGlobalModeTarget_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp
+    ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    TestExitReport.cpp
     guimain.cpp
 )
 # QAbstractItemModelTester checks the item models.
@@ -427,6 +472,8 @@ target_link_libraries(GuiTests
         ${NATRON_USD_ENGINE_LIBRARIES}
 )
 natron_link_embedded_python(GuiTests)
+# TestExitReport.cpp replaces these for the libraries too.
+target_link_options(GuiTests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 target_compile_definitions(GuiTests
     PRIVATE
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"

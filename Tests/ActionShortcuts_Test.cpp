@@ -329,7 +329,7 @@ TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 {
     const std::vector<Viewer3DKeyBinding>& keys = getViewer3DDefaultKeyBindings();
-    ASSERT_EQ(std::size_t(32), keys.size());
+    ASSERT_EQ(std::size_t(42), keys.size());
     std::vector<std::pair<std::string, std::pair<int, int>>> bound;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         ASSERT_NE(nullptr, keys[i].description) << keys[i].actionID;
@@ -363,9 +363,9 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
         Qt::Key key;
     };
     const DrawKey drawKeys[] = {
-        { kShortcutIDActionViewer3DDrawChildren, Qt::NoModifier, Qt::Key_Down },
-        { kShortcutIDActionViewer3DDrawFull, Qt::ShiftModifier, Qt::Key_Down },
-        { kShortcutIDActionViewer3DDrawLoadAll, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Down },
+        { kShortcutIDActionViewer3DDrawPassThrough, Qt::NoModifier, Qt::Key_Down },
+        { kShortcutIDActionViewer3DDrawGeometry, Qt::ShiftModifier, Qt::Key_Down },
+        { kShortcutIDActionViewer3DDrawLoadAndDraw, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Down },
         { kShortcutIDActionViewer3DDrawParentBBox, Qt::NoModifier, Qt::Key_Up },
     };
     for (const DrawKey& drawKey : drawKeys) {

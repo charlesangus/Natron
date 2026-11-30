@@ -25,9 +25,10 @@
 
 #include "FileSystemModel.h"
 
-#include <vector>
+#include <algorithm>
 #include <cassert>
 #include <stdexcept>
+#include <vector>
 
 #ifdef __NATRON_WIN32__
 #include <windows.h>
@@ -200,6 +201,9 @@ struct FileSystemModelPrivate
     mutable QMutex filtersMutex;
     mutable QMutex sequenceModeEnabledMutex;
     bool sequenceModeEnabled;
+    mutable QMutex splitMutex;
+    bool splitOnGaps;
+    std::map<QString, bool> splitOverrides;
     Qt::SortOrder ordering;
     int sortSection;
     mutable QMutex sortMutex;
@@ -221,6 +225,9 @@ struct FileSystemModelPrivate
         , filtersMutex()
         , sequenceModeEnabledMutex()
         , sequenceModeEnabled(false)
+        , splitMutex()
+        , splitOnGaps(false)
+        , splitOverrides()
         , ordering(Qt::AscendingOrder)
         , sortSection(0)
         , sortMutex()
@@ -254,6 +261,10 @@ generateChildAbsoluteName(FileSystemItem* parent,
 struct FileSystemItemPrivate
 {
     FileSystemModelWPtr model;
+    // Used instead of locking `model` on paths the gatherer thread runs, where a lock could make the gatherer
+    // the model's last owner. The model joins its gatherer before its members go, so it is valid whenever
+    // `model` has not expired.
+    FileSystemModel* owner;
     FileSystemItemWPtr parent;
     std::vector<FileSystemItemPtr> children; ///vector for random access
     QMutex childrenMutex;
@@ -267,16 +278,21 @@ struct FileSystemItemPrivate
     quint64 size;
     QString fileExtension;
     QString absoluteFilePath;
+    bool isChunk;
+    int chunkFirstFrame;
+    int chunkLastFrame;
 
-    FileSystemItemPrivate(const FileSystemModelPtr& model,
+    FileSystemItemPrivate(const FileSystemModelWPtr& model,
+                          FileSystemModel* owner,
                           bool isDir,
                           const QString& filename,
                           const QString& userFriendlySequenceName,
                           const SequenceParsing::SequenceFromFilesPtr& sequence,
                           const QDateTime& dateModified,
                           quint64 size,
-                          const FileSystemItemPtr &parent)
+                          const FileSystemItemPtr& parent)
         : model(model)
+        , owner(owner)
         , parent(parent)
         , children()
         , childrenMutex()
@@ -288,6 +304,9 @@ struct FileSystemItemPrivate
         , size(size)
         , fileExtension()
         , absoluteFilePath()
+        , isChunk(false)
+        , chunkFirstFrame(0)
+        , chunkLastFrame(0)
     {
         if (!isDir) {
             int lastDotPos = filename.lastIndexOf( QChar::fromLatin1('.') );
@@ -307,14 +326,10 @@ struct FileSystemItemPrivate
             }
         }
     }
-
-    FileSystemModelPtr getModel() const
-    {
-        return model.lock();
-    }
 };
 
-FileSystemItem::FileSystemItem(const FileSystemModelPtr& model,
+FileSystemItem::FileSystemItem(const FileSystemModelWPtr& model,
+                               FileSystemModel* owner,
                                bool isDir,
                                const QString& filename,
                                const QString& userFriendlySequenceName,
@@ -322,7 +337,7 @@ FileSystemItem::FileSystemItem(const FileSystemModelPtr& model,
                                const QDateTime& dateModified,
                                quint64 size,
                                const FileSystemItemPtr& parent)
-    : _imp( new FileSystemItemPrivate(model, isDir, filename, userFriendlySequenceName, sequence, dateModified, size, parent) )
+    : _imp(new FileSystemItemPrivate(model, owner, isDir, filename, userFriendlySequenceName, sequence, dateModified, size, parent))
 {
 }
 
@@ -331,14 +346,17 @@ FileSystemItem::FileSystemItem(const FileSystemModelPtr& model,
 // see https://stackoverflow.com/a/20961251/2607517
 struct FileSystemItem::MakeSharedEnabler: public FileSystemItem
 {
-    MakeSharedEnabler(const FileSystemModelPtr& model,
+    MakeSharedEnabler(const FileSystemModelWPtr& model,
+                      FileSystemModel* owner,
                       bool isDir,
                       const QString& filename,
                       const QString& userFriendlySequenceName,
                       const SequenceParsing::SequenceFromFilesPtr& sequence,
                       const QDateTime& dateModified,
                       quint64 size,
-                      const FileSystemItemPtr& parent) : FileSystemItem(model, isDir, filename, userFriendlySequenceName, sequence, dateModified, size, parent) {
+                      const FileSystemItemPtr& parent)
+        : FileSystemItem(model, owner, isDir, filename, userFriendlySequenceName, sequence, dateModified, size, parent)
+    {
     }
 };
 
@@ -353,14 +371,12 @@ FileSystemItem::create( const FileSystemModelPtr& model,
                                          quint64 size,
                                          const FileSystemItemPtr& parent)
 {
-    return std::make_shared<FileSystemItem::MakeSharedEnabler>(model, isDir, filename, userFriendlySequenceName, sequence, dateModified, size, parent);
+    return std::make_shared<FileSystemItem::MakeSharedEnabler>(model, model.get(), isDir, filename, userFriendlySequenceName, sequence, dateModified, size, parent);
 }
 FileSystemItem::~FileSystemItem()
 {
-    FileSystemModelPtr model = _imp->model.lock();
-
-    if (model) {
-        model->_imp->unregisterItem(this);
+    if (_imp->owner && !_imp->model.expired()) {
+        _imp->owner->_imp->unregisterItem(this);
     }
 }
 
@@ -368,6 +384,7 @@ void
 FileSystemItem::resetModelPointer()
 {
     _imp->model.reset();
+    _imp->owner = 0;
 }
 
 FileSystemItemPtr
@@ -460,6 +477,24 @@ FileSystemItem::getSize() const
     return _imp->size;
 }
 
+bool
+FileSystemItem::isSequenceChunk() const
+{
+    return _imp->isChunk;
+}
+
+int
+FileSystemItem::getChunkFirstFrame() const
+{
+    return _imp->chunkFirstFrame;
+}
+
+int
+FileSystemItem::getChunkLastFrame() const
+{
+    return _imp->chunkLastFrame;
+}
+
 void
 FileSystemItem::addChild(const FileSystemItemPtr& child)
 {
@@ -472,13 +507,12 @@ void
 FileSystemItem::addChild(const SequenceParsing::SequenceFromFilesPtr& sequence,
                          const QFileInfo& info)
 {
-    FileSystemModelPtr model = _imp->getModel();
+    FileSystemModel* model = _imp->owner;
 
-    if (!model) {
+    if (!model || _imp->model.expired()) {
         return;
     }
     QMutexLocker l(&_imp->childrenMutex);
-    ///Does the child exist already ?
     QString filename;
     QString userFriendlyFilename;
     if (!sequence) {
@@ -494,14 +528,25 @@ FileSystemItem::addChild(const SequenceParsing::SequenceFromFilesPtr& sequence,
         userFriendlyFilename = QString::fromUtf8( pattern.c_str() );
     }
 
-
-    for (std::vector<FileSystemItemPtr>::iterator it = _imp->children.begin(); it != _imp->children.end(); ++it) {
-        if ( (*it)->fileName() == filename ) {
-            _imp->children.erase(it);
-            break;
+    std::vector<std::pair<int, int>> runs;
+    if (sequence && !sequence->isSingleFile() && model->isSequenceSplit(generateChildAbsoluteName(this, filename))) {
+        runs = FileSystemModel::contiguousFrameRuns(*sequence);
+        if (runs.size() < 2) {
+            runs.clear();
+        } else if (model->sortIndicatorOrder() == Qt::DescendingOrder) {
+            std::reverse(runs.begin(), runs.end());
         }
     }
 
+    // A re-gathered item replaces the ones listed before it, every chunk of a split sequence included.
+    for (std::vector<FileSystemItemPtr>::iterator it = _imp->children.begin(); it != _imp->children.end();) {
+        if ( (*it)->fileName() == filename ) {
+            it = _imp->children.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const bool isChunk = !runs.empty();
 
     bool isDir = sequence ? false : info.isDir();
     qint64 size;
@@ -511,18 +556,44 @@ FileSystemItem::addChild(const SequenceParsing::SequenceFromFilesPtr& sequence,
         size = isDir ? 0 : info.size();
     }
 
+    if (!isChunk) {
+        FileSystemItemPtr child = std::make_shared<FileSystemItem::MakeSharedEnabler>(_imp->model,
+                                                                                      model,
+                                                                                      isDir,
+                                                                                      filename,
+                                                                                      userFriendlyFilename,
+                                                                                      sequence,
+                                                                                      info.lastModified(),
+                                                                                      size,
+                                                                                      shared_from_this());
+        model->_imp->registerItem(child);
+        _imp->children.push_back(child);
 
-    ///Create the child
-    FileSystemItemPtr child = std::make_shared<FileSystemItem::MakeSharedEnabler>( model,
-                                                                                                    isDir,
-                                                                                                    filename,
-                                                                                                    userFriendlyFilename,
-                                                                                                    sequence,
-                                                                                                    info.lastModified(),
-                                                                                                    size,
-                                                                                                    shared_from_this() );
-    model->_imp->registerItem(child);
-    _imp->children.push_back(child);
+        return;
+    }
+
+    const int fileCount = std::max(1, sequence->count());
+    for (std::vector<std::pair<int, int>>::const_iterator run = runs.begin(); run != runs.end(); ++run) {
+        QString name = filename + QLatin1Char(' ') + QString::number(run->first);
+        if (run->second != run->first) {
+            name += QLatin1Char('-') + QString::number(run->second);
+        }
+        const qint64 runSize = (qint64)((double)size * (run->second - run->first + 1) / fileCount);
+        FileSystemItemPtr child = std::make_shared<FileSystemItem::MakeSharedEnabler>(_imp->model,
+                                                                                      model,
+                                                                                      false,
+                                                                                      filename,
+                                                                                      name,
+                                                                                      sequence,
+                                                                                      info.lastModified(),
+                                                                                      runSize,
+                                                                                      shared_from_this());
+        child->_imp->isChunk = true;
+        child->_imp->chunkFirstFrame = run->first;
+        child->_imp->chunkLastFrame = run->second;
+        model->_imp->registerItem(child);
+        _imp->children.push_back(child);
+    }
 } // FileSystemItem::addChild
 
 void
@@ -564,6 +635,27 @@ FileSystemModel::FileSystemModel()
     : QAbstractItemModel()
     , _imp( new FileSystemModelPrivate(this) )
 {
+}
+
+FileSystemModelPtr
+FileSystemModel::create()
+{
+    return FileSystemModelPtr(new FileSystemModel(), [](FileSystemModel* model) {
+        QCoreApplication* app = QCoreApplication::instance();
+        if (!app || (QThread::currentThread() == model->thread())) {
+            delete model;
+
+            return;
+        }
+        // Until then shared_from_this() throws, so no watcher or gatherer signal may reach the model.
+        if (model->_imp->watcher) {
+            QObject::disconnect(model->_imp->watcher.get(), 0, model, 0);
+        }
+        if (model->_imp->gatherer) {
+            QObject::disconnect(model->_imp->gatherer.get(), 0, model, 0);
+        }
+        QMetaObject::invokeMethod(app, [model]() { delete model; }, Qt::QueuedConnection);
+    });
 }
 
 void
@@ -651,6 +743,7 @@ FileSystemModel::mapPathWithDriveLetterToPathWithNetworkShareName(const QString&
 
 FileSystemModel::~FileSystemModel()
 {
+    assert(QThread::currentThread() != _imp->gatherer.get());
     if (_imp->gatherer) {
         _imp->gatherer->quitGatherer();
     }
@@ -825,6 +918,16 @@ FileSystemModel::data(const QModelIndex &index,
         return item->absoluteFilePath();
     } else if ( (role == FileNameRole) && (col == Name) ) {
         return item->fileName();
+    } else if ((role == UserFriendlyNameRole) && (col == Name)) {
+        return item->getUserFriendlyFilename();
+    } else if ((role == ChunkRangeRole) && (col == Name)) {
+        if (!item->isSequenceChunk()) {
+            return QVariant();
+        }
+        QVariantList range;
+        range << item->getChunkFirstFrame() << item->getChunkLastFrame();
+
+        return range;
     }
 
     if ( (role == Qt::DecorationRole) && (col == Name) ) {
@@ -1176,6 +1279,73 @@ FileSystemModel::isSequenceModeEnabled() const
     return _imp->sequenceModeEnabled;
 }
 
+void
+FileSystemModel::setSplitSequencesOnGaps(bool split)
+{
+    {
+        QMutexLocker l(&_imp->splitMutex);
+        if ((_imp->splitOnGaps == split) && _imp->splitOverrides.empty()) {
+            return;
+        }
+        _imp->splitOnGaps = split;
+        _imp->splitOverrides.clear();
+    }
+
+    resetCompletly(true);
+    setRootPath(_imp->currentRootPath);
+}
+
+bool
+FileSystemModel::isSplitSequencesOnGapsEnabled() const
+{
+    QMutexLocker l(&_imp->splitMutex);
+
+    return _imp->splitOnGaps;
+}
+
+void
+FileSystemModel::setSequenceSplit(const QString& sequencePath,
+                                  bool split)
+{
+    {
+        QMutexLocker l(&_imp->splitMutex);
+        if (split == _imp->splitOnGaps) {
+            _imp->splitOverrides.erase(sequencePath);
+        } else {
+            _imp->splitOverrides[sequencePath] = split;
+        }
+    }
+
+    resetCompletly(true);
+    setRootPath(_imp->currentRootPath);
+}
+
+bool
+FileSystemModel::isSequenceSplit(const QString& sequencePath) const
+{
+    QMutexLocker l(&_imp->splitMutex);
+    std::map<QString, bool>::const_iterator found = _imp->splitOverrides.find(sequencePath);
+
+    return found != _imp->splitOverrides.end() ? found->second : _imp->splitOnGaps;
+}
+
+std::vector<std::pair<int, int>>
+FileSystemModel::contiguousFrameRuns(const SequenceParsing::SequenceFromFiles& sequence)
+{
+    std::vector<std::pair<int, int>> runs;
+    const std::map<int, SequenceParsing::FileNameContent>& frames = sequence.getFrameIndexes();
+
+    for (std::map<int, SequenceParsing::FileNameContent>::const_iterator it = frames.begin(); it != frames.end(); ++it) {
+        if (!runs.empty() && ((long long)it->first == (long long)runs.back().second + 1)) {
+            runs.back().second = it->first;
+        } else {
+            runs.push_back(std::make_pair(it->first, it->first));
+        }
+    }
+
+    return runs;
+}
+
 FileSystemItemPtr
 FileSystemModel::mkPathInternal(const FileSystemItemPtr& item,
                                 const QStringList& path,
@@ -1236,12 +1406,15 @@ FileSystemModel::mkdir(const QModelIndex& parent,
 
     if (item) {
         QDir dir( item->absoluteFilePath() );
-        dir.mkpath(name);
+        if (!dir.mkpath(name)) {
+            return QModelIndex();
+        }
         FileSystemItemPtr newDir = mkPath( generateChildAbsoluteName(item, name) );
         if (!newDir) {
             return QModelIndex();
         }
-        return createIndex(newDir->indexInParent(), 0, item);
+
+        return index(newDir.get(), 0);
     }
 
     return QModelIndex();
@@ -1338,7 +1511,7 @@ void
 FileSystemModel::initGatherer()
 {
     if (!_imp->gatherer) {
-        _imp->gatherer.reset( new FileGathererThread( shared_from_this() ) );
+        _imp->gatherer.reset(new FileGathererThread(this));
         assert(_imp->gatherer);
         QObject::connect( _imp->gatherer.get(), SIGNAL(directoryLoaded(QString)), this, SLOT(onDirectoryLoadedByGatherer(QString)) );
     }
@@ -1455,14 +1628,21 @@ FileSystemModel::getItem(const QModelIndex &index) const
 
 ///////////////////////// FileGathererThread
 
+namespace {
+QMutex gatheredHookMutex;
+std::function<void()> gatheredHook;
+}
+
 struct FileGathererThreadPrivate
 {
-    FileSystemModelWPtr model;
+    // Not a shared pointer: if the gatherer held a reference it could become the model's last owner and run
+    // the model's destructor, which joins this thread, on this thread. The model owns this thread and joins it
+    // before its members go away, so the pointer is valid for as long as run() executes.
+    FileSystemModel* model;
     bool mustQuit;
     mutable QMutex mustQuitMutex;
-    QWaitCondition mustQuitCond;
+    // Under abortRequestsMutex, so an abort request on a gatherer that is not working is never left to wait.
     bool working;
-    mutable QMutex workingMutex;
     int abortRequests;
     mutable QMutex abortRequestsMutex;
     QWaitCondition abortRequestsCond;
@@ -1472,13 +1652,11 @@ struct FileGathererThreadPrivate
     FileSystemItemPtr requestedItem, itemBeingFetched;
     QMutex requestedDirMutex;
 
-    FileGathererThreadPrivate(const FileSystemModelPtr& model)
+    explicit FileGathererThreadPrivate(FileSystemModel* model)
         : model(model)
         , mustQuit(false)
         , mustQuitMutex()
-        , mustQuitCond()
         , working(false)
-        , workingMutex()
         , abortRequests(0)
         , abortRequestsMutex()
         , abortRequestsCond()
@@ -1497,7 +1675,6 @@ struct FileGathererThreadPrivate
 
         if (mustQuit) {
             mustQuit = false;
-            mustQuitCond.wakeOne();
 
             return true;
         }
@@ -1511,24 +1688,27 @@ struct FileGathererThreadPrivate
 
         if (abortRequests > 0) {
             abortRequests = 0;
-            abortRequestsCond.wakeOne();
+            abortRequestsCond.wakeAll();
 
             return true;
         }
 
         return false;
     }
-
-    FileSystemModelPtr getModel() const
-    {
-        return model.lock();
-    }
 };
 
-FileGathererThread::FileGathererThread(const FileSystemModelPtr& model)
+FileGathererThread::FileGathererThread(FileSystemModel* model)
     : QThread()
-    , _imp( new FileGathererThreadPrivate(model) )
+    , _imp(new FileGathererThreadPrivate(model))
 {
+}
+
+void
+FileGathererThread::setGatheredHookForTests(const std::function<void()>& hook)
+{
+    QMutexLocker k(&gatheredHookMutex);
+
+    gatheredHook = hook;
 }
 
 FileGathererThread::~FileGathererThread()
@@ -1539,7 +1719,7 @@ FileGathererThread::~FileGathererThread()
 bool
 FileGathererThread::isWorking() const
 {
-    QMutexLocker k(&_imp->workingMutex);
+    QMutexLocker k(&_imp->abortRequestsMutex);
 
     return _imp->working;
 }
@@ -1547,11 +1727,14 @@ FileGathererThread::isWorking() const
 void
 FileGathererThread::abortGathering()
 {
-    if ( !isRunning() || !isWorking() ) {
+    if (!isRunning()) {
         return;
     }
 
     QMutexLocker k(&_imp->abortRequestsMutex);
+    if (!_imp->working) {
+        return;
+    }
     ++_imp->abortRequests;
     while (_imp->abortRequests > 0) {
         _imp->abortRequestsCond.wait(k.mutex());
@@ -1567,7 +1750,6 @@ FileGathererThread::quitGatherer()
     abortGathering();
     {
         QMutexLocker k(&_imp->mustQuitMutex);
-        assert(!_imp->mustQuit);
         _imp->mustQuit = true;
     }
     {
@@ -1575,12 +1757,7 @@ FileGathererThread::quitGatherer()
         ++_imp->startCount;
         _imp->startCountCond.wakeOne();
     }
-    {
-        QMutexLocker k(&_imp->mustQuitMutex);
-        while (_imp->mustQuit) {
-            _imp->mustQuitCond.wait(k.mutex());
-        }
-    }
+    wait();
 }
 
 struct WorkingSetter
@@ -1590,16 +1767,19 @@ struct WorkingSetter
     WorkingSetter(FileGathererThreadPrivate* imp)
         : _imp(imp)
     {
-        QMutexLocker k(&imp->workingMutex);
+        QMutexLocker k(&imp->abortRequestsMutex);
 
         imp->working = true;
     }
 
+    // A request that came in after the kernel's last check is acknowledged here.
     ~WorkingSetter()
     {
-        QMutexLocker k(&_imp->workingMutex);
+        QMutexLocker k(&_imp->abortRequestsMutex);
 
         _imp->working = false;
+        _imp->abortRequests = 0;
+        _imp->abortRequestsCond.wakeAll();
     }
 };
 
@@ -1685,7 +1865,7 @@ FileGathererThread::gatheringKernel(const FileSystemItemPtr& item)
         return;
     }
     QDir dir( item->absoluteFilePath() );
-    FileSystemModelPtr model = _imp->getModel();
+    FileSystemModel* model = _imp->model;
     if (!model) {
         return;
     }
@@ -1783,6 +1963,18 @@ FileGathererThread::gatheringKernel(const FileSystemItemPtr& item)
     ///Now iterate through the sequences and create the children as necessary
     for (FileSequences::iterator it = sequences.begin(); it != sequences.end(); ++it) {
         item->addChild(it->first, it->second);
+    }
+
+    std::function<void()> hook;
+    {
+        QMutexLocker k(&gatheredHookMutex);
+        hook = gatheredHook;
+    }
+    if (hook) {
+        hook();
+    }
+    if (_imp->checkForAbort()) {
+        return;
     }
 
     Q_EMIT directoryLoaded( item->absoluteFilePath() );

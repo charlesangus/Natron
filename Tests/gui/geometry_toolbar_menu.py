@@ -28,7 +28,8 @@ PROP_GROUPING = "natronGrouping"
 PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 
 GEOMETRY_IDS = [
-    "GeoAttribTransfer", "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoEdit",
+    "GeoAttribBlur", "GeoAttribNoise", "GeoAttribRandomize", "GeoAttribTransfer",
+    "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoEdit",
     "GeoGroup", "GeoImportOBJ", "GeoMerge",
     "GeoNormals", "GeoPrimitive", "GeoPython", "GeoRay",
     "GeoScatter", "GeoSubdivide", "GeoToUSD",

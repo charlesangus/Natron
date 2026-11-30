@@ -15,7 +15,7 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 
 **Edge cases:**
 - A mesh without the UV primvar is skipped with a warning naming it; in USDWrite it keeps today's projected `st`.
-- UV overlap: the later mesh wins (as the engine does now).
+- Each mesh bakes its own UDIM file set (user, 2026-11-30); UV overlap within one mesh: the later face wins.
 - Projections onto self-occluding meshes bake exactly what the live shader shows (no occlusion test).
 - Instanced meshes: warn and skip.
 - A path without `<UDIM>`: error before rendering.
@@ -104,3 +104,4 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 - 2026-11-29 — Phase 313.2 in 7f73e239be: mikktspace vendored (libs/mikktspace, upstream 3e895b49d05e, zlib; licence in tools/license/components); extra worldDpDu/worldDpDv buffers to decode the normal input in the renderer's frame; channel table fromMesh flag (ambientOcclusion, normal); normalSpace picks the file name normal/objectNormal/worldNormal; AO rays on the face normal; cancelled must be thread-safe. Gate m313-gate1 (phases 1-2).
 - 2026-11-30 (user) — USDWrite's texture bake is behind a Bake To Texture knob, default off (exports stay fast and file-free unless ticked). An all-unavailable channel choice is an error before writing; padding copies the nearest edge texel (no blending).
 - 2026-11-30 (PM) — P4.T1 in 4e10c1b605: Bake To Texture (off) with Bake Texture Path / Bake Resolution disabled while off; checks before rendering (<UDIM>, .exr, resolution ≥ 1); time-varying projections bake per frame (.NNNN inserted if no frame token); padding fixed at 4; all baked meshes share one tile set (later mesh wins on overlap); a material covering meshes with and without st rebinds the st ones to a sibling <material>_bakedTexture; overscan warning also dropped for texture-baked meshes; deforming meshes bake world positions per frame. Defect being fixed: baked colour was premultiplied while the surface also uses alpha as opacity (double darkening) — bake writes straight colour.
+- 2026-11-30 (user) — UDIM tile sets are per mesh, not shared: each baked mesh writes its own file set (USDWrite's Bake To Texture and USDBakeTextures), so meshes that each use 0-1 UV space don't overwrite each other. Replaces the 'later mesh wins on UV overlap' edge case.

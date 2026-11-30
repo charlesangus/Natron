@@ -1072,3 +1072,15 @@ Small follow-up milestone under F11 - Texture Painting.
 - from: bosley-executor
 
 USDRenderUtilityPreviewRefractionTest renders 32×32 at 64 samples (ray depth 4, refraction depth 4) on the CPU Utility delegate and takes ~60-75 s per render in the debug PR CI build (watchdog shows the time in the wavefront workers' utilityShadeSurface). That's ~1 ms per sample path — worth profiling (debug asserts in hot loops? per-sample allocations?) and, if justified, making the CPU shade path cheaper; the M650 tests were split into one suite each as a stopgap.
+
+### 2026-11-30 — change-request — MoonRay render hangs intermittently in USDRenderMoonRaySubdivisionTest
+- refs: M460 (seen in its PR CI), none
+- from: bosley-executor
+
+PR #423's debug ctest timed out `USDRenderMoonRaySubdivisionTest.ForcePolygonGatesTheScheme` at 300 s (passed in 13.5 s on ctest's retry). Watchdog stack (run 46433068192, job 141904327349): the test thread waits forever in `RenderThread::runAndWait` ← `HydraRender::render` ← `USDRender::render`, i.e. the hdMoonray/Arras render never signals completion. Likely the same class as the arras orphaned-process / "Waiting for engine" issues fixed earlier (openmoonray d169038). Needs: a bounded wait with a clear error instead of hanging, and finding why the engine sometimes never completes (capture the mcrt/arras logs on timeout). Not caused by M460's deep changes as far as the stack shows (no deep output in that test).
+
+### 2026-11-30 — change-request — SceneWorker::post spawns a thread per call; segfault creating one (same MoonRay subdivision suite)
+- refs: F28 (seen in PR #395 CI), none
+- from: bosley-executor
+
+Same suite as the MoonRay hang entry above, different symptom: PR #395 (F28 - Colour Warp, unrelated) debug ctest crashed `USDRenderMoonRaySubdivisionTest.MeshResolutionPrimvarOverridesOneMesh` with SIGSEGV in `memset` ← `_dl_allocate_tls_init` ← `std::thread::thread` ← `Natron::SceneWorker::post` ← `USDRender::postSettingsRead` ← `USDRender::getSettingsSummary` ← `outputFormat` ← `getPreferredMetadataAt` ← `refreshAllInputRelatedData` (run 46433071321, job 141954464768; passed on retry). A crash allocating a new thread's TLS points at thread exhaustion: SceneWorker::post appears to start a std::thread per call, and metadata refreshes call it often (and the MoonRay render hang may leave threads parked). **Correction 2026-11-30:** SceneWorker keeps one thread per worker and already coalesces posts (SceneNodeAuthoring.cpp:599); the unguarded std::thread creation (~:640) can throw, and exhaustion would come from many live scene nodes each holding a worker. Fix together with the hang entry: guard thread creation, consider a shared bounded pool instead of a thread per worker, coalesce repeated settings reads, and check for leaked threads after the subdivision suite.

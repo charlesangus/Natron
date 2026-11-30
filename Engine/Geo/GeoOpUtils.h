@@ -248,6 +248,22 @@ geoForEachEdge(const GeoDetail& detail, F&& f)
     });
 }
 
+/** @brief Whether name holds only ASCII letters, digits and underscores and does not start with a digit. */
+bool geoIsValidAttribName(std::string_view name);
+
+/**
+ * @brief Any text as a valid attribute or group name (letters, digits and underscores, not
+ * starting with a digit). A name that already obeys that is returned unchanged, except one
+ * starting with "xn__", which gets another "xn__" in front. Anything else becomes "xn__"
+ * followed by its characters' Punycode form with "_" as the delimiter, so "foo:bar" is
+ * "xn__foobar_rla". A name whose valid characters themselves start with "xn__" and that also
+ * holds an invalid character does not survive geoDecodeAttribName().
+ **/
+std::string geoEncodeAttribName(std::string_view name);
+
+/** @brief The text geoEncodeAttribName() was given; a name that is not encoded is returned unchanged. */
+std::string geoDecodeAttribName(std::string_view name);
+
 /**
  * @brief The description two attributes of one name share after a merge: integer and float
  * storage promote to float, 32 to 64 bits, and the larger tuple wins. The type info is the

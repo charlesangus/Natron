@@ -972,7 +972,7 @@ parseDetail(Cursor& c,
             const std::uint8_t tuple = c.u8();
             const std::uint8_t typeInfo = c.u8();
             const std::uint8_t isArray = c.u8();
-            if (storage > eGeoStorageDict || tuple < 1 || tuple > GeoAttribute::kMaxTupleSize || typeInfo > eGeoTypeInfoQuaternion || isArray > 1) {
+            if (storage > eGeoStorageDict || tuple < 1 || tuple > GeoAttribute::kMaxTupleSize || typeInfo > eGeoTypeInfoTextureCoord || isArray > 1) {
                 c.fail("bad attribute description");
             }
             a.desc.storage = GeoStorageEnum(storage);

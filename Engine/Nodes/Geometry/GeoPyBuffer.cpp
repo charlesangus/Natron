@@ -193,6 +193,8 @@ typeInfoName(GeoTypeInfoEnum typeInfo)
         return "matrix";
     case eGeoTypeInfoQuaternion:
         return "quaternion";
+    case eGeoTypeInfoTextureCoord:
+        return "texcoord";
     }
 
     return "none";

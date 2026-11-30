@@ -194,8 +194,8 @@ typeTable()
             row<GfVec3f>(eGeoStorageFloat32, 3, eGeoTypeInfoVector, n->Vector3f),
             // GfQuatf stores the imaginary part first, the attribute's (x, y, z, w) order.
             row<GfQuatf>(eGeoStorageFloat32, 4, eGeoTypeInfoQuaternion, n->Quatf),
-            row<GfVec2f>(eGeoStorageFloat32, 2, eGeoTypeInfoNone, n->TexCoord2f, false),
-            row<GfVec3f>(eGeoStorageFloat32, 3, eGeoTypeInfoNone, n->TexCoord3f, false),
+            row<GfVec2f>(eGeoStorageFloat32, 2, eGeoTypeInfoTextureCoord, n->TexCoord2f),
+            row<GfVec3f>(eGeoStorageFloat32, 3, eGeoTypeInfoTextureCoord, n->TexCoord3f),
             row<double>(eGeoStorageFloat64, 1, eGeoTypeInfoNone, n->Double),
             row<GfVec2d>(eGeoStorageFloat64, 2, eGeoTypeInfoNone, n->Double2),
             row<GfVec3d>(eGeoStorageFloat64, 3, eGeoTypeInfoNone, n->Double3),
@@ -207,7 +207,7 @@ typeTable()
             row<GfVec3d>(eGeoStorageFloat64, 3, eGeoTypeInfoVector, n->Vector3d),
             row<GfQuatd>(eGeoStorageFloat64, 4, eGeoTypeInfoQuaternion, n->Quatd),
             row<GfMatrix4d>(eGeoStorageFloat64, 16, eGeoTypeInfoMatrix, n->Matrix4d),
-            row<GfVec2d>(eGeoStorageFloat64, 2, eGeoTypeInfoNone, n->TexCoord2d, false),
+            row<GfVec2d>(eGeoStorageFloat64, 2, eGeoTypeInfoTextureCoord, n->TexCoord2d),
             row<int>(eGeoStorageInt32, 1, eGeoTypeInfoNone, n->Int),
             row<GfVec2i>(eGeoStorageInt32, 2, eGeoTypeInfoNone, n->Int2),
             row<GfVec3i>(eGeoStorageInt32, 3, eGeoTypeInfoNone, n->Int3),
@@ -1434,7 +1434,7 @@ GeoUsdConvert::planProperties(Partition& p)
             } else if (name == "uv" && f32 && (a.tupleSize() == 2 || a.tupleSize() == 3)) {
                 plan.name = TfToken("primvars:st");
                 plan.typeName = n->TexCoord2fArray;
-                plan.type = findExportType(eGeoStorageFloat32, 2, eGeoTypeInfoNone);
+                plan.type = findExportType(eGeoStorageFloat32, 2, eGeoTypeInfoTextureCoord);
                 plan.toTexCoord2 = a.tupleSize() == 3;
             } else if (name == "Cd" && f32 && a.tupleSize() == 3) {
                 plan.name = TfToken("primvars:displayColor");
@@ -2806,7 +2806,7 @@ readValue(ReadTarget& t,
     desc.name = name;
     desc.storage = type->storage;
     desc.tupleSize = tuple;
-    desc.typeInfo = (texCoord || elementSize > 1) ? eGeoTypeInfoNone : type->typeInfo;
+    desc.typeInfo = elementSize > 1 ? eGeoTypeInfoNone : (texCoord ? eGeoTypeInfoTextureCoord : type->typeInfo);
     GeoAttribute* a = writableAttribute(t, cls, desc);
     if (!a) {
         return;

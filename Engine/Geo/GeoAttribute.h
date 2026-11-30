@@ -66,6 +66,7 @@ enum GeoTypeInfoEnum {
     eGeoTypeInfoColour,
     eGeoTypeInfoMatrix,
     eGeoTypeInfoQuaternion,
+    eGeoTypeInfoTextureCoord,
 };
 
 /** @brief Bytes of one tuple component; strings and dicts are stored as int32 table indices. */

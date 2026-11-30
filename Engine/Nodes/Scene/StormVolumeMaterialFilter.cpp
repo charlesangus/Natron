@@ -24,6 +24,7 @@
 // ***** END PYTHON BLOCK *****
 #include "StormVolumeMaterialFilter.h"
 
+#include <cstddef>
 #include <map>
 #include <mutex>
 #include <set>
@@ -135,6 +136,7 @@ namespace {
         {
             _SendPrimsDirtied(entries);
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+            SdfPathVector renewed;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 if (_boundBy.empty()) {
@@ -142,13 +144,45 @@ namespace {
                 }
                 for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
                     if (entry.dirtyLocators.Intersects(HdMaterialSchema::GetDefaultLocator())) {
+                        const std::size_t before = dirtied.size();
                         dirtyUsers(entry.primPath, &dirtied);
+                        if (dirtied.size() != before) {
+                            renewed.push_back(entry.primPath);
+                        }
                     }
                 }
             }
-            if (!dirtied.empty()) {
-                _SendPrimsDirtied(dirtied);
+            if (dirtied.empty()) {
+                return;
             }
+            // HdStMaterial::Sync refreshes the parameters it hands to volumes only when its volume
+            // source changes, so an edit of a parameter alone would rebuild each volume's shader
+            // with the old values. A material prim made again starts from the edited ones.
+            HdSceneIndexObserver::RemovedPrimEntries removed;
+            HdSceneIndexObserver::AddedPrimEntries added;
+            const HdSceneIndexBaseRefPtr& input = _GetInputSceneIndex();
+            for (const SdfPath& material : renewed) {
+                const TfToken primType = input->GetPrim(material).primType;
+                if (primType.IsEmpty()) {
+                    continue;
+                }
+                removed.emplace_back(material);
+                added.emplace_back(material, primType);
+                // A removal takes the prims below with it, so they come back with the material.
+                SdfPathVector below = input->GetChildPrimPaths(material);
+                while (!below.empty()) {
+                    const SdfPath path = below.back();
+                    below.pop_back();
+                    added.emplace_back(path, input->GetPrim(path).primType);
+                    const SdfPathVector children = input->GetChildPrimPaths(path);
+                    below.insert(below.end(), children.begin(), children.end());
+                }
+            }
+            if (!removed.empty()) {
+                _SendPrimsRemoved(removed);
+                _SendPrimsAdded(added);
+            }
+            _SendPrimsDirtied(dirtied);
         }
 
     private:

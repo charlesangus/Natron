@@ -39,9 +39,12 @@ NATRON_NAMESPACE_ENTER
  *
  * Storm builds a volume's shader, with a copy of its material's parameters, only when the
  * volume's material binding is dirtied; an edit to the material itself updates the material
- * but never reaches a volume already drawn with it. Each volume's bound materials are noted
- * as Storm reads the volume, and an edit, add or removal of one of those materials dirties
- * the volume's binding so that Storm builds its shader again.
+ * but never reaches a volume already drawn with it. Nor would dirtying the binding be enough
+ * for a parameter edit: HdStMaterial refreshes the parameters it hands to volumes only when
+ * its volume source changes. Each volume's bound materials are noted as Storm reads the
+ * volume. An edit of one of those materials removes and adds it again, below this filter, so
+ * that Storm makes it anew from the edited network, then dirties the volume's binding; an add
+ * or removal of one dirties the binding alone.
  **/
 namespace StormVolumeMaterialFilter {
 // Puts the filter on every Storm render index made from now on. Once per process; MT-safe.

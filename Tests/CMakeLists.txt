@@ -62,6 +62,7 @@ set(Tests_SOURCES
     DeepRenderPipeline_Test.cpp
     DefaultChannelSet_Test.cpp
     ExpressionFrameVarying_Test.cpp
+    ExpressionNamespaceSpike_Test.cpp
     FileSystemModel_Test.cpp
     FrameGraphBuild_Test.cpp
     FrameRenderContext_Test.cpp

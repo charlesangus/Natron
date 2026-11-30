@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -228,8 +229,21 @@ namespace LensTrace {
         // Vertices a side of every spot mesh, from params()' quality.
         int meshSize() const { return _meshN; }
 
-        // Largest extent of any kernel relative to the thin-lens radius.
-        double maxScale() const { return _maxScale; }
+        // Bounds on how far from its centre any lookup() reaches, through its map and shift, its
+        // spot mesh, and an entry without a mesh drawn over the whole square of its stop as a mesh
+        // lookup draws it. absMax() is in thin-lens radii at infinity, for u within the table;
+        // relEnd() is relative to the thin-lens radius, for u past its ends, where lookups hold the
+        // relative kernel.
+        double absMax() const { return _absMax; }
+        double relEnd() const { return _relEnd; }
+        // The larger of the two bounds for a thin-lens radius and radius at infinity in one unit.
+        double reach(double radius,
+                     double radiusAtInfinity) const
+        {
+            return std::max(_absMax * std::fabs(radiusAtInfinity), _relEnd * std::fabs(radius));
+        }
+        // Unique to this table among all built in the process, unlike its address.
+        uint64_t serial() const { return _serial; }
 
         // Field maps at the focus distance, sampled uniformly over the normalised field radius
         // 0..mapRhoMax() with mapSize() samples:
@@ -268,7 +282,8 @@ namespace LensTrace {
         double _fNumber = 2.8, _widestF = 1., _bfd = 0., _rInfMm = 0.;
         bool _chromatic = false;
         int _failChief = 0, _failSample = 0, _failFit = 0;
-        double _maxScale = 1.;
+        double _absMax = 0., _relEnd = 0.;
+        uint64_t _serial = 0;
         size_t _meshBytes = 0;
         int _meshEntries = 0;
         int _meshN = TracedKernel::kMeshHigh;

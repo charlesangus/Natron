@@ -514,6 +514,31 @@ applyApertureExtras(const ApertureExtras& extras,
 // next to neighbours drawn at full length.
 const double kTracedMinThickness = 0.33;
 
+// Cuts weights, rows of 2 *hx + 1 from dy = -*hy, to the offsets |dx| <= capX and |dy| <= capY.
+void
+cropWeights(int capX,
+            int capY,
+            int* hx,
+            int* hy,
+            std::vector<float>* weights)
+{
+    const int cx = std::clamp(capX, 0, *hx);
+    const int cy = std::clamp(capY, 0, *hy);
+    if ((cx == *hx) && (cy == *hy)) {
+        return;
+    }
+    const std::size_t width = (std::size_t)(2 * *hx + 1);
+    const std::size_t cropped = (std::size_t)(2 * cx + 1);
+    std::vector<float> out(cropped * (std::size_t)(2 * cy + 1));
+    for (int dy = -cy; dy <= cy; ++dy) {
+        const float* row = weights->data() + (std::size_t)(dy + *hy) * width + (std::size_t)(*hx - cx);
+        std::copy(row, row + cropped, out.data() + (std::size_t)(dy + cy) * cropped);
+    }
+    weights->swap(out);
+    *hx = cx;
+    *hy = cy;
+}
+
 // A traced kernel in the iris's coordinates q, image-aligned with the iris's circumscribed circle of
 // radius 1: q is inv applied to a pixel offset less (offX, offY), inv row by row.
 struct TracedShape {
@@ -1145,7 +1170,10 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         if (!filled) {
             return BokehKernel();
         }
-        BokehKernel kernel(hx, hy, std::move(weights));
+        int cropX = hx;
+        int cropY = hy;
+        cropWeights(traced.maxHaloX, traced.maxHaloY, &cropX, &cropY, &weights);
+        BokehKernel kernel(cropX, cropY, std::move(weights));
         if (!kernel.normalise()) {
             return BokehKernel();
         }
@@ -1263,13 +1291,27 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         };
         applyApertureExtras(extras, hx, hy, toQ, &weights);
     }
-    BokehKernel kernel(hx, hy, std::move(weights));
+    int cropX = hx;
+    int cropY = hy;
+    cropWeights(traced.maxHaloX, traced.maxHaloY, &cropX, &cropY, &weights);
+    BokehKernel kernel(cropX, cropY, std::move(weights));
     if (!kernel.normalise()) {
         return BokehKernel();
     }
 
     return kernel.quantised(kTextureLevels);
 } // BokehKernel::fromTraced
+
+int
+BokehKernel::tracedExtent(double radius,
+                          double lensReach)
+{
+    // fromTraced() blends each point between the ideal lens's, over the stop's square on a mesh,
+    // and the lens's; its thin-line fix widens the map by up to kTracedMinThickness.
+    const double reach = std::max(std::sqrt(2.) * std::abs(finiteOr(radius, 0.)), std::abs(finiteOr(lensReach, kMaxRadius)));
+
+    return (int)std::ceil(std::min(kMaxRadius, reach) + kTracedMinThickness);
+}
 
 BokehKernel
 BokehKernel::fromImage(const float* values,

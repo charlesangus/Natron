@@ -26,8 +26,10 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -35,7 +37,9 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -55,6 +59,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
@@ -980,6 +985,119 @@ TEST_F(NativeZDefocusTest, TracedLensVariesAcrossTheField)
     EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
     EXPECT_GT(difference(traced), 1e-3);
     EXPECT_LT(pixelAt(traced, centreX, centreY, 0), 0.5f) << "the traced lens defocuses too";
+}
+
+// A traced lens's kernels are kept across renders, and its output is the same whether its table
+// was already traced when the render was planned or not.
+TEST_F(NativeZDefocusTest, TracedKernelsAreKeptAndTheOutputDoesNotDependOnTheTableCache)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr centre = makeBoxOver(black, RectI(32, 24, 33, 25), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(centre, RectI(52, 38, 53, 39), { 1., 1., 1., 0.3 });
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50")));
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+
+    LensTrace::LensTableCache::global().clear();
+    const std::size_t before = cache->buildCount();
+    RenderedPlane cold;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &cold));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    const std::size_t built = cache->buildCount();
+    EXPECT_GT(built, before);
+
+    RenderedPlane warm;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &warm));
+    EXPECT_EQ(cache->buildCount(), built) << "the second render builds no kernel";
+    EXPECT_EQ(0u, countDiffering(cold.pixels, warm.pixels));
+
+    // A table traced again is a new table, whose kernels are built afresh.
+    LensTrace::LensTableCache::global().clear();
+    RenderedPlane retraced;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &retraced));
+    EXPECT_EQ(cache->buildCount(), 2 * built - before);
+    EXPECT_EQ(0u, countDiffering(cold.pixels, retraced.pixels));
+}
+
+// Tiles asking for one traced kernel at once build it once, and all get that build.
+TEST(BokehRunCacheTraced, ConcurrentRequestsBuildEachKernelOnce)
+{
+    BokehRunCache cache;
+    BokehRunCache::TracedKey key;
+    key.table = 1;
+    key.u = -0.5;
+    key.rho = 0.9;
+    key.traced.radiusAtInfinityX = 6.;
+    key.traced.radiusAtInfinityY = 6.;
+    std::atomic<int> calls(0);
+    const auto build = [&calls]() {
+        ++calls;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        BokehRun run;
+        run.length = 1;
+        run.weight = 1.f;
+
+        return std::vector<BokehRun>(1, run);
+    };
+
+    const int count = 8;
+    std::vector<BokehRunCache::Runs> got(count);
+    std::vector<std::thread> tiles;
+    for (int t = 0; t < count; ++t) {
+        tiles.emplace_back([&, t] {
+            got[t] = cache.tracedRuns(BokehShapeParams(), 3., 3., key, build);
+        });
+    }
+    for (std::thread& t : tiles) {
+        t.join();
+    }
+    EXPECT_EQ(1, calls.load());
+    EXPECT_EQ(1u, cache.buildCount());
+    for (const BokehRunCache::Runs& runs : got) {
+        EXPECT_TRUE(bool(runs));
+        EXPECT_EQ(got[0], runs);
+    }
+
+    // Any field of the key tells kernels apart, the table's serial among them.
+    BokehRunCache::TracedKey other = key;
+    other.table = 2;
+    EXPECT_NE(cache.tracedRuns(BokehShapeParams(), 3., 3., other, build), got[0]);
+    other = key;
+    other.traced.maxHaloX = 4;
+    EXPECT_NE(cache.tracedRuns(BokehShapeParams(), 3., 3., other, build), got[0]);
+    EXPECT_NE(cache.runs(BokehShapeParams(), 3., 3.), got[0]);
+    EXPECT_EQ(cache.tracedRuns(BokehShapeParams(), 3., 3., key, build), got[0]);
+    EXPECT_EQ(3, calls.load());
+}
+
+// A build that throws leaves nothing behind, so that the next request builds again.
+TEST(BokehRunCacheTraced, AFailedBuildIsNotKept)
+{
+    BokehRunCache cache;
+    BokehRunCache::TracedKey key;
+    bool threw = false;
+    try {
+        (void)cache.tracedRuns(BokehShapeParams(), 3., 3., key, []() -> std::vector<BokehRun> {
+            throw std::bad_alloc();
+        });
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    EXPECT_TRUE(threw);
+    const BokehRunCache::Runs runs = cache.tracedRuns(BokehShapeParams(), 3., 3., key, []() {
+        return std::vector<BokehRun>();
+    });
+    EXPECT_TRUE(bool(runs));
+    EXPECT_EQ(1u, cache.buildCount());
 }
 
 // A lens file that does not parse is a node error, and the image passes through unchanged.

@@ -244,6 +244,26 @@ namespace LensTrace {
     } // LensTableCache::get
 
     std::shared_ptr<const LensTable>
+    LensTableCache::peek(const Optics::Prescription& lens,
+                         const Optics::GlassCatalogue& catalogue,
+                         const LensTableParams& p) const
+    {
+        const std::string key = tableKey(lens, catalogue, p);
+        std::shared_ptr<Slot> slot;
+        {
+            std::lock_guard<std::mutex> lock(_s->mutex);
+            auto it = _s->entries.find(key);
+            if (it == _s->entries.end()) {
+                return nullptr;
+            }
+            slot = it->second.slot;
+        }
+        std::lock_guard<std::mutex> lock(slot->mutex);
+
+        return slot->finished ? slot->table : nullptr;
+    }
+
+    std::shared_ptr<const LensTable>
     LensTableCache::getFile(const std::string& path,
                             const Optics::GlassCatalogue& catalogue,
                             const LensTableParams& p,

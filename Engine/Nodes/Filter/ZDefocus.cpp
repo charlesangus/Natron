@@ -884,7 +884,7 @@ ZDefocus::ZDefocus(NodePtr node)
     , _output()
     , _bokehKnobs()
     , _kernelCache(new KernelCache)
-    , _runCache(std::make_shared<BokehRunCache>())
+    , _runCache(BokehRunCache::shared())
 {
 }
 
@@ -1604,10 +1604,91 @@ ZDefocus::sliceColour(const std::vector<ZDefocusSlice>& slices,
     rgb[2] = hue[2];
 }
 
+namespace {
+
+/// The circle of confusion of a point at infinity, which a traced lens's u is relative to.
+double
+tracedCocAtInfinity(const ZDefocusParams& params)
+{
+    return DepthOfField(params.dof).uncappedCoc(0.);
+}
+
+bool
+knownCoc(double coc)
+{
+    return std::isfinite(coc) && (coc > 0.);
+}
+
+/// The table's relative defocus of a slice of signed circle of confusion coc.
+double
+tracedDefocus(double cocAtInfinity,
+              double coc)
+{
+    return knownCoc(cocAtInfinity) ? (coc / cocAtInfinity) : std::copysign(4., coc);
+}
+
+/**
+ * @brief The thin-lens blur radii at infinity in pixels at context's scale, 0 when the circle of
+ * confusion at infinity is unknown.
+ **/
+void
+tracedRadiiAtInfinity(const ZDefocusParams& params,
+                      const PassContext& context,
+                      double cocAtInfinity,
+                      double* radiusX,
+                      double* radiusY)
+{
+    *radiusX = 0.;
+    *radiusY = 0.;
+    if (!knownCoc(cocAtInfinity)) {
+        return;
+    }
+    const OfxPointD rs = context.scale.toOfxPointD();
+    const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
+    *radiusX = rs.x * cocAtInfinity * params.aspectRatio / 2. / par;
+    *radiusY = rs.y * cocAtInfinity / 2.;
+}
+
+/**
+ * @brief The scale of table's maps and meshes, traced at the lens's widest stop when the F-Stop
+ * is wider: without Clamp To Lens, the ratio of the f-numbers, so that the blur keeps the F-Stop's
+ * size.
+ **/
+double
+tracedStopScale(const LensTrace::LensTable& table,
+                const ZDefocusParams& params)
+{
+    const double requested = table.params().fNumber;
+    const double effective = table.effectiveFNumber();
+    if (!params.traced.clampToLens && std::isfinite(effective) && std::isfinite(requested) && (requested > 0.) && (effective > requested)) {
+        return effective / requested;
+    }
+
+    return 1.;
+}
+
+} // anon namespace
+
+void
+ZDefocus::tracedCaps(const ZDefocusParams& params,
+                     const PassContext& context,
+                     double radiusX,
+                     double radiusY,
+                     int* capX,
+                     int* capY)
+{
+    double infX = 0.;
+    double infY = 0.;
+    tracedRadiiAtInfinity(params, context, tracedCocAtInfinity(params), &infX, &infY);
+    *capX = BokehKernel::extent(std::min(kMaxRadius, kTracedHaloScale * std::max(std::abs(radiusX), infX)));
+    *capY = BokehKernel::extent(std::min(kMaxRadius, kTracedHaloScale * std::max(std::abs(radiusY), infY)));
+}
+
 void
 ZDefocus::halo(const ZDefocusParams& params,
                const PassContext& context,
                const std::vector<ZDefocusSlice>& slices,
+               const LensTrace::LensTable* table,
                int* haloX,
                int* haloY)
 {
@@ -1617,18 +1698,42 @@ ZDefocus::halo(const ZDefocusParams& params,
         return;
     }
     const double scale = params.lens.maxScale();
+    double cocAtInfinity = 0.;
+    double infX = 0.;
+    double infY = 0.;
+    double stopScale = 1.;
+    if (params.traced.enabled) {
+        cocAtInfinity = tracedCocAtInfinity(params);
+        tracedRadiiAtInfinity(params, context, cocAtInfinity, &infX, &infY);
+        if (table) {
+            stopScale = tracedStopScale(*table, params);
+        }
+    }
     for (const ZDefocusSlice& slice : slices) {
         double rx = slice.radiusX;
         double ry = slice.radiusY;
         if (scale != 1.) {
             radii(params, context, slice.coc, scale, &rx, &ry);
         }
-        if (params.traced.enabled) {
-            rx = std::min(kMaxRadius, rx * kTracedHaloScale);
-            ry = std::min(kMaxRadius, ry * kTracedHaloScale);
+        if (!params.traced.enabled) {
+            *haloX = std::max(*haloX, BokehKernel::extent(rx));
+            *haloY = std::max(*haloY, BokehKernel::extent(ry));
+            continue;
         }
-        *haloX = std::max(*haloX, BokehKernel::extent(rx));
-        *haloY = std::max(*haloY, BokehKernel::extent(ry));
+        if (BokehKernel::isIdentityRadius(rx, ry)) {
+            continue;
+        }
+        int capX = 0;
+        int capY = 0;
+        tracedCaps(params, context, rx, ry, &capX, &capY);
+        if (table) {
+            // Past Max Size's radius cap a mesh still scales with u.
+            const double u = std::abs(tracedDefocus(cocAtInfinity, slice.coc));
+            capX = std::min(capX, BokehKernel::tracedExtent(rx, stopScale * table->reach(std::max(rx, u * infX), infX)));
+            capY = std::min(capY, BokehKernel::tracedExtent(ry, stopScale * table->reach(std::max(ry, u * infY), infY)));
+        }
+        *haloX = std::max(*haloX, capX);
+        *haloY = std::max(*haloY, capY);
     }
 }
 
@@ -1649,7 +1754,7 @@ ZDefocus::fitsGpu(const ZDefocusParams& params,
     }
     int haloX = 0;
     int haloY = 0;
-    halo(params, context, sliceList, &haloX, &haloY);
+    halo(params, context, sliceList, nullptr, &haloX, &haloY);
 
     return (haloX <= kGpuMaxHalo) && (haloY <= kGpuMaxHalo);
 #else
@@ -2086,7 +2191,11 @@ ZDefocus::opPasses(double time,
     }
     int haloX = 0;
     int haloY = 0;
-    halo(params, context, sliceList, &haloX, &haloY);
+    std::shared_ptr<const LensTrace::LensTable> table;
+    if (params.traced.enabled) {
+        table = tracedTableIfBuilt(time, view, params);
+    }
+    halo(params, context, sliceList, table.get(), &haloX, &haloY);
     // Every slice gathers its layer and its coverage, at most two reads per kernel row each.
     const std::size_t taps = (std::size_t)(2 * (2 * haloY + 1)) * sliceList.size();
     PassList list = resultPasses(haloX, haloY, taps, ZDefocusStatePtr(), std::vector<unsigned char>());
@@ -2357,18 +2466,20 @@ namespace {
 
 /**
  * @brief The kernel of a traced lens for a slice of signed circle of confusion coc and thin-lens
- * radii r, in cell (i, j) of lens, channel group group.
+ * radii r, in cell (i, j) of lens, channel group group, through cache.
  *
  * The table's relative defocus u is the slice's circle of confusion over the one at infinity, so
  * that its spot meshes scale with that circle's radii. Its maps and meshes come from the lens's
  * stop, which is clamped to the widest the lens opens to: without Clamp To Lens they are scaled
- * back up by the ratio of the f-numbers so that the blur keeps the F-Stop's size.
+ * back up by the ratio of the f-numbers so that the blur keeps the F-Stop's size. The kernel is
+ * cut to ZDefocus::tracedCaps(), which the halo holds before the table is traced.
  **/
 BokehRunCache::Runs
 tracedRuns(const LensTrace::LensTable& table,
            const LensAberration& lens,
            const ZDefocusParams& params,
            const PassContext& context,
+           BokehRunCache& cache,
            double cocAtInfinity,
            double coc,
            const std::pair<double, double>& r,
@@ -2376,40 +2487,41 @@ tracedRuns(const LensTrace::LensTable& table,
            int i,
            int j)
 {
-    const OfxPointD rs = context.scale.toOfxPointD();
-    const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
-    const bool known = std::isfinite(cocAtInfinity) && (cocAtInfinity > 0.);
-    const double u = known ? (coc / cocAtInfinity) : std::copysign(4., coc);
-    const double requested = table.params().fNumber;
-    const double effective = table.effectiveFNumber();
-    double stopScale = 1.;
-    if (!params.traced.clampToLens && std::isfinite(effective) && std::isfinite(requested) && (requested > 0.) && (effective > requested)) {
-        stopScale = effective / requested;
-    }
+    const double u = tracedDefocus(cocAtInfinity, coc);
+    const double stopScale = tracedStopScale(table, params);
     double px = 0.;
     double py = 0.;
     lens.cellPosition(i, j, &px, &py);
-    const int channel = table.params().colour ? std::clamp(group, 0, 2) : 1;
-    // Some tens of kilobytes of mesh, too much for a pool thread's stack.
-    std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
-    table.lookup(u, std::min(1., std::hypot(px, py)), channel, lookup.get());
-    for (double& a : lookup->a) {
-        a *= stopScale;
-    }
-    lookup->shift *= stopScale;
 
-    BokehTracedParams traced;
+    BokehRunCache::TracedKey key;
+    key.table = table.serial();
+    key.channel = table.params().colour ? std::clamp(group, 0, 2) : 1;
+    key.u = u;
+    key.rho = std::min(1., std::hypot(px, py));
+    key.stopScale = stopScale;
+    BokehTracedParams& traced = key.traced;
     traced.character = params.traced.character;
     traced.fieldX = px;
     traced.fieldY = py;
     traced.beyondFocus = u > 0.;
-    if (known) {
-        traced.radiusAtInfinityX = stopScale * rs.x * cocAtInfinity * params.aspectRatio / 2. / par;
-        traced.radiusAtInfinityY = stopScale * rs.y * cocAtInfinity / 2.;
-    }
-    const BokehKernel kernel = BokehKernel::fromTraced(*lookup, r.first, r.second, params.shape, traced);
+    double infX = 0.;
+    double infY = 0.;
+    tracedRadiiAtInfinity(params, context, cocAtInfinity, &infX, &infY);
+    traced.radiusAtInfinityX = stopScale * infX;
+    traced.radiusAtInfinityY = stopScale * infY;
+    ZDefocus::tracedCaps(params, context, r.first, r.second, &traced.maxHaloX, &traced.maxHaloY);
 
-    return std::make_shared<const std::vector<BokehRun>>(kernel.runs());
+    return cache.tracedRuns(params.shape, r.first, r.second, key, [&table, &params, &key, &r]() {
+        // Some tens of kilobytes of mesh, too much for a pool thread's stack.
+        std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+        table.lookup(key.u, key.rho, key.channel, lookup.get());
+        for (double& a : lookup->a) {
+            a *= key.stopScale;
+        }
+        lookup->shift *= key.stopScale;
+
+        return BokehKernel::fromTraced(*lookup, r.first, r.second, params.shape, key.traced).runs();
+    });
 }
 
 /**
@@ -2458,13 +2570,13 @@ setUpLens(const ZDefocusParams& params,
     }
 
     if (table) {
-        const double cocAtInfinity = DepthOfField(params.dof).uncappedCoc(0.);
+        const double cocAtInfinity = tracedCocAtInfinity(params);
         std::vector<double> cocs;
         for (const ZDefocusSlice& slice : sliceList) {
             cocs.push_back(slice.coc);
         }
-        state->kernel = [table, lens, params, context, cocAtInfinity, cocs, sliceRadii](int k, int group, int i, int j) -> BokehRunCache::Runs {
-            return tracedRuns(*table, *lens, params, context, cocAtInfinity, cocs[k], sliceRadii[k][group], group, i, j);
+        state->kernel = [table, lens, params, context, cache, cocAtInfinity, cocs, sliceRadii](int k, int group, int i, int j) -> BokehRunCache::Runs {
+            return tracedRuns(*table, *lens, params, context, *cache, cocAtInfinity, cocs[k], sliceRadii[k][group], group, i, j);
         };
     } else if (image) {
         const uint64_t hash = BokehRunCache::imageHash(image->values.data(), image->width, image->height);
@@ -2929,6 +3041,24 @@ ZDefocus::refreshLensKnobs()
                               kBokehParamSphericalAberration }) {
         enable(name, !traced);
     }
+}
+
+std::shared_ptr<const LensTrace::LensTable>
+ZDefocus::tracedTableIfBuilt(double time,
+                             ViewIdx view,
+                             const ZDefocusParams& params) const
+{
+    Optics::Prescription prescription;
+    std::string error;
+    if (!_lensKnobs.resolve(KnobReader(time, view), &prescription, &error)) {
+        return std::shared_ptr<const LensTrace::LensTable>();
+    }
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+    if (catalogue.glasses().empty()) {
+        return std::shared_ptr<const LensTrace::LensTable>();
+    }
+
+    return LensTrace::LensTableCache::global().peek(prescription, catalogue, params.traced.table);
 }
 
 std::shared_ptr<const LensTrace::LensTable>

@@ -165,6 +165,10 @@ struct BokehTracedParams {
     // scaled by; 0 draws the kernel from the lookup's outline even where it has a mesh.
     double radiusAtInfinityX = 0.;
     double radiusAtInfinityY = 0.;
+    // The kernel is cut to offsets |dx| <= maxHaloX and |dy| <= maxHaloY before it is normalised,
+    // so that a caller's halo holds it whatever the lens.
+    int maxHaloX = std::numeric_limits<int>::max();
+    int maxHaloY = std::numeric_limits<int>::max();
 };
 
 /**
@@ -257,6 +261,15 @@ public:
                                   double radiusY,
                                   const BokehShapeParams& iris,
                                   const BokehTracedParams& traced) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief A bound on fromTraced()'s haloX(), or haloY(), on an axis of thin-lens radius radius
+     * in pixels, when every point of the lookup's map and shift over the stop, and of its spot mesh
+     * scaled by the radius at infinity, lies within lensReach pixels of the kernel's centre, the
+     * map and shift relative to radius.
+     **/
+    static int tracedExtent(double radius,
+                            double lensReach) WARN_UNUSED_RETURN;
 
     /**
      * @brief The kernel of an image of width x height values, row 0 at the bottom, its longer side

@@ -284,16 +284,30 @@ public:
 
     /**
      * @brief The passes' halo in pixels at context's scale: the extent of the largest slice
-     * kernel, none for an output other than Result. A traced lens's kernels are bounded by
-     * kTracedHaloScale times their thin-lens radii, since its table is not built yet.
+     * kernel, none for an output other than Result. A traced lens's kernels are cut to
+     * tracedCaps(); table, its lens's table when already traced, bounds them more tightly, and
+     * without it they take the caps.
      **/
     static void halo(const ZDefocusParams& params,
                      const PassContext& context,
                      const std::vector<ZDefocusSlice>& slices,
+                     const LensTrace::LensTable* table,
                      int* haloX,
                      int* haloY);
 
-    static constexpr double kTracedHaloScale = 2.;
+    /**
+     * @brief The largest offsets of a traced lens's kernel of thin-lens radii radiusX and
+     * radiusY: the extent of kTracedHaloScale times the larger of those radii and the thin-lens
+     * radii at infinity, which the lens's table does not change.
+     **/
+    static void tracedCaps(const ZDefocusParams& params,
+                           const PassContext& context,
+                           double radiusX,
+                           double radiusY,
+                           int* capX,
+                           int* capY);
+
+    static constexpr double kTracedHaloScale = 3.;
 
     /**
      * @brief Whether the GPU records the passes: an output other than Result, or an analytic
@@ -428,6 +442,14 @@ private:
                                                             const ZDefocusParams& params,
                                                             std::string* error,
                                                             bool* cancelled) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The table of params' traced lens when it is already traced, else null; never
+     * traces or waits on a trace.
+     **/
+    std::shared_ptr<const LensTrace::LensTable> tracedTableIfBuilt(double time,
+                                                                   ViewIdx view,
+                                                                   const ZDefocusParams& params) const WARN_UNUSED_RETURN;
 
     /// Enables the lens knobs that apply under the Lens Model and Kernel Type.
     void refreshLensKnobs();

@@ -36,6 +36,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Optics/Glass.h"
@@ -44,6 +45,9 @@
 #include "Engine/Optics/Prescription.h"
 
 using namespace Natron::Optics;
+using Natron::BokehKernel;
+using Natron::BokehShapeParams;
+using Natron::BokehTracedParams;
 using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableCache;
@@ -577,6 +581,88 @@ wideOpenTables()
     return tables;
 }
 
+/**
+ * @brief Checks that the kernels of table's lookups reach no further than the halo ZDefocus gives
+ * them from table's bounds, across the field, past both ends of the table, at two lens characters,
+ * at a stop scaled up as without Clamp To Lens, and with the thin-lens radius held down as Max Size
+ * does; and without a radius at infinity, as when the circle of confusion there is unknown. Prints
+ * the bounds and the largest reach over the larger of the thin-lens radii, which the halo's caps
+ * scale.
+ **/
+void
+expectKernelsWithinTheirBound(const LensTable& table,
+                              const std::string& name)
+{
+    struct Job {
+        double rho, u, radius, radiusAtInfinity, character, stopScale;
+        int channel;
+        int halo, bound;
+    };
+    const double rhos[3] = { 0., 0.9, 1. };
+    const double us[9] = { -6., -4., -1., -0.1, 0.02, 0.1, 0.5, 1.5, 4. };
+    const double inf = 6.;
+    std::vector<Job> jobs;
+    for (double rho : rhos) {
+        for (double u : us) {
+            for (int c = 0; c < 3; ++c) {
+                for (double character : { 1., 0.5 }) {
+                    for (double stopScale : { 1., 1.5 }) {
+                        const double thin = std::abs(u) * inf;
+                        jobs.push_back({ rho, u, thin, inf, character, stopScale, c, 0, 0 });
+                        jobs.push_back({ rho, u, 0.5 * thin, inf, character, stopScale, c, 0, 0 });
+                        if (std::abs(u) == 4.) {
+                            jobs.push_back({ rho, u, inf, 0., character, stopScale, c, 0, 0 });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::atomic<size_t> next(0);
+    const auto work = [&] {
+        for (size_t i = next++; i < jobs.size(); i = next++) {
+            Job& j = jobs[i];
+            std::unique_ptr<KernelLookup> lookup(new KernelLookup());
+            table.lookup(j.u, j.rho, j.channel, lookup.get());
+            for (double& a : lookup->a) {
+                a *= j.stopScale;
+            }
+            lookup->shift *= j.stopScale;
+            BokehTracedParams traced;
+            traced.character = j.character;
+            traced.fieldX = 0.6 * j.rho;
+            traced.fieldY = 0.8 * j.rho;
+            traced.beyondFocus = j.u > 0.;
+            traced.radiusAtInfinityX = j.stopScale * j.radiusAtInfinity;
+            traced.radiusAtInfinityY = j.stopScale * j.radiusAtInfinity;
+            const BokehKernel kernel = BokehKernel::fromTraced(*lookup, j.radius, j.radius, BokehShapeParams(), traced);
+            j.halo = std::max(kernel.haloX(), kernel.haloY());
+            const double reach = table.reach(std::max(j.radius, std::abs(j.u) * j.radiusAtInfinity), j.radiusAtInfinity);
+            j.bound = BokehKernel::tracedExtent(j.radius, j.stopScale * reach);
+        }
+    };
+    std::vector<std::thread> pool;
+    const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
+    for (int t = 0; t < nT; ++t) {
+        pool.emplace_back(work);
+    }
+    for (std::thread& t : pool) {
+        t.join();
+    }
+
+    double widest = 0.;
+    for (const Job& j : jobs) {
+        EXPECT_LE(j.halo, j.bound) << name << " f/" << table.params().fNumber << " rho " << j.rho << " u " << j.u << " channel " << j.channel
+                                   << " radius " << j.radius << " at infinity " << j.radiusAtInfinity << " character " << j.character
+                                   << " stop scale " << j.stopScale;
+        if (j.stopScale == 1.) {
+            widest = std::max(widest, j.halo / std::max({ j.radius, j.radiusAtInfinity, 1. }));
+        }
+    }
+    std::printf("LensTraceReach lens=%s f=%.2f abs_max=%.3f rel_end=%.3f widest_over_radius=%.3f\n",
+                name.c_str(), table.effectiveFNumber(), table.absMax(), table.relEnd(), widest);
+} // expectKernelsWithinTheirBound
+
 double
 msSince(std::chrono::steady_clock::time_point t0)
 {
@@ -632,7 +718,7 @@ TEST(LensTrace, EveryClassicDesignsBuildCostIsRecorded)
 }
 
 // Prints one LensTraceSweep line per lens, stop, rho, u and channel, for the record of the table's
-// accuracy.
+// accuracy, and one LensTraceReach line per lens and stop.
 TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
 {
     const double rhos[4] = { 0., 0.5, 0.9, 1. };
@@ -701,6 +787,7 @@ TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
                 EXPECT_GE(j.match.iou, 0.9) << name << " f/" << stop << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
                 EXPECT_LE(j.match.l1, 0.15) << name << " f/" << stop << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
             }
+            expectKernelsWithinTheirBound(*table, name);
             std::fflush(stdout);
         }
     }

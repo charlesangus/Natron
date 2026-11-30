@@ -32,6 +32,8 @@
 #include <tuple>
 #include <utility>
 
+#include "Engine/MemoryInfo.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -80,6 +82,34 @@ apertureBits(const BokehShapeParams& s)
     for (int i = 0; i < 16; ++i) {
         bits[i] = bitsOf(values[i]);
     }
+
+    return bits;
+}
+
+// A traced kernel's key besides its iris and radii, all 0 for any other kernel.
+std::array<uint64_t, 14>
+tracedBits(bool traced,
+           const BokehRunCache::TracedKey& k)
+{
+    std::array<uint64_t, 14> bits = {};
+    if (!traced) {
+        return bits;
+    }
+    const BokehTracedParams& t = k.traced;
+    bits = { k.table,
+             (uint64_t)(int64_t)k.channel,
+             bitsOf(k.u),
+             bitsOf(k.rho),
+             bitsOf(k.stopScale),
+             bitsOf(t.character),
+             bitsOf(t.clipSoftness),
+             bitsOf(t.fieldX),
+             bitsOf(t.fieldY),
+             t.beyondFocus ? 1u : 0u,
+             bitsOf(t.radiusAtInfinityX),
+             bitsOf(t.radiusAtInfinityY),
+             (uint64_t)(int64_t)t.maxHaloX,
+             (uint64_t)(int64_t)t.maxHaloY };
 
     return bits;
 }
@@ -296,7 +326,7 @@ BokehRunCache::KeyLess::operator()(const Key& a,
         return std::make_tuple((int)s.shape, s.blades, bitsOf(s.rotation), bitsOf(s.roundness), bitsOf(s.clip.offsetX), bitsOf(s.clip.offsetY), bitsOf(s.clip.radius),
                                bitsOf(s.innerSize), bitsOf(s.innerFeather), bitsOf(s.innerBrightness), s.catadioptric, bitsOf(s.catadioptricSize),
                                bitsOf(s.sphericalAberration), bitsOf(s.filterShape), apertureBits(s), k.image, k.imageHash, k.imageWidth, k.imageHeight,
-                               bitsOf(k.radiusX), bitsOf(k.radiusY));
+                               bitsOf(k.radiusX), bitsOf(k.radiusY), k.traced, tracedBits(k.traced, k.tracedKey));
     };
 
     return tie(a) < tie(b);
@@ -312,6 +342,8 @@ BokehRunCache::Runs
 BokehRunCache::lookup(const Key& key,
                       const std::function<std::vector<BokehRun>()>& build)
 {
+    std::promise<Runs> promise;
+    std::shared_future<Runs> pending;
     {
         const std::lock_guard<std::mutex> lock(_mutex);
         const auto found = _index.find(key);
@@ -320,34 +352,77 @@ BokehRunCache::lookup(const Key& key,
 
             return found->second->runs;
         }
+        const auto building = _building.find(key);
+        if (building != _building.end()) {
+            pending = building->second;
+        } else {
+            _building.emplace(key, promise.get_future().share());
+        }
     }
-    const Runs built = std::make_shared<const std::vector<BokehRun>>(build());
+    if (pending.valid()) {
+        return pending.get();
+    }
+
+    Runs built;
+    try {
+        built = std::make_shared<const std::vector<BokehRun>>(build());
+    } catch (...) {
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            _building.erase(key);
+        }
+        promise.set_exception(std::current_exception());
+        throw;
+    }
+    ++_builds;
     const std::size_t bytes = entryBytes(*built);
-
-    const std::lock_guard<std::mutex> lock(_mutex);
-    const auto found = _index.find(key);
-    if (found != _index.end()) {
-        _entries.splice(_entries.begin(), _entries, found->second);
-
-        return found->second->runs;
+    {
+        // Out of the builds and into the entries at once, so that no request misses both.
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _building.erase(key);
+        if (bytes <= _budget) {
+            while (!_entries.empty() && (_bytes + bytes > _budget)) {
+                _bytes -= _entries.back().bytes;
+                _index.erase(_entries.back().key);
+                _entries.pop_back();
+            }
+            Entry entry;
+            entry.key = key;
+            entry.runs = built;
+            entry.bytes = bytes;
+            _entries.push_front(entry);
+            _index.emplace(key, _entries.begin());
+            _bytes += bytes;
+        }
     }
-    if (bytes > _budget) {
-        return built;
-    }
-    while (!_entries.empty() && (_bytes + bytes > _budget)) {
-        _bytes -= _entries.back().bytes;
-        _index.erase(_entries.back().key);
-        _entries.pop_back();
-    }
-    Entry entry;
-    entry.key = key;
-    entry.runs = built;
-    entry.bytes = bytes;
-    _entries.push_front(entry);
-    _index.emplace(key, _entries.begin());
-    _bytes += bytes;
+    promise.set_value(built);
 
     return built;
+}
+
+const std::shared_ptr<BokehRunCache>&
+BokehRunCache::shared()
+{
+    static const std::shared_ptr<BokehRunCache> cache = std::make_shared<BokehRunCache>(std::max<std::size_t>(kDefaultBudget, (std::size_t)(getSystemTotalRAM() / 16)));
+
+    return cache;
+}
+
+BokehRunCache::Runs
+BokehRunCache::tracedRuns(const BokehShapeParams& shape,
+                          double radiusX,
+                          double radiusY,
+                          const TracedKey& traced,
+                          const std::function<std::vector<BokehRun>()>& build)
+{
+    Key key;
+    key.shape = shape;
+    key.radiusX = radiusX;
+    key.radiusY = radiusY;
+    key.traced = true;
+    key.tracedKey = traced;
+
+    return lookup(key, build);
 }
 
 BokehRunCache::Runs

@@ -52,6 +52,17 @@ namespace LensTrace {
             return Vec3 { v.x / l, v.y / l, v.z / l };
         }
 
+        // Of the 2x2 matrix a, row-major: the square root of a a^T's larger eigenvalue.
+        double
+        largestSingularValue(const double* a)
+        {
+            const double e00 = a[0] * a[0] + a[1] * a[1];
+            const double e01 = a[0] * a[2] + a[1] * a[3];
+            const double e11 = a[2] * a[2] + a[3] * a[3];
+
+            return std::sqrt(std::max(0., 0.5 * (e00 + e11) + std::hypot(0.5 * (e00 - e11), e01)));
+        }
+
         struct SensorHit {
             Vec3 position;
             // Stop crossing in stop radii.
@@ -1086,6 +1097,8 @@ namespace LensTrace {
         }
 
         std::shared_ptr<LensTable> tab(new LensTable());
+        static std::atomic<uint64_t> serials { 0 };
+        tab->_serial = ++serials;
         tab->_p = p;
         tab->_chromatic = p.colour;
 
@@ -1516,17 +1529,33 @@ namespace LensTrace {
                 ++tab->_meshEntries;
             }
         }
-        // Only where the blur is substantial: near focus the ratio can be large while the kernel
-        // itself is tiny.
+        // A lookup blends its entries' absolute kernels with convex weights, so no lookup reaches
+        // past the farthest entry. The map's reach is its largest singular value, over the unit
+        // stop, or over the stop square's corners where a mesh lookup takes an entry's outline.
         for (int c = 0; c < 3; ++c) {
             for (size_t iu = 0; iu < nU; ++iu) {
-                if (std::fabs(tab->_u[iu]) < 0.5) {
-                    continue;
-                }
+                const double au = std::fabs(tab->_u[iu]);
+                const bool end = (iu == 0) || (iu + 1 == nU);
                 for (size_t ir = 0; ir < nR; ++ir) {
                     const TracedKernel& k = tab->at(c, (int)iu, (int)ir);
-                    const double ext = std::max(std::sqrt(k.a[0] * k.a[0] + k.a[2] * k.a[2]), std::sqrt(k.a[1] * k.a[1] + k.a[3] * k.a[3]));
-                    tab->_maxScale = std::max(tab->_maxScale, std::min(4., ext + std::fabs(k.shift)));
+                    const double sigma = largestSingularValue(k.a);
+                    const double shift = std::fabs(k.shift);
+                    double reach = au * ((k.mesh.empty() ? std::sqrt(2.) : 1.) * sigma + shift);
+                    if (rInfMm > 0.) {
+                        for (size_t v = 0; v + 1 < k.mesh.size(); v += 2) {
+                            const double h = std::hypot((double)k.mesh[v], (double)k.mesh[v + 1]);
+                            if (std::isfinite(h)) {
+                                reach = std::max(reach, h / rInfMm);
+                            }
+                        }
+                    }
+                    if (!std::isfinite(reach)) {
+                        continue;
+                    }
+                    tab->_absMax = std::max(tab->_absMax, reach);
+                    if (end) {
+                        tab->_relEnd = std::max(tab->_relEnd, reach / au);
+                    }
                 }
             }
         }

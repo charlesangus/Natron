@@ -51,6 +51,12 @@ namespace LensTrace {
                                              std::string* error,
                                              const std::function<bool()>& cancelled = {});
 
+        // The table get() would return when it is already traced, else null: never traces and
+        // never waits on a trace in progress.
+        std::shared_ptr<const LensTable> peek(const Optics::Prescription& lens,
+                                              const Optics::GlassCatalogue& catalogue,
+                                              const LensTableParams& p) const;
+
         // The table of a lens file, read again when its modification time or size changes.
         std::shared_ptr<const LensTable> getFile(const std::string& path,
                                                  const Optics::GlassCatalogue& catalogue,

@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <list>
 #include <map>
 #include <memory>
@@ -290,10 +291,12 @@ private:
 };
 
 /**
- * @brief The runs of BokehKernel::gatherKernel() by shape, radii and clip, and of
- * BokehKernel::fromImage() by image, radii and clip, kept across renders. Past budget bytes of
- * runs it drops the least recently used, so that a frame needing more kernels than that rebuilds
- * them rather than holding them all, and renders of different shapes keep each other's.
+ * @brief The runs of BokehKernel::gatherKernel() by shape, radii and clip, of
+ * BokehKernel::fromImage() by image, radii and clip, and of BokehKernel::fromTraced() by
+ * everything that shapes them, kept across renders. Past budget bytes of runs it drops the least
+ * recently used, so that a frame needing more kernels than that rebuilds them rather than holding
+ * them all, and renders of different shapes keep each other's. Concurrent requests for one kernel
+ * build it once, the others waiting for that build.
  **/
 class BokehRunCache {
 public:
@@ -305,6 +308,9 @@ public:
         : _budget(budget)
     {
     }
+
+    /// The cache every node shares, its budget a sixteenth of the system's memory, at least kDefaultBudget.
+    static const std::shared_ptr<BokehRunCache>& shared() WARN_UNUSED_RETURN;
 
     /// The runs of shape's gatherKernel() at the radii, built on a miss outside the lock.
     Runs runs(const BokehShapeParams& shape, double radiusX, double radiusY) WARN_UNUSED_RETURN;
@@ -322,11 +328,40 @@ public:
                    double radiusY,
                    const BokehClip& clip) WARN_UNUSED_RETURN;
 
+    /// What a traced kernel is built from besides its iris and thin-lens radii, compared bit for bit.
+    struct TracedKey {
+        /// LensTrace::LensTable::serial() of the lens's table.
+        uint64_t table = 0;
+        int channel = 0;
+        /// The table lookup's relative defocus and field radius.
+        double u = 0.;
+        double rho = 0.;
+        /// The scale of the lookup's map and shift to the requested stop.
+        double stopScale = 1.;
+        BokehTracedParams traced;
+    };
+
+    /**
+     * @brief The runs of a traced kernel of iris shape at the radii, keyed by traced and built by
+     * build on a miss, outside the lock.
+     **/
+    Runs tracedRuns(const BokehShapeParams& shape,
+                    double radiusX,
+                    double radiusY,
+                    const TracedKey& traced,
+                    const std::function<std::vector<BokehRun>()>& build) WARN_UNUSED_RETURN;
+
     /// A hash of the bits of width x height values.
     static uint64_t imageHash(const float* values, int width, int height) WARN_UNUSED_RETURN;
 
     /// The bytes an entry of runs counts against the budget.
     static std::size_t entryBytes(const std::vector<BokehRun>& runs) WARN_UNUSED_RETURN;
+
+    /// Kernels built so far, on misses.
+    std::size_t buildCount() const
+    {
+        return _builds.load();
+    }
 
 private:
     struct Key {
@@ -338,6 +373,8 @@ private:
         int imageHeight = 0;
         double radiusX = 0.;
         double radiusY = 0.;
+        bool traced = false;
+        TracedKey tracedKey;
     };
 
     struct KeyLess {
@@ -355,9 +392,12 @@ private:
     std::mutex _mutex;
     std::size_t _budget;
     std::size_t _bytes = 0;
+    std::atomic<std::size_t> _builds { 0 };
     // Most recently used first.
     std::list<Entry> _entries;
     std::map<Key, std::list<Entry>::iterator, KeyLess> _index;
+    // The kernels being built, for the requests that arrive meanwhile.
+    std::map<Key, std::shared_future<Runs>, KeyLess> _building;
 };
 
 /**

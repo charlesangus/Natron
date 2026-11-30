@@ -30,9 +30,9 @@ PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 GEOMETRY_IDS = [
     "GeoClean", "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoDivide", "GeoEdit",
     "GeoGroup", "GeoImportOBJ", "GeoMerge",
-    "GeoNormals", "GeoPrimitive", "GeoPython",
-    "GeoScatter", "GeoSubdivide", "GeoToUSD",
-    "GeoTransform", "GeoUVProject", "GeoWrangle",
+    "GeoNormals", "GeoPeak", "GeoPrimitive", "GeoPython",
+    "GeoScatter", "GeoSmooth", "GeoSubdivide", "GeoToUSD",
+    "GeoTransform", "GeoTriangulate", "GeoUVProject", "GeoWrangle",
     "USDToGeo",
 ]
 

@@ -1360,7 +1360,7 @@ GeoFuse::initializeKnobs()
     _gridRounding = addChoice(tr("Grid Rounding"), kGeoFuseParamGridRounding, tr("Which grid line a coordinate snaps to."),
                               { option("nearest", tr("Nearest")), option("down", tr("Down")), option("up", tr("Up")) });
     _gridTolerance = addDouble(tr("Grid Tolerance"), kGeoFuseParamGridTolerance,
-                               tr("How far from a grid line a point may be and still snap to it."), 1, 10.);
+                               tr("How far a point may be from its snapped grid position, as a percentage of the grid cell size, and still snap."), 1, 10.);
 
     _targetPointsAttribute = addString(tr("Target Points Attribute"), kGeoFuseParamTargetPointsAttribute,
                                        tr("The integer point attribute naming the point each point snaps to."), "snap_to");

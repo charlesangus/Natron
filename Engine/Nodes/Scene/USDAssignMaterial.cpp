@@ -46,6 +46,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
 
@@ -148,6 +149,74 @@ getPointInstancerPrototypes(const PXR_NS::UsdStageRefPtr& stage)
     }
 
     return prototypes;
+}
+
+std::string
+joinNames(const std::vector<std::string>& names)
+{
+    std::string joined;
+    for (const std::string& name : names) {
+        joined += (joined.empty() ? std::string() : std::string(", ")) + name;
+    }
+
+    return joined;
+}
+
+// The grid names a USDVolumeMaterial's Storm field readers name, the shaders it authors beside
+// its Cycles and MoonRay ones; empty when the prim holds none.
+std::vector<std::string>
+getMaterialGridNames(const PXR_NS::UsdStageRefPtr& materialStage,
+                     const PXR_NS::SdfPath& materialPath)
+{
+    std::vector<std::string> names;
+    for (const char* reader : { kUSDVolumeMaterialStormDensityField, kUSDVolumeMaterialStormEmissionField }) {
+        const PXR_NS::UsdShadeShader shader(materialStage->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(reader))));
+        const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken("fieldname")) : PXR_NS::UsdShadeInput();
+        PXR_NS::TfToken name;
+        if (input && input.Get(&name) && !name.IsEmpty() && (std::find(names.begin(), names.end(), name.GetString()) == names.end())) {
+            names.push_back(name.GetString());
+        }
+    }
+
+    return names;
+}
+
+struct VolumeMissingGrids {
+    PXR_NS::SdfPath volume;
+    std::vector<std::string> missing;
+    std::vector<std::string> bound;
+};
+
+// The Volume prims at or under paths whose field:<name> relationships lack a grid in gridNames.
+std::vector<VolumeMissingGrids>
+findVolumesMissingGrids(const PXR_NS::UsdStageRefPtr& sceneStage,
+                        const std::vector<PXR_NS::SdfPath>& paths,
+                        const std::vector<std::string>& gridNames)
+{
+    std::vector<VolumeMissingGrids> found;
+    for (const PXR_NS::SdfPath& path : getOutermostPaths(paths)) {
+        PXR_NS::UsdPrimRange range(sceneStage->GetPrimAtPath(path));
+        for (const PXR_NS::UsdPrim& prim : range) {
+            if (prim.GetTypeName() != PXR_NS::TfToken("Volume")) {
+                continue;
+            }
+            VolumeMissingGrids entry;
+            entry.volume = prim.GetPath();
+            for (const PXR_NS::UsdProperty& property : prim.GetPropertiesInNamespace(PXR_NS::TfToken("field"))) {
+                entry.bound.push_back(property.GetBaseName().GetString());
+            }
+            for (const std::string& name : gridNames) {
+                if (std::find(entry.bound.begin(), entry.bound.end(), name) == entry.bound.end()) {
+                    entry.missing.push_back(name);
+                }
+            }
+            if (!entry.missing.empty()) {
+                found.push_back(entry);
+            }
+        }
+    }
+
+    return found;
 }
 
 bool
@@ -579,6 +648,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     };
 
     ScenePayload base = upstream;
+    ScenePayload graftedMaterial;
     std::string materialPath;
     SceneGeometryProjection projection;
     std::shared_ptr<const ProjectionPlacement> placement = std::make_shared<ProjectionPlacement>();
@@ -599,6 +669,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             base = SceneOps::appendEntry(base, entry);
         }
         materialPath = graft.materialPath;
+        graftedMaterial = graft.payload;
         projection = graft.projection;
         if (!graft.unmappedLinks.empty()) {
             QString warning = tr("These relationship targets and connections of the material lie under no root prim of the "
@@ -769,6 +840,37 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 warnings += tr("%1 is not a material in the input scene; the binding is authored anyway.").arg(QString::fromStdString(materialPath));
             }
             SceneNodeAuthoring::readGeometryProjection(materialPrim, &projection);
+        }
+        if (!roots.empty() && !isBlank(materialPath)) {
+            // The material node sees no scene, so the grids it names are checked here, against the volumes it is bound to.
+            PXR_NS::UsdStageRefPtr materialStage = materialConnected ? PXR_NS::UsdStageRefPtr() : stage;
+            SceneQueryPool::Lease materialLease;
+            if (materialConnected && !graftedMaterial.isEmpty()) {
+                std::string leaseError;
+                materialLease = SceneQueryPool::instance().borrow(graftedMaterial, args.context.loadSet, &leaseError);
+                materialStage = materialLease.getStage();
+            }
+            std::vector<std::string> gridNames;
+            if (materialStage) {
+                gridNames = getMaterialGridNames(materialStage, PXR_NS::SdfPath(materialPath));
+            }
+            if (!gridNames.empty() && stage) {
+                std::vector<PXR_NS::SdfPath> boundPaths;
+                for (const RootMatches& matches : roots) {
+                    boundPaths.insert(boundPaths.end(), matches.paths.begin(), matches.paths.end());
+                }
+                const std::vector<VolumeMissingGrids> lacking = findVolumesMissingGrids(stage, boundPaths, gridNames);
+                for (std::size_t i = 0; (i < lacking.size()) && ((int)i < kMaxPathsNamed); ++i) {
+                    warnings += tr("The material %1 reads the grid %2, which the volume %3 does not bind as a field (it binds: %4).")
+                                    .arg(QString::fromStdString(materialPath))
+                                    .arg(QString::fromStdString(joinNames(lacking[i].missing)))
+                                    .arg(QString::fromStdString(lacking[i].volume.GetString()))
+                                    .arg(lacking[i].bound.empty() ? tr("no fields") : QString::fromStdString(joinNames(lacking[i].bound)));
+                }
+                if ((int)lacking.size() > kMaxPathsNamed) {
+                    warnings += tr("%1 more volumes lack a grid the material reads.").arg((int)lacking.size() - kMaxPathsNamed);
+                }
+            }
         }
         if ((!roots.empty() || !instances.empty()) && !projection.framePrimvar.empty()) {
             SceneLayerEdit range;

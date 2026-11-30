@@ -624,6 +624,32 @@ TEST_F(USDVolumeMaterialTest, TheAssignedMaterialReachesTheVolume)
     EXPECT_FALSE(assign->hasPersistentMessage());
 }
 
+TEST_F(USDVolumeMaterialTest, AGridTheVolumeLacksWarnsOnTheAssignAndClearsWhenFixed)
+{
+    NodePtr material;
+    NodePtr assign = createGraph(&material);
+    ASSERT_NE(assign, nullptr);
+
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "temperature");
+    PXR_NS::UsdStageRefPtr stage;
+    (void)boundMaterial(assign, &stage);
+    QString message;
+    int type = 0;
+    assign->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_TRUE(message.contains(QLatin1String("temperature"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QLatin1String(kVolume))) << message.toStdString();
+    EXPECT_FALSE(message.contains(QLatin1String("grid density"))) << message.toStdString();
+
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "density");
+    (void)boundMaterial(assign, &stage);
+    EXPECT_FALSE(assign->hasPersistentMessage());
+
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, std::string());
+    (void)boundMaterial(assign, &stage);
+    EXPECT_FALSE(assign->hasPersistentMessage());
+}
+
 // Each renderer has a suite of its own, so each runs in its own process: Storm's OpenVDB reader
 // initialises the library, which would hide a Cycles delegate that does not.
 class USDVolumeMaterialStorm

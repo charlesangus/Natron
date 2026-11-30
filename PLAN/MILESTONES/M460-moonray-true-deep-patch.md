@@ -25,13 +25,13 @@ Make MoonRay's deep output true deep in our MoonRay fork. Upstream MoonRay recor
   - verify: `spike/m255/moonray/variants.sh` on the new image: presence vector and scalar flattened RMSE ≤ 1e-3; opaque and glass outputs unchanged.
   - size: M
 
-- [ ] M460.P1.T2 — Deep AOVs and volumes behind presence
+- [x] M460.P1.T2 — Deep AOVs and volumes behind presence
   - files: charlesangus/moonray (`lib/rendering/pbr/integrator/PathIntegrator.cc` near :1486; volume deep near `lib/rendering/rndr/RenderContext.cc` :3465)
   - approach: behind-surface scalar samples carry deep AOVs; volume segments (colour and alpha, z..zback) accumulate across progressive passes and record behind presence.
   - verify: batch and Arras renders of a fog box behind a 50% presence card give segments with zback > z, flattened RMSE ≤ 1e-3, and batch and progressive counts that agree within noise.
   - size: L
 
-- [ ] M460.P1.T3 — Deep Z Tolerance sent by Natron
+- [x] M460.P1.T3 — Deep Z Tolerance sent by Natron
   - files: `Engine/Nodes/Scene/MoonRaySettings.cpp`, the hdMoonray scene-variable pass-through if needed (fork), `Tests/Scene/USDRenderMoonRay_Test.cpp`, `Engine/Nodes/Scene/docs/USDRenderSettings.md`
   - approach: a `deepZTolerance` "Deep Z Tolerance" setting on the MoonRay render settings with a smaller default than MoonRay's scene variable (pick it from the variants/fog probe so overlapping presence layers aren't merged), sent as the `deep_z_tolerance` scene variable; MoonRay's own default stays untouched in the fork (user, 2026-11-30).
   - verify: a ctest asserts the setting reaches the render's scene variables; the fog probe's presence-layer count is unchanged at the new default.
@@ -51,3 +51,4 @@ Make MoonRay's deep output true deep in our MoonRay fork. Upstream MoonRay recor
 - 2026-11-30 (user) — Confirms the T2 defaults: each presence layer's deep sample keeps its own surface's min/max/closest values; fog behind a 50% presence card keeps its own segments (not clipped); progressive volume deep merges across passes by depth. The deep Z tolerance default is lowered by Natron sending the value (new T3), not by changing MoonRay's default in the fork.
 - 2026-11-30 (PM) — Fog probe run on e46426658da14f08: two probe bugs fixed in cf7e907e57 (unnormalised sun rendered black; a presence-0 fog surface dropped fog from flat alpha). Deep Z Tolerance 0.1 confirmed: MoonRay merges by ray distance from the first sample, so 0.0001 splits every pixel sample; at 0.1 each card is exactly one layer and 2 merges the cards. Remaining: progressive deep fog 1.69× bright (DeepBuffer mergeSegments adds the next segment's channels twice); flat with a presence-0 shell differs with deep on. Fork fix in progress.
 - 2026-11-30 (PM) — Fork fix: moonray natron/m460-deep-aovs 8fd3cb2 (mergeSegments added the next segment's channels twice when folding passes), openmoonray natron/m460-deep-m496 7d524a9, pinned in 0b46100689; image 7e8e365cc3685d20. On it: fog probe all OK (progressive flatten RMSE 0.00036, batch 0.00056; Deep Z Tolerance 0.1 = one layer per card), spike run.sh MOONRAY DEEP PROBE OK, variants.sh: presence flattened RMSE ≤ 1.1e-4 (vec/scalar/ztol/maxdepth0), opaque and glass unchanged; presence_vec_dcx off (MoonRay's DCX writer, out of scope per 2026-11-16). The presence-0 volume shell's flat difference is scalar vs vector mode (deep+volume forces scalar), not the patch: deep on/off bit-identical within a mode. Remaining: gate5 MoonRay ctest.
+- 2026-11-30 (PM) — gate5 on 0b46100689 (image 7e8e365cc3685d20): MoonRay/RenderSettings ctest 9/9, m253 GUI 60/60. All tasks done; PR next.

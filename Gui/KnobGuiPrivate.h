@@ -32,6 +32,7 @@
 
 #include <cassert>
 #include <cfloat>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -115,7 +116,10 @@ struct KnobGuiPrivate
     QWidget* field;
     QWidget* labelContainer;
     KnobClickableLabel* descriptionLabel;
+    // Made on the first warning, as few rows ever show one; warningIconSize is 0 for a row
+    // that cannot have one.
     Label* warningIndicator;
+    int warningIconSize;
     std::map<KnobGui::KnobWarningEnum, QString> warningsMapping;
     bool isOnNewLine;
     CustomParamInteract* customInteract;
@@ -129,8 +133,25 @@ struct KnobGuiPrivate
     // The show/hide toggle of a knob that is the value of one showable shader-node attribute.
     QPointer<QPushButton> networkPortButton;
     std::string networkPortAttribute;
+    // Set while createGUI() runs, as the slots it calls must reach the widgets before widgetCreated is set.
+    bool buildingWidgets;
+    // Builds the row's widgets into the grid rows kept for it; empty once they are built.
+    std::function<void()> deferredRowBuild;
+    // While the row is unbuilt: its page, which must have been shown before it is built, and its first grid row.
+    std::weak_ptr<KnobPageGui> deferredRowPage;
+    int deferredRowIndex;
+    // hide() reached the row while it was unbuilt: showing its page must not build and show it.
+    bool hiddenWhileUnbuilt;
+    KnobGuiWPtr previousFocusRow;
+    bool focusRowLinked;
+    QPointer<QWidget> lastFocusable;
 
     KnobGuiPrivate(KnobGuiContainerI* container);
+
+    bool hasWidgets() const
+    {
+        return widgetCreated || buildingWidgets;
+    }
 
     void removeFromKnobsOnSameLineVector(const std::shared_ptr<KnobI>& knob);
 };

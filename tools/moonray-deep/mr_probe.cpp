@@ -177,7 +177,15 @@ outputSettings(const Options& o, const char* aov, bool deep)
     return s;
 }
 
-int
+// The Arras-backed delegate crashes on teardown, so every path out of run() leaves without unwinding.
+[[noreturn]] void
+exitNow(int rc)
+{
+    std::fflush(stdout);
+    std::_Exit(rc);
+}
+
+[[noreturn]] void
 run(const Options& o)
 {
     Capture capture;
@@ -186,7 +194,7 @@ run(const Options& o)
     UsdStageRefPtr stage = UsdStage::Open(o.scene);
     if (!stage) {
         std::printf("cannot open %s\n", o.scene.c_str());
-        return 2;
+        exitNow(2);
     }
     HdRenderSettingsMap settings;
     settings[TfToken("moonray:sceneVariable:pixel_samples")] = VtValue(o.pixelSamples);
@@ -198,7 +206,7 @@ run(const Options& o)
     HdPluginRenderDelegateUniqueHandle delegate = HdRendererPluginRegistry::GetInstance().CreateRenderDelegate(TfToken(o.plugin), settings);
     if (!delegate) {
         std::printf("render delegate %s unavailable\n", o.plugin.c_str());
-        return 2;
+        exitNow(2);
     }
     for (const auto& kv : settings) {
         delegate->SetRenderSetting(kv.first, kv.second);
@@ -268,9 +276,7 @@ run(const Options& o)
     }
     std::printf("  rmse(color.rgb, beauty.rgb)=%.6f\n", rgbRmse(planes["color"], planes["beauty"]));
 
-    // Tearing down the Arras-backed delegate crashes; the process exits without it.
-    std::fflush(stdout);
-    std::_Exit(converged ? 0 : 1);
+    exitNow(converged ? 0 : 1);
 }
 
 } // namespace
@@ -324,7 +330,5 @@ main(int argc, char** argv)
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    const int rc = run(o);
-    std::fflush(stdout);
-    std::_Exit(rc);
+    run(o);
 }

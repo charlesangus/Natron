@@ -4,7 +4,7 @@
 # flat beauty, batch and progressive sample counts, fog kept behind the cards, and that Natron's
 # Deep Z Tolerance default keeps the overlapping cards' layers apart.
 #
-#   tools/moonray-deep/fog-probe.sh [--size N] [--pixel-samples N] [--count-tolerance F] [--compile-only]
+#   tools/moonray-deep/fog-probe.sh [--size N] [--pixel-samples N] [--count-tolerance F] [--natron-tolerance F] [--compile-only]
 #
 # Runs in the published dev image for this tree's Dockerfile pin (tools/ci/local/dev-image-tag.sh);
 # NATRON_DEV_IMAGE names another. Results land in tools/moonray-deep/out.
@@ -17,11 +17,13 @@ size=128
 pixel_samples=4
 count_tolerance=0.05
 compile_only=0
+natron_tolerance=
 while [ $# -gt 0 ]; do
     case "$1" in
         --size) size="$2"; shift ;;
         --pixel-samples) pixel_samples="$2"; shift ;;
         --count-tolerance) count_tolerance="$2"; shift ;;
+        --natron-tolerance) natron_tolerance="$2"; shift ;;
         --compile-only) compile_only=1 ;;
         *) echo "unknown argument $1"; exit 2 ;;
     esac
@@ -33,9 +35,14 @@ finish() {
     exit "$2"
 }
 
-natron_tolerance="$(grep -o 'sceneVariable("deep_z_tolerance".*VtValue([0-9.]*f)' \
-    "$root/Engine/Nodes/Scene/MoonRaySettings.cpp" | sed -E 's/.*VtValue\(([0-9.]+)f\).*/\1/')"
-[ -n "$natron_tolerance" ] || finish "FAILED (no deep_z_tolerance default in MoonRaySettings.cpp)" 1
+if [ -z "$natron_tolerance" ]; then
+    # Fallback for runs without --natron-tolerance: the default is a float literal on the sceneVariable line.
+    natron_tolerance="$(grep -m1 'sceneVariable("deep_z_tolerance"' "$root/Engine/Nodes/Scene/MoonRaySettings.cpp" \
+        | grep -oE 'VtValue\( *[0-9.]+([eE][-+]?[0-9]+)?f? *\)' | grep -oE '[0-9.]+([eE][-+]?[0-9]+)?' | head -n1)"
+fi
+case "$natron_tolerance" in
+    ''|*[!0-9.eE+-]*) finish "FAILED (no deep_z_tolerance default in MoonRaySettings.cpp; pass --natron-tolerance F)" 1 ;;
+esac
 tight_tolerance=0.0001
 moonray_tolerance=2
 tolerances=("$natron_tolerance" "$tight_tolerance" "$moonray_tolerance")

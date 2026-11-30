@@ -64,6 +64,10 @@ struct LensAberrationParams {
     // red, green and blue, and by no less than 0.
     double chromaticAberration = 0.;
     double chromaticOffset[3] = { 1., 0., -1. };
+    // A traced lens: every cell gets its own kernels though nothing clips them, and with
+    // perChannel every colour channel is a group of its own whatever its scale.
+    bool perCell = false;
+    bool perChannel = false;
 
     bool hasCatEye() const
     {
@@ -91,13 +95,13 @@ struct LensAberrationParams {
 
     bool isActive() const
     {
-        return hasCatEye() || hasChromatic();
+        return hasCatEye() || hasChromatic() || perCell || perChannel;
     }
 
     bool operator==(const LensAberrationParams& o) const
     {
         return (catEye == o.catEye) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
-            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset);
+            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel);
     }
 
     bool operator!=(const LensAberrationParams& o) const

@@ -60,6 +60,7 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/LensDatabase.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -193,6 +194,8 @@ protected:
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
         project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeZDefocus64x48", 1.));
+        // Fails harmlessly when another test opened the database first, from the same archive.
+        Optics::LensDatabase::setSharedArchivePath(NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz");
     }
 
     // A Constant of `color` over the canonical rectangle `extent`.
@@ -926,6 +929,84 @@ TEST_F(NativeZDefocusTest, RegionIndependence)
         }
         EXPECT_EQ(0u, differing) << window.x1 << "," << window.y1 << " " << window.x2 << "," << window.y2;
     }
+}
+
+// A traced Double-Gauss gives the bokeh of a point at the format's centre and of one towards its
+// corner different shapes, where the procedural lens draws both alike.
+TEST_F(NativeZDefocusTest, TracedLensVariesAcrossTheField)
+{
+    const int centreX = 32;
+    const int centreY = 24;
+    const int cornerX = 52;
+    const int cornerY = 38;
+    // Everything is 0.3 m away, the 50 mm lens at f/2 focused at 10 m: about 8 pixels across.
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr centre = makeBoxOver(black, RectI(centreX, centreY, centreX + 1, centreY + 1), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(centre, RectI(cornerX, cornerY, cornerX + 1, cornerY + 1), { 1., 1., 1., 0.3 });
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+
+    // The largest difference between the two points' neighbourhoods, in red.
+    const auto difference = [&](const RenderedPlane& plane) {
+        double most = 0.;
+        for (int dy = -5; dy <= 5; ++dy) {
+            for (int dx = -5; dx <= 5; ++dx) {
+                const float a = pixelAt(plane, centreX + dx, centreY + dy, 0);
+                const float b = pixelAt(plane, cornerX + dx, cornerY + dy, 0);
+                EXPECT_TRUE(std::isfinite(a) && std::isfinite(b));
+                most = std::max(most, std::fabs((double)a - (double)b));
+            }
+        }
+
+        return most;
+    };
+
+    RenderedPlane procedural;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &procedural));
+    EXPECT_LT(pixelAt(procedural, centreX, centreY, 0), 0.5f) << "the points are defocused";
+    EXPECT_LT(difference(procedural), 1e-4);
+
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50")));
+    RenderedPlane traced;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &traced));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_GT(difference(traced), 1e-3);
+    EXPECT_LT(pixelAt(traced, centreX, centreY, 0), 0.5f) << "the traced lens defocuses too";
+}
+
+// A lens file that does not parse is a node error, and the image passes through unchanged.
+TEST_F(NativeZDefocusTest, BadLensFileIsIdentityWithError)
+{
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, 0, 0);
+    setParitySourceExtraLayer(source, true);
+    NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", 0.5, 12.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/bad-curvature.zmx")));
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(source, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &actual));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+    const QString message = persistentMessage(zdefocus);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("bad-curvature.zmx"))) << message.toStdString();
+
+    // The procedural lens takes the error back and defocuses again.
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string(kZDefocusParamLensModelProcedural)));
+    RenderedPlane procedural;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &procedural));
+    EXPECT_LT(0u, countDiffering(expected.pixels, procedural.pixels));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
 }
 
 // Regression fixtures: the parity source defocused by its extra layer's red as inverse distance,

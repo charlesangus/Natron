@@ -100,7 +100,7 @@ LensAberration::LensAberration(const LensAberrationParams& params,
     _halfDiagonal = (halfDiagonal > 0.) ? halfDiagonal : 1.;
     _amount = std::max(0., finiteOr(params.catEye, 0.));
     // Without a format no position is known, and every cell but the centre would be past the corners.
-    _catEye = (_amount > 0.) && (halfDiagonal > 0.);
+    _catEye = ((_amount > 0.) || params.perCell) && (halfDiagonal > 0.);
     _orientation = params.catEyeOrientation;
 
     for (int c = 0; c < 3; ++c) {
@@ -109,7 +109,7 @@ LensAberration::LensAberration(const LensAberrationParams& params,
     _nGroups = 0;
     for (int c = 0; c < 3; ++c) {
         int g = 0;
-        while ((g < _nGroups) && (_groupScales[g] != _scales[c])) {
+        while ((g < _nGroups) && ((_groupScales[g] != _scales[c]) || params.perChannel)) {
             ++g;
         }
         if (g == _nGroups) {
@@ -268,7 +268,7 @@ LensAberration::clip(int i,
                      int j) const
 {
     BokehClip clip;
-    if (!_catEye || ((i == 0) && (j == 0))) {
+    if (!_catEye || !(_amount > 0.) || ((i == 0) && (j == 0))) {
         return clip;
     }
     double px = 0.;

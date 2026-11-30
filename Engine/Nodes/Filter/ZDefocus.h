@@ -32,6 +32,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -41,9 +42,11 @@
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/DepthOfField.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Optics/ApertureKnobs.h"
+#include "Engine/Optics/LensKnobs.h"
 #include "Engine/RectI.h"
 
 #define PLUGINID_NATRON_ZDEFOCUS "ZDefocus"
@@ -87,6 +90,13 @@
 #define kZDefocusParamOutputFocalPlane "focalPlane"
 #define kZDefocusParamOutputBlurRadius "blurRadius"
 #define kZDefocusParamOutputSlices "slices"
+#define kZDefocusParamLensModelProcedural "procedural"
+#define kZDefocusParamLensCharacter "lensCharacter"
+#define kZDefocusParamLensColour "lensColour"
+#define kZDefocusParamClampToLens "clampToLens"
+#define kZDefocusParamLensQuality "lensQuality"
+#define kZDefocusParamLensQualityHigh "high"
+#define kZDefocusParamLensQualityDraft "draft"
 
 #define kZDefocusInputSource 0
 #define kZDefocusInputMask 1
@@ -104,12 +114,24 @@ enum class ZDefocusOutput {
     Slices
 };
 
+/**
+ * @brief A traced lens's settings: the table to trace, how far its kernels depart from the ideal
+ * lens, and whether a lens that cannot open to the F-Stop also shrinks the blur to its widest stop.
+ **/
+struct ZDefocusTracedLens {
+    bool enabled = false;
+    LensTrace::LensTableParams table;
+    double character = 1.;
+    bool clampToLens = false;
+};
+
 struct ZDefocusParams {
     DepthOfFieldParams dof;
     int layers = 16;
     double aspectRatio = 1.;
     BokehShapeParams shape;
     LensAberrationParams lens;
+    ZDefocusTracedLens traced;
     BokehHighlight highlight;
     ZDefocusOutput output = ZDefocusOutput::Result;
 
@@ -262,7 +284,8 @@ public:
 
     /**
      * @brief The passes' halo in pixels at context's scale: the extent of the largest slice
-     * kernel, none for an output other than Result.
+     * kernel, none for an output other than Result. A traced lens's kernels are bounded by
+     * kTracedHaloScale times their thin-lens radii, since its table is not built yet.
      **/
     static void halo(const ZDefocusParams& params,
                      const PassContext& context,
@@ -270,9 +293,11 @@ public:
                      int* haloX,
                      int* haloY);
 
+    static constexpr double kTracedHaloScale = 2.;
+
     /**
      * @brief Whether the GPU records the passes: an output other than Result, or an analytic
-     * kernel whose halo is within the GPU kernels' cap.
+     * kernel of no traced lens whose halo is within the GPU kernels' cap.
      **/
     static bool fitsGpu(const ZDefocusParams& params,
                         const PassContext& context) WARN_UNUSED_RETURN;
@@ -391,6 +416,22 @@ private:
     void setKernelWarning(const std::string& message);
     void refreshKernelWarning();
 
+    /// Posts message as the node's error, or with an empty one takes back the last one posted.
+    void setLensError(const std::string& message);
+
+    /**
+     * @brief The table of params' traced lens, traced on a helper thread so that an abort of the
+     * render stops it; null with *error set when the lens cannot be read or traced, and with
+     * *cancelled set when the render was aborted.
+     **/
+    std::shared_ptr<const LensTrace::LensTable> tracedTable(const RenderActionArgs& args,
+                                                            const ZDefocusParams& params,
+                                                            std::string* error,
+                                                            bool* cancelled) const WARN_UNUSED_RETURN;
+
+    /// Enables the lens knobs that apply under the Lens Model and Kernel Type.
+    void refreshLensKnobs();
+
     KnobChannelSelectWPtr _depth;
     KnobChoiceWPtr _depthUnits;
     KnobChoiceWPtr _mode;
@@ -415,6 +456,13 @@ private:
     KnobChoiceWPtr _output;
     BokehKnobs _bokehKnobs;
     Optics::ApertureKnobs _apertureKnobs;
+    Optics::LensKnobs _lensKnobs;
+    KnobDoubleWPtr _lensCharacter;
+    KnobBoolWPtr _lensColour;
+    KnobBoolWPtr _clampToLens;
+    KnobChoiceWPtr _lensQuality;
+    mutable std::mutex _lensErrorMutex;
+    std::string _lensError;
 
     struct KernelCache;
     std::unique_ptr<KernelCache> _kernelCache;

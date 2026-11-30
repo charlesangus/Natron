@@ -1043,13 +1043,23 @@ try:
         def stale_cue():
             """The view's stale cue: (shown, the work it is behind on, the line drawn, the corner part's
             geometry in the view's parent and the view's own, or None for either before the first cue)."""
-            v = view()
-            if v is None:
+            # Nothing is held across a call or a yield, and no parent wrapper is made: a wrapper of
+            # the cue part dies with the C++ widget whenever the view's parent tears down, so each
+            # read finds the part by name and a part that is gone reads as not shown.
+            try:
+                v = view()
+                if v is None:
+                    return (False, "", "", None, None)
+                corner = None
+                for w in QApplication.allWidgets():
+                    if w.objectName() == "natronSceneStaleCue":
+                        corner = w
+                        break
+                return (bool(v.property("natronStaleCueVisible")), str(v.property("natronSceneStaleWork") or ""),
+                        str(v.property("natronSceneStaleCueText") or ""),
+                        corner.geometry() if corner is not None and corner.isVisible() else None, v.geometry())
+            except RuntimeError:
                 return (False, "", "", None, None)
-            corner = v.parentWidget().findChild(QWidget, "natronSceneStaleCue") if v.parentWidget() is not None else None
-            return (bool(v.property("natronStaleCueVisible")), str(v.property("natronSceneStaleWork") or ""),
-                    str(v.property("natronSceneStaleCueText") or ""),
-                    corner.geometry() if corner is not None and corner.isVisible() else None, v.geometry())
 
         # With no delay or hold the cue follows the view's state alone.
         cue_delay = preferences.getParam("staleCueDelay")
@@ -1061,6 +1071,7 @@ try:
         ok = yield ("until", lambda: stale_cue()[1] == "", POLL_TIMEOUT_S)
         check(ok, "the city's view is current before its Load All (%r)" % (stale_cue()[:3],))
         cue_samples = []
+        marker_shot = False
 
         before = churn()
         blank_before = blank_paints()
@@ -1079,7 +1090,11 @@ try:
             sampled += 1
             if blank_paints() != blank_before:
                 flashes.append(sampled)
-            cue_samples.append((loads_pending(), int(budget().get("held", 0))) + stale_cue())
+            sample = (loads_pending(), int(budget().get("held", 0))) + stale_cue()
+            cue_samples.append(sample)
+            if sample[0] and sample[4] and sample[5] is not None and not marker_shot:
+                marker_shot = True
+                shot("scene-budget-stale-marker.png")
         after = yield from settles("Load All on the city", before)
         loading = [c for c in cue_samples if c[0]]
         current_while_loading = [c for c in loading if c[3] == ""]
@@ -1097,6 +1112,8 @@ try:
               ((placed[0][5], placed[0][6]) if placed else (None, None)))
         ok = yield ("until", lambda: stale_cue()[:3] == (False, "", ""), POLL_TIMEOUT_S)
         check(ok, "once the city is loaded and its budget applied the stale cue goes (%r)" % (stale_cue()[:3],))
+        yield from grab()
+        shot("scene-budget-stale-cleared.png")
         cue_delay.setValue(cue_timing[0])
         cue_hold.setValue(cue_timing[1])
         held_box_frames = int(budget().get("heldBoxFrames", 0)) - held_box_frames

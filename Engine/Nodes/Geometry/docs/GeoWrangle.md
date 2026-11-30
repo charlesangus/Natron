@@ -77,6 +77,9 @@ Input numbers and attribute or group names must be literals. Input 0 is Source a
 - **Searching:**
   - `nearpoint(input, position[, maxdistance])` returns the closest point, or -1.
   - `nearpoints(input, position, maxdistance[, maxcount])` returns an array of the points within a radius, closest first.
+  - `xyzdist(input[, "primgroup"], position)` returns the distance to the closest point on the input's polygons, or -1 when it has none.
+  - `minpos(input[, "primgroup"], position[, maxdistance])` returns that closest point, or the position itself when there is none within reach.
+  - `primuv(input, "name", primnum, uvw)` interpolates a vertex or point attribute at a polygon's parametric coordinates, or reads a primitive or detail attribute. A triangle's corners sit at (0, 0), (1, 0) and (0, 1), a quad's at the corners of the unit square, and a larger polygon's evenly round the circle inside that square.
 - **Groups:**
   - `inpointgroup(input, "group", ptnum)` and `inprimgroup(input, "group", primnum)` test membership.
   - `setpointgroup(0, "group", ptnum, value[, "mode"])` and `setprimgroup(0, "group", primnum, value[, "mode"])` change it. The mode is `set`, `add`, `remove` or `toggle`.

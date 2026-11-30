@@ -60,9 +60,18 @@ NATRON_NAMESPACE_ENTER
  * element with the same number in input N.
  *
  * Functions: point prim vertex detail (any non-array result), npoints nprimitives nvertices,
- * nearpoint nearpoints, inpointgroup inprimgroup setpointgroup setprimgroup, addpoint addprim
- * addvertex removepoint removeprim setprimvertex. Their input and geometry handle arguments and
- * their attribute and group names must be literals; the only writable geometry handle is 0.
+ * nearpoint nearpoints, xyzdist minpos primuv, inpointgroup inprimgroup setpointgroup
+ * setprimgroup, addpoint addprim addvertex removepoint removeprim setprimvertex. Their input and
+ * geometry handle arguments and their attribute and group names must be literals; the only
+ * writable geometry handle is 0.
+ *
+ * The surface queries answer against the input's polygons through its GeoBVH, built once per
+ * run and cached with the input. xyzdist(input[, "primgroup"], position) is the distance to the
+ * closest surface point, or -1 when there is none; minpos(input[, "primgroup"], position[,
+ * maxdistance]) is that point, or the position itself when there is none. An empty group name
+ * means every primitive. primuv(input, "name", primnum, uvw) interpolates a vertex or point
+ * attribute at a primitive's parametric uv (see GeoBVH), or reads a primitive or detail one;
+ * it reads zero for a primitive that is not a polygon and for a missing attribute.
  *
  * Parameter readers: ch chf (float), chi (int), chv (vector), chs (string), chramp(name, x)
  * (float). The name must be a literal naming one of the parameters the binding was given, of a

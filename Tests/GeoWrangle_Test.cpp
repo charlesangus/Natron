@@ -25,6 +25,10 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -41,6 +45,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoBVH.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -76,6 +81,27 @@ primitiveFloats(const GeoDetail& detail,
     a->copyDense<float>(0, a->size(), std::span<float>(out));
 
     return out;
+}
+
+std::array<float, 3>
+detailVector(const GeoDetail& detail,
+             const char* name)
+{
+    const GeoAttribute* a = detail.findAttribute(eGeoAttribClassDetail, name);
+    if (!a || a->tupleSize() < 3) {
+        return { NAN, NAN, NAN };
+    }
+
+    return { a->get<float>(0, 0), a->get<float>(0, 1), a->get<float>(0, 2) };
+}
+
+float
+detailFloat(const GeoDetail& detail,
+            const char* name)
+{
+    const GeoAttribute* a = detail.findAttribute(eGeoAttribClassDetail, name);
+
+    return a ? a->get<float>(0, 0) : NAN;
 }
 
 } // namespace
@@ -161,6 +187,23 @@ protected:
                                                  RenderStatsPtr());
 
         return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0)), detail, error);
+    }
+
+    NodePtr unitSphere()
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
+        EXPECT_TRUE(node != NULL);
+        if (!node) {
+            return node;
+        }
+        _nodes.push_back(node);
+        KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoPrimitiveParamType));
+        EXPECT_TRUE(type != NULL);
+        if (type) {
+            type->setValue((int)eGeoShapeSphere);
+        }
+
+        return node;
     }
 
     NodePtr _cube;
@@ -312,4 +355,104 @@ TEST_F(GeoWrangleTest, TheSecondInputIsReadable)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
     ASSERT_TRUE(result != NULL);
     EXPECT_EQ(positions(*expected), positions(*result));
+}
+
+TEST_F(GeoWrangleTest, XyzdistAndMinposFindTheUnitSphere)
+{
+    NodePtr sphere = unitSphere();
+    ASSERT_TRUE(sphere != NULL);
+    NodePtr node = wrangle(_cube,
+                           "f@d = xyzdist(1, {2, 0, 0});\n"
+                           "vector m = minpos(1, {2, 0, 0});\n"
+                           "v@m = m;\n"
+                           "f@on = xyzdist(1, m);\n"
+                           "v@near = minpos(1, {2, 0, 0}, 0.5);\n"
+                           "f@none = xyzdist(1, \"nowhere\", {2, 0, 0});\n"
+                           "v@stay = minpos(1, \"nowhere\", {2, 0, 0});\n"
+                           "f@all = xyzdist(1, \"\", {2, 0, 0});",
+                           3);
+    ASSERT_TRUE(node != NULL);
+    connectNodes(sphere, node, 1, true);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+
+    EXPECT_NEAR(1.f, detailFloat(*result, "d"), 0.01f);
+    const std::array<float, 3> m = detailVector(*result, "m");
+    EXPECT_NEAR(1.f, m[0], 0.01f);
+    EXPECT_NEAR(0.f, m[1], 0.01f);
+    EXPECT_NEAR(0.f, m[2], 0.01f);
+    EXPECT_NEAR(1.f, std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), 0.01f);
+    EXPECT_NEAR(0.f, detailFloat(*result, "on"), 1e-5f);
+    // Nothing lies within 0.5 of (2, 0, 0), so the position comes back.
+    const std::array<float, 3> near = detailVector(*result, "near");
+    EXPECT_FLOAT_EQ(2.f, near[0]);
+    EXPECT_FLOAT_EQ(0.f, near[1]);
+    EXPECT_FLOAT_EQ(0.f, near[2]);
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "none"));
+    EXPECT_FLOAT_EQ(2.f, detailVector(*result, "stay")[0]);
+    EXPECT_FLOAT_EQ(detailFloat(*result, "d"), detailFloat(*result, "all"));
+}
+
+TEST_F(GeoWrangleTest, XyzdistPerPointIsTheGapToTheUnitSphere)
+{
+    NodePtr sphere = unitSphere();
+    ASSERT_TRUE(sphere != NULL);
+    NodePtr node = wrangle(_cube, "f@d = xyzdist(1, @P);");
+    ASSERT_TRUE(node != NULL);
+    connectNodes(sphere, node, 1, true);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    const GeoAttribute* d = result->findAttribute(eGeoAttribClassPoint, "d");
+    ASSERT_TRUE(d != NULL);
+    ASSERT_GT(result->pointCount(), 0);
+    result->pointMap().forEachLive([&](GeoIndex index, GeoOffset offset) {
+        const std::array<double, 3> p = result->pointPosition(offset);
+        const double radius = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        EXPECT_NEAR(1. - radius, double(d->get<float>(std::size_t(offset))), 0.02) << "point " << index;
+    });
+}
+
+TEST_F(GeoWrangleTest, PrimuvReturnsPAtTheClosestPrimitivesUV)
+{
+    NodePtr sphere = unitSphere();
+    ASSERT_TRUE(sphere != NULL);
+    GeoDetailConstPtr sphereDetail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sphere, 1., &sphereDetail, &error)) << error;
+    ASSERT_TRUE(sphereDetail != NULL);
+    const std::shared_ptr<const GeoBVH> bvh = GeoBVH::forDetail(*sphereDetail);
+    ASSERT_NE(nullptr, bvh.get());
+    const GeoBVH::Hit hit = bvh->closest({ 2., 0.3, 0.2 });
+    ASSERT_GE(hit.primitive, 0);
+
+    char snippet[256];
+    std::snprintf(snippet, sizeof(snippet),
+                  "v@q = primuv(1, \"P\", %d, {%.9f, %.9f, 0});\n"
+                  "v@m = minpos(1, {2, 0.3, 0.2});\n"
+                  "v@z = primuv(1, \"P\", -1, {0.5, 0.5, 0});\n"
+                  "v@missing = primuv(1, \"nothing\", %d, {0.5, 0.5, 0});",
+                  int(hit.primitive), hit.uv[0], hit.uv[1], int(hit.primitive));
+    NodePtr node = wrangle(_cube, snippet, 3);
+    ASSERT_TRUE(node != NULL);
+    connectNodes(sphere, node, 1, true);
+
+    GeoDetailConstPtr result;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+
+    const std::array<float, 3> q = detailVector(*result, "q");
+    const std::array<float, 3> m = detailVector(*result, "m");
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(hit.position[std::size_t(c)], double(q[std::size_t(c)]), 1e-5) << "component " << c;
+        EXPECT_NEAR(m[std::size_t(c)], q[std::size_t(c)], 1e-5f) << "component " << c;
+        EXPECT_FLOAT_EQ(0.f, detailVector(*result, "z")[std::size_t(c)]);
+        EXPECT_FLOAT_EQ(0.f, detailVector(*result, "missing")[std::size_t(c)]);
+    }
+    EXPECT_NEAR(1., std::sqrt(double(q[0]) * q[0] + double(q[1]) * q[1] + double(q[2]) * q[2]), 0.01);
 }

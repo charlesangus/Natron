@@ -87,6 +87,7 @@ set(Tests_SOURCES
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
+    GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp

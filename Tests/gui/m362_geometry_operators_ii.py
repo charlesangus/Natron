@@ -75,7 +75,8 @@ try:
     weights.getParam("name1").setValue("weight")
     weights.getParam("class1").setValue(CLASS_POINT)
     weights.getParam("type1").setValue(TYPE_FLOAT)
-    weights.getParam("default1").setValue(WEIGHT)
+    weights.getParam("writeValues1").setValue(True)
+    weights.getParam("value1").setValue(WEIGHT)
     require(weights.connectInput(0, fuse), "connect the point GeoAttribCreate to the GeoFuse")
 
     dictionary = make("GeoAttribCreate")
@@ -259,6 +260,10 @@ try:
         yield from cooked(weights, "GeoAttribCreate (point)", "m362-GeoAttribCreate-point.png")
         check(show_class("Points"), "the Points class is shown")
         check("weight" in headers(), "the point attribute weight is a column (got %r)" % (headers(),))
+        point_weights = column_cells("weight")
+        check(point_weights is not None and len(point_weights) > 0
+              and all(abs(float(x) - WEIGHT) < 1e-4 for x in point_weights),
+              "each point weight is %g (got %r)" % (WEIGHT, (point_weights or [])[:4]))
 
         yield from cooked(dictionary, "GeoAttribCreate (dictionary)", "m362-GeoAttribCreate.png")
         check(show_class("Primitives"), "the Primitives class is shown")

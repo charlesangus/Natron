@@ -16,6 +16,9 @@ Then, on the BSDF:
 - label: setting the node's label knob shows it, wrapped to the node's width, between the header
   and the first port, with the ports moved down by its height and the node no wider; clearing it
   hides it and puts the ports and the node's height back; a screenshot of the labelled node;
+- typography: the title, the label (even one whose font tag asks for another face, size and
+  bold) and the body's port names and summaries report one font, the application's; the label
+  section's fill differs from the body's;
 - selection: the selection outline hugs the body's edge with every port inside it;
   screenshots at 1x and zoomed out (run the script on an earlier build for the "before" shots:
   it takes them before checking);
@@ -24,6 +27,8 @@ Then, on the BSDF:
   again, whatever order the inputs are in.
 
 Port items carry their side, port name and node's fully qualified name in data() keys 0, 1 and 2.
+The title, label and body carry QFont.toString() of their text's font in key 4; the body carries
+its fill colour and the label section's in keys 5 and 6.
 Scene items are read through the graph's scene() and are never walked up with parentItem().
 """
 import json
@@ -47,11 +52,12 @@ DIAMOND_REACH = PORT_RADIUS * 1.3
 SHOWN_PORT = "diffuse_roughness"
 LABEL_KNOB = "userTextArea"
 NODE_LABEL = "Skin shader for the hero character, wrapped across more than one line of the node"
+STYLED_LABEL = ('<font size="14" color="#ff8800" face="DejaVu Serif"><b>' + NODE_LABEL + '</b></font>')
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QFocusEvent, QFontMetricsF, QMouseEvent
+    from PySide6.QtGui import QFocusEvent, QFont, QFontMetricsF, QMouseEvent
     from PySide6.QtWidgets import QApplication
 
     import guitest as gt
@@ -201,6 +207,22 @@ try:
     def visible_labels(graph, node_name):
         return [item for item in items_of(graph, "label", node_name) if item.isVisible()]
 
+    def font_key(font_string):
+        font = QFont()
+        font.fromString(font_string)
+        return (font.family(), font.pointSizeF(), font.weight(), font.italic())
+
+    def check_fonts(graph, node_name, what):
+        """Every text item of node_name reports the application's font."""
+        expected = font_key(QApplication.font().toString())
+        texts = [item for side in ("title", "label", "body") for item in items_of(graph, side, node_name)]
+        if not check(len(texts) >= 3, "%s: the title, label and body report their font" % what):
+            return
+        fonts = dict((item.data(0), font_key(item.data(4) or "")) for item in texts)
+        report("NOTE %s fonts %r, application %r" % (what, fonts, expected))
+        check(all(f == expected for f in fonts.values()),
+              "%s: every text on the node is in the application's font (%r, application %r)" % (what, fonts, expected))
+
     def frame(graph, node):
         x, y = node.getPosition()[0:2]
         w, h = node.getSize()[0:2]
@@ -299,9 +321,23 @@ try:
                   "the ports move down by the label's height %.1f (moved %r)" % (r.height(), moved))
             check(abs((h - bare_h) - r.height()) <= 1.0,
                   "the node grows by the label's height (%r -> %r, label %.1f)" % (bare_h, h, r.height()))
+        check_fonts(graph, bsdf_name, "plain label")
+        bodies = items_of(graph, "body", bsdf_name)
+        if check(len(bodies) == 1, "the BSDF has one body item"):
+            body_fill, label_fill = bodies[0].data(5), bodies[0].data(6)
+            check(bool(body_fill) and bool(label_fill) and body_fill != label_fill,
+                  "the label section's fill %r differs from the body's %r" % (label_fill, body_fill))
         frame(graph, bsdf)
         yield ("sleep", SETTLE_MS)
         gt.shot("shader_graph_nodes_label.png")
+        label_knob.setValue(STYLED_LABEL)
+        QApplication.processEvents()
+        styled = visible_labels(graph, bsdf_name)
+        if check(len(styled) == 1, "a label with a font tag shows one label item"):
+            check(styled[0].data(1) == NODE_LABEL, "the styled label holds the label's text (got %r)" % styled[0].data(1))
+        check_fonts(graph, bsdf_name, "styled label")
+        yield ("sleep", SETTLE_MS)
+        gt.shot("shader_graph_nodes_label_styled.png")
         label_knob.setValue("")
         QApplication.processEvents()
         check(not visible_labels(graph, bsdf_name), "clearing the label hides it")

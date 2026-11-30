@@ -41,6 +41,8 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainterPath>
 #include <QPolygonF>
 #include <QStringList>
+#include <QTextCharFormat>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QTextOption>
 CLANG_DIAG_ON(deprecated)
@@ -122,29 +124,11 @@ portInsetWidth()
     return TO_DPIX(8);
 }
 
-QColor
-bodyColor()
-{
-    return QColor(42, 42, 42);
-}
-
 // The main graph's selection colour, the state indicator's selected fill.
 QColor
 selectionColor()
 {
     return QColor(Qt::white);
-}
-
-QFont
-portFont()
-{
-    QFont f = qApp->font();
-
-    if (!appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled()) {
-        f.setStyleStrategy(QFont::NoAntialias);
-    }
-
-    return f;
 }
 
 QColor
@@ -221,17 +205,17 @@ public:
     }
 
     void setContent(const QRectF& rect,
-                    const QFont& font,
                     const QString& title,
                     const QString& caption)
     {
         prepareGeometryChange();
         _rect = rect;
-        _font = font;
-        const QFontMetricsF metrics(font);
+        _font = PortNodeGui::textFont();
+        const QFontMetricsF metrics(_font);
         _text = metrics.elidedText(title, Qt::ElideRight, std::max(0., rect.width()));
-        _caption = caption.isEmpty() ? QString() : QFontMetricsF(portFont()).elidedText(caption, Qt::ElideRight, std::max(0., rect.width()));
+        _caption = caption.isEmpty() ? QString() : metrics.elidedText(caption, Qt::ElideRight, std::max(0., rect.width()));
         setData(kPortItemDataName, _text);
+        setData(kPortItemDataFont, _font.toString());
         setToolTip(caption.isEmpty() ? title : (title + QLatin1Char('\n') + caption));
         update();
     }
@@ -271,7 +255,6 @@ PortNodeTitle::paint(QPainter* painter,
     painter->setPen(label ? label->defaultTextColor() : portTextColor());
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, _text);
     if (!_caption.isEmpty()) {
-        painter->setFont(portFont());
         painter->setPen(NodeGui::missingPluginOutline().color());
         painter->drawText(QRectF(_rect.left(), nameRect.bottom(), _rect.width(), rowHeight), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, _caption);
     }
@@ -341,8 +324,8 @@ PortNodeSelection::paint(QPainter* painter,
 } // PortNodeSelection::paint
 
 /**
- * @brief Draws a port node's body: the header, the target stripes, the port labels and the value
- * summaries. The title is a PortNodeTitle over the header.
+ * @brief Draws a port node's body: the header, the target stripes, the label section's fill, the
+ * port labels and the value summaries. The title is a PortNodeTitle over the header.
  **/
 class PortNodeBody
     : public QGraphicsItem {
@@ -351,11 +334,17 @@ public:
         : QGraphicsItem(node)
         , _node(node)
     {
+        setData(kPortItemDataSide, QString::fromUtf8(kPortNodeBodySide));
+        setData(kPortItemDataBodyFill, PortNodeGui::bodyColor().name());
+        setData(kPortItemDataLabelFill, PortNodeGui::labelSectionColor().name());
     }
 
     void geometryChanged()
     {
         prepareGeometryChange();
+        NodePtr node = _node->getNode();
+        setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
+        setData(kPortItemDataFont, PortNodeGui::textFont().toString());
         update();
     }
 
@@ -386,9 +375,13 @@ PortNodeBody::paint(QPainter* painter,
     const double rowsTop = _node->getRowsTop();
     const double rowHeight = PortListLayout::rowHeight();
 
-    painter->fillRect(body, bodyColor());
+    painter->fillRect(body, PortNodeGui::bodyColor());
     painter->fillRect(QRectF(body.left(), body.top(), body.width(), std::min(headerHeight, body.height())),
                       _node->getHeaderColor());
+    const double labelHeight = std::min(_node->getLabelHeight(), body.height() - headerHeight);
+    if (labelHeight > 0.) {
+        painter->fillRect(QRectF(body.left(), body.top() + headerHeight, body.width(), labelHeight), PortNodeGui::labelSectionColor());
+    }
     if (_node->isMissingPlugin()) {
         const QPen outline = NodeGui::missingPluginOutline();
         const double inset = outline.widthF() / 2.;
@@ -434,7 +427,7 @@ PortNodeBody::paint(QPainter* painter,
     }
 
     NodeGraph* graph = _node->getDagGui();
-    const QFont font = portFont();
+    const QFont font = PortNodeGui::textFont();
     if ((graph && (graph->isDoingNavigatorRender() || graph->isLowDetail())) || (paintedTextHeight(painter, font) < kTextMinPixelHeight)) {
         return;
     }
@@ -597,6 +590,31 @@ PortNodeGui::~PortNodeGui()
     }
 }
 
+QFont
+PortNodeGui::textFont()
+{
+    QFont f = QApplication::font();
+
+    if (!appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled()) {
+        f.setStyleStrategy(QFont::NoAntialias);
+    }
+
+    return f;
+}
+
+QColor
+PortNodeGui::bodyColor()
+{
+    return QColor(42, 42, 42);
+}
+
+QColor
+PortNodeGui::labelSectionColor()
+{
+    // A fixed share darker rather than a fixed colour, so the step stays subtle whatever the body.
+    return bodyColor().darker(125);
+}
+
 double
 PortNodeGui::rowPadding()
 {
@@ -701,10 +719,18 @@ PortNodeGui::refreshLabel()
         return;
     }
     const NodeLabelText text = getUserLabelText();
-    _label->setFont(text.font);
-    _label->setDefaultTextColor(text.hasUserFontColor ? text.userFontColor : contrastingLabelTextColor(bodyColor()));
+    const QFont font = textFont();
+    _label->setFont(font);
+    _label->setDefaultTextColor(text.hasUserFontColor ? text.userFontColor : contrastingLabelTextColor(labelSectionColor()));
     _label->setHtml(text.html);
     indentWrappedLabelLines(_label);
+    // The label's font tag, bold and italic would set it apart from the rest of the node's text;
+    // its colour is already in text.userFontColor.
+    QTextCursor all(_label->document());
+    all.select(QTextCursor::Document);
+    all.setCharFormat(QTextCharFormat());
+    all.setBlockCharFormat(QTextCharFormat());
+    _label->setData(kPortItemDataFont, font.toString());
     // The label editor wraps even an empty label in a font tag, so only visible text counts.
     const QString plain = _label->document()->toPlainText().trimmed();
     _hasLabel = !plain.isEmpty();
@@ -834,7 +860,7 @@ PortNodeGui::refreshPorts()
         _outputs[i].row = (int)i;
     }
 
-    const QFontMetricsF metrics(portFont());
+    const QFontMetricsF metrics(PortNodeGui::textFont());
     _inputLabelWidth = 0.;
     _outputLabelWidth = 0.;
     _hasSummaries = false;
@@ -1025,8 +1051,7 @@ PortNodeGui::computeSize(int* w,
     double width = left + right + columnGap();
 
     // A long name widens the node up to the widest a node gets, then is elided.
-    NodeGraphTextItem* label = getNameItem();
-    const double titleWidth = QFontMetricsF(label ? label->font() : portFont()).horizontalAdvance(getTitleText()) + 2 * textPadding();
+    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding();
     width = std::max(width, std::min(titleWidth, (double)TO_DPIX(NODE_MAX_WIDTH)));
     width = std::max(width, (double)TO_DPIX(NODE_WIDTH) * 1.5);
 
@@ -1103,9 +1128,8 @@ PortNodeGui::refreshTitle()
     const QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), body.width() - 2 * textPadding(), getHeaderHeight() - stripeHeight());
     NodePtr node = getNode();
     const MissingPluginNode* placeholder = node ? dynamic_cast<const MissingPluginNode*>(node->getEffectInstance().get()) : 0;
-    NodeGraphTextItem* label = getNameItem();
     _title->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
-    _title->setContent(header, label ? label->font() : portFont(), getTitleText(), placeholder ? placeholder->getMissingSummary() : QString());
+    _title->setContent(header, getTitleText(), placeholder ? placeholder->getMissingSummary() : QString());
 }
 
 void

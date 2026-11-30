@@ -34,6 +34,7 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QColor>
+#include <QFont>
 #include <QMetaObject>
 #include <QString>
 CLANG_DIAG_ON(deprecated)
@@ -66,6 +67,13 @@ class PortItem;
 #define kPortNodeSelectionSide "selection"
 // The kPortItemDataSide of the node's label, whose kPortItemDataName is its plain text.
 #define kPortNodeLabelSide "label"
+// The kPortItemDataSide of the node's body, which draws the port names and value summaries.
+#define kPortNodeBodySide "body"
+// QFont::toString() of the font the title, label and body draw their text in.
+#define kPortItemDataFont 4
+// On the body: the name of its fill colour, then of the label section's fill.
+#define kPortItemDataBodyFill 5
+#define kPortItemDataLabelFill 6
 
 enum PortHighlightEnum {
     ePortHighlightNone,
@@ -136,8 +144,17 @@ public:
     // The node's name as the header shows it, before eliding.
     QString getTitleText() const;
 
-    // The hidden name item, whose font and colour the header's title takes.
+    // The hidden name item, whose colour the header's title takes.
     using NodeGui::getNameItem;
+
+    // The one font every text on the node is drawn in: the application's, as a regular node's
+    // name is.
+    static QFont textFont();
+
+    static QColor bodyColor();
+
+    // The label section's fill, a little darker than the body so it reads as sunk into it.
+    static QColor labelSectionColor();
 
     // The height of the header the label starts under.
     double getHeaderHeight() const;

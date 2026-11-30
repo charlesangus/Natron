@@ -86,29 +86,192 @@ namespace LensTrace {
             }
         };
 
+        // Rays a side of the grid that finds where the bundle enters the lens, and of the bake's grid.
+        constexpr int kCoarseGrid = 56;
+        // The bake's rays reach past the stop so the spot mesh's rim cells have rays to aim from.
+        constexpr double kBakeReach = 1.5;
+        // How far out, in stop radii, clip discs may be fitted to a rim's edge.
+        constexpr double kClipFitReaches[4] = { 1.05, 1.1, 1.25, kBakeReach };
+
         // The rays traced from one object point (see LensTable::build).
         struct PointRays {
             int grid = 0;
-            // Stop position in stop radii; sensor hit minus the chief ray's hit (mm).
-            std::vector<double> sx, sy, hx, hy;
+            // Stop position in stop radii; sensor hit minus the chief ray's hit (mm); where the ray
+            // crosses the front vertex plane (mm).
+            std::vector<double> sx, sy, hx, hy, fx, fy;
             std::vector<std::uint64_t> blk;
             std::vector<unsigned char> val;
             // The object point: height (mm) and distance from the entrance pupil.
             double objX = 0., objD = 0.;
             // Solid angle of the rays from it that pass every aperture.
             double omega = 0.;
+            // For tracing more rays from the object point: where it is, the chief ray's sensor height,
+            // the grid's cell on the front plane and the channel.
+            Vec3 origin;
+            double chiefX = 0., cellX = 0., cellY = 0.;
+            Channel channel;
         };
 
-        // Resamples the rays onto the stop mesh without tracing any more: each front-grid quad whose
-        // four rays were traced maps to a quad on the stop, inverted bilinearly at the mesh vertices
-        // inside it.
-        void
-        resampleMesh(const PointRays& pr,
-                     int meshN,
-                     std::vector<float>* mesh)
+        // The ray from the object point through front-plane point (fx, fy): where it crosses the stop
+        // and where it lands relative to the chief ray.
+        bool
+        traceFront(const PointRays& pr,
+                   double fx,
+                   double fy,
+                   double s[2],
+                   double h[2])
+        {
+            SensorHit hit;
+            if (!pr.channel.trace(pr.origin, normalised(Vec3 { fx - pr.origin.x, fy - pr.origin.y, 0. - pr.origin.z }), &hit)) {
+                return false;
+            }
+            s[0] = hit.stopX;
+            s[1] = hit.stopY;
+            h[0] = hit.position.x - pr.chiefX;
+            h[1] = hit.position.y;
+
+            return true;
+        }
+
+        // Broyden on the front-plane point f until its ray crosses the stop at (tx, ty); h is where that
+        // ray lands. J0, d(stop)/d(front) row by row, is the grid's local estimate, so most aims take
+        // one or two rays; without one, and wherever it stops converging, J is by finite differences.
+        // A step whose ray fails is halved.
+        bool
+        aimAtStop(const PointRays& pr,
+                  double tx,
+                  double ty,
+                  const double J0[4],
+                  double f[2],
+                  double h[2])
+        {
+            // A thousandth of a stop radius: a fiftieth of the finest mesh's step.
+            const double tol = 1e-3;
+            double s[2];
+            if (!traceFront(pr, f[0], f[1], s, h)) {
+                return false;
+            }
+            double J[4];
+            const auto differences = [&]() {
+                const double eps[2] = { 0.25 * pr.cellX, 0.25 * pr.cellY };
+                for (int a = 0; a < 2; ++a) {
+                    double e = eps[a], sd[2], hd[2];
+                    bool ok = traceFront(pr, f[0] + (a == 0 ? e : 0.), f[1] + (a == 1 ? e : 0.), sd, hd);
+                    if (!ok) {
+                        e = -e;
+                        ok = traceFront(pr, f[0] + (a == 0 ? e : 0.), f[1] + (a == 1 ? e : 0.), sd, hd);
+                    }
+                    if (!ok) {
+                        return false;
+                    }
+                    J[a] = (sd[0] - s[0]) / e;
+                    J[2 + a] = (sd[1] - s[1]) / e;
+                }
+
+                return true;
+            };
+            bool fresh = !J0;
+            if (J0) {
+                std::copy(J0, J0 + 4, J);
+            } else if (!differences()) {
+                return false;
+            }
+            double lastRes = 1e30;
+            for (int it = 0; it < 12; ++it) {
+                const double rx = tx - s[0], ry = ty - s[1];
+                const double res = std::fabs(rx) + std::fabs(ry);
+                if (res < tol) {
+                    return true;
+                }
+                if (res > 0.5 * lastRes) {
+                    if (fresh || !differences()) {
+                        return false;
+                    }
+                    fresh = true;
+                }
+                lastRes = res;
+                const double det = J[0] * J[3] - J[1] * J[2];
+                if (!(std::fabs(det) > 1e-300)) {
+                    return false;
+                }
+                double dx = (J[3] * rx - J[1] * ry) / det, dy = (-J[2] * rx + J[0] * ry) / det;
+                bool moved = false;
+                for (int b = 0; b < 8 && !moved; ++b) {
+                    double s2[2], h2[2];
+                    if (traceFront(pr, f[0] + dx, f[1] + dy, s2, h2)) {
+                        const double ds[2] = { s2[0] - s[0], s2[1] - s[1] };
+                        const double n2 = dx * dx + dy * dy;
+                        if (n2 > 0.) {
+                            const double ex = (ds[0] - (J[0] * dx + J[1] * dy)) / n2, ey = (ds[1] - (J[2] * dx + J[3] * dy)) / n2;
+                            J[0] += ex * dx;
+                            J[1] += ex * dy;
+                            J[2] += ey * dx;
+                            J[3] += ey * dy;
+                        }
+                        f[0] += dx;
+                        f[1] += dy;
+                        s[0] = s2[0];
+                        s[1] = s2[1];
+                        h[0] = h2[0];
+                        h[1] = h2[1];
+                        moved = true;
+                    } else {
+                        dx *= 0.5;
+                        dy *= 0.5;
+                    }
+                }
+                if (!moved) {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        // Bilinear between the vertices of an n x n mesh over the stop, two values a vertex; false
+        // where a vertex is missing.
+        template <typename T>
+        bool
+        meshAt(const T* mesh,
+               int meshN,
+               double x,
+               double y,
+               double* hx,
+               double* hy)
         {
             const double meshStep = 2. / (meshN - 1);
-            mesh->assign(2 * meshN * meshN, std::numeric_limits<float>::quiet_NaN());
+            const double fx = std::clamp((x + 1.) / meshStep, 0., meshN - 1.), fy = std::clamp((y + 1.) / meshStep, 0., meshN - 1.);
+            const int i = std::min(meshN - 2, (int)fx), j = std::min(meshN - 2, (int)fy);
+            const double a = fx - i, b = fy - j;
+            const T* v00 = mesh + 2 * (j * meshN + i);
+            const T* v10 = v00 + 2;
+            const T* v01 = v00 + 2 * meshN;
+            const T* v11 = v01 + 2;
+            if (std::isnan(v00[0]) || std::isnan(v10[0]) || std::isnan(v01[0]) || std::isnan(v11[0])) {
+                return false;
+            }
+            *hx = (1. - b) * ((1. - a) * v00[0] + a * v10[0]) + b * ((1. - a) * v01[0] + a * v11[0]);
+            *hy = (1. - b) * ((1. - a) * v00[1] + a * v10[1]) + b * ((1. - a) * v01[1] + a * v11[1]);
+
+            return true;
+        }
+
+        // The spot mesh: where a ray aimed at each vertex's stop point lands. Interpolating the grid's
+        // rays instead overshoots the marginal rays wherever spherical aberration steepens towards the
+        // rim. A vertex outside the stop holds the hit at the rim point in its direction, so the cells
+        // the rim crosses reach no further than the marginal rays; vertices of cells wholly outside
+        // are left out. The grid's quads, inverted bilinearly, give the first aim; a vertex they miss
+        // starts from a solved neighbour, and one no ray reaches stays missing.
+        void
+        traceMesh(const PointRays& pr,
+                  int meshN,
+                  std::vector<float>* mesh)
+        {
+            const double meshStep = 2. / (meshN - 1);
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            const int nV = meshN * meshN;
+            mesh->assign(2 * nV, std::numeric_limits<float>::quiet_NaN());
+            std::vector<double> guess(2 * nV, nan), front(2 * nV, nan), jac(4 * nV, nan);
             const int G = pr.grid;
             for (int gy = 0; gy + 1 < G; ++gy) {
                 for (int gx = 0; gx + 1 < G; ++gx) {
@@ -133,7 +296,7 @@ namespace LensTrace {
                     const double tol = 1e-9 * (1. + (x1 - x0) + (y1 - y0));
                     for (int j = j0; j <= j1; ++j) {
                         for (int i = i0; i <= i1; ++i) {
-                            float* v = &(*mesh)[2 * (j * meshN + i)];
+                            double* v = &guess[2 * (j * meshN + i)];
                             if (!std::isnan(v[0])) {
                                 continue;
                             }
@@ -164,51 +327,166 @@ namespace LensTrace {
                                 continue;
                             }
                             const double w00 = (1. - al) * (1. - be), w10 = al * (1. - be), w01 = (1. - al) * be, w11 = al * be;
-                            v[0] = (float)(w00 * pr.hx[id[0]] + w10 * pr.hx[id[1]] + w01 * pr.hx[id[2]] + w11 * pr.hx[id[3]]);
-                            v[1] = (float)(w00 * pr.hy[id[0]] + w10 * pr.hy[id[1]] + w01 * pr.hy[id[2]] + w11 * pr.hy[id[3]]);
+                            v[0] = w00 * pr.fx[id[0]] + w10 * pr.fx[id[1]] + w01 * pr.fx[id[2]] + w11 * pr.fx[id[3]];
+                            v[1] = w00 * pr.fy[id[0]] + w10 * pr.fy[id[1]] + w01 * pr.fy[id[2]] + w11 * pr.fy[id[3]];
+                            double* jv = &jac[4 * (j * meshN + i)];
+                            jv[0] = ((1. - be) * (x[1] - x[0]) + be * (x[3] - x[2])) / pr.cellX;
+                            jv[1] = ((1. - al) * (x[2] - x[0]) + al * (x[3] - x[1])) / pr.cellY;
+                            jv[2] = ((1. - be) * (y[1] - y[0]) + be * (y[3] - y[2])) / pr.cellX;
+                            jv[3] = ((1. - al) * (y[2] - y[0]) + al * (y[3] - y[1])) / pr.cellY;
                         }
                     }
                 }
             }
-        }
+            // A vertex's own grid estimate, else a neighbour's.
+            const auto jacobian = [&](int v) -> const double* {
+                const int i = v % meshN, j = v / meshN;
+                const int nb[5] = { v, i > 0 ? v - 1 : -1, i + 1 < meshN ? v + 1 : -1, j > 0 ? v - meshN : -1, j + 1 < meshN ? v + meshN : -1 };
+                for (const int n : nb) {
+                    if (n >= 0 && !std::isnan(jac[4 * n])) {
+                        return &jac[4 * n];
+                    }
+                }
 
-        // The mesh's sensor point at stop point (x, y), bilinear between its vertices; false where a
-        // vertex is missing.
-        bool
-        meshAt(const float* mesh,
-               int meshN,
-               double x,
-               double y,
-               double* hx,
-               double* hy)
-        {
-            const double meshStep = 2. / (meshN - 1);
-            const double fx = std::clamp((x + 1.) / meshStep, 0., meshN - 1.), fy = std::clamp((y + 1.) / meshStep, 0., meshN - 1.);
-            const int i = std::min(meshN - 2, (int)fx), j = std::min(meshN - 2, (int)fy);
-            const double a = fx - i, b = fy - j;
-            const float* v00 = mesh + 2 * (j * meshN + i);
-            const float* v10 = v00 + 2;
-            const float* v01 = v00 + 2 * meshN;
-            const float* v11 = v01 + 2;
-            if (std::isnan(v00[0]) || std::isnan(v10[0]) || std::isnan(v01[0]) || std::isnan(v11[0])) {
-                return false;
+                return nullptr;
+            };
+            // The spot is mirror symmetric in y like the rays, so only rows from the middle up are
+            // aimed and the rows below copy them.
+            const int half = (meshN - 1) / 2;
+            const auto mirror = [&](std::vector<float>* values, std::vector<double>* fronts) {
+                for (int j = 0; j < meshN - 1 - half; ++j) {
+                    for (int i = 0; i < meshN; ++i) {
+                        const int v = j * meshN + i, w = (meshN - 1 - j) * meshN + i;
+                        (*values)[2 * v] = (*values)[2 * w];
+                        (*values)[2 * v + 1] = -(*values)[2 * w + 1];
+                        if (fronts) {
+                            (*fronts)[2 * v] = (*fronts)[2 * w];
+                            (*fronts)[2 * v + 1] = -(*fronts)[2 * w + 1];
+                        }
+                    }
+                }
+            };
+            const double reach = 1. + std::sqrt(2.) * meshStep;
+            std::vector<double> tgt(2 * nV, nan);
+            for (int j = 0; j < meshN; ++j) {
+                for (int i = 0; i < meshN; ++i) {
+                    const int v = j * meshN + i;
+                    const double x = -1. + i * meshStep, y = -1. + j * meshStep;
+                    const double r = std::sqrt(x * x + y * y);
+                    if (r > reach) {
+                        continue;
+                    }
+                    const double k = r > 1. ? 1. / r : 1.;
+                    tgt[2 * v] = k * x;
+                    tgt[2 * v + 1] = k * y;
+                    if (j < half) {
+                        continue;
+                    }
+                    double f[2];
+                    if (!meshAt(guess.data(), meshN, tgt[2 * v], tgt[2 * v + 1], &f[0], &f[1])) {
+                        if (std::isnan(guess[2 * v])) {
+                            continue;
+                        }
+                        f[0] = guess[2 * v];
+                        f[1] = guess[2 * v + 1];
+                    }
+                    double h[2];
+                    if (aimAtStop(pr, tgt[2 * v], tgt[2 * v + 1], jacobian(v), f, h)) {
+                        front[2 * v] = f[0];
+                        front[2 * v + 1] = f[1];
+                        (*mesh)[2 * v] = (float)h[0];
+                        (*mesh)[2 * v + 1] = (float)h[1];
+                    }
+                }
             }
-            *hx = (1. - b) * ((1. - a) * v00[0] + a * v10[0]) + b * ((1. - a) * v01[0] + a * v11[0]);
-            *hy = (1. - b) * ((1. - a) * v00[1] + a * v10[1]) + b * ((1. - a) * v01[1] + a * v11[1]);
-
-            return true;
+            mirror(mesh, &front);
+            std::vector<unsigned char> tried(nV, 0);
+            for (int sweep = 0; sweep < 3; ++sweep) {
+                bool grew = false;
+                for (int v = half * meshN; v < nV; ++v) {
+                    if (std::isnan(tgt[2 * v]) || !std::isnan(front[2 * v]) || tried[v]) {
+                        continue;
+                    }
+                    const int i = v % meshN, j = v / meshN;
+                    const int nb[4] = { i > 0 ? v - 1 : -1, i + 1 < meshN ? v + 1 : -1, j > 0 ? v - meshN : -1, j + 1 < meshN ? v + meshN : -1 };
+                    for (const int n : nb) {
+                        if (n < 0 || std::isnan(front[2 * n])) {
+                            continue;
+                        }
+                        tried[v] = 1;
+                        double f[2] = { front[2 * n], front[2 * n + 1] }, h[2];
+                        if (aimAtStop(pr, tgt[2 * v], tgt[2 * v + 1], jacobian(n), f, h)) {
+                            front[2 * v] = f[0];
+                            front[2 * v + 1] = f[1];
+                            (*mesh)[2 * v] = (float)h[0];
+                            (*mesh)[2 * v + 1] = (float)h[1];
+                            grew = true;
+                        }
+                        break;
+                    }
+                }
+                mirror(mesh, &front);
+                if (!grew) {
+                    break;
+                }
+            }
+            // A vertex outside the stop is only ever reached partway along its edges, at the rim, so
+            // its value is set for the edges from inside neighbours to reach the traced rim crossing
+            // there. Holding the rim hit itself would pull the outermost ring of the spot in wherever
+            // the rim cuts a cell rather than passing through a vertex.
+            std::vector<float> rimmed(*mesh);
+            for (int v = half * meshN; v < nV; ++v) {
+                const int i = v % meshN, j = v / meshN;
+                const double vx = -1. + i * meshStep, vy = -1. + j * meshStep;
+                if (vx * vx + vy * vy <= 1. || std::isnan(front[2 * v])) {
+                    continue;
+                }
+                const int nb[4] = { i > 0 ? v - 1 : -1, i + 1 < meshN ? v + 1 : -1, j > 0 ? v - meshN : -1, j + 1 < meshN ? v + meshN : -1 };
+                double sum[2] = { 0., 0. };
+                int n = 0;
+                for (const int m : nb) {
+                    if (m < 0 || std::isnan(front[2 * m])) {
+                        continue;
+                    }
+                    const double mx = -1. + (m % meshN) * meshStep, my = -1. + (m / meshN) * meshStep;
+                    if (mx * mx + my * my > 1.) {
+                        continue;
+                    }
+                    const double dx = vx - mx, dy = vy - my;
+                    const double qa = dx * dx + dy * dy, qb = 2. * (mx * dx + my * dy), qc = mx * mx + my * my - 1.;
+                    const double t = (-qb + std::sqrt(std::max(0., qb * qb - 4. * qa * qc))) / (2. * qa);
+                    if (!(t > 1e-3)) {
+                        continue;
+                    }
+                    double f[2] = { front[2 * m], front[2 * m + 1] }, h[2];
+                    if (!aimAtStop(pr, mx + t * dx, my + t * dy, jacobian(m), f, h)) {
+                        continue;
+                    }
+                    for (int c = 0; c < 2; ++c) {
+                        const double a = (*mesh)[2 * m + c];
+                        sum[c] += a + (h[c] - a) / t;
+                    }
+                    ++n;
+                }
+                if (n > 0) {
+                    rimmed[2 * v] = (float)(sum[0] / n);
+                    rimmed[2 * v + 1] = (float)(sum[1] / n);
+                }
+            }
+            mirror(&rimmed, nullptr);
+            mesh->swap(rimmed);
         }
 
         // Area IoU, on a 64 x 64 grid over both, of where the stop inside the clip discs lands through
         // the outline's map at thin-lens radius rThin and through the mesh. Both are drawn by the same
-        // stop samples, so their edges are rasterised alike. *complete is false when the mesh misses
-        // part of the stop.
+        // stop samples, so their edges are rasterised alike. *draws is false when the mesh holds none
+        // of the stop. Where it misses part of the stop no ray reaches, so that part stays dark.
         double
         meshAgreement(const TracedKernel& k,
                       double rThin,
                       const std::vector<float>& mesh,
                       int meshN,
-                      bool* complete)
+                      bool* draws)
         {
             const int S = 160, G = 64;
             std::vector<double> pts;
@@ -239,7 +517,7 @@ namespace LensTrace {
                     pts.push_back(my);
                 }
             }
-            *complete = inside > 0 && missing <= inside / 50;
+            *draws = missing < inside;
             if (pts.empty()) {
                 return 1.;
             }
@@ -527,51 +805,79 @@ namespace LensTrace {
             if (!(anyBlock & m)) {
                 continue;
             }
-            double M[2][2] = { { 0, 0 }, { 0, 0 } }, V[2] = { 0, 0 };
-            int nb2 = 0, nFail = 0;
-            for (int gy = 0; gy < grid; ++gy) {
-                for (int gx = 0; gx < grid; ++gx) {
-                    const int i = gy * grid + gx;
-                    if (!valid[i]) {
-                        continue;
-                    }
-                    if (sx[i] * sx[i] + sy[i] * sy[i] <= 1. && (blocked[i] & m)) {
-                        ++nFail;
-                    }
-                    const int nbrs[2] = { gx + 1 < grid ? i + 1 : -1, gy + 1 < grid ? i + grid : -1 };
-                    for (const int nIdx : nbrs) {
-                        if (nIdx < 0 || !valid[nIdx] || ((blocked[i] & m) != 0) == ((blocked[nIdx] & m) != 0)) {
+            // Fitted to the edge out to each reach in turn, keeping the disc that misclassifies fewest
+            // grid rays inside the stop: pupil aberration bends a rim's edge away from a circle, and
+            // the edge outside the stop can pull the fit off where it matters, but too short an edge
+            // fits noise.
+            int nFail = 0;
+            for (int i = 0; i < grid * grid; ++i) {
+                nFail += valid[i] && sx[i] * sx[i] + sy[i] * sy[i] <= 1. && (blocked[i] & m);
+            }
+            if (nFail == 0) {
+                continue;
+            }
+            double bestCx = 0., bestR = 0.;
+            int bestWrong = -1;
+            for (const double reach : kClipFitReaches) {
+                double M[2][2] = { { 0, 0 }, { 0, 0 } }, V[2] = { 0, 0 };
+                int nb2 = 0;
+                for (int gy = 0; gy < grid; ++gy) {
+                    for (int gx = 0; gx < grid; ++gx) {
+                        const int i = gy * grid + gx;
+                        if (!valid[i]) {
                             continue;
                         }
-                        const double x = 0.5 * (sx[i] + sx[nIdx]), y = 0.5 * (sy[i] + sy[nIdx]);
-                        if (x * x + y * y > 2.25) {
-                            continue;
+                        const int nbrs[2] = { gx + 1 < grid ? i + 1 : -1, gy + 1 < grid ? i + grid : -1 };
+                        for (const int nIdx : nbrs) {
+                            if (nIdx < 0 || !valid[nIdx] || ((blocked[i] & m) != 0) == ((blocked[nIdx] & m) != 0)) {
+                                continue;
+                            }
+                            const double x = 0.5 * (sx[i] + sx[nIdx]), y = 0.5 * (sy[i] + sy[nIdx]);
+                            if (x * x + y * y > reach * reach) {
+                                continue;
+                            }
+                            const double f0 = 2. * x, f1 = 1., rhs = x * x + y * y;
+                            M[0][0] += f0 * f0;
+                            M[0][1] += f0 * f1;
+                            M[1][1] += f1 * f1;
+                            V[0] += f0 * rhs;
+                            V[1] += f1 * rhs;
+                            ++nb2;
                         }
-                        const double f0 = 2. * x, f1 = 1., rhs = x * x + y * y;
-                        M[0][0] += f0 * f0;
-                        M[0][1] += f0 * f1;
-                        M[1][1] += f1 * f1;
-                        V[0] += f0 * rhs;
-                        V[1] += f1 * rhs;
-                        ++nb2;
                     }
                 }
+                if (nb2 < 6) {
+                    continue;
+                }
+                M[1][0] = M[0][1];
+                const double d2 = M[0][0] * M[1][1] - M[0][1] * M[1][0];
+                if (std::fabs(d2) < 1e-12) {
+                    continue;
+                }
+                const double cx = (V[0] * M[1][1] - V[1] * M[0][1]) / d2;
+                const double K = (M[0][0] * V[1] - M[1][0] * V[0]) / d2;
+                const double R2 = K + cx * cx;
+                if (!(R2 > 1e-6)) {
+                    continue;
+                }
+                int wrong = 0;
+                for (int i = 0; i < grid * grid; ++i) {
+                    if (valid[i] && sx[i] * sx[i] + sy[i] * sy[i] <= 1.) {
+                        const bool out = (sx[i] - cx) * (sx[i] - cx) + sy[i] * sy[i] > R2;
+                        wrong += out != ((blocked[i] & m) != 0);
+                    }
+                }
+                if (bestWrong < 0 || wrong < bestWrong) {
+                    bestWrong = wrong;
+                    bestCx = cx;
+                    bestR = std::sqrt(R2);
+                }
             }
-            if (nb2 < 6 || nFail == 0) {
+            if (bestWrong < 0) {
                 continue;
             }
-            M[1][0] = M[0][1];
-            const double d2 = M[0][0] * M[1][1] - M[0][1] * M[1][0];
-            if (std::fabs(d2) < 1e-12) {
-                continue;
-            }
-            const double cx = (V[0] * M[1][1] - V[1] * M[0][1]) / d2;
-            const double K = (M[0][0] * V[1] - M[1][0] * V[0]) / d2;
-            const double R2 = K + cx * cx;
-            if (!(R2 > 1e-6)) {
-                continue;
-            }
-            cands.push_back(Cand { cx, std::sqrt(R2), (double)nFail / nIn, sbit });
+            const double cx = bestCx;
+            cands.push_back(Cand { cx, bestR, (double)nFail / nIn, sbit });
         }
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.frac > b.frac; });
         for (const Cand& c : cands) {
@@ -809,7 +1115,7 @@ namespace LensTrace {
         // same optics.
         const Channel chCopy[3] = { ch[0], ch[1], ch[2] };
         const double focal = p.focalLengthMm;
-        tab->_sampler = [chCopy, zEP, S, focal, frontSemi](int c, double u, double hTarget, int grid, void* outv) -> int {
+        tab->_sampler = [chCopy, zEP, S, focal, frontSemi](int c, double u, double hTarget, int grid, double reach, void* outv) -> int {
             PointRays& out = *static_cast<PointRays*>(outv);
             const Channel& oc = chCopy[c];
             const double d = S / (1. - u);
@@ -923,26 +1229,40 @@ namespace LensTrace {
             }
             // Rays from the object point to a grid on the front vertex plane. Two passes: a coarse grid
             // over the whole front element finds where the rays that reach the stop enter (a small
-            // patch for a fisheye), then the fine grid covers that patch.
-            out.grid = grid;
-            out.sx.assign(grid * grid, 0.);
-            out.sy.assign(grid * grid, 0.);
-            out.hx.assign(grid * grid, 0.);
-            out.hy.assign(grid * grid, 0.);
-            out.blk.assign(grid * grid, 0);
-            out.val.assign(grid * grid, 0);
-            auto sample = [&](double cx, double cy, double hx, double hy) {
+            // patch for a fisheye), then the fine grid covers the patch whose rays cross the stop within
+            // reach stop radii.
+            out.origin = Vec3 { X, 0., zObj };
+            out.chiefX = hc;
+            out.channel = oc;
+            // The object point is on the x axis of a rotationally symmetric lens, so the bundle is
+            // mirror symmetric in y: the rays of the grid's upper half give the lower half's.
+            auto sample = [&](int n, double cx, double hx, double hy) {
+                out.grid = n;
+                out.sx.assign(n * n, 0.);
+                out.sy.assign(n * n, 0.);
+                out.hx.assign(n * n, 0.);
+                out.hy.assign(n * n, 0.);
+                out.fx.assign(n * n, 0.);
+                out.fy.assign(n * n, 0.);
+                out.blk.assign(n * n, 0);
+                out.val.assign(n * n, 0);
+                out.cellX = 2. * hx / n;
+                out.cellY = 2. * hy / n;
                 // Solid angle of each grid cell seen from the object point: dA cos / r^2.
-                const double dA = (2. * hx / grid) * (2. * hy / grid);
+                const double dA = out.cellX * out.cellY;
                 out.omega = 0.;
-                for (int gy = 0; gy < grid; ++gy) {
-                    for (int gx = 0; gx < grid; ++gx) {
-                        const int i = gy * grid + gx;
-                        const double fx = cx + hx * (2. * (gx + 0.5) / grid - 1.);
-                        const double fy = cy + hy * (2. * (gy + 0.5) / grid - 1.);
+                for (int gy = n / 2; gy < n; ++gy) {
+                    const int my = n - 1 - gy;
+                    const double weight = my == gy ? 1. : 2.;
+                    for (int gx = 0; gx < n; ++gx) {
+                        const int i = gy * n + gx;
+                        const double fx = cx + hx * (2. * (gx + 0.5) / n - 1.);
+                        const double fy = hy * (2. * (gy + 0.5) / n - 1.);
                         const Vec3 dd = normalised(Vec3 { fx - X, fy, 0. - zObj });
                         SensorHit hit;
                         out.val[i] = 0;
+                        out.fx[i] = fx;
+                        out.fy[i] = fy;
                         if (oc.trace(Vec3 { X, 0., zObj }, dd, &hit)) {
                             out.val[i] = 1;
                             out.sx[i] = hit.stopX;
@@ -953,32 +1273,40 @@ namespace LensTrace {
                             if (hit.blocked == 0 && hit.stopX * hit.stopX + hit.stopY * hit.stopY <= 1.) {
                                 const double rx = fx - X, ry = fy, rz = 0. - zObj;
                                 const double r2 = rx * rx + ry * ry + rz * rz;
-                                out.omega += dA * rz / (r2 * std::sqrt(r2));
+                                out.omega += weight * dA * rz / (r2 * std::sqrt(r2));
                             }
                         }
+                        const int m = my * n + gx;
+                        if (m == i) {
+                            continue;
+                        }
+                        out.val[m] = out.val[i];
+                        out.fx[m] = fx;
+                        out.fy[m] = -fy;
+                        out.sx[m] = out.sx[i];
+                        out.sy[m] = -out.sy[i];
+                        out.hx[m] = out.hx[i];
+                        out.hy[m] = -out.hy[i];
+                        out.blk[m] = out.blk[i];
                     }
                 }
             };
             const double gr = 1.6 * frontSemi;
-            sample(front.x, 0., gr, gr);
+            const int coarse = std::min(grid, kCoarseGrid);
+            sample(coarse, front.x, gr, gr);
             double bx0 = 1e30, bx1 = -1e30, by1 = 0.;
-            for (int gy = 0; gy < grid; ++gy) {
-                for (int gx = 0; gx < grid; ++gx) {
-                    const int i = gy * grid + gx;
-                    if (out.val[i] && out.sx[i] * out.sx[i] + out.sy[i] * out.sy[i] <= 2.25) {
-                        const double fx = front.x + gr * (2. * (gx + 0.5) / grid - 1.);
-                        const double fy = gr * (2. * (gy + 0.5) / grid - 1.);
-                        bx0 = std::min(bx0, fx);
-                        bx1 = std::max(bx1, fx);
-                        by1 = std::max(by1, std::fabs(fy));
-                    }
+            for (int i = 0; i < coarse * coarse; ++i) {
+                if (out.val[i] && out.sx[i] * out.sx[i] + out.sy[i] * out.sy[i] <= reach * reach) {
+                    bx0 = std::min(bx0, out.fx[i]);
+                    bx1 = std::max(bx1, out.fx[i]);
+                    by1 = std::max(by1, std::fabs(out.fy[i]));
                 }
             }
             if (bx1 < bx0) {
                 return 2;
             }
-            const double cell = 2. * gr / grid;
-            sample(0.5 * (bx0 + bx1), 0., 0.5 * (bx1 - bx0) + cell, by1 + cell);
+            const double cell = 2. * gr / coarse;
+            sample(grid, 0.5 * (bx0 + bx1), 0.5 * (bx1 - bx0) + cell, by1 + cell);
 
             return 0;
         };
@@ -986,14 +1314,14 @@ namespace LensTrace {
         // Colour off traces green only and copies it to red and blue below.
         const int firstChannel = p.colour ? 0 : 1, lastChannel = p.colour ? 2 : 1;
         const int nChannels = lastChannel - firstChannel + 1;
-        const int grid = 56;
+        const int grid = kCoarseGrid;
         const int meshN = tab->_meshN;
         std::atomic<int> failChief(0), failSample(0), failFit(0);
         std::atomic<bool> stopped(false);
         auto entry = [&](int c, int iu, int ir) {
             const double u = tab->_u[iu];
             PointRays pr;
-            const int r = tab->_sampler(c, u, tab->_rho[ir] * p.fieldRadiusMm, grid, &pr);
+            const int r = tab->_sampler(c, u, tab->_rho[ir] * p.fieldRadiusMm, grid, kBakeReach, &pr);
             if (r == 1) {
                 ++failChief;
                 return;
@@ -1010,10 +1338,10 @@ namespace LensTrace {
             }
             if (p.spotMeshes) {
                 std::vector<float> mesh;
-                resampleMesh(pr, meshN, &mesh);
-                bool complete = false;
-                k.agreement = meshAgreement(k, rInfMm * u, mesh, meshN, &complete);
-                if (complete) {
+                traceMesh(pr, meshN, &mesh);
+                bool draws = false;
+                k.agreement = meshAgreement(k, rInfMm * u, mesh, meshN, &draws);
+                if (draws) {
                     k.mesh.swap(mesh);
                 }
             }
@@ -1113,7 +1441,7 @@ namespace LensTrace {
                     const double h = rho * p.fieldRadiusMm;
                     PointRays pr;
                     const bool illum = c == 1;
-                    const int r = tab->_sampler(c, 0., h, illum ? grid : 0, &pr);
+                    const int r = tab->_sampler(c, 0., h, illum ? grid : 0, kBakeReach, &pr);
                     if (r == 0 && pr.objD > 0.) {
                         sc[i] = p.focalLengthMm * std::fabs(pr.objX) / (pr.objD * h);
                         if (illum) {
@@ -1358,7 +1686,9 @@ namespace LensTrace {
             return false;
         }
         PointRays pr;
-        if (_sampler(std::clamp(channel, 0, 2), u, std::max(0., rho) * _p.fieldRadiusMm, grid, &pr) != 0) {
+        // Only rays inside the stop are kept, so the fine grid need only cover them, with a margin for
+        // the coarse grid's guess at where they enter.
+        if (_sampler(std::clamp(channel, 0, 2), u, std::max(0., rho) * _p.fieldRadiusMm, grid, 1.05, &pr) != 0) {
             return false;
         }
         hx->clear();

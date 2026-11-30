@@ -83,11 +83,13 @@ namespace LensTrace {
         // Area IoU of the outline above with the traced spot of the same stop and clip discs; 1 when
         // not measured.
         double agreement = 1.;
-        // Where the rays cover the stop: the traced spot as a mesh over the stop, n = the table's
+        // Where rays reach the stop: the traced spot as a mesh over the stop, n = the table's
         // meshSize() vertices a side. Vertex (i, j) is the stop point (-1 + 2 i / (n - 1),
         // -1 + 2 j / (n - 1)) and holds its ray's sensor hit relative to the chief ray (mm, x then y),
-        // row j after row j - 1; NaN where no ray was traced. Rays a rim blocks keep their hits: the
-        // clip discs cut them.
+        // row j after row j - 1. A vertex outside the stop holds the value that makes its edges from
+        // inside vertices pass through the traced rim crossings, so the stop's edge lands where its
+        // rays do. NaN where no ray reaches, or the vertex's cells all lie outside the stop. Rays a
+        // rim blocks keep their hits: the clip discs cut them.
         std::vector<float> mesh;
     };
 
@@ -155,7 +157,7 @@ namespace LensTrace {
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
         // Interpolated in u and rho except the clip discs, profile, agreement and mesh, which come
-        // from the nearest entry. u never interpolates across focus. Every entry whose rays cover
+        // from the nearest entry. u never interpolates across focus. Every entry whose rays reach
         // the stop keeps a spot mesh.
         void kernel(double u, double rho, int channel, TracedKernel* out) const;
         // Like kernel(), but the absolute kernel is interpolated through focus, the profile blends,
@@ -219,9 +221,9 @@ namespace LensTrace {
         size_t _meshBytes = 0;
         int _meshEntries = 0;
         int _meshN = TracedKernel::kMeshHigh;
-        // (channel, u, image height mm, grid, PointRays*) -> 0, or 1 / 2 when the chief ray or
-        // the sampling fails.
-        std::function<int(int, double, double, int, void*)> _sampler;
+        // (channel, u, image height mm, grid, reach in stop radii, PointRays*) -> 0, or 1 / 2 when the
+        // chief ray or the sampling fails.
+        std::function<int(int, double, double, int, double, void*)> _sampler;
         std::vector<double> _u, _rho;
         // [channel][u][rho]
         std::vector<TracedKernel> _k;

@@ -233,7 +233,8 @@ struct SpotMatch {
 };
 
 // Two spots binned on a g x g grid over the reference's bounds padded by an eighth on each side; the
-// reference's points all weigh 1.
+// reference's points all weigh 1. Each axis is binned over its own extent: square bins leave a long
+// thin spot a handful of columns across, where an edge a few percent off flips a whole column.
 SpotMatch
 matchSpots(const std::vector<Point>& pts,
            const std::vector<double>& weights,
@@ -247,12 +248,12 @@ matchSpots(const std::vector<Point>& pts,
         y0 = std::min(y0, p.second);
         y1 = std::max(y1, p.second);
     }
-    const double w = 1.25 * std::max(1e-9, std::max(x1 - x0, y1 - y0));
-    const double cx = 0.5 * (x0 + x1) - 0.5 * w, cy = 0.5 * (y0 + y1) - 0.5 * w;
+    const double wx = 1.25 * std::max(1e-9, x1 - x0), wy = 1.25 * std::max(1e-9, y1 - y0);
+    const double cx = 0.5 * (x0 + x1) - 0.5 * wx, cy = 0.5 * (y0 + y1) - 0.5 * wy;
     std::vector<double> a((size_t)g * g, 0.), b((size_t)g * g, 0.);
     double sa = 0., sb = 0.;
     const auto bin = [&](const Point& p) {
-        const int i = (int)std::floor((p.first - cx) / w * g), j = (int)std::floor((p.second - cy) / w * g);
+        const int i = (int)std::floor((p.first - cx) / wx * g), j = (int)std::floor((p.second - cy) / wy * g);
 
         return (i >= 0) && (j >= 0) && (i < g) && (j < g) ? j * g + i : -1;
     };
@@ -556,7 +557,8 @@ TEST(LensTrace, SpotMeshesFollowTheTracedSpotWhereTheOutlineCannot)
 }
 
 // Prints one LensTraceSweep line per lens, stop, rho, u and channel, and one LensTraceCost line per
-// lens and stop, for the record of the table's accuracy and cost.
+// lens, for the record of the table's accuracy and cost. The cost is taken wide open: a table traces
+// as many rays at any stop.
 TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
 {
     const double stops[2] = { 2., 8. };
@@ -589,25 +591,27 @@ TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
             const double buildMs = msSince(t0);
             ASSERT_NE(table, nullptr) << info.id;
 
-            p.spotMeshes = false;
-            t0 = std::chrono::steady_clock::now();
-            const std::shared_ptr<const LensTable> plain = build(lens, p);
-            const double plainMs = msSince(t0);
-            ASSERT_NE(plain, nullptr) << info.id;
+            if (stop == stops[0]) {
+                p.spotMeshes = false;
+                t0 = std::chrono::steady_clock::now();
+                const std::shared_ptr<const LensTable> plain = build(lens, p);
+                const double plainMs = msSince(t0);
+                ASSERT_NE(plain, nullptr) << info.id;
 
-            p.spotMeshes = true;
-            p.quality = LensTableQuality::Draft;
-            t0 = std::chrono::steady_clock::now();
-            const std::shared_ptr<const LensTable> draft = build(lens, p);
-            const double draftMs = msSince(t0);
-            ASSERT_NE(draft, nullptr) << info.id;
+                p.spotMeshes = true;
+                p.quality = LensTableQuality::Draft;
+                t0 = std::chrono::steady_clock::now();
+                const std::shared_ptr<const LensTable> draft = build(lens, p);
+                const double draftMs = msSince(t0);
+                ASSERT_NE(draft, nullptr) << info.id;
 
-            const size_t entries = 3 * table->uAxis().size() * table->rhoAxis().size();
-            const size_t draftEntries = 3 * draft->uAxis().size() * draft->rhoAxis().size();
-            std::printf("LensTraceCost lens=%s f=%.2f build_ms=%.1f build_nomesh_ms=%.1f mesh_bytes=%zu mesh_entries=%d entries=%zu "
-                        "draft_build_ms=%.1f draft_mesh_bytes=%zu draft_mesh_entries=%d draft_entries=%zu\n",
-                        name.c_str(), table->effectiveFNumber(), buildMs, plainMs, table->meshBytes(), table->meshEntries(), entries,
-                        draftMs, draft->meshBytes(), draft->meshEntries(), draftEntries);
+                const size_t entries = 3 * table->uAxis().size() * table->rhoAxis().size();
+                const size_t draftEntries = 3 * draft->uAxis().size() * draft->rhoAxis().size();
+                std::printf("LensTraceCost lens=%s f=%.2f build_ms=%.1f build_nomesh_ms=%.1f mesh_bytes=%zu mesh_entries=%d entries=%zu "
+                            "draft_build_ms=%.1f draft_mesh_bytes=%zu draft_mesh_entries=%d draft_entries=%zu\n",
+                            name.c_str(), table->effectiveFNumber(), buildMs, plainMs, table->meshBytes(), table->meshEntries(), entries,
+                            draftMs, draft->meshBytes(), draft->meshEntries(), draftEntries);
+            }
 
             struct Job {
                 double rho, u;

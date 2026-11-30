@@ -31,6 +31,12 @@ Make MoonRay's deep output true deep in our MoonRay fork. Upstream MoonRay recor
   - verify: batch and Arras renders of a fog box behind a 50% presence card give segments with zback > z, flattened RMSE ≤ 1e-3, and batch and progressive counts that agree within noise.
   - size: L
 
+- [ ] M460.P1.T3 — Deep Z Tolerance sent by Natron
+  - files: `Engine/Nodes/Scene/MoonRaySettings.cpp`, the hdMoonray scene-variable pass-through if needed (fork), `Tests/Scene/USDRenderMoonRay_Test.cpp`, `Engine/Nodes/Scene/docs/USDRenderSettings.md`
+  - approach: a `deepZTolerance` "Deep Z Tolerance" setting on the MoonRay render settings with a smaller default than MoonRay's scene variable (pick it from the variants/fog probe so overlapping presence layers aren't merged), sent as the `deep_z_tolerance` scene variable; MoonRay's own default stays untouched in the fork (user, 2026-11-30).
+  - verify: a ctest asserts the setting reaches the render's scene variables; the fog probe's presence-layer count is unchanged at the new default.
+  - size: M
+
 **Verification gate:** `variants.sh` and the fog probe pass on the published image; existing MoonRay ctest (`ctest -R MoonRay`) green on that image.
 
 ## Decisions
@@ -42,3 +48,4 @@ Make MoonRay's deep output true deep in our MoonRay fork. Upstream MoonRay recor
 - 2026-11-24 — T2 follow-ups (PM, consultant): progressive volume deep averages each pass into the stored per-pixel list weighted by sample count in transmittance space (using the pass's own per-pixel count for the vacuum term), no raw-input retention; MIN/MAX deep channels are written premultiplied by alpha in the Natron output and stay out of the flatten RMSE; a ray crossing a volume in pieces is one pixel sample (per-segment origin); a ray that passes presence then misses leaves no deep sample, as upstream. MIN/MAX in opaque deep output now come out min/max instead of a weighted average of ±inf starting values — beauty and every other channel unchanged.
 - 2026-11-24 — T2 forks pushed: moonray natron/m460-deep-aovs b395e85; openmoonray natron/m460-deep-aovs-v2 a8cf5f8 = main's pin ee4955e with moonray bumped (keeps M494's hdMoonray). Pinned in the lane after merging main. M345 - VDB Rendering Fixes restacks hdMoonray on openmoonray natron/m345-volumes-v2 (55a3a69): whichever merges second rebuilds the openmoonray commit with both gitlinks. Next: gate, then the spike variants and flat-AOV parity on the published image.
 - 2026-11-27 (PM) — MoonRay pin is openmoonray natron/m460-deep-m496 = a5d246c08e (the deep patch a8cf5f8 merged with main's d169038bc95a: arras orphaned-process fix, hdMoonray Waiting for engine). It does not contain F1's natron/f1-volumes-m496 (bf947d3ef4, M345's volume fixes): whichever of F1 and F24 reaches main second must merge the other's openmoonray line, with a real hdMoonray merge first. variants.sh lives on spike/m255-delegate-output (spike/m255/moonray/); no fog-probe script exists yet.
+- 2026-11-30 (user) — Confirms the T2 defaults: each presence layer's deep sample keeps its own surface's min/max/closest values; fog behind a 50% presence card keeps its own segments (not clipped); progressive volume deep merges across passes by depth. The deep Z tolerance default is lowered by Natron sending the value (new T3), not by changing MoonRay's default in the fork.

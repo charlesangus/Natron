@@ -832,7 +832,6 @@ future core work has solid ground to build on.
 
 - **M362 - Geometry Operators II (planner, 2026-11-22):** five questions in the milestone file's `## Open questions`: Boolean core (in-house vs libigl+CGAL vs Manifold), the source of authoritative defaults, Attribute Create's local variables / info block, kernel `d@` dicts, and where repeated knob blocks live.
 
-- **M460 - MoonRay True Deep Patch (2026-11-22):** P2.T1 (deep AOVs and volumes behind presence) needs decisions: how min/max/closest-filtered AOVs split per presence layer; whether a 50% presence card clips the fog behind it; how volume deep segments accumulate across progressive passes. It also needs a MoonRay compile-and-render loop a no-build lane can't run. Separately, the intro's "lowers the deep Z tolerance default" has no task: MoonRay's scene-variable default, or Natron sending a smaller value?
 
 - **M518 - Save Prompt Key Shortcuts (2026-11-22):** T2's verify can't run as written: no caller raises a Yes/No question through Natron's own MessageBox (the auto-save prompt uses the stock dialog). The GUI check covers `&OK` on MessageBox and y/n on the stock question dialog instead.
 

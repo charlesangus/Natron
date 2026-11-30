@@ -1034,3 +1034,9 @@ New milestone, **Layered Read Breakout**: a script (menu action / Python) that t
 - from: bosley-executor
 
 New milestone, **MikkTSpace Normal Map Decoding**: Natron's renderer decodes tangent-space normal maps with a per-triangle frame (`Engine/Nodes/Scene/Utility/Kernels/PreviewSurface.slang:249-281`, called at `ShadeSurface.slang:533`), not vertex tangents in the MikkTSpace convention that M313 - USDBakeTextures Node bakes in (and that other tools use). A baked or imported tangent-space map can seam on smooth meshes with skewed UVs in Natron's own renders. Switch the decoder (CPU and GPU kernels, and the Storm/delegate paths if they differ) to per-vertex MikkTSpace tangents (M313 vendors mikktspace into `libs/mikktspace`). Acceptance: a MikkTSpace map baked from a smooth sphere renders seam-free and matches a reference render in another delegate.
+
+### 2026-11-30 — change-request — Knob::setValueAtTime must not crash on a null newKey (from M603)
+- refs: M603
+- from: bosley-executor
+
+`Knob<T>::setValueAtTime(time, value, view, dimension, reason, KeyFrame* newKey)` only `assert(newKey)`s and then writes through it; debug builds define NDEBUG here, so a caller passing nullptr crashes in `makeKeyFrame`. M603 - Combined Transform Handle hit it twice (scene knob and camera knob setters, fixed locally). Make the parameter optional (write through a local KeyFrame when null), audit the other callers of the six-argument overload, and add a ctest. Small, engine-wide robustness fix.

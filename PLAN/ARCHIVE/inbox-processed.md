@@ -1052,3 +1052,9 @@ A UsdPreviewSurface whose `ior` input is connected (e.g. primvar-driven) is stil
 - from: bosley-executor
 
 M266 - Expression Namespace Spike chose **referenced-names-only** by its rule (uncached shim 1655 ns vs 375 ns per evaluation at N=5000; all six semantics checks pass for every form; table in M266's Decisions). Apply to M263 - Expression Interpreter Overhead: keep M263.P2.T3 (emit the sibling line only for identifiers the expression uses); strike M263.P2.T1 and M263.P2.T2 (native resolver as namespace) with the reason "M266: uncached shim 4.4× slower than referenced-names at N=5000; the native resolver waits for M265 - Native Expression Evaluator". Note the cached shim was within ~130 ns at N=5000, in case the user wants the rule revisited.
+
+### 2026-11-30 — change-request — Connector goldens for geometry kinds and the rendering-colour edge
+- refs: M351
+- from: bosley-executor (Codex review r1 on PR #421, deferred)
+
+Tests/gui/graph_connector_goldens.py now has a `kind_geometry` case (GeoPrimitive → GeoSubdivide) but no recorded golden yet (record it in the published image with --record-goldens and commit it). The rendering-colour edge state is still uncovered: holding it still for a comparison needs a small C++ test hook on Edge/NodeGui. Small follow-up under F2 - Native Shader Networks or E9.

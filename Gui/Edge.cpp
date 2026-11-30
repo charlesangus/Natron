@@ -146,13 +146,12 @@ struct EdgePrivate
     // stub laid out in the Nub style and not being dragged.
     QRectF nubRect;
     // A Dot's output in the Nub style is a ring around its disk instead, drawn only while hovered.
-    // ringRect is the circle the ring's stroke is centred on; null when there is no ring. A press
-    // pulls a new pipe from outside the disk (dotRadius) out to ringReach from the centre, which is
-    // also the ring's shape, so the hover highlight and the press always agree.
+    // ringRect is the circle the ring's stroke is centred on; null when there is no ring. ringHit is
+    // where a press pulls a new pipe, which is also the ring's shape and the gap left out of its
+    // stroke, so the drawing, the hover highlight and the press always agree.
     QRectF ringRect;
-    double dotRadius;
+    DotRingGeometry ringHit;
     double ringStrokeWidth;
-    double ringReach;
 
     EdgePrivate(Edge* publicInterface,
                 int inputNb,
@@ -185,9 +184,8 @@ struct EdgePrivate
         , middlePoint()
         , nubRect()
         , ringRect()
-        , dotRadius(0.)
+        , ringHit()
         , ringStrokeWidth(0.)
-        , ringReach(0.)
     {
     }
 
@@ -614,12 +612,12 @@ Edge::initLineNow()
     QPointF dst;
     QRectF nubRect;
     QRectF ringRect;
-    double dotRadius = 0.;
+    DotRingGeometry ringHit;
     double ringStrokeWidth = 0.;
-    double ringReach = 0.;
 
     const bool nubStyle = appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub;
     const bool sourceIsDot = dynamic_cast<DotGui*>(source.get()) != 0;
+    const bool dotRing = nubStyle && sourceIsDot && (appPTR->getCurrentSettings()->getDotOutputHandle() == Settings::eDotOutputHandleRing);
     // In the Nub style a node's pipes all leave from the nub's centre, the middle of its bottom
     // edge. A Dot's pipes leave from its centre in any direction, as in the other styles.
     const bool fromNub = source && nubStyle && !sourceIsDot;
@@ -629,7 +627,7 @@ Edge::initLineNow()
         dst = destBBOX.center();
     } else if (source && !dest) {
         const double stubLength = TO_DPIY(appPTR->getCurrentSettings()->getOutputStubLength());
-        if (nubStyle && sourceIsDot) {
+        if (dotRing) {
             // Zoomed out, the gap and the stroke keep their size at zoom 1 in viewport pixels, and
             // the reach past the ring is the pipes' grab radius, so the ring stays visible and
             // grabbable however small the disk gets. The graph re-lays the ring when its zoom
@@ -637,15 +635,22 @@ Edge::initLineNow()
             NodeGraph* graph = source->getDagGui();
             const double zoom = graph ? std::abs(graph->transform().m11()) : 1.;
             const double perPixel = (zoom > 0.) ? std::max(1., 1. / zoom) : 1.;
-            dotRadius = sourceBBOX.width() / 2.;
-            ringStrokeWidth = pen().widthF() * perPixel;
-            const double ringRadius = dotRadius + TO_DPIX(DOT_RING_GAP) * sc * perPixel + ringStrokeWidth / 2.;
-            const double grabRadius = std::max(grabRadiusPixels(false) / ((zoom > 0.) ? zoom : 1.), arrowheadWidthPixels() / 2.);
-            ringReach = ringRadius + ringStrokeWidth / 2. + grabRadius;
             const QPointF centre = sourceBBOX.center();
+            ringHit.centre = centre;
+            ringHit.innerRadius = sourceBBOX.width() / 2.;
+            ringStrokeWidth = pen().widthF() * perPixel;
+            const double ringRadius = ringHit.innerRadius + TO_DPIX(DOT_RING_GAP) * sc * perPixel + ringStrokeWidth / 2.;
+            const double grabRadius = std::max(grabRadiusPixels(false) / ((zoom > 0.) ? zoom : 1.), arrowheadWidthPixels() / 2.);
+            ringHit.outerRadius = ringRadius + ringStrokeWidth / 2. + grabRadius;
+            // The Dot's input pipe re-lays this ring whenever it is laid out itself (see the end
+            // of this function), so the gap follows the input as it moves.
+            Edge* input = source->getInputArrow(0);
+            if (input && (input != this) && input->hasSource()) {
+                ringHit.hasGap = dotRingGapAngle(centre, mapFromItem(input, input->line().p2()), &ringHit.gapAngle);
+            }
             ringRect = QRectF(centre.x() - ringRadius, centre.y() - ringRadius, 2. * ringRadius, 2. * ringRadius);
             dst = centre;
-        } else if (nubStyle) {
+        } else if (nubStyle && !sourceIsDot) {
             const double radius = stubLength * OUTPUT_NUB_RADIUS_PER_STUB_LENGTH;
             nubRect = QRectF(bottomCentre.x() - radius, bottomCentre.y() - radius, 2. * radius, 2. * radius);
             dst = bottomCentre + QPointF(0., radius);
@@ -817,13 +822,21 @@ Edge::initLineNow()
     _imp->arrowHead.clear();
     _imp->nubRect = nubRect;
     _imp->ringRect = ringRect;
-    _imp->dotRadius = dotRadius;
+    _imp->ringHit = ringHit;
     _imp->ringStrokeWidth = ringStrokeWidth;
-    _imp->ringReach = ringReach;
     if (nubRect.isNull() && ringRect.isNull()) {
         layArrowHead(arrowIntersect, a, pen().widthF(), sc, &_imp->arrowHead);
     }
     reportGeometryToGraph(this);
+
+    if (!_imp->isOutputEdge && (_imp->inputNb == 0) && dynamic_cast<DotGui*>(dest.get())) {
+        // Laid out now rather than through initLine(): a node refresh batch may be flushing this
+        // edge, and the ring's gap must face where this pipe now arrives from.
+        Edge* output = dest->getOutputArrow();
+        if (output && output->isDotRing()) {
+            output->initLineNow();
+        }
+    }
 } // initLine
 
 // The line's rect grown by the pen width, which holds the line stroked with any cap or join. Item
@@ -856,8 +869,8 @@ Edge::boundingRect() const
     }
     if (!_imp->ringRect.isNull()) {
         // The ring's hit area, which holds its stroke, padded a pixel for antialiasing.
-        const QPointF c = _imp->ringRect.center();
-        const double r = _imp->ringReach + 1.;
+        const QPointF c = _imp->ringHit.centre;
+        const double r = _imp->ringHit.outerRadius + 1.;
         rect = rect.united(QRectF(c.x() - r, c.y() - r, 2. * r, 2. * r));
     }
 
@@ -876,16 +889,98 @@ nubPath(const QRectF& circle)
     return path;
 }
 
-// The annulus between two circles about centre, under the default odd-even fill.
-static QPainterPath
-annulusPath(const QPointF& centre,
-            double innerRadius,
-            double outerRadius)
+bool
+dotRingGapAngle(const QPointF& centre,
+                const QPointF& inputSource,
+                double* gapAngle)
+{
+    const QPointF d = inputSource - centre;
+    if ((d.x() == 0.) && (d.y() == 0.)) {
+        return false;
+    }
+    *gapAngle = std::atan2(d.y(), d.x());
+
+    return true;
+}
+
+bool
+isPointInDotRingHitArea(const DotRingGeometry& ring,
+                        const QPointF& point)
+{
+    const QPointF d = point - ring.centre;
+    const double r = std::sqrt(d.x() * d.x() + d.y() * d.y());
+    if ((r <= ring.innerRadius) || (r > ring.outerRadius)) {
+        return false;
+    }
+    if (!ring.hasGap) {
+        return true;
+    }
+    const double fromGap = std::remainder(std::atan2(d.y(), d.x()) - ring.gapAngle, 2. * M_PI);
+
+    return std::abs(fromGap) >= M_PI * kDotRingGapFraction;
+}
+
+// QPainterPath measures arcs in degrees counter-clockwise on screen, from +x towards -y.
+static void
+dotRingArcDegrees(const DotRingGeometry& ring,
+                  double* start,
+                  double* span)
+{
+    if (!ring.hasGap) {
+        *start = 0.;
+        *span = 360.;
+
+        return;
+    }
+    const double halfGap = 180. * kDotRingGapFraction;
+    *start = -ring.gapAngle * 180. / M_PI + halfGap;
+    *span = 360. - 2. * halfGap;
+}
+
+static QRectF
+circleRect(const QPointF& centre,
+           double radius)
+{
+    return QRectF(centre.x() - radius, centre.y() - radius, 2. * radius, 2. * radius);
+}
+
+QPainterPath
+dotRingHitPath(const DotRingGeometry& ring)
 {
     QPainterPath path;
 
-    path.addEllipse(centre, outerRadius, outerRadius);
-    path.addEllipse(centre, innerRadius, innerRadius);
+    if (!ring.hasGap) {
+        // The annulus, under the default odd-even fill.
+        path.addEllipse(ring.centre, ring.outerRadius, ring.outerRadius);
+        path.addEllipse(ring.centre, ring.innerRadius, ring.innerRadius);
+
+        return path;
+    }
+    double start, span;
+    dotRingArcDegrees(ring, &start, &span);
+    const QRectF outer = circleRect(ring.centre, ring.outerRadius);
+    path.arcMoveTo(outer, start);
+    path.arcTo(outer, start, span);
+    path.arcTo(circleRect(ring.centre, ring.innerRadius), start + span, -span);
+    path.closeSubpath();
+
+    return path;
+}
+
+QPainterPath
+dotRingArcPath(const DotRingGeometry& ring,
+               double radius)
+{
+    QPainterPath path;
+    double start, span;
+
+    dotRingArcDegrees(ring, &start, &span);
+    const QRectF rect = circleRect(ring.centre, radius);
+    path.arcMoveTo(rect, start);
+    path.arcTo(rect, start, span);
+    if (!ring.hasGap) {
+        path.closeSubpath();
+    }
 
     return path;
 }
@@ -907,7 +1002,7 @@ Edge::shape() const
         path.addPath(nubPath(_imp->nubRect));
     }
     if (!_imp->ringRect.isNull()) {
-        path.addPath(annulusPath(_imp->ringRect.center(), _imp->dotRadius, _imp->ringReach));
+        path.addPath(dotRingHitPath(_imp->ringHit));
     }
 
     return path;
@@ -982,9 +1077,7 @@ bool
 Edge::isScenePointOnNub(const QPointF& scenePoint) const
 {
     if (!_imp->ringRect.isNull()) {
-        const double d = QLineF(_imp->ringRect.center(), mapFromScene(scenePoint)).length();
-
-        return (d > _imp->dotRadius) && (d <= _imp->ringReach);
+        return isPointInDotRingHitArea(_imp->ringHit, mapFromScene(scenePoint));
     }
 
     return !_imp->nubRect.isNull() && nubPath(_imp->nubRect).contains(mapFromScene(scenePoint));
@@ -1003,13 +1096,13 @@ Edge::isDotRing() const
 }
 
 bool
-Edge::getDotRingStroke(QRectF* circle,
+Edge::getDotRingStroke(QPainterPath* centreLine,
                        double* strokeWidth) const
 {
     if (_imp->ringRect.isNull()) {
         return false;
     }
-    *circle = _imp->ringRect;
+    *centreLine = dotRingArcPath(_imp->ringHit, _imp->ringRect.width() / 2.);
     *strokeWidth = _imp->ringStrokeWidth;
 
     return true;
@@ -1272,9 +1365,10 @@ Edge::paint(QPainter* painter,
     if (!_imp->ringRect.isNull()) {
         // Shown only while a press would pull a pipe from the Dot, so always in the hover colour.
         if (_imp->hoverHighlight) {
-            painter->setPen(QPen(color, _imp->ringStrokeWidth));
+            // Flat caps end the stroke where the gap's hit test does.
+            painter->setPen(QPen(color, _imp->ringStrokeWidth, Qt::SolidLine, Qt::FlatCap));
             painter->setBrush(Qt::NoBrush);
-            painter->drawEllipse(_imp->ringRect);
+            painter->drawPath(dotRingArcPath(_imp->ringHit, _imp->ringRect.width() / 2.));
         }
 
         return;

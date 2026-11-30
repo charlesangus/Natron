@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
+
 #include <gtest/gtest.h>
 
 #include "Gui/Edge.h"
@@ -43,6 +45,36 @@ makeCandidate(const QPointF& p1,
     candidate.isDangling = isDangling;
 
     return candidate;
+}
+
+DotRingGeometry
+makeRing(bool hasGap,
+         double gapAngle)
+{
+    DotRingGeometry ring;
+
+    ring.centre = QPointF(100., 100.);
+    ring.innerRadius = 7.5;
+    ring.outerRadius = 35.;
+    ring.hasGap = hasGap;
+    ring.gapAngle = gapAngle;
+
+    return ring;
+}
+
+// The point radius from the ring's centre in the direction angle (radians, y down).
+QPointF
+ringPoint(const DotRingGeometry& ring,
+          double angle,
+          double radius)
+{
+    return ring.centre + QPointF(std::cos(angle), std::sin(angle)) * radius;
+}
+
+double
+degrees(double d)
+{
+    return d * M_PI / 180.;
 }
 } // anonymous namespace
 
@@ -201,4 +233,99 @@ TEST(EdgeNearbyGrab, NoCandidatesReturnsNone)
     std::vector<EdgeNearbyCandidate> candidates;
 
     EXPECT_EQ(-1, pickNearestEdgeCandidate(QPointF(5, 0), candidates, 20., 20.));
+}
+
+TEST(EdgeNearbyGrab, ADotRingGapFacesItsInputSource)
+{
+    double angle = 0.;
+
+    ASSERT_TRUE(dotRingGapAngle(QPointF(100., 100.), QPointF(100., 0.), &angle));
+    EXPECT_NEAR(-M_PI / 2., angle, 1e-12);
+    ASSERT_TRUE(dotRingGapAngle(QPointF(100., 100.), QPointF(300., 100.), &angle));
+    EXPECT_NEAR(0., angle, 1e-12);
+    EXPECT_FALSE(dotRingGapAngle(QPointF(100., 100.), QPointF(100., 100.), &angle));
+}
+
+TEST(EdgeNearbyGrab, ADotRingWithoutAGapIsAWholeAnnulus)
+{
+    const DotRingGeometry ring = makeRing(false, 0.);
+
+    for (int i = 0; i < 16; ++i) {
+        const double a = degrees(22.5 * i);
+        EXPECT_TRUE(isPointInDotRingHitArea(ring, ringPoint(ring, a, 20.))) << "direction " << 22.5 * i;
+        EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, a, 5.))) << "on the disk, direction " << 22.5 * i;
+        EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, a, 40.))) << "past the reach, direction " << 22.5 * i;
+    }
+}
+
+TEST(EdgeNearbyGrab, ADotRingGapLeavesThirtyPercentOfTheCircleOpenAroundTheInput)
+{
+    const double up = -M_PI / 2.;
+    const DotRingGeometry ring = makeRing(true, up);
+    const double halfGapDegrees = 180. * kDotRingGapFraction;
+
+    EXPECT_DOUBLE_EQ(54., halfGapDegrees);
+    EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, up, 20.)));
+    EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, up + degrees(halfGapDegrees - 2.), 20.)));
+    EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, up - degrees(halfGapDegrees - 2.), 20.)));
+    EXPECT_TRUE(isPointInDotRingHitArea(ring, ringPoint(ring, up + degrees(halfGapDegrees + 2.), 20.)));
+    EXPECT_TRUE(isPointInDotRingHitArea(ring, ringPoint(ring, up - degrees(halfGapDegrees + 2.), 20.)));
+    EXPECT_TRUE(isPointInDotRingHitArea(ring, ringPoint(ring, -up, 20.)));
+    EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, -up, 5.)));
+}
+
+TEST(EdgeNearbyGrab, ADotRingGapWrapsAcrossTheAngleSeam)
+{
+    const DotRingGeometry ring = makeRing(true, M_PI);
+
+    EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, degrees(170.), 20.)));
+    EXPECT_FALSE(isPointInDotRingHitArea(ring, ringPoint(ring, degrees(-170.), 20.)));
+    EXPECT_TRUE(isPointInDotRingHitArea(ring, ringPoint(ring, 0., 20.)));
+}
+
+TEST(EdgeNearbyGrab, ADotRingHitPathMatchesItsHitTest)
+{
+    const double gaps[] = { degrees(-90.), degrees(30.), degrees(180.) };
+
+    for (int g = -1; g < 3; ++g) {
+        const DotRingGeometry ring = makeRing(g >= 0, (g >= 0) ? gaps[g] : 0.);
+        const QPainterPath path = dotRingHitPath(ring);
+        for (double x = 60.; x <= 140.; x += 1.5) {
+            for (double y = 60.; y <= 140.; y += 1.5) {
+                const QPointF p(x, y);
+                const QPointF d = p - ring.centre;
+                const double r = std::sqrt(d.x() * d.x() + d.y() * d.y());
+                // The path's arcs are flattened to curves, so points right on a border can differ.
+                if ((std::abs(r - ring.innerRadius) < 1.) || (std::abs(r - ring.outerRadius) < 1.)) {
+                    continue;
+                }
+                if (ring.hasGap) {
+                    const double fromGap = std::abs(std::remainder(std::atan2(d.y(), d.x()) - ring.gapAngle, 2. * M_PI));
+                    if (std::abs(fromGap - M_PI * kDotRingGapFraction) * r < 1.) {
+                        continue;
+                    }
+                }
+                EXPECT_EQ(isPointInDotRingHitArea(ring, p), path.contains(p)) << "gap " << g << " at " << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST(EdgeNearbyGrab, ADotRingArcStopsAtItsGap)
+{
+    const double up = -M_PI / 2.;
+    const double radius = 13.;
+    const DotRingGeometry ring = makeRing(true, up);
+    const QPainterPath arc = dotRingArcPath(ring, radius);
+
+    EXPECT_NEAR(2. * M_PI * radius * (1. - kDotRingGapFraction), arc.length(), 0.05);
+    for (int i = 0; i <= 100; ++i) {
+        const QPointF d = arc.pointAtPercent(i / 100.) - ring.centre;
+        const double fromGap = std::abs(std::remainder(std::atan2(d.y(), d.x()) - up, 2. * M_PI));
+        EXPECT_GE(fromGap, M_PI * kDotRingGapFraction - 1e-3) << "point " << i;
+        EXPECT_NEAR(radius, std::sqrt(d.x() * d.x() + d.y() * d.y()), 0.05) << "point " << i;
+    }
+
+    const QPainterPath circle = dotRingArcPath(makeRing(false, 0.), radius);
+    EXPECT_NEAR(2. * M_PI * radius, circle.length(), 0.05);
 }

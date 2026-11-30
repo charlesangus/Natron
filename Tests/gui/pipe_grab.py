@@ -8,7 +8,10 @@ default), which is grabbed to drag a connection like the stub; on a node that al
 the nub adds a connection and leaves the existing one. In the Nub style every pipe a node feeds
 leaves from the nub's centre. A Dot has no nub: hovering it shows a ring around its disk, a drag
 from the ring pulls a new pipe and a drag from the disk moves the Dot, whose pipes leave from its
-centre and are drawn under the ring. Selecting a Dot leaves its pipes in their normal colour, and a
+centre and are drawn under the ring. The ring is open over 30% of the circle facing the Dot's input
+pipe, where a press picks the input pipe up; the opening follows the input as it moves. With the
+Dot Output Handle preference at Dangling Arrow, a Dot has no ring but an output arrow hanging under
+it, always shown, and a drag from it pulls a new pipe. Selecting a Dot leaves its pipes in their normal colour, and a
 press on the arrowhead of a Dot's input grabs it, selected or not, to re-route or disconnect it.
 With no button down, the pipe a click would pick up is highlighted.
 
@@ -20,7 +23,9 @@ preference at its default: a Blur feeding two others through its nub, their unco
 nubs and the pipes' arrow heads), pipe-grab-nub-hover.png (a connected output's nub highlighted
 under the cursor), pipe-grab-hover.png (a dangling input highlighted under the cursor),
 pipe-grab-dot.png and pipe-grab-dot-ring.png (a Dot without and with the pointer on it),
-pipe-grab-dot-selected.png (a selected Dot, its pipes in their normal colour).
+pipe-grab-dot-selected.png (a selected Dot, its pipes in their normal colour),
+pipe-grab-dot-ring-gap.png (a Dot's hovered ring, open towards its input),
+pipe-grab-dot-dangling-arrow.png (a Dot with the Dangling Arrow handle).
 """
 import os
 import sys
@@ -38,10 +43,16 @@ DEFAULTS = {"pipeWidth": 4, "disconnectedArrowLength": 35, "outputStubLength": 2
             "arrowheadWidth": 5.5, "arrowheadLength": 5}
 LABELS = {"pipeWidth": "Pipe Width", "disconnectedArrowLength": "Disconnected Arrow Length",
           "outputStubLength": "Output Stub Length", "outputStyle": "Output Style",
-          "arrowheadWidth": "Arrowhead Width", "arrowheadLength": "Arrowhead Length"}
+          "arrowheadWidth": "Arrowhead Width", "arrowheadLength": "Arrowhead Length",
+          "dotOutputHandle": "Dot Output Handle"}
 OUTPUT_STYLE_ARROW = 0
 OUTPUT_STYLE_NUB = 1
 OUTPUT_STYLE_IDS = ["arrow", "nub"]
+DOT_HANDLE_RING = 0
+DOT_HANDLE_DANGLING_ARROW = 1
+DOT_HANDLE_IDS = ["ring", "danglingArrow"]
+# Edge.h kDotRingGapFraction: the ring is open over this much of the circle, centred on the input.
+DOT_RING_GAP_FRACTION = 0.3
 # Edge.cpp: the nub's radius is 0.6 of the Output Stub Length.
 NUB_RADIUS = 0.6 * DEFAULTS["outputStubLength"]
 GRAB_RADIUS_DEFAULT = 16.0
@@ -65,6 +76,7 @@ DRAG_OFFSET = (-120, 0)
 
 try:
     import faulthandler
+    import math
 
     import NatronEngine
     from PySide6.QtCore import QEvent, QPointF, Qt
@@ -351,6 +363,34 @@ try:
         to_outline = DOT_DIAMETER / 2.0 / max(abs(ux), abs(uy))
         return on_head((centre_end[0] + ux * to_outline, centre_end[1] + uy * to_outline), free_end, along)
 
+    def polar(c, angle, radius):
+        """The scene point radius from c in the direction angle (radians from +x towards +y, which
+        points down the graph)."""
+        return (c[0] + math.cos(angle) * radius, c[1] + math.sin(angle) * radius)
+
+    def dot_input_hovered(dot):
+        found = dot_input_pipe(dot)
+        return None if found is None else bool(found[0].data(HOVER_DATA_KEY))
+
+    def dot_dangling_arrow(dot):
+        """The output arrow hanging under a Dot with the Dangling Arrow handle, as (item, free end), or
+        None. It runs from the Dot's centre straight down to Output Stub Length below the disk."""
+        c = dot_centre(dot)
+        free = (c[0], c[1] + DOT_DIAMETER / 2.0 + DEFAULTS["outputStubLength"])
+        graph = root_graph()
+        for it in (list(graph.items()) if graph is not None else []):
+            try:
+                if it.type() != LINE_ITEM_TYPE or not it.isVisible():
+                    continue
+                line = it.line()
+                p1 = it.mapToScene(line.p1())
+                p2 = it.mapToScene(line.p2())
+                if near((p1.x(), p1.y()), free) and near((p2.x(), p2.y()), c):
+                    return (it, (p1.x(), p1.y()))
+            except RuntimeError:
+                continue
+        return None
+
     def ring_hovered(dot):
         ring = dot_ring(dot)
         return None if ring is None else bool(ring.data(HOVER_DATA_KEY))
@@ -462,6 +502,15 @@ try:
         options = [str(o) for o in style.getOptions()]
         check(options == OUTPUT_STYLE_IDS, "the output styles are %r (got %r)" % (OUTPUT_STYLE_IDS, options))
         set_pref("outputStyle", OUTPUT_STYLE_NUB)
+        handle = settings.getParam("dotOutputHandle")
+        require(handle is not None, "Preferences have a parameter named dotOutputHandle")
+        check(handle.getDefaultValue() == DOT_HANDLE_RING, "dotOutputHandle defaults to Ring (got %r)" % handle.getDefaultValue())
+        check(handle.getLabel() == LABELS["dotOutputHandle"], "dotOutputHandle is labelled %r (got %r)"
+              % (LABELS["dotOutputHandle"], handle.getLabel()))
+        options = [str(o) for o in handle.getOptions()]
+        check(options == DOT_HANDLE_IDS, "the Dot output handles are %r (got %r)" % (DOT_HANDLE_IDS, options))
+        handle = None
+        set_pref("dotOutputHandle", DOT_HANDLE_RING)
 
         lone = create("Blur", 0, 0)
         src = create("Constant", 300, -200)
@@ -897,6 +946,80 @@ try:
         app.clearSelection()
         yield ("sleep", SETTLE_MS)
 
+        gt.section("dot-ring-gap")
+        root_graph().centerOn(dc[0], dc[1])
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        up = -math.pi / 2.0
+        half_gap = math.pi * DOT_RING_GAP_FRACTION
+        # Inside the gap, beside the input pipe within its grab radius but off its arrowhead, and far
+        # from the Dot's pipe into the Blur on its right: without the gap the ring would win here.
+        in_gap = polar(dc, up + math.radians(30.0), 22.0)
+        found = dot_input_pipe(dot)
+        require(found is not None, "the Dot's input pipe is shown")
+        _, in_dst, in_src = found
+        found = None
+        report("NOTE gap press %.1f px from the input pipe, %.1f px from the Dot's centre"
+               % (dist_to_segment(in_gap, in_dst, in_src), 22.0))
+        check(dist_to_segment(in_gap, in_dst, in_src) < GRAB_RADIUS_DEFAULT, "the gap press is within the input pipe's grab radius")
+        check(dist_to_segment(in_gap, dc, centre(right)) > GRAB_RADIUS_DEFAULT,
+              "the gap press is beyond the grab radius of the Dot's pipe into the Blur")
+        send_mouse(QEvent.MouseMove, to_view(in_gap), Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        check(ring_hovered(dot) is False, "the ring is not hit in the gap facing the Dot's input")
+        check(dot_input_hovered(dot) is True, "the Dot's input pipe is highlighted with the pointer in the ring's gap")
+        opposite = polar(dc, -up, DOT_DIAMETER / 2.0 + DOT_RING_GAP + DEFAULTS["pipeWidth"] / 2.0 + 2.0)
+        send_mouse(QEvent.MouseMove, to_view(opposite), Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        check(ring_hovered(dot) is True, "the ring is hit opposite the Dot's input")
+        shoot("pipe-grab-dot-ring-gap.png")
+        gap_target = create("Blur", dc[0] + 300.0, dc[1] - 120.0)
+        app.clearSelection()
+        require(gap_target.getInput(0) is None, "the Blur up and right of the Dot starts unconnected")
+        yield ("sleep", SETTLE_MS)
+        before = dot.getPosition()
+        drag_between(to_view(in_gap), to_view(centre(gap_target)))
+        yield ("sleep", SETTLE_MS)
+        fed = dot.getInput(0)
+        check(fed is not None and fed.getScriptName() == gap_target.getScriptName(),
+              "a drag from the ring's gap re-routes the Dot's input (input %r)" % (fed.getScriptName() if fed else None))
+        check(gap_target.getInput(0) is None, "the drag from the gap pulled no new pipe from the Dot")
+        check(dot.getPosition() == before, "the drag from the gap left the Dot in place")
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        found = dot_input_pipe(dot)
+        require(found is not None, "the Dot's re-routed input pipe is shown")
+        tc = found[2]
+        found = None
+        towards = math.atan2(tc[1] - dc[1], tc[0] - dc[0])
+        send_mouse(QEvent.MouseMove, to_view(polar(dc, up, 22.0)), Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        check(ring_hovered(dot) is True, "with the input moved away from above the Dot, the ring is hit above it again")
+        send_mouse(QEvent.MouseMove, to_view(polar(dc, towards + half_gap / 2.0, 22.0)), Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        check(ring_hovered(dot) is False, "the ring's gap has moved to face the re-routed input")
+        dot.disconnectInput(0)
+        dot.connectInput(0, upper)
+        opposite_target = create("Blur", dc[0] + 300.0, dc[1] + 200.0)
+        app.clearSelection()
+        require(opposite_target.getInput(0) is None, "the Blur down and right of the Dot starts unconnected")
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        opposite = polar(dc, -up, DOT_DIAMETER / 2.0 + DOT_RING_GAP + DEFAULTS["pipeWidth"] / 2.0 + 2.0)
+        drag_between(to_view(opposite), to_view(centre(opposite_target)))
+        yield ("sleep", SETTLE_MS)
+        fed = opposite_target.getInput(0)
+        check(fed is not None and fed.getScriptName() == dot.getScriptName(),
+              "a drag from the ring opposite the input pulls a new pipe from the Dot (input %r)"
+              % (fed.getScriptName() if fed else None))
+        fed = dot.getInput(0)
+        check(fed is not None and fed.getScriptName() == upper.getScriptName(),
+              "the drag opposite the input left the Dot's input alone (input %r)" % (fed.getScriptName() if fed else None))
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
+
         gt.section("dot-ring-zoomed-out")
         far = create("Blur", dc[0] - 250.0, dc[1] - 150.0)
         app.clearSelection()
@@ -1004,6 +1127,58 @@ try:
               "a drag from the unconnected Dot input's arrowhead onto a Blur connects it (input %r)"
               % (fed.getScriptName() if fed else None))
         app.clearSelection()
+
+        gt.section("dot-dangling-arrow")
+        set_pref("dotOutputHandle", DOT_HANDLE_DANGLING_ARROW)
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        root_graph().centerOn(dc[0], dc[1])
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        check(dot_ring(dot) is None, "with the Dangling Arrow handle the Dot has no ring")
+        found = dot_dangling_arrow(dot)
+        require(found is not None, "with the Dangling Arrow handle an arrow hangs under the Dot, the Dot feeding nodes or not")
+        item, free_end = found
+        head_w = item.boundingRect().width()
+        found = None
+        item = None
+        check(head_w >= ARROW_HEAD_WIDTH_DEFAULT,
+              "the Dot's dangling arrow has a head %g px across (bounds %g px)" % (ARROW_HEAD_WIDTH_DEFAULT, head_w))
+        on_ring_spot = polar(dc, math.pi, DOT_DIAMETER / 2.0 + DOT_RING_GAP + DEFAULTS["pipeWidth"] / 2.0 + 2.0)
+        send_mouse(QEvent.MouseMove, to_view(on_ring_spot), Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        check(dot_ring(dot) is None, "a pointer where the ring was shows no ring")
+        shoot("pipe-grab-dot-dangling-arrow.png")
+        arrow_target = create("Blur", dc[0] + 60.0, dc[1] + 180.0)
+        app.clearSelection()
+        require(arrow_target.getInput(0) is None, "the Blur under the Dot starts unconnected")
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        found = dot_dangling_arrow(dot)
+        require(found is not None, "the Dot's dangling arrow is still shown")
+        free_end = found[1]
+        found = None
+        press = (free_end[0], free_end[1] - 5.0)
+        before = dot.getPosition()
+        drag_between(to_view(press), to_view(centre(arrow_target)))
+        yield ("sleep", SETTLE_MS)
+        fed = arrow_target.getInput(0)
+        check(fed is not None and fed.getScriptName() == dot.getScriptName(),
+              "a drag from the Dot's dangling arrow onto a Blur connects the Dot to it (input %r)"
+              % (fed.getScriptName() if fed else None))
+        fed = right.getInput(0)
+        check(fed is not None and fed.getScriptName() == dot.getScriptName(),
+              "the Dot still feeds its first Blur after the arrow drag (input %r)" % (fed.getScriptName() if fed else None))
+        fed = dot.getInput(0)
+        check(fed is not None and fed.getScriptName() == upper.getScriptName(),
+              "the arrow drag left the Dot's own input alone (input %r)" % (fed.getScriptName() if fed else None))
+        check(dot.getPosition() == before, "the arrow drag left the Dot in place")
+        app.clearSelection()
+        set_pref("dotOutputHandle", DOT_HANDLE_RING)
+        yield ("sleep", SETTLE_MS)
+        check(dot_ring(dot) is not None, "switching back to the Ring handle gives the Dot its ring again")
+        check(dot_dangling_arrow(dot) is None, "switching back to the Ring handle removes the dangling arrow")
 
         for name, value in sorted(DEFAULTS.items()):
             set_pref(name, value)

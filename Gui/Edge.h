@@ -34,6 +34,7 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QGraphicsLineItem>
 #include <QLineF>
+#include <QPainterPath>
 #include <QPen>
 #include <QPointF>
 CLANG_DIAG_ON(deprecated)
@@ -86,20 +87,21 @@ public:
     bool isDangling() const;
 
     // Whether scenePoint is on the drawn output nub; false for every edge not drawn as one. For a
-    // Dot's ring (isDotRing()) it is whether scenePoint is outside the Dot's disk and within the
-    // ring's hit area, which is also its shape(): the ring's stroke and the pipes' grab radius
-    // past it, at the zoom the ring was last laid out for.
+    // Dot's ring (isDotRing()) it is whether scenePoint is in the ring's hit area, which is also its
+    // shape(): see isPointInDotRingHitArea(), at the zoom and input direction the ring was last laid
+    // out for.
     bool isScenePointOnNub(const QPointF& scenePoint) const;
 
     // Whether scenePoint is inside the arrowhead as laid out, drawn or not.
     bool isScenePointOnArrowhead(const QPointF& scenePoint) const;
 
-    // The output of a Dot in the Nub style: a ring around the disk, drawn only while hovered.
+    // The output of a Dot in the Nub style with the Ring handle: a ring around the disk, drawn only
+    // while hovered.
     bool isDotRing() const;
 
-    // The circle a Dot's ring stroke is centred on and the stroke's width, in item coordinates;
-    // false when this is not a Dot's ring.
-    bool getDotRingStroke(QRectF* circle, double* strokeWidth) const;
+    // The line a Dot's ring stroke follows, a circle or, with the gap facing its input, an arc, and
+    // the stroke's width, in item coordinates; false when this is not a Dot's ring.
+    bool getDotRingStroke(QPainterPath* centreLine, double* strokeWidth) const;
 
     // Re-reads the Pipe Width preference into the pen. The caller re-lays the line, whose arrow
     // head scales with the width.
@@ -236,6 +238,35 @@ int pickNearestEdgeCandidate(const QPointF& scenePos,
                              const std::vector<EdgeNearbyCandidate>& candidates,
                              double grabRadius,
                              double danglingGrabRadius);
+
+// The fraction of a Dot's ring left open around the direction its input pipe arrives from, so
+// that a press beside the Dot on that side picks the input pipe up instead of pulling a new one.
+constexpr double kDotRingGapFraction = 0.3;
+
+// Where a Dot's ring can be grabbed, in the coordinates of its edge: from the disk's edge
+// (innerRadius, exclusive) out to outerRadius about centre, less the gap when hasGap is set.
+// gapAngle is the gap's middle, in radians from the +x axis towards +y (the graph's y points down).
+struct DotRingGeometry {
+    QPointF centre;
+    double innerRadius = 0.;
+    double outerRadius = 0.;
+    bool hasGap = false;
+    double gapAngle = 0.;
+};
+
+/**
+ * @brief The middle of a Dot ring's gap, facing inputSource (the far end of the Dot's input pipe)
+ * from the Dot's centre; false when the two points coincide and there is no direction to face.
+ **/
+bool dotRingGapAngle(const QPointF& centre, const QPointF& inputSource, double* gapAngle);
+
+bool isPointInDotRingHitArea(const DotRingGeometry& ring, const QPointF& point);
+
+// The hit area of isPointInDotRingHitArea() as a path, up to the curves' flattening.
+QPainterPath dotRingHitPath(const DotRingGeometry& ring);
+
+// The circle of the given radius about the ring's centre, less the ring's gap.
+QPainterPath dotRingArcPath(const DotRingGeometry& ring, double radius);
 
 /**
  * @brief An arrow in the graph representing an expression between 2 nodes or that one node is a clone of another.

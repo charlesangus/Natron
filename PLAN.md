@@ -731,6 +731,7 @@ future core work has solid ground to build on.
 | M671 | MikkTSpace Normal Map Decoding | todo | M313 |  | E19 |  | | [M671-mikktspace-normal-map-decoding.md](PLAN/MILESTONES/M671-mikktspace-normal-map-decoding.md) |
 | M672 | Null-Safe Knob Keyframe Setter | todo | - |  | E14 |  | | [M672-null-safe-knob-keyframe-setter.md](PLAN/MILESTONES/M672-null-safe-knob-keyframe-setter.md) |
 | M670 | Content-Fit Render Bounds | todo | M572 |  | E9 |  | | [M670-content-fit-render-bounds.md](PLAN/MILESTONES/M670-content-fit-render-bounds.md) |
+| M673 | Connected IOR In Delegates | todo | M650 |  | E9 |  | | [M673-connected-ior-in-delegates.md](PLAN/MILESTONES/M673-connected-ior-in-delegates.md) |
 
 # Epics
 

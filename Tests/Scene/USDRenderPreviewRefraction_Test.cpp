@@ -276,7 +276,6 @@ expectEmissionUndimmed(const std::vector<float>& glass,
     }
 }
 
-// base with input of the glass's surface set to value, as a node downstream would.
 ScenePayload
 withGlassInput(const ScenePayload& base,
                const char* input,
@@ -320,7 +319,6 @@ protected:
         return false;
     }
 
-    // text as name in the temporary directory, its path in *path. False after a gtest failure.
     bool writeScene(const char* name,
                     const std::string& text,
                     std::string* path)
@@ -341,8 +339,6 @@ protected:
         return true;
     }
 
-    // The fixture, or with glassInput authored on the glass, through renderer: its RGBA in *rgba.
-    // False after a gtest failure.
     bool render(const std::string& renderer,
                 const char* glassInput,
                 std::vector<float>* rgba,
@@ -363,8 +359,6 @@ protected:
         return renderScene(renderer, scene, rgba);
     }
 
-    // The fixture with the ball's doubleSided line removed, so the ball takes the schema's default,
-    // through renderer.
     bool renderBallNotDoubleSided(const std::string& renderer,
                                   std::vector<float>* rgba)
     {
@@ -388,8 +382,6 @@ protected:
         return writeScene("ball.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
-    // The fixture with each card turned half a turn about its own vertical axis: each covers the
-    // same region as before but faces away from the camera, and neither authors doubleSided.
     bool renderCardsFacingAway(const std::string& renderer,
                                std::vector<float>* rgba)
     {
@@ -410,8 +402,6 @@ protected:
         return writeScene("cards.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
-    // The fixture with the glass's opacity read from a constant primvar of the ball, of value
-    // opacity, through renderer.
     bool renderOpacityFromPrimvar(const std::string& renderer,
                                   const char* opacity,
                                   std::vector<float>* rgba)
@@ -487,7 +477,6 @@ protected:
         return true;
     }
 
-    // To $NATRON_GUI_TEST_OUT, else the working directory, named for the test.
     void dumpRendered() const
     {
         const ::testing::TestInfo* info = ::testing::UnitTest::GetInstance()->current_test_info();

@@ -44,6 +44,7 @@
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MaterialBakeMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/USDLayerMaterial.h"
@@ -61,19 +62,24 @@ namespace {
         const char* name;
         bool colour;
         // UsdPreviewSurface's own default for the input.
-        float fallback;
+        float fallback[3];
+        // The value comes from the mesh rather than its material, so the purpose bakes only when
+        // chosen by name. normal still reads its material's input, which the mesh's frame turns.
+        bool fromMesh;
     };
 
     const PurposeInfo kPurposes[] = {
-        { kMaterialBakePurposeDiffuseColor, true, 0.18f },
-        { "emissiveColor", true, 0.f },
-        { "specularColor", true, 0.f },
-        { "metallic", false, 0.f },
-        { "roughness", false, 0.5f },
-        { "clearcoat", false, 0.f },
-        { "clearcoatRoughness", false, 0.01f },
-        { "opacity", false, 1.f },
-        { "occlusion", false, 1.f },
+        { kMaterialBakePurposeDiffuseColor, true, { 0.18f, 0.18f, 0.18f }, false },
+        { "emissiveColor", true, { 0.f, 0.f, 0.f }, false },
+        { "specularColor", true, { 0.f, 0.f, 0.f }, false },
+        { "metallic", false, { 0.f, 0.f, 0.f }, false },
+        { "roughness", false, { 0.5f, 0.5f, 0.5f }, false },
+        { "clearcoat", false, { 0.f, 0.f, 0.f }, false },
+        { "clearcoatRoughness", false, { 0.01f, 0.01f, 0.01f }, false },
+        { "opacity", false, { 1.f, 1.f, 1.f }, false },
+        { "occlusion", false, { 1.f, 1.f, 1.f }, false },
+        { kMaterialBakePurposeAmbientOcclusion, false, { 1.f, 1.f, 1.f }, true },
+        { kMaterialBakePurposeNormal, true, { 0.f, 0.f, 1.f }, true },
     };
 
     const PurposeInfo*
@@ -778,7 +784,7 @@ namespace {
         {
             Source source;
             source.colour = info.colour;
-            source.constant = PXR_NS::GfVec4f(info.fallback, info.fallback, info.fallback, 1.f);
+            source.constant = PXR_NS::GfVec4f(info.fallback[0], info.fallback[1], info.fallback[2], 1.f);
             const Resolved resolved = resolveInput(surface.GetInput(PXR_NS::TfToken(info.name)), _time);
             if (!resolved.shader) {
                 PXR_NS::GfVec4f value;
@@ -1079,7 +1085,9 @@ namespace {
                 return;
             }
             const int depth = layerDepth(material);
-            for (const std::string& purpose : optionalPurposes()) {
+            std::vector<std::string> read = optionalPurposes();
+            read.push_back(kMaterialBakePurposeNormal);
+            for (const std::string& purpose : read) {
                 const PXR_NS::UsdShadeInput input = surface.GetInput(PXR_NS::TfToken(purpose));
                 bool painted = false;
                 for (int k = 1; !painted && (k <= depth); ++k) {
@@ -1133,7 +1141,7 @@ namespace {
                 }
                 Source source;
                 source.colour = info->colour;
-                source.constant = PXR_NS::GfVec4f(info->fallback, info->fallback, info->fallback, 1.f);
+                source.constant = PXR_NS::GfVec4f(info->fallback[0], info->fallback[1], info->fallback[2], 1.f);
                 if (preview) {
                     source = reader.inputSource(surface, *info);
                 } else if (projection && (purpose == kMaterialBakePurposeDiffuseColor)) {
@@ -1349,7 +1357,25 @@ optionalPurposes()
         std::vector<std::string> names;
 
         for (const PurposeInfo& info : kPurposes) {
-            if (std::string(info.name) != kMaterialBakePurposeDiffuseColor) {
+            if (!info.fromMesh && (std::string(info.name) != kMaterialBakePurposeDiffuseColor)) {
+                names.push_back(info.name);
+            }
+        }
+
+        return names;
+    }();
+
+    return purposes;
+}
+
+const std::vector<std::string>&
+computedPurposes()
+{
+    static const std::vector<std::string> purposes = []() {
+        std::vector<std::string> names;
+
+        for (const PurposeInfo& info : kPurposes) {
+            if (info.fromMesh) {
                 names.push_back(info.name);
             }
         }
@@ -1417,6 +1443,11 @@ bakeTiles(Backend& backend,
             return fail(error, "The bake has no purpose named " + purpose + ".");
         }
     }
+    const bool wantOcclusion = args.purposes.count(kMaterialBakePurposeAmbientOcclusion) > 0;
+    const bool wantNormal = args.purposes.count(kMaterialBakePurposeNormal) > 0;
+    if (wantOcclusion && ((args.occlusionSamples <= 0) || !(args.occlusionDistance > 0.))) {
+        return fail(error, "Ambient occlusion needs at least one sample and a distance above zero.");
+    }
     std::string probe;
     if (!purposePath(args.pathPattern, kMaterialBakePurposeDiffuseColor, 1001, &probe, error)) {
         return false;
@@ -1424,8 +1455,15 @@ bakeTiles(Backend& backend,
 
     std::set<std::string> extra;
     std::map<int, std::vector<PXR_NS::SdfPath>> tiles;
+    std::vector<std::string> flat;
     for (const PXR_NS::SdfPath& mesh : args.meshes) {
-        backend.addPurposes(args.stage, mesh, args.time, &extra);
+        std::set<std::string> own;
+        backend.addPurposes(args.stage, mesh, args.time, &own);
+        if (wantNormal && !own.count(kMaterialBakePurposeNormal)) {
+            flat.push_back(mesh.GetString() + " has no normal input: its normal map is flat.");
+        }
+        own.erase(kMaterialBakePurposeNormal);
+        extra.insert(own.begin(), own.end());
         std::set<int> covered;
         if (!SceneRaster::udimTiles(args.stage, mesh, args.stName, args.time, &covered, error)) {
             return false;
@@ -1449,36 +1487,86 @@ bakeTiles(Backend& backend,
             purposes.push_back(purpose);
         }
     }
-    if (purposes.empty()) {
+    if (purposes.empty() && !wantOcclusion && !wantNormal) {
         return fail(error, "No material bound to the meshes gives a value to any of the purposes chosen to bake.");
+    }
+
+    // The backend evaluates the material purposes and the normal input; each is filed under
+    // names[p], the normal one in the space chosen, and ambient occlusion comes after them.
+    const std::size_t materialCount = purposes.size();
+    std::vector<std::string> names = purposes;
+    if (wantNormal) {
+        purposes.push_back(kMaterialBakePurposeNormal);
+        const char* name = kMaterialBakePurposeNormal;
+        if (args.normalSpace == eNormalSpaceObject) {
+            name = kMaterialBakePurposeObjectNormal;
+        } else if (args.normalSpace == eNormalSpaceWorld) {
+            name = kMaterialBakePurposeWorldNormal;
+        }
+        names.push_back(name);
+    }
+    if (wantOcclusion) {
+        names.push_back(kMaterialBakePurposeAmbientOcclusion);
+    }
+    for (const std::string& warning : flat) {
+        warnings->push_back(warning);
+    }
+
+    MaterialBakeMaps::OcclusionScene occlusionScene;
+    if (wantOcclusion && !occlusionScene.build(args.stage, args.meshes, args.time, args.cancelled, error)) {
+        return false;
     }
 
     const std::size_t count = (std::size_t)args.size * (std::size_t)args.size;
     for (const std::pair<const int, std::vector<PXR_NS::SdfPath>>& tile : tiles) {
         std::vector<std::vector<float>> planes(purposes.size(), std::vector<float>(count * 4, 0.f));
+        std::vector<float> occlusion(wantOcclusion ? count * 4 : 0, 0.f);
         std::vector<std::uint8_t> covered(count, 0);
         for (const PXR_NS::SdfPath& mesh : tile.second) {
-            MeshArgs meshArgs;
-            meshArgs.stage = args.stage;
-            meshArgs.mesh = mesh;
-            meshArgs.stName = args.stName;
-            meshArgs.time = args.time;
-            meshArgs.udimTile = tile.first;
-            meshArgs.size = args.size;
-            meshArgs.cancelled = args.cancelled;
-            if (!backend.bakeMesh(meshArgs, purposes, &planes, &covered, warnings, error)) {
-                return false;
+            if (!purposes.empty()) {
+                MeshArgs meshArgs;
+                meshArgs.stage = args.stage;
+                meshArgs.mesh = mesh;
+                meshArgs.stName = args.stName;
+                meshArgs.time = args.time;
+                meshArgs.udimTile = tile.first;
+                meshArgs.size = args.size;
+                meshArgs.cancelled = args.cancelled;
+                if (!backend.bakeMesh(meshArgs, purposes, &planes, &covered, warnings, error)) {
+                    return false;
+                }
             }
+            if (wantOcclusion || wantNormal) {
+                MaterialBakeMaps::MeshMapsArgs mapsArgs;
+                mapsArgs.stage = args.stage;
+                mapsArgs.mesh = mesh;
+                mapsArgs.stName = args.stName;
+                mapsArgs.time = args.time;
+                mapsArgs.udimTile = tile.first;
+                mapsArgs.size = args.size;
+                mapsArgs.occlusion = wantOcclusion ? &occlusionScene : nullptr;
+                mapsArgs.occlusionSamples = args.occlusionSamples;
+                mapsArgs.occlusionDistance = args.occlusionDistance;
+                mapsArgs.occlusionScope = args.occlusionScope;
+                mapsArgs.normalSpace = args.normalSpace;
+                mapsArgs.cancelled = args.cancelled;
+                if (!MaterialBakeMaps::bakeMeshMaps(mapsArgs, wantOcclusion ? &occlusion : nullptr, wantNormal ? &planes[materialCount] : nullptr, &covered, error)) {
+                    return false;
+                }
+            }
+        }
+        if (wantOcclusion) {
+            planes.push_back(std::move(occlusion));
         }
         if (!padIslands(args.size, args.padding, &covered, &planes, args.cancelled, error)) {
             return false;
         }
-        for (std::size_t p = 0; p < purposes.size(); ++p) {
+        for (std::size_t p = 0; p < names.size(); ++p) {
             if (isCancelled(args.cancelled, error)) {
                 return false;
             }
             BakedFile file;
-            file.purpose = purposes[p];
+            file.purpose = names[p];
             file.udimTile = tile.first;
             if (!purposePath(args.pathPattern, file.purpose, file.udimTile, &file.path, error)) {
                 return false;

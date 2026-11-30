@@ -8,6 +8,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -137,6 +140,163 @@ public:
         return true;
     }
 };
+
+// A mesh of quads; st, when not empty, is per point.
+PXR_NS::UsdGeomMesh
+defineMesh(const PXR_NS::UsdStageRefPtr& stage,
+           const std::string& path,
+           const PXR_NS::VtVec3fArray& points,
+           const PXR_NS::VtIntArray& indices,
+           const PXR_NS::VtVec2fArray& st = PXR_NS::VtVec2fArray())
+{
+    PXR_NS::UsdGeomMesh mesh = PXR_NS::UsdGeomMesh::Define(stage, PXR_NS::SdfPath(path));
+
+    mesh.CreatePointsAttr().Set(points);
+    mesh.CreateFaceVertexCountsAttr().Set(PXR_NS::VtIntArray(indices.size() / 4, 4));
+    mesh.CreateFaceVertexIndicesAttr().Set(indices);
+    if (!st.empty()) {
+        PXR_NS::UsdGeomPrimvarsAPI(mesh.GetPrim()).CreatePrimvar(PXR_NS::TfToken("st"), PXR_NS::SdfValueTypeNames->TexCoord2fArray, PXR_NS::UsdGeomTokens->vertex).Set(st);
+    }
+
+    return mesh;
+}
+
+// An axis-aligned rectangle at height z over [x0, x1] * [y0, y1], facing +Z unless down, with st
+// spanning [0.25, 0.75] of tile 1001 when withSt is set.
+PXR_NS::UsdGeomMesh
+defineRectangle(const PXR_NS::UsdStageRefPtr& stage,
+                const std::string& path,
+                float x0,
+                float y0,
+                float x1,
+                float y1,
+                float z,
+                bool down,
+                bool withSt)
+{
+    const PXR_NS::VtVec3fArray points = { PXR_NS::GfVec3f(x0, y0, z), PXR_NS::GfVec3f(x1, y0, z), PXR_NS::GfVec3f(x1, y1, z), PXR_NS::GfVec3f(x0, y1, z) };
+    const PXR_NS::VtIntArray indices = down ? PXR_NS::VtIntArray({ 0, 3, 2, 1 }) : PXR_NS::VtIntArray({ 0, 1, 2, 3 });
+    const PXR_NS::VtVec2fArray st = { PXR_NS::GfVec2f(0.25f, 0.25f), PXR_NS::GfVec2f(0.75f, 0.25f), PXR_NS::GfVec2f(0.75f, 0.75f), PXR_NS::GfVec2f(0.25f, 0.75f) };
+
+    return defineMesh(stage, path, points, indices, withSt ? st : PXR_NS::VtVec2fArray());
+}
+
+// A closed box from corner low to corner high.
+void
+defineBox(const PXR_NS::UsdStageRefPtr& stage,
+          const std::string& path,
+          const PXR_NS::GfVec3f& low,
+          const PXR_NS::GfVec3f& high)
+{
+    PXR_NS::VtVec3fArray points;
+    for (int k = 0; k < 8; ++k) {
+        points.push_back(PXR_NS::GfVec3f((k & 1) ? high[0] : low[0], (k & 2) ? high[1] : low[1], (k & 4) ? high[2] : low[2]));
+    }
+    const PXR_NS::VtIntArray indices = { 0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5 };
+    (void)defineMesh(stage, path, points, indices);
+}
+
+// Binds a UsdPreviewSurface to mesh, its normal input set to normal unless that is null.
+void
+bindPreview(const PXR_NS::UsdStageRefPtr& stage,
+            const PXR_NS::UsdGeomMesh& mesh,
+            const std::string& look,
+            const PXR_NS::GfVec3f* normal)
+{
+    PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterial::Define(stage, PXR_NS::SdfPath(look));
+    PXR_NS::UsdShadeShader surface = PXR_NS::UsdShadeShader::Define(stage, PXR_NS::SdfPath(look + "/Surface"));
+
+    surface.CreateIdAttr().Set(PXR_NS::TfToken("UsdPreviewSurface"));
+    if (normal) {
+        surface.CreateInput(PXR_NS::TfToken("normal"), PXR_NS::SdfValueTypeNames->Normal3f).Set(*normal);
+    }
+    const PXR_NS::UsdShadeOutput shaded = surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token);
+    material.CreateSurfaceOutput().ConnectToSource(shaded);
+    PXR_NS::UsdShadeMaterialBindingAPI::Apply(mesh.GetPrim()).Bind(material);
+}
+
+// A unit sphere with columns * rows quads, u running round Z and v from the south pole up, its
+// positions as its vertex normals and its st filling tile 1001.
+PXR_NS::UsdGeomMesh
+defineSphere(const PXR_NS::UsdStageRefPtr& stage,
+             const std::string& path,
+             int columns,
+             int rows)
+{
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::VtVec2fArray st;
+    PXR_NS::VtIntArray indices;
+
+    for (int j = 0; j <= rows; ++j) {
+        const double v = (double)j / rows;
+        for (int i = 0; i <= columns; ++i) {
+            const double u = (double)i / columns;
+            points.push_back(PXR_NS::GfVec3f((float)(std::sin(M_PI * v) * std::cos(2. * M_PI * u)), (float)(std::sin(M_PI * v) * std::sin(2. * M_PI * u)), (float)-std::cos(M_PI * v)));
+            st.push_back(PXR_NS::GfVec2f((float)u, (float)v));
+        }
+    }
+    for (int j = 0; j < rows; ++j) {
+        for (int i = 0; i < columns; ++i) {
+            const int a = j * (columns + 1) + i;
+            const int b = a + columns + 1;
+            indices.push_back(a);
+            indices.push_back(a + 1);
+            indices.push_back(b + 1);
+            indices.push_back(b);
+        }
+    }
+    PXR_NS::UsdGeomMesh mesh = defineMesh(stage, path, points, indices, st);
+    mesh.CreateNormalsAttr().Set(points);
+    mesh.SetNormalsInterpolation(PXR_NS::UsdGeomTokens->vertex);
+
+    return mesh;
+}
+
+// The point of the unit sphere defineSphere() lays at st.
+PXR_NS::GfVec3f
+spherePoint(float u,
+            float v)
+{
+    return PXR_NS::GfVec3f((float)(std::sin(M_PI * v) * std::cos(2. * M_PI * u)), (float)(std::sin(M_PI * v) * std::sin(2. * M_PI * u)), (float)-std::cos(M_PI * v));
+}
+
+bool
+bakeOne(const MaterialBake::TilesArgs& args,
+        std::vector<float>* rgba,
+        std::vector<std::string>* warnings)
+{
+    std::unique_ptr<MaterialBake::Backend> backend = MaterialBake::createPreviewSurfaceBackend();
+    std::vector<MaterialBake::BakedFile> files;
+    std::string error;
+
+    if (!MaterialBake::bakeTiles(*backend, args, &files, warnings, &error)) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+    EXPECT_EQ(1u, files.size());
+    if (files.size() != 1) {
+        return false;
+    }
+    *rgba = readTile(files[0].path);
+
+    return rgba->size() == (std::size_t)kTile * kTile * 4;
+}
+
+// Texel x's ambient occlusion over the island's rows.
+float
+columnMean(const std::vector<float>& rgba,
+           int x)
+{
+    float sum = 0.f;
+
+    for (int y = kIslandFirst; y <= kIslandLast; ++y) {
+        sum += texel(rgba, x, y, 0);
+    }
+
+    return sum / (kIslandLast - kIslandFirst + 1);
+}
+
 } // anonymous namespace
 
 TEST(MaterialBake, ChosenPurposesAloneAreBaked)
@@ -285,4 +445,187 @@ TEST(MaterialBake, NegativePaddingIsAnError)
 
     EXPECT_FALSE(MaterialBake::bakeTiles(backend, args, &files, &warnings, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST(MaterialBake, AmbientOcclusionUnderAParallelPlaneIsTheSquaredHeightOverDistance)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    PXR_NS::UsdStageRefPtr stage = makeQuadStage(0.3f);
+    (void)defineRectangle(stage, "/World/Ceiling", -5.f, -5.f, 5.f, 5.f, 1.f, true, false);
+    MaterialBake::TilesArgs args = quadArgs(stage, dir);
+    args.purposes.insert(kMaterialBakePurposeAmbientOcclusion);
+    args.occlusionSamples = 256;
+    args.occlusionDistance = 1.25;
+    std::vector<float> rgba;
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(bakeOne(args, &rgba, &warnings));
+
+    const float expected = (1.f / 1.25f) * (1.f / 1.25f);
+    const float tolerance = 2.f / std::sqrt(256.f);
+    float sum = 0.f;
+    for (int y = kIslandFirst; y <= kIslandLast; ++y) {
+        for (int x = kIslandFirst; x <= kIslandLast; ++x) {
+            EXPECT_NEAR(expected, texel(rgba, x, y, 0), tolerance) << x << " " << y;
+            EXPECT_EQ(texel(rgba, x, y, 0), texel(rgba, x, y, 1));
+            EXPECT_EQ(texel(rgba, x, y, 0), texel(rgba, x, y, 2));
+            EXPECT_EQ(1.f, texel(rgba, x, y, 3));
+            sum += texel(rgba, x, y, 0);
+        }
+    }
+    EXPECT_NEAR(expected, sum / 256.f, 0.02f);
+    EXPECT_EQ(0.f, texel(rgba, kIslandFirst - 1, 16, 3));
+}
+
+TEST(MaterialBake, AmbientOcclusionRisesAwayFromABoxAndIsOnePastTheDistance)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    const PXR_NS::UsdGeomMesh floor = defineRectangle(stage, "/World/Floor", -4.f, -0.5f, 4.f, 0.5f, 0.f, false, true);
+    bindPreview(stage, floor, "/World/Look", nullptr);
+    defineBox(stage, "/World/Box", PXR_NS::GfVec3f(-5.5f, -3.f, 0.f), PXR_NS::GfVec3f(-4.5f, 3.f, 1.f));
+    MaterialBake::TilesArgs args;
+    args.stage = stage;
+    args.meshes.push_back(PXR_NS::SdfPath("/World/Floor"));
+    args.size = kTile;
+    args.pathPattern = dir.filePath(QString::fromUtf8("bake.<UDIM>.exr")).toStdString();
+    args.purposes.insert(kMaterialBakePurposeAmbientOcclusion);
+    args.occlusionSamples = 256;
+    args.occlusionDistance = 3.;
+    std::vector<float> rgba;
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(bakeOne(args, &rgba, &warnings));
+
+    // Texel x lies at (x + 0.5) / 2 - 8 along the floor; from texel 14 on the box is past the distance.
+    EXPECT_LT(columnMean(rgba, 8), columnMean(rgba, 10));
+    EXPECT_LT(columnMean(rgba, 10), columnMean(rgba, 12));
+    EXPECT_LT(columnMean(rgba, 8), 0.9f);
+    for (int y = kIslandFirst; y <= kIslandLast; ++y) {
+        for (int x = 14; x <= kIslandLast; ++x) {
+            EXPECT_EQ(1.f, texel(rgba, x, y, 0)) << x << " " << y;
+        }
+    }
+
+    args.occlusionScope = MaterialBake::eOcclusionScopeSelf;
+    ASSERT_TRUE(bakeOne(args, &rgba, &warnings));
+    for (int y = kIslandFirst; y <= kIslandLast; ++y) {
+        for (int x = kIslandFirst; x <= kIslandLast; ++x) {
+            EXPECT_EQ(1.f, texel(rgba, x, y, 0)) << x << " " << y;
+        }
+    }
+}
+
+TEST(MaterialBake, AbortingAnAmbientOcclusionBakeStopsWithoutAnError)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    PXR_NS::UsdStageRefPtr stage = makeQuadStage(0.3f);
+    (void)defineRectangle(stage, "/World/Ceiling", -5.f, -5.f, 5.f, 5.f, 1.f, true, false);
+    MaterialBake::TilesArgs args = quadArgs(stage, dir);
+    args.purposes.insert(kMaterialBakePurposeAmbientOcclusion);
+    std::shared_ptr<std::atomic<int>> calls = std::make_shared<std::atomic<int>>(0);
+    args.cancelled = [calls]() -> bool {
+        return ++*calls > 6;
+    };
+    std::unique_ptr<MaterialBake::Backend> backend = MaterialBake::createPreviewSurfaceBackend();
+    std::vector<MaterialBake::BakedFile> files;
+    std::vector<std::string> warnings;
+    std::string error = "unset";
+
+    EXPECT_FALSE(MaterialBake::bakeTiles(*backend, args, &files, &warnings, &error));
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_TRUE(files.empty());
+}
+
+TEST(MaterialBake, ASphereWithoutANormalInputBakesAFlatTangentMapAndAWarning)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    bindPreview(stage, defineSphere(stage, "/World/Ball", 64, 32), "/World/Look", nullptr);
+    MaterialBake::TilesArgs args;
+    args.stage = stage;
+    args.meshes.push_back(PXR_NS::SdfPath("/World/Ball"));
+    args.size = kTile;
+    args.pathPattern = dir.filePath(QString::fromUtf8("bake.<UDIM>.exr")).toStdString();
+    args.purposes.insert(kMaterialBakePurposeNormal);
+    std::vector<float> rgba;
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(bakeOne(args, &rgba, &warnings));
+    EXPECT_TRUE(std::filesystem::exists(pathOf(args, kMaterialBakePurposeNormal)));
+
+    const bool named = std::any_of(warnings.begin(), warnings.end(), [](const std::string& warning) {
+        return warning.find("/World/Ball") != std::string::npos;
+    });
+    EXPECT_TRUE(named);
+    for (int y = 0; y < kTile; ++y) {
+        for (int x = 0; x < kTile; ++x) {
+            EXPECT_NEAR(0.5f, texel(rgba, x, y, 0), 1e-3f) << x << " " << y;
+            EXPECT_NEAR(0.5f, texel(rgba, x, y, 1), 1e-3f) << x << " " << y;
+            EXPECT_NEAR(1.f, texel(rgba, x, y, 2), 1e-3f) << x << " " << y;
+        }
+    }
+}
+
+TEST(MaterialBake, AConstantNormalInputRoundTripsThroughATangentMap)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    PXR_NS::UsdStageRefPtr stage = makeQuadStage(0.3f);
+    PXR_NS::UsdShadeShader(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Look/Surface"))).CreateInput(PXR_NS::TfToken("normal"), PXR_NS::SdfValueTypeNames->Normal3f).Set(PXR_NS::GfVec3f(0.6f, 0.f, 0.8f));
+    MaterialBake::TilesArgs args = quadArgs(stage, dir);
+    args.purposes.insert(kMaterialBakePurposeNormal);
+    std::vector<float> rgba;
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(bakeOne(args, &rgba, &warnings));
+    EXPECT_TRUE(warnings.empty());
+
+    for (int y = kIslandFirst; y <= kIslandLast; ++y) {
+        for (int x = kIslandFirst; x <= kIslandLast; ++x) {
+            EXPECT_NEAR(0.6f, texel(rgba, x, y, 0) * 2.f - 1.f, 1e-3f) << x << " " << y;
+            EXPECT_NEAR(0.f, texel(rgba, x, y, 1) * 2.f - 1.f, 1e-3f) << x << " " << y;
+            EXPECT_NEAR(0.8f, texel(rgba, x, y, 2) * 2.f - 1.f, 1e-3f) << x << " " << y;
+        }
+    }
+}
+
+TEST(MaterialBake, AnObjectSpaceNormalMapOfAMovedSphereHoldsItsUnmovedPositions)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::UsdGeomMesh ball = defineSphere(stage, "/World/Ball", 64, 32);
+    ball.AddTranslateOp().Set(PXR_NS::GfVec3d(3., -2., 1.));
+    ball.AddRotateZOp().Set(90.f);
+    bindPreview(stage, ball, "/World/Look", nullptr);
+    MaterialBake::TilesArgs args;
+    args.stage = stage;
+    args.meshes.push_back(PXR_NS::SdfPath("/World/Ball"));
+    args.size = kTile;
+    args.pathPattern = dir.filePath(QString::fromUtf8("bake.<UDIM>.exr")).toStdString();
+    args.purposes.insert(kMaterialBakePurposeNormal);
+    args.normalSpace = MaterialBake::eNormalSpaceObject;
+    std::vector<float> object;
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(bakeOne(args, &object, &warnings));
+    EXPECT_TRUE(std::filesystem::exists(pathOf(args, kMaterialBakePurposeObjectNormal)));
+
+    args.normalSpace = MaterialBake::eNormalSpaceWorld;
+    std::vector<float> world;
+    ASSERT_TRUE(bakeOne(args, &world, &warnings));
+    EXPECT_TRUE(std::filesystem::exists(pathOf(args, kMaterialBakePurposeWorldNormal)));
+
+    // Rows by the poles narrow towards a point, where the faceted sphere strays furthest.
+    for (int y = 4; y < kTile - 4; ++y) {
+        for (int x = 0; x < kTile; ++x) {
+            const PXR_NS::GfVec3f p = spherePoint((x + 0.5f) / kTile, (y + 0.5f) / kTile);
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(p[c], texel(object, x, y, c), 5e-3f) << x << " " << y << " " << c;
+            }
+            EXPECT_NEAR(-p[1], texel(world, x, y, 0), 5e-3f) << x << " " << y;
+            EXPECT_NEAR(p[0], texel(world, x, y, 1), 5e-3f) << x << " " << y;
+            EXPECT_NEAR(p[2], texel(world, x, y, 2), 5e-3f) << x << " " << y;
+        }
+    }
 }

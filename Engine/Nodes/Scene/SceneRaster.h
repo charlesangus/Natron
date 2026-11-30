@@ -151,6 +151,8 @@ struct BakeArgs {
     // A second texture coordinate primvar, as a material's primvar reader names it, whose value at
     // each texel BakeBuffers::readerSt holds; empty to skip it.
     PXR_NS::TfToken readerStName;
+    // Whether BakeBuffers holds the shading frame of each covered texel too.
+    bool shadingFrame = false;
     // When set and true, drawing stops and bakeUV returns false with an empty error.
     std::function<bool()> cancelled;
 };
@@ -168,6 +170,17 @@ struct BakeBuffers {
     // Only when BakeArgs::readerStName was set: that primvar's value where a covered texel lies;
     // (0, 0) where not covered or on a face the primvar has no value for.
     std::vector<PXR_NS::GfVec2f> readerSt;
+    // Only when BakeArgs::shadingFrame was set, each zero where not covered. worldShadingNormal is
+    // the unit normal the mesh's authored normals interpolate to where a covered texel lies, the
+    // face's own (as worldNormal) where it has none. worldTangent holds the unit tangent MikkTSpace
+    // gives the texel, from its triangles' corners and st, in xyz, and in w the sign of the
+    // bitangent, which is w * cross(worldShadingNormal, tangent). worldDpDu and worldDpDv are the
+    // face's derivatives of world position along u and v, unnormalised, zero for a face whose st
+    // spans no area.
+    std::vector<PXR_NS::GfVec3f> worldShadingNormal;
+    std::vector<PXR_NS::GfVec4f> worldTangent;
+    std::vector<PXR_NS::GfVec3f> worldDpDu;
+    std::vector<PXR_NS::GfVec3f> worldDpDv;
 };
 
 /**

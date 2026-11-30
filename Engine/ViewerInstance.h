@@ -98,6 +98,7 @@
 #define kViewerParamFractionDistance "fractionDistance"
 #define kViewerParamFractionPercent "fractionPercent"
 #define kViewerParamBudgetBoxes "budgetBoxes"
+#define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
 #define kViewerParamPointMarkers "pointMarkers"
 #define kViewerParamPointNumbers "pointNumbers"

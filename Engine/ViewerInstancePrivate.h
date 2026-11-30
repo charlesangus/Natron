@@ -632,6 +632,7 @@ public:
         KnobDoubleWPtr fractionDistance; // 0: off
         KnobDoubleWPtr fractionPercent;
         KnobChoiceWPtr budgetBoxes;
+        KnobBoolWPtr applyCameraExposure;
     };
     Knobs knobs;
 

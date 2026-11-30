@@ -14,6 +14,7 @@
 #   --hdcycles PATH       the plug-in (default: /usr/local/plugin/usd/hdCycles.so)
 #   --moonray-root DIR    the MoonRay install (default: /opt/moonray)
 #   --only cycles|moonray check one renderer
+#   --output-dir DIR      on failure, copy the regenerated manifests here (the workflow uploads it)
 #
 # Regenerating is described in Engine/Nodes/docs/shader-manifest.md.
 
@@ -26,6 +27,7 @@ dump_tool=""
 hdcycles="/usr/local/plugin/usd/hdCycles.so"
 moonray_root="${NATRON_MOONRAY_ROOT:-/opt/moonray}"
 only=""
+output_dir=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -35,6 +37,7 @@ while [[ $# -gt 0 ]]; do
         --hdcycles) hdcycles="$2"; shift 2 ;;
         --moonray-root) moonray_root="$2"; shift 2 ;;
         --only) only="$2"; shift 2 ;;
+        --output-dir) output_dir="$2"; shift 2 ;;
         *) echo "check_manifest_drift.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -82,5 +85,10 @@ python3 "${root}/tools/shaders/check_manifest.py" --manifest-dir "${work}" || st
 if [[ "${status}" -ne 0 ]]; then
     echo "check_manifest_drift.sh: the renderers' shaders changed; regenerate the manifests" \
         "(Engine/Nodes/docs/shader-manifest.md) and update the layout tables" >&2
+    if [[ -n "${output_dir}" ]]; then
+        mkdir -p "${output_dir}"
+        cp "${work}/cycles.json" "${work}/moonray.json" "${output_dir}/"
+        echo "check_manifest_drift.sh: regenerated manifests written to ${output_dir}" >&2
+    fi
 fi
 exit "${status}"

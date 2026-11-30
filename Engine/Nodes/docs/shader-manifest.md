@@ -38,7 +38,10 @@ The image keeps the headers of hdCycles' Cycles commit in `/usr/local/share/cycl
 `tools/shaders/check_manifest_drift.sh` regenerates both manifests in the image and compares them
 with the committed files, naming every node, attribute and output that changed, so a renderer
 upgrade cannot change shaders unnoticed. `.github/workflows/dev-image.yml` runs it in every newly
-built image before pushing it, with the checkout mounted; by hand, in the image:
+built image before pushing it, with the checkout mounted. When it fails, the image is not pushed and
+the run uploads the regenerated manifests as the `shader-manifests-<sha>` artifact: commit them
+(after any layout table and doc updates) and the next run builds and pushes the image. By hand, in
+the image:
 
 ```
 tools/shaders/check_manifest_drift.sh

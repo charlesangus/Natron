@@ -6,10 +6,11 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 **In:**
 - New `USDBakeTextures` writer node. Per frame it bakes the chosen channels of the materials bound to matched meshes into one UDIM EXR set per channel, through `MaterialBake::bakeTiles` and the PreviewSurface backend. It runs on the writer render queue, is cancellable, and never blocks the GUI.
 - `MaterialBake` gains a channel filter and UV-island padding.
+- Computed surface maps: ambient occlusion (Embree, whole scene or self) and normal maps (tangent space in the MikkTSpace convention, object or world space).
 - USDWrite bakes projections onto meshes with their own UVs as UDIM textures read through those UVs, instead of overwriting `st`.
 
 **Out:**
-- High-to-low-res trace transfer, cage, lighting/LPE channels, AO/curvature/cavity/thickness/normal/displacement maps, denoising, mip-mapped output (renderer features; file a stub if wanted).
+- High-to-low-res trace transfer, cage, lighting/LPE channels, curvature/cavity/thickness/displacement maps, denoising, mip-mapped output (renderer features; file a stub if wanted).
 - Other backends (MaterialX, renderer); the engine's pluggable interface covers them later.
 
 **Edge cases:**
@@ -35,48 +36,67 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
   - verify: a gtest on a quad island with padding 4: texels 1-4 outside the island equal the edge, texel 5 untouched.
   - size: M
 
-## Phase 313.2: USDBakeTextures node
+## Phase 313.2: Surface Maps
 
-- [ ] M313.P2.T1 — Node and knobs
+- [ ] M313.P2.T1 — Per-texel shading frame from the bake raster
+  - files: `Engine/Nodes/Scene/SceneRaster.{h,cpp}`, `libs/mikktspace/mikktspace.{c,h}` (vendored, zlib; record the source), `Tests/Scene/SceneRaster_Test.cpp`
+  - approach: `BakeArgs::shadingFrame`; when set, `BakeBuffers` adds `worldShadingNormal` (authored normals interpolated, face normal without them) and `worldTangent` (xyz + bitangent sign in w) from MikkTSpace over the triangulated corners and `st`; nothing extra when off.
+  - verify: UV sphere: shading normal = normalised position within 1e-3; tangent parallel to dP/du; a quad's tangent = +X with sign +1.
+  - size: M
+- [ ] M313.P2.T2 — Bake ambient occlusion
+  - files: `Engine/Nodes/Scene/MaterialBakeMaps.{h,cpp}` (new), `MaterialBake.{h,cpp}`, `MaterialBake_Test.cpp`
+  - approach: `TilesArgs` gains `occlusionSamples`, `occlusionDistance`, `occlusionScope` {self, scene}. Once per `bakeTiles` build a `UtilityScene` from `SceneRaster::triangulateMeshes` over `drawnMeshes(stage, {})` and `EmbreeTracer::update` with a stop flag tied to `cancelled`; per covered texel, cosine-weighted Hammersley rays seeded by texel index, offset along the face normal (offset scaled to scene size), tMax = distance, `occluded()` batched per row; self scope uses an `OcclusionFilter` whose caster mask holds only the baked mesh. AO = 1 - blocked/samples, linear, scalar convention (R=G=B, A=1, `MaterialBake.h:49`). Computed purposes (`ambientOcclusion`) bypass `Backend::addPurposes` and bake only when named in P1.T1's `purposes`; cancel check per row.
+  - verify: plane under a parallel plane at h, distance D: AO = (h/D)^2 within 2/sqrt(samples); plane under a box: AO rises with distance from the box and is 1 past D; self scope with the box gives 1; abort mid-tile returns false with an empty error.
+  - size: L
+- [ ] M313.P2.T3 — Bake normal maps
+  - files: `MaterialBakeMaps.{h,cpp}`, `MaterialBake.cpp`, `MaterialBake_Test.cpp`
+  - approach: `TilesArgs::normalSpace` {tangent, object, world}. Evaluate PreviewSurface `normal` through the backend's Source path (vec3, fallback (0,0,1), after scale/bias and layer paint), decode with the renderer's frame, re-encode in the P2.T1 MikkTSpace frame. Tangent → purpose `normal`, n*0.5+0.5; object/world → `objectNormal`/`worldNormal`, signed [-1,1] in half. No `normal` input → flat file plus a warning naming the mesh.
+  - verify: sphere, tangent mode, no input → (0.5,0.5,1) and a warning; a constant (0.6,0,0.8) input round-trips within 1e-3; object mode = normalised position.
+  - size: M
+
+## Phase 313.3: USDBakeTextures node
+
+- [ ] M313.P3.T1 — Node and knobs
   - files: `Engine/Nodes/Scene/USDBakeTextures.{h,cpp,reg.inc}`
-  - approach: mirror the USDWrite `NodeSpec` (`USDWrite.h:89-102`, `isWriter`). Knobs (label = script name): `filename` "Filename" (`<UDIM>` and a frame token), `primPattern` "Prim Pattern", `uvPrimvar` "UV Primvar" (st), `resolution` "Resolution" (1024), `padding` "Padding" (4), one toggle per purpose (`MaterialBake.cpp:65-75`) — `diffuseColor` "Diffuse Color" on; `emissiveColor`, `specularColor`, `metallic`, `roughness`, `clearcoat`, `clearcoatRoughness`, `opacity`, `occlusion` off — and `frameRange`/`firstFrame`/`lastFrame` as in USDWrite; tooltips on all.
+  - approach: mirror the USDWrite `NodeSpec` (`USDWrite.h:89-102`, `isWriter`). Knobs (label = script name): `filename` "Filename" (`<UDIM>` and a frame token), `primPattern` "Prim Pattern", `uvPrimvar` "UV Primvar" (st), `resolution` "Resolution" (1024), `padding` "Padding" (4), one toggle per purpose (`MaterialBake.cpp:65-75`) — `diffuseColor` "Diffuse Color" on; `emissiveColor`, `specularColor`, `metallic`, `roughness`, `clearcoat`, `clearcoatRoughness`, `opacity`, `occlusion` off — `ambientOcclusion` "Ambient Occlusion" (off), `occlusionSamples` "Occlusion Samples" (64), `occlusionDistance` "Occlusion Distance" (10, scene units), `occlusionScope` "Occlusion Scope" {Whole Scene, Self} (Whole Scene), `normal` "Normal" (off), `normalSpace` "Normal Space" {Tangent, Object, World} (Tangent), and `frameRange`/`firstFrame`/`lastFrame` as in USDWrite; tooltips on all.
   - verify: a gtest creates the node and checks every script name, label and default.
   - size: M
-- [ ] M313.P2.T2 — Render path
+- [ ] M313.P3.T2 — Render path
   - files: `USDBakeTextures.cpp`
   - approach: in `writeFrameRange`, evaluate the scene per frame, `LiveTextureStore::prepare`, match meshes as `USDTexturePaintCache::matchedMeshes` does, then `bakeTiles`; tie `cancelled` to render abort; report backend warnings once through a persistent message; no main-thread work.
   - verify: `Tests/Scene/USDBakeTextures_Test.cpp`: a mesh with UVs over tiles 1001 and 1002 and constant inputs gives the expected files and texel values per channel, a two-frame range works, and an abort stops it with no error.
   - size: M
 
-## Phase 313.3: USDWrite bake on non-card meshes
+## Phase 313.4: USDWrite bake on non-card meshes
 
-- [ ] M313.P3.T1 — Bake projections onto UV'd meshes as UDIM textures
+- [ ] M313.P4.T1 — Bake projections onto UV'd meshes as UDIM textures
   - files: `Engine/Nodes/Scene/USDWrite.{h,cpp}`
   - approach: in `bakeProjections` (cpp:1034-1364), a bound mesh with `primvars:st` gets the projection baked by `bakeTiles` (diffuseColor) next to the export; new knobs `bakeTexturePath` "Bake Texture Path" (default `<file>_proj.<UDIM>.exr`) and `bakeResolution` "Bake Resolution"; `BakedSurface` reads the `<UDIM>` file through the mesh's own `st` (not overwritten); a time-varying projection bakes per frame with a frame token; meshes without `st` keep today's projected-`st` path; drop the behind-camera (cpp:2121) and ignored-controls (cpp:2130) warnings for texture-baked meshes.
   - verify: a new USDWrite_Test case projects onto a cube with its own UDIM UVs: exported `st` unchanged, tile files match the live evaluation, faces behind the camera get the outside value.
   - size: L
 
-## Phase 313.4: GUI test, docs, icon
+## Phase 313.5: GUI test, docs, icon
 
-- [ ] M313.P4.T1 — GUI script at 1920x1080
+- [ ] M313.P5.T1 — GUI script at 1920x1080
   - files: `Tests/gui/m313_usd_bake_textures.py`
-  - approach: Card → USDAssignMaterial → USDBakeTextures; render three channels at 2048 while a QTimer ticks every 50 ms and the gaps are checked; then abort.
+  - approach: Card → USDAssignMaterial → USDBakeTextures; render three channels plus `ambientOcclusion` at 64 samples at 2048 while a QTimer ticks every 50 ms and the gaps are checked; then abort.
   - verify: files exist, no tick gap over 200 ms, abort returns within 1 s.
   - size: M
-- [ ] M313.P4.T2 — Node docs
+- [ ] M313.P5.T2 — Node docs
   - files: `Engine/Nodes/Scene/docs/USDBakeTextures.md` (new), `docs/USDWrite.md`
-  - approach: every knob and the file naming (`purposePath`); add the texture-bake rule to the USDWrite docs; no reference software named.
+  - approach: every knob and the file naming (`purposePath`); the AO definition, the normal encodings and convention (MikkTSpace), and the flat-map case; add the texture-bake rule to the USDWrite docs; no reference software named.
   - verify: the doc build passes and every knob script name appears.
   - size: M
-- [ ] M313.P4.T3 — Icon
+- [ ] M313.P5.T3 — Icon
   - files: `Gui/Resources/Images/NativeNodes/USDBakeTextures.png`, `.icon` in the NodeSpec
   - approach: match USDWrite.png's size and style.
   - verify: the icon shows in the toolbar and on the node in the Xvfb shot.
   - size: M
 
-**Verification gate:** MaterialBake, USDBakeTextures, USDWrite and USDTexturePaint ctests pass; `m313_usd_bake_textures.py` passes under Xvfb at 1920x1080; green PR CI. The UAT AppImage and screenshots fold into F11 - Texture Painting's UAT.
+**Verification gate:** SceneRaster, MaterialBake, USDBakeTextures, USDWrite and USDTexturePaint ctests pass; `m313_usd_bake_textures.py` passes under Xvfb at 1920x1080; green PR CI. The UAT AppImage and screenshots fold into F11 - Texture Painting's UAT.
 
 ## Decisions
 
 - 2026-11-29 (PM, consultant) — Elaborated from the stub after M53 and M234 landed on feature/f11-texture-painting. Reference: a texture-baker ROP's UV attribute, resolution, per-channel files and island expansion; its renderer features are Out, so this is not a port.
 - 2026-11-29 (user) — AO and tangent-space normal maps are In now (not a stub); high-to-low trace transfer stays Out unless asked. Projection bakes do not test occlusion (match the live look). Output is EXR half only. Open: whether USDWrite bakes projections onto UV'd meshes automatically or behind a knob (explained to the user, awaiting answer).
+- 2026-11-29 (PM, consultant) — AO and normal maps added as Phase 313.2 (old P2-P4 renumbered P3-P5): AO via EmbreeTracer over a UtilityScene snapshot (no GPU device), purposes ambientOcclusion / normal / objectNormal / worldNormal; tangent space in the MikkTSpace convention (vendored, zlib). AO keeps the scalar R=G=B convention. Natron's own decoder uses a per-triangle frame, so a stub to switch it to MikkTSpace is filed to the inbox.

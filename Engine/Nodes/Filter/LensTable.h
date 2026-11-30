@@ -54,8 +54,10 @@ namespace LensTrace {
 
     struct TracedKernel {
         static const int kRings = 8;
-        // Vertices per side of a spot mesh.
-        static const int kMesh = 25;
+        // Vertices per side of a spot mesh, by LensTableQuality.
+        static const int kMeshDraft = 25;
+        static const int kMeshHigh = 41;
+        static const int kMeshMax = kMeshHigh;
 
         // The map (x', y') = a (x, y) from stop coordinates, relative to the thin-lens signed blur
         // radius, so a caller multiplies by the radius it computed from depth.
@@ -81,10 +83,11 @@ namespace LensTrace {
         // Area IoU of the outline above with the traced spot of the same stop and clip discs; 1 when
         // not measured.
         double agreement = 1.;
-        // Only where agreement is below LensTable::kMeshAgreement: the traced spot as a mesh over the
-        // stop. Vertex (i, j) is the stop point (-1 + 2 i / (kMesh - 1), -1 + 2 j / (kMesh - 1)) and
-        // holds its ray's sensor hit relative to the chief ray (mm, x then y), row j after row j - 1;
-        // NaN where no ray was traced. Rays a rim blocks keep their hits: the clip discs cut them.
+        // Where the rays cover the stop: the traced spot as a mesh over the stop, n = the table's
+        // meshSize() vertices a side. Vertex (i, j) is the stop point (-1 + 2 i / (n - 1),
+        // -1 + 2 j / (n - 1)) and holds its ray's sensor hit relative to the chief ray (mm, x then y),
+        // row j after row j - 1; NaN where no ray was traced. Rays a rim blocks keep their hits: the
+        // clip discs cut them.
         std::vector<float> mesh;
     };
 
@@ -103,10 +106,20 @@ namespace LensTrace {
         double ringS[TracedKernel::kRings], ringW[TracedKernel::kRings];
         // Whether mesh holds the spot; when false it is left unset and the fields above draw it.
         bool useMesh = false;
+        // Vertices a side of mesh.
+        int meshSize = 0;
         // As TracedKernel::mesh, in thin-lens radii at infinity rather than mm, so a caller
         // multiplies by the radius at infinity it computed; it holds the lens's own blur at focus,
-        // where the thin-lens radius is 0.
-        float mesh[2 * TracedKernel::kMesh * TracedKernel::kMesh];
+        // where the thin-lens radius is 0. Only the first 2 meshSize^2 values are set.
+        float mesh[2 * TracedKernel::kMeshMax * TracedKernel::kMeshMax];
+    };
+
+    // How finely a table samples the traced spots. Draft takes less memory and builds faster.
+    enum class LensTableQuality {
+        // kMeshDraft spot meshes, field rows every 0.1 to 0.15.
+        Draft,
+        // kMeshHigh spot meshes, and denser field rows where the spot changes fastest.
+        High,
     };
 
     struct LensTableParams {
@@ -124,15 +137,13 @@ namespace LensTrace {
         double abbeOffset = 0.;
         // False traces aspheres as spheres of their vertex curvature.
         bool useAspheric = true;
+        LensTableQuality quality = LensTableQuality::High;
         // False keeps no spot meshes, every entry drawn by its outline.
         bool spotMeshes = true;
     };
 
     class LensTable {
     public:
-        // Entries whose outline agrees less than this with their traced spot keep a spot mesh.
-        static constexpr double kMeshAgreement = 0.95;
-
         // Null with *error set when the lens cannot be focused or traced, is anamorphic, or
         // cancelled() returned true. cancelled is polled from the worker threads.
         static std::shared_ptr<const LensTable> build(const Optics::Prescription& lens,
@@ -144,7 +155,8 @@ namespace LensTrace {
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
         // Interpolated in u and rho except the clip discs, profile, agreement and mesh, which come
-        // from the nearest entry. u never interpolates across focus.
+        // from the nearest entry. u never interpolates across focus. Every entry whose rays cover
+        // the stop keeps a spot mesh.
         void kernel(double u, double rho, int channel, TracedKernel* out) const;
         // Like kernel(), but the absolute kernel is interpolated through focus, the profile blends,
         // and clip discs blend rim by rim so a cut fades in across the table. Where any of the 4
@@ -160,6 +172,8 @@ namespace LensTrace {
         // Memory the spot meshes take.
         size_t meshBytes() const { return _meshBytes; }
         int meshEntries() const { return _meshEntries; }
+        // Vertices a side of every spot mesh, from params()' quality.
+        int meshSize() const { return _meshN; }
 
         // Largest extent of any kernel relative to the thin-lens radius.
         double maxScale() const { return _maxScale; }
@@ -204,6 +218,7 @@ namespace LensTrace {
         double _maxScale = 1.;
         size_t _meshBytes = 0;
         int _meshEntries = 0;
+        int _meshN = TracedKernel::kMeshHigh;
         // (channel, u, image height mm, grid, PointRays*) -> 0, or 1 / 2 when the chief ray or
         // the sampling fails.
         std::function<int(int, double, double, int, void*)> _sampler;

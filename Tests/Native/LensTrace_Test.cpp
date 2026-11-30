@@ -24,7 +24,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <thread>
@@ -45,6 +47,7 @@ using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableCache;
 using Natron::LensTrace::LensTableParams;
+using Natron::LensTrace::LensTableQuality;
 using Natron::LensTrace::TracedKernel;
 
 namespace {
@@ -168,25 +171,41 @@ insideOutline(const TracedKernel& k,
     return true;
 }
 
-// Where the stop inside a lookup's clip discs lands through its spot mesh, in mm relative to the
-// chief ray, sampled n x n over the stop.
-std::vector<Point>
-meshSpot(const LensTable& table,
-         const KernelLookup& k,
-         int n)
+// Where the stop inside a lookup's clip discs lands, in mm relative to the chief ray, sampled n x n
+// over the stop: through its spot mesh, or without one through its outline, weighted by its ring
+// profile.
+void
+lookupSpot(const LensTable& table,
+           double u,
+           const KernelLookup& k,
+           int n,
+           std::vector<Point>* pts,
+           std::vector<double>* weights)
 {
-    const int m = TracedKernel::kMesh;
+    const int m = k.meshSize;
     const double step = 2. / (m - 1);
     const double scale = table.thinLensRadiusAtInfinityMm();
-    std::vector<Point> pts;
+    pts->clear();
+    weights->clear();
     for (int j = 0; j < n; ++j) {
         for (int i = 0; i < n; ++i) {
             const double x = -1. + 2. * (i + 0.5) / n, y = -1. + 2. * (j + 0.5) / n;
-            bool in = x * x + y * y <= 1.;
+            const double r = std::sqrt(x * x + y * y);
+            bool in = r <= 1.;
             for (int c = 0; (c < k.nClip) && in; ++c) {
                 in = (x - k.clipX[c]) * (x - k.clipX[c]) + y * y <= k.clipR[c] * k.clipR[c];
             }
             if (!in) {
+                continue;
+            }
+            if (!k.useMesh) {
+                const double rThin = scale * u;
+                double w = 0.;
+                for (int q = 0; q < k.nRings; ++q) {
+                    w += r <= k.ringScale[q] ? k.ringWeight[q] : 0.;
+                }
+                pts->emplace_back(rThin * (k.a[0] * x + k.a[1] * y + k.shift), rThin * (k.a[2] * x + k.a[3] * y));
+                weights->push_back(std::max(0., w));
                 continue;
             }
             const double fx = (x + 1.) / step, fy = (y + 1.) / step;
@@ -199,20 +218,27 @@ meshSpot(const LensTable& table,
             if (std::isnan(v00[0]) || std::isnan(v10[0]) || std::isnan(v01[0]) || std::isnan(v11[0])) {
                 continue;
             }
-            pts.emplace_back(scale * ((1. - b) * ((1. - a) * v00[0] + a * v10[0]) + b * ((1. - a) * v01[0] + a * v11[0])),
-                             scale * ((1. - b) * ((1. - a) * v00[1] + a * v10[1]) + b * ((1. - a) * v01[1] + a * v11[1])));
+            pts->emplace_back(scale * ((1. - b) * ((1. - a) * v00[0] + a * v10[0]) + b * ((1. - a) * v01[0] + a * v11[0])),
+                              scale * ((1. - b) * ((1. - a) * v00[1] + a * v10[1]) + b * ((1. - a) * v01[1] + a * v11[1])));
+            weights->push_back(1.);
         }
     }
-
-    return pts;
 }
 
-// The IoU of the bins of a g x g grid that two point sets reach, over the reference's bounds
-// padded by an eighth on each side.
-double
-binnedIoU(const std::vector<Point>& pts,
-          const std::vector<Point>& reference,
-          int g)
+struct SpotMatch {
+    // Of the bins either set reaches.
+    double iou = 0.;
+    // Sum over the bins of the difference of the two normalised densities, 0 to 2.
+    double l1 = 2.;
+};
+
+// Two spots binned on a g x g grid over the reference's bounds padded by an eighth on each side; the
+// reference's points all weigh 1.
+SpotMatch
+matchSpots(const std::vector<Point>& pts,
+           const std::vector<double>& weights,
+           const std::vector<Point>& reference,
+           int g)
 {
     double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
     for (const Point& p : reference) {
@@ -223,24 +249,69 @@ binnedIoU(const std::vector<Point>& pts,
     }
     const double w = 1.25 * std::max(1e-9, std::max(x1 - x0, y1 - y0));
     const double cx = 0.5 * (x0 + x1) - 0.5 * w, cy = 0.5 * (y0 + y1) - 0.5 * w;
-    std::vector<unsigned char> cover((size_t)g * g, 0);
-    const auto mark = [&](const std::vector<Point>& set, unsigned char bit) {
-        for (const Point& p : set) {
-            const int i = (int)std::floor((p.first - cx) / w * g), j = (int)std::floor((p.second - cy) / w * g);
-            if ((i >= 0) && (j >= 0) && (i < g) && (j < g)) {
-                cover[(size_t)j * g + i] |= bit;
-            }
-        }
-    };
-    mark(pts, 1);
-    mark(reference, 2);
-    int both = 0, either = 0;
-    for (unsigned char c : cover) {
-        both += c == 3;
-        either += c != 0;
-    }
+    std::vector<double> a((size_t)g * g, 0.), b((size_t)g * g, 0.);
+    double sa = 0., sb = 0.;
+    const auto bin = [&](const Point& p) {
+        const int i = (int)std::floor((p.first - cx) / w * g), j = (int)std::floor((p.second - cy) / w * g);
 
-    return either > 0 ? (double)both / either : 0.;
+        return (i >= 0) && (j >= 0) && (i < g) && (j < g) ? j * g + i : -1;
+    };
+    for (size_t i = 0; i < pts.size(); ++i) {
+        sa += weights[i];
+        const int k = bin(pts[i]);
+        if ((k >= 0) && (weights[i] > 0.)) {
+            a[k] += weights[i];
+        }
+    }
+    for (const Point& p : reference) {
+        sb += 1.;
+        const int k = bin(p);
+        if (k >= 0) {
+            b[k] += 1.;
+        }
+    }
+    SpotMatch r;
+    if (!(sa > 0.) || !(sb > 0.)) {
+        return r;
+    }
+    int both = 0, either = 0;
+    r.l1 = 0.;
+    for (size_t i = 0; i < a.size(); ++i) {
+        both += (a[i] > 0.) && (b[i] > 0.);
+        either += (a[i] > 0.) || (b[i] > 0.);
+        r.l1 += std::fabs(a[i] / sa - b[i] / sb);
+    }
+    r.iou = either > 0 ? (double)both / either : 0.;
+
+    return r;
+}
+
+// The lookup at (u, rho) against the reference PSF of a 400 x 400 bundle; false when the bundle
+// misses the sensor.
+bool
+matchLookup(const LensTable& table,
+            double u,
+            double rho,
+            int channel,
+            SpotMatch* out)
+{
+    std::vector<double> hx, hy;
+    if (!table.tracePoint(u, rho, channel, 400, &hx, &hy) || hx.empty()) {
+        return false;
+    }
+    std::vector<Point> fan;
+    for (size_t i = 0; i < hx.size(); ++i) {
+        fan.emplace_back(hx[i], hy[i]);
+    }
+    KernelLookup k = {};
+    table.lookup(u, rho, channel, &k);
+    // Denser than the bundle, so that the spot's sparse edges are reached as often.
+    std::vector<Point> pts;
+    std::vector<double> weights;
+    lookupSpot(table, u, k, 600, &pts, &weights);
+    *out = matchSpots(pts, weights, fan, 32);
+
+    return true;
 }
 
 } // namespace
@@ -442,36 +513,39 @@ TEST(LensTrace, SpotMeshesFollowTheTracedSpotWhereTheOutlineCannot)
     p.fNumber = 2.;
     const std::shared_ptr<const LensTable> table = build(classic("dgauss50"), p);
     ASSERT_NE(table, nullptr);
+    const int n = table->meshSize();
+    EXPECT_EQ(n, TracedKernel::kMeshHigh);
     EXPECT_GT(table->meshEntries(), 0);
-    EXPECT_EQ(table->meshBytes(), (size_t)table->meshEntries() * 2 * TracedKernel::kMesh * TracedKernel::kMesh * sizeof(float));
+    EXPECT_EQ(table->meshBytes(), (size_t)table->meshEntries() * 2 * n * n * sizeof(float));
     // Off the table's field axis, and between the entries either side of focus.
     const double at[3][2] = { { 0.5, 1. }, { 0.3, 0.95 }, { 0.02, 0.9 } };
     for (const auto& q : at) {
         KernelLookup k = {};
         table->lookup(q[0], q[1], 1, &k);
         ASSERT_TRUE(k.useMesh) << q[0] << " " << q[1];
-        std::vector<double> hx, hy;
-        ASSERT_TRUE(table->tracePoint(q[0], q[1], 1, 400, &hx, &hy));
-        std::vector<Point> fan;
-        for (size_t i = 0; i < hx.size(); ++i) {
-            fan.emplace_back(hx[i], hy[i]);
-        }
-        ASSERT_FALSE(fan.empty());
-        EXPECT_GE(binnedIoU(meshSpot(*table, k, 240), fan, 32), 0.9) << q[0] << " " << q[1];
+        EXPECT_EQ(k.meshSize, n);
+        SpotMatch m;
+        ASSERT_TRUE(matchLookup(*table, q[0], q[1], 1, &m)) << q[0] << " " << q[1];
+        EXPECT_GE(m.iou, 0.9) << q[0] << " " << q[1];
     }
     for (size_t iu = 0; iu < table->uAxis().size(); ++iu) {
         for (size_t ir = 0; ir < table->rhoAxis().size(); ++ir) {
             TracedKernel k;
             table->kernel(table->uAxis()[iu], table->rhoAxis()[ir], 1, &k);
-            if (k.mesh.empty()) {
-                EXPECT_GE(k.agreement, LensTable::kMeshAgreement);
-            } else {
-                EXPECT_LT(k.agreement, LensTable::kMeshAgreement);
-                EXPECT_EQ(k.mesh.size(), (size_t)(2 * TracedKernel::kMesh * TracedKernel::kMesh));
+            if (!k.mesh.empty()) {
+                EXPECT_EQ(k.mesh.size(), (size_t)(2 * n * n));
             }
         }
     }
 
+    p.quality = LensTableQuality::Draft;
+    const std::shared_ptr<const LensTable> draft = build(classic("dgauss50"), p);
+    ASSERT_NE(draft, nullptr);
+    EXPECT_EQ(draft->meshSize(), TracedKernel::kMeshDraft);
+    EXPECT_LT(draft->rhoAxis().size(), table->rhoAxis().size());
+    EXPECT_EQ(draft->meshBytes(), (size_t)draft->meshEntries() * 2 * TracedKernel::kMeshDraft * TracedKernel::kMeshDraft * sizeof(float));
+
+    p.quality = LensTableQuality::High;
     p.spotMeshes = false;
     const std::shared_ptr<const LensTable> plain = build(classic("dgauss50"), p);
     ASSERT_NE(plain, nullptr);
@@ -479,6 +553,109 @@ TEST(LensTrace, SpotMeshesFollowTheTracedSpotWhereTheOutlineCannot)
     KernelLookup k = {};
     plain->lookup(0.5, 1., 1, &k);
     EXPECT_FALSE(k.useMesh);
+}
+
+// Prints one LensTraceSweep line per lens, stop, rho, u and channel, and one LensTraceCost line per
+// lens and stop, for the record of the table's accuracy and cost.
+TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
+{
+    const double stops[2] = { 2., 8. };
+    const double rhos[4] = { 0., 0.5, 0.9, 1. };
+    const double us[5] = { -1., -0.1, 0.02, 0.1, 0.5 };
+    const auto msSince = [](std::chrono::steady_clock::time_point t0) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    };
+    double worstIoU = 1., worstL1 = 0.;
+    int classics = 0;
+    for (const LensInfo& info : database().lenses()) {
+        if (info.vendor != kClassicDesignsVendor) {
+            continue;
+        }
+        ++classics;
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database().prescription(info.id, &lens, &error)) << error;
+        const std::string name = info.id.substr(info.id.rfind('/') + 1);
+        for (double stop : stops) {
+            LensTableParams p;
+            p.focalLengthMm = info.focalLength;
+            p.fNumber = stop;
+            p.focusDistanceMm = 5000.;
+            p.colour = true;
+
+            // Timed one at a time: each build already uses every core.
+            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            const std::shared_ptr<const LensTable> table = build(lens, p);
+            const double buildMs = msSince(t0);
+            ASSERT_NE(table, nullptr) << info.id;
+
+            p.spotMeshes = false;
+            t0 = std::chrono::steady_clock::now();
+            const std::shared_ptr<const LensTable> plain = build(lens, p);
+            const double plainMs = msSince(t0);
+            ASSERT_NE(plain, nullptr) << info.id;
+
+            p.spotMeshes = true;
+            p.quality = LensTableQuality::Draft;
+            t0 = std::chrono::steady_clock::now();
+            const std::shared_ptr<const LensTable> draft = build(lens, p);
+            const double draftMs = msSince(t0);
+            ASSERT_NE(draft, nullptr) << info.id;
+
+            const size_t entries = 3 * table->uAxis().size() * table->rhoAxis().size();
+            const size_t draftEntries = 3 * draft->uAxis().size() * draft->rhoAxis().size();
+            std::printf("LensTraceCost lens=%s f=%.2f build_ms=%.1f build_nomesh_ms=%.1f mesh_bytes=%zu mesh_entries=%d entries=%zu "
+                        "draft_build_ms=%.1f draft_mesh_bytes=%zu draft_mesh_entries=%d draft_entries=%zu\n",
+                        name.c_str(), table->effectiveFNumber(), buildMs, plainMs, table->meshBytes(), table->meshEntries(), entries,
+                        draftMs, draft->meshBytes(), draft->meshEntries(), draftEntries);
+
+            struct Job {
+                double rho, u;
+                int channel;
+                bool traced;
+                SpotMatch match;
+            };
+            std::vector<Job> jobs;
+            for (double rho : rhos) {
+                for (double u : us) {
+                    for (int c = 0; c < 3; ++c) {
+                        jobs.push_back({ rho, u, c, false, SpotMatch() });
+                    }
+                }
+            }
+            std::atomic<size_t> next(0);
+            const auto work = [&] {
+                for (size_t i = next++; i < jobs.size(); i = next++) {
+                    jobs[i].traced = matchLookup(*table, jobs[i].u, jobs[i].rho, jobs[i].channel, &jobs[i].match);
+                }
+            };
+            std::vector<std::thread> pool;
+            const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
+            for (int t = 0; t < nT; ++t) {
+                pool.emplace_back(work);
+            }
+            for (std::thread& t : pool) {
+                t.join();
+            }
+
+            for (const Job& j : jobs) {
+                if (!j.traced) {
+                    std::printf("LensTraceSweep lens=%s f=%.2f rho=%.2f u=%+.2f ch=%d empty\n",
+                                name.c_str(), table->effectiveFNumber(), j.rho, j.u, j.channel);
+                    continue;
+                }
+                std::printf("LensTraceSweep lens=%s f=%.2f rho=%.2f u=%+.2f ch=%d iou=%.3f l1=%.3f\n",
+                            name.c_str(), table->effectiveFNumber(), j.rho, j.u, j.channel, j.match.iou, j.match.l1);
+                worstIoU = std::min(worstIoU, j.match.iou);
+                worstL1 = std::max(worstL1, j.match.l1);
+                EXPECT_GE(j.match.iou, 0.9) << name << " f/" << stop << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
+                EXPECT_LE(j.match.l1, 0.15) << name << " f/" << stop << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
+            }
+            std::fflush(stdout);
+        }
+    }
+    std::printf("LensTraceSweepWorst iou=%.3f l1=%.3f\n", worstIoU, worstL1);
+    EXPECT_EQ(9, classics);
 }
 
 TEST(LensTrace, ABuildCancelledPartWayReturnsNoTable)

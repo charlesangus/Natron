@@ -99,17 +99,16 @@ namespace LensTrace {
             double omega = 0.;
         };
 
-        const int kMeshN = TracedKernel::kMesh;
-        const double kMeshStep = 2. / (kMeshN - 1);
-
         // Resamples the rays onto the stop mesh without tracing any more: each front-grid quad whose
         // four rays were traced maps to a quad on the stop, inverted bilinearly at the mesh vertices
         // inside it.
         void
         resampleMesh(const PointRays& pr,
+                     int meshN,
                      std::vector<float>* mesh)
         {
-            mesh->assign(2 * kMeshN * kMeshN, std::numeric_limits<float>::quiet_NaN());
+            const double meshStep = 2. / (meshN - 1);
+            mesh->assign(2 * meshN * meshN, std::numeric_limits<float>::quiet_NaN());
             const int G = pr.grid;
             for (int gy = 0; gy + 1 < G; ++gy) {
                 for (int gx = 0; gx + 1 < G; ++gx) {
@@ -127,18 +126,18 @@ namespace LensTrace {
                         y0 = std::min(y0, y[c]);
                         y1 = std::max(y1, y[c]);
                     }
-                    const int i0 = std::max(0, (int)std::ceil((x0 + 1.) / kMeshStep - 1e-9));
-                    const int i1 = std::min(kMeshN - 1, (int)std::floor((x1 + 1.) / kMeshStep + 1e-9));
-                    const int j0 = std::max(0, (int)std::ceil((y0 + 1.) / kMeshStep - 1e-9));
-                    const int j1 = std::min(kMeshN - 1, (int)std::floor((y1 + 1.) / kMeshStep + 1e-9));
+                    const int i0 = std::max(0, (int)std::ceil((x0 + 1.) / meshStep - 1e-9));
+                    const int i1 = std::min(meshN - 1, (int)std::floor((x1 + 1.) / meshStep + 1e-9));
+                    const int j0 = std::max(0, (int)std::ceil((y0 + 1.) / meshStep - 1e-9));
+                    const int j1 = std::min(meshN - 1, (int)std::floor((y1 + 1.) / meshStep + 1e-9));
                     const double tol = 1e-9 * (1. + (x1 - x0) + (y1 - y0));
                     for (int j = j0; j <= j1; ++j) {
                         for (int i = i0; i <= i1; ++i) {
-                            float* v = &(*mesh)[2 * (j * kMeshN + i)];
+                            float* v = &(*mesh)[2 * (j * meshN + i)];
                             if (!std::isnan(v[0])) {
                                 continue;
                             }
-                            const double tx = -1. + i * kMeshStep, ty = -1. + j * kMeshStep;
+                            const double tx = -1. + i * meshStep, ty = -1. + j * meshStep;
                             double al = 0.5, be = 0.5;
                             bool ok = false;
                             for (int it = 0; it < 12; ++it) {
@@ -177,17 +176,19 @@ namespace LensTrace {
         // vertex is missing.
         bool
         meshAt(const float* mesh,
+               int meshN,
                double x,
                double y,
                double* hx,
                double* hy)
         {
-            const double fx = std::clamp((x + 1.) / kMeshStep, 0., kMeshN - 1.), fy = std::clamp((y + 1.) / kMeshStep, 0., kMeshN - 1.);
-            const int i = std::min(kMeshN - 2, (int)fx), j = std::min(kMeshN - 2, (int)fy);
+            const double meshStep = 2. / (meshN - 1);
+            const double fx = std::clamp((x + 1.) / meshStep, 0., meshN - 1.), fy = std::clamp((y + 1.) / meshStep, 0., meshN - 1.);
+            const int i = std::min(meshN - 2, (int)fx), j = std::min(meshN - 2, (int)fy);
             const double a = fx - i, b = fy - j;
-            const float* v00 = mesh + 2 * (j * kMeshN + i);
+            const float* v00 = mesh + 2 * (j * meshN + i);
             const float* v10 = v00 + 2;
-            const float* v01 = v00 + 2 * kMeshN;
+            const float* v01 = v00 + 2 * meshN;
             const float* v11 = v01 + 2;
             if (std::isnan(v00[0]) || std::isnan(v10[0]) || std::isnan(v01[0]) || std::isnan(v11[0])) {
                 return false;
@@ -206,6 +207,7 @@ namespace LensTrace {
         meshAgreement(const TracedKernel& k,
                       double rThin,
                       const std::vector<float>& mesh,
+                      int meshN,
                       bool* complete)
         {
             const int S = 160, G = 64;
@@ -227,7 +229,7 @@ namespace LensTrace {
                     }
                     ++inside;
                     double mx, my;
-                    if (!meshAt(mesh.data(), x, y, &mx, &my)) {
+                    if (!meshAt(mesh.data(), meshN, x, y, &mx, &my)) {
                         ++missing;
                         continue;
                     }
@@ -790,7 +792,13 @@ namespace LensTrace {
         // u = r / rInf: far side (0, 1), near side (-inf, 0).
         tab->_u = { -4., -3., -2., -1.5, -1., -0.7, -0.5, -0.35, -0.25, -0.15, -0.08,
                     0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.9, 0.97 };
-        tab->_rho = { 0., 0.15, 0.3, 0.45, 0.6, 0.7, 0.8, 0.9, 1. };
+        if (p.quality == LensTableQuality::High) {
+            tab->_rho = { 0., 0.15, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1. };
+            tab->_meshN = TracedKernel::kMeshHigh;
+        } else {
+            tab->_rho = { 0., 0.15, 0.3, 0.45, 0.6, 0.7, 0.8, 0.9, 1. };
+            tab->_meshN = TracedKernel::kMeshDraft;
+        }
         const double rInfMm = 0.5 * p.focalLengthMm * p.focalLengthMm / (std::max(0.1, p.fNumber) * (S - p.focalLengthMm));
         tab->_rInfMm = rInfMm;
         const size_t nU = tab->_u.size(), nR = tab->_rho.size();
@@ -979,6 +987,7 @@ namespace LensTrace {
         const int firstChannel = p.colour ? 0 : 1, lastChannel = p.colour ? 2 : 1;
         const int nChannels = lastChannel - firstChannel + 1;
         const int grid = 56;
+        const int meshN = tab->_meshN;
         std::atomic<int> failChief(0), failSample(0), failFit(0);
         std::atomic<bool> stopped(false);
         auto entry = [&](int c, int iu, int ir) {
@@ -1001,10 +1010,10 @@ namespace LensTrace {
             }
             if (p.spotMeshes) {
                 std::vector<float> mesh;
-                resampleMesh(pr, &mesh);
+                resampleMesh(pr, meshN, &mesh);
                 bool complete = false;
-                k.agreement = meshAgreement(k, rInfMm * u, mesh, &complete);
-                if (complete && k.agreement < kMeshAgreement) {
+                k.agreement = meshAgreement(k, rInfMm * u, mesh, meshN, &complete);
+                if (complete) {
                     k.mesh.swap(mesh);
                 }
             }
@@ -1299,10 +1308,13 @@ namespace LensTrace {
         // Absolute sensor offsets blend, as the map does above. An entry without a mesh gives its
         // outline's, and a mesh scales with u beyond the ends of the table.
         const double uE[4] = { _u[iu], _u[iu + 1], _u[iu], _u[iu + 1] };
-        for (int jv = 0; jv < kMeshN; ++jv) {
-            for (int iv = 0; iv < kMeshN; ++iv) {
-                const int v = jv * kMeshN + iv;
-                const double x = -1. + iv * kMeshStep, y = -1. + jv * kMeshStep;
+        const int meshN = _meshN;
+        const double meshStep = 2. / (meshN - 1);
+        out->meshSize = meshN;
+        for (int jv = 0; jv < meshN; ++jv) {
+            for (int iv = 0; iv < meshN; ++iv) {
+                const int v = jv * meshN + iv;
+                const double x = -1. + iv * meshStep, y = -1. + jv * meshStep;
                 double sw = 0., hx = 0., hy = 0.;
                 for (int j = 0; j < 4; ++j) {
                     if (!(w[j] > 0.)) {

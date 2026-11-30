@@ -701,9 +701,9 @@ tracedWeights(const ShapeTest& test,
 // footprints overlap and a smooth spot shows no moire.
 const double kMeshSplatStep = 0.5;
 
-// The weights of a kernel a spot mesh draws, unnormalised; false when they sum to 0. vx and vy hold
-// each mesh vertex's pixel offset, NaN where the mesh has none; a stop point s takes the iris at
-// q = o R s, R the rotation by (c, sn).
+// The weights of a kernel a square spot mesh draws, unnormalised; false when they sum to 0. vx and
+// vy hold each mesh vertex's pixel offset, NaN where the mesh has none; a stop point s takes the
+// iris at q = o R s, R the rotation by (c, sn).
 bool
 meshWeights(const ShapeTest& test,
             const TracedShape& k,
@@ -719,7 +719,7 @@ meshWeights(const ShapeTest& test,
             int hy,
             std::vector<float>* out)
 {
-    const int n = LensTrace::TracedKernel::kMesh;
+    const int n = (int)std::lround(std::sqrt((double)vx.size()));
     const double step = 2. / (n - 1);
     const int w = 2 * hx + 1;
     const int h = 2 * hy + 1;
@@ -1049,7 +1049,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     const double infX = finiteOr(traced.radiusAtInfinityX, 0.);
     const double infY = finiteOr(traced.radiusAtInfinityY, 0.);
     if (lens.useMesh && (infX > 0.) && (infY > 0.)) {
-        const int n = LensTrace::TracedKernel::kMesh;
+        const int n = std::clamp(lens.meshSize, 2, LensTrace::TracedKernel::kMeshMax);
         const double step = 2. / (n - 1);
         std::vector<double> vx((std::size_t)n * n), vy((std::size_t)n * n);
         double reachX = 0.;

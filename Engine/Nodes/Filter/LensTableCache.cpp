@@ -87,6 +87,7 @@ namespace LensTrace {
             appendString(&key, p.glassVendor);
             append(&key, p.abbeOffset);
             append(&key, p.useAspheric);
+            append(&key, (int)p.quality);
             append(&key, p.spotMeshes);
 
             return key;

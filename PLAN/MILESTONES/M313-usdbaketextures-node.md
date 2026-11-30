@@ -77,17 +77,17 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 
 ## Phase 313.5: GUI test, docs, icon
 
-- [ ] M313.P5.T1 — GUI script at 1920x1080
+- [x] M313.P5.T1 — GUI script at 1920x1080
   - files: `Tests/gui/m313_usd_bake_textures.py`
   - approach: Card → USDAssignMaterial → USDBakeTextures; render three channels plus `ambientOcclusion` at 64 samples at 2048 while a QTimer ticks every 50 ms and the gaps are checked; then abort.
   - verify: files exist, no tick gap over 200 ms, abort returns within 1 s.
   - size: M
-- [ ] M313.P5.T2 — Node docs
+- [x] M313.P5.T2 — Node docs
   - files: `Engine/Nodes/Scene/docs/USDBakeTextures.md` (new), `docs/USDWrite.md`
   - approach: every knob and the file naming (`purposePath`); the AO definition, the normal encodings and convention (MikkTSpace), and the flat-map case; add the texture-bake rule to the USDWrite docs; no reference software named.
   - verify: the doc build passes and every knob script name appears.
   - size: M
-- [ ] M313.P5.T3 — Icon
+- [x] M313.P5.T3 — Icon
   - files: `Gui/Resources/Images/NativeNodes/USDBakeTextures.png`, `.icon` in the NodeSpec
   - approach: match USDWrite.png's size and style.
   - verify: the icon shows in the toolbar and on the node in the Xvfb shot.
@@ -108,3 +108,4 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 - 2026-11-30 (user) — Refinement: a Bake Grouping toggle (Per Mesh default / Per Material); each group's tiles go in its own folder (<dir>/<group>/<channel>.<UDIM>.exr); texture asset paths in the exported USD are Relative (default) or Absolute via Bake Path Mode, and the texture directory can be a custom absolute or relative path.
 - 2026-11-30 (PM) — Bake Path Mode not added: USDWrite's existing Asset Paths knob (Relative default / Absolute) already rewrites every asset path including baked textures; Bake Texture Path resolves relative to File's folder. Default USDWrite path <file>_textures/<group>/proj.<UDIM>.exr; USDBakeTextures suggests textures/<group>/<channel>.<UDIM>.####.exr. Bake Grouping: Per Mesh (default) / Per Material.
 - 2026-11-30 (PM) — gate2 failed USDWriteProjectionTest: per-mesh baked materials lost to USDAssignMaterial's collection bindings (mesh now excluded from those collections before the direct bind) and the bake tests expected premultiplied plate values (they now expect straight colour). Fixed in c708b13b56; m313-gate2b green (phases 3-4). Phase 5 dispatched.
+- 2026-11-30 (PM) — Phase 5 in c92bf78339 (+ fd68ff8627 test fix). m313-gate3 release: SceneRaster/MaterialBake/USDBakeTextures/USDWrite/USDTexturePaint ctest 9/9; m313_usd_bake_textures.py 60/60 (bake with no tick gap over 200 ms, cancel within 1 s). Screenshots fold into F11's UAT. PR + Codex review next.

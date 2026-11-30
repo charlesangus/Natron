@@ -167,3 +167,4 @@ Give port networks their presentation inside a builder's graph tab: left-to-righ
 - 2026-11-29 — **UAT round 3 (user):** labels don't show on shader-style nodes; add a section between the name header and the ports holding the label when there is one. (Selection style pick 1-5 still outstanding.) Being fixed.
 - 2026-11-29 — **Selection style (user):** style 1, inset ports + edge outline, becomes the only style; remove the other four and NATRON_PORT_SELECTION_STYLE.
 - 2026-11-29 — m351-uat4b (release, e8b97e83d5): ctest 1094/1094, 13/14 GUI (m121_routing_mix fails only the known main AdjustBBox Num Pixels 0 check). Label section + style 1 only. Round 4 AppImage + steps + screenshots sent; Needs: uat.
+- 2026-11-30 — **UAT round 4 (user):** unify the node typography (three different font sizes/appearances → one) and set the label section off with a slightly sunken colour. Being fixed.

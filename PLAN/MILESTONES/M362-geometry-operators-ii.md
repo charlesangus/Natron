@@ -83,7 +83,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 362.2: Attribute nodes
 
-- [ ] M362.P2.T1 — Repeated knob blocks for native nodes
+- [x] M362.P2.T1 — Repeated knob blocks for native nodes
   - files: `Engine/Nodes/NativeKnobRepeat.{h,cpp}`, `Tests/NativeKnobRepeat_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: a helper owning a count knob and a block template that creates or removes numbered plugin-declared knobs (`name1`, `name2`, …) inside a group when the count changes. On project load it recreates the blocks from the serialised count before values deserialise. Undo restores removed blocks with their values. Not the user-knob path (the user can't delete these). If it needs `Engine/Knob*` edits, the gate's GUI bench rule applies.
   - verify: `NativeKnobRepeat_Test`: count 3 → 1 → 3 keeps block 1's values and defaults blocks 2–3; a project saved with 3 blocks and animated values in block 2 reloads with them; undo of a count change restores values.

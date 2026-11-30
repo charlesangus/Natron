@@ -71,6 +71,7 @@ set(Tests_SOURCES
     GeoAttribPromote_Test.cpp
     GeoAttribute_Test.cpp
     GeoBench_Test.cpp
+    GeoBoolean_Test.cpp
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp

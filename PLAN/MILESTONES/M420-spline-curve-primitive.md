@@ -31,7 +31,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 420.1: Primitive
 
-- [ ] M420.P1.T1 — Bezier primitive type and evaluation
+- [x] M420.P1.T1 — Bezier primitive type and evaluation
   - files: `Engine/Geo/GeoTopology.h`, `Engine/Geo/GeoBezier.{h,cpp}`, `Engine/GeoDetail.{h,cpp}`, `Engine/Geo/GeoFileFormat.cpp`, `Tests/GeoBezier_Test.cpp`
   - approach: Add the enum value and a per-primitive order and closed flag (primitive-class intrinsic storage); validation in `GeoDetailBuilder`; de Casteljau evaluation, tangents, and arc length by adaptive Gauss quadrature. Include it in `contentHash()`. M403 - Geometry File Cache has landed, so `GeoFileFormat` stores the new type, order and closed flag too.
   - verify: `GeoBezier_Test`: a cubic quarter-circle approximation evaluates within 3e-4 of the circle; arc length matches; invalid vertex counts are rejected; hash changes with order; a Bezier detail round-trips through `GeoFileFormat`.
@@ -56,5 +56,6 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 - 2026-11-12 — **Bezier curves only (user, /cat-plan grill):** no NURBS curves or surfaces.
 - 2026-11-30 — M403 - Geometry File Cache landed first (F18 landed), so M420.P1.T1 adds the Bezier type to `GeoFileFormat` (freshness check, PM).
+- 2026-11-30 — Order and closed flag are int32 primitive attributes `bezierOrder`/`bezierClosed` (implementer): the file format and `contentHash()` carry them with no format change; `finish()` validates vertex counts, including on read.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

@@ -43,3 +43,9 @@ budget_orbit on a cloud RTX 3090 with the default 20M budget (results .local/vas
 - from: bosley-executor
 
 Same suite as the MoonRay hang entry above, different symptom: PR #395 (F28 - Colour Warp, unrelated) debug ctest crashed `USDRenderMoonRaySubdivisionTest.MeshResolutionPrimvarOverridesOneMesh` with SIGSEGV in `memset` ← `_dl_allocate_tls_init` ← `std::thread::thread` ← `Natron::SceneWorker::post` ← `USDRender::postSettingsRead` ← `USDRender::getSettingsSummary` ← `outputFormat` ← `getPreferredMetadataAt` ← `refreshAllInputRelatedData` (run 46433071321, job 141954464768; passed on retry). A crash allocating a new thread's TLS points at thread exhaustion: SceneWorker::post appears to start a std::thread per call, and metadata refreshes call it often (and the MoonRay render hang may leave threads parked). **Correction 2026-11-30:** SceneWorker keeps one thread per worker and already coalesces posts (SceneNodeAuthoring.cpp:599); the unguarded std::thread creation (~:640) can throw, and exhaustion would come from many live scene nodes each holding a worker. Fix together with the hang entry: guard thread creation, consider a shared bounded pool instead of a thread per worker, coalesce repeated settings reads, and check for leaked threads after the subdivision suite.
+
+### 2026-11-30T00:00:00Z — change-request — Kernel language dict attributes
+- refs: none
+- from: bosley-executor-2 (M362 - Geometry Operators II, user decision 2026-11-30: `d@` stays out of M362)
+
+New milestone, E9 - USD And 3D: "Kernel Dict Attributes". Give the kernel language a dict type: `d@name` reads/writes of dict attributes (`eGeoStorageDict`, added by M362 - Geometry Operators II), plus core dict functions (keys, has, get/set by key, typed getters). Today kernels refuse to read a dict, naming the attribute, and untouched dicts pass through. Dict programs are CPU-only under M408 - Kernel Language GPU Backend. Depends on M362.

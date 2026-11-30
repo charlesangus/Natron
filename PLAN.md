@@ -835,7 +835,6 @@ future core work has solid ground to build on.
 
 - **M494 - Delegate Subdivision (2026-11-22):** (1) the CyclesAovs bilinear branch can't see the delegate toggle, so the `refineLevel` branch and its dirty locator were removed instead; (2) Cycles' Loop-scheme warning reaches only the console, not the node message, unless the static stage scan gains a Loop check; (3) MoonRay's dicing camera uses a dedicated `natron:dicingCamera` setting (the `dicing_camera` scene variable holds an object); moving the camera doesn't re-dice in Cycles; (4) Natron rebuilds the engine on any setting change, so the forks' live re-sync is never exercised. Fork pins: Cycles 18a83a2 (branch natron/m494-subdivision), openmoonray ee4955e (branch natron/m494-subdivision, off the old 9cc77b5 pin, independent of M460's c4edab6; whichever lands second combines both).
 
-- **M362 - Geometry Operators II (planner, 2026-11-22):** five questions in the milestone file's `## Open questions`: Boolean core (in-house vs libigl+CGAL vs Manifold), the source of authoritative defaults, Attribute Create's local variables / info block, kernel `d@` dicts, and where repeated knob blocks live.
 
 
 - **M518 - Save Prompt Key Shortcuts (2026-11-22):** T2's verify can't run as written: no caller raises a Yes/No question through Natron's own MessageBox (the auto-save prompt uses the stock dialog). The GUI check covers `&OK` on MessageBox and y/n on the stock question dialog instead.

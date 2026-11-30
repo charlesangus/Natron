@@ -60,7 +60,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 362.1: Dict attributes
 
-- [ ] M362.P1.T1 — Dict storage, the `GeoDict` value and JSON
+- [x] M362.P1.T1 — Dict storage, the `GeoDict` value and JSON
   - files: `Engine/Geo/GeoAttribute.{h,cpp}`, `Engine/Geo/GeoDict.{h,cpp}`, `Engine/Geo/GeoDictJson.{h,cpp}`, `Engine/GeoDetail.cpp` (content hash), `Tests/GeoDict_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: add `eGeoStorageDict` (`GeoAttribute.h:51`). Mirror `GeoStringTable` (`GeoAttribute.h:105`) with a per-attribute `GeoDictTable`: elements store an int32 index, index 0 is the empty dict, values interned by canonical hash. `GeoDict` is an immutable sorted map whose values are int64, double, string, int/float/string arrays, dict or dict array, shared by `shared_ptr<const>`. Dict arrays reuse the array pool, as string arrays do. A small hand-written RFC 8259 reader/writer (no Qt, no pxr) keeps ints and floats distinct. Fold dict content into `contentHash()`.
   - verify: `GeoDict_Test`: JSON round-trips nested values and keeps int vs float; equal dicts intern to one index; setting a dict detaches only its page; content hash changes with a dict value; a dict array round-trips.
@@ -174,10 +174,9 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-11-22 — Dict storage mirrors string storage (planner): an interned per-attribute table with int32 indices keeps pages copy-on-write and hashing cheap.
 - 2026-11-22 — One reducer for AttribPromote and Fuse (planner): their method lists overlap almost entirely, and Concatenate needs dicts, so Phase 362.1 comes first.
 
-## Open questions
-
-1. Boolean core: in-house (exact predicates + `libs/CDT` + winding labels, three L tasks, robustness risk, no dependency), libigl + CGAL (robust, every operation, but CGAL headers + GMP/MPFR in the image and AppImage, slow compiles), or Manifold (Apache-2.0, fast, solids only — no Surface/Custom/Seam/Detect/Resolve, so it fails "every control")? Plan assumes in-house.
-2. Authoritative defaults: the local pages have no default values. Read them from an install (parm-template dump), or let recalled values stand?
-3. Attribute Create's Local Variable, Allow Local Vars and Save to Info Block: drop (plan), or evaluate Value per element as kernel-language expressions and/or add a header block to M403's format?
-4. Kernel `d@` dict support: Out (plan), or in this milestone?
-5. Repeated knob blocks (M362.P2.T1): keep here, or file an E14 - Architecture stub?
+- 2026-11-30 — **Boolean core is in-house (user):** exact predicates + `libs/CDT` + winding labels, as planned.
+- 2026-11-30 — **Recalled defaults stand (user):** M362.P6.T1 flags doubtful ones in its report instead of waiting on a parameter dump.
+- 2026-11-30 — **Attribute Create's Local Variable, Allow Local Vars and Save to Info Block are dropped with reasons (user);** per-element values go through `GeoWrangle`, and the docs say so.
+- 2026-11-30 — **Kernel `d@` dicts stay Out (user);** filed as a follow-up change request.
+- 2026-11-30 — Repeated knob blocks stay in M362.P2.T1 (PM; plan default, not raised separately).
+- 2026-11-30 — JSON details (implementer, M362.P1.T1): `true`/`false` read as ints 1/0, `null` is a parse error, `[]` is an empty int array, nested or mixed-kind arrays are errors (ints mixed with floats make a float array), -0.0 and 0.0 intern separately. `GeoFileFormat` writes dict indices without their table until M362.P1.T2 adds the dict chunk.

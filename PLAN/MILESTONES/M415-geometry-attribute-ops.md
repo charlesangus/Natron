@@ -33,10 +33,16 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 415.1: Spatial core
 
-- [ ] M415.P1.T1 — `GeoBVH` and the surface-query builtins
+- [x] M415.P1.T1 — `GeoBVH` and the surface-query builtins
   - files: `Engine/Geo/GeoBVH.{h,cpp}`, `Engine/Geo/GeoKernelBinding.{h,cpp}`, `Tests/GeoBVH_Test.cpp`, `Tests/GeoWrangle_Test.cpp`
   - approach: SAH-binned BVH over triangles of polygon prims, built in parallel, cached in the detail's derived-data cache. Queries: ray (first hit, all hits), closest point with prim and parametric UV. Add `intersect`, `minpos`, `xyzdist`, `primuv` to the binding with VEX-compatible signatures on input indices; reads from the second input build its BVH once per run.
   - verify: `GeoBVH_Test` checks ray hits and closest points against brute force on random triangles; `GeoWrangle_Test` cases for each builtin on a unit sphere give the analytic results.
+  - size: L
+
+- [ ] M415.P1.T2 — Output arguments in the kernel language; `intersect` and `xyzdist`'s prim/uv
+  - files: `Engine/Kernel/KernelTypes.h`, `Engine/Kernel/KernelParser.cpp`, `Engine/Kernel/KernelRunner.cpp`, `Engine/Geo/GeoKernelBinding.cpp`, `Tests/KernelParser_Test.cpp`, `Tests/GeoWrangle_Test.cpp`
+  - approach: Add an output flag to `KernelParameter`. The parser requires a writable argument of exact type for an output parameter, appends output temporaries to the call's results and writes them back; the binding's pre-pass marks attributes written through outputs. Then bind `intersect(input, [group,] orig, dir, &pos, &uvw)` returning the hit prim (-1 on miss) and the `xyzdist(input, [group,] pos, &prim, &uv [, maxdist])` form, on `GeoBVH`.
+  - verify: `KernelParser_Test`: an output argument that is a literal or a mismatched type is a compile error; a local written through an output reads back. `GeoWrangle_Test`: `intersect` along -X from (2,0,0) on the unit sphere returns a prim and pos x≈1; `xyzdist`'s prim/uv fed to `primuv` gives the closest point.
   - size: L
 
 ## Phase 415.2: Nodes
@@ -71,5 +77,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 - 2026-11-12 — **Shared triangle BVH plus the existing point tree (user, /cat-plan grill),** not VDB-based closest-point.
 - 2026-11-12 — **Adds `intersect`, `minpos`, `xyzdist`, `primuv` wrangle builtins (user).**
+
+- 2026-11-30 — `intersect` and `xyzdist`'s prim/uv outputs need by-reference output arguments, which the kernel language lacked; split into M415.P1.T2 (PM). `GeoDetail::bvh()` is cached beside the point tree. No GPU flag exists on builtins yet, so M408 - Kernel Language GPU Backend marks them when it adds one.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

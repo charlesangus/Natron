@@ -199,7 +199,6 @@ USDVolumeMaterial::initializeKnobs()
                                     "along the light's path (bright when looking towards the light), towards -1 back the "
                                     "way the light came. A Henyey-Greenstein phase in every renderer."),
                                  0., -1., 1., 1.);
-    _anisotropy.lock()->setDisplayMinimum(-1.);
     _emissionStrength = makeDoubleKnob(this, page, tr("Emission Strength"), kUSDVolumeMaterialParamEmissionStrength,
                                        tr("How much light the volume gives off, scaling the emission grid's values. 0, the "
                                           "default, gives off none. Cycles: emission_strength, multiplied by the emission "

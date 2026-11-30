@@ -24,7 +24,6 @@
 // ***** END PYTHON BLOCK *****
 #include "StormVolumeMaterialFilter.h"
 
-#include <cstddef>
 #include <map>
 #include <mutex>
 #include <set>
@@ -61,23 +60,28 @@ namespace {
         HdSceneIndexPrim GetPrim(const SdfPath& path) const override
         {
             HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
-            if (prim.primType != HdPrimTypeTokens->volume) {
+            // Storm's own dependency forwarding rebinds a mesh whenever its material goes away or
+            // comes back, so only the other prims a renewal would leave on the old material are noted.
+            if (!prim.dataSource || (prim.primType == HdPrimTypeTokens->mesh)) {
                 return prim;
             }
+            const bool isVolume = (prim.primType == HdPrimTypeTokens->volume);
             std::set<SdfPath> materials;
-            if (prim.dataSource) {
-                const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(prim.dataSource);
-                if (bindings) {
-                    for (const TfToken& purpose : bindings.GetContainer()->GetNames()) {
-                        const HdPathDataSourceHandle material = bindings.GetMaterialBinding(purpose).GetPath();
-                        const SdfPath materialPath = material ? material->GetTypedValue(0.f) : SdfPath();
-                        if (!materialPath.IsEmpty()) {
-                            materials.insert(materialPath);
-                        }
+            const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(prim.dataSource);
+            if (bindings) {
+                for (const TfToken& purpose : bindings.GetContainer()->GetNames()) {
+                    const HdPathDataSourceHandle material = bindings.GetMaterialBinding(purpose).GetPath();
+                    const SdfPath materialPath = material ? material->GetTypedValue(0.f) : SdfPath();
+                    if (!materialPath.IsEmpty()) {
+                        materials.insert(materialPath);
                     }
                 }
             }
-            track(path, materials);
+            // A prim that loses its last binding keeps its note, which costs no more than a needless
+            // rebind; forgetting it would take the lock on every read of an unbound prim.
+            if (isVolume || !materials.empty()) {
+                track(path, isVolume, materials);
+            }
 
             return prim;
         }
@@ -96,9 +100,7 @@ namespace {
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
-                    const std::size_t before = dirtied.size();
-                    dirtyUsers(entry.primPath, &dirtied);
-                    if (dirtied.size() != before) {
+                    if (dirtyUsers(entry.primPath, &dirtied)) {
                         renewed.push_back(entry.primPath);
                     }
                 }
@@ -128,7 +130,7 @@ namespace {
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
-                // Removed volumes are forgotten first, so that no dirty goes to a prim just removed.
+                // Users under each entry are forgotten first, so that no dirty goes to a prim that is gone.
                 for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
                     for (std::map<SdfPath, std::set<SdfPath>>::iterator it = _bindsTo.lower_bound(entry.primPath); (it != _bindsTo.end()) && it->first.HasPrefix(entry.primPath);) {
                         for (const SdfPath& material : it->second) {
@@ -138,7 +140,7 @@ namespace {
                     }
                 }
                 for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
-                    for (std::map<SdfPath, std::set<SdfPath>>::const_iterator it = _boundBy.lower_bound(entry.primPath); (it != _boundBy.end()) && it->first.HasPrefix(entry.primPath); ++it) {
+                    for (std::map<SdfPath, Users>::const_iterator it = _boundBy.lower_bound(entry.primPath); (it != _boundBy.end()) && it->first.HasPrefix(entry.primPath); ++it) {
                         dirtyUsers(it->first, &dirtied);
                     }
                 }
@@ -160,12 +162,8 @@ namespace {
                     return;
                 }
                 for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
-                    if (entry.dirtyLocators.Intersects(HdMaterialSchema::GetDefaultLocator())) {
-                        const std::size_t before = dirtied.size();
-                        dirtyUsers(entry.primPath, &dirtied);
-                        if (dirtied.size() != before) {
-                            renewed.push_back(entry.primPath);
-                        }
+                    if (entry.dirtyLocators.Intersects(HdMaterialSchema::GetDefaultLocator()) && dirtyUsers(entry.primPath, &dirtied)) {
+                        renewed.push_back(entry.primPath);
                     }
                 }
             }
@@ -227,21 +225,23 @@ namespace {
             SetDisplayName("Natron: material edits reach volumes");
         }
 
-        void track(const SdfPath& volume,
+        void track(const SdfPath& user,
+                   bool isVolume,
                    const std::set<SdfPath>& materials) const
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            std::map<SdfPath, std::set<SdfPath>>::iterator previous = _bindsTo.find(volume);
+            std::map<SdfPath, std::set<SdfPath>>::iterator previous = _bindsTo.find(user);
             if (previous != _bindsTo.end()) {
                 if (previous->second == materials) {
                     return;
                 }
                 for (const SdfPath& material : previous->second) {
-                    forgetUser(material, volume);
+                    forgetUser(material, user);
                 }
             }
             for (const SdfPath& material : materials) {
-                _boundBy[material].insert(volume);
+                Users& users = _boundBy[material];
+                (isVolume ? users.volumes : users.others).insert(user);
             }
             if (materials.empty()) {
                 if (previous != _bindsTo.end()) {
@@ -250,41 +250,55 @@ namespace {
             } else if (previous != _bindsTo.end()) {
                 previous->second = materials;
             } else {
-                _bindsTo.emplace(volume, materials);
+                _bindsTo.emplace(user, materials);
             }
         }
 
         // Needs _mutex.
         void forgetUser(const SdfPath& material,
-                        const SdfPath& volume) const
+                        const SdfPath& user) const
         {
-            std::map<SdfPath, std::set<SdfPath>>::iterator users = _boundBy.find(material);
+            std::map<SdfPath, Users>::iterator users = _boundBy.find(material);
             if (users == _boundBy.end()) {
                 return;
             }
-            users->second.erase(volume);
-            if (users->second.empty()) {
+            users->second.volumes.erase(user);
+            users->second.others.erase(user);
+            if (users->second.volumes.empty() && users->second.others.empty()) {
                 _boundBy.erase(users);
             }
         }
 
-        // Needs _mutex.
-        void dirtyUsers(const SdfPath& material,
+        /**
+         * Dirties the bindings of every noted user of material, if a volume is among them, and
+         * returns whether it did. Needs _mutex.
+         **/
+        bool dirtyUsers(const SdfPath& material,
                         HdSceneIndexObserver::DirtiedPrimEntries* dirtied) const
         {
-            std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _boundBy.find(material);
-            if (users == _boundBy.end()) {
-                return;
+            std::map<SdfPath, Users>::const_iterator users = _boundBy.find(material);
+            if ((users == _boundBy.end()) || users->second.volumes.empty()) {
+                return false;
             }
-            for (const SdfPath& volume : users->second) {
+            for (const SdfPath& volume : users->second.volumes) {
                 dirtied->emplace_back(volume, HdMaterialBindingsSchema::GetDefaultLocator());
             }
+            for (const SdfPath& other : users->second.others) {
+                dirtied->emplace_back(other, HdMaterialBindingsSchema::GetDefaultLocator());
+            }
+
+            return true;
         }
+
+        struct Users {
+            std::set<SdfPath> volumes;
+            std::set<SdfPath> others;
+        };
 
         mutable std::mutex _mutex;
         // Ordered, so that everything below a removed prim is one range.
         mutable std::map<SdfPath, std::set<SdfPath>> _bindsTo;
-        mutable std::map<SdfPath, std::set<SdfPath>> _boundBy;
+        mutable std::map<SdfPath, Users> _boundBy;
     };
 } // anonymous namespace
 

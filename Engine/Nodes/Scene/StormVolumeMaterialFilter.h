@@ -45,7 +45,10 @@ NATRON_NAMESPACE_ENTER
  * volume. An edit of one of those materials, whether it arrives dirtied or added again (a USD
  * resync, as when a node's layer is swapped), removes and adds it again, below this filter, so
  * that Storm makes it anew from the edited network, then dirties the volume's binding; a
- * removal of one dirties the binding alone.
+ * removal of one dirties the binding alone. Every other prim bound to such a material, curves,
+ * points and geometry subsets among them, has its binding dirtied with the volumes', as it
+ * would otherwise keep the shader of the material removed; meshes need not be, because
+ * Storm's dependency forwarding rebinds them when their material is removed or added.
  **/
 namespace StormVolumeMaterialFilter {
 // Puts the filter on every Storm render index made from now on. Once per process; MT-safe.

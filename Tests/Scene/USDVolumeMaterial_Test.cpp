@@ -433,8 +433,10 @@ protected:
 
     /**
      * The volume grows thicker with Density, and its colour follows Color. With Absorption Color
-     * white the path tracers' extinction takes the colour, so the change shows whatever lights the
-     * volume; Storm, which extinguishes alike in every channel, shows it through its fill glow.
+     * black whatever Color does not scatter is absorbed, so Color is the medium's albedo and a red
+     * Color shows red in the path tracers; a white one absorbs nothing, and every channel would
+     * scatter all its light. Storm, which extinguishes alike in every channel, shows the colour
+     * through its fill glow.
      **/
     void expectTheLookFollowsTheKnobs(const std::string& renderer)
     {
@@ -452,13 +454,18 @@ protected:
 
         Render red;
         Render blue;
-        setDouble(material, kUSDVolumeMaterialParamDensity, 2.);
-        setColor(material, kUSDVolumeMaterialParamAbsorptionColor, 1., 1., 1.);
+        setDouble(material, kUSDVolumeMaterialParamDensity, 4.);
+        setColor(material, kUSDVolumeMaterialParamAbsorptionColor, 0., 0., 0.);
         setColor(material, kUSDVolumeMaterialParamColor, 1., 0.1, 0.1);
         ASSERT_TRUE(render(assign, renderer, &red));
         setColor(material, kUSDVolumeMaterialParamColor, 0.1, 0.1, 1.);
         ASSERT_TRUE(render(assign, renderer, &blue));
         EXPECT_GT(std::fabs(redOverBlue(red) - redOverBlue(blue)), 0.05f) << renderer << ": red minus blue with a red Color " << redOverBlue(red) << ", with a blue one " << redOverBlue(blue);
+        const float redOfRed = volumeMean(red, 0);
+        const float greenOfRed = volumeMean(red, 1);
+        const float blueOfRed = volumeMean(red, 2);
+        EXPECT_GT(redOfRed, greenOfRed) << renderer << ": the red look's red " << redOfRed << ", green " << greenOfRed;
+        EXPECT_GT(redOfRed, blueOfRed) << renderer << ": the red look's red " << redOfRed << ", blue " << blueOfRed;
     }
 };
 
@@ -631,7 +638,7 @@ TEST_F(USDVolumeMaterialTest, TheAssignedMaterialReachesTheVolume)
     EXPECT_FALSE(assign->hasPersistentMessage());
 }
 
-TEST_F(USDVolumeMaterialTest, AGridTheVolumeLacksWarnsOnTheAssignAndClearsWhenFixed)
+TEST_F(USDVolumeMaterialTest, AGridTheVolumeLacksWarnsOnTheAssignWhenReadAndClearsWhenFixed)
 {
     NodePtr material;
     NodePtr assign = createGraph(&material);
@@ -639,6 +646,10 @@ TEST_F(USDVolumeMaterialTest, AGridTheVolumeLacksWarnsOnTheAssignAndClearsWhenFi
 
     setString(material, kUSDVolumeMaterialParamEmissionGrid, "temperature");
     PXR_NS::UsdStageRefPtr stage;
+    (void)boundMaterial(assign, &stage);
+    EXPECT_FALSE(assign->hasPersistentMessage()) << "an emission grid is not needed while Emission Strength is 0";
+
+    setDouble(material, kUSDVolumeMaterialParamEmissionStrength, 2.);
     (void)boundMaterial(assign, &stage);
     QString message;
     int type = 0;

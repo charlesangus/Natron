@@ -162,14 +162,31 @@ joinNames(const std::vector<std::string>& names)
     return joined;
 }
 
+// Whether the USDVolumeMaterial's Storm shader at materialPath gives off no light at any time.
+bool
+isEmissionOff(const PXR_NS::UsdStageRefPtr& materialStage,
+              const PXR_NS::SdfPath& materialPath)
+{
+    const PXR_NS::UsdShadeShader shader(materialStage->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialStormShader))));
+    const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken("emissionStrength")) : PXR_NS::UsdShadeInput();
+    float strength = 0.f;
+
+    return input && !input.GetAttr().ValueMightBeTimeVarying() && input.Get(&strength) && (strength == 0.f);
+}
+
 // The grid names a USDVolumeMaterial's Storm field readers name, the shaders it authors beside
-// its Cycles and MoonRay ones; empty when the prim holds none.
+// its Cycles and MoonRay ones, leaving out the emission grid while the material gives off no
+// light; empty when the prim holds none.
 std::vector<std::string>
 getMaterialGridNames(const PXR_NS::UsdStageRefPtr& materialStage,
                      const PXR_NS::SdfPath& materialPath)
 {
     std::vector<std::string> names;
-    for (const char* reader : { kUSDVolumeMaterialStormDensityField, kUSDVolumeMaterialStormEmissionField }) {
+    std::vector<const char*> readers { kUSDVolumeMaterialStormDensityField };
+    if (!isEmissionOff(materialStage, materialPath)) {
+        readers.push_back(kUSDVolumeMaterialStormEmissionField);
+    }
+    for (const char* reader : readers) {
         const PXR_NS::UsdShadeShader shader(materialStage->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(reader))));
         const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken("fieldname")) : PXR_NS::UsdShadeInput();
         PXR_NS::TfToken name;
@@ -187,11 +204,10 @@ struct VolumeMissingGrids {
     std::vector<std::string> bound;
 };
 
-// The Volume prims at or under paths whose field:<name> relationships lack a grid in gridNames.
+// The Volume prims at or under paths, each with the field:<name> relationships it binds.
 std::vector<VolumeMissingGrids>
-findVolumesMissingGrids(const PXR_NS::UsdStageRefPtr& sceneStage,
-                        const std::vector<PXR_NS::SdfPath>& paths,
-                        const std::vector<std::string>& gridNames)
+findVolumes(const PXR_NS::UsdStageRefPtr& sceneStage,
+            const std::vector<PXR_NS::SdfPath>& paths)
 {
     std::vector<VolumeMissingGrids> found;
     for (const PXR_NS::SdfPath& path : getOutermostPaths(paths)) {
@@ -205,14 +221,27 @@ findVolumesMissingGrids(const PXR_NS::UsdStageRefPtr& sceneStage,
             for (const PXR_NS::UsdProperty& property : prim.GetPropertiesInNamespace(PXR_NS::TfToken("field"))) {
                 entry.bound.push_back(property.GetBaseName().GetString());
             }
-            for (const std::string& name : gridNames) {
-                if (std::find(entry.bound.begin(), entry.bound.end(), name) == entry.bound.end()) {
-                    entry.missing.push_back(name);
-                }
+            found.push_back(entry);
+        }
+    }
+
+    return found;
+}
+
+// The volumes among volumes that lack a grid in gridNames, each with the grids it lacks.
+std::vector<VolumeMissingGrids>
+findVolumesMissingGrids(const std::vector<VolumeMissingGrids>& volumes,
+                        const std::vector<std::string>& gridNames)
+{
+    std::vector<VolumeMissingGrids> found;
+    for (VolumeMissingGrids entry : volumes) {
+        for (const std::string& name : gridNames) {
+            if (std::find(entry.bound.begin(), entry.bound.end(), name) == entry.bound.end()) {
+                entry.missing.push_back(name);
             }
-            if (!entry.missing.empty()) {
-                found.push_back(entry);
-            }
+        }
+        if (!entry.missing.empty()) {
+            found.push_back(entry);
         }
     }
 
@@ -841,7 +870,15 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             }
             SceneNodeAuthoring::readGeometryProjection(materialPrim, &projection);
         }
-        if (!roots.empty() && !isBlank(materialPath)) {
+        std::vector<VolumeMissingGrids> boundVolumes;
+        if (!roots.empty() && !isBlank(materialPath) && stage) {
+            std::vector<PXR_NS::SdfPath> boundPaths;
+            for (const RootMatches& matches : roots) {
+                boundPaths.insert(boundPaths.end(), matches.paths.begin(), matches.paths.end());
+            }
+            boundVolumes = findVolumes(stage, boundPaths);
+        }
+        if (!boundVolumes.empty()) {
             // The material node sees no scene, so the grids it names are checked here, against the volumes it is bound to.
             PXR_NS::UsdStageRefPtr materialStage = materialConnected ? PXR_NS::UsdStageRefPtr() : stage;
             SceneQueryPool::Lease materialLease;
@@ -849,17 +886,18 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 std::string leaseError;
                 materialLease = SceneQueryPool::instance().borrow(graftedMaterial, args.context.loadSet, &leaseError);
                 materialStage = materialLease.getStage();
+                if (!materialStage && !leaseError.empty()) {
+                    warnings += tr("The grids the material %1 reads could not be checked against its volumes: %2")
+                                    .arg(QString::fromStdString(materialPath))
+                                    .arg(QString::fromStdString(leaseError));
+                }
             }
             std::vector<std::string> gridNames;
             if (materialStage) {
                 gridNames = getMaterialGridNames(materialStage, PXR_NS::SdfPath(materialPath));
             }
-            if (!gridNames.empty() && stage) {
-                std::vector<PXR_NS::SdfPath> boundPaths;
-                for (const RootMatches& matches : roots) {
-                    boundPaths.insert(boundPaths.end(), matches.paths.begin(), matches.paths.end());
-                }
-                const std::vector<VolumeMissingGrids> lacking = findVolumesMissingGrids(stage, boundPaths, gridNames);
+            if (!gridNames.empty()) {
+                const std::vector<VolumeMissingGrids> lacking = findVolumesMissingGrids(boundVolumes, gridNames);
                 for (std::size_t i = 0; (i < lacking.size()) && ((int)i < kMaxPathsNamed); ++i) {
                     warnings += tr("The material %1 reads the grid %2, which the volume %3 does not bind as a field (it binds: %4).")
                                     .arg(QString::fromStdString(materialPath))

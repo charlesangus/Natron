@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
+#include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
 
 #include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
@@ -51,6 +53,8 @@ const SdfPath kMaterial("/Looks/smoke");
 const SdfPath kShader("/Looks/smoke/shader");
 const SdfPath kVolume("/World/Smoke");
 const SdfPath kOtherMaterial("/Looks/other");
+const SdfPath kMesh("/World/Ground");
+const SdfPath kCurves("/World/Hair");
 
 HdContainerDataSourceHandle
 boundTo(const SdfPath& material)
@@ -108,6 +112,15 @@ public:
         }
 
         return result;
+    }
+
+    // Whether notice comes after the first occurrence of earlier.
+    bool sentAfter(const std::string& earlier,
+                   const std::string& notice) const
+    {
+        const std::vector<std::string>::const_iterator first = std::find(notices.begin(), notices.end(), earlier);
+
+        return (first != notices.end()) && (std::find(first + 1, notices.end(), notice) != notices.end());
     }
 
     std::vector<std::string> notices;
@@ -185,4 +198,43 @@ TEST(StormVolumeMaterialFilter, ARemovedMaterialRebindsItsVolumeWithoutComingBac
 
     const std::vector<std::string> expected { "removed /Looks/smoke", "rebound /World/Smoke" };
     EXPECT_EQ(recorder.notices, expected) << "sent: " << recorder.joined();
+}
+
+TEST(StormVolumeMaterialFilter, CurvesSharingAVolumesMaterialAreReboundWithTheVolume)
+{
+    HdSceneIndexBaseRefPtr filter;
+    HdRetainedSceneIndexRefPtr scene = sceneWithABoundVolume(&filter);
+    scene->AddPrims({ { kCurves, HdPrimTypeTokens->basisCurves, boundTo(kMaterial) } });
+    (void)filter->GetPrim(kCurves);
+    NoticeRecorder recorder;
+    filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
+
+    scene->DirtyPrims({ { kMaterial, HdMaterialSchema::GetDefaultLocator() } });
+
+    const std::vector<std::string> expected { "removed /Looks/smoke", "added /Looks/smoke", "added /Looks/smoke/shader", "rebound /World/Smoke", "rebound /World/Hair" };
+    EXPECT_EQ(recorder.notices, expected) << "sent: " << recorder.joined();
+}
+
+// The filter leaves meshes to Storm's own dependency scene indices, which sit below it in every
+// Storm chain: a mesh sharing the volume's material must still be rebound once the renewed
+// material is back, or Storm would keep drawing it with the removed one.
+TEST(StormVolumeMaterialFilter, StormRebindsAMeshSharingTheMaterialAfterItIsMadeAnew)
+{
+    HdSceneIndexBaseRefPtr filter;
+    HdRetainedSceneIndexRefPtr scene = sceneWithABoundVolume(&filter);
+    scene->AddPrims({ { kMesh, HdPrimTypeTokens->mesh, boundTo(kMaterial) } });
+    HdSceneIndexPluginRegistry& registry = HdSceneIndexPluginRegistry::GetInstance();
+    const HdSceneIndexBaseRefPtr dependencies = registry.AppendSceneIndex(TfToken("HdSt_DependencySceneIndexPlugin"), filter, HdContainerDataSourceHandle());
+    const HdSceneIndexBaseRefPtr storm = registry.AppendSceneIndex(TfToken("HdSt_DependencyForwardingSceneIndexPlugin"), dependencies, HdContainerDataSourceHandle());
+    ASSERT_TRUE(get_pointer(dependencies) != get_pointer(filter)) << "Storm's dependency scene index plugin did not load";
+    ASSERT_TRUE(get_pointer(storm) != get_pointer(dependencies)) << "Storm's dependency forwarding scene index plugin did not load";
+    (void)storm->GetPrim(kVolume);
+    (void)storm->GetPrim(kMesh);
+    NoticeRecorder recorder;
+    storm->AddObserver(HdSceneIndexObserverPtr(&recorder));
+
+    scene->DirtyPrims({ { kMaterial, HdMaterialSchema::GetDefaultLocator() } });
+
+    EXPECT_TRUE(recorder.sentAfter("added /Looks/smoke", "rebound /World/Ground")) << "sent: " << recorder.joined();
+    EXPECT_TRUE(recorder.sentAfter("added /Looks/smoke", "rebound /World/Smoke")) << "sent: " << recorder.joined();
 }

@@ -90,6 +90,7 @@ set(Tests_SOURCES
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
     GeoMerge_Test.cpp
+    GeoMeshArrangement_Test.cpp
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp

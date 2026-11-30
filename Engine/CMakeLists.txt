@@ -265,6 +265,7 @@ target_link_libraries(NatronEngine
         $<$<BOOL:${NATRON_GPU}>:NatronGpu>
         onnxruntime::headers
         CDT
+        predicates
     PRIVATE
         ${SHIBOKEN_LIB}
         ${PYSIDE_LIB}

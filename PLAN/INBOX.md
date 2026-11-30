@@ -31,3 +31,9 @@ Not a flake: a real re-entrant deadlock in main's USDRender. PR #417's debug cte
 - from: bosley-executor
 
 USDRenderUtilityPreviewRefractionTest renders 32×32 at 64 samples (ray depth 4, refraction depth 4) on the CPU Utility delegate and takes ~60-75 s per render in the debug PR CI build (watchdog shows the time in the wavefront workers' utilityShadeSurface). That's ~1 ms per sample path — worth profiling (debug asserts in hot loops? per-sample allocations?) and, if justified, making the CPU shade path cheaper; the M650 tests were split into one suite each as a stopgap.
+
+### 2026-11-30 — change-request — MoonRay render hangs intermittently in USDRenderMoonRaySubdivisionTest
+- refs: M460 (seen in its PR CI), none
+- from: bosley-executor
+
+PR #423's debug ctest timed out `USDRenderMoonRaySubdivisionTest.ForcePolygonGatesTheScheme` at 300 s (passed in 13.5 s on ctest's retry). Watchdog stack (run 46433068192, job 141904327349): the test thread waits forever in `RenderThread::runAndWait` ← `HydraRender::render` ← `USDRender::render`, i.e. the hdMoonray/Arras render never signals completion. Likely the same class as the arras orphaned-process / "Waiting for engine" issues fixed earlier (openmoonray d169038). Needs: a bounded wait with a clear error instead of hanging, and finding why the engine sometimes never completes (capture the mcrt/arras logs on timeout). Not caused by M460's deep changes as far as the stack shows (no deep output in that test).

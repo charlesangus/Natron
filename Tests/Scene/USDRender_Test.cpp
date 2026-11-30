@@ -846,6 +846,33 @@ TEST_F(USDRenderNodeTest, ASettingsPrimTheSceneLacksIsANodeErrorNamingIt)
     EXPECT_TRUE(message.contains(QString::fromUtf8("/Render/gone"))) << message.toStdString();
 }
 
+// A hash read that a layer query sets off refreshes the node's dirty hash, which calls back into
+// the node: the query, on the main thread as a connection makes it, must not wait on itself. A
+// hang here is a deadlock, left to the test timeout.
+TEST_F(USDRenderNodeTest, ALayerQueryUnderADirtyHashCompletes)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    USDRender* effect = renderOf(node);
+    ASSERT_TRUE(effect);
+    KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+    ASSERT_TRUE(headlight);
+    for (int i = 0; i < 8; ++i) {
+        disconnectNodes(settings, node, true);
+        ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth + i + 1, kHeight));
+        headlight->setValue(!headlight->getValue());
+        connectNodes(settings, node, 0, true);
+        headlight->setValue(!headlight->getValue());
+        EffectInstance::ComponentsNeededMap comps;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        int passThroughInput = -1;
+        effect->getComponentsNeededAndProduced(1., ViewIdx(0), &comps, &passThroughTime, &passThroughView, &passThroughInput);
+        EXPECT_FALSE(comps[-1].empty());
+    }
+}
+
 // The stub's library is missing (Tests/fixtures/renderDelegates), so it is listed but unavailable.
 const char* const kStubRendererId = "NatronTestStubRendererPlugin";
 

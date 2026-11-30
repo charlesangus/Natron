@@ -126,6 +126,15 @@ const char* const kViewerKnobNames[] = {
     kViewerParamRenderEverything,
     kViewerParamRefinementPaused,
     kViewerParamApplyCameraExposure,
+    kViewerParamPolygonBudget,
+    kViewerParamPolygonLimit,
+    kViewerParamLoadBudget,
+    kViewerParamLoadLimit,
+    kViewerParamCountWholeScene,
+    kViewerParamCullDistance,
+    kViewerParamFractionDistance,
+    kViewerParamFractionPercent,
+    kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
     kViewerParamPointMarkers,
     kViewerParamPointNumbers,
@@ -1624,6 +1633,13 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
             return getSceneViewedNode();
         });
+        const auto budgetNode = [this]() -> NodePtr {
+            return _imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr();
+        };
+        const auto budgetEdit = [this](const QString& text, const std::function<void()>& apply) {
+            editViewerKnobs(text, apply);
+        };
+        _imp->sceneViewport->setPolygonBudgetKnobs(budgetNode, budgetEdit);
         refreshSceneDisplayTransform();
         {
             SceneViewport::SelectionActions actions;
@@ -1966,6 +1982,10 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
         refreshSceneDisplayTransform();
+    } else if ((name == kViewerParamPolygonBudget) || (name == kViewerParamPolygonLimit) || (name == kViewerParamLoadBudget) || (name == kViewerParamLoadLimit) || (name == kViewerParamCountWholeScene) || (name == kViewerParamCullDistance) || (name == kViewerParamFractionDistance) || (name == kViewerParamFractionPercent) || (name == kViewerParamBudgetBoxes)) {
+        if (_imp->sceneViewport) {
+            _imp->sceneViewport->refreshPolygonBudget();
+        }
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
     }
@@ -1986,6 +2006,9 @@ ViewerTab::refreshAllFromViewerKnobs()
     refreshFrameRangeFromKnobs();
     refreshSceneRenderFromKnobs();
     refreshCameraExposureControls();
+    if (_imp->sceneViewport) {
+        _imp->sceneViewport->refreshPolygonBudget();
+    }
     refreshMapSiblingOverlaysFromKnob();
 }
 

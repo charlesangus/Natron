@@ -70,3 +70,4 @@ Member of F40 - 3D Viewer Tools.
 - 2026-11-25 — The combined handle is a fifth tool on Y, with the single-mode tools kept (user, grill).
 - 2026-11-25 — The full set of reference-app handle options: space incl. parent, editable pivot, size, persistent, detach, MMB anywhere (user, grill).
 - 2026-11-25 — K keys the target's transform knobs; drags on animated knobs auto-key (user, grill).
+- 2026-11-30 (user) — Keep the bindings: 3D-view focus wins for K (key all), ' and +/- (handle size); Transform has no key of its own, Y cycles to it.

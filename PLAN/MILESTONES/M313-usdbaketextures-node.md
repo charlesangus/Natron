@@ -7,7 +7,7 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 - New `USDBakeTextures` writer node. Per frame it bakes the chosen channels of the materials bound to matched meshes into one UDIM EXR set per channel, through `MaterialBake::bakeTiles` and the PreviewSurface backend. It runs on the writer render queue, is cancellable, and never blocks the GUI.
 - `MaterialBake` gains a channel filter and UV-island padding.
 - Computed surface maps: ambient occlusion (Embree, whole scene or self) and normal maps (tangent space in the MikkTSpace convention, object or world space).
-- USDWrite bakes projections onto meshes with their own UVs as UDIM textures read through those UVs, instead of overwriting `st`.
+- USDWrite, with Bake To Texture on, bakes projections onto meshes with their own UVs as UDIM textures read through those UVs, instead of overwriting `st`.
 
 **Out:**
 - High-to-low-res trace transfer, cage, lighting/LPE channels, curvature/cavity/thickness/displacement maps, denoising, mip-mapped output (renderer features; file a stub if wanted).
@@ -56,12 +56,12 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 
 ## Phase 313.3: USDBakeTextures node
 
-- [ ] M313.P3.T1 — Node and knobs
+- [x] M313.P3.T1 — Node and knobs
   - files: `Engine/Nodes/Scene/USDBakeTextures.{h,cpp,reg.inc}`
   - approach: mirror the USDWrite `NodeSpec` (`USDWrite.h:89-102`, `isWriter`). Knobs (label = script name): `filename` "Filename" (`<UDIM>` and a frame token), `primPattern` "Prim Pattern", `uvPrimvar` "UV Primvar" (st), `resolution` "Resolution" (1024), `padding` "Padding" (4), one toggle per purpose (`MaterialBake.cpp:65-75`) — `diffuseColor` "Diffuse Color" on; `emissiveColor`, `specularColor`, `metallic`, `roughness`, `clearcoat`, `clearcoatRoughness`, `opacity`, `occlusion` off — `ambientOcclusion` "Ambient Occlusion" (off), `occlusionSamples` "Occlusion Samples" (64), `occlusionDistance` "Occlusion Distance" (10, scene units), `occlusionScope` "Occlusion Scope" {Whole Scene, Self} (Whole Scene), `normal` "Normal" (off), `normalSpace` "Normal Space" {Tangent, Object, World} (Tangent), and `frameRange`/`firstFrame`/`lastFrame` as in USDWrite; tooltips on all.
   - verify: a gtest creates the node and checks every script name, label and default.
   - size: M
-- [ ] M313.P3.T2 — Render path
+- [x] M313.P3.T2 — Render path
   - files: `USDBakeTextures.cpp`
   - approach: in `writeFrameRange`, evaluate the scene per frame, `LiveTextureStore::prepare`, match meshes as `USDTexturePaintCache::matchedMeshes` does, then `bakeTiles`; tie `cancelled` to render abort; report backend warnings once through a persistent message; no main-thread work.
   - verify: `Tests/Scene/USDBakeTextures_Test.cpp`: a mesh with UVs over tiles 1001 and 1002 and constant inputs gives the expected files and texel values per channel, a two-frame range works, and an abort stops it with no error.
@@ -71,7 +71,7 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 
 - [ ] M313.P4.T1 — Bake projections onto UV'd meshes as UDIM textures
   - files: `Engine/Nodes/Scene/USDWrite.{h,cpp}`
-  - approach: in `bakeProjections` (cpp:1034-1364), a bound mesh with `primvars:st` gets the projection baked by `bakeTiles` (diffuseColor) next to the export; new knobs `bakeTexturePath` "Bake Texture Path" (default `<file>_proj.<UDIM>.exr`) and `bakeResolution` "Bake Resolution"; `BakedSurface` reads the `<UDIM>` file through the mesh's own `st` (not overwritten); a time-varying projection bakes per frame with a frame token; meshes without `st` keep today's projected-`st` path; drop the behind-camera (cpp:2121) and ignored-controls (cpp:2130) warnings for texture-baked meshes.
+  - approach: behind a new `bakeToTexture` "Bake To Texture" knob (default off; user, 2026-11-30), in `bakeProjections` (cpp:1034-1364) a bound mesh with `primvars:st` gets the projection baked by `bakeTiles` (diffuseColor) next to the export; new knobs `bakeTexturePath` "Bake Texture Path" (default `<file>_proj.<UDIM>.exr`) and `bakeResolution` "Bake Resolution"; `BakedSurface` reads the `<UDIM>` file through the mesh's own `st` (not overwritten); a time-varying projection bakes per frame with a frame token; meshes without `st` keep today's projected-`st` path; drop the behind-camera (cpp:2121) and ignored-controls (cpp:2130) warnings for texture-baked meshes.
   - verify: a new USDWrite_Test case projects onto a cube with its own UDIM UVs: exported `st` unchanged, tile files match the live evaluation, faces behind the camera get the outside value.
   - size: L
 
@@ -102,3 +102,4 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 - 2026-11-29 (PM, consultant) — AO and normal maps added as Phase 313.2 (old P2-P4 renumbered P3-P5): AO via EmbreeTracer over a UtilityScene snapshot (no GPU device), purposes ambientOcclusion / normal / objectNormal / worldNormal; tangent space in the MikkTSpace convention (vendored, zlib). AO keeps the scalar R=G=B convention. Natron's own decoder uses a per-triangle frame, so a stub to switch it to MikkTSpace is filed to the inbox.
 - 2026-11-29 — Phase 313.1 in 7f73e239be (milestone/m313-usdbaketextures-node), not yet built: an unknown or empty-result channel choice is an error before any file is written; padding copies a side neighbour then a corner one per ring; Backend::bakeMesh reports covered texels (alpha can't, since projections give covered texels alpha 0).
 - 2026-11-29 — Phase 313.2 in 7f73e239be: mikktspace vendored (libs/mikktspace, upstream 3e895b49d05e, zlib; licence in tools/license/components); extra worldDpDu/worldDpDv buffers to decode the normal input in the renderer's frame; channel table fromMesh flag (ambientOcclusion, normal); normalSpace picks the file name normal/objectNormal/worldNormal; AO rays on the face normal; cancelled must be thread-safe. Gate m313-gate1 (phases 1-2).
+- 2026-11-30 (user) — USDWrite's texture bake is behind a Bake To Texture knob, default off (exports stay fast and file-free unless ticked). An all-unavailable channel choice is an error before writing; padding copies the nearest edge texel (no blending).

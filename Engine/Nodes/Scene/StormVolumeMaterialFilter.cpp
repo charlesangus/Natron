@@ -91,13 +91,30 @@ namespace {
         void _PrimsAdded(const HdSceneIndexBase& /*sender*/,
                          const HdSceneIndexObserver::AddedPrimEntries& entries) override
         {
-            _SendPrimsAdded(entries);
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+            SdfPathVector renewed;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
+                    const std::size_t before = dirtied.size();
                     dirtyUsers(entry.primPath, &dirtied);
+                    if (dirtied.size() != before) {
+                        renewed.push_back(entry.primPath);
+                    }
                 }
+            }
+            if (renewed.empty()) {
+                _SendPrimsAdded(entries);
+            } else {
+                // A USD resync of a material Storm already has, which is how a layer swapped by a
+                // knob edit arrives, is an add of a prim the render index holds: Hydra marks that
+                // HdStMaterial dirty instead of making a new one, and its volume parameters stay
+                // stale as for any parameter edit.
+                HdSceneIndexObserver::RemovedPrimEntries removed;
+                HdSceneIndexObserver::AddedPrimEntries added(entries);
+                renew(renewed, &removed, &added);
+                _SendPrimsRemoved(removed);
+                _SendPrimsAdded(added);
             }
             if (!dirtied.empty()) {
                 _SendPrimsDirtied(dirtied);
@@ -160,24 +177,7 @@ namespace {
             // with the old values. A material prim made again starts from the edited ones.
             HdSceneIndexObserver::RemovedPrimEntries removed;
             HdSceneIndexObserver::AddedPrimEntries added;
-            const HdSceneIndexBaseRefPtr& input = _GetInputSceneIndex();
-            for (const SdfPath& material : renewed) {
-                const TfToken primType = input->GetPrim(material).primType;
-                if (primType.IsEmpty()) {
-                    continue;
-                }
-                removed.emplace_back(material);
-                added.emplace_back(material, primType);
-                // A removal takes the prims below with it, so they come back with the material.
-                SdfPathVector below = input->GetChildPrimPaths(material);
-                while (!below.empty()) {
-                    const SdfPath path = below.back();
-                    below.pop_back();
-                    added.emplace_back(path, input->GetPrim(path).primType);
-                    const SdfPathVector children = input->GetChildPrimPaths(path);
-                    below.insert(below.end(), children.begin(), children.end());
-                }
-            }
+            renew(renewed, &removed, &added);
             if (!removed.empty()) {
                 _SendPrimsRemoved(removed);
                 _SendPrimsAdded(added);
@@ -186,6 +186,41 @@ namespace {
         }
 
     private:
+        /**
+         * Adds to removed each of materials the input has, and to added each of them with every
+         * prim below it that added lacks, as a removal takes the prims below with it.
+         **/
+        void renew(const SdfPathVector& materials,
+                   HdSceneIndexObserver::RemovedPrimEntries* removed,
+                   HdSceneIndexObserver::AddedPrimEntries* added) const
+        {
+            std::set<SdfPath> adding;
+            for (const HdSceneIndexObserver::AddedPrimEntry& entry : *added) {
+                adding.insert(entry.primPath);
+            }
+            const HdSceneIndexBaseRefPtr& input = _GetInputSceneIndex();
+            for (const SdfPath& material : materials) {
+                const TfToken primType = input->GetPrim(material).primType;
+                if (primType.IsEmpty()) {
+                    continue;
+                }
+                removed->emplace_back(material);
+                if (adding.insert(material).second) {
+                    added->emplace_back(material, primType);
+                }
+                SdfPathVector below = input->GetChildPrimPaths(material);
+                while (!below.empty()) {
+                    const SdfPath path = below.back();
+                    below.pop_back();
+                    if (adding.insert(path).second) {
+                        added->emplace_back(path, input->GetPrim(path).primType);
+                    }
+                    const SdfPathVector children = input->GetChildPrimPaths(path);
+                    below.insert(below.end(), children.begin(), children.end());
+                }
+            }
+        }
+
         explicit VolumeMaterialFilter(const HdSceneIndexBaseRefPtr& input)
             : HdSingleInputFilteringSceneIndexBase(input)
         {

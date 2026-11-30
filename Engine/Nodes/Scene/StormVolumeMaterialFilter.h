@@ -42,9 +42,10 @@ NATRON_NAMESPACE_ENTER
  * but never reaches a volume already drawn with it. Nor would dirtying the binding be enough
  * for a parameter edit: HdStMaterial refreshes the parameters it hands to volumes only when
  * its volume source changes. Each volume's bound materials are noted as Storm reads the
- * volume. An edit of one of those materials removes and adds it again, below this filter, so
- * that Storm makes it anew from the edited network, then dirties the volume's binding; an add
- * or removal of one dirties the binding alone.
+ * volume. An edit of one of those materials, whether it arrives dirtied or added again (a USD
+ * resync, as when a node's layer is swapped), removes and adds it again, below this filter, so
+ * that Storm makes it anew from the edited network, then dirties the volume's binding; a
+ * removal of one dirties the binding alone.
  **/
 namespace StormVolumeMaterialFilter {
 // Puts the filter on every Storm render index made from now on. Once per process; MT-safe.

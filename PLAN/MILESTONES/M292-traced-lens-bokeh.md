@@ -90,19 +90,19 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
 
 ## Phase 292.2: Traced kernels in BokehKernel
 
-- [ ] M292.P2.T1 — Rasterise traced kernels into BokehKernel
+- [x] M292.P2.T1 — Rasterise traced kernels into BokehKernel
   - files: `Engine/Nodes/Filter/BokehKernel.h`, `Engine/Nodes/Filter/BokehKernel.cpp`
   - approach: Add `BokehKernel::fromTraced(const LensTrace::KernelLookup&, radiusPx, bladeShape, character)`. Rasterise the outline (iris polygon from blades/rotation, or a disc, through the 2×2 map) intersected with the clip discs. Shift it by coma, weight it by the ring profile, and renormalise to unit sum. `lensClipSoftness` feathers the clip-disc edges by that fraction of the kernel radius (0 = hard, as LensTrace). `character` lerps the map, shift, clips and profile towards identity. Then apply the stacked extras (onion rings, catadioptric, filter shape) exactly as for procedural kernels. Use the same quantisation as M133 so run counts stay bounded.
   - verify: tests in `Tests/Native/BokehKernel_Test.cpp`: character 0 equals the procedural kernel with the same iris (exact); an off-axis Petzval kernel has a cat-eye clip (asymmetric extents); per-channel kernels differ when lensColour is on; sums are 1 within 1e-6; clip softness 0 is bit-identical to the hard clip, and 0.2 gives a wider partial-weight band at the clip edge.
   - size: M
 
-- [ ] M292.P2.T2 — Lens table cache
+- [x] M292.P2.T2 — Lens table cache
   - files: `Engine/Nodes/Filter/LensTableCache.h`, `Engine/Nodes/Filter/LensTableCache.cpp`
   - approach: A process-wide cache keyed by (prescription hash, focal length, f-stop, focus distance, field radius, lensColour). It holds `shared_ptr<const LensTable>`, is thread-safe, and LRU-bounded at 16 entries, since tracing costs milliseconds to seconds and renders call it per tile. A lens file is read via its path plus mtime.
   - verify: `Tests/Native/LensTrace_Test.cpp` case: the same key returns the same pointer; a different f-stop builds a new table; 8 threads requesting one key build it once.
   - size: M
 
-- [ ] M292.P2.T3 — Iris from the aperture model
+- [x] M292.P2.T3 — Iris from the aperture model
   - files: `Engine/Nodes/Filter/BokehKernel.h`, `Engine/Nodes/Filter/BokehKernel.cpp`, `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`
   - approach: Add M465 - Aperture Model's knob group (prefix `aperture`, minus the blade and rotation knobs the nodes already have, which drive it) to the Bokeh tab. When any grating, scratch, dust or image strength is non-zero, rasterise the iris with M465's CPU mask at the kernel's size and quantise as M133 does; otherwise keep today's polygon path. Parallax is ignored (bokeh has no light position).
   - verify: `Tests/Native/BokehKernel_Test.cpp` cases: all extras at 0 is bit-identical to the existing kernels; dust strength 1 changes the kernel and keeps its sum at 1 within 1e-6.
@@ -215,3 +215,4 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
 - 2026-11-16 — **`filmBackWidth` on Defocus's Lens tab (planner):** the same script name as ZDefocus, so M473 - Lens Camera And Focus Controls' film formats drive both.
 - 2026-11-29 (PM) — P1.T1 in 1355ca6444: LensTrace in namespace Natron::LensTrace on Engine/Optics; Trace gains a vignettedBy rim mask. The outline-agreement test uses petzval100 at f/8, u=0.8 (0.96 on axis and corner) instead of dgauss50 wide open (0.85 / 0.01): near focus in the corner field curvature and astigmatism break the stretched-stop kernel model, and the original source gives the same kernels, so it is the model, not the port. Cat-eye rim cuts are no longer asserted by a test; P2 must add one with a lens that vignettes. Attribution of the ported source stays in the header (GPLv3; sources recorded).
 - 2026-11-30 (user) — Model the near-focus wide-open corner case properly (per-point traced spot shapes where the stretched-stop kernel fails), not approximate it; a new phase is being planned.
+- 2026-11-30 (PM) — Phase 292.2 done (unbuilt; host harness 31 BokehKernel + 12 LensTrace tests pass): `fromTraced` takes a BokehTracedParams (field direction, side of focus); LensTableCache (16 LRU, byte-exact keys, single-flight builds, failures cached, cancels not); the iris keeps today's shape and is multiplied by the aperture model's grating, scratches and dust (its own polygon would jump the kernel as soon as a strength is above 0, so Size, Roundness, Softness, Image and parallax are left out); LensAberration's run cache key now includes aperture settings. Cat-eye tests use dgauss50 f/2 (petzval100 never clips). To check in P3: coma shift vs centroid re-centre between cells; ring profile against the iris rather than the clipped outline; dgauss50's red/blue map scale differs a lot near focus on axis (0.14 vs 3.45 at u=1) — real axial colour or a LensTable bug.

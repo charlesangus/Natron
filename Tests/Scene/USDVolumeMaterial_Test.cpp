@@ -372,8 +372,8 @@ protected:
 
             return PXR_NS::UsdShadeMaterial();
         }
-        EXPECT_TRUE(volume.HasAPI<PXR_NS::UsdShadeMaterialBindingAPI>());
-
+        // USDAssignMaterial binds through a collection on an ancestor, so the volume itself carries
+        // no binding API; the renderers resolve the material the way ComputeBoundMaterial does.
         return PXR_NS::UsdShadeMaterialBindingAPI(volume).ComputeBoundMaterial();
     }
 
@@ -502,7 +502,12 @@ TEST_F(USDVolumeMaterialTest, AuthorsAVolumeShaderPerRenderer)
     const PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
     ASSERT_TRUE(bool(shadeMaterial));
     EXPECT_EQ(std::string("/VolumeMaterial1"), shadeMaterial.GetPath().GetString());
-    EXPECT_TRUE(shadeMaterial.GetSurfaceOutputs().empty());
+    // The Material schema always defines outputs:surface, so the surface outputs are never empty;
+    // what keeps a volume look off the surface terminal is that none of them is connected.
+    for (const PXR_NS::UsdShadeOutput& surface : shadeMaterial.GetSurfaceOutputs()) {
+        EXPECT_FALSE(surface.HasConnectedSource()) << surface.GetAttr().GetPath().GetString();
+    }
+    EXPECT_FALSE(bool(shadeMaterial.ComputeSurfaceSource({ kCyclesContext, kMoonRayContext, kStormContext, PXR_NS::UsdShadeTokens->universalRenderContext })));
     EXPECT_FALSE(bool(volumeShaderOf(shadeMaterial, PXR_NS::UsdShadeTokens->universalRenderContext)));
 
     // Cycles: hdCycles finds the volume terminal by the shader output named Volume.

@@ -309,8 +309,8 @@ try:
 
     def set_look(density, color, absorption):
         material.getParam("density").setValue(density)
-        material.getParam("color").set(color[0], color[1], color[2])
-        material.getParam("absorptionColor").set(absorption[0], absorption[1], absorption[2])
+        material.getParam("color").set(color[0], color[1], color[2], 1.0)
+        material.getParam("absorptionColor").set(absorption[0], absorption[1], absorption[2], 1.0)
 
     def main():
         section("panel")

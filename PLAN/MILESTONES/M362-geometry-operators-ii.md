@@ -101,7 +101,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 362.3: Fuse
 
-- [ ] M362.P3.T1 — `GeoFuse` near-point snapping and consolidation
+- [x] M362.P3.T1 — `GeoFuse` near-point snapping and consolidation
   - files: `Engine/Nodes/Geometry/GeoFuse.{h,cpp,reg.inc}`, `Engine/Geo/GeoPointTree.{h,cpp}` (radius queries if missing), `Tests/GeoFuse_Test.cpp`
   - approach: Near Points mode with every Scope control except Grid, Specified Points and the two count blocks. Query a target point tree (`GeoPointTree::within`). Least Target Point Number is a deterministic union over ascending numbers. Closest Target Point, radius and match filters included. Output positions through `GeoAttribReduce`. Consolidation rewires vertices to the surviving point; then degenerate removal and the unused-point options through `GeoDetailBuilder` deletes, `GeoNormals`' helper for affected normals, the snapped group and destination attribute.
   - verify: `GeoFuse_Test`: two coincident-edge grids fuse with shared points; distance 0 fuses only exact duplicates; Closest vs Least differ on a crafted case; a match attribute stops cross-piece fusing; degenerate triangles removed; a 1M-point jittered cloud gives identical output at 1 and 8 threads.

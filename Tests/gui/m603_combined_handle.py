@@ -226,9 +226,10 @@ try:
             v.update()
         return ("sleep", SETTLE_MS)
 
-    def wait_scene():
+    def wait_scene(what):
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok, "the scene is drawn again within %ds after %s (%r)" % (POLL_TIMEOUT_S, what, prop("natronSceneError")))
         yield settle()
         return ok
 
@@ -329,7 +330,7 @@ try:
 
         before = values(light_translate)
         check(drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn")
-        yield wait_scene()
+        yield from wait_scene("the X arrow drag")
         after = values(light_translate)
         report("NOTE translate %r -> %r" % (before, after))
         check(changed(after, before) and near(after[1], before[1], 1e-4) and near(after[2], before[2], 1e-4),
@@ -338,7 +339,7 @@ try:
         before = values(light_rotate)
         for offset in (QPointF(0.0, 80.0), QPointF(80.0, 0.0)):
             check(drag_handle(v, ROTATE_X, offset), "the X ring is drawn")
-            yield wait_scene()
+            yield from wait_scene("the X ring drag")
             if changed(values(light_rotate), before):
                 break
         report("NOTE rotate %r -> %r" % (before, values(light_rotate)))
@@ -412,11 +413,11 @@ try:
 
         section("MMB drag anywhere")
         check(drag_handle(v, TRANSLATE_X, QPointF(40.0, 0.0)), "the X arrow is drawn")
-        yield wait_scene()
+        yield from wait_scene("the X arrow drag")
         before = values(light_translate)
         empty = QPointF(v.width() * 0.1, v.height() * 0.85)
         drag(v, empty, empty + QPointF(80.0, 0.0), Qt.MiddleButton)
-        yield wait_scene()
+        yield from wait_scene("the MMB drag")
         after = values(light_translate)
         report("NOTE MMB translate %r -> %r" % (before, after))
         check(changed(after, before) and near(after[1], before[1], 1e-4) and near(after[2], before[2], 1e-4),
@@ -463,7 +464,7 @@ try:
         check(bool(prop("natronSceneTransformPivotMode")), "Insert turns pivot-move mode on")
         shot("m603-pivot-mode.png")
         check(drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn in pivot mode")
-        yield wait_scene()
+        yield from wait_scene("the pivot-mode drag")
         moved = origin()
         report("NOTE pivot %r -> %r, handle %r -> %r" % (pivot_before, values(edit_pivot), start, moved))
         check(changed(values(edit_pivot), pivot_before), "the drag writes Edit's pivot")
@@ -475,7 +476,7 @@ try:
         rotate_before = values(edit_rotate)
         for offset in (QPointF(0.0, 80.0), QPointF(80.0, 0.0)):
             check(drag_handle(v, ROTATE_X, offset), "the X ring is drawn")
-            yield wait_scene()
+            yield from wait_scene("the X ring drag")
             if changed(values(edit_rotate), rotate_before):
                 break
         check(changed(values(edit_rotate), rotate_before), "a ring drag turns the box")

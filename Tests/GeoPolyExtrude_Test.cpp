@@ -101,6 +101,20 @@ run(const GeoDetail& input,
     return builder.finish();
 }
 
+/** @brief A single quad spanning width x depth, so its edges have unequal lengths. */
+GeoDetail
+rectangle(double width,
+          double depth)
+{
+    GeoShapeParams p;
+    p.shape = eGeoShapeGrid;
+    p.gridSize = { width, depth };
+    p.gridRows = 1;
+    p.gridColumns = 1;
+
+    return shape(p);
+}
+
 /** @brief The cube face whose normal points up. */
 GeoOffset
 topFace(const GeoDetail& d)
@@ -842,7 +856,7 @@ TEST(GeoPolyExtrudeTest, UnitSquareSideUVsSpanZeroToOne)
     GeoPolyExtrudeParams p;
     p.distance = 3.;
     p.uvStyle = eGeoPolyExtrudeUVStyleUnitSquare;
-    const GeoDetail d = run(grid(1, 2), p);
+    const GeoDetail d = run(rectangle(2., 1.), p);
     ASSERT_EQ(5, d.primitiveCount());
 
     const GeoAttribute* uv = d.findAttribute(eGeoAttribClassVertex, "uv");
@@ -871,7 +885,7 @@ TEST(GeoPolyExtrudeTest, Match3DSideUVLengthsEqualEdgeLengths)
     p.distance = 3.;
     p.uvStyle = eGeoPolyExtrudeUVStyleRectangular;
     p.uvScaling = eGeoPolyExtrudeUVScalingMatch3D;
-    const GeoDetail d = run(grid(1, 2), p);
+    const GeoDetail d = run(rectangle(2., 1.), p);
     ASSERT_EQ(5, d.primitiveCount());
 
     const GeoAttribute* uv = d.findAttribute(eGeoAttribClassVertex, "uv");

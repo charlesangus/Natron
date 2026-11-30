@@ -92,7 +92,7 @@ try:
     assign = make("USDAssignMaterial", 0, 120)
     bake = make("USDBakeTextures", 0, 240)
 
-    param(surface, "diffuseColor").set(0.8, 0.3, 0.1)
+    param(surface, "diffuseColor").set(0.8, 0.3, 0.1, 1.0)
     param(surface, "roughness").setValue(0.35)
     param(surface, "metallic").setValue(0.6)
     param(assign, "primPattern").setValue("/*")

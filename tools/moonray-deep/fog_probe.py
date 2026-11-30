@@ -62,14 +62,18 @@ def scene(path):
 
     def material(name, colour, presence, volume):
         mat = UsdShade.Material.Define(stage, "/World/mtl/" + name)
-        dwa = UsdShade.Shader.Define(stage, mat.GetPath().AppendChild("dwa"))
-        dwa.CreateIdAttr("DwaBaseMaterial")
-        dwa.CreateInput("albedo", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*colour))
-        dwa.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.6)
-        dwa.CreateInput("presence", Sdf.ValueTypeNames.Float).Set(presence)
-        dwa.CreateOutput("surface", Sdf.ValueTypeNames.Token)
-        mat.CreateSurfaceOutput("moonray").ConnectToSource(dwa.ConnectableAPI(), "surface")
-        if volume:
+        # A surface material on the fog box, even at presence 0, makes MoonRay leave the fog out of
+        # the flat alpha (and out of the flat image entirely without deep output), so the box only
+        # gets a volume shader.
+        if not volume:
+            dwa = UsdShade.Shader.Define(stage, mat.GetPath().AppendChild("dwa"))
+            dwa.CreateIdAttr("DwaBaseMaterial")
+            dwa.CreateInput("albedo", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*colour))
+            dwa.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.6)
+            dwa.CreateInput("presence", Sdf.ValueTypeNames.Float).Set(presence)
+            dwa.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+            mat.CreateSurfaceOutput("moonray").ConnectToSource(dwa.ConnectableAPI(), "surface")
+        else:
             vol = UsdShade.Shader.Define(stage, mat.GetPath().AppendChild("volume"))
             vol.CreateIdAttr("BaseVolume")
             vol.CreateInput("diffuse_color", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.8, 0.8, 0.8))
@@ -115,6 +119,9 @@ def scene(path):
 
     sun = UsdLux.DistantLight.Define(stage, "/World/sun")
     sun.CreateIntensityAttr(3.0)
+    # Unnormalised, a distant light's intensity is radiance over its half-degree disc, which leaves
+    # the scene black and the flatten check comparing alpha only.
+    sun.CreateNormalizeAttr(True)
     UsdGeom.XformCommonAPI(sun.GetPrim()).SetRotate(Gf.Vec3f(-35, 25, 0))
     cam = UsdGeom.Camera.Define(stage, "/World/cam")
     cam.CreateFocalLengthAttr(35.0)
@@ -295,20 +302,32 @@ def check(out, natron, tight, moonray, count_tolerance):
     c.check(differing <= count_tolerance * max(1, covered),
             f"pixels whose sample counts differ: {differing} of {covered} covered")
 
+    # MoonRay merges a pixel's samples by ray distance from the first one, which spreads across a
+    # pixel even on a card facing the camera, so a tolerance below that spread gives a layer per
+    # pixel sample rather than per surface. The right tolerance gives exactly one layer per card.
     print("== deep_z_tolerance")
     natron_layers = card_layer_total(batch)
+    print(f"  info deep_z_tolerance {natron}: {batch.total()} samples, {natron_layers} card layers")
+    per_card = []
+    for name in ("front card + fog", "both cards, no fog", "back card + fog"):
+        mean, picked = mean_card_layers(batch, name)
+        exact = sum(1 for p in picked if len(batch.card_layers(p)) == CARD_LAYERS[name])
+        per_card.append(exact >= 0.95 * len(picked))
+        print(f"  info deep_z_tolerance {natron} {name}: {mean:.3f} card layers/px, {exact}/{len(picked)} px "
+              f"with {CARD_LAYERS[name]}")
+    c.check(all(per_card), f"Natron's {natron} gives one layer per card, the overlapping cards apart")
     for tol in (tight, moonray) + tuple(t for t in ("0.01",) if t not in (natron, tight, moonray)):
         other = Deep(j(f"batch_{tol}_deep.exr"))
         print(f"  info deep_z_tolerance {tol}: {other.total()} samples, {card_layer_total(other)} card layers, "
               f"{mean_card_layers(other, 'both cards, no fog')[0]:.3f} layers/px where the cards overlap")
         if tol == tight:
-            c.check(natron_layers == card_layer_total(other),
-                    f"card layers at {natron} ({natron_layers}) equal those at {tol} ({card_layer_total(other)})")
+            split = mean_card_layers(other, "front card + fog")[0]
+            c.check(split > 1.5, f"{tol} splits the front card into {split:.3f} layers/px; if not, the probe "
+                                 "cannot see a tolerance too small for one layer per surface")
         if tol == moonray:
             merged = mean_card_layers(other, "both cards, no fog")[0]
             c.check(merged < 1.5, f"MoonRay's {tol} merges the overlapping cards ({merged:.3f} layers/px); "
                                   "if not, the cards are too far apart to test the tolerance")
-    print(f"  info deep_z_tolerance {natron}: {batch.total()} samples, {natron_layers} card layers")
 
     print(f"checks: {'all passed' if c.failed == 0 else f'{c.failed} failed'}")
     return 0 if c.failed == 0 else 1

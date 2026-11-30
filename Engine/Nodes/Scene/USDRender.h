@@ -284,7 +284,12 @@ private:
      **/
     std::shared_ptr<const SpecAovs> specAovs(double time, ViewIdx view, const ActiveSettings* active, bool* provisional = nullptr) const;
 
+    // Takes no lock: it is reached from the node's hash refresh, which may run under _specMutex
+    // on this thread. The specs are dropped by the next holder of _specMutex.
     void clearSpecAovs();
+
+    // Under _specMutex: drops the specs stored before the last clearSpecAovs().
+    void dropClearedSpecAovs() const;
 
     // On the settings worker: reads every spec the main thread was given a provisional one for
     // under the node's hash, and refreshes the layer menus when its layers differ from those.
@@ -396,8 +401,8 @@ private:
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by render hash and frame, the last one stored, the frames the main
-    // thread was given a provisional one for, and a count that clearSpecAovs() moves, so that a
-    // read begun before it is not stored after it.
+    // thread was given a provisional one for, and the value of _specGeneration the specs were
+    // last dropped at. Every call that can refresh the node's hash is made outside it.
     mutable RecentFrames<HashedFrameKey, std::shared_ptr<const SpecAovs>> _specAovs;
     mutable std::shared_ptr<const SpecAovs> _lastSpecAovs;
     struct WantedSpecAovs {
@@ -405,7 +410,9 @@ private:
         std::shared_ptr<const SpecAovs> given;
     };
     mutable std::map<FrameKey, WantedSpecAovs> _specAovsWanted;
-    mutable U64 _specGeneration = 0;
+    mutable U64 _specAovsDroppedAt = 0;
+    // Incremented by clearSpecAovs(); a read begun before an increment is not stored.
+    std::atomic<U64> _specGeneration { 0 };
     // The AOVs each renderer gave no buffer for in its last render, whose layers are left out.
     std::set<std::pair<std::string, std::string>> _refusedAovs;
     // The layer metadata of the last render of each frame under each hash, from the delegate's render stats.

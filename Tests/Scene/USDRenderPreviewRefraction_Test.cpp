@@ -838,12 +838,17 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, OpacityAtTheThresholdIsOpaque)
 class USDRenderUtilityPreviewRefractionTest
     : public PreviewRefractionTestBase {
 protected:
+    virtual int pixelSamples() const
+    {
+        return 64;
+    }
+
     virtual void SetUp() OVERRIDE
     {
         PreviewRefractionTestBase::SetUp();
         std::map<std::string, PXR_NS::VtValue> settings;
         settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
-        settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(64);
+        settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(pixelSamples());
         settings[kUtilitySettingSubdivLevel] = PXR_NS::VtValue(0);
         settings[kUtilitySettingMaxRayDepth] = PXR_NS::VtValue(4);
         settings[kUtilitySettingRefractionDepth] = PXR_NS::VtValue(4);
@@ -859,35 +864,60 @@ protected:
     }
 };
 
-TEST_F(USDRenderUtilityPreviewRefractionTest, GlassRefractsTheCardBehindIt)
+// Each 64-sample test is its own gtest suite, so ctest gives it its own timeout: together they would
+// exceed one in a debug build.
+class USDRenderUtilityPreviewGlassTest
+    : public USDRenderUtilityPreviewRefractionTest {
+};
+
+class USDRenderUtilityPreviewIorOneTest
+    : public USDRenderUtilityPreviewRefractionTest {
+};
+
+class USDRenderUtilityPreviewPresenceTest
+    : public USDRenderUtilityPreviewRefractionTest {
+};
+
+TEST_F(USDRenderUtilityPreviewGlassTest, GlassRefractsTheCardBehindIt)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, nullptr, &rgba));
     expectRefracted(rgba, kSampledAlpha);
 }
 
-TEST_F(USDRenderUtilityPreviewRefractionTest, AnIorOfOneIsPlainTransparency)
+TEST_F(USDRenderUtilityPreviewIorOneTest, AnIorOfOneIsPlainTransparency)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, kIorOne, &rgba));
     expectSeenStraightThrough(rgba, kSampledAlpha);
 }
 
-TEST_F(USDRenderUtilityPreviewRefractionTest, PresenceFadesWithoutRefracting)
+TEST_F(USDRenderUtilityPreviewPresenceTest, PresenceFadesWithoutRefracting)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, kPresence, &rgba));
     expectSeenStraightThrough(rgba, kSampledAlpha);
 }
 
-TEST_F(USDRenderUtilityPreviewRefractionTest, OpacityBelowTheThresholdIsCutAway)
+// The cutout tests assert no sampled alpha: the ball is wholly kept or wholly removed, so a few
+// samples a pixel give the same image as many, at a sixteenth of the cost.
+class USDRenderUtilityPreviewCutoutTest
+    : public USDRenderUtilityPreviewRefractionTest {
+protected:
+    virtual int pixelSamples() const OVERRIDE
+    {
+        return 4;
+    }
+};
+
+TEST_F(USDRenderUtilityPreviewCutoutTest, OpacityBelowTheThresholdIsCutAway)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, kThresholdAbove, &rgba));
     expectCutAway(rgba);
 }
 
-TEST_F(USDRenderUtilityPreviewRefractionTest, OpacityAtTheThresholdIsOpaque)
+TEST_F(USDRenderUtilityPreviewCutoutTest, OpacityAtTheThresholdIsOpaque)
 {
     std::vector<float> rgba;
     ASSERT_TRUE(render(kRenderDelegateUtilityId, kThresholdBelow, &rgba));

@@ -1,0 +1,48 @@
+# M671 - MikkTSpace Normal Map Decoding
+
+The utility renderer decodes tangent-space normal maps in a per-triangle frame built from the triangle's position and UV edges. That frame lives in `applyNormalMap`, `Engine/Nodes/Scene/Utility/Kernels/PreviewSurface.slang` ~:249-281, called at `ShadeSurface.slang` ~:533. M313 - USDBakeTextures Node bakes in the MikkTSpace convention (per-vertex tangents), as other tools do. So a baked or imported tangent-space map seams on smooth meshes with skewed UVs in Natron's own renders. This milestone generates per-vertex MikkTSpace tangents on the utility renderer's meshes and decodes with them. It uses the `libs/mikktspace` that M313 - USDBakeTextures Node vendors. Filed from M313 - USDBakeTextures Node through the inbox (2026-11-29).
+
+## Scope
+
+**In:**
+- Per-face-vertex MikkTSpace tangents, with a bitangent sign, for every utility-renderer mesh that has texture coordinates. They are built from its points, its shading normals and `st`, for each point step of a deforming mesh and on refined (subdivided) meshes.
+- Decoding with the interpolated tangent and sign in the CPU and GPU paths.
+- A seam-free render test against another delegate.
+
+**Out:**
+- Storm's and the external delegates' own normal-map decoding: Pixar's and the delegates' code is not patched here.
+- Object-space normal maps and bump maps: unchanged.
+- Changes to USDBakeTextures (M313 - USDBakeTextures Node) itself.
+
+**Edge cases:**
+- A mesh without `st`, or a face with degenerate UVs: keeps today's fallback frame (the comment at ~:264).
+- Faceted meshes (no shading normals, `UtilityTypes.slang` ~:99): the tangents use the face normal, so the result matches MikkTSpace on flat shading.
+- A deforming mesh: tangents per point step, interpolated over the shutter like the normals (`normalSteps`/`normalStride`).
+- Instanced prototypes: tangents are computed once per prototype and shared.
+
+**Assumptions:**
+- Unconfirmed: the CPU path (`WavefrontCpu.cpp`) runs the same Slang kernels as the GPU path. If it has a separate C++ decoder, M671.P1.T2 changes that too.
+- Unconfirmed: Cycles decodes normal maps with MikkTSpace tangents, so its render is a valid reference. M671.P1.T3 checks this in the bundled Cycles source before relying on it.
+- `libs/mikktspace` is on main once M313 - USDBakeTextures Node merges.
+
+## Phase 671.1: MikkTSpace tangents
+
+- [ ] M671.P1.T1 — Generate per-vertex tangents
+  - files: `Engine/Nodes/Scene/Utility/UtilityMesh.{h,cpp}`, `Engine/Nodes/Scene/Utility/UtilityScene.cpp`, `Engine/Nodes/Scene/Utility/Kernels/UtilityTypes.slang`, `Engine/Nodes/Scene/Utility/CMakeLists.txt`
+  - approach: next to `syncNormals` (`UtilityMesh.h` ~:94), run mikktspace over the triangulated (or refined) mesh with its shading normals and `st`, giving a float4 per face-vertex (xyz tangent, w sign). Upload it as a new table after `kTableNormals` (`UtilityTypes.slang` ~:78), with steps and stride like the normals, for deforming meshes. Skip meshes without `st`. Link `libs/mikktspace`.
+  - verify: gtest on `UtilityMesh`. A UV sphere's tangents are unit length, orthogonal to the normals and aligned with +u. A mirrored-UV quad gets a negative sign. A mesh without `st` gets no table.
+  - size: L
+
+- [ ] M671.P1.T2 — Decode with the vertex tangent
+  - files: `Engine/Nodes/Scene/Utility/Kernels/PreviewSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang` (plus `WavefrontCpu.cpp` only if the CPU path decodes outside the Slang kernels)
+  - approach: interpolate the hit's tangent and sign barycentrically, with the bitangent = sign * cross(N, T) as MikkTSpace specifies. Do not normalize per pixel before building the frame, matching the reference decoder. Pass that frame to `applyNormalMap` instead of the per-triangle edges when the mesh has the tangent table, and keep the current per-triangle path as the fallback.
+  - verify: gtest. A flat quad with a constant (0.5, 0.5, 1) map shades exactly as no map. A known tilted texel on an axis-aligned quad gives the hand-computed normal on CPU and GPU (llvmpipe).
+  - size: M
+
+- [ ] M671.P1.T3 — Seam-free baked map test
+  - files: `Tests/Scene/UtilityNormalMap_Test.cpp`, `Tests/CMakeLists.txt`, a ≤256 px half-float reference crop under `Tests/fixtures/`
+  - approach: bake a tangent-space map from a high-detail smooth sphere onto a low-poly sphere with skewed UVs, using M313's USDBakeTextures path. Render it with the utility renderer: compare pixels either side of the UV seam (within a tolerance), and compare the whole crop with a Cycles render of the same scene (after confirming Cycles decodes with MikkTSpace). Use the bundled gtest only (no `GTEST_SKIP`; return early when Cycles is absent).
+  - verify: release gate runs the test green. The seam difference is within the tolerance, and the Cycles comparison passes.
+  - size: L
+
+**Verification gate:** release gate green per `.local/build-mode`; the `UtilityMesh` tangent tests and `UtilityNormalMap_Test` pass on CPU and on GPU (llvmpipe).

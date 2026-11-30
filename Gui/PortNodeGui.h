@@ -76,7 +76,7 @@ class PortItem;
 #define kPortItemDataLabelFill 6
 // On the title: the name of the colour its text is drawn in.
 #define kPortItemDataTitleColor 7
-// On the label: the gap below its section, equal to the margin between its last line and the section's lower edge.
+// On the label: the visible gap between its section and the first port's top, equal to the margin between its last line and the section's lower edge.
 #define kPortItemDataLabelGap 8
 
 enum PortHighlightEnum {
@@ -175,8 +175,9 @@ public:
     // The height of the label wrapped to the node's width, 0 when the label is empty.
     double getLabelHeight() const;
 
-    // The empty band between the label section and the port rows: the label's own bottom
-    // margin, 0 when the label is empty.
+    // The empty band between the label section and the port rows, 0 when the label is empty. With
+    // the row's own padding above its port, the space seen under the section equals the label's
+    // bottom margin.
     double getLabelGap() const;
 
     // How far under the body's top the port rows start: below the header, the label and its gap.

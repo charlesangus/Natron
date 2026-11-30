@@ -323,6 +323,9 @@ PortNodeSelection::paint(QPainter* painter,
     painter->restore();
 } // PortNodeSelection::paint
 
+// How far a port diamond reaches from its centre, in port radii.
+static const double kPortReachFactor = 1.3;
+
 /**
  * @brief Draws a port node's body: the header, the target stripes, the label section's fill, the
  * port labels and the value summaries. The title is a PortNodeTitle over the header.
@@ -542,7 +545,7 @@ PortItem::paint(QPainter* painter,
         break;
     case PortShape::Diamond: {
         QPolygonF diamond;
-        diamond << QPointF(0., -r * 1.3) << QPointF(r * 1.3, 0.) << QPointF(0., r * 1.3) << QPointF(-r * 1.3, 0.);
+        diamond << QPointF(0., -r * kPortReachFactor) << QPointF(r * kPortReachFactor, 0.) << QPointF(0., r * kPortReachFactor) << QPointF(-r * kPortReachFactor, 0.);
         path.addPolygon(diamond);
         path.closeSubpath();
         break;
@@ -703,7 +706,13 @@ PortNodeGui::getLabelHeight() const
 double
 PortNodeGui::getLabelGap() const
 {
-    return (_label && _hasLabel) ? _label->document()->documentMargin() : 0.;
+    if (!_label || !_hasLabel) {
+        return 0.;
+    }
+    // A port row has empty space above its port; the band only adds what the visible gap lacks.
+    const double rowPadding = PortListLayout::rowHeight() / 2. - PortListLayout::portRadius() * kPortReachFactor;
+
+    return std::max(0., _label->document()->documentMargin() - rowPadding);
 }
 
 double
@@ -742,7 +751,7 @@ PortNodeGui::refreshLabel()
     _hasLabel = !plain.isEmpty();
     _label->setVisible(_hasLabel);
     _label->setData(kPortItemDataName, plain);
-    _label->setData(kPortItemDataLabelGap, getLabelGap());
+    _label->setData(kPortItemDataLabelGap, _label->document()->documentMargin());
     NodePtr node = getNode();
     _label->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
 }

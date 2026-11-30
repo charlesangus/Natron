@@ -318,15 +318,21 @@ try:
             check(r.height() > 2 * line, "the long label wraps onto more than one line (height %.1f, line %.1f)" % (r.height(), line))
             gap = float(label.data(8) or 0)
             check(gap > 0, "the label reports a gap below its section (got %r)" % label.data(8))
-            check(port_top is not None and abs((port_top - r.bottom()) - gap) < 1.0,
-                  "the first port sits the label's gap %.1f under the label section (label bottom %.1f, port top %r)"
-                  % (gap, r.bottom(), port_top))
+            doc = label.document()
+            last_block = doc.lastBlock()
+            last_line = last_block.layout().lineAt(last_block.layout().lineCount() - 1)
+            inner_bottom = r.bottom() - (r.top() + last_block.layout().position().y() + last_line.rect().bottom())
+            check(abs(inner_bottom - gap) <= 1.0,
+                  "the label's inner bottom margin %.1f is the gap it reports (%.1f)" % (inner_bottom, gap))
+            visible_gap = port_top - r.bottom() if port_top is not None else None
+            check(visible_gap is not None and abs(visible_gap - inner_bottom) <= 1.0,
+                  "the space under the label section (%r) equals the space under the label's last line (%.1f)" % (visible_gap, inner_bottom))
             ys = input_port_ys(graph, bsdf_name)
             moved = [b - a for a, b in zip(bare_ys, ys)]
-            check(len(ys) == len(bare_ys) and all(abs(d - (r.height() + gap)) < 0.5 for d in moved),
-                  "the ports move down by the label's height %.1f plus its gap %.1f (moved %r)" % (r.height(), gap, moved))
-            check(abs((h - bare_h) - (r.height() + gap)) <= 1.0,
-                  "the node grows by the label's height plus its gap (%r -> %r, label %.1f, gap %.1f)" % (bare_h, h, r.height(), gap))
+            check(len(ys) == len(bare_ys) and all(abs(d - moved[0]) < 0.5 for d in moved),
+                  "the ports all move down by the same amount (moved %r)" % (moved,))
+            check(bool(moved) and abs((h - bare_h) - moved[0]) <= 1.0,
+                  "the node grows by as much as its ports move (%r -> %r, ports moved %r)" % (bare_h, h, moved))
         check_fonts(graph, bsdf_name, "plain label")
         plain_title_color = titles[0].data(7)
         check(bool(plain_title_color), "the title reports its text colour (got %r)" % plain_title_color)

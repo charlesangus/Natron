@@ -99,6 +99,173 @@ namespace LensTrace {
             double omega = 0.;
         };
 
+        const int kMeshN = TracedKernel::kMesh;
+        const double kMeshStep = 2. / (kMeshN - 1);
+
+        // Resamples the rays onto the stop mesh without tracing any more: each front-grid quad whose
+        // four rays were traced maps to a quad on the stop, inverted bilinearly at the mesh vertices
+        // inside it.
+        void
+        resampleMesh(const PointRays& pr,
+                     std::vector<float>* mesh)
+        {
+            mesh->assign(2 * kMeshN * kMeshN, std::numeric_limits<float>::quiet_NaN());
+            const int G = pr.grid;
+            for (int gy = 0; gy + 1 < G; ++gy) {
+                for (int gx = 0; gx + 1 < G; ++gx) {
+                    const int id[4] = { gy * G + gx, gy * G + gx + 1, (gy + 1) * G + gx, (gy + 1) * G + gx + 1 };
+                    if (!pr.val[id[0]] || !pr.val[id[1]] || !pr.val[id[2]] || !pr.val[id[3]]) {
+                        continue;
+                    }
+                    double x[4], y[4];
+                    double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
+                    for (int c = 0; c < 4; ++c) {
+                        x[c] = pr.sx[id[c]];
+                        y[c] = pr.sy[id[c]];
+                        x0 = std::min(x0, x[c]);
+                        x1 = std::max(x1, x[c]);
+                        y0 = std::min(y0, y[c]);
+                        y1 = std::max(y1, y[c]);
+                    }
+                    const int i0 = std::max(0, (int)std::ceil((x0 + 1.) / kMeshStep - 1e-9));
+                    const int i1 = std::min(kMeshN - 1, (int)std::floor((x1 + 1.) / kMeshStep + 1e-9));
+                    const int j0 = std::max(0, (int)std::ceil((y0 + 1.) / kMeshStep - 1e-9));
+                    const int j1 = std::min(kMeshN - 1, (int)std::floor((y1 + 1.) / kMeshStep + 1e-9));
+                    const double tol = 1e-9 * (1. + (x1 - x0) + (y1 - y0));
+                    for (int j = j0; j <= j1; ++j) {
+                        for (int i = i0; i <= i1; ++i) {
+                            float* v = &(*mesh)[2 * (j * kMeshN + i)];
+                            if (!std::isnan(v[0])) {
+                                continue;
+                            }
+                            const double tx = -1. + i * kMeshStep, ty = -1. + j * kMeshStep;
+                            double al = 0.5, be = 0.5;
+                            bool ok = false;
+                            for (int it = 0; it < 12; ++it) {
+                                const double w00 = (1. - al) * (1. - be), w10 = al * (1. - be), w01 = (1. - al) * be, w11 = al * be;
+                                const double rx = w00 * x[0] + w10 * x[1] + w01 * x[2] + w11 * x[3] - tx;
+                                const double ry = w00 * y[0] + w10 * y[1] + w01 * y[2] + w11 * y[3] - ty;
+                                if (std::fabs(rx) + std::fabs(ry) < tol) {
+                                    ok = true;
+                                    break;
+                                }
+                                const double dax = (1. - be) * (x[1] - x[0]) + be * (x[3] - x[2]);
+                                const double day = (1. - be) * (y[1] - y[0]) + be * (y[3] - y[2]);
+                                const double dbx = (1. - al) * (x[2] - x[0]) + al * (x[3] - x[1]);
+                                const double dby = (1. - al) * (y[2] - y[0]) + al * (y[3] - y[1]);
+                                const double det = dax * dby - dbx * day;
+                                if (!(std::fabs(det) > 1e-300)) {
+                                    break;
+                                }
+                                al -= (dby * rx - dbx * ry) / det;
+                                be -= (-day * rx + dax * ry) / det;
+                            }
+                            const double e = 1e-6;
+                            if (!ok || al < -e || al > 1. + e || be < -e || be > 1. + e) {
+                                continue;
+                            }
+                            const double w00 = (1. - al) * (1. - be), w10 = al * (1. - be), w01 = (1. - al) * be, w11 = al * be;
+                            v[0] = (float)(w00 * pr.hx[id[0]] + w10 * pr.hx[id[1]] + w01 * pr.hx[id[2]] + w11 * pr.hx[id[3]]);
+                            v[1] = (float)(w00 * pr.hy[id[0]] + w10 * pr.hy[id[1]] + w01 * pr.hy[id[2]] + w11 * pr.hy[id[3]]);
+                        }
+                    }
+                }
+            }
+        }
+
+        // The mesh's sensor point at stop point (x, y), bilinear between its vertices; false where a
+        // vertex is missing.
+        bool
+        meshAt(const float* mesh,
+               double x,
+               double y,
+               double* hx,
+               double* hy)
+        {
+            const double fx = std::clamp((x + 1.) / kMeshStep, 0., kMeshN - 1.), fy = std::clamp((y + 1.) / kMeshStep, 0., kMeshN - 1.);
+            const int i = std::min(kMeshN - 2, (int)fx), j = std::min(kMeshN - 2, (int)fy);
+            const double a = fx - i, b = fy - j;
+            const float* v00 = mesh + 2 * (j * kMeshN + i);
+            const float* v10 = v00 + 2;
+            const float* v01 = v00 + 2 * kMeshN;
+            const float* v11 = v01 + 2;
+            if (std::isnan(v00[0]) || std::isnan(v10[0]) || std::isnan(v01[0]) || std::isnan(v11[0])) {
+                return false;
+            }
+            *hx = (1. - b) * ((1. - a) * v00[0] + a * v10[0]) + b * ((1. - a) * v01[0] + a * v11[0]);
+            *hy = (1. - b) * ((1. - a) * v00[1] + a * v10[1]) + b * ((1. - a) * v01[1] + a * v11[1]);
+
+            return true;
+        }
+
+        // Area IoU, on a 64 x 64 grid over both, of where the stop inside the clip discs lands through
+        // the outline's map at thin-lens radius rThin and through the mesh. Both are drawn by the same
+        // stop samples, so their edges are rasterised alike. *complete is false when the mesh misses
+        // part of the stop.
+        double
+        meshAgreement(const TracedKernel& k,
+                      double rThin,
+                      const std::vector<float>& mesh,
+                      bool* complete)
+        {
+            const int S = 160, G = 64;
+            std::vector<double> pts;
+            pts.reserve(4 * S * S);
+            int missing = 0, inside = 0;
+            for (int j = 0; j < S; ++j) {
+                for (int i = 0; i < S; ++i) {
+                    const double x = -1. + 2. * (i + 0.5) / S, y = -1. + 2. * (j + 0.5) / S;
+                    if (x * x + y * y > 1.) {
+                        continue;
+                    }
+                    bool in = true;
+                    for (int c = 0; c < k.nClip && in; ++c) {
+                        in = (x - k.clipX[c]) * (x - k.clipX[c]) + y * y <= k.clipR[c] * k.clipR[c];
+                    }
+                    if (!in) {
+                        continue;
+                    }
+                    ++inside;
+                    double mx, my;
+                    if (!meshAt(mesh.data(), x, y, &mx, &my)) {
+                        ++missing;
+                        continue;
+                    }
+                    pts.push_back(rThin * (k.a[0] * x + k.a[1] * y + k.shift));
+                    pts.push_back(rThin * (k.a[2] * x + k.a[3] * y));
+                    pts.push_back(mx);
+                    pts.push_back(my);
+                }
+            }
+            *complete = inside > 0 && missing <= inside / 50;
+            if (pts.empty()) {
+                return 1.;
+            }
+            double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
+            for (size_t i = 0; i < pts.size(); i += 2) {
+                x0 = std::min(x0, pts[i]);
+                x1 = std::max(x1, pts[i]);
+                y0 = std::min(y0, pts[i + 1]);
+                y1 = std::max(y1, pts[i + 1]);
+            }
+            const double sx = G / std::max(1e-12, x1 - x0) * (1. - 1e-9), sy = G / std::max(1e-12, y1 - y0) * (1. - 1e-9);
+            std::vector<unsigned char> cover(G * G, 0);
+            for (size_t i = 0; i < pts.size(); i += 4) {
+                for (int m = 0; m < 2; ++m) {
+                    const int cx = std::clamp((int)((pts[i + 2 * m] - x0) * sx), 0, G - 1);
+                    const int cy = std::clamp((int)((pts[i + 2 * m + 1] - y0) * sy), 0, G - 1);
+                    cover[cy * G + cx] |= (unsigned char)(1 << m);
+                }
+            }
+            int both = 0, either = 0;
+            for (unsigned char c : cover) {
+                both += c == 3;
+                either += c != 0;
+            }
+
+            return either > 0 ? (double)both / either : 1.;
+        }
+
         Optics::Prescription
         scaled(const Optics::Prescription& lens,
                double scale)
@@ -830,6 +997,16 @@ namespace LensTrace {
             LensTableBuilder::fitKernel(pr, rInfMm * u, &k);
             if (!k.valid) {
                 ++failFit;
+                return;
+            }
+            if (p.spotMeshes) {
+                std::vector<float> mesh;
+                resampleMesh(pr, &mesh);
+                bool complete = false;
+                k.agreement = meshAgreement(k, rInfMm * u, mesh, &complete);
+                if (complete && k.agreement < kMeshAgreement) {
+                    k.mesh.swap(mesh);
+                }
             }
         };
 
@@ -883,6 +1060,12 @@ namespace LensTrace {
                         k = tab->at(c, (int)iu, lastGood);
                     }
                 }
+            }
+        }
+        for (const TracedKernel& k : tab->_k) {
+            if (!k.mesh.empty()) {
+                tab->_meshBytes += k.mesh.size() * sizeof(float);
+                ++tab->_meshEntries;
             }
         }
         // Only where the blur is substantial: near focus the ratio can be large while the kernel
@@ -1041,6 +1224,8 @@ namespace LensTrace {
         r.ringScale = k[best]->ringScale;
         r.ringWeight = k[best]->ringWeight;
         r.valid = k[best]->valid;
+        r.agreement = k[best]->agreement;
+        r.mesh = k[best]->mesh;
         *out = r;
     }
 
@@ -1103,6 +1288,50 @@ namespace LensTrace {
         out->ringScale = out->ringS;
         out->ringWeight = out->ringW;
         blendClips(k, w, out);
+
+        out->useMesh = false;
+        for (int j = 0; j < 4; ++j) {
+            out->useMesh = out->useMesh || (w[j] > 0. && !k[j]->mesh.empty());
+        }
+        if (!out->useMesh) {
+            return;
+        }
+        // Absolute sensor offsets blend, as the map does above. An entry without a mesh gives its
+        // outline's, and a mesh scales with u beyond the ends of the table.
+        const double uE[4] = { _u[iu], _u[iu + 1], _u[iu], _u[iu + 1] };
+        for (int jv = 0; jv < kMeshN; ++jv) {
+            for (int iv = 0; iv < kMeshN; ++iv) {
+                const int v = jv * kMeshN + iv;
+                const double x = -1. + iv * kMeshStep, y = -1. + jv * kMeshStep;
+                double sw = 0., hx = 0., hy = 0.;
+                for (int j = 0; j < 4; ++j) {
+                    if (!(w[j] > 0.)) {
+                        continue;
+                    }
+                    double ex, ey;
+                    if (k[j]->mesh.empty()) {
+                        const double r = _rInfMm * uu[j];
+                        ex = r * (k[j]->a[0] * x + k[j]->a[1] * y + k[j]->shift);
+                        ey = r * (k[j]->a[2] * x + k[j]->a[3] * y);
+                    } else {
+                        ex = k[j]->mesh[2 * v];
+                        ey = k[j]->mesh[2 * v + 1];
+                        if (std::isnan(ex)) {
+                            continue;
+                        }
+                        const double f = uu[j] / uE[j];
+                        ex *= f;
+                        ey *= f;
+                    }
+                    sw += w[j];
+                    hx += w[j] * ex;
+                    hy += w[j] * ey;
+                }
+                const double toRInf = 1. / (sw * _rInfMm);
+                out->mesh[2 * v] = sw > 0. ? (float)(hx * toRInf) : std::numeric_limits<float>::quiet_NaN();
+                out->mesh[2 * v + 1] = sw > 0. ? (float)(hy * toRInf) : std::numeric_limits<float>::quiet_NaN();
+            }
+        }
     }
 
     bool

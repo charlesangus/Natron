@@ -161,6 +161,10 @@ struct BokehTracedParams {
     // Whether the point lies beyond the focal plane (a positive relative defocus), where the stop's
     // image is inverted: the rims then cut the opposite side of the iris.
     bool beyondFocus = true;
+    // The thin-lens blur radius at infinity, in pixels on each axis, that a lookup's spot mesh is
+    // scaled by; 0 draws the kernel from the lookup's outline even where it has a mesh.
+    double radiusAtInfinityX = 0.;
+    double radiusAtInfinityY = 0.;
 };
 
 /**
@@ -243,6 +247,10 @@ public:
      * kTextureLevels. traced.character blends the map, shift, rims and profile towards the ideal
      * lens; at 0 the kernel is exactly gatherKernel() of iris without its spherical aberration or
      * clip. A map that leaves the kernel under half a pixel gives the single tap.
+     * Where lens.useMesh and traced's radii at infinity are set, the lens's spot mesh draws the
+     * kernel instead of the map, shift and profile: the stop is splatted through it, the iris,
+     * rims, texture and extras weighting each stop point, and the character blends each point's
+     * position towards the ideal lens's.
      **/
     static BokehKernel fromTraced(const LensTrace::KernelLookup& lens,
                                   double radiusX,

@@ -696,6 +696,137 @@ tracedWeights(const ShapeTest& test,
 
     return true;
 } // tracedWeights
+
+// Finer than this, in pixels, the stop is splatted through a spot mesh, so that the samples' tent
+// footprints overlap and a smooth spot shows no moire.
+const double kMeshSplatStep = 0.5;
+
+// The weights of a kernel a spot mesh draws, unnormalised; false when they sum to 0. vx and vy hold
+// each mesh vertex's pixel offset, NaN where the mesh has none; a stop point s takes the iris at
+// q = o R s, R the rotation by (c, sn).
+bool
+meshWeights(const ShapeTest& test,
+            const TracedShape& k,
+            bool clips,
+            const Texture& tex,
+            const ApertureExtras* extras,
+            const std::vector<double>& vx,
+            const std::vector<double>& vy,
+            double o,
+            double c,
+            double sn,
+            int hx,
+            int hy,
+            std::vector<float>* out)
+{
+    const int n = LensTrace::TracedKernel::kMesh;
+    const double step = 2. / (n - 1);
+    const int w = 2 * hx + 1;
+    const int h = 2 * hy + 1;
+    std::vector<double> acc((std::size_t)w * h, 0.);
+    std::vector<double> gaussAcc;
+    if (tex.gaussian) {
+        gaussAcc.assign(acc.size(), 0.);
+    }
+    const int nClip = clips ? k.nClip : 0;
+    const auto splat = [w, h, hx, hy](std::vector<double>& to, double x, double y, double v) {
+        const double fx = std::floor(x);
+        const double fy = std::floor(y);
+        const double ax = x - fx;
+        const double ay = y - fy;
+        const int ix = (int)fx + hx;
+        const int iy = (int)fy + hy;
+        const double wx[2] = { 1. - ax, ax };
+        const double wy[2] = { 1. - ay, ay };
+        for (int j = 0; j < 2; ++j) {
+            for (int i = 0; i < 2; ++i) {
+                if ((ix + i >= 0) && (ix + i < w) && (iy + j >= 0) && (iy + j < h)) {
+                    to[(std::size_t)(iy + j) * w + ix + i] += v * wx[i] * wy[j];
+                }
+            }
+        }
+    };
+    double sum = 0.;
+    double gaussSum = 0.;
+
+    for (int cj = 0; cj + 1 < n; ++cj) {
+        for (int ci = 0; ci + 1 < n; ++ci) {
+            const double x0 = -1. + ci * step;
+            const double y0 = -1. + cj * step;
+            const double nx = std::min(std::max(0., x0 + step), std::max(x0, 0.));
+            const double ny = std::min(std::max(0., y0 + step), std::max(y0, 0.));
+            if (nx * nx + ny * ny > 1.) {
+                continue;
+            }
+            const std::size_t id[4] = { (std::size_t)cj * n + ci, (std::size_t)cj * n + ci + 1, (std::size_t)(cj + 1) * n + ci, (std::size_t)(cj + 1) * n + ci + 1 };
+            bool valid = true;
+            for (std::size_t i : id) {
+                valid = valid && !std::isnan(vx[i]) && !std::isnan(vy[i]);
+            }
+            if (!valid) {
+                continue;
+            }
+            double edge = 0.;
+            const int pairs[6][2] = { { 0, 1 }, { 2, 3 }, { 0, 2 }, { 1, 3 }, { 0, 3 }, { 1, 2 } };
+            for (const auto& e : pairs) {
+                edge = std::max(edge, std::hypot(vx[id[e[0]]] - vx[id[e[1]]], vy[id[e[0]]] - vy[id[e[1]]]));
+            }
+            const int m = std::min(1024, std::max(1, (int)std::ceil(edge / kMeshSplatStep)));
+            // Each sample stands for an equal share of the stop's area.
+            const double area = 1. / ((double)m * m);
+            for (int b = 0; b < m; ++b) {
+                const double be = (b + 0.5) / m;
+                for (int a = 0; a < m; ++a) {
+                    const double al = (a + 0.5) / m;
+                    const double sx = x0 + al * step;
+                    const double sy = y0 + be * step;
+                    const double qx = o * (c * sx - sn * sy);
+                    const double qy = o * (sn * sx + c * sy);
+                    if (!test.inside(qx, qy)) {
+                        continue;
+                    }
+                    double v = area;
+                    const double rho = std::sqrt(qx * qx + qy * qy);
+                    if (tex.active) {
+                        v *= tex.value(rho, shapeRadius(test, qx, qy));
+                    }
+                    for (int i = 0; (i < nClip) && (v > 0.); ++i) {
+                        v *= k.clipValue(i, qx, qy);
+                    }
+                    if (extras && (v > 0.)) {
+                        v *= extras->at(qx, qy);
+                    }
+                    if (!(v > 0.)) {
+                        continue;
+                    }
+                    const double w00 = (1. - al) * (1. - be);
+                    const double w10 = al * (1. - be);
+                    const double w01 = (1. - al) * be;
+                    const double w11 = al * be;
+                    const double px = w00 * vx[id[0]] + w10 * vx[id[1]] + w01 * vx[id[2]] + w11 * vx[id[3]];
+                    const double py = w00 * vy[id[0]] + w10 * vy[id[1]] + w01 * vy[id[2]] + w11 * vy[id[3]];
+                    splat(acc, px, py, v);
+                    sum += v;
+                    if (tex.gaussian) {
+                        const double g = v * tex.gauss(rho);
+                        splat(gaussAcc, px, py, g);
+                        gaussSum += g;
+                    }
+                }
+            }
+        }
+    }
+    if (!(sum > 0.)) {
+        return false;
+    }
+    std::vector<float>& weights = *out;
+    weights.assign(acc.size(), 0.f);
+    for (std::size_t i = 0; i < acc.size(); ++i) {
+        weights[i] = (tex.gaussian && (gaussSum > 0.)) ? (float)(tex.discMix * acc[i] / sum + (1. - tex.discMix) * gaussAcc[i] / gaussSum) : (float)acc[i];
+    }
+
+    return true;
+} // meshWeights
 } // anonymous namespace
 
 BokehKernel::BokehKernel()
@@ -901,6 +1032,82 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         c = traced.fieldX / field;
         s = traced.fieldY / field;
     }
+    const double o = traced.beyondFocus ? -1. : 1.;
+    const auto addClips = [&lens, &traced, o, c, s, ch](TracedShape* k) {
+        k->soft = std::max(0., finiteOr(traced.clipSoftness, 0.));
+        for (int i = 0; i < std::min(4, std::max(0, lens.nClip)); ++i) {
+            if (!std::isfinite(lens.clipX[i]) || !std::isfinite(lens.clipR[i]) || !(lens.clipR[i] > 0.)) {
+                continue;
+            }
+            const double along = o * lens.clipX[i] / ch;
+            k->clipX[k->nClip] = along * c;
+            k->clipY[k->nClip] = along * s;
+            k->clipR[k->nClip] = lens.clipR[i] / ch;
+            ++k->nClip;
+        }
+    };
+    const double infX = finiteOr(traced.radiusAtInfinityX, 0.);
+    const double infY = finiteOr(traced.radiusAtInfinityY, 0.);
+    if (lens.useMesh && (infX > 0.) && (infY > 0.)) {
+        const int n = LensTrace::TracedKernel::kMesh;
+        const double step = 2. / (n - 1);
+        std::vector<double> vx((std::size_t)n * n), vy((std::size_t)n * n);
+        double reachX = 0.;
+        double reachY = 0.;
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const std::size_t v = (std::size_t)j * n + i;
+                const double mx = lens.mesh[2 * v];
+                const double my = lens.mesh[2 * v + 1];
+                if (!std::isfinite(mx) || !std::isfinite(my)) {
+                    vx[v] = vy[v] = std::numeric_limits<double>::quiet_NaN();
+                    continue;
+                }
+                const double sx = -1. + i * step;
+                const double sy = -1. + j * step;
+                vx[v] = (1. - ch) * rx * o * (c * sx - s * sy) + ch * infX * (c * mx - s * my);
+                vy[v] = (1. - ch) * ry * o * (s * sx + c * sy) + ch * infY * (s * mx + c * my);
+                reachX = std::max(reachX, std::abs(vx[v]));
+                reachY = std::max(reachY, std::abs(vy[v]));
+            }
+        }
+        if (!(std::max(reachX, reachY) >= 0.5)) {
+            return BokehKernel();
+        }
+        const double cap = std::max(reachX, reachY) > kMaxRadius ? kMaxRadius / std::max(reachX, reachY) : 1.;
+        for (std::size_t v = 0; v < vx.size(); ++v) {
+            vx[v] *= cap;
+            vy[v] *= cap;
+        }
+        const int hx = (int)std::ceil(reachX * cap);
+        const int hy = (int)std::ceil(reachY * cap);
+        TracedShape k;
+        addClips(&k);
+        const ShapeTest test = makeShapeTest(plain);
+        const Texture tex = makeTexture(plain);
+        const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
+        const ApertureExtras* ex = extras.active() ? &extras : nullptr;
+        std::vector<float> weights;
+        bool filled = meshWeights(test, k, true, tex, ex, vx, vy, o, c, s, hx, hy, &weights);
+        if (!filled && (k.nClip > 0)) {
+            filled = meshWeights(test, k, false, tex, ex, vx, vy, o, c, s, hx, hy, &weights);
+        }
+        if (!filled && (tex.active || tex.gaussian)) {
+            filled = meshWeights(test, k, false, Texture(), ex, vx, vy, o, c, s, hx, hy, &weights);
+        }
+        if (!filled && ex) {
+            filled = meshWeights(test, k, false, Texture(), nullptr, vx, vy, o, c, s, hx, hy, &weights);
+        }
+        if (!filled) {
+            return BokehKernel();
+        }
+        BokehKernel kernel(hx, hy, std::move(weights));
+        if (!kernel.normalise()) {
+            return BokehKernel();
+        }
+
+        return kernel.quantised(kTextureLevels);
+    }
     // The lens's map relative to the ideal lens, whose stop image is the iris as drawn; the stop's
     // inversion through focus is folded into the sign of the rims' side, o.
     double l[4];
@@ -976,22 +1183,11 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     k.inv[1] = -p[1] / det;
     k.inv[2] = -p[2] / det;
     k.inv[3] = p[0] / det;
-    const double o = traced.beyondFocus ? -1. : 1.;
     const double shift = (traced.beyondFocus ? 1. : -1.) * ch * finiteOr(lens.shift, 0.);
     k.offX = rx * shift * c;
     k.offY = ry * shift * s;
     k.character = ch;
-    k.soft = std::max(0., finiteOr(traced.clipSoftness, 0.));
-    for (int i = 0; i < std::min(4, std::max(0, lens.nClip)); ++i) {
-        if (!std::isfinite(lens.clipX[i]) || !std::isfinite(lens.clipR[i]) || !(lens.clipR[i] > 0.)) {
-            continue;
-        }
-        const double along = o * lens.clipX[i] / ch;
-        k.clipX[k.nClip] = along * c;
-        k.clipY[k.nClip] = along * s;
-        k.clipR[k.nClip] = lens.clipR[i] / ch;
-        ++k.nClip;
-    }
+    addClips(&k);
     if ((lens.nRings > 0) && lens.ringScale && lens.ringWeight) {
         k.nRings = lens.nRings;
         k.ringScale = lens.ringScale;

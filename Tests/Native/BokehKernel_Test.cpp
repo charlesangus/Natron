@@ -29,7 +29,9 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1124,6 +1126,110 @@ TEST(BokehKernel, TracedChannelsDifferWithColour)
     EXPECT_NEAR(kernelSum(r), 1., 1e-6);
     EXPECT_NEAR(kernelSum(b), 1., 1e-6);
     EXPECT_GT(kernelDifference(r, b), 0.02);
+}
+
+TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    const double u = 0.5;
+    LensTrace::KernelLookup corner = {};
+    table->lookup(u, 1., 1, &corner);
+    ASSERT_TRUE(corner.useMesh);
+    const LensTrace::KernelLookup lens = copyLookup(corner);
+
+    const double rInf = 60.;
+    BokehTracedParams outline;
+    outline.fieldX = 1.;
+    BokehTracedParams traced = outline;
+    traced.radiusAtInfinityX = rInf;
+    traced.radiusAtInfinityY = rInf;
+    const BokehKernel affine = BokehKernel::fromTraced(lens, u * rInf, u * rInf, BokehShapeParams(), outline);
+    const BokehKernel meshed = BokehKernel::fromTraced(lens, u * rInf, u * rInf, BokehShapeParams(), traced);
+    EXPECT_NEAR(kernelSum(meshed), 1., 1e-6);
+    EXPECT_GT(kernelDifference(meshed, affine), 0.2);
+
+    LensTrace::KernelLookup noMesh = lens;
+    noMesh.useMesh = false;
+    const BokehKernel plain = BokehKernel::fromTraced(noMesh, u * rInf, u * rInf, BokehShapeParams(), traced);
+    EXPECT_EQ(plain.haloX(), affine.haloX());
+    EXPECT_EQ(plain.haloY(), affine.haloY());
+    EXPECT_EQ(plain.weights(), affine.weights());
+
+    BokehTracedParams ideal = traced;
+    ideal.character = 0.;
+    const BokehShapeParams iris = blades(6, 10., 0.3);
+    const BokehKernel zero = BokehKernel::fromTraced(lens, u * rInf, u * rInf * 0.8, iris, ideal);
+    const BokehKernel procedural = BokehKernel::gatherKernel(iris, u * rInf, u * rInf * 0.8);
+    EXPECT_EQ(zero.haloX(), procedural.haloX());
+    EXPECT_EQ(zero.haloY(), procedural.haloY());
+    EXPECT_EQ(zero.weights(), procedural.weights());
+
+    // The traced spot in the kernel's pixels: with the field along x, x tangential is the image's.
+    std::vector<double> hx, hy;
+    ASSERT_TRUE(table->tracePoint(u, 1., 1, 400, &hx, &hy));
+    const double toPx = rInf / table->thinLensRadiusAtInfinityMm();
+    // Splatted as the kernel splats the stop, and cut where the kernel's quantisation drops a tap.
+    std::map<std::pair<int, int>, double> hits;
+    for (size_t i = 0; i < hx.size(); ++i) {
+        const double x = hx[i] * toPx, y = hy[i] * toPx;
+        const double fx = std::floor(x), fy = std::floor(y);
+        for (int j = 0; j < 2; ++j) {
+            for (int k = 0; k < 2; ++k) {
+                hits[std::make_pair((int)fx + k, (int)fy + j)] += (k ? x - fx : 1. - (x - fx)) * (j ? y - fy : 1. - (y - fy));
+            }
+        }
+    }
+    double peak = 0.;
+    for (const auto& h : hits) {
+        peak = std::max(peak, h.second);
+    }
+    std::set<std::pair<int, int>> fan, taps;
+    for (const auto& h : hits) {
+        if (h.second * 2 * BokehKernel::kTextureLevels >= peak) {
+            fan.insert(h.first);
+        }
+    }
+    for (int dy = -meshed.haloY(); dy <= meshed.haloY(); ++dy) {
+        for (int dx = -meshed.haloX(); dx <= meshed.haloX(); ++dx) {
+            if (meshed.at(dx, dy) > 0.f) {
+                taps.emplace(dx, dy);
+            }
+        }
+    }
+    size_t both = 0;
+    for (const auto& t : taps) {
+        both += fan.count(t);
+    }
+    ASSERT_FALSE(fan.empty());
+    EXPECT_GE((double)both / (double)(fan.size() + taps.size() - both), 0.9);
+}
+
+TEST(BokehKernel, TracedSpotMeshKernelsSumToOne)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    BokehShapeParams textured = blades(7, 0., 0.3);
+    textured.innerBrightness = 0.5;
+    textured.filterShape = 0.6;
+    for (const double u : { -1., -0.1, 0.02, 0.5 }) {
+        for (const double rho : { 0.3, 0.9 }) {
+            LensTrace::KernelLookup k = {};
+            table->lookup(u, rho, 1, &k);
+            const LensTrace::KernelLookup lens = copyLookup(k);
+            BokehTracedParams traced;
+            traced.fieldX = -0.6;
+            traced.fieldY = 0.8;
+            traced.beyondFocus = u > 0.;
+            traced.radiusAtInfinityX = 24.;
+            traced.radiusAtInfinityY = 18.;
+            traced.clipSoftness = 0.1;
+            for (const BokehShapeParams& iris : { BokehShapeParams(), textured }) {
+                const BokehKernel kernel = BokehKernel::fromTraced(lens, std::abs(u) * 24., std::abs(u) * 18., iris, traced);
+                EXPECT_NEAR(kernelSum(kernel), 1., 1e-6) << u << " " << rho;
+            }
+        }
+    }
 }
 
 TEST(BokehKernel, ApertureWithoutExtrasChangesNothing)

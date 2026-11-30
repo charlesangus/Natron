@@ -168,6 +168,81 @@ insideOutline(const TracedKernel& k,
     return true;
 }
 
+// Where the stop inside a lookup's clip discs lands through its spot mesh, in mm relative to the
+// chief ray, sampled n x n over the stop.
+std::vector<Point>
+meshSpot(const LensTable& table,
+         const KernelLookup& k,
+         int n)
+{
+    const int m = TracedKernel::kMesh;
+    const double step = 2. / (m - 1);
+    const double scale = table.thinLensRadiusAtInfinityMm();
+    std::vector<Point> pts;
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            const double x = -1. + 2. * (i + 0.5) / n, y = -1. + 2. * (j + 0.5) / n;
+            bool in = x * x + y * y <= 1.;
+            for (int c = 0; (c < k.nClip) && in; ++c) {
+                in = (x - k.clipX[c]) * (x - k.clipX[c]) + y * y <= k.clipR[c] * k.clipR[c];
+            }
+            if (!in) {
+                continue;
+            }
+            const double fx = (x + 1.) / step, fy = (y + 1.) / step;
+            const int ci = std::min(m - 2, (int)fx), cj = std::min(m - 2, (int)fy);
+            const double a = fx - ci, b = fy - cj;
+            const float* v00 = k.mesh + 2 * (cj * m + ci);
+            const float* v10 = v00 + 2;
+            const float* v01 = v00 + 2 * m;
+            const float* v11 = v01 + 2;
+            if (std::isnan(v00[0]) || std::isnan(v10[0]) || std::isnan(v01[0]) || std::isnan(v11[0])) {
+                continue;
+            }
+            pts.emplace_back(scale * ((1. - b) * ((1. - a) * v00[0] + a * v10[0]) + b * ((1. - a) * v01[0] + a * v11[0])),
+                             scale * ((1. - b) * ((1. - a) * v00[1] + a * v10[1]) + b * ((1. - a) * v01[1] + a * v11[1])));
+        }
+    }
+
+    return pts;
+}
+
+// The IoU of the bins of a g x g grid that two point sets reach, over the reference's bounds
+// padded by an eighth on each side.
+double
+binnedIoU(const std::vector<Point>& pts,
+          const std::vector<Point>& reference,
+          int g)
+{
+    double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
+    for (const Point& p : reference) {
+        x0 = std::min(x0, p.first);
+        x1 = std::max(x1, p.first);
+        y0 = std::min(y0, p.second);
+        y1 = std::max(y1, p.second);
+    }
+    const double w = 1.25 * std::max(1e-9, std::max(x1 - x0, y1 - y0));
+    const double cx = 0.5 * (x0 + x1) - 0.5 * w, cy = 0.5 * (y0 + y1) - 0.5 * w;
+    std::vector<unsigned char> cover((size_t)g * g, 0);
+    const auto mark = [&](const std::vector<Point>& set, unsigned char bit) {
+        for (const Point& p : set) {
+            const int i = (int)std::floor((p.first - cx) / w * g), j = (int)std::floor((p.second - cy) / w * g);
+            if ((i >= 0) && (j >= 0) && (i < g) && (j < g)) {
+                cover[(size_t)j * g + i] |= bit;
+            }
+        }
+    };
+    mark(pts, 1);
+    mark(reference, 2);
+    int both = 0, either = 0;
+    for (unsigned char c : cover) {
+        both += c == 3;
+        either += c != 0;
+    }
+
+    return either > 0 ? (double)both / either : 0.;
+}
+
 } // namespace
 
 TEST(LensTrace, EveryClassicDesignFocusesAtFiveMetresAndBuildsATable)
@@ -358,6 +433,59 @@ TEST(LensTrace, ACancelledBuildReturnsNoTable)
 {
     std::string error;
     EXPECT_EQ(LensTable::build(classic("dgauss50"), catalogue(), LensTableParams(), &error, [] { return true; }), nullptr);
+    EXPECT_EQ(std::string("cancelled"), error);
+}
+
+TEST(LensTrace, SpotMeshesFollowTheTracedSpotWhereTheOutlineCannot)
+{
+    LensTableParams p;
+    p.fNumber = 2.;
+    const std::shared_ptr<const LensTable> table = build(classic("dgauss50"), p);
+    ASSERT_NE(table, nullptr);
+    EXPECT_GT(table->meshEntries(), 0);
+    EXPECT_EQ(table->meshBytes(), (size_t)table->meshEntries() * 2 * TracedKernel::kMesh * TracedKernel::kMesh * sizeof(float));
+    // Off the table's field axis, and between the entries either side of focus.
+    const double at[3][2] = { { 0.5, 1. }, { 0.3, 0.95 }, { 0.02, 0.9 } };
+    for (const auto& q : at) {
+        KernelLookup k = {};
+        table->lookup(q[0], q[1], 1, &k);
+        ASSERT_TRUE(k.useMesh) << q[0] << " " << q[1];
+        std::vector<double> hx, hy;
+        ASSERT_TRUE(table->tracePoint(q[0], q[1], 1, 400, &hx, &hy));
+        std::vector<Point> fan;
+        for (size_t i = 0; i < hx.size(); ++i) {
+            fan.emplace_back(hx[i], hy[i]);
+        }
+        ASSERT_FALSE(fan.empty());
+        EXPECT_GE(binnedIoU(meshSpot(*table, k, 240), fan, 32), 0.9) << q[0] << " " << q[1];
+    }
+    for (size_t iu = 0; iu < table->uAxis().size(); ++iu) {
+        for (size_t ir = 0; ir < table->rhoAxis().size(); ++ir) {
+            TracedKernel k;
+            table->kernel(table->uAxis()[iu], table->rhoAxis()[ir], 1, &k);
+            if (k.mesh.empty()) {
+                EXPECT_GE(k.agreement, LensTable::kMeshAgreement);
+            } else {
+                EXPECT_LT(k.agreement, LensTable::kMeshAgreement);
+                EXPECT_EQ(k.mesh.size(), (size_t)(2 * TracedKernel::kMesh * TracedKernel::kMesh));
+            }
+        }
+    }
+
+    p.spotMeshes = false;
+    const std::shared_ptr<const LensTable> plain = build(classic("dgauss50"), p);
+    ASSERT_NE(plain, nullptr);
+    EXPECT_EQ(plain->meshBytes(), 0u);
+    KernelLookup k = {};
+    plain->lookup(0.5, 1., 1, &k);
+    EXPECT_FALSE(k.useMesh);
+}
+
+TEST(LensTrace, ABuildCancelledPartWayReturnsNoTable)
+{
+    std::atomic<int> polls { 0 };
+    std::string error;
+    EXPECT_EQ(LensTable::build(classic("dgauss50"), catalogue(), LensTableParams(), &error, [&polls] { return ++polls > 20; }), nullptr);
     EXPECT_EQ(std::string("cancelled"), error);
 }
 

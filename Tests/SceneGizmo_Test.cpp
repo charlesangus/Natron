@@ -28,6 +28,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -702,6 +703,31 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     EXPECT_NEAR(10. * kPixel, _translate->getValue(0), 0.1 * moved);
     _history.undo();
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+}
+
+TEST_F(SceneGizmoDragTest, AnAnimatedEditKeysTheFrameAndItsUndoRemovesTheKey)
+{
+    ASSERT_FALSE(_translate->isAnimated(0));
+    std::vector<SceneKnobEdit> edits;
+    for (int d = 0; d < _translate->getDimension(); ++d) {
+        SceneKnobEdit edit = makeSceneKnobEdit(_translate, d, 3., _translate->getValueAtTime(3., d));
+        edit.animated = true;
+        edit.hadKey = false;
+        edits.push_back(edit);
+    }
+    _history.openStep(QString::fromUtf8("Key"));
+    applySceneKnobEdits(_transform, 3., edits, &_history, QString::fromUtf8("Key"));
+    _history.closeStep();
+
+    for (int d = 0; d < _translate->getDimension(); ++d) {
+        EXPECT_TRUE(_translate->isAnimated(d));
+        EXPECT_GE(_translate->getKeyFrameIndex(ViewSpec::current(), d, 3.), 0);
+    }
+    ASSERT_EQ(1, _history.count());
+    _history.undo();
+    for (int d = 0; d < _translate->getDimension(); ++d) {
+        EXPECT_FALSE(_translate->isAnimated(d));
+    }
 }
 
 TEST_F(SceneGizmoDragTest, OnlyTheNodeHandleToolDrawsTheNodesHandles)

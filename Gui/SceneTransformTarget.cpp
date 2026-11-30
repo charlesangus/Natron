@@ -35,6 +35,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -78,7 +79,9 @@ setSceneKnobValue(const KnobDoublePtr& knob,
                   double value)
 {
     if (animated) {
-        knob->setValueAtTime(frame, value, ViewSpec::all(), dimension, eValueChangedReasonNatronGuiEdited, nullptr);
+        // setValueAtTime writes the key it adds through this pointer unchecked.
+        KeyFrame key;
+        knob->setValueAtTime(frame, value, ViewSpec::all(), dimension, eValueChangedReasonNatronGuiEdited, &key);
     } else {
         knob->setValue(value, ViewSpec::all(), dimension, eValueChangedReasonNatronGuiEdited, nullptr);
     }
@@ -901,9 +904,13 @@ SceneTransformPolicyTarget::keyTransforms(const SceneTransformDrag& drag)
         if (!getTransformKnobs(placer.node, &knobs)) {
             continue;
         }
-        found = true;
         std::vector<SceneKnobEdit> edits;
         for (const KnobDoublePtr& knob : { knobs.translate, knobs.rotate, knobs.scale, knobs.uniformScale }) {
+            // Public on the knob interface only.
+            const KnobIPtr base = knob;
+            if (!base->canAnimate() || !base->isAnimationEnabled()) {
+                continue;
+            }
             for (int d = 0; d < knob->getDimension(); ++d) {
                 // Written as animated, so the write keys the value it already has; the undo then
                 // removes a key that was not there before.
@@ -913,6 +920,10 @@ SceneTransformPolicyTarget::keyTransforms(const SceneTransformDrag& drag)
                 edits.push_back(edit);
             }
         }
+        if (edits.empty()) {
+            continue;
+        }
+        found = true;
         applySceneKnobEdits(placer.node, drag.frame, edits, history, text);
     }
     if (history) {

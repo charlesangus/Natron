@@ -453,7 +453,7 @@ geoWindingLabels(const GeoMeshArrangement& arr,
         std::int32_t seed = -1;
         double seedQuality = -1.;
     };
-    std::vector<Component> components(std::size_t(componentCount));
+    std::vector<Component> components(static_cast<std::size_t>(componentCount));
     for (std::size_t t = 0; t < triangleCount; ++t) {
         Component& comp = components[std::size_t(componentOfCell[std::size_t(out.triangleCells[t][0])])];
         comp.triangles.push_back(std::int32_t(t));
@@ -474,7 +474,7 @@ geoWindingLabels(const GeoMeshArrangement& arr,
         }
     }
 
-    std::vector<std::array<std::int32_t, 2>> seedWinding(std::size_t(componentCount), { 0, 0 });
+    std::vector<std::array<std::int32_t, 2>> seedWinding(static_cast<std::size_t>(componentCount), { 0, 0 });
     parallelForOnGlobalPool(componentCount, threads, [&](int ci) {
         const Component& comp = components[std::size_t(ci)];
         if (comp.seed < 0) {

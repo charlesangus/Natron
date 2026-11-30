@@ -172,7 +172,8 @@ def viewer_messages():
 
 
 def viewer_centre_colour(offset=(0, 0)):
-    """The colour on screen at the centre of the first visible viewer, shifted by offset pixels, or None if there is none.
+    """The colour on screen at the centre of the first visible viewer (plus offset in pixels), or None
+    if there is none.
     Read from a screen grab: a widget grab of the GL viewer can come out blank under llvmpipe."""
     visible = [w for w in widgets_of("ViewerGL") if w.isVisible()]
     if not visible:

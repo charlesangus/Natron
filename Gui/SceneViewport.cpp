@@ -49,6 +49,7 @@
 #include <pthread.h>
 
 #include <QActionGroup>
+#include <QApplication>
 #include <QCheckBox>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -85,8 +86,10 @@
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/GpuContext.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeCreationStageLog.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -96,6 +99,7 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
+#include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -109,6 +113,7 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/Utility/UtilityViewerInterop.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/UndoGesture.h"
@@ -218,6 +223,11 @@ const int kMaxRenderPasses = 8;
 // A stage change usually reaches the screen sooner than this, and a status flashing over the old
 // image on every edit would be worse than the short wait.
 const int kComposingStatusDelayMs = 250;
+// A kind-scoped draw state edit's walk: how long a slice may run, how many prims it walks
+// between looks at the clock, and how long it waits when a load holds the stage.
+const int kScopedDrawSliceMs = 12;
+const std::size_t kScopedDrawPollPrims = 64;
+const int kScopedDrawBusyMs = 15;
 // How often the render thread, idle, asks whether the frame it sent the GPU is done.
 const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a frame waits after the paint that asked for it for the window's composition, which
@@ -304,13 +314,33 @@ const char* const kGradeVertexShader = "#version 400 compatibility\n"
                                        "    gl_Position = vec4((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0, 0.0, 1.0);\n"
                                        "}\n";
 
+#ifdef NATRON_HAVE_GPU
+// The pass that copies a GPU frame of the Natron Utility renderer, linear and premultiplied, into
+// the half-float texture the grade reads, as ProgressiveRender::Frame::rgba holds it. A finite value
+// saturates at the largest half, where the conversion would give infinity.
+std::string
+deviceColorFragmentShader()
+{
+    return "#version 400 compatibility\n"
+           "uniform sampler2D colorFrame;\n"
+           "\n"
+           "void main() {\n"
+           "    vec4 c = texelFetch(colorFrame, ivec2(gl_FragCoord.xy), 0);\n"
+           "    gl_FragColor = clamp(c, vec4(-65504.0), vec4(65504.0));\n"
+           "}\n";
+}
+#endif
+
 /**
- * @brief The pass that draws Storm's colour AOV onto the framebuffer, around displayFunction, which
- * defines vec4 toDisplay(vec4). The AOV is premultiplied over a transparent clear, and a display
- * transform is not linear, so each pixel is graded unpremultiplied (gain, toDisplay, then gamma, as
- * the 2D viewer applies them) and premultiplied again for the blend over the ungraded background.
- * Pixels nothing was rendered to are left to the background. The AOV's depth goes with it, for
- * the grid and guides drawn after; without one, what was rendered stays in front of them.
+ * @brief The pass that draws a rendered colour, Storm's colour AOV or a progressive delegate's
+ * frame, onto the framebuffer, around displayFunction, which defines vec4 toDisplay(vec4). The
+ * colour is premultiplied over a transparent clear, and a display transform is not linear, so each
+ * pixel is graded unpremultiplied (gain, toDisplay, then gamma, as the 2D viewer applies them) and
+ * premultiplied again for the blend over the ungraded background. Light that covers nothing, at
+ * alpha 0, such as a light Cycles sees straight from the camera, is graded as it is and added to
+ * the background. Pixels nothing was rendered to are left to the background. The colour's depth
+ * goes with it, for the grid and guides drawn after; without one, what was rendered stays in
+ * front of them. A colour of another size than the view is stretched over it, filtered.
  **/
 std::string
 gradeFragmentShader(const std::string& displayFunction)
@@ -319,6 +349,8 @@ gradeFragmentShader(const std::string& displayFunction)
                          "uniform sampler2D colorAov;\n"
                          "uniform sampler2D depthAov;\n"
                          "uniform bool hasDepth;\n"
+                         "uniform bool stretched;\n"
+                         "uniform vec2 viewSize;\n"
                          "uniform float gain;\n"
                          "uniform float gamma;\n"
                          "\n";
@@ -326,18 +358,19 @@ gradeFragmentShader(const std::string& displayFunction)
     source += "\n"
               "void main() {\n"
               "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
-              "    vec4 c = texelFetch(colorAov, p, 0);\n"
+              "    vec4 c = stretched ? texture(colorAov, gl_FragCoord.xy / viewSize) : texelFetch(colorAov, p, 0);\n"
               "    float a = clamp(c.a, 0.0, 1.0);\n"
-              "    if (a <= 0.0) {\n"
+              "    if ((a <= 0.0) && (max(max(c.r, c.g), c.b) <= 0.0)) {\n"
               "        discard;\n"
               "    }\n"
-              "    vec3 shown = toDisplay(vec4(c.rgb / a * gain, 1.0)).rgb;\n"
+              "    float cover = (a > 0.0) ? a : 1.0;\n"
+              "    vec3 shown = toDisplay(vec4(c.rgb / cover * gain, 1.0)).rgb;\n"
               "    if (gamma <= 0.0) {\n"
               "        shown = vec3(greaterThanEqual(shown, vec3(1.0)));\n"
               "    } else {\n"
               "        shown = pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
               "    }\n"
-              "    gl_FragColor = vec4(shown * a, a);\n"
+              "    gl_FragColor = vec4(shown * cover, a);\n"
               "    gl_FragDepth = hasDepth ? texelFetch(depthAov, p, 0).r : 0.0;\n"
               "}\n";
 
@@ -1061,7 +1094,7 @@ struct SceneViewportRenderer::Implementation {
     bool showProxy = true;
     bool showRender = false;
     bool showGuidePurpose = false;
-    LightingModeEnum lightingMode = eLightingModeScene;
+    LightingModeEnum lightingMode = eLightingModeAuto;
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
     FreeCamera freeCamera;
@@ -1185,7 +1218,7 @@ struct SceneViewportRenderer::Implementation {
         int height = 0;
         GfFrustum frustum;
         UsdImagingGLRenderParams params;
-        LightingModeEnum lightingMode = eLightingModeScene;
+        LightingModeEnum lightingMode = eLightingModeAuto;
         OCIO_NAMESPACE::ConstProcessorRcPtr displayProcessor;
         double gain = 1.;
         double gamma = 1.;
@@ -1216,7 +1249,7 @@ struct SceneViewportRenderer::Implementation {
         GfMatrix4d viewMatrix;
         GfMatrix4d projection;
         UsdImagingGLRenderParams params;
-        LightingModeEnum lightingMode = eLightingModeScene;
+        LightingModeEnum lightingMode = eLightingModeAuto;
         OCIO_NAMESPACE::ConstProcessorRcPtr displayProcessor;
         double gain = 1.;
         double gamma = 1.;
@@ -1290,6 +1323,10 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<bool> guideBatchesValid { false };
 
     DisplayTransform displayTransform;
+    // What the last render or background frame read from the camera looked through, under
+    // cameraExposureMutex: the main thread reads it while the render thread may set it.
+    mutable std::mutex cameraExposureMutex;
+    CameraExposure cameraExposure;
     // displayTransform's display, view and look, null for the sRGB encoding.
     OCIO_NAMESPACE::ConstProcessorRcPtr displayProcessor;
     // The background as shown: the display transform of kBackgroundLinear, without the viewer's
@@ -1352,11 +1389,11 @@ struct SceneViewportRenderer::Implementation {
     // from the main thread, which holds no lock, asks the next render to forget it.
     std::string refineRenderer;
     std::atomic<bool> refineReleased { false };
-    // The texture its frames are drawn from, the buffer holding their depth, and the frame they
-    // hold: shared by every context sharing the one of render(), any of which may draw them. The
-    // framebuffer reading the texture is made for each draw, as framebuffers are not shared.
+    // The textures of its frames' colour, half-float, and window depth, which drawGrade() draws,
+    // and the frame they hold: shared by every context sharing the one of render(), any of which
+    // may draw them.
     GLuint refineTexture = 0;
-    GLuint refineDepthBuffer = 0;
+    GLuint refineDepthTexture = 0;
     int refineWidth = 0;
     int refineHeight = 0;
     // The frame in the texture. Kept alive, so that a later frame cannot have its address, and not
@@ -1365,6 +1402,28 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<int> drawnSamples { -1 };
     std::atomic<double> uploadMs { -1. };
     std::atomic<int> uploadPixels { 0 };
+    // How the last frame reached refineTexture: "interop:<hand-off path>" when its colour came
+    // from the GPU through the GL hand-off, "upload" when from host memory; empty before one.
+    std::string framePath;
+#ifdef NATRON_HAVE_GPU
+    // The hand-off of the Natron Utility renderer's GPU frames, the float texture it fills and the
+    // pass that draws that into refineTexture: of the context of render(), made on first use.
+    std::unique_ptr<UtilityViewerInterop> deviceUpload;
+    GLuint deviceTexture = 0;
+    GLuint deviceProgram = 0;
+    int deviceWidth = 0;
+    int deviceHeight = 0;
+    // Set once the probe allows no hand-off path for the GL context: GPU frames go through the host until releaseGL().
+    bool deviceColorUnsupported = false;
+    // The fastest hand-off path the last probe found for the GL context, kept after the hand-off is released.
+    std::string deviceBestPath;
+    // Hand-offs that failed in a row for another reason. Past a few, GPU frames go through the host until releaseGL()
+    // or until the runtime is recreated, which may well repair what failed.
+    int deviceColorFailures = 0;
+    std::uint64_t deviceColorFailedGeneration = 0;
+    // Why the last GPU frame went through the host instead of the GL hand-off; empty when it did not.
+    std::string deviceColorError;
+#endif
     // Last, so that its worker, which reads the stage, is joined before the stage goes.
     std::unique_ptr<HydraRender::ProgressiveRender> progressive;
 
@@ -1486,6 +1545,9 @@ struct SceneViewportRenderer::Implementation {
         for (const std::pair<const std::string, VtValue>& setting : wanted) {
             engine->SetRendererSetting(TfToken(setting.first), setting.second);
         }
+        // The display grade applies the look-through camera's exposure; Storm applying it too, as
+        // it does when it renders through a scene camera, would apply it twice.
+        engine->SetRendererSetting(HdRenderSettingsTokens->enableExposureCompensation, VtValue(false));
         stormSettings = wanted;
         stormSettingsEngine = engineCount;
     }
@@ -1816,6 +1878,40 @@ struct SceneViewportRenderer::Implementation {
         UsdGeomCamera camera(stage->GetPrimAtPath(SdfPath(lookThrough)));
 
         return camera;
+    }
+
+    // Needs stageMutex.
+    void readCameraExposure()
+    {
+        CameraExposure exposure;
+        if (const UsdGeomCamera camera = lookThroughCamera()) {
+            for (const UsdAttribute& attribute : { camera.GetExposureAttr(), camera.GetExposureTimeAttr(), camera.GetExposureIsoAttr(),
+                                                   camera.GetExposureFStopAttr(), camera.GetExposureResponsivityAttr() }) {
+                exposure.authored = exposure.authored || (attribute && attribute.HasAuthoredValue());
+            }
+            if (exposure.authored) {
+                const double scale = camera.ComputeLinearExposureScale(UsdTimeCode(timeCode()));
+                if (std::isfinite(scale) && (scale > 0.)) {
+                    exposure.scale = scale;
+                    exposure.stops = std::log2(scale);
+                }
+            }
+        }
+        std::lock_guard<std::mutex> l(cameraExposureMutex);
+        cameraExposure = exposure;
+    }
+
+    CameraExposure getCameraExposure() const
+    {
+        std::lock_guard<std::mutex> l(cameraExposureMutex);
+
+        return cameraExposure;
+    }
+
+    // What the grade multiplies rendered pixels by before the display transform.
+    double gradeGain() const
+    {
+        return displayTransform.gain * (displayTransform.applyCameraExposure ? getCameraExposure().scale : 1.);
     }
 
     bool hasLookThroughOverride() const
@@ -2177,13 +2273,24 @@ struct SceneViewportRenderer::Implementation {
         releaseSelectionTint();
         if (refineTexture) {
             glDeleteTextures(1, &refineTexture);
-            glDeleteBuffers(1, &refineDepthBuffer);
+            glDeleteTextures(1, &refineDepthTexture);
             refineTexture = 0;
-            refineDepthBuffer = 0;
+            refineDepthTexture = 0;
         }
         refineWidth = 0;
         refineHeight = 0;
         uploadedFrame.reset();
+#ifdef NATRON_HAVE_GPU
+        releaseDeviceColor();
+        // A new GL context may well build a hand-off this one did not.
+        deviceColorUnsupported = false;
+        deviceBestPath.clear();
+        deviceColorFailures = 0;
+        deviceColorError.clear();
+        if (progressive) {
+            progressive->setDeviceColor(true);
+        }
+#endif
     }
 
     // Needs stageMutex.
@@ -2527,7 +2634,7 @@ struct SceneViewportRenderer::Implementation {
             && (frame.frustum.ComputeProjectionMatrix() == frustum.ComputeProjectionMatrix())
             && (frame.params == params)
             && std::equal(frame.background, frame.background + 3, backgroundShown)
-            && (frame.displayProcessor == displayProcessor) && (frame.gain == displayTransform.gain) && (frame.gamma == displayTransform.gamma)
+            && (frame.displayProcessor == displayProcessor) && (frame.gain == gradeGain()) && (frame.gamma == displayTransform.gamma)
             && (frame.editCount == sceneStage->getEditCount())
             && (frame.loadEditCount == sceneStage->getLoadEditCount())
             && (frame.previewGeneration == sceneStage->getPreviewGeneration())
@@ -2593,6 +2700,140 @@ struct SceneViewportRenderer::Implementation {
         gradeBuilt = false;
         gradeProcessor.reset();
     }
+
+#ifdef NATRON_HAVE_GPU
+    static constexpr int kMaxDeviceColorFailures = 3;
+
+    static std::uint64_t gpuGeneration()
+    {
+        GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
+
+        return gpu ? gpu->generation() : 0;
+    }
+
+    bool deviceColorOff() const
+    {
+        return deviceColorUnsupported || (deviceColorFailures >= kMaxDeviceColorFailures);
+    }
+
+    // Each paint: lets a lost device go, so that the hand-off does not keep it from recovering, and turns the
+    // hand-off back on once the runtime was recreated after it had failed.
+    void maintainDeviceColor(HydraRender::ProgressiveRender& progressive)
+    {
+        if (deviceUpload) {
+            deviceUpload->releaseIfLost();
+        }
+        if (!deviceColorUnsupported && (deviceColorFailures >= kMaxDeviceColorFailures) && (gpuGeneration() != deviceColorFailedGeneration)) {
+            deviceColorFailures = 0;
+            progressive.setDeviceColor(true);
+        }
+    }
+
+    void deviceColorFailed(HydraRender::ProgressiveRender& progressive,
+                           const std::string& error)
+    {
+        deviceColorError = error;
+        if (deviceUpload && deviceUpload->unsupported()) {
+            deviceColorUnsupported = true;
+        } else {
+            ++deviceColorFailures;
+            deviceColorFailedGeneration = gpuGeneration();
+        }
+        releaseDeviceColor();
+        if (deviceColorOff()) {
+            qDebug() << "SceneViewport: GPU frames go through the host:" << error.c_str();
+            progressive.setDeviceColor(false);
+        }
+    }
+
+    void releaseDeviceColor()
+    {
+        deviceUpload.reset();
+        if (deviceTexture) {
+            glDeleteTextures(1, &deviceTexture);
+            deviceTexture = 0;
+        }
+        if (deviceProgram) {
+            glDeleteProgram(deviceProgram);
+            deviceProgram = 0;
+        }
+        deviceWidth = 0;
+        deviceHeight = 0;
+    }
+
+    /**
+     * @brief Draws frame's deviceColor into refineTexture, which must have the frame's size, through
+     * the GL hand-off. Needs the GL context current; leaves the framebuffer binding, the viewport and
+     * the program to the caller to set again.
+     **/
+    bool drawDeviceColor(const HydraRender::ProgressiveRender::Frame& frame,
+                         std::string* error)
+    {
+        QOpenGLContext* context = QOpenGLContext::currentContext();
+        if (!context) {
+            *error = "No GL context is current.";
+
+            return false;
+        }
+        if (!deviceUpload) {
+            deviceUpload.reset(new UtilityViewerInterop([context](const char* name) { return (void*)context->getProcAddress(name); }));
+        }
+        if (!deviceTexture) {
+            glGenTextures(1, &deviceTexture);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindSampler(0, 0);
+        glBindTexture(GL_TEXTURE_2D, deviceTexture);
+        if ((frame.width != deviceWidth) || (frame.height != deviceHeight)) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, frame.width, frame.height, 0, GL_RGBA, GL_FLOAT, nullptr);
+            deviceWidth = frame.width;
+            deviceHeight = frame.height;
+        }
+        const bool uploaded = deviceUpload->upload(frame.deviceColor, deviceTexture, error);
+        if (!deviceUpload->bestPath().empty()) {
+            deviceBestPath = deviceUpload->bestPath();
+        }
+        if (!uploaded) {
+            return false;
+        }
+        if (!deviceProgram) {
+            try {
+                deviceProgram = linkProgram(kGradeVertexShader, deviceColorFragmentShader());
+            } catch (const std::exception& e) {
+                *error = e.what();
+
+                return false;
+            }
+        }
+        GLuint drawFramebuffer = 0;
+        glGenFramebuffers(1, &drawFramebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, drawFramebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, refineTexture, 0);
+        glViewport(0, 0, frame.width, frame.height);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_STENCIL_TEST);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glUseProgram(deviceProgram);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, deviceTexture);
+        glUniform1i(glGetUniformLocation(deviceProgram, "colorFrame"), 0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glUseProgram(0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &drawFramebuffer);
+        framePath = "interop:" + deviceUpload->path();
+
+        return true;
+    }
+#endif
 
     // Needs the GL context current. Throws what OpenColorIO throws.
     void uploadLuts(const OCIO_NAMESPACE::GpuShaderDescRcPtr& desc)
@@ -2706,21 +2947,42 @@ struct SceneViewportRenderer::Implementation {
         gradeProcessor = processor;
     }
 
-    // Needs the GL context current and an engine that has rendered, whose program, vertex array
-    // and texture bindings it changes.
+    // Needs the GL context current and an engine that has rendered.
+    void drawStormGrade(unsigned int fbo,
+                        int width,
+                        int height,
+                        const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
+                        double gain,
+                        double gamma)
+    {
+        const HgiTextureHandle color = engine->GetAovTexture(HdAovTokens->color);
+        if (!color) {
+            return;
+        }
+        const HgiTextureHandle depth = engine->GetAovTexture(HdAovTokens->depth);
+        drawGrade(fbo, width, height, (GLuint)color->GetRawResource(), depth ? (GLuint)depth->GetRawResource() : 0, false, processor, gain, gamma);
+    }
+
+    /**
+     * Grades the texture color, and the window depth in the texture depth (0 for none) when it is
+     * of the view's size, onto fbo's width by height pixels. A stretched colour is of another size
+     * and writes no depth, leaving the grid and guides in front of it. Needs the GL context
+     * current; changes its program, vertex array and texture bindings.
+     **/
     void drawGrade(unsigned int fbo,
                    int width,
                    int height,
+                   GLuint color,
+                   GLuint depth,
+                   bool stretched,
                    const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
                    double gain,
                    double gamma)
     {
         ensureGrade(processor);
-        const HgiTextureHandle color = engine->GetAovTexture(HdAovTokens->color);
         if (!gradeProgram || !color) {
             return;
         }
-        const HgiTextureHandle depth = engine->GetAovTexture(HdAovTokens->depth);
 
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glViewport(0, 0, width, height);
@@ -2733,7 +2995,7 @@ struct SceneViewportRenderer::Implementation {
         glDisable(GL_FRAMEBUFFER_SRGB);
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glDepthMask(GL_TRUE);
+        glDepthMask(stretched ? GL_FALSE : GL_TRUE);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_ALWAYS);
         glEnable(GL_BLEND);
@@ -2743,13 +3005,15 @@ struct SceneViewportRenderer::Implementation {
         glUseProgram(gradeProgram);
         glActiveTexture(GL_TEXTURE0);
         glBindSampler(0, 0);
-        glBindTexture(GL_TEXTURE_2D, (GLuint)color->GetRawResource());
+        glBindTexture(GL_TEXTURE_2D, color);
         glUniform1i(glGetUniformLocation(gradeProgram, "colorAov"), 0);
         glActiveTexture(GL_TEXTURE1);
         glBindSampler(1, 0);
-        glBindTexture(GL_TEXTURE_2D, depth ? (GLuint)depth->GetRawResource() : 0);
+        glBindTexture(GL_TEXTURE_2D, depth);
         glUniform1i(glGetUniformLocation(gradeProgram, "depthAov"), 1);
         glUniform1i(glGetUniformLocation(gradeProgram, "hasDepth"), depth ? 1 : 0);
+        glUniform1i(glGetUniformLocation(gradeProgram, "stretched"), stretched ? 1 : 0);
+        glUniform2f(glGetUniformLocation(gradeProgram, "viewSize"), (GLfloat)width, (GLfloat)height);
         glUniform1f(glGetUniformLocation(gradeProgram, "gain"), (GLfloat)gain);
         glUniform1f(glGetUniformLocation(gradeProgram, "gamma"), (GLfloat)gamma);
         for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
@@ -2793,6 +3057,7 @@ struct SceneViewportRenderer::Implementation {
         glBindTexture(GL_TEXTURE_2D, 0);
         glUseProgram(0);
         glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
         glDisable(GL_DEPTH_TEST);
     }
@@ -4012,8 +4277,11 @@ SceneViewportRenderer::SceneViewportRenderer()
         }
         if (listener) {
             listener();
-        } }, kBackgroundLinear));
+        } }));
     _imp->progressive->setThreads(&refineThreads);
+#ifdef NATRON_HAVE_GPU
+    _imp->progressive->setDeviceColor(true);
+#endif
     // Like any other reader, the box workers let a failed try to edit know when they let go, and
     // end their pass for a waiting edit.
     const SceneDrawBoxes::StageReader boxReader = [imp](const SceneDrawBoxes::StageRead& read) {
@@ -4053,12 +4321,18 @@ SceneViewportRenderer::~SceneViewportRenderer()
     _imp->boxes.reset();
     SceneWriteBarrier::unregisterParticipant(_imp->participant);
     // The engine owns GL objects: whoever owns this must have called releaseGL() in its context.
-    if (_imp->refineTexture || _imp->refineDepthBuffer) {
+    if (_imp->refineTexture || _imp->refineDepthTexture) {
         qDebug() << "SceneViewportRenderer destroyed without releaseGL(); leaking its refinement texture";
     }
     if (_imp->gradeProgram || !_imp->gradeLuts.empty()) {
         qDebug() << "SceneViewportRenderer destroyed without releaseGL(); leaking its display transform pass";
     }
+#ifdef NATRON_HAVE_GPU
+    if (_imp->deviceUpload || _imp->deviceTexture || _imp->deviceProgram) {
+        qDebug() << "SceneViewportRenderer destroyed without releaseGL(); leaking its GPU frame hand-off";
+        (void)_imp->deviceUpload.release();
+    }
+#endif
     if (_imp->selectionProgram) {
         qDebug() << "SceneViewportRenderer destroyed without releaseGL(); leaking its selection pass";
     }
@@ -4418,7 +4692,7 @@ SceneViewportRenderer::postDrawChange(const SceneDrawChange& change,
 {
     const SceneDrawDelta& delta = change.delta;
     // Loads alone go to the filter too when revealed, for it to know where what they bring in goes.
-    const bool posted = !delta.drawn.empty() || !delta.expanded.empty() || !delta.boxed.empty() || !delta.hidden.empty() || !delta.cleared.empty()
+    const bool posted = !delta.drawn.empty() || !delta.passThrough.empty() || !delta.boxed.empty() || !delta.hidden.empty() || !delta.cleared.empty()
         || ((revealBatch != 0) && !delta.loads.empty());
 
     if (posted) {
@@ -4585,6 +4859,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     if (_imp->currentStage() && (!summary || (summary->editCount != _imp->sceneStage->getEditCount() + _imp->sceneStage->getLoadEditCount()))) {
         return false;
     }
+    _imp->readCameraExposure();
     Implementation::BackgroundView view;
     view.valid = true;
     view.width = width;
@@ -4595,7 +4870,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     view.params = _imp->currentRenderParams();
     view.lightingMode = _imp->lightingMode;
     view.displayProcessor = _imp->displayProcessor;
-    view.gain = _imp->displayTransform.gain;
+    view.gain = _imp->gradeGain();
     view.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, view.background);
     if (!stageChanged && (view == _imp->backgroundView)) {
@@ -4612,7 +4887,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     frame.params = view.params;
     frame.lightingMode = _imp->lightingMode;
     frame.displayProcessor = _imp->displayProcessor;
-    frame.gain = _imp->displayTransform.gain;
+    frame.gain = view.gain;
     frame.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, frame.background);
     frame.imageKept = false;
@@ -4711,7 +4986,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         _imp->lastFramePasses = 0;
         _imp->noteDrawFilterRendered(false);
         Implementation::bindFrameTarget(fbo, frame.width, frame.height);
-        _imp->drawGrade(fbo, frame.width, frame.height, frame.displayProcessor, frame.gain, frame.gamma);
+        _imp->drawStormGrade(fbo, frame.width, frame.height, frame.displayProcessor, frame.gain, frame.gamma);
         if (!_imp->drawSelectionPass(section, fbo, frame.width, frame.height, frame.params)) {
             return false;
         }
@@ -4794,7 +5069,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         const double gpuTailMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderEnd).count();
         timing->frameEnded(renderEnd, passes, gpuTailMs, false);
     }
-    _imp->drawGrade(fbo, frame.width, frame.height, frame.displayProcessor, frame.gain, frame.gamma);
+    _imp->drawStormGrade(fbo, frame.width, frame.height, frame.displayProcessor, frame.gain, frame.gamma);
     if (!_imp->drawSelectionPass(section, fbo, frame.width, frame.height, frame.params)) {
         return false;
     }
@@ -4841,6 +5116,34 @@ SceneViewportRenderer::requestStageUnload(const std::vector<std::string>& paths)
     if (stage) {
         stage->requestUnload(toSdfPaths(paths));
     }
+}
+
+bool
+SceneViewportRenderer::requestStageLoadToKind(const std::vector<std::string>& roots,
+                                              const std::string& kind)
+{
+    SceneStage* stage = _imp->loadStage;
+
+    if (!stage) {
+        return false;
+    }
+    stage->requestLoadToKind(toSdfPaths(roots), TfToken(kind));
+
+    return true;
+}
+
+bool
+SceneViewportRenderer::requestStageUnloadBelowKind(const std::vector<std::string>& roots,
+                                                   const std::string& kind)
+{
+    SceneStage* stage = _imp->loadStage;
+
+    if (!stage) {
+        return false;
+    }
+    stage->requestUnloadBelowKind(toSdfPaths(roots), TfToken(kind));
+
+    return true;
 }
 
 void
@@ -5626,6 +5929,12 @@ SceneViewportRenderer::hasLookThroughTransform() const
     return _imp->hasLookThroughOverride();
 }
 
+SceneViewportRenderer::CameraExposure
+SceneViewportRenderer::getCameraExposure() const
+{
+    return _imp->getCameraExposure();
+}
+
 void
 SceneViewportRenderer::setSelectedPrims(const std::vector<std::string>& paths)
 {
@@ -6097,6 +6406,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     if ((width <= 0) || (height <= 0) || !appPTR->isOpenGLLoaded()) {
         return eRenderStatusDone;
     }
+    _imp->readCameraExposure();
     // Scene Default follows the renderer the stage's render settings prim names. A paint keeps
     // the renderer it has and leaves the switch to followSceneRenderer(), outside Qt's paint.
     const std::string effective = _imp->effectiveRenderer();
@@ -6174,7 +6484,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         }
         _imp->lastFramePasses = 0;
         Implementation::bindFrameTarget(fbo, width, height);
-        _imp->drawGrade(fbo, width, height, _imp->displayProcessor, _imp->displayTransform.gain, _imp->displayTransform.gamma);
+        _imp->drawStormGrade(fbo, width, height, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma);
         if (!_imp->drawSelectionPass(section, fbo, width, height, params)) {
             return eRenderStatusDone;
         }
@@ -6229,7 +6539,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
             timing->frameEnded(std::chrono::steady_clock::now(), passes, -1., true);
         }
         // A kept image was graded and tinted by the frame that left it.
-        _imp->drawGrade(fbo, width, height, _imp->displayProcessor, _imp->displayTransform.gain, _imp->displayTransform.gamma);
+        _imp->drawStormGrade(fbo, width, height, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma);
         if (!_imp->drawSelectionPass(section, fbo, width, height, params)) {
             return eRenderStatusDone;
         }
@@ -6385,6 +6695,9 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
 
         return eRenderStatusDone;
     }
+#ifdef NATRON_HAVE_GPU
+    _imp->maintainDeviceColor(progressive);
+#endif
     const GfFrustum frustum = _imp->computeFrustum(width, height);
     const bool held = _imp->stageHeld;
     HydraRender::ProgressiveRender::Status status;
@@ -6401,6 +6714,11 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         view.width = width;
         view.height = height;
         view.time = UsdTimeCode(_imp->timeCode());
+        view.showRender = _imp->showRender;
+        view.showProxy = _imp->showProxy;
+        view.showGuides = _imp->showGuidePurpose;
+        _imp->sceneLit = _imp->usesSceneLights();
+        view.headlight = !_imp->sceneLit;
         progressive.setMaxSamples(_imp->maxSamples);
         progressive.setView(view);
 
@@ -6416,58 +6734,76 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         const GLsizei frameHeight = frame->height;
         if (!_imp->refineTexture) {
             glGenTextures(1, &_imp->refineTexture);
-            glGenBuffers(1, &_imp->refineDepthBuffer);
+            glGenTextures(1, &_imp->refineDepthTexture);
         }
         if (frame != _imp->uploadedFrame) {
             const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, _imp->refineTexture);
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            if ((frameWidth != _imp->refineWidth) || (frameHeight != _imp->refineHeight)) {
+            const GfHalf* hostPixels = frame->rgba.empty() ? nullptr : frame->rgba.data();
+            const bool resized = (frameWidth != _imp->refineWidth) || (frameHeight != _imp->refineHeight);
+            glBindTexture(GL_TEXTURE_2D, _imp->refineTexture);
+            if (resized) {
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, frameWidth, frameHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, frame->rgba.data());
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, frameWidth, frameHeight, 0, GL_RGBA, GL_HALF_FLOAT, hostPixels);
+            } else if (hostPixels) {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frameWidth, frameHeight, GL_RGBA, GL_HALF_FLOAT, hostPixels);
+            }
+            _imp->framePath = "upload";
+#ifdef NATRON_HAVE_GPU
+            if (frame->deviceColor) {
+                std::string error;
+                const bool off = _imp->deviceColorOff();
+                const bool drawn = !off && _imp->drawDeviceColor(*frame, &error);
+                if (drawn) {
+                    _imp->deviceColorFailures = 0;
+                    _imp->deviceColorError.clear();
+                } else {
+                    if (!off) {
+                        _imp->deviceColorFailed(progressive, error);
+                    }
+                    std::vector<GfHalf> host;
+                    if (progressive.hostColor(*frame, &host, &error)) {
+                        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                        glActiveTexture(GL_TEXTURE0);
+                        glBindTexture(GL_TEXTURE_2D, _imp->refineTexture);
+                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frameWidth, frameHeight, GL_RGBA, GL_HALF_FLOAT, host.data());
+                    } else {
+                        qDebug() << "SceneViewport: the GPU frame could not be read back:" << error.c_str();
+                    }
+                    _imp->framePath = "upload";
+                }
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glViewport(0, 0, width, height);
+            }
+#endif
+            // Kept on the GPU for the paints that draw the grid over the frame again before the next one.
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, _imp->refineDepthTexture);
+            if (resized) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, frameWidth, frameHeight, 0, GL_RED, GL_FLOAT, frame->depth.data());
                 _imp->refineWidth = frameWidth;
                 _imp->refineHeight = frameHeight;
             } else {
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frameWidth, frameHeight, GL_RGBA, GL_UNSIGNED_BYTE, frame->rgba.data());
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frameWidth, frameHeight, GL_RED, GL_FLOAT, frame->depth.data());
             }
-            // The depth stays in a buffer of the GPU's, for the paints that draw the grid over the
-            // frame again before the next one.
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, _imp->refineDepthBuffer);
-            glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)(frame->depth.size() * sizeof(float)), frame->depth.data(), GL_STREAM_DRAW);
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            glBindTexture(GL_TEXTURE_2D, 0);
             _imp->uploadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             _imp->uploadPixels = frameWidth * frameHeight;
             _imp->uploadedFrame = frame;
         }
         // A frame of another size, while the one of this size renders, is stretched to the view.
-        GLuint readFramebuffer = 0;
-        glGenFramebuffers(1, &readFramebuffer);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
-        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, _imp->refineTexture, 0);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
-        glBlitFramebuffer(0, 0, frameWidth, frameHeight, 0, 0, width, height, GL_COLOR_BUFFER_BIT, ((frameWidth == width) && (frameHeight == height)) ? GL_NEAREST : GL_LINEAR);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glDeleteFramebuffers(1, &readFramebuffer);
-        if (_imp->drawsOverlays() && (frameWidth == width) && (frameHeight == height)) {
-            // The frame's depth, so that the grid and guides hide behind what it shows.
-            glUseProgram(0);
-            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_ALWAYS);
-            glWindowPos2i(0, 0);
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, _imp->refineDepthBuffer);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glDrawPixels(frameWidth, frameHeight, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glDepthFunc(GL_LESS);
-            glDisable(GL_DEPTH_TEST);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        }
+        const bool stretched = (frameWidth != width) || (frameHeight != height);
+        _imp->drawGrade(fbo, width, height, _imp->refineTexture, stretched ? 0 : _imp->refineDepthTexture, stretched, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma);
         _imp->drawnSamples = frame->samples;
     } else {
         _imp->drawnSamples = -1;
@@ -6819,6 +7155,28 @@ SceneViewportRenderer::setDisplayHighlight(std::vector<std::pair<std::string, st
 }
 
 void
+SceneViewportRenderer::releaseLostDevice()
+{
+#ifdef NATRON_HAVE_GPU
+    const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
+
+    if (_imp->deviceUpload) {
+        _imp->deviceUpload->releaseIfLost();
+    }
+#endif
+}
+
+void
+SceneViewportRenderer::releaseDeviceUpload()
+{
+#ifdef NATRON_HAVE_GPU
+    const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
+
+    _imp->releaseDeviceColor();
+#endif
+}
+
+void
 SceneViewportRenderer::releaseGL()
 {
     const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
@@ -6994,6 +7352,8 @@ SceneViewportRenderer::getRefineStatus() const
     result.restarts = status.restarts;
     result.frames = status.frames;
     result.drawnSamples = _imp->drawnSamples;
+    result.headlightAsked = status.headlightAsked;
+    result.headlight = status.headlight;
 
     return result;
 }
@@ -7012,6 +7372,42 @@ SceneViewportRenderer::releaseRefinement()
     _imp->progressive->setRenderer(std::string());
     _imp->setRefineErrorCopy(std::string());
     _imp->refineReleased = true;
+}
+
+std::string
+SceneViewportRenderer::getLastFramePath() const
+{
+    return _imp->framePath;
+}
+
+bool
+SceneViewportRenderer::isHandoffUnsupported() const
+{
+#ifdef NATRON_HAVE_GPU
+    return _imp->deviceColorUnsupported;
+#else
+    return true;
+#endif
+}
+
+std::string
+SceneViewportRenderer::getHandoffBest() const
+{
+#ifdef NATRON_HAVE_GPU
+    return _imp->deviceBestPath;
+#else
+    return std::string();
+#endif
+}
+
+std::string
+SceneViewportRenderer::getHandoffError() const
+{
+#ifdef NATRON_HAVE_GPU
+    return _imp->deviceColorError;
+#else
+    return "Natron was built without the Vulkan backend";
+#endif
 }
 
 void
@@ -7847,6 +8243,25 @@ pickedPackedUsdPrimitives(const GeoDisplay& display,
     return packedUsdPrimitivesIn(*convert->detail(), viewProjection, width, height, region, nearest);
 }
 
+/**
+ * @brief Runs fn, logging what it throws as what failed. A render thread job that set a flag on the
+ * main thread runs its work through this, so that the reply clearing the flag is posted however the
+ * work ends: a flag left set keeps every later frame from starting.
+ **/
+template <typename Fn>
+void
+runLogged(const char* what,
+          Fn&& fn)
+{
+    try {
+        fn();
+    } catch (const std::exception& e) {
+        qWarning() << "SceneViewport:" << what << "failed:" << e.what();
+    } catch (...) {
+        qWarning() << "SceneViewport:" << what << "failed with an unknown exception";
+    }
+}
+
 } // anonymous namespace
 
 // How far from the pointer, in logical pixels, a click finds a point or an edge.
@@ -8042,6 +8457,8 @@ struct SceneViewport::Implementation {
     bool glInitialized = false;
     // The delegate rendering as of the last rendererChanged().
     std::string announcedRenderer = kRenderDelegateStormId;
+    // The camera exposure as of the last cameraExposureChanged().
+    SceneViewportRenderer::CameraExposure announcedExposure;
     // A switch of renderer waits for the background frame: making it waits on the render thread.
     bool followSceneOwed = false;
 
@@ -8503,6 +8920,23 @@ struct SceneViewport::Implementation {
     // Also read by the load batch, which gives up on its files when it turns true.
     std::atomic<bool> loadQuit { false };
 
+    // A kind-scoped draw state edit whose walk is under way.
+    struct ScopedDraw {
+        std::unique_ptr<SceneKindWalker> walker;
+        // The stage the walk started on and its edit count, once a slice has read it; another
+        // stage, or an edit to it, stops the walk.
+        PXR_NS::UsdStagePtr stage;
+        U64 editCount = 0;
+        bool stageRead = false;
+        bool clearBelow = false;
+        SceneDrawStateEnum state = eSceneDrawStateFull;
+        QString scope;
+        std::size_t rows = 0;
+    };
+    std::unique_ptr<ScopedDraw> scopedDraw;
+    QTimer* scopedDrawTimer = nullptr;
+    int scopedDrawSliceMs = kScopedDrawSliceMs;
+
     // The thread the engine lives on, running jobs in order. Owned apart from the view, as a
     // closed view leaves it to finish destroying the engine on its own.
     struct RenderLoop {
@@ -8545,7 +8979,15 @@ struct SceneViewport::Implementation {
                     std::function<void()> job = std::move(jobs.front());
                     jobs.pop_front();
                     lock.unlock();
-                    job();
+                    // An exception leaving the thread would end the process; one caught here still
+                    // counts the job over, or the paints it holds would stay held.
+                    try {
+                        job();
+                    } catch (const std::exception& e) {
+                        qWarning() << "SceneViewport: a render thread job failed:" << e.what();
+                    } catch (...) {
+                        qWarning() << "SceneViewport: a render thread job failed with an unknown exception";
+                    }
                     job = nullptr;
                     lock.lock();
                     if ((--outstanding == 0) && idle) {
@@ -9297,6 +9739,12 @@ SceneViewport::SceneViewport(QWidget* parent)
     setProperty("natronGeoSelection", QString());
     setProperty("natronGeoSelectionCount", 0);
     setProperty("natronSceneHighlightCount", 0);
+    // Whether the camera looked through authors an exposure, in stops and as a linear scale, as
+    // the last paint read it.
+    {
+        const SceneViewportRenderer::CameraExposure& exposure = _imp->announcedExposure;
+        setProperty("natronSceneCameraExposure", QVariantList { exposure.authored, exposure.stops, exposure.scale });
+    }
     _imp->renderer.setStageEditor(_imp->geoDisplay);
     // A paint skipped while the worker syncs leaves the framebuffer as it was. Assumed from Qt's
     // documentation of QOpenGLWidget::UpdateBehavior, which says PartialUpdate keeps the
@@ -9389,6 +9837,9 @@ SceneViewport::SceneViewport(QWidget* parent)
         });
     }
 
+    _imp->scopedDrawTimer = new QTimer(this);
+    _imp->scopedDrawTimer->setSingleShot(true);
+    QObject::connect(_imp->scopedDrawTimer, &QTimer::timeout, this, [this]() { (void)stepScopedDraw(); });
     _imp->composingTimer = new QTimer(this);
     _imp->composingTimer->setSingleShot(true);
     _imp->composingTimer->setInterval(kComposingStatusDelayMs);
@@ -9583,6 +10034,28 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->renderer.setRefineListener([this, imp = _imp.get()]() {
         imp->postToView([this]() { update(); });
     });
+#ifdef NATRON_HAVE_GPU
+    // A view's GL hand-off keeps the GPU from being recreated; a hidden view never paints to let a lost one go.
+    static std::once_flag lossReleaser;
+    std::call_once(lossReleaser, []() {
+        GpuContext::addLossReleaser([]() {
+            QCoreApplication* app = QCoreApplication::instance();
+            if (!app) {
+                return;
+            }
+            QMetaObject::invokeMethod(app, []() {
+                const QWidgetList widgets = QApplication::allWidgets();
+                for (QWidget* widget : widgets) {
+                    SceneViewport* view = qobject_cast<SceneViewport*>(widget);
+                    if (view && view->_imp->glInitialized && view->context()) {
+                        view->makeCurrent();
+                        view->_imp->renderer.releaseLostDevice();
+                        view->doneCurrent();
+                    }
+                } }, Qt::QueuedConnection);
+        });
+    });
+#endif
     publishState();
 }
 
@@ -9733,9 +10206,7 @@ SceneViewport::onSynced(U64 serial,
     }
     // With natronSceneLastPaintMs, lets a benchmark time an edit to the frame that shows it.
     setProperty("natronSceneSyncedAtMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
-    startBackgroundFrame();
-    publishState();
-    update();
+    onFrameHoldCleared();
     Q_EMIT sceneSynced();
     noteDrawPolicySettled();
 }
@@ -9758,7 +10229,8 @@ SceneViewport::followSceneRenderer()
         Implementation* imp = _imp.get();
         _imp->postToRenderThread([this, imp]() {
             bool jobBusy = false;
-            const bool jobChanged = imp->renderer.followSceneRenderer(&jobBusy);
+            bool jobChanged = false;
+            runLogged("following the scene's renderer", [imp, &jobBusy, &jobChanged]() { jobChanged = imp->renderer.followSceneRenderer(&jobBusy); });
             // Dropped by Qt if the widget is gone by then.
             imp->postToView([this, jobChanged, jobBusy]() { onSceneRendererFollowed(jobChanged, jobBusy); });
         });
@@ -9804,11 +10276,7 @@ SceneViewport::onSceneRendererFollowed(bool changed,
     if (askedMeanwhile) {
         followSceneRenderer();
     }
-    startBackgroundFrame();
-    serviceDeferredInput();
-    publishState();
-    refreshPaintHold();
-    update();
+    onFrameHoldCleared();
 }
 
 bool
@@ -9911,7 +10379,8 @@ SceneViewport::startBackgroundFrame()
         const double startMs = epochMs();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         bool converged = false;
-        const bool rendered = imp->renderer.renderBackgroundFrame(imp->ensureRenderTarget(target, w, h), &converged);
+        bool rendered = false;
+        runLogged("rendering a frame", [imp, target, w, h, &converged, &rendered]() { rendered = imp->renderer.renderBackgroundFrame(imp->ensureRenderTarget(target, w, h), &converged); });
         const int passes = imp->renderer.getLastFramePasses();
         const bool fillCompleteAtStart = imp->renderer.wasFillCompleteAtLastFrameStart();
         GLsync fence = nullptr;
@@ -9932,12 +10401,14 @@ SceneViewport::startBackgroundFrame()
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
             }
-            if (fence && (generation == _imp->renderContextGeneration) && _imp->usesRenderThread) {
+            const bool shown = fence && (generation == _imp->renderContextGeneration) && _imp->usesRenderThread;
+            if (shown) {
                 _imp->presentPacer.submitted(fence, finished);
                 _imp->submittedTintOnly = finished.tintOnly;
                 _imp->presentHoldEnd = std::chrono::steady_clock::now() + kPresentHoldLimit;
             }
-            if (!rendered || !converged) {
+            // A frame never shown leaves the view to render again, or none would start for it.
+            if (!shown || !converged) {
                 _imp->renderer.forgetBackgroundView();
             }
             onBackgroundFrameDone();
@@ -9965,15 +10436,8 @@ SceneViewport::onBackgroundFrameDone()
     if (!_imp->rendererSwitchRunning) {
         _imp->composingTimer->stop();
     }
-    if (_imp->followSceneOwed || _imp->renderer.hasPendingRendererSwitch()) {
-        followSceneRenderer();
-    }
     // The stage may have changed again while the frame ran.
-    startBackgroundFrame();
-    serviceDeferredInput();
-    publishState();
-    refreshPaintHold();
-    update();
+    onFrameHoldCleared();
 }
 
 void
@@ -10041,14 +10505,14 @@ SceneViewport::rebuildRenderContext()
     }
     imp->postToRenderThread([this, imp, shareGeneration]() {
         // The viewer lock is taken here, not on the main thread: a sync may hold it for seconds.
-        imp->releaseRenderContext(false);
         QOpenGLContextGroup* group = nullptr;
-        {
+        runLogged("making the render context", [imp, shareGeneration, &group]() {
+            imp->releaseRenderContext(false);
             std::lock_guard<std::mutex> lock(imp->rebuildShareMutex);
             if (imp->rebuildShare && (imp->rebuildShareGeneration == shareGeneration)) {
                 group = imp->makeRenderContext(imp->rebuildShare);
             }
-        }
+        });
         // Dropped by Qt if the widget is gone by then.
         imp->postToView([this, shareGeneration, group]() { onRenderContextRebuilt(shareGeneration, group); });
     });
@@ -10076,28 +10540,14 @@ SceneViewport::onRenderContextRebuilt(U64 shareGeneration,
             _imp->renderSurface.reset();
         }
     }
-    if (_imp->followSceneOwed || _imp->renderer.hasPendingRendererSwitch()) {
-        followSceneRenderer();
-    }
-    startBackgroundFrame();
-    serviceDeferredInput();
-    publishState();
-    refreshPaintHold();
-    update();
+    onFrameHoldCleared();
 }
 
 void
 SceneViewport::onEngineReleased()
 {
     _imp->engineReleaseRunning = false;
-    if (_imp->followSceneOwed || _imp->renderer.hasPendingRendererSwitch()) {
-        followSceneRenderer();
-    }
-    startBackgroundFrame();
-    serviceDeferredInput();
-    publishState();
-    refreshPaintHold();
-    update();
+    onFrameHoldCleared();
 }
 
 void
@@ -10147,6 +10597,21 @@ SceneViewport::onDrawChangesTakenIn()
         --_imp->drawJobsQueued;
     }
     if (_imp->renderThreadBusy()) {
+        // The job still running hears of its own end, and that clears its hold.
+        publishState();
+
+        return;
+    }
+    onFrameHoldCleared();
+}
+
+void
+SceneViewport::onFrameHoldCleared()
+{
+    if ((_imp->heldMatch != 0) && !_imp->policyHeld()) {
+        // Its release comes back here with the stage no longer held.
+        releasePolicyHold();
+
         return;
     }
     if (_imp->followSceneOwed || _imp->renderer.hasPendingRendererSwitch()) {
@@ -10186,13 +10651,7 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
         _imp->renderer.applyFrameBounds(bounds);
         endLockOutsideLookThrough();
     }
-    if (_imp->followSceneOwed) {
-        followSceneRenderer();
-    }
-    startBackgroundFrame();
-    serviceDeferredInput();
-    publishState();
-    update();
+    onFrameHoldCleared();
     Q_EMIT stageLoadsChanged();
     noteDrawPolicySettled();
 }
@@ -10615,9 +11074,7 @@ SceneViewport::releasePolicyHold()
     _imp->policyHoldTimer->stop();
     _imp->heldMatch = 0;
     _imp->renderer.setStageHeld(false);
-    startBackgroundFrame();
-    publishState();
-    update();
+    onFrameHoldCleared();
     noteDrawPolicySettled();
 }
 
@@ -10627,8 +11084,18 @@ SceneViewport::deliverDrawChange(const SceneDrawChange& change)
     if (_imp->renderer.postDrawChange(change, _imp->drawRevealBatch) && _imp->usesRenderThread) {
         Implementation* imp = _imp.get();
         ++_imp->drawJobsQueued;
-        _imp->postToRenderThread([this, imp]() {
-            imp->renderer.applyPendingDrawDeltas();
+        // Set by GUI tests: the job throws before taking the change in, as a failing engine would.
+        const bool fail = property("natronSceneFailNextDrawApply").toBool();
+        if (fail) {
+            setProperty("natronSceneFailNextDrawApply", false);
+        }
+        _imp->postToRenderThread([this, imp, fail]() {
+            runLogged("taking in a draw state change", [imp, fail]() {
+                if (fail) {
+                    throw std::runtime_error("natronSceneFailNextDrawApply");
+                }
+                imp->renderer.applyPendingDrawDeltas();
+            });
             // Dropped by Qt if the widget is gone by then.
             imp->postToView([this]() { onDrawChangesTakenIn(); });
         });
@@ -10665,9 +11132,9 @@ struct DrawKey {
 };
 
 const DrawKey kDrawKeys[] = {
-    { kShortcutIDActionViewer3DDrawChildren, eSceneDrawStateChildren, false },
-    { kShortcutIDActionViewer3DDrawFull, eSceneDrawStateFull, false },
-    { kShortcutIDActionViewer3DDrawLoadAll, eSceneDrawStateLoadAll, false },
+    { kShortcutIDActionViewer3DDrawPassThrough, eSceneDrawStatePassThrough, false },
+    { kShortcutIDActionViewer3DDrawGeometry, eSceneDrawStateFull, false },
+    { kShortcutIDActionViewer3DDrawLoadAndDraw, eSceneDrawStateLoadAll, false },
     { kShortcutIDActionViewer3DDrawParentBBox, eSceneDrawStateBBox, true },
 };
 
@@ -10803,6 +11270,280 @@ SceneViewport::resetDrawStatesToGraphOnRows(const QStringList& paths)
         edits.push_back(SceneDrawRowEdit { SceneDrawRowEdit::eKindClear, row, eSceneDrawStateFull });
     }
     editDrawStateRows(edits);
+}
+
+namespace {
+enum RowScopeEnum {
+    eRowScopeNone,
+    eRowScopeSelected,
+    eRowScopeBelow,
+    eRowScopeKind
+};
+
+RowScopeEnum
+parseRowScope(const QString& scope,
+              TfToken* kind)
+{
+    if (scope == QString::fromUtf8("selected")) {
+        return eRowScopeSelected;
+    }
+    if (scope == QString::fromUtf8("below")) {
+        return eRowScopeBelow;
+    }
+    const TfToken token(scope.toStdString());
+    if (isKindScope(token)) {
+        *kind = token;
+
+        return eRowScopeKind;
+    }
+
+    return eRowScopeNone;
+}
+} // anonymous namespace
+
+QString
+SceneViewport::loadRows(const QStringList& paths,
+                        const QString& scope)
+{
+    TfToken kind;
+    const RowScopeEnum parsed = parseRowScope(scope, &kind);
+    const std::vector<std::string> rows = drawStatePaths(paths);
+
+    if ((parsed == eRowScopeNone) || rows.empty() || (rows.size() != std::size_t(paths.size()))) {
+        return QString();
+    }
+    if (parsed != eRowScopeKind) {
+        requestLoad(paths, parsed == eRowScopeBelow);
+
+        return SceneGraphModel::loadingText(rows.size(), scope);
+    }
+    if (!_imp->renderer.requestStageLoadToKind(rows, kind.GetString())) {
+        return tr("No scene to load into yet");
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->loadWakeMutex);
+    }
+    _imp->loadWake.notify_one();
+    publishState();
+
+    return SceneGraphModel::loadingText(rows.size(), scope);
+}
+
+QString
+SceneViewport::unloadRows(const QStringList& paths,
+                          const QString& scope)
+{
+    return unloadRows(paths, scope, nullptr);
+}
+
+QString
+SceneViewport::unloadRows(const QStringList& paths,
+                          const QString& scope,
+                          bool* queued)
+{
+    if (queued) {
+        *queued = false;
+    }
+    TfToken kind;
+    const RowScopeEnum parsed = parseRowScope(scope, &kind);
+    const std::vector<std::string> rows = drawStatePaths(paths);
+
+    if ((parsed == eRowScopeNone) || (parsed == eRowScopeBelow) || rows.empty() || (rows.size() != std::size_t(paths.size()))) {
+        return QString();
+    }
+    if (parsed == eRowScopeSelected) {
+        requestUnload(paths);
+        if (queued) {
+            *queued = true;
+        }
+
+        return SceneGraphModel::unloadingText(rows.size(), scope);
+    }
+    forgetRestoredLoads();
+    if (!_imp->renderer.requestStageUnloadBelowKind(rows, kind.GetString())) {
+        return tr("No scene to unload from yet");
+    }
+    if (queued) {
+        *queued = true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->loadWakeMutex);
+    }
+    _imp->loadWake.notify_one();
+    publishState();
+
+    return SceneGraphModel::unloadingText(rows.size(), scope);
+}
+
+namespace {
+std::vector<SceneDrawRowEdit>
+scopedDrawEdits(const std::vector<std::string>& targets,
+                bool clearBelow,
+                SceneDrawStateEnum drawState,
+                bool below)
+{
+    std::vector<SceneDrawRowEdit> edits;
+
+    for (const std::string& target : targets) {
+        if (clearBelow) {
+            edits.push_back(SceneDrawRowEdit { SceneDrawRowEdit::eKindClearBelow, target, eSceneDrawStateFull });
+            continue;
+        }
+        edits.push_back(SceneDrawRowEdit { SceneDrawRowEdit::eKindSet, target, drawState });
+        if (below) {
+            edits.push_back(SceneDrawRowEdit { SceneDrawRowEdit::eKindClearBelow, target, eSceneDrawStateFull });
+        }
+    }
+
+    return edits;
+}
+} // anonymous namespace
+
+QString
+SceneViewport::setDrawStateOnRowsScoped(const QStringList& paths,
+                                        const QString& state,
+                                        const QString& scope)
+{
+    TfToken kind;
+    const RowScopeEnum parsed = parseRowScope(scope, &kind);
+    const bool clearBelow = (state == QString::fromUtf8("clearBelow"));
+    SceneDrawStateEnum drawState = eSceneDrawStateFull;
+    const std::vector<std::string> rows = drawStatePaths(paths);
+
+    if ((parsed == eRowScopeNone) || (!clearBelow && !sceneDrawStateFromName(state.toStdString(), &drawState)) || (clearBelow && (parsed == eRowScopeBelow))
+        || rows.empty() || (rows.size() != std::size_t(paths.size()))) {
+        return QString();
+    }
+    // Its edits are not made yet: the new command replaces it.
+    _imp->scopedDrawTimer->stop();
+    _imp->scopedDraw.reset();
+    if (parsed == eRowScopeKind) {
+        std::unique_ptr<Implementation::ScopedDraw> run(new Implementation::ScopedDraw);
+        run->walker.reset(new SceneKindWalker(toSdfPaths(rows), kind));
+        run->clearBelow = clearBelow;
+        run->state = drawState;
+        run->scope = scope;
+        run->rows = rows.size();
+        _imp->scopedDraw = std::move(run);
+
+        return stepScopedDraw();
+    }
+    editDrawStateRows(scopedDrawEdits(rows, clearBelow, drawState, parsed == eRowScopeBelow));
+    const QString targetsText = SceneGraphModel::rowsText(rows.size());
+    if (clearBelow) {
+        return tr("States cleared below %1").arg(targetsText);
+    }
+    if (parsed == eRowScopeBelow) {
+        return tr("%1 set on %2, states below cleared").arg(SceneGraphModel::drawStateLabel(drawState), targetsText);
+    }
+
+    return tr("%1 set on %2").arg(SceneGraphModel::drawStateLabel(drawState), targetsText);
+}
+
+QString
+SceneViewport::stepScopedDraw()
+{
+    Implementation::ScopedDraw* run = _imp->scopedDraw.get();
+
+    if (!run) {
+        return QString();
+    }
+    QElapsedTimer clock;
+    clock.start();
+    const int budgetMs = _imp->scopedDrawSliceMs;
+    bool otherStage = false;
+    bool done = false;
+    const bool read = _imp->renderer.tryReadStage([&](const SceneStage* stage) {
+        const UsdStageRefPtr shown = stage ? stage->getStage() : UsdStageRefPtr();
+        const U64 editCount = shown ? stage->getEditCount() : 0;
+        if (!run->stageRead) {
+            run->stageRead = true;
+            run->stage = shown;
+            run->editCount = editCount;
+        } else if (!shown || (get_pointer(shown) != get_pointer(run->stage)) || (editCount != run->editCount)) {
+            otherStage = true;
+
+            return;
+        }
+        if (!shown) {
+            done = true;
+
+            return;
+        }
+        done = run->walker->walk(shown, [&clock, budgetMs]() { return clock.elapsed() >= budgetMs; }, (budgetMs > 0) ? kScopedDrawPollPrims : 1);
+    });
+    const QString kindPlural = SceneGraphModel::kindPluralText(run->scope);
+    const QString rowsText = SceneGraphModel::rowsText(run->rows);
+
+    if (otherStage) {
+        _imp->scopedDraw.reset();
+        const QString text = tr("Stopped: the scene changed, nothing was changed");
+        Q_EMIT scopedDrawProgress(text, false);
+
+        return text;
+    }
+    const SceneKindWalkResult& walk = run->walker->getResult();
+    if (!done) {
+        // A load holding the stage is waited out rather than spun on.
+        _imp->scopedDrawTimer->setInterval(read ? 0 : kScopedDrawBusyMs);
+        _imp->scopedDrawTimer->start();
+        const QString found = SceneGraphModel::kindCountText(run->scope, walk.matches.size());
+        const QString text = run->clearBelow ? tr("Clearing states below the %1 under %2: %3 found so far; Esc stops").arg(kindPlural, rowsText, found)
+                                             : tr("Setting %1 on the %2 under %3: %4 found so far; Esc stops")
+                                                   .arg(SceneGraphModel::drawStateLabel(run->state), kindPlural, rowsText, found);
+        Q_EMIT scopedDrawProgress(text, true);
+
+        return text;
+    }
+    std::vector<std::string> targets;
+    for (const SdfPath& match : walk.matches) {
+        targets.push_back(match.GetString());
+    }
+    QString skippedText;
+    const std::size_t skipped = walk.unloadedPassThrough.size();
+    if (skipped == 1) {
+        skippedText = tr("; 1 unloaded payload skipped");
+    } else if (skipped > 1) {
+        skippedText = tr("; %1 unloaded payloads skipped").arg(skipped);
+    }
+    const bool clearBelow = run->clearBelow;
+    const SceneDrawStateEnum drawState = run->state;
+    const QString targetsText = tr("%1 under %2").arg(SceneGraphModel::kindCountText(run->scope, targets.size()), rowsText);
+    _imp->scopedDraw.reset();
+    QString text;
+    if (targets.empty()) {
+        text = tr("No loaded %1 under %2%3").arg(kindPlural, rowsText, skippedText);
+    } else {
+        editDrawStateRows(scopedDrawEdits(targets, clearBelow, drawState, false));
+        text = clearBelow ? tr("States cleared below %1%2").arg(targetsText, skippedText)
+                          : tr("%1 set on %2%3").arg(SceneGraphModel::drawStateLabel(drawState), targetsText, skippedText);
+    }
+    Q_EMIT scopedDrawProgress(text, false);
+
+    return text;
+} // SceneViewport::stepScopedDraw
+
+void
+SceneViewport::cancelScopedDraw()
+{
+    if (!_imp->scopedDraw) {
+        return;
+    }
+    _imp->scopedDrawTimer->stop();
+    _imp->scopedDraw.reset();
+    Q_EMIT scopedDrawProgress(tr("Stopped: nothing was changed"), false);
+}
+
+bool
+SceneViewport::isScopedDrawRunning() const
+{
+    return bool(_imp->scopedDraw);
+}
+
+void
+SceneViewport::setScopedDrawSliceMs(int ms)
+{
+    _imp->scopedDrawSliceMs = std::max(0, ms);
 }
 
 bool
@@ -11129,6 +11870,47 @@ SceneViewport::clearScene()
 
 // Lets GUI tests and scripts read the state through the widget.
 void
+SceneViewport::publishFrameHolds()
+{
+    // Each gate that keeps a new frame from starting now: a viewer that stays grey shows which
+    // one never cleared.
+    QStringList holds;
+    if (_imp->backgroundFrameRunning) {
+        holds.push_back(QString::fromUtf8("frameRunning"));
+    }
+    if (_imp->widgetContextLost) {
+        holds.push_back(QString::fromUtf8("contextLost"));
+    }
+    if (_imp->drawJobsQueued > 0) {
+        holds.push_back(QString::fromUtf8("drawJobsQueued:%1").arg(_imp->drawJobsQueued));
+    }
+    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
+        holds.push_back(QString::fromUtf8("renderThreadBusy"));
+    }
+    if (_imp->presentPacer.pending()) {
+        holds.push_back(QString::fromUtf8("presentPending"));
+    }
+    if (_imp->syncedSerial < _imp->paintHeldUntilSerial) {
+        holds.push_back(QString::fromUtf8("paintHeld"));
+    }
+    if (_imp->stageAwaitsTakeIn()) {
+        holds.push_back(QString::fromUtf8("stageAwaitsTakeIn"));
+    }
+    if (_imp->policyHeld()) {
+        holds.push_back(QString::fromUtf8("policyHeld"));
+    } else if (_imp->renderer.isStageHeld()) {
+        holds.push_back(QString::fromUtf8("stageHeld"));
+    }
+    if (_imp->standInHoldsFrames()) {
+        holds.push_back(QString::fromUtf8("standIn"));
+    }
+    if (!_imp->renderer.isFillComplete()) {
+        holds.push_back(QString::fromUtf8("filling"));
+    }
+    setProperty("natronSceneFrameHolds", holds);
+}
+
+void
 SceneViewport::publishState()
 {
     setProperty("natronSceneError", _imp->error);
@@ -11145,6 +11927,7 @@ SceneViewport::publishState()
     setProperty("natronSceneMainWaitMs", _imp->renderer.getMainThreadWaitMs());
     setProperty("natronSceneMainWaitMaxMs", _imp->renderer.getMainThreadWaitMaxMs());
     publishDrawStats();
+    publishFrameHolds();
     {
         QVariantList failures;
         for (const std::pair<std::string, std::string>& failure : _imp->renderer.getStageLoadFailures()) {
@@ -11200,6 +11983,14 @@ SceneViewport::publishRefineState()
     setProperty("natronSceneRefineFrames", QVariant::fromValue<qulonglong>(status.frames));
     setProperty("natronSceneUploadMs", _imp->renderer.getLastUploadMs());
     setProperty("natronSceneUploadPixels", _imp->renderer.getLastUploadPixels());
+    // The lighting the view renders with, "scene" or "headlight": natronSceneLighting is the mode
+    // asked for, which a delegate without a light at the camera renders with the stage's lights.
+    const bool headlight = status.active ? status.headlight : !_imp->renderer.isSceneLit();
+    setProperty("natronSceneLightingEffective", QString::fromUtf8(headlight ? "headlight" : "scene"));
+    setProperty("natronSceneFramePath", QString::fromStdString(_imp->renderer.getLastFramePath()));
+    setProperty("natronSceneHandoffUnsupported", _imp->renderer.isHandoffUnsupported());
+    setProperty("natronSceneHandoffBest", QString::fromStdString(_imp->renderer.getHandoffBest()));
+    setProperty("natronSceneHandoffError", QString::fromStdString(_imp->renderer.getHandoffError()));
     Q_EMIT refineStateChanged();
 }
 
@@ -11316,7 +12107,7 @@ SceneViewport::setRendererId(const QString& id)
         if (imp->rendererSwitchLatest != serial) {
             return;
         }
-        imp->renderer.setRendererId(renderer);
+        runLogged("switching the renderer", [imp, &renderer]() { imp->renderer.setRendererId(renderer); });
         // Dropped by Qt if the widget is gone by then.
         imp->postToView([this, id, serial]() { onRendererSwitched(id, serial); });
     });
@@ -12767,11 +13558,13 @@ SceneViewport::releaseEngine()
         Implementation* imp = _imp.get();
         // The render thread waits for the viewer lock, which a sync may hold for seconds.
         _imp->postToRenderThread([this, imp, storm]() {
-            if (storm) {
-                imp->renderer.releaseEngineGL();
-            } else {
-                imp->renderer.releaseStormEngine();
-            }
+            runLogged("releasing the engine", [imp, storm]() {
+                if (storm) {
+                    imp->renderer.releaseEngineGL();
+                } else {
+                    imp->renderer.releaseStormEngine();
+                }
+            });
             // Dropped by Qt if the widget is gone by then.
             imp->postToView([this]() { onEngineReleased(); });
         });
@@ -12792,6 +13585,16 @@ SceneViewport::releaseEngine()
     }
     // A hidden view makes its engine when it is next shown.
     update();
+}
+
+void
+SceneViewport::releaseDeviceUpload()
+{
+    if (_imp->glInitialized && context()) {
+        makeCurrent();
+        _imp->renderer.releaseDeviceUpload();
+        doneCurrent();
+    }
 }
 
 void
@@ -12866,6 +13669,7 @@ SceneViewport::resizeEvent(QResizeEvent* e)
 void
 SceneViewport::paintGL()
 {
+    NodeCreationStageLog::Scope creationStage("sceneViewportPaint");
     if (_imp->overlayGLReleaseOwed) {
         _imp->overlayGLReleaseOwed = false;
         _imp->renderer.releaseOverlayGL();
@@ -12928,6 +13732,11 @@ SceneViewport::paintGL()
             imp->standInRefillTimer->start(std::max<int>(0, int(imp->standInRefillDelayMs - imp->viewStillClock.elapsed())) + 1);
         }
         if (!imp->frontFrame && !blank && !standInShown) {
+            if (!imp->backgroundFrameRunning && !imp->presentPacer.pending()) {
+                // No frame to show and none coming: the one this paint owes must render, whatever
+                // view the renderer last took a frame for.
+                imp->renderer.forgetBackgroundView();
+            }
             if (!imp->presentedScene || (imp->composingShowsStatus() && imp->composingClock.isValid() && (imp->composingClock.elapsed() >= kComposingStatusDelayMs))) {
                 paintComposingStatus();
             }
@@ -12935,6 +13744,8 @@ SceneViewport::paintGL()
             return;
         }
     }
+    // The last state published may have seen the frame this paint took still on its way.
+    publishFrameHolds();
     const bool stormPaint = (_imp->renderer.getActiveRendererId() == kRenderDelegateStormId);
     const double paintStartMs = epochMs();
     const std::chrono::steady_clock::time_point paintStart = std::chrono::steady_clock::now();
@@ -13041,6 +13852,13 @@ SceneViewport::paintGL()
     // The fill is the Storm engine's, which another delegate leaves where it was.
     const bool fillComplete = !stormPaint || _imp->renderer.isFillComplete();
     converged = converged && fillComplete;
+    const SceneViewportRenderer::CameraExposure exposure = _imp->renderer.getCameraExposure();
+    if (!(exposure == _imp->announcedExposure)) {
+        _imp->announcedExposure = exposure;
+        setProperty("natronSceneCameraExposure", QVariantList { exposure.authored, exposure.stops, exposure.scale });
+        // The toolbar label changing inside this paint could relayout the viewer around it.
+        QTimer::singleShot(0, this, [this]() { Q_EMIT cameraExposureChanged(); });
+    }
     const SceneViewportRenderer::RefineStatus refine = _imp->renderer.getRefineStatus();
     publishRefineState();
     publishTransformState();
@@ -13166,6 +13984,9 @@ SceneViewport::paintGL()
             }
             if (refine.stopped) {
                 hud += tr(" (paused)");
+            }
+            if (refine.headlightAsked && !refine.headlight) {
+                hud += tr(" | no headlight: scene lights");
             }
         }
         if (property("natronSceneHud").toString() != hud) {

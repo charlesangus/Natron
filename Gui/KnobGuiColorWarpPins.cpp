@@ -199,9 +199,10 @@ public:
         if (!getKnobGui()) {
             return;
         }
+        revealKnobInPanel(dynamic_cast<DockablePanel*>(_owner->getContainer()), _owner->getKnob());
         _owner->setGlobalModeHighlighted(true);
         touch();
-        revealKnobInPanel(dynamic_cast<DockablePanel*>(_owner->getContainer()), _owner->getKnob(), _owner->getPinList());
+        scrollWidgetIntoView(_owner->getPinList());
     }
 
     virtual void detach() OVERRIDE FINAL
@@ -382,9 +383,10 @@ public:
         if (!getKnobGui()) {
             return;
         }
+        revealKnobInPanel(getPanel(), _owner->getKnob());
         _owner->setGlobalModeHighlighted(true);
         touchGlobalModeKnob(_owner.data());
-        revealKnobInPanel(getPanel(), _owner->getKnob(), _owner->getPinList());
+        scrollWidgetIntoView(_owner->getPinList());
     }
 
     virtual void detach() OVERRIDE FINAL

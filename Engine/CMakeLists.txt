@@ -32,6 +32,8 @@ find_package(OpenColorIO 2.5 REQUIRED)
 # CONFIG mode: OpenImageIO ships its own package config and no CMake FindOpenImageIO
 # module exists. Nodes/Deep/ reads and writes deep EXR through its DeepData.
 find_package(OpenImageIO CONFIG REQUIRED)
+# Geo/GeoFileFormat compresses geometry pages with the zstd OpenImageIO already links.
+find_package(zstd CONFIG REQUIRED)
 
 file(GLOB NatronEngine_HEADERS *.h)
 file(GLOB NatronEngine_SOURCES *.cpp)
@@ -70,7 +72,7 @@ list(APPEND NatronEngine_HEADERS ${NatronEngineFlow_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineFlow_SOURCES})
 # OpenUSD's headers (Nodes/Scene/UsdIncludes.h) include its Python bindings' headers, which need
 # the full Python API, and libshiboken puts Py_LIMITED_API on everything that links it.
-file(GLOB NatronEngineScene_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/*.cpp)
+file(GLOB_RECURSE NatronEngineScene_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/*.cpp)
 set_source_files_properties(${NatronEngineScene_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # The geometry nodes translate to and from USD, so they include the same headers.
 file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/*.cpp)
@@ -214,6 +216,7 @@ if(NATRON_GPU)
 endif()
 
 add_library(NatronEngine STATIC ${NatronEngine_HEADERS} ${NatronEngine_SOURCES})
+add_subdirectory(Nodes/Scene/Utility)
 # The pinned darktable-ai model manifest Ai/ModelRegistry reads, as :/Ai/ai_models.json.
 # tools/ai/update-manifest.py regenerates it.
 qt_add_resources(NatronEngine AiModelManifest
@@ -278,6 +281,7 @@ target_link_libraries(NatronEngine
         ${CMAKE_DL_LIBS}
         ${NATRON_USD_ENGINE_LIBRARIES}
         OpenSubdiv::osdCPU
+        zstd::libzstd_shared
 )
 
 # rawspeed's camera database, read at run time from <bin>/../Resources/rawspeed beside every

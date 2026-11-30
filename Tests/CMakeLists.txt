@@ -67,6 +67,7 @@ set(Tests_SOURCES
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
+    GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
     GeoBVH_Test.cpp
     GeoBench_Test.cpp
@@ -91,6 +92,7 @@ set(Tests_SOURCES
     GeoPacked_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
+    GeoRay_Test.cpp
     GeoRender_Test.cpp
     GeoScatter_Test.cpp
     GeoSpreadsheet_Test.cpp

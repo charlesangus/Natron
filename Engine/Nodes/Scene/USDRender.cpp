@@ -713,13 +713,14 @@ USDRender::storeSettingsSummary(U64 hash,
 {
     const std::pair<double, int> key(time, view.value());
     bool differs = false;
+    const NodePtr node = getNode();
+    const bool nodeAtHash = node && (node->getHashValue() == hash);
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         std::map<std::pair<double, int>, GivenSettingsSummary>::iterator given = _settingsSummariesGiven.find(key);
         const bool givenForHash = (given != _settingsSummariesGiven.end()) && (given->second.hash == hash);
         // A summary of a scene that moved while it was read must not be served under the newer hash.
-        const NodePtr node = getNode();
-        if (!node || (node->getHashValue() != hash) || (hash != _settingsSummariesHash)) {
+        if (!nodeAtHash || (hash != _settingsSummariesHash)) {
             if (givenForHash) {
                 _settingsSummariesGiven.erase(given);
             }
@@ -878,11 +879,13 @@ USDRender::specAovs(double time,
     if (provisionalOut) {
         *provisionalOut = false;
     }
-    U64 generation = 0;
+    const U64 nodeHash = provisional ? getHash() : 0;
+    const U64 generation = _specGeneration.load();
     std::set<std::pair<std::string, std::string>> refused;
     std::shared_ptr<const SpecAovs> given;
     {
         std::lock_guard<std::mutex> l(_specMutex);
+        dropClearedSpecAovs();
         const std::shared_ptr<const SpecAovs>* found = _specAovs.find(key);
         if (found) {
             return *found;
@@ -890,10 +893,9 @@ USDRender::specAovs(double time,
         if (provisional) {
             given = _lastSpecAovs;
             WantedSpecAovs& wanted = _specAovsWanted[frame];
-            wanted.hash = getHash();
+            wanted.hash = nodeHash;
             wanted.given = given;
         } else {
-            generation = _specGeneration;
             refused = _refusedAovs;
         }
     }
@@ -905,7 +907,7 @@ USDRender::specAovs(double time,
             _settingsSummariesPosted = true;
         }
         if (post) {
-            postSettingsRead(getHash());
+            postSettingsRead(nodeHash);
         }
         if (provisionalOut) {
             *provisionalOut = true;
@@ -998,7 +1000,8 @@ USDRender::specAovs(double time,
     // served under the newer state.
     const bool current = (getRenderHash() == hash);
     std::lock_guard<std::mutex> l(_specMutex);
-    if (current && (generation == _specGeneration)) {
+    dropClearedSpecAovs();
+    if (current && (generation == _specAovsDroppedAt)) {
         _specAovs.get(key) = spec;
         _lastSpecAovs = spec;
     }
@@ -1009,10 +1012,18 @@ USDRender::specAovs(double time,
 void
 USDRender::clearSpecAovs()
 {
-    std::lock_guard<std::mutex> l(_specMutex);
-
-    _specAovs.clear();
     ++_specGeneration;
+}
+
+void
+USDRender::dropClearedSpecAovs() const
+{
+    const U64 generation = _specGeneration.load();
+
+    if (generation != _specAovsDroppedAt) {
+        _specAovs.clear();
+        _specAovsDroppedAt = generation;
+    }
 }
 
 void
@@ -1379,9 +1390,10 @@ USDRender::deriveOutputMetadata(double time,
     // is never done on the main thread, which is served the table a render or another thread stored
     // and, until one has, an empty provisional answer.
     ImageMetadata metadata;
+    const U64 renderHash = getRenderHash();
     {
         std::lock_guard<std::mutex> l(_specMutex);
-        const ImageMetadata* found = _aovMetadata.find(HashedFrameKey(getRenderHash(), FrameKey(time, (int)view)));
+        const ImageMetadata* found = _aovMetadata.find(HashedFrameKey(renderHash, FrameKey(time, (int)view)));
         if (found) {
             metadata = *found;
         }

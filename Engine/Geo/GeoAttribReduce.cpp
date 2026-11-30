@@ -492,7 +492,7 @@ geoReduceHasWinner(GeoReduceMethodEnum method)
 bool
 geoReduceUsesWeights(GeoReduceMethodEnum method)
 {
-    return method >= eGeoReduceWeightedAverage;
+    return method >= eGeoReduceWeightedAverage && method != eGeoReduceConcatenate;
 }
 
 std::optional<GeoAttributeDesc>

@@ -76,6 +76,10 @@ fuse(GeoDetail& detail,
     std::string localError;
     std::vector<std::string> warnings;
     if (!GeoFuse::fusePoints(builder, target, params, error ? error : &localError, &warnings)) {
+        if (!error) {
+            ADD_FAILURE() << "fusePoints failed: " << localError;
+        }
+
         return false;
     }
     detail = builder.finish();

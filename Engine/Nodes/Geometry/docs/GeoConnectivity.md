@@ -1,8 +1,8 @@
-# Connectivity
+# GeoConnectivity
 
 Tolerance: none recorded.
 
-Connectivity numbers the connected pieces of the geometry and writes the number to an attribute.
+GeoConnectivity numbers the connected pieces of the geometry and writes the number to an attribute.
 
 ## What gets numbered
 

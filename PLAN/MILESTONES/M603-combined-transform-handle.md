@@ -72,3 +72,4 @@ Member of F40 - 3D Viewer Tools.
 - 2026-11-25 — K keys the target's transform knobs; drags on animated knobs auto-key (user, grill).
 - 2026-11-30 (user) — Keep the bindings: 3D-view focus wins for K (key all), ' and +/- (handle size); Transform has no key of its own, Y cycles to it.
 - 2026-11-30 (PM) — All tasks in through 99ca0ca612; fast gate4b green (m603_combined_handle 86/86, scene transform scripts, SceneGizmo tests). Screenshots sent to the user. Draft PR #420 into feature/f40-3d-viewer-tools; release gate and Codex review r1 next.
+- 2026-11-30 (user) — Drop MMB drag anywhere entirely (supersedes the 2026-11-25 handle-options item); middle mouse stays camera navigation.

@@ -38,7 +38,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: Follow `GeoDelete`'s structure. Clean: per-option passes over prims and the reverse topology (consistent winding by BFS over shared edges). Divide: convex split and ear-clip triangulation preserving vertex attributes; bricker cuts by axis planes.
   - verify: tests cover each Clean option on crafted defects, and triangulation of a concave L-shape giving n−2 triangles with preserved `uv`.
   - size: M
-- [ ] M413.P1.T2 — `GeoTriangulate`, `GeoSmooth`, `GeoPeak`
+- [x] M413.P1.T2 — `GeoTriangulate`, `GeoSmooth`, `GeoPeak`
   - files: `Engine/Nodes/Geometry/GeoTriangulate.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoSmooth.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoPeak.{h,cpp,reg.inc}`, `Tests/GeoTriangulate_Test.cpp`, `Tests/GeoSmooth_Test.cpp`
   - approach: Triangulate through `libs/CDT` with constraints from polygon edges and holes. Smooth: Taubin (λ/μ) over point neighbours from the reverse topology, group and boundary locks. Peak: `P += N * d`, using point `N` or computing it.
   - verify: tests: a square with a square hole triangulates with no triangle inside the hole; Taubin smoothing of a noisy sphere reduces radius variance without shrinking the mean radius by more than 1 %.

@@ -228,19 +228,19 @@ GeoAttribRandomize::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = createStringKnob(this, page, tr("Group"), kGeoAttribRandomizeParamGroup,
-                              tr("The elements that receive values: a group pattern read over the Attribute Class (group names, globs, "
-                                 "element numbers, @attr comparisons, ! and ^). Empty is every element."),
-                              std::string());
-    _attributeClass = createChoiceKnob(this, page, tr("Attribute Class"), kGeoAttribRandomizeParamAttributeClass,
-                                       tr("The kind of element the attribute belongs to."), attributeClassOptions(), 0);
-    _attribute = createStringKnob(this, page, tr("Attribute"), kGeoAttribRandomizeParamAttribute,
-                                  tr("The attribute to fill. It is created when it does not exist. Text and array attributes cannot be filled."),
-                                  "random");
-    _dimensions = createIntKnob(this, page, tr("Dimensions"), kGeoAttribRandomizeParamDimensions,
-                                tr("The number of components of an attribute that is created, for Uniform and Gaussian. Existing attributes "
-                                   "keep their own; Direction creates three and Orientation four."),
-                                1, 1, GeoAttribute::kMaxTupleSize, 4);
+    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoAttribRandomizeParamGroup,
+                                 tr("The elements that receive values: a group pattern read over the Attribute Class (group names, globs, "
+                                    "element numbers, @attr comparisons, ! and ^). Empty is every element."),
+                                 std::string());
+    _attributeClass = geoOpsAddChoiceKnob(this, page, tr("Attribute Class"), kGeoAttribRandomizeParamAttributeClass,
+                                          tr("The kind of element the attribute belongs to."), attributeClassOptions(), 0);
+    _attribute = geoOpsAddStringKnob(this, page, tr("Attribute"), kGeoAttribRandomizeParamAttribute,
+                                     tr("The attribute to fill. It is created when it does not exist. Text and array attributes cannot be filled."),
+                                     "random");
+    _dimensions = geoOpsAddIntKnob(this, page, tr("Dimensions"), kGeoAttribRandomizeParamDimensions,
+                                   tr("The number of components of an attribute that is created, for Uniform and Gaussian. Existing attributes "
+                                      "keep their own; Direction creates three and Orientation four."),
+                                   1, 1, GeoAttribute::kMaxTupleSize, 4);
 
     std::vector<ChoiceOption> distributions;
     distributions.push_back(ChoiceOption("uniform", tr("Uniform").toStdString(), tr("Every value between Minimum and Maximum is as likely.").toStdString()));
@@ -248,26 +248,26 @@ GeoAttribRandomize::initializeKnobs()
     distributions.push_back(ChoiceOption("direction", tr("Direction").toStdString(), tr("Unit vectors, evenly spread over the sphere.").toStdString()));
     distributions.push_back(ChoiceOption("orientation", tr("Orientation").toStdString(),
                                          tr("Unit quaternions (x, y, z, w), evenly spread over all rotations.").toStdString()));
-    _distribution = createChoiceKnob(this, page, tr("Distribution"), kGeoAttribRandomizeParamDistribution,
-                                     tr("The kind of random values."), distributions, 0);
+    _distribution = geoOpsAddChoiceKnob(this, page, tr("Distribution"), kGeoAttribRandomizeParamDistribution,
+                                        tr("The kind of random values."), distributions, 0);
 
-    _minimum = createDoubleKnob(this, page, tr("Minimum"), kGeoAttribRandomizeParamMinimum,
-                                tr("The smallest Uniform value."), 1, 0., -10., 10.);
-    _maximum = createDoubleKnob(this, page, tr("Maximum"), kGeoAttribRandomizeParamMaximum,
-                                tr("The value Uniform values stay below."), 1, 1., -10., 10.);
-    _mean = createDoubleKnob(this, page, tr("Mean"), kGeoAttribRandomizeParamMean,
-                             tr("The centre of the Gaussian values."), 1, 0., -10., 10.);
-    _deviation = createDoubleKnob(this, page, tr("Deviation"), kGeoAttribRandomizeParamDeviation,
-                                  tr("The standard deviation of the Gaussian values."), 1, 1., 0., 10.);
+    _minimum = geoOpsAddDoubleKnob(this, page, tr("Minimum"), kGeoAttribRandomizeParamMinimum,
+                                   tr("The smallest Uniform value."), 1, 0., -10., 10.);
+    _maximum = geoOpsAddDoubleKnob(this, page, tr("Maximum"), kGeoAttribRandomizeParamMaximum,
+                                   tr("The value Uniform values stay below."), 1, 1., -10., 10.);
+    _mean = geoOpsAddDoubleKnob(this, page, tr("Mean"), kGeoAttribRandomizeParamMean,
+                                tr("The centre of the Gaussian values."), 1, 0., -10., 10.);
+    _deviation = geoOpsAddDoubleKnob(this, page, tr("Deviation"), kGeoAttribRandomizeParamDeviation,
+                                     tr("The standard deviation of the Gaussian values."), 1, 1., 0., 10.);
     _deviation.lock()->setMinimum(0.);
 
-    _seed = createIntKnob(this, page, tr("Seed"), kGeoAttribRandomizeParamSeed,
-                          tr("Selects a different set of values."), 0, -2147483647, 2147483647, 100);
-    _idAttribute = createStringKnob(this, page, tr("ID Attribute"), kGeoAttribRandomizeParamIdAttribute,
-                                    tr("The attribute of the Attribute Class that identifies each element. Elements with the same id get the "
-                                       "same values, however the elements around them change. When there is no such attribute the element "
-                                       "number is used."),
-                                    "id");
+    _seed = geoOpsAddIntKnob(this, page, tr("Seed"), kGeoAttribRandomizeParamSeed,
+                             tr("Selects a different set of values."), 0, -2147483647, 2147483647, 100);
+    _idAttribute = geoOpsAddStringKnob(this, page, tr("ID Attribute"), kGeoAttribRandomizeParamIdAttribute,
+                                       tr("The attribute of the Attribute Class that identifies each element. Elements with the same id get the "
+                                          "same values, however the elements around them change. When there is no such attribute the element "
+                                          "number is used."),
+                                       "id");
 
     updateEnabled();
 } // GeoAttribRandomize::initializeKnobs

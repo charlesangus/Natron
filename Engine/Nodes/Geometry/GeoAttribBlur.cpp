@@ -305,45 +305,45 @@ GeoAttribBlur::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = createStringKnob(this, page, tr("Group"), kGeoAttribBlurParamGroup,
-                              tr("The points that are smoothed: a point group pattern (group names, globs, point numbers, @attr comparisons, "
-                                 "! and ^). Points outside it keep their values but still count as neighbours. Empty is every point."),
-                              std::string());
-    _attributes = createStringKnob(this, page, tr("Attributes"), kGeoAttribBlurParamAttributes,
-                                   tr("The point attributes to smooth. Names are separated by spaces, * and ? are wildcards and a name "
-                                      "starting with ^ is left out."),
-                                   "Cd");
+    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoAttribBlurParamGroup,
+                                 tr("The points that are smoothed: a point group pattern (group names, globs, point numbers, @attr comparisons, "
+                                    "! and ^). Points outside it keep their values but still count as neighbours. Empty is every point."),
+                                 std::string());
+    _attributes = geoOpsAddStringKnob(this, page, tr("Attributes"), kGeoAttribBlurParamAttributes,
+                                      tr("The point attributes to smooth. Names are separated by spaces, * and ? are wildcards and a name "
+                                         "starting with ^ is left out."),
+                                      "Cd");
 
     std::vector<ChoiceOption> modes;
     modes.push_back(ChoiceOption("connectivity", tr("Connectivity").toStdString(),
                                  tr("Neighbours are the points joined by an edge of a polygon or polyline.").toStdString()));
     modes.push_back(ChoiceOption("proximity", tr("Proximity").toStdString(),
                                  tr("Neighbours are the nearest points within the Proximity Radius.").toStdString()));
-    _mode = createChoiceKnob(this, page, tr("Mode"), kGeoAttribBlurParamMode, tr("Where the neighbours come from."), modes, 0);
+    _mode = geoOpsAddChoiceKnob(this, page, tr("Mode"), kGeoAttribBlurParamMode, tr("Where the neighbours come from."), modes, 0);
 
-    _iterations = createIntKnob(this, page, tr("Iterations"), kGeoAttribBlurParamIterations,
-                                tr("How many times the smoothing is applied."), 1, 0, kMaxIterations, 50);
-    _stepSize = createDoubleKnob(this, page, tr("Step Size"), kGeoAttribBlurParamStepSize,
-                                 tr("The fraction of the way to the neighbours' average that each iteration moves a point."),
-                                 1, 0.5, 0., 1.);
+    _iterations = geoOpsAddIntKnob(this, page, tr("Iterations"), kGeoAttribBlurParamIterations,
+                                   tr("How many times the smoothing is applied."), 1, 0, kMaxIterations, 50);
+    _stepSize = geoOpsAddDoubleKnob(this, page, tr("Step Size"), kGeoAttribBlurParamStepSize,
+                                    tr("The fraction of the way to the neighbours' average that each iteration moves a point."),
+                                    1, 0.5, 0., 1.);
     _stepSize.lock()->setMinimum(0.);
     _stepSize.lock()->setMaximum(1.);
-    _proximityRadius = createDoubleKnob(this, page, tr("Proximity Radius"), kGeoAttribBlurParamProximityRadius,
-                                        tr("How far a point may be from another and still count as its neighbour."), 1, 1., 0., 10.);
+    _proximityRadius = geoOpsAddDoubleKnob(this, page, tr("Proximity Radius"), kGeoAttribBlurParamProximityRadius,
+                                           tr("How far a point may be from another and still count as its neighbour."), 1, 1., 0., 10.);
     _proximityRadius.lock()->setMinimum(0.);
-    _maxPoints = createIntKnob(this, page, tr("Max Points"), kGeoAttribBlurParamMaxPoints,
-                               tr("The most neighbours a point averages over, the nearest first."), 8, 1, 100000, 64);
-    _pinBorderPoints = createBoolKnob(this, page, tr("Pin Border Points"), kGeoAttribBlurParamPinBorderPoints,
-                                      tr("Keep the values of points on the open border of the polygons, and at the ends of open polylines. "
-                                         "Connectivity mode only."),
-                                      false);
+    _maxPoints = geoOpsAddIntKnob(this, page, tr("Max Points"), kGeoAttribBlurParamMaxPoints,
+                                  tr("The most neighbours a point averages over, the nearest first."), 8, 1, 100000, 64);
+    _pinBorderPoints = geoOpsAddBoolKnob(this, page, tr("Pin Border Points"), kGeoAttribBlurParamPinBorderPoints,
+                                         tr("Keep the values of points on the open border of the polygons, and at the ends of open polylines. "
+                                            "Connectivity mode only."),
+                                         false);
 
     std::vector<ChoiceOption> weightings;
     weightings.push_back(ChoiceOption("uniform", tr("Uniform").toStdString(), tr("Every neighbour counts the same.").toStdString()));
     weightings.push_back(ChoiceOption("edgeLength", tr("Edge Length").toStdString(),
                                       tr("Nearer neighbours count more: the weight is the inverse of the distance.").toStdString()));
-    _weighting = createChoiceKnob(this, page, tr("Weighting"), kGeoAttribBlurParamWeighting,
-                                  tr("How neighbours are weighted."), weightings, 0);
+    _weighting = geoOpsAddChoiceKnob(this, page, tr("Weighting"), kGeoAttribBlurParamWeighting,
+                                     tr("How neighbours are weighted."), weightings, 0);
 
     updateEnabled();
 } // GeoAttribBlur::initializeKnobs

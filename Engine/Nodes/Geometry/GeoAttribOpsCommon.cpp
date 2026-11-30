@@ -309,12 +309,12 @@ splitNames(const std::string& list)
 }
 
 KnobStringPtr
-createStringKnob(KnobHolder* holder,
-                 const KnobPagePtr& page,
-                 const QString& label,
-                 const char* name,
-                 const QString& toolTip,
-                 const std::string& defaultValue)
+geoOpsAddStringKnob(KnobHolder* holder,
+                    const KnobPagePtr& page,
+                    const QString& label,
+                    const char* name,
+                    const QString& toolTip,
+                    const std::string& defaultValue)
 {
     KnobStringPtr knob = AppManager::createKnob<KnobString>(holder, label);
     knob->setName(name);
@@ -327,12 +327,12 @@ createStringKnob(KnobHolder* holder,
 }
 
 KnobBoolPtr
-createBoolKnob(KnobHolder* holder,
-               const KnobPagePtr& page,
-               const QString& label,
-               const char* name,
-               const QString& toolTip,
-               bool defaultValue)
+geoOpsAddBoolKnob(KnobHolder* holder,
+                  const KnobPagePtr& page,
+                  const QString& label,
+                  const char* name,
+                  const QString& toolTip,
+                  bool defaultValue)
 {
     KnobBoolPtr knob = AppManager::createKnob<KnobBool>(holder, label);
     knob->setName(name);
@@ -345,15 +345,15 @@ createBoolKnob(KnobHolder* holder,
 }
 
 KnobIntPtr
-createIntKnob(KnobHolder* holder,
-              const KnobPagePtr& page,
-              const QString& label,
-              const char* name,
-              const QString& toolTip,
-              int defaultValue,
-              int minimum,
-              int maximum,
-              int displayMaximum)
+geoOpsAddIntKnob(KnobHolder* holder,
+                 const KnobPagePtr& page,
+                 const QString& label,
+                 const char* name,
+                 const QString& toolTip,
+                 int defaultValue,
+                 int minimum,
+                 int maximum,
+                 int displayMaximum)
 {
     KnobIntPtr knob = AppManager::createKnob<KnobInt>(holder, label);
     knob->setName(name);
@@ -369,15 +369,15 @@ createIntKnob(KnobHolder* holder,
 }
 
 KnobDoublePtr
-createDoubleKnob(KnobHolder* holder,
-                 const KnobPagePtr& page,
-                 const QString& label,
-                 const char* name,
-                 const QString& toolTip,
-                 int dimensions,
-                 double defaultValue,
-                 double displayMinimum,
-                 double displayMaximum)
+geoOpsAddDoubleKnob(KnobHolder* holder,
+                    const KnobPagePtr& page,
+                    const QString& label,
+                    const char* name,
+                    const QString& toolTip,
+                    int dimensions,
+                    double defaultValue,
+                    double displayMinimum,
+                    double displayMaximum)
 {
     KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(holder, label, dimensions);
     knob->setName(name);
@@ -393,13 +393,13 @@ createDoubleKnob(KnobHolder* holder,
 }
 
 KnobChoicePtr
-createChoiceKnob(KnobHolder* holder,
-                 const KnobPagePtr& page,
-                 const QString& label,
-                 const char* name,
-                 const QString& toolTip,
-                 const std::vector<ChoiceOption>& options,
-                 int defaultValue)
+geoOpsAddChoiceKnob(KnobHolder* holder,
+                    const KnobPagePtr& page,
+                    const QString& label,
+                    const char* name,
+                    const QString& toolTip,
+                    const std::vector<ChoiceOption>& options,
+                    int defaultValue)
 {
     KnobChoicePtr knob = AppManager::createKnob<KnobChoice>(holder, label);
     knob->setName(name);

@@ -105,18 +105,18 @@ bool elementPositions(const GeoDetail& detail,
 /** @brief The space-separated names in @p list. */
 std::vector<std::string> splitNames(const std::string& list);
 
-KnobStringPtr createStringKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
-                               const QString& toolTip, const std::string& defaultValue);
-KnobBoolPtr createBoolKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
-                           const QString& toolTip, bool defaultValue);
-KnobIntPtr createIntKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
-                         const QString& toolTip, int defaultValue, int minimum, int maximum, int displayMaximum);
+KnobStringPtr geoOpsAddStringKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+                                  const QString& toolTip, const std::string& defaultValue);
+KnobBoolPtr geoOpsAddBoolKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+                              const QString& toolTip, bool defaultValue);
+KnobIntPtr geoOpsAddIntKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+                            const QString& toolTip, int defaultValue, int minimum, int maximum, int displayMaximum);
 /** @brief A double knob of 1 to 4 dimensions, all defaulting to @p defaultValue. */
-KnobDoublePtr createDoubleKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
-                               const QString& toolTip, int dimensions, double defaultValue, double displayMinimum,
-                               double displayMaximum);
-KnobChoicePtr createChoiceKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
-                               const QString& toolTip, const std::vector<ChoiceOption>& options, int defaultValue);
+KnobDoublePtr geoOpsAddDoubleKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+                                  const QString& toolTip, int dimensions, double defaultValue, double displayMinimum,
+                                  double displayMaximum);
+KnobChoicePtr geoOpsAddChoiceKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+                                  const QString& toolTip, const std::vector<ChoiceOption>& options, int defaultValue);
 
 /** @brief The class knob's value as an attribute class: points, vertices, primitives, detail. */
 GeoAttribClassEnum attributeClassFromIndex(int index);

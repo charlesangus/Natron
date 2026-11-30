@@ -1073,6 +1073,10 @@ try:
         cue_samples = []
         marker_shot = False
 
+        city_faces = CITY_HOUSES * HOUSE_FACES
+        faces_before = loaded_faces()
+        check(faces_before < city_faces, "the city is not yet loaded before its Load All (%d of %d faces)" %
+              (faces_before, city_faces))
         before = churn()
         blank_before = blank_paints()
         QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "loadAndDraw"))
@@ -1080,21 +1084,30 @@ try:
         # run is the grey flash, however soon the next frame covers it.
         flashes = []
         sampled = 0
+
+        def city_loading():
+            # natronSceneLoadsPending is only the requests the load thread has yet to take: it is
+            # false while a chunk is serviced, so part of the city loaded marks the load in progress.
+            return loads_pending() or faces_before < loaded_faces() < city_faces
         # What the budget holds back of each chunk is drawn as budget boxes until a budget has it. The
         # frames are counted as they are drawn: the published budget changes only at paints, which
         # stay held while the render thread works, so samples of it would miss most frames.
         held_box_frames = int(budget().get("heldBoxFrames", 0))
         held_bare_frames = int(budget().get("heldBareFrames", 0))
-        while loads_pending() and sampled < 200:
-            yield ("sleep", 25)
-            sampled += 1
+        # The draw-state change reaches the load thread a turn of the event loop or more after the
+        # call, so the loop runs until the city is in rather than while a load is seen pending.
+        while sampled < 3000:
             if blank_paints() != blank_before:
                 flashes.append(sampled)
-            sample = (loads_pending(), int(budget().get("held", 0))) + stale_cue()
+            sample = (city_loading(), int(budget().get("held", 0))) + stale_cue()
             cue_samples.append(sample)
             if sample[0] and sample[4] and sample[5] is not None and not marker_shot:
                 marker_shot = True
                 shot("scene-budget-stale-marker.png")
+            if loaded_faces() == city_faces and not loads_pending():
+                break
+            yield ("sleep", 10)
+            sampled += 1
         after = yield from settles("Load All on the city", before)
         loading = [c for c in cue_samples if c[0]]
         current_while_loading = [c for c in loading if c[3] == ""]

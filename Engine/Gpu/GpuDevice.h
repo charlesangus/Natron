@@ -158,6 +158,10 @@ struct GpuDeviceInfo {
     // Vulkan 1.2 hostQueryReset, enabled whenever the device offers it: query pools reset with vkResetQueryPool
     // from the host instead of through a submission waited for.
     bool hostQueryReset = false;
+    // VK_EXT_conditional_rendering with its conditionalRendering feature, enabled whenever the device offers it,
+    // which also gives every pooled buffer the conditional-rendering usage. NATRON_GPU_NO_CONDITIONAL_RENDERING=1
+    // forces false.
+    bool conditionalRendering = false;
     // Without it an indirect draw of several commands is recorded as one draw per command.
     bool multiDrawIndirect = false;
     uint32_t maxDrawIndirectCount = 1;
@@ -258,6 +262,9 @@ public:
     // VK_KHR_deferred_host_operations with bufferDeviceAddress, and they were enabled, which also makes VMA allocate
     // with device addresses. NATRON_GPU_NO_RAY_QUERY=1 forces false.
     bool supportsRayQuery() const { return info_.rayQuery; }
+    bool supportsConditionalRendering() const { return info_.conditionalRendering; }
+    PFN_vkCmdBeginConditionalRenderingEXT beginConditionalRenderingFn() const { return beginConditionalRendering_; }
+    PFN_vkCmdEndConditionalRenderingEXT endConditionalRenderingFn() const { return endConditionalRendering_; }
 
     bool isLost() const { return lost_.load(std::memory_order_acquire); }
 
@@ -364,6 +371,8 @@ private:
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
+    PFN_vkCmdBeginConditionalRenderingEXT beginConditionalRendering_ = nullptr;
+    PFN_vkCmdEndConditionalRenderingEXT endConditionalRendering_ = nullptr;
     VmaAllocator allocator_ = nullptr;
     uint32_t memoryHeapCount_ = 0;
 

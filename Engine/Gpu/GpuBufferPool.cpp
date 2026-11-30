@@ -297,7 +297,8 @@ GpuBufferPool::acquire(VkDeviceSize size, GpuBufferHandle& out)
             GpuBuffer buf;
             allocations_.fetch_add(1, std::memory_order_relaxed);
             const VkBufferUsageFlags usage
-                = kGpuBufferDefaultUsage | (dev_.supportsRayQuery() ? kGpuBufferRayQueryUsage : 0);
+                = kGpuBufferDefaultUsage | (dev_.supportsRayQuery() ? kGpuBufferRayQueryUsage : 0)
+                | (dev_.supportsConditionalRendering() ? VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT : 0);
             GpuStatus s = GpuBuffer::createDeviceLocal(dev_, cls, usage, buf);
             if (s.ok()) {
                 return handOut(std::move(buf));

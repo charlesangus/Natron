@@ -108,7 +108,9 @@ namespace {
         VkPhysicalDeviceVulkan13Features f13 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
         VkPhysicalDeviceAccelerationStructureFeaturesKHR accel { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
         VkPhysicalDeviceRayQueryFeaturesKHR rayQuery { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+        VkPhysicalDeviceConditionalRenderingFeaturesEXT conditional { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT };
         VkPhysicalDeviceFeatures2 f2 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        void** tail = &f13.pNext;
 
         Features()
         {
@@ -119,8 +121,14 @@ namespace {
         // The extension structs may only be chained on a device that exposes their extensions.
         void chainRayQuery()
         {
-            f13.pNext = &accel;
+            *tail = &accel;
             accel.pNext = &rayQuery;
+            tail = &rayQuery.pNext;
+        }
+        void chainConditionalRendering()
+        {
+            *tail = &conditional;
+            tail = &conditional.pNext;
         }
         Features(const Features&) = delete;
         Features& operator=(const Features&) = delete;
@@ -673,9 +681,13 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
         dev->info_.unifiedMemory = isUnifiedMemory(dev->info_.type);
     }
 
+    const bool conditionalExtension = hasName(exts, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
     Features avail;
     if (rayQueryExtensions) {
         avail.chainRayQuery();
+    }
+    if (conditionalExtension) {
+        avail.chainConditionalRendering();
     }
     vkGetPhysicalDeviceFeatures2(dev->physical_, &avail.f2);
     dev->info_.shaderFloat16 = avail.f12.shaderFloat16 == VK_TRUE;
@@ -684,6 +696,8 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     dev->info_.rayQuery = rayQueryExtensions && !envFlag("NATRON_GPU_NO_RAY_QUERY")
         && avail.accel.accelerationStructure == VK_TRUE && avail.rayQuery.rayQuery == VK_TRUE
         && avail.f12.bufferDeviceAddress == VK_TRUE;
+    dev->info_.conditionalRendering = conditionalExtension && !envFlag("NATRON_GPU_NO_CONDITIONAL_RENDERING")
+        && avail.conditional.conditionalRendering == VK_TRUE;
     dev->info_.dynamicRendering = avail.f13.dynamicRendering == VK_TRUE;
     dev->info_.multiDrawIndirect = avail.f2.features.multiDrawIndirect == VK_TRUE;
     if (!dev->info_.multiDrawIndirect) {
@@ -721,6 +735,11 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
         enabled.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
         enabled.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
         enabled.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    }
+    if (dev->info_.conditionalRendering) {
+        want.chainConditionalRendering();
+        want.conditional.conditionalRendering = VK_TRUE;
+        enabled.push_back(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
     }
     want.f13.dynamicRendering = avail.f13.dynamicRendering;
     want.f2.features.multiDrawIndirect = avail.f2.features.multiDrawIndirect;
@@ -760,6 +779,13 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     }
     if (r != VK_SUCCESS) {
         return fail(r, "vkCreateDevice failed on " + dev->info_.name + " (VkResult " + std::to_string(static_cast<int>(r)) + ")");
+    }
+    if (dev->info_.conditionalRendering) {
+        dev->beginConditionalRendering_ = reinterpret_cast<PFN_vkCmdBeginConditionalRenderingEXT>(
+            vkGetDeviceProcAddr(dev->device_, "vkCmdBeginConditionalRenderingEXT"));
+        dev->endConditionalRendering_ = reinterpret_cast<PFN_vkCmdEndConditionalRenderingEXT>(
+            vkGetDeviceProcAddr(dev->device_, "vkCmdEndConditionalRenderingEXT"));
+        dev->info_.conditionalRendering = dev->beginConditionalRendering_ && dev->endConditionalRendering_;
     }
 
     {

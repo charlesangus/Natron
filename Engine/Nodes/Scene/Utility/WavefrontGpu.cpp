@@ -767,10 +767,19 @@ struct WavefrontGpu::Implementation {
         bool raster() const { return _raster; }
         // Notes the timestamp pair of a visibility draw what it records waits for.
         void addRasterTimestamp(std::uint32_t pair) { _rasterTimestamps.push_back(pair); }
+        // Whether the device can skip work whose flag word is zero, so that loops ending on a flag are recorded to
+        // their bound instead of waiting to read the flag.
+        bool gates() const { return _imp.device.supportsConditionalRendering(); }
+        // Until closeGate(), the device skips the dispatches recorded unless word `word` of `flags` is non-zero. A
+        // gate opened inside another stands in for it until closed, so its word must only ever be set by work the
+        // outer gate let run.
+        bool openGate(const gpu::GpuBuffer& flags, std::uint32_t word);
+        bool closeGate();
 
     private:
         bool next();
         bool submit(const std::string& what);
+        bool beginGate();
 
         Implementation& _imp;
         const std::atomic<bool>& _stop;
@@ -783,6 +792,7 @@ struct WavefrontGpu::Implementation {
         std::size_t _batches = 0;
         bool _ended = false;
         std::vector<std::uint32_t> _rasterTimestamps;
+        std::vector<std::pair<const gpu::GpuBuffer*, std::uint32_t>> _gates;
     };
 
     bool warm(const std::atomic<bool>& stop);
@@ -1531,7 +1541,35 @@ WavefrontGpu::Implementation::Recorder::next()
     // A barrier orders the earlier submissions' writes on the queue before this one's reads.
     _current->computeBarrier();
 
+    return _gates.empty() || beginGate();
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::beginGate()
+{
+    if (gpu::GpuStatus s = _current->beginConditional(*_gates.back().first, _gates.back().second * sizeof(std::uint32_t)); !s) {
+        return _imp.fail("WavefrontGpu could not make work wait on a flag", s);
+    }
+
     return true;
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::openGate(const gpu::GpuBuffer& flags, std::uint32_t word)
+{
+    _current->endConditional();
+    _gates.emplace_back(&flags, word);
+
+    return beginGate();
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::closeGate()
+{
+    _current->endConditional();
+    _gates.pop_back();
+
+    return _gates.empty() || beginGate();
 }
 
 bool
@@ -1539,6 +1577,11 @@ WavefrontGpu::Implementation::Recorder::reserve(std::uint64_t work)
 {
     if (_stop.load(std::memory_order_relaxed)) {
         return _imp.stopped();
+    }
+    // Gated work is recorded to the loops' bounds but seldom runs that deep; charged, it would split the pass
+    // into submissions waited for, the very waits the gates are there to remove.
+    if (!_gates.empty()) {
+        work = 0;
     }
     if (_recorded > 0 && _recorded + work > _work && !next()) {
         return false;
@@ -2004,9 +2047,10 @@ WavefrontGpu::Implementation::reserveResolve(gpu::GpuRecordContext& ctx,
 /**
  * @brief Records the passes that take count rays' hits on through holes: every pass resolves the whole
  * batch and traces it again, the rays already on a surface skipped by the tracer. The passes end once
- * one queues no ray, which the host learns only by waiting for the work so far, so it looks after
- * passes 1, 3, 7 and so on: each wait stalls the device, while a pass with no ray left costs little.
- * ResolveHits.slang tells what each pass does.
+ * one queues no ray. Where the recorder gates() the passes are all recorded, each skipped by the device
+ * when the pass before queued nothing; elsewhere the host learns it only by waiting for the work so far,
+ * so it looks after passes 1, 3, 7 and so on: each wait stalls the device, while a pass with no ray left
+ * costs little. ResolveHits.slang tells what each pass does.
  **/
 bool
 WavefrontGpu::Implementation::recordResolve(Recorder& rec,
@@ -2052,6 +2096,30 @@ WavefrontGpu::Implementation::recordResolve(Recorder& rec,
     for (std::uint32_t pass = 0; pass <= maxCutouts; ++pass) {
         params.flags = flags | (pass > 0 ? kKernelResolveMerge : 0u) | (pass == maxCutouts ? kKernelResolveLast : 0u);
         params.passIndex = pass;
+        // Pass p traces and resolves what pass p - 1 queued, nothing when it queued no ray.
+        if (pass > 0 && rec.gates()) {
+            if (!rec.openGate(pending, pass - 1)) {
+                return false;
+            }
+        } else if (pass > 1 && (pass & (pass - 1)) == 0) {
+            const std::uint32_t* queued = nullptr;
+
+            if (!readFlags(rec, pending, pass - 1, 1, queued)) {
+                return false;
+            }
+            if (queued[0] == 0) {
+                break;
+            }
+        }
+        if (pass > 0) {
+            if (!rec.reserve(count)) {
+                return false;
+            }
+            if (gpu::GpuStatus s = tracer.recordIntersect(rec.ctx(), retrace, static_cast<std::uint32_t>(count), nextHitValues, nextHitIds); !s) {
+                return fail("WavefrontGpu could not trace past holes", s);
+            }
+            rec.ctx().computeBarrier();
+        }
         if (!rec.reserve(count)) {
             return false;
         }
@@ -2059,26 +2127,9 @@ WavefrontGpu::Implementation::recordResolve(Recorder& rec,
             return fail("WavefrontGpu could not resolve the hits on holes", s);
         }
         rec.ctx().computeBarrier();
-        if (pass == maxCutouts) {
-            break;
-        }
-        if (pass > 0 && ((pass + 1) & pass) == 0) {
-            const std::uint32_t* queued = nullptr;
-
-            if (!readFlags(rec, pending, pass, 1, queued)) {
-                return false;
-            }
-            if (queued[0] == 0) {
-                break;
-            }
-        }
-        if (!rec.reserve(count)) {
+        if (pass > 0 && rec.gates() && !rec.closeGate()) {
             return false;
         }
-        if (gpu::GpuStatus s = tracer.recordIntersect(rec.ctx(), retrace, static_cast<std::uint32_t>(count), nextHitValues, nextHitIds); !s) {
-            return fail("WavefrontGpu could not trace past holes", s);
-        }
-        rec.ctx().computeBarrier();
     }
 
     return true;
@@ -2627,7 +2678,11 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         const std::size_t to = bounce % 2;
         KernelShadeParams bounceParams = shadeParams;
 
-        if (bounce > 1) {
+        if (bounce > 1 && rec.gates()) {
+            if (!rec.openGate(*liveBounces, bounce - 1)) {
+                return false;
+            }
+        } else if (bounce > 1) {
             const std::uint32_t* live = nullptr;
 
             if (!readFlags(rec, *liveBounces, bounce - 1, 1, live)) {
@@ -2652,6 +2707,9 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         if (!shade(bounceParams, shadeBindingsOf(*queueRays[from], *bounceHitValues, *bounceHitIds, *queuePaths[from], *queueRays[to], *queuePaths[to]))) {
             return false;
         }
+        if (bounce > 1 && rec.gates() && !rec.closeGate()) {
+            return false;
+        }
         ran = bounce;
     }
     timedBounces.reset();
@@ -2671,7 +2729,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     }
 
     // Nothing of a batch with no AOV to hand over is read on the host but the bounce flags, which only tell
-    // bouncesTraced() how deep the rays went: it is left running, and counts the bounces that ran.
+    // bouncesTraced() how deep the rays went: it is left running, and counts the bounces recorded.
     const bool defers = frame.passesMayRun && !aovs.any();
     // The geometry array comes first in the hit ids, as Kernels/UtilityTypes.slang lays them out.
     const struct {

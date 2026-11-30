@@ -180,8 +180,15 @@ public:
     GpuStatus cachedTexture(const std::string& key, const GpuTextureDesc& desc, std::span<const float> texels,
                             const GpuTexture*& out);
 
-    // Orders earlier dispatches' storage writes before later dispatches' storage reads and writes.
+    // Orders earlier dispatches' storage writes before later dispatches' storage reads and writes, and before the
+    // predicate reads of later conditional blocks.
     void computeBarrier();
+
+    // Opens a block whose dispatches the device discards unless the 32-bit word at `offset` in `predicate` is
+    // non-zero when it reaches the block; copies, fills and barriers in it still run. Blocks do not nest and must
+    // end before the command buffer is submitted. Needs GpuDevice::supportsConditionalRendering().
+    GpuStatus beginConditional(const GpuBuffer& predicate, VkDeviceSize offset);
+    void endConditional();
 
     // A device buffer of at least `size` bytes from the pool, held until the context is destroyed so
     // it outlives the recorded work that uses it. Its contents are undefined.
@@ -382,6 +389,9 @@ private:
     GpuBuffer* accelScratch_ = nullptr;
     std::vector<FinishedBatch> finished_;
     uint64_t work_ = 0;
+    // Barriers name the conditional-rendering stage only where the device and the queue support it.
+    bool conditionalStages() const;
+
     bool open_ = false;
     bool outOfMemory_ = false;
     // The work was handed to the device to retire, which ends the registry's recording for it.
@@ -390,6 +400,8 @@ private:
     const QueueKind queue_;
     std::function<bool()> abortCheck_;
     bool aborted_ = false;
+    // A conditional block is open on cmd_.
+    bool conditional_ = false;
     const GpuTexture* rasterTarget_ = nullptr;
     // The open pass's depth attachment, which makes its draws use GpuRasterDepth::Less.
     const GpuTexture* rasterDepth_ = nullptr;

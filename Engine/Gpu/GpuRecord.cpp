@@ -476,10 +476,54 @@ GpuRecordContext::computeBarrier()
     mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    if (conditionalStages()) {
+        mb.dstStageMask |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        mb.dstAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
     VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     dep.memoryBarrierCount = 1;
     dep.pMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(cmd_, &dep);
+}
+
+bool
+GpuRecordContext::conditionalStages() const
+{
+    return registry_.device().supportsConditionalRendering() && (queue_ == QueueKind::Compute || queue_ == QueueKind::Graphics);
+}
+
+GpuStatus
+GpuRecordContext::beginConditional(const GpuBuffer& predicate, VkDeviceSize offset)
+{
+    if (GpuStatus s = recordable("GpuRecordContext::beginConditional"); !s) {
+        return s;
+    }
+    if (!conditionalStages()) {
+        return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuRecordContext::beginConditional: no conditional rendering on this device or queue" };
+    }
+    if (conditional_) {
+        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::beginConditional: a conditional block is already open" };
+    }
+    if (!predicate || (offset % 4) != 0 || offset + 4 > predicate.size()) {
+        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::beginConditional: invalid predicate buffer or offset" };
+    }
+    VkConditionalRenderingBeginInfoEXT info { VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT };
+    info.buffer = predicate.buffer();
+    info.offset = offset;
+    touched_.push_back(predicate.buffer());
+    registry_.device().beginConditionalRenderingFn()(cmd_, &info);
+    conditional_ = true;
+    return {};
+}
+
+void
+GpuRecordContext::endConditional()
+{
+    if (!open_ || !conditional_) {
+        return;
+    }
+    registry_.device().endConditionalRenderingFn()(cmd_);
+    conditional_ = false;
 }
 
 uint64_t
@@ -1146,6 +1190,11 @@ GpuRecordContext::fillBuffer(const GpuBuffer& dst, VkDeviceSize size, uint32_t v
     before.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     before.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    // A predicate is refilled only once the blocks that read it have begun.
+    if (conditionalStages()) {
+        before.srcStageMask |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        before.srcAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
     before.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     before.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
@@ -1162,6 +1211,10 @@ GpuRecordContext::fillBuffer(const GpuBuffer& dst, VkDeviceSize size, uint32_t v
     after.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     after.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    if (conditionalStages()) {
+        after.dstStageMask |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        after.dstAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
     VkDependencyInfo dep2 { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     dep2.memoryBarrierCount = 1;
     dep2.pMemoryBarriers = &after;
@@ -1275,6 +1328,7 @@ GpuRecordContext::submit(std::span<const TimelineValue> waits, TimelineValue sig
     }
     // An aborted context still submits its waits and signal with no commands: waiters on `signal` and later
     // submissions waiting on it would otherwise hang, and the timeline must keep advancing in order.
+    endConditional();
     const bool runCommands = !aborted_;
     open_ = false;
     GpuDevice& device = registry_.device();
@@ -1334,6 +1388,7 @@ GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>&
     }
     // An aborted context runs no commands, but still consumes the external waits, whose semaphores the other API
     // would otherwise find still signalled.
+    endConditional();
     const bool runCommands = !aborted_;
     open_ = false;
     if (!runCommands && externalWaits_.empty()) {

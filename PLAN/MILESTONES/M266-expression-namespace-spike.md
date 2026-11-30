@@ -19,7 +19,7 @@ Decides how M263 - Expression Interpreter Overhead resolves bare sibling-node na
 
 ## Phase 266.1: Measure and decide
 
-- [ ] M266.P1.T1 — Spike both candidates in a throwaway gtest on the embedded interpreter
+- [x] M266.P1.T1 — Spike both candidates in a throwaway gtest on the embedded interpreter
   - files: Tests/ExpressionNamespaceSpike_Test.cpp, Tests/CMakeLists.txt
   - approach: Follow the harness in Tests/GraphScalingExpressionDeps_Test.cpp for starting the interpreter. In Python, build for each N in 10, 100, 1000, 5000 a fake app object with N sibling attributes. Define three functions that return `S0.gain * sin(frame) + max(1, 2) + helper()`: (a) the current prelude form with N guarded assignments, (b) the shim form (a `dict` subclass whose `__missing__` looks the name up in a Python dict standing in for the group, used as the function's globals, with `helper`, `sin` and `__builtins__` copied in), (c) referenced-names-only (one guarded assignment, `S0`). Time each with `time.perf_counter_ns` over enough iterations for stable medians, print a table and print the Python version. Record the six semantics checks from the Scope as pass or fail per form.
   - verify: the test builds and prints the timing table, the Python version and a pass or fail for every check and form.
@@ -32,3 +32,14 @@ Decides how M263 - Expression Interpreter Overhead resolves bare sibling-node na
   - size: S
 
 **Verification gate:** `## Decisions` holds the measured table, the checklist results and the chosen form, and M263 - Expression Interpreter Overhead's Phase 263.2 matches it (the matching task is kept, the other struck through).
+- 2026-11-30 (PM) — **Spike result (m266-gate1c, Python 3.13.14; LOAD_GLOBAL honours `__missing__` on a dict-subclass globals; `sin` already in `__main__`).** Median ns per evaluation of `S0.gain * sin(frame) + max(1, 2) + m266_helper()`, 15 rounds:
+
+  | N | prelude (a) | shim (b) | shim cached (b+) | referenced-names (c) | b − c |
+  |---|---|---|---|---|---|
+  | 10 | 901 | 1297 | 400 | 311 | +986 |
+  | 100 | 7534 | 1485 | 394 | 319 | +1165 |
+  | 1000 | 116673 | 1525 | 410 | 352 | +1173 |
+  | 5000 | 737512 | 1655 | 507 | 375 | +1280 |
+
+  Checklist: every form passes all six checks (helper in `__main__`, builtins, unknown-name NameError text, renamed/deleted sibling not found on the 2nd call — prelude/referenced raise UnboundLocalError, shim raises NameError —, unrelated deletion harmless, listener pass registers the same reads).
+  Rule: shim no slower than referenced-names at N=5000 — **no** (1655 vs 375); within 1 µs at N=10 — yes; passes every check — yes. **Chosen form: referenced-names-only** (M263.P2.T3); the native resolver waits for M265 - Native Expression Evaluator. Note for M263: a cached shim (b+) came within ~130 ns of referenced-names at N=5000, but the rule as written compares the uncached shim.

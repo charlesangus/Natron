@@ -739,6 +739,16 @@ future core work has solid ground to build on.
 | M678 | MoonRay Hang And SceneWorker Threads | todo | - |  | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
 | M679 | Viewer Budget Orbit Performance | todo | M481 |  | E9 |  | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |
 | M680 | CopyToPoints 2.0 Parity | todo | - |  | E9 | F21 | | [M680-copytopoints-2-0-parity.md](PLAN/MILESTONES/M680-copytopoints-2-0-parity.md) |
+| M681 | Photo Metadata Via Exiv2 | todo | - |  | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
+| M682 | Photo Catalog Core | todo | M681 |  | E29 | F45 | | [M682-photo-catalog-core.md](PLAN/MILESTONES/M682-photo-catalog-core.md) |
+| M683 | Render Output Node | todo | - |  | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |
+| M684 | Versioned Photo Takes | todo | M682, M683 |  | E29 | F45 | | [M684-versioned-photo-takes.md](PLAN/MILESTONES/M684-versioned-photo-takes.md) |
+| M685 | Library Panel Grid And Culling | todo | M682 |  | E29 | F45 | | [M685-library-panel-grid-and-culling.md](PLAN/MILESTONES/M685-library-panel-grid-and-culling.md) |
+| M686 | Library Thumbnails And Loupe | todo | M684, M685 |  | E29 | F45 | | [M686-library-thumbnails-and-loupe.md](PLAN/MILESTONES/M686-library-thumbnails-and-loupe.md) |
+| M687 | Library Filters And Collections | todo | M685 |  | E29 | F45 | | [M687-library-filters-and-collections.md](PLAN/MILESTONES/M687-library-filters-and-collections.md) |
+| M688 | Keyword And Metadata Editor | todo | M685 |  | E29 | F45 | | [M688-keyword-and-metadata-editor.md](PLAN/MILESTONES/M688-keyword-and-metadata-editor.md) |
+| M689 | Photo Batch Export Presets | todo | M683, M684, M685 |  | E29 | F45 | | [M689-photo-batch-export-presets.md](PLAN/MILESTONES/M689-photo-batch-export-presets.md) |
+| M690 | Paste Develop Graph | todo | M684, M685, M686 |  | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
 
 # Epics
 
@@ -772,6 +782,7 @@ future core work has solid ground to build on.
 | E26 | Channel Networks | Drive animation from channel networks: cooked channel graphs exported onto knobs and shapes, with sources and animation layers. |
 | E27 | Scene Authoring And Lighting | Close the feature-gap survey: prim, collection and light-link authoring, render attributes and regions, light mixing, render catalogue, restructure and instance edits, and scene inspection. |
 | E28 | 3D Viewer Tools | Edit scenes and native geometry directly in the 3D viewer: tool, display and top toolbars, transform handles, snapping, marker controls and group pickers. |
+| E29 | Photo Library | Use the app as a photo library and raw developer: a catalog with culling, keywords and collections, XMP sidecars, versioned per-image edit projects and batch export. |
 
 # Features
 
@@ -821,6 +832,7 @@ future core work has solid ground to build on.
 | F42 | Geometry USD Bridge Controls | open | bosley-executor |  | feature/f42-geometry-usd-bridge-controls | GeoToUSD path, placement, attribute and material controls, USDToGeo source controls and a USDGeoModify node, accepted in one UAT. |
 | F43 | USD Asset Pipeline | open |  |  | feature/f43-usd-asset-pipeline | Hand assets from lookdev to lighting in plain USD: look layers applied across stages, published components with a material layer and variants, and an asset gallery to drop them into a graph. |
 | F44 | UI Polish Batch III | open |  |  | feature/f44-ui-polish-batch-iii | Node graph, toolbar, icon, scene graph and 3D viewer follow-ups — centred and complete icons, toolbar modes, smoother creation and wiring, look-through handoff and forced draw states — on one build, one UAT and one merge. |
+| F45 | Photo Library | open |  |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
 
 # Open questions
 

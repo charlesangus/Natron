@@ -155,3 +155,4 @@
 - 2026-11-25 — f30-merged-without-uat: F30 merged with no UAT (no user-facing surface); browser screenshots and aperture PNGs go to F31/F13's UAT (user) → DECISIONS/2026-11-25-f30-merged-without-uat.md
 - 2026-11-26 — native-geometry-scene-index: Storm draws native geometry from a Hydra scene index built from GeoUsdConvert; viewer only; Cycles/MoonRay viewers and export stay staged; no own drawer → DECISIONS/2026-11-26-native-geometry-scene-index.md
 - 2026-11-27 — loop-toolbar-icon: the Loop toolbar group uses natron/loop.svg (F18), not lucide/repeat.svg (M519); the second of F18/F36 to merge keeps loop.svg → DECISIONS/2026-11-27-loop-toolbar-icon.md
+- 2026-11-30 — photo-library-design: catalog-first SQLite library, explicit sidecar-only XMP via exiv2, versioned take projects, dockable panel, Render Output node → DECISIONS/2026-11-30-photo-library-design.md

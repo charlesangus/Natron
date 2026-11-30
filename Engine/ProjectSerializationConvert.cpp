@@ -61,8 +61,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
 void
 userKnobLayoutToSerialization(const KnobIPtr& knob,
                               Serialization::GroupKnobSerialization* layout)
@@ -74,6 +72,7 @@ userKnobLayoutToSerialization(const KnobIPtr& knob,
 
     layout->name = knob->getName();
     layout->label = knob->getLabel();
+    layout->tooltip = knob->getHintToolTip();
     layout->secret = knob->getIsSecret();
 
     KnobsVec children;
@@ -107,6 +106,8 @@ userKnobLayoutToSerialization(const KnobIPtr& knob,
         }
     }
 }
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 Serialization::NodeSerializationPtr
 nodeToSerialization(const NodePtr& node)
@@ -279,6 +280,10 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
     if (tracker) {
         serialization->hasTrackerContext = true;
         tracker->toSerialization(&serialization->trackerContext);
+    }
+
+    if (const ViewerInstance* viewer = dynamic_cast<const ViewerInstance*>(effect.get())) {
+        viewer->sceneViewToSerialization(&serialization->sceneView);
     }
 
     NodeGroup* isGroupNode = isEffectGroup();

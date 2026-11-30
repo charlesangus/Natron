@@ -68,29 +68,38 @@ set(Tests_SOURCES
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
     GeoAttribute_Test.cpp
+    GeoBench_Test.cpp
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
+    GeoFileFormat_Test.cpp
+    GeoFileCache_Test.cpp
+    GeoFile_Test.cpp
+    GeoEdit_Test.cpp
     GeoGroup_Test.cpp
+    GeoGroupOps_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
     GeoMerge_Test.cpp
     GeoNormals_Test.cpp
+    GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
     GeoRender_Test.cpp
     GeoScatter_Test.cpp
+    GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
     GeoTransform_Test.cpp
     GeoUVProject_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp
     GLScheduler_Test.cpp
+    KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp
     GlobalModeStroke_Test.cpp
     GpuContext_Test.cpp
@@ -125,6 +134,7 @@ set(Tests_SOURCES
     LinkedNode_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
+    NodeConvert_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
     GraphEditRecorder_Test.cpp
@@ -149,9 +159,14 @@ set(Tests_SOURCES
     RippleEditModes_Test.cpp
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
+    RotoInsertPointDrag_Test.cpp
     RotoOverlayHomography_Test.cpp
     RotoDragRenderThrottle_Test.cpp
     RotoKeyDuringRender_Test.cpp
+    RotoRenderProfile_Test.cpp
+    RotoMaskCache_Test.cpp
+    RotoPaintDirectComposite_Test.cpp
+    RotoStrokeBands_Test.cpp
     RotoPaintExtraBgRoD_Test.cpp
     StrokeRenderCoalescer_Test.cpp
     Knob_Test.cpp
@@ -191,6 +206,7 @@ set(Tests_SOURCES
     NodeColorSampler_Test.cpp
     OSGLContext_Test.cpp
     PersistentMessage_Test.cpp
+    PlaybackTimer_Test.cpp
     PluginIdentity_Test.cpp
     ImagePasteBands_Test.cpp
     PoolParallelFor_Test.cpp
@@ -239,7 +255,6 @@ set(Tests_SOURCES
     RenderRange_Test.cpp
     RenderScheduler_Test.cpp
     RenderSchedulerAbort_Test.cpp
-    RenderSchedulerMode_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
     RotoLayer_Test.cpp
@@ -254,6 +269,7 @@ set(Tests_SOURCES
     Tracker_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
+    UserKnobEdit_Test.cpp
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
@@ -268,6 +284,8 @@ set(Tests_SOURCES
     OfxTestPlugin_Test.cpp
     OverlayDrawList_Test.cpp
     OverlayImage_Test.cpp
+    OverlayPath_Test.cpp
+    TestExitReport.cpp
     wmain.cpp
 )
 # Per-node native tests are picked up without editing this list; CONFIGURE_DEPENDS re-globs on
@@ -305,6 +323,8 @@ natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
 # executable only exports what a linked library happens to reference unless told to.
 target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=getaddrinfo,--export-dynamic-symbol=connect")
+# TestExitReport.cpp replaces these for the libraries too.
+target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 if(NATRON_GPU)
     include(${CMAKE_SOURCE_DIR}/cmake/FetchSlang.cmake)
     include(${CMAKE_SOURCE_DIR}/cmake/SlangKernels.cmake)
@@ -376,11 +396,13 @@ set(GuiTests_SOURCES
     ColorTrackballReveal_Test.cpp
     ColorTrackballTarget_Test.cpp
     ColorWheelWidget_Test.cpp
+    ComboBox_Test.cpp
     CurveTangentJoin_Test.cpp
     CurveWeightedTangent_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
+    GeoSpreadsheetModel_Test.cpp
     GlobalModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
@@ -405,9 +427,13 @@ set(GuiTests_SOURCES
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp
     ScaleSliderQWidget_Test.cpp
+    SceneDrawBoxes_Test.cpp
+    SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
+    ScenePresentPacer_Test.cpp
+    SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
     ShuffleMatrix_Test.cpp
@@ -422,14 +448,16 @@ set(GuiTests_SOURCES
     ValueKnobGlobalModeTarget_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp
+    ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    TestExitReport.cpp
     guimain.cpp
 )
 # QAbstractItemModelTester checks the item models.
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -441,6 +469,8 @@ target_link_libraries(GuiTests
         ${NATRON_USD_ENGINE_LIBRARIES}
 )
 natron_link_embedded_python(GuiTests)
+# TestExitReport.cpp replaces these for the libraries too.
+target_link_options(GuiTests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 target_compile_definitions(GuiTests
     PRIVATE
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
@@ -467,8 +497,9 @@ include(NatronGtestSuites)
 # TIMEOUT 300 turns a scheduler wait that never returns (OutputSchedulerThread.cpp's
 # bufEmptyCondition wait has no predicate, loop or timeout) into a failed suite instead of a process
 # that never exits; SuiteProperties.cmake raises it for the suites that run longer than that.
-natron_add_gtest_suites(Tests PROPERTIES TIMEOUT 300)
-natron_add_gtest_suites(GuiTests PROPERTIES TIMEOUT 300)
+set(NATRON_TEST_DEFAULT_TIMEOUT_S 300)
+natron_add_gtest_suites(Tests PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S})
+natron_add_gtest_suites(GuiTests PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S})
 # Per-suite properties go in an include that ctest runs after the includes registered above, once
 # their add_test() calls have run.
 # SuiteProperties.cmake runs at ctest time and cannot see configure-time variables, so what it needs
@@ -487,7 +518,7 @@ if(EXISTS "${NATRON_USD_PREFIX}/plugin/usd/hdCycles.so")
 else()
     set(NATRON_CYCLES_BUNDLED OFF)
 endif()
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\n")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
 

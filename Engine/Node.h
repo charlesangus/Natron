@@ -1105,6 +1105,24 @@ private:
      **/
     bool abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstream);
 
+public:
+    /**
+     * @brief For an edit of this node made while it renders, calls
+     * EffectInstance::abortCooksStaleAfterEdit() on it and on every node downstream of it, each
+     * once. Does nothing when the node does not render: the edit then applies at once and moves
+     * the hashes downstream. The walks of a removal batch share what they visited.
+     **/
+    void abortCooksStaleAfterEditDownstream();
+
+    /**
+     * @brief Does what abortCooksStaleAfterEditDownstream() does and appends to outputs what
+     * hasOutputNodesConnected() would, in one walk. Returns false, doing nothing, for a group, a
+     * paint tree's node or within a removal batch, as those walk from other nodes or share what
+     * they visited with other walks.
+     **/
+    bool abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* outputs);
+
+private:
     int disconnectInputInternal(Node* input, bool queueWhileRendering);
 
     /**
@@ -1372,6 +1390,11 @@ public:
      **/
     bool isActivated() const;
 
+    /**
+     * @brief Whether destroyNode() started on the node, after which its effect may be gone while
+     * work that holds the node, such as a scene worker's job, still runs. MT-safe
+     **/
+    bool isBeingDestroyed() const;
 
     /**
      * @brief Use this function to post a transient message to the user. It will be displayed using
@@ -1819,9 +1842,11 @@ public:
 
     /**
      * @brief Fills keyframes with all different keyframes time that all parameters of this
-     * node have. Some keyframes might appear several times.
+     * node have. Some keyframes might appear several times. When accept is set, only the knobs it
+     * accepts contribute.
      **/
-    void getAllKnobsKeyframes(std::list<SequenceTime>* keyframes);
+    void getAllKnobsKeyframes(std::list<SequenceTime>* keyframes,
+                              const std::function<bool(const KnobIPtr&)>& accept = std::function<bool(const KnobIPtr&)>());
 
     bool hasAnimatedKnob() const;
 
@@ -2024,7 +2049,8 @@ public:
                               const KnobDoublePtr& skewY,
                               const KnobChoicePtr& skewOrder,
                               const KnobDoublePtr& center,
-                              const KnobBoolPtr& invert);
+                              const KnobBoolPtr& invert,
+                              const std::function<bool(double, Transform::Matrix3x3*)>& frame = std::function<bool(double, Transform::Matrix3x3*)>());
 
     /**
      * @brief The knobs of the transform interact that drives member, or of the first one the

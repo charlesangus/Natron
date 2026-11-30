@@ -229,6 +229,20 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DCycleTool);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DToggleSpace);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DTogglePivot);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkParent);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkChild);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkPrevSibling);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkNextSibling);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickObjects);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickPoints);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickEdges);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickPrimitives);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DGrowSelection);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DShrinkSelection);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToPoints);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToEdges);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToPrimitives);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DReselect);
 
     QString actionIDStr = QString::fromUtf8( actionID.c_str() );
     std::list<QKeySequence> seq = getKeybind(_group, actionIDStr);
@@ -493,6 +507,80 @@ resetMouseActionBindings(MouseAction* action,
     action->buttons = action->defaultButtons;
 }
 
+const std::vector<SceneGraphBulkKeyBinding>&
+getSceneGraphBulkKeyBindings()
+{
+    static const std::vector<SceneGraphBulkKeyBinding> bindings = []() {
+        struct Named {
+            const char* id;
+            const char* label;
+        };
+        const Named actions[] = {
+            { "load", "Load" },
+            { "unload", "Unload" },
+            { "bbox", "Draw BBox" },
+            { "passThrough", "Draw Pass Through" },
+            { "geometry", "Draw Geometry" },
+            { "loadAndDraw", "Load + Draw" },
+            { "hide", "Hide" },
+            { "clearBelow", "Clear Below" },
+        };
+        const Named scopes[] = {
+            { "selected", "Selected" },
+            { "below", "Below" },
+            { "assembly", "Assembly" },
+            { "component", "Component" },
+            { "subcomponent", "Subcomponent" },
+        };
+        std::vector<SceneGraphBulkKeyBinding> all;
+        for (const Named& action : actions) {
+            const std::string id = action.id;
+            const bool loads = (id == "load") || (id == "unload");
+            for (const Named& scope : scopes) {
+                const std::string where = scope.id;
+                if ((where == "below") && ((id == "unload") || (id == "clearBelow"))) {
+                    continue;
+                }
+                // Worded as the row menu's path, where Load has a Selected entry and Draw State's
+                // own entries act on the selection.
+                std::string description = std::string("Scene Graph: ") + action.label;
+                if (where == "selected") {
+                    if (loads) {
+                        description += " Selected";
+                    }
+                } else if (where == "below") {
+                    description += " Below";
+                } else if (id == "unload") {
+                    description += std::string(" Below ") + scope.label;
+                } else if (id == "clearBelow") {
+                    description += std::string(" Each ") + scope.label;
+                } else {
+                    description += std::string(" To ") + scope.label;
+                }
+                all.push_back(SceneGraphBulkKeyBinding { "sceneGraphBulk_" + id + "_" + where, description, id, where });
+            }
+        }
+
+        return all;
+    }();
+
+    return bindings;
+}
+
+const std::vector<SceneGraphBulkKeyBinding>&
+getSceneGraphFoldKeyBindings()
+{
+    static const std::vector<SceneGraphBulkKeyBinding> bindings = {
+        { "sceneGraphUnfoldBelow", "Scene Graph: Unfold All Below", "unfold", "below" },
+        { "sceneGraphUnfoldTo_assembly", "Scene Graph: Unfold To Assembly", "unfold", "assembly" },
+        { "sceneGraphUnfoldTo_component", "Scene Graph: Unfold To Component", "unfold", "component" },
+        { "sceneGraphUnfoldTo_subcomponent", "Scene Graph: Unfold To Subcomponent", "unfold", "subcomponent" },
+        { "sceneGraphFoldBelow", "Scene Graph: Fold All Below", "fold", "below" },
+    };
+
+    return bindings;
+}
+
 const std::vector<Viewer3DKeyBinding>&
 getViewer3DDefaultKeyBindings()
 {
@@ -525,6 +613,27 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DTogglePivot, kShortcutDescActionViewer3DTogglePivot, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DSetSelectionOnNode, kShortcutDescActionViewer3DSetSelectionOnNode, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_E, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DCreateFromSelection, kShortcutDescActionViewer3DCreateFromSelection, Qt::NoModifier, Qt::Key_Tab, Qt::NoModifier, Qt::Key(0) },
+        // Draw states of the picked box or the selection: down opens rows up, up boxes their parents.
+        { kShortcutIDActionViewer3DDrawPassThrough, kShortcutDescActionViewer3DDrawPassThrough, Qt::NoModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DDrawGeometry, kShortcutDescActionViewer3DDrawGeometry, Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DDrawLoadAndDraw, kShortcutDescActionViewer3DDrawLoadAndDraw, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DDrawParentBBox, kShortcutDescActionViewer3DDrawParentBBox, Qt::NoModifier, Qt::Key_Up, Qt::NoModifier, Qt::Key(0) },
+        // Maya's pickwalk, on Alt: the plain arrows step frames and set draw states.
+        { kShortcutIDActionViewer3DPickwalkParent, kShortcutDescActionViewer3DPickwalkParent, Qt::AltModifier, Qt::Key_Left, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DPickwalkChild, kShortcutDescActionViewer3DPickwalkChild, Qt::AltModifier, Qt::Key_Right, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DPickwalkPrevSibling, kShortcutDescActionViewer3DPickwalkPrevSibling, Qt::AltModifier, Qt::Key_Up, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DPickwalkNextSibling, kShortcutDescActionViewer3DPickwalkNextSibling, Qt::AltModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
+        // Function keys: the digits, with or without Alt or Ctrl, already belong to the Viewer.
+        { kShortcutIDActionViewer3DPickObjects, kShortcutDescActionViewer3DPickObjects, Qt::NoModifier, Qt::Key_F8, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DPickPoints, kShortcutDescActionViewer3DPickPoints, Qt::NoModifier, Qt::Key_F9, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DPickEdges, kShortcutDescActionViewer3DPickEdges, Qt::NoModifier, Qt::Key_F10, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DPickPrimitives, kShortcutDescActionViewer3DPickPrimitives, Qt::NoModifier, Qt::Key_F11, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DGrowSelection, kShortcutDescActionViewer3DGrowSelection, Qt::ControlModifier, Qt::Key_Up, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DShrinkSelection, kShortcutDescActionViewer3DShrinkSelection, Qt::ControlModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DConvertToPoints, kShortcutDescActionViewer3DConvertToPoints, Qt::ControlModifier, Qt::Key_F9, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DConvertToEdges, kShortcutDescActionViewer3DConvertToEdges, Qt::ControlModifier, Qt::Key_F10, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DConvertToPrimitives, kShortcutDescActionViewer3DConvertToPrimitives, Qt::ControlModifier, Qt::Key_F11, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DReselect, kShortcutDescActionViewer3DReselect, Qt::NoModifier, Qt::Key_QuoteLeft, Qt::NoModifier, Qt::Key(0) },
     };
 
     return bindings;

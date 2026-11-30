@@ -175,6 +175,9 @@ public:
      **/
     void scheduleLoopBlockRefresh(bool topology);
 
+    // Emits selectionChanged once control returns to the event loop.
+    void scheduleSelectionChanged();
+
     using PanelWidget::pushUndoCommand;
 
     /**
@@ -182,6 +185,18 @@ public:
      * panels' undo waits for it to be undone first.
      **/
     void pushUndoCommand(QUndoCommand* command, const NodesGuiList& touchedNodes);
+
+    /**
+     * @brief Whether Make I-Node applies to the selection: one node with an exact I-variant, or a
+     * selection a loop can wrap. reason, when given, receives why not.
+     **/
+    bool canMakeINodeFromSelection(QString* reason) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether Make Base Node applies to the selection: one I-variant whose base node is
+     * installed. reason, when given, receives why not.
+     **/
+    bool canMakeBaseNodeFromSelection(QString* reason) const WARN_UNUSED_RETURN;
 
     void deleteNodePermanantly(const NodeGuiPtr& n);
 
@@ -332,11 +347,17 @@ public:
     void registerFrameDependentNode(NodeGui* node);
 
     /**
-     * @brief Builds the node's properties panel once the graph has painted, so that a new node is
-     * on screen before its panel's cost is paid. A node queued twice is built once, and a panel
-     * created in the meantime by any other caller is left as it is.
+     * @brief Builds the node's properties panel once the creation that queued it has finished, so
+     * that the panel reads the node as its creation callbacks and connections left it. The build
+     * runs before the next paint, so the node and its panel are shown in the same frame. A node
+     * queued twice is built once, and a panel created in the meantime by any other caller is left
+     * as it is.
      **/
     void schedulePanelBuild(const NodeGuiPtr& node);
+
+    // Builds every queued panel now. Interactive creation calls it once the node is created, so
+    // that no event, paint included, runs between the creation and its panel.
+    void buildScheduledPanels();
 
     // Takes the node out of the schedulePanelBuild() queue; returns whether it was queued.
     bool cancelPanelBuild(const NodeGuiPtr& node);
@@ -351,6 +372,10 @@ Q_SIGNALS:
      * nodes a loop's body holds.
      **/
     void topologyChanged();
+
+    // Emitted once for any number of nodes selected or deselected since the last return to the
+    // event loop.
+    void selectionChanged();
 
 public Q_SLOTS:
 
@@ -395,6 +420,18 @@ public Q_SLOTS:
     void createGroupFromSelection();
 
     void expandSelectedGroups();
+
+    /**
+     * @brief Replaces the single selected node by its exact I-variant, or else wraps the selection
+     * in a Map Blend loop and opens the LoopEnd's panel. Undoable.
+     **/
+    void makeINodeFromSelection();
+
+    /**
+     * @brief Replaces the single selected I-variant by its base node, after a confirmation when
+     * that drops a Map connection. Undoable.
+     **/
+    void makeBaseNodeFromSelection();
 
     ///All these actions also work for backdrops
     /////////////////////////////////////////////
@@ -442,9 +479,7 @@ public Q_SLOTS:
     void onSettingsSaved();
 
 private:
-    void armPanelBuildWait();
     void postPanelBuildFlush();
-    void flushPanelBuilds();
 
     NodeGraph(const NodeGraph&) = delete;
 

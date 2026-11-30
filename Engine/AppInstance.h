@@ -33,6 +33,7 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -313,6 +314,14 @@ public:
     {
     }
 
+    /**
+     * @brief Called before a project reset or close destroys the nodes, while they are all still
+     * alive: work running off the main thread on them must have stopped when it returns.
+     **/
+    virtual void aboutToDestroyProjectNodes()
+    {
+    }
+
     virtual void setupViewersForViews(const std::vector<std::string>& /*viewNames*/)
     {
     }
@@ -388,7 +397,11 @@ public:
 
     double getProjectFrameRate() const;
 
-    virtual std::string openImageFileDialog() { return std::string(); }
+    virtual std::string openImageFileDialog(std::optional<std::pair<int, int>>* frameRange = nullptr)
+    {
+        (void)frameRange;
+        return std::string();
+    }
 
     virtual std::string saveImageFileDialog() { return std::string(); }
 
@@ -481,6 +494,11 @@ public:
 
     virtual void toggleAutoHideGraphInputs() {}
 
+    /**
+     * @brief Makes nodes the selection of the node graph showing them. Nothing to do without a GUI.
+     **/
+    virtual void setNodeGraphSelection(const NodesList& /*nodes*/) { }
+
     bool isCreatingPythonGroup() const;
 
     bool isCreatingNodeTree() const;
@@ -525,6 +543,12 @@ public:
      * in. Main thread.
      **/
     virtual NodePtr getActiveViewerNode() const;
+
+    /**
+     * @brief The viewers the user has worked in, the most recently active first. Without a GUI,
+     * just getActiveViewerNode(). Main thread.
+     **/
+    virtual std::list<NodePtr> getViewerNodesByRecentActivity() const;
 
     /**
      * @brief For a render thread, which cannot ask the GUI which viewer is active. With no active viewer recorded, as
@@ -682,6 +706,13 @@ public Q_SLOTS:
 Q_SIGNALS:
 
     void pluginsPopulated();
+
+    /**
+     * @brief Emitted by EffectInstance::evaluate() for a change that calls for a new render of a
+     * node and of what is downstream of it, made by the user, a script or the node itself. From
+     * whichever thread evaluates, usually the main thread.
+     **/
+    void nodeEvaluated();
 
 protected:
     virtual void onGroupCreationFinished(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect);

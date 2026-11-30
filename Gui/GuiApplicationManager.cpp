@@ -27,6 +27,7 @@
 #include "GuiApplicationManagerPrivate.h"
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <stdexcept>
 
@@ -36,6 +37,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
 #include <QColor>
 #include <QDebug>
+#include <QDynamicPropertyChangeEvent>
 #include <QFile>
 #include <QFontDatabase>
 #include <QIcon>
@@ -64,8 +66,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Color/ColorCorrect.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Merge/Merge.h" // PLUGINID_NATRON_NATIVE_MERGE
+#include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/Optics/LensKnobs.h"
 #include "Engine/Plugin.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/RotoLatencyProbe.h"
@@ -76,7 +81,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/KnobGuiFactory.h"
+#include "Gui/LensBrowser.h"
 #include "Gui/Menu.h"
+#include "Gui/NodeCreationTrace.h"
+#include "Gui/NodeGraph.h"
+#include "Gui/NodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
 #include "Gui/SplashScreen.h"
@@ -93,6 +102,99 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+/**
+ * With NATRON_MAIN_HEARTBEAT=1, ticks every 10 ms on the main thread and publishes the gaps between
+ * ticks as properties of itself, a child of the application named natronMainHeartbeat. A script's
+ * timer needs the GIL, so a thread holding it would pass for the main thread stalling; this does not.
+ *
+ * natronMainGapMaxMs and natronMainGapMaxAt: the longest gap and when it began, in epoch seconds.
+ * natronMainGapsOver100: each gap over 100 ms as [ms, began at], oldest first.
+ * Setting natronMainGapReset clears them; setting natronMainGapSample counts the gap up to now, for
+ * a reader that has kept the main thread busy since the last tick. Both act before setProperty()
+ * returns, and only for a value other than the last: Qt sends no change for the same one.
+ **/
+class MainHeartbeat
+    : public QObject {
+public:
+    explicit MainHeartbeat(QObject* parent)
+        : QObject(parent)
+    {
+        setObjectName(QString::fromUtf8("natronMainHeartbeat"));
+        _timer.setTimerType(Qt::PreciseTimer);
+        _timer.setInterval(10);
+        QObject::connect(&_timer, &QTimer::timeout, this, [this]() { tick(); });
+        reset();
+        _timer.start();
+    }
+
+    static bool isWanted()
+    {
+        const QByteArray value = qgetenv("NATRON_MAIN_HEARTBEAT");
+
+        return value == "1";
+    }
+
+protected:
+    virtual bool event(QEvent* e) OVERRIDE FINAL
+    {
+        if (e->type() == QEvent::DynamicPropertyChange) {
+            const QByteArray name = static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName();
+            if (name == "natronMainGapReset") {
+                reset();
+            } else if (name == "natronMainGapSample") {
+                tick();
+            }
+        }
+
+        return QObject::event(e);
+    }
+
+private:
+    void reset()
+    {
+        _last = std::chrono::steady_clock::now();
+        _maxMs = 0.;
+        _maxAt = 0.;
+        _over.clear();
+        publish();
+    }
+
+    void tick()
+    {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        const double gapMs = std::chrono::duration<double, std::milli>(now - _last).count();
+        _last = now;
+        const bool longest = gapMs > _maxMs;
+        const bool over = gapMs > 100.;
+        if (!longest && !over) {
+            return;
+        }
+        const double epochNow = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const double began = epochNow - gapMs / 1000.;
+        if (longest) {
+            _maxMs = gapMs;
+            _maxAt = began;
+        }
+        if (over) {
+            _over.push_back(QVariant(QVariantList { gapMs, began }));
+        }
+        publish();
+    }
+
+    void publish()
+    {
+        setProperty("natronMainGapMaxMs", _maxMs);
+        setProperty("natronMainGapMaxAt", (_maxMs > 0.) ? QVariant(_maxAt) : QVariant());
+        setProperty("natronMainGapsOver100", _over);
+    }
+
+    QTimer _timer;
+    std::chrono::steady_clock::time_point _last;
+    double _maxMs = 0.;
+    double _maxAt = 0.;
+    QVariantList _over;
+};
 
 StartupGLDiag::QtGLState
 currentQtGLState()
@@ -391,6 +493,9 @@ pixmapEnumToPath(PixmapEnum e)
         break;
     case NATRON_PIXMAP_TIME_GROUPING:
         path = NATRON_ICONS_PATH "lucide/clock.svg";
+        break;
+    case NATRON_PIXMAP_LOOP_GROUP:
+        path = NATRON_ICONS_PATH "natron/loop.svg";
         break;
     case NATRON_PIXMAP_PAINT_GROUPING:
         path = NATRON_ICONS_PATH "lucide/brush.svg";
@@ -994,6 +1099,12 @@ GuiApplicationManager::getLinkToMultCursor() const
 bool
 GuiApplicationManager::initGui(const CLArgs& args)
 {
+    // Closing a heavy scene must not freeze the window.
+    SceneTeardown::setDeferred(true);
+    if (MainHeartbeat::isWanted() && qApp && !qApp->findChild<QObject*>(QString::fromUtf8("natronMainHeartbeat"), Qt::FindDirectChildrenOnly)) {
+        new MainHeartbeat(qApp);
+    }
+
     QSettings settings( QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME) );
 
     //load custom fonts
@@ -1102,6 +1213,9 @@ GuiApplicationManager::initGui(const CLArgs& args)
     // Never stopped: render threads may still hold it at exit, and each line is flushed as written.
     RotoLatencyProbe::startFromEnvironment();
     NodeCreationStageLog::startFromEnvironment();
+    NodeCreationTrace::startFromEnvironment();
+
+    Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
 
     return exec();
 } // GuiApplicationManager::initGui
@@ -1228,6 +1342,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_MERGE,
     PLUGIN_GROUP_TRANSFORM,
     PLUGIN_GROUP_3D,
+    PLUGIN_GROUP_GEOMETRY,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
     PLUGIN_GROUP_LOOP,
@@ -1265,12 +1380,14 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_MERGE_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_TRANSFORM)) {
         e = NATRON_PIXMAP_TRANSFORM_GROUPING;
-    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_3D)) {
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_3D) || grouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY)) {
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_DEEP)) {
         e = NATRON_PIXMAP_DEEP_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_METADATA)) {
         e = NATRON_PIXMAP_METADATA_GROUPING;
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_LOOP)) {
+        e = NATRON_PIXMAP_LOOP_GROUP;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_RFV)) {
         e = NATRON_PIXMAP_RFV_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_MULTIVIEW)) {
@@ -1359,6 +1476,19 @@ findPlugin(const QString& pluginID,
     return 0;
 }
 
+const Plugin*
+findHighestPlugin(const QString& pluginID)
+{
+    const PluginsMap& plugins = appPTR->getPluginsList();
+    PluginsMap::const_iterator found = plugins.find(pluginID.toStdString());
+
+    if ((found == plugins.end()) || found->second.empty()) {
+        return 0;
+    }
+
+    return *found->second.rbegin();
+}
+
 int
 highestOfferedMajor(const QString& pluginID)
 {
@@ -1414,6 +1544,15 @@ refreshPluginActionProperties(QAction* action,
     action->setProperty(kNodesMenuPropShortcut, plugin ? shortcutText(*plugin) : QString());
 }
 
+// A pair takes its begin node's colour. The begin's shortcut creates the begin alone, so the pair shows none.
+void
+refreshLoopPairActionProperties(QAction* action,
+                                const Plugin* begin)
+{
+    action->setProperty(kNodesMenuPropCategoryColor, begin ? categoryColorName(*begin) : QString());
+    action->setProperty(kNodesMenuPropShortcut, QString());
+}
+
 void
 refreshPluginActionsProperties(QMenu* menu,
                                const QString& pluginID)
@@ -1426,6 +1565,14 @@ refreshPluginActionsProperties(QMenu* menu,
         }
         if (actions[i]->menu()) {
             refreshPluginActionsProperties(actions[i]->menu(), pluginID);
+            continue;
+        }
+        const LoopPairKind* pair = findLoopPairKind(actions[i]->property(kNodesMenuPropLoopPair).toString().toStdString());
+        if (pair) {
+            const QString beginID = QString::fromUtf8(pair->beginPluginID);
+            if (pluginID.isEmpty() || (beginID == pluginID)) {
+                refreshLoopPairActionProperties(actions[i], findHighestPlugin(beginID));
+            }
             continue;
         }
         const QString id = actions[i]->property(kNodesMenuPropPluginID).toString();
@@ -1666,50 +1813,89 @@ GuiApplicationManager::swapNodesMenuArgsDecorator(const NodesMenuArgsDecorator& 
     return previous;
 }
 
+bool
+GuiApplicationManagerPrivate::getNodesMenuCreationTarget(GuiAppInstancePtr* app,
+                                                         NodeCollectionPtr* group)
+{
+    app->reset();
+    group->reset();
+    // A window with a node creation context set, such as the tab menu's, decides where the node goes.
+    const AppInstanceVec& instances = _publicInterface->getAppInstances();
+    for (AppInstanceVec::const_iterator it = instances.begin(); it != instances.end(); ++it) {
+        if ((*it)->getNodeCreationContextCollection()) {
+            *app = std::dynamic_pointer_cast<GuiAppInstance>(*it);
+            break;
+        }
+    }
+    if (*app) {
+        *group = (*app)->getNodeCreationContextCollection();
+    } else {
+        // A popup destroyed while open never emits aboutToHide(), so its target is dropped with it.
+        if (nodesMenuTarget && nodesMenuPopup) {
+            *app = nodesMenuTarget->getApp();
+        }
+        if (!*app) {
+            *app = activeWindowApp();
+        }
+        if (!*app) {
+            *app = std::dynamic_pointer_cast<GuiAppInstance>(_publicInterface->getTopLevelInstance());
+        }
+        if (!*app || !(*app)->getGui()) {
+            return false;
+        }
+        *group = (*app)->getGui()->getLastSelectedNodeCollection();
+    }
+
+    return *app && *group;
+}
+
+void
+GuiApplicationManagerPrivate::makeNodesMenuCreateNodeArgs(CreateNodeArgs& args,
+                                                          const NodeCollectionPtr& group) const
+{
+    args.setProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer, group);
+    args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
+    if (nodesMenuArgsDecorator) {
+        nodesMenuArgsDecorator(args);
+    }
+}
+
 void
 GuiApplicationManagerPrivate::createNodeFromNodesMenu(const QString& pluginID,
                                                       int major,
                                                       int minor)
 {
     GuiAppInstancePtr app;
-    // A window with a node creation context set, such as the tab menu's, decides where the node goes.
-    const AppInstanceVec& instances = _publicInterface->getAppInstances();
-    for (AppInstanceVec::const_iterator it = instances.begin(); it != instances.end(); ++it) {
-        if ((*it)->getNodeCreationContextCollection()) {
-            app = std::dynamic_pointer_cast<GuiAppInstance>(*it);
-            break;
-        }
-    }
     NodeCollectionPtr group;
-    if (app) {
-        group = app->getNodeCreationContextCollection();
-    } else {
-        // A popup destroyed while open never emits aboutToHide(), so its target is dropped with it.
-        if (nodesMenuTarget && nodesMenuPopup) {
-            app = nodesMenuTarget->getApp();
-        }
-        if (!app) {
-            app = activeWindowApp();
-        }
-        if (!app) {
-            app = std::dynamic_pointer_cast<GuiAppInstance>(_publicInterface->getTopLevelInstance());
-        }
-        if (!app || !app->getGui()) {
-            return;
-        }
-        group = app->getGui()->getLastSelectedNodeCollection();
-    }
-    if (!app || !group) {
+    if (!getNodesMenuCreationTarget(&app, &group)) {
         return;
     }
+    NodeCreationTrace::begin(app->getNodeCreationContextCollection() ? "the Tab menu" : "a nodes menu or the toolbar", pluginID);
     CreateNodeArgs args(pluginID.toStdString(), group);
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, major, 0);
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, minor, 1);
-    args.setProperty<bool>(kCreateNodeArgsPropDeferSettingsPanel, true);
-    if (nodesMenuArgsDecorator) {
-        nodesMenuArgsDecorator(args);
+    makeNodesMenuCreateNodeArgs(args, group);
+    NodePtr node = app->createNode(args);
+    // The panel is built before any event runs, so the node and its panel are shown in one frame.
+    NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
+    NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;
+    if (graph) {
+        graph->buildScheduledPanels();
     }
-    app->createNode(args);
+}
+
+void
+GuiApplicationManagerPrivate::createLoopPairFromNodesMenu(const QString& kindName)
+{
+    const LoopPairKind* kind = findLoopPairKind(kindName.toStdString());
+    GuiAppInstancePtr app;
+    NodeCollectionPtr group;
+    if (!kind || !getNodesMenuCreationTarget(&app, &group)) {
+        return;
+    }
+    createLoopPair(app, *kind, [this, &group](CreateNodeArgs& args) {
+        makeNodesMenuCreateNodeArgs(args, group);
+    });
 }
 
 void
@@ -1738,6 +1924,55 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
         } else {
             populateNodesMenuGroup(menu, **it, (*it)->getChildren());
         }
+    }
+    if (group.getLabel() == QString::fromUtf8(PLUGIN_GROUP_LOOP)) {
+        addNodesMenuLoopPairActions(menu);
+    }
+}
+
+void
+GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu)
+{
+    for (const LoopPairKind& kind : loopPairKinds()) {
+        const QString beginID = QString::fromUtf8(kind.beginPluginID);
+        const Plugin* begin = findHighestPlugin(beginID);
+        const Plugin* end = findHighestPlugin(QString::fromUtf8(kind.endPluginID));
+        if (!begin || !end || !begin->getIsUserCreatable() || !end->getIsUserCreatable()) {
+            continue;
+        }
+        const QString name = QString::fromUtf8(kind.name);
+        // Several groupings can share the loop grouping's label; the pair is added once.
+        bool exists = false;
+        QIcon icon;
+        for (QAction* other : menu->actions()) {
+            exists = exists || (other->property(kNodesMenuPropLoopPair).toString() == name);
+            if (other->property(kNodesMenuPropPluginID).toString() == beginID) {
+                icon = other->icon();
+            }
+        }
+        if (exists) {
+            continue;
+        }
+
+        QAction* action = new QAction(menu);
+        action->setText(escapedMenuText(name));
+        action->setIcon(icon);
+        action->setProperty(kNodesMenuPropPluginOwned, true);
+        action->setProperty(kNodesMenuPropLoopPair, name);
+        DataKindEnum kindOfInput = eDataKindImage;
+        const bool hasInput = begin->getFirstInputDataKind(&kindOfInput);
+        action->setProperty(kNodesMenuPropInputKind, hasInput ? TabMenuBridge::dataKindKey(kindOfInput) : QString());
+        action->setProperty(kNodesMenuPropPrimPathKnob, QString());
+        QStringList inputKinds;
+        for (DataKindEnum inputKind : begin->getInputDataKinds()) {
+            inputKinds.push_back(TabMenuBridge::dataKindKey(inputKind));
+        }
+        action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        refreshLoopPairActionProperties(action, begin);
+        QObject::connect(action, &QAction::triggered, _publicInterface, [this, name]() {
+            createLoopPairFromNodesMenu(name);
+        });
+        menu->addAction(action);
     }
 }
 

@@ -32,12 +32,14 @@
 #include <string>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOUVPROJECT "GeoUVProject"
 
 #define kGeoUVProjectParamGroup "group"
+#define kGeoUVProjectParamGroupType "groupType"
 #define kGeoUVProjectParamProjection "projection"
 #define kGeoUVProjectParamAxis "axis"
 #define kGeoUVProjectParamTranslate "translate"
@@ -51,6 +53,7 @@
 #define kGeoUVProjectParamInvertU "invertU"
 #define kGeoUVProjectParamInvertV "invertV"
 #define kGeoUVProjectParamUVAttribute "uvAttribute"
+#define kGeoUVProjectParamAttributeClass "attributeClass"
 
 NATRON_NAMESPACE_ENTER
 
@@ -66,7 +69,9 @@ enum GeoUVAxisEnum {
 };
 
 struct GeoUVProjectParams {
+    // A group pattern over groupType's class; empty selects every element of attributeClass.
     std::string group;
+    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
     GeoUVProjectionEnum projection = eGeoUVProjectionPlanar;
     GeoUVAxisEnum axis = eGeoUVAxisZ;
     std::array<double, 3> translate = { 0., 0., 0. };
@@ -77,15 +82,30 @@ struct GeoUVProjectParams {
     bool invertU = false;
     bool invertV = false;
     std::string uvAttribute = "uv";
+    // eGeoAttribClassVertex or eGeoAttribClassPoint.
+    GeoAttribClassEnum attributeClass = eGeoAttribClassVertex;
     // For the camera projection: world points as row vectors [x y z 1] to the camera's frame,
     // 0 to 1 across it after dividing by w.
     std::array<double, 16> cameraWorldToFrame = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
 };
 
 /**
- * @brief Writes the vertex attribute params.uvAttribute (float32 x3, w = 0, unless one with two
- * or more numeric components exists, whose first two are overwritten) on the vertices of the
- * primitives params.group selects (a group pattern, see geoSelectElements()).
+ * @brief Writes the attribute params.uvAttribute (float32 x3, w = 0, unless one with two or more
+ * numeric components exists, whose first two are overwritten) of class params.attributeClass on the
+ * elements params.group selects (a group pattern, see geoSelectElements(), over the class
+ * params.groupType names; points or primitives). An empty group selects every element of the
+ * attribute class: every live point, including those no primitive uses, or every live vertex.
+ * Point group: the selected points, or for the vertex class the vertices on them. Primitive group:
+ * the points those primitives use, or their vertices; points no primitive uses are never selected.
+ * Elements outside the selection keep their uv.
+ *
+ * Both projections map a position to one uv, so every vertex of a point gets the same uv and the
+ * point class loses nothing: a point shared by several selected vertices is written once, with the
+ * uv of its position, and a point shared with primitives outside the group is written too, which
+ * changes the uv those primitives see. Writing vertices, a point attribute of the name is removed,
+ * its values seeding the vertices not written; writing points, a vertex attribute of the name,
+ * which would shadow the point one, is removed, and when the point attribute is made, a point not
+ * written takes the value its lowest-numbered vertex had.
  *
  * Planar: the plane is the unit square centred on translate, rotated and scaled, seen down the
  * axis from its positive side, so a point at its centre gets (0.5, 0.5). Looking down Z, u runs
@@ -112,16 +132,21 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOUVPROJECT,
         .label = "GeoUVProject",
-        .description = "Write texture coordinates (uv) on the vertices of the input geometry by projecting its "
-                       "points onto a plane, placed by an axis, translate, rotate and scale, or through a camera "
-                       "taken from the scene on the Camera input. The camera projection maps its frame to 0 to 1, "
-                       "so an image the camera sees lands where it saw it.",
-        .grouping = PLUGIN_GROUP_3D,
+        .description = "Write texture coordinates (uv) on the vertices of the input geometry, or on its points, by "
+                       "projecting its points onto a plane, placed by an axis, translate, rotate and scale, or "
+                       "through a camera taken from the scene on the Camera input. The camera projection maps its "
+                       "frame to 0 to 1, so an image the camera sees lands where it saw it. The uv depends only on "
+                       "a point's position, so writing points gives the same texture coordinates as writing "
+                       "vertices; a point shared with elements outside the group changes their uv too.",
+        .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
+        .geoGroupKnob = kGeoUVProjectParamGroup,
+        .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
+        .geoGroupTypeKnob = kGeoUVProjectParamGroupType,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -137,6 +162,7 @@ private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
@@ -155,6 +181,7 @@ private:
     void updateEnabled();
 
     KnobStringWPtr _group;
+    KnobChoiceWPtr _groupType;
     KnobChoiceWPtr _projection;
     KnobChoiceWPtr _axis;
     KnobDoubleWPtr _translate;
@@ -171,6 +198,7 @@ private:
     KnobBoolWPtr _invertU;
     KnobBoolWPtr _invertV;
     KnobStringWPtr _uvAttribute;
+    KnobChoiceWPtr _attributeClass;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -48,6 +48,7 @@
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/RenderStats.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -1026,17 +1027,29 @@ public:
         // is the same at every time.
         double time;
         ViewIdx view;
+        // Who the scene is for, and which payloads it is matched against.
+        SceneEvaluationContext context;
+        // Lets a call made outside of a render, which has no abort flag of its own, be aborted:
+        // every node it evaluates checks it between steps. Inside a render the render's flag
+        // is checked instead.
+        AbortableRenderInfoPtr abortInfo;
 
         EvaluateSceneArgs()
             : time(0)
             , view(0)
+            , context()
+            , abortInfo()
         {
         }
 
         EvaluateSceneArgs(double time_,
-                          ViewIdx view_)
+                          ViewIdx view_,
+                          const SceneEvaluationContext& context_ = SceneEvaluationContext(),
+                          const AbortableRenderInfoPtr& abortInfo_ = AbortableRenderInfoPtr())
             : time(time_)
             , view(view_)
+            , context(context_)
+            , abortInfo(abortInfo_)
         {
         }
     };
@@ -1070,6 +1083,9 @@ public:
         double time;
         ViewIdx view;
         bool byPassCache;
+        // When set, the effect evaluates under this context instead of the one the actions on
+        // this thread answer for, its inputs under what it requests of them in turn.
+        RenderContextPtr context;
 
         EvaluateGeometryArgs()
             : time(0)
@@ -1080,10 +1096,12 @@ public:
 
         EvaluateGeometryArgs(double time_,
                              ViewIdx view_,
-                             bool byPassCache_ = false)
+                             bool byPassCache_ = false,
+                             const RenderContextPtr& context_ = RenderContextPtr())
             : time(time_)
             , view(view_)
             , byPassCache(byPassCache_)
+            , context(context_)
         {
         }
     };
@@ -1098,6 +1116,11 @@ public:
      * input whose effective data kind is eDataKindGeometry is evaluated at each time
      * getFramesNeeded() asks for, the render's abort flag is checked between steps, and only
      * then is this effect's renderGeometry() called.
+     *
+     * The effect evaluates under the render context its knobs read, getCurrentRenderContext(),
+     * restricted to what its output reads: its detail is cached under its hash with that
+     * context's key mixed in, so a node whose upstream reads no context variable keeps one entry
+     * for every context, and one that does renders and caches once per distinct value.
      *
      * On eRenderRoIRetCodeOk, *outputDetail is non-NULL, possibly an empty detail. On any other
      * return code it is NULL; on eRenderRoIRetCodeFailed, *errorMessage (if given) carries the
@@ -1151,31 +1174,7 @@ public:
     typedef std::shared_ptr<NotifyRenderingStarted_RAII> NotifyRenderingStarted_RAIIPtr;
 
     /**
-     * @brief Sets render preferences for the rendering of a frame for the current thread.
-     * This is thread-local storage. This is NOT local to a call to renderRoI
-     **/
-    void setParallelRenderArgsTLS(double time,
-                                  ViewIdx view,
-                                  bool isRenderUserInteraction,
-                                  bool isSequential,
-                                  U64 nodeHash,
-                                  const AbortableRenderInfoPtr& abortInfo,
-                                  const NodePtr& treeRoot,
-                                  int visitsCount,
-                                  const NodeFrameRequestPtr& nodeRequest,
-                                  const OSGLContextPtr& glContext,
-                                  int textureIndex,
-                                  const TimeLine* timeline,
-                                  bool isAnalysis,
-                                  bool isDuringPaintStrokeCreation,
-                                  const NodesList& rotoPaintNodes,
-                                  RenderSafetyEnum currentThreadSafety,
-                                  PluginOpenGLRenderSupport currentOpenGLSupport,
-                                  bool draftMode,
-                                  const RenderStatsPtr& stats);
-
-    /**
-     * @brief The frame args setParallelRenderArgsTLS() would install, without installing them.
+     * @brief Frame args for the rendering of a frame, to install on the effect with a FrameArgsToken.
      **/
     ParallelRenderArgsPtr createParallelRenderArgs(double time,
                                                    ViewIdx view,
@@ -1202,23 +1201,31 @@ public:
      **/
     const TLSHolderBase* getTLSHolder() const;
 
-    void setDuringPaintStrokeCreationThreadLocal(bool duringPaintStroke);
-
-    void setNodeRequestThreadLocal(const NodeFrameRequestPtr & nodeRequest);
-
-    void setParallelRenderArgsTLS(const ParallelRenderArgsPtr & args);
+    /**
+     * @brief A copy of the current thread's frame args of the effect with isDuringPaintStrokeCreation set to
+     * duringPaintStroke; null when the thread has none.
+     **/
+    ParallelRenderArgsPtr copyFrameArgsDuringPaintStroke(bool duringPaintStroke) const;
 
     /**
-     *@returns whether the effect was flagged with canSetValue = true or false
+     * @brief Pushes copyFrameArgsDuringPaintStroke() for the token's lifetime; the token is empty when the thread
+     * has no frame args for the effect.
      **/
-    void invalidateParallelRenderArgsTLS();
+    FrameArgsToken setDuringPaintStrokeCreationThreadLocal(bool duringPaintStroke) WARN_UNUSED_RETURN;
 
     /**
-     * @brief Pops the frame args setParallelRenderArgsTLS() pushed last, leaving the rotopaint tree's alone.
+     * @brief The frame args of the effect on the current thread: the innermost a FrameArgsToken pushed for it on the
+     * thread's FrameArgsOverlay chain, else those of the frame the thread renders (the scheduler task's frame, or the
+     * innermost AppTLS::FrameContextScope's), else none. A lock-free walk of the chain; it creates no thread-local data.
      **/
-    void popParallelRenderArgsTLS();
+    ParallelRenderArgsPtr getFrameArgs() const;
 
-    ParallelRenderArgsPtr getParallelRenderArgsTLS() const;
+    /**
+     * @brief The hash of the frame args the calling thread renders this effect under that carry no
+     * render context: the one evaluateGeometry() mixes a context's key into for the cache key, and
+     * the one onNodeHashChanged() reports in. getHash() when the thread has no frame args.
+     **/
+    U64 getContextFreeRenderHash() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether the calling thread renders this node: its frame args are installed and are not
@@ -1846,12 +1853,18 @@ public:
         // The payload of each connected input that produces a scene, by input number.
         std::map<int, ScenePayload> inputScenes;
         bool isRenderResponseToUserInteraction;
+        SceneEvaluationContext context;
+        // The context of each input evaluated on another load set than context's, by input
+        // number (see getSceneInputContext()).
+        std::map<int, SceneEvaluationContext> inputContexts;
 
         SceneRenderActionArgs()
             : time(0)
             , view(0)
             , inputScenes()
             , isRenderResponseToUserInteraction(false)
+            , context()
+            , inputContexts()
         {
         }
 
@@ -1860,6 +1873,13 @@ public:
          * not produce a scene.
          **/
         ScenePayload getInputScene(int inputNb) const;
+
+        /**
+         * @brief The context inputNb was evaluated on, which a node reading that input's scene
+         * borrows its stage with and adds the reach of its matches to: context unless the input
+         * evaluated on a load set of its own.
+         **/
+        const SceneEvaluationContext& getInputContext(int inputNb) const;
     };
 
     // Like a deep input, a geometry input is fetched once per time getFramesNeeded() asked for.
@@ -1983,6 +2003,44 @@ protected:
         return eStatusReplyDefault;
     }
 
+    /**
+     * @brief The context scene input inputNb evaluates on when this node evaluates on ctx: ctx
+     * itself by default. Load sets are on the paths of the node's output, so a node showing an
+     * input's prims at other paths (a graft, a wrap, a reference) maps ctx's set onto the
+     * input's paths, erring towards loading more, null when it cannot tell.
+     *
+     * Only the load set of the result counts, and whether its reach is ctx's: a node whose input
+     * paths differ from its output's returns another reach (null will do), so that the input's
+     * reach is mapped even where the two sets happen to include the same payloads. When the set or
+     * the reach differs from ctx's, evaluateScene() gives the input an id kept for this node,
+     * inputNb and ctx's id, so that a node reached both through the mapping and directly memoizes
+     * each apart, and a reach of its own that mapSceneInputReach() brings back to ctx.
+     **/
+    virtual SceneEvaluationContext getSceneInputContext(int /*inputNb*/,
+                                                        const SceneEvaluationContext& ctx,
+                                                        double /*time*/,
+                                                        ViewIdx /*view*/) const
+    {
+        return ctx;
+    }
+
+    /**
+     * @brief Sets *out to the reach in, gathered on input inputNb's paths when the node evaluated
+     * at time and view, as paths of this node's output; *out starts empty. Called by evaluateScene() for an input that evaluated on a load
+     * set of its own, after renderScene() and with the node's own context current
+     * (SceneEvaluationContext::current()), so that it may map through what renderScene() memoized
+     * for that context. A path it cannot map should become a prefix above every place the input's
+     * prims can land, "/" at worst. The default copies in.
+     **/
+    virtual void mapSceneInputReach(int /*inputNb*/,
+                                    double /*time*/,
+                                    ViewIdx /*view*/,
+                                    const std::vector<std::string>& in,
+                                    std::vector<std::string>* out) const
+    {
+        *out = in;
+    }
+
     virtual StatusEnum getTransform(double /*time*/,
                                     const RenderScale & /*renderScale*/,
                                     bool /*draftRender*/,
@@ -1991,6 +2049,22 @@ protected:
                                     Transform::Matrix3x3* /*transform*/) WARN_UNUSED_RETURN
     {
         return eStatusReplyDefault;
+    }
+
+    /**
+     * @brief The matrix an overlay drawn upstream follows through this node, in the form
+     * getTransform answers. getTransform refuses wherever the matrix alone would not reproduce the
+     * render, a partial mix for one, since concatenation would drop what it leaves out; an overlay
+     * follows the matrix whenever the node moves the image at all. The default is getTransform.
+     **/
+    virtual StatusEnum getOverlayTransform(double time,
+                                           const RenderScale& renderScale,
+                                           bool draftRender,
+                                           ViewIdx view,
+                                           EffectInstancePtr* inputToTransform,
+                                           Transform::Matrix3x3* transform) WARN_UNUSED_RETURN
+    {
+        return getTransform(time, renderScale, draftRender, view, inputToTransform, transform);
     }
 
 public:
@@ -2003,7 +2077,62 @@ public:
                                    ViewIdx view,
                                    EffectInstancePtr* inputToTransform,
                                    Transform::Matrix3x3* transform) WARN_UNUSED_RETURN;
+    StatusEnum getOverlayTransform_public(double time,
+                                          const RenderScale& renderScale,
+                                          bool draftRender,
+                                          ViewIdx view,
+                                          EffectInstancePtr* inputToTransform,
+                                          Transform::Matrix3x3* transform) WARN_UNUSED_RETURN;
 
+    // getSceneInputContext() for a caller that maps a context through this node outside evaluateScene().
+    SceneEvaluationContext getSceneInputContext_public(int inputNb,
+                                                       const SceneEvaluationContext& ctx,
+                                                       double time,
+                                                       ViewIdx view) const
+    {
+        return getSceneInputContext(inputNb, ctx, time, view);
+    }
+
+    /**
+     * @brief The context input inputNb evaluates on when this node evaluates on ctx, with the id
+     * evaluateScene() gives it, so that a caller outside an evaluation finds what that evaluation
+     * stored for the input. Its reach is ctx's when the input shares ctx's, else null.
+     **/
+    SceneEvaluationContext getEvaluatedSceneInputContext(int inputNb,
+                                                         const SceneEvaluationContext& ctx,
+                                                         double time,
+                                                         ViewIdx view) const;
+
+    /**
+     * @brief Whether evaluateScene() at time and view passes a scene through instead of rendering
+     * one, as isIdentity_public() tells it: *identityInputNb, *identityTime and *identityView are
+     * then what it evaluates instead, on the same context. False when it cannot tell.
+     **/
+    bool getSceneIdentity(double time,
+                          ViewIdx view,
+                          double* identityTime,
+                          ViewIdx* identityView,
+                          int* identityInputNb) const;
+
+    /**
+     * @brief Called by the owner of a context id when it stops evaluating with it: the ids every
+     * node gave its inputs for it, and those mapped from them in turn, are forgotten.
+     **/
+    static void retireSceneContextId(U64 id);
+
+private:
+    /**
+     * @brief The id evaluateScene() gives input inputNb when it maps ctxId's context onto another
+     * load set. A miss makes a new id, kept for later calls only with registerMiss.
+     **/
+    U64 getSceneInputContextId(U64 ctxId,
+                               int inputNb,
+                               bool registerMiss) const;
+
+    // Forgets the ids this node gave its inputs, on its destruction.
+    void retireSceneInputContextIds();
+
+public:
 protected:
 /**
  * @brief Can be overloaded to indicates whether the effect is an identity, i.e it doesn't produce
@@ -2052,6 +2181,37 @@ public:
     /*@brief The derived class should query this to abort any long process
        in the engine function.*/
     bool aborted() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The render state aborted() decides from on this thread: the AbortableThread's, else
+     * this effect's frame args, else what an InheritedAbortScope lent the thread. False when
+     * none of those exists.
+     **/
+    bool getAbortState(bool* isRenderResponseToUserInteraction,
+                       AbortableRenderInfoPtr* abortInfo,
+                       EffectInstancePtr* treeRoot) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Lends a pool thread the abort state of the render it works for, read with
+     * getAbortState() on the thread running that render. A pool thread is no AbortableThread
+     * and the effects it evaluates have no frame args of that render on it, so without this
+     * aborted() there is false until the work returns, however long it runs.
+     **/
+    class InheritedAbortScope {
+    public:
+        InheritedAbortScope(bool isRenderResponseToUserInteraction,
+                            const AbortableRenderInfoPtr& abortInfo,
+                            const EffectInstancePtr& treeRoot);
+        ~InheritedAbortScope();
+
+        InheritedAbortScope(const InheritedAbortScope&) = delete;
+        InheritedAbortScope& operator=(const InheritedAbortScope&) = delete;
+
+    private:
+        bool _previousUserInteraction;
+        AbortableRenderInfoPtr _previousAbortInfo;
+        EffectInstancePtr _previousTreeRoot;
+    };
 
     /**
      * @brief When the render running on this thread can be aborted and a newer request has
@@ -2463,7 +2623,7 @@ public:
      * scheduler the requests are planned by an incremental request pass, rendered as tasks in parallel under the
      * frame's budget, and continuation runs on the thread that then renders the effect, where it and the render
      * read the requested outputs with pullRenderContinuationRequest() as store hits. A request for an output the
-     * frame already holds over the region is served from it without a task. Under the legacy scheduler, on a frame
+     * frame already holds over the region is served from it without a task. On a frame
      * the task graph does not take, and for an effect pulled unplanned, the requests are rendered one after the
      * other on the probing thread, then continuation runs inline.
      *
@@ -2481,9 +2641,21 @@ public:
 
     /**
      * @brief Whether getRenderContinuation() may return true for some frame. GPU placement keeps such an effect on the
-     * CPU, since only CPU tasks are probed and the answer depends on pixels placement cannot read.
+     * CPU unless supportsRenderContinuationOnGpu() says otherwise, since the answer depends on pixels placement cannot
+     * read.
      **/
     virtual bool offersRenderContinuation() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief Whether the effect's GPU path renders after its render continuation: GPU placement then puts it in a region
+     * holding none of the tasks it depends on, the scheduler probes it on the CPU before the region runs, and renderGpu() reads
+     * the outputs the probe requested from GpuRenderArgs::continuationInputs. The probe still reads its inputs on the
+     * CPU, so an input rendered on the GPU is downloaded for it.
+     **/
+    virtual bool supportsRenderContinuationOnGpu() const WARN_UNUSED_RETURN
     {
         return false;
     }
@@ -2656,6 +2828,15 @@ public:
     virtual bool refreshFileDependencies(const std::vector<std::string>& /*paths*/)
     {
         return false;
+    }
+
+    /**
+     * @brief Called after files one of the effect's file knobs names were reloaded and their stamps
+     * dropped, once its caches are purged: one that lists the files, such as their frame range,
+     * lists them again. Main thread only.
+     **/
+    virtual void onFilesReloaded()
+    {
     }
     virtual void clearLastRenderedImage();
 
@@ -2855,7 +3036,6 @@ public:
            In the event where the fullScaleImage is in the cache but we must resize it to render a portion unallocated yet and
            if the render is issues directly from getImage() we swap image in cache instead of taking the write lock of fullScaleImage
          */
-        ImagePtr cacheSwapImage;
         void* originalCachedImage;
 
         /**
@@ -2868,7 +3048,6 @@ public:
             , downscaleImage()
             , renderMappedImage()
             , tmpImage()
-            , cacheSwapImage()
             , originalCachedImage(0)
             , isAllocatedOnTheFly(false)
         {
@@ -2954,6 +3133,15 @@ public:
      * it, after the hashes of its inputs and with no node lock held.
      **/
     virtual void onNodeHashChanged(U64 hash);
+
+    /**
+     * @brief Called for an edit of this node or of any node upstream of it made while that node
+     * renders (Node::abortCooksStaleAfterEditDownstream()). Such an edit is queued until the
+     * renders reading the edited node end, so it moves no hash while they run and
+     * onNodeHashChanged() does not hear of it. An effect whose own cooks outlast edits aborts the
+     * ones the edit leaves stale. Called on the editing thread, possibly while cooks run. MT-safe.
+     **/
+    virtual void abortCooksStaleAfterEdit() { }
 
     /**
      * @brief Drops every output metadata result this effect cached, its inputs' included, with no
@@ -3707,10 +3895,6 @@ public:
         std::list<bool> canSetValue;
 #endif
 
-        ///Recursive because it may be set recursively in such situation:
-        ///knobChanged : set ParallelRenderArgs TLS for analysis
-        ///timelineGoTo calls getRenderviewerArgs on the MT which overrides this TLS
-        std::list<ParallelRenderArgsPtr> frameArgs;
         EffectInstance::RenderArgs currentRenderArgs;
 
         std::vector<std::string> userLayerStrings;
@@ -3736,7 +3920,6 @@ public:
 #ifdef DEBUG
             , canSetValue()
 #endif
-            , frameArgs()
             , currentRenderArgs()
             , userLayerStrings()
             , resolvingLayersPassThrough(false)
@@ -3821,6 +4004,14 @@ protected:
                                                 double* passThroughTime,
                                                 int* passThroughView,
                                                 int* passThroughInput);
+
+    /**
+     * @brief Called from getComponentsNeededAndProduced() when its answer is incomplete for now:
+     * neither it nor the answers of the nodes downstream computed from it in the same call are
+     * cached. The node drops the cached answers (refreshMetadataSideEffects()) once the complete
+     * one is available, so that the readers given the incomplete one ask again.
+     **/
+    void markComponentsProvisional();
 
     /**
      * @brief Whether a non-multiplanar effect reads input inputNb in layers its own selectors

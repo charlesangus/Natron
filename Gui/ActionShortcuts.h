@@ -30,8 +30,9 @@
  * @brief In this file all Natron's actions that can have their shortcut edited should be listed.
  **/
 
-#include <map>
 #include <list>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "Global/Macros.h"
@@ -318,6 +319,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionHideOverlays "hideOverlays"
 #define kShortcutDescActionHideOverlays "Show/Hide Overlays"
 
+#define kShortcutIDActionMapSiblingOverlays "mapSiblingOverlays"
+#define kShortcutDescActionMapSiblingOverlays "Map Sibling Overlays"
+
 #define kShortcutIDActionHidePlayer "hidePlayer"
 #define kShortcutDescActionHidePlayer "Show/Hide Player"
 
@@ -451,6 +455,60 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DCreateFromSelection "createNodeFromSelection"
 #define kShortcutDescActionViewer3DCreateFromSelection "Create Node from Selection"
+
+#define kShortcutIDActionViewer3DDrawPassThrough "drawStatePassThrough"
+#define kShortcutDescActionViewer3DDrawPassThrough "Draw Pass Through"
+
+#define kShortcutIDActionViewer3DDrawGeometry "drawStateGeometry"
+#define kShortcutDescActionViewer3DDrawGeometry "Draw Geometry"
+
+#define kShortcutIDActionViewer3DDrawLoadAndDraw "drawStateLoadAndDraw"
+#define kShortcutDescActionViewer3DDrawLoadAndDraw "Load + Draw"
+
+#define kShortcutIDActionViewer3DDrawParentBBox "drawStateParentBBox"
+#define kShortcutDescActionViewer3DDrawParentBBox "BBox Parent"
+
+#define kShortcutIDActionViewer3DPickwalkParent "pickwalkParent"
+#define kShortcutDescActionViewer3DPickwalkParent "Pickwalk Parent"
+
+#define kShortcutIDActionViewer3DPickwalkChild "pickwalkChild"
+#define kShortcutDescActionViewer3DPickwalkChild "Pickwalk Child"
+
+#define kShortcutIDActionViewer3DPickwalkPrevSibling "pickwalkPrevSibling"
+#define kShortcutDescActionViewer3DPickwalkPrevSibling "Pickwalk Previous Sibling"
+
+#define kShortcutIDActionViewer3DPickwalkNextSibling "pickwalkNextSibling"
+#define kShortcutDescActionViewer3DPickwalkNextSibling "Pickwalk Next Sibling"
+
+#define kShortcutIDActionViewer3DPickObjects "geoPickObjects"
+#define kShortcutDescActionViewer3DPickObjects "Pick Objects"
+
+#define kShortcutIDActionViewer3DPickPoints "geoPickPoints"
+#define kShortcutDescActionViewer3DPickPoints "Pick Points"
+
+#define kShortcutIDActionViewer3DPickEdges "geoPickEdges"
+#define kShortcutDescActionViewer3DPickEdges "Pick Edges"
+
+#define kShortcutIDActionViewer3DPickPrimitives "geoPickPrimitives"
+#define kShortcutDescActionViewer3DPickPrimitives "Pick Primitives"
+
+#define kShortcutIDActionViewer3DGrowSelection "geoGrowSelection"
+#define kShortcutDescActionViewer3DGrowSelection "Grow Selection"
+
+#define kShortcutIDActionViewer3DShrinkSelection "geoShrinkSelection"
+#define kShortcutDescActionViewer3DShrinkSelection "Shrink Selection"
+
+#define kShortcutIDActionViewer3DConvertToPoints "geoConvertToPoints"
+#define kShortcutDescActionViewer3DConvertToPoints "Convert to Points"
+
+#define kShortcutIDActionViewer3DConvertToEdges "geoConvertToEdges"
+#define kShortcutDescActionViewer3DConvertToEdges "Convert to Edges"
+
+#define kShortcutIDActionViewer3DConvertToPrimitives "geoConvertToPrimitives"
+#define kShortcutDescActionViewer3DConvertToPrimitives "Convert to Primitives"
+
+#define kShortcutIDActionViewer3DReselect "geoReselect"
+#define kShortcutDescActionViewer3DReselect "Reselect for Current Node"
 
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
@@ -1091,6 +1149,29 @@ struct Viewer3DKeyBinding {
 
 // The 3D viewer's key actions with their default bindings, in the Shortcut Editor's order.
 const std::vector<Viewer3DKeyBinding>& getViewer3DDefaultKeyBindings();
+
+/**
+ * @brief A scene graph panel command, an action of its toolbar in one scope, as a key action of
+ * the 3D viewer group. None is bound by default. action is "load", "unload", a draw state name
+ * (sceneDrawStateName()) or "clearBelow"; scope is "selected", "below", "assembly", "component" or
+ * "subcomponent", as SceneViewport::loadRows() takes it. Below has no Unload or Clear Below.
+ **/
+struct SceneGraphBulkKeyBinding {
+    std::string actionID;
+    std::string description;
+    std::string action;
+    std::string scope;
+};
+
+// In the Shortcut Editor's order.
+const std::vector<SceneGraphBulkKeyBinding>& getSceneGraphBulkKeyBindings();
+
+/**
+ * @brief The scene graph panel's Unfold All Below, Unfold To <kind> for the built-in kinds and
+ * Fold All Below, as key actions of the 3D viewer group with the row menu entries' object names
+ * as IDs; none is bound by default. action is "unfold" or "fold"; scope is "below" or a kind.
+ **/
+const std::vector<SceneGraphBulkKeyBinding>& getSceneGraphFoldKeyBindings();
 
 // Writes an action's bindings into settings, which must be inside the action's group.
 void writeShortcutSettings(QSettings& settings, const QString& actionID, const BoundAction& action);

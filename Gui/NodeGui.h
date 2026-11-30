@@ -193,6 +193,35 @@ private:
     std::vector<QPainterPath> _partsWithoutText;
 };
 
+class NodeGuiMessageBadge
+    : public QGraphicsItem {
+public:
+    NodeGuiMessageBadge(NodeGraph* graph,
+                        QGraphicsItem* parent,
+                        double diameter);
+
+    virtual ~NodeGuiMessageBadge();
+
+    void setSeverity(bool isError, const QColor& fill);
+
+    void setCenter(const QPointF& center);
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL;
+    virtual QPainterPath shape() const OVERRIDE FINAL;
+    virtual void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) OVERRIDE FINAL;
+
+private:
+    void refreshShapes();
+
+    NodeGraph* _graph;
+    double _diameter;
+    bool _isError;
+    QColor _fill;
+    QPointF _center;
+    QPainterPath _outline;
+    QPainterPath _mark;
+};
+
 /**
  * @brief The two diagonals drawn over a disabled node, as one scene item.
  **/
@@ -278,16 +307,12 @@ public:
     void initialize(NodeGraph* dag,
                     const NodePtr & internalNode);
 
-    // Creates the panel if needed, or finishes a buildDeferredPanel() build, so might be expensive.
+    // Creates the panel if needed, so might be expensive.
     void ensurePanelCreated(bool minimized = false, bool hideUnmodified = false);
 
-    // NodeGraph::schedulePanelBuild()'s build: skipped once the node is deleted or undone. The panel is
-    // filled over several passes of the event loop.
+    // NodeGraph::schedulePanelBuild()'s build: skipped once the node is deleted or undone. The panel
+    // is built hidden in one pass and docked once complete.
     void buildDeferredPanel();
-
-    // Throws away a buildDeferredPanel() panel whose knob GUIs are still being built, leaving the node
-    // with no panel; returns whether it did.
-    bool dropUnbuiltPanel();
 
     virtual void destroyGui() OVERRIDE FINAL;
 
@@ -343,6 +368,12 @@ public:
        hit-testing use this so they reach past the border rather than stopping at the node
        it wraps.*/
     QRectF outlineBoundingRect() const;
+
+    /*The message caption hangs below the body, outside boundingRect(), so that edges keep
+       attaching to the body; collision, placement and selection go through these instead.*/
+    QRectF withMessageCaption(const QRectF& localRect) const;
+    QRectF sceneFootprint() const;
+    double messageCaptionDrop() const;
 
     /*this function does the painting, using QPainter, you can overload it to change the aspect of
        the node.*/
@@ -788,15 +819,14 @@ Q_SIGNALS:
 protected:
 
     virtual void createGui();
-    // An open panel is added to the properties bin only if dock is set.
-    virtual NodeSettingsPanel* createPanel(QVBoxLayout* container, const NodeGuiPtr& thisAsShared, bool dock);
+    // The panel is created hidden and outside the properties bin; buildPanel() docks an open one.
+    virtual NodeSettingsPanel* createPanel(QVBoxLayout* container, const NodeGuiPtr& thisAsShared);
 
 private:
-    void startPanelBuild(bool incremental);
-    void dockPendingPanel();
+    void buildPanel(bool reselect);
     void connectSettingsPanel();
-    void schedulePanelTail();
-    void runPanelTail(bool all);
+    void runPanelViewerStep();
+    void showViewerInterfaceIfPanelShown();
 
 protected:
     virtual bool canMakePreview()
@@ -875,6 +905,8 @@ private:
 
     void refreshUserColorBorderGeometry();
 
+    void refreshMessageGeometry(const QRectF& bbox);
+
     void refreshNameItemTextColor();
 
     void refreshPanelColorIndicator();
@@ -924,7 +956,10 @@ private:
     mutable QMutex _previewDataMutex;
     std::vector<unsigned int> _previewData;
     int _previewW, _previewH;
-    QGraphicsSimpleTextItem* _persistentMessage;
+    NodeGuiMessageBadge* _messageBadge;
+    QGraphicsRectItem* _messageBorder;
+    QGraphicsSimpleTextItem* _messageCaption;
+    QString _messageCaptionLine;
     NodeGraphRectItem* _stateIndicator;
     bool _stateIndicatorSelected; //< the selection refreshStateIndicator() last showed
     // Whether the node executed on each device since the refresh before the last one, as refreshRenderingIndicator()
@@ -957,12 +992,8 @@ private:
 
     //True when the settings panel has been  created
     bool _panelCreated;
-    // Set from the creation of the panel until it has been added to the viewer and the editors.
-    bool _panelTailPending = false;
-    bool _panelDockPending = false;
-    bool _panelTailRunning = false;
-    int _panelTailStep = 0;
-    bool _panelTailReselect = false;
+    // Set from the panel's build until its viewer interface, installed after the panel's first frame, is.
+    bool _panelViewerStepPending = false;
     mutable QMutex _currentColorMutex; //< protects _currentColor, _hasUserColor and _userColor
     QColor _currentColor; //< accessed by the serialization thread
     bool _hasUserColor;

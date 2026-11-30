@@ -29,6 +29,8 @@
 #include <cmath>
 #include <utility>
 
+#include "Engine/Nodes/Filter/LensTable.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -402,6 +404,298 @@ shapeWeights(const ShapeTest& test,
 
     return true;
 } // shapeWeights
+
+// The aperture's grating, scratches and dust as a transmission over the shape's circumscribed
+// circle, the unit disc: size x size samples over [-1, 1], y up. Empty when it has none.
+struct ApertureExtras {
+    Optics::ApertureFrame frame;
+    std::vector<float> transmission;
+
+    bool active() const
+    {
+        return !transmission.empty();
+    }
+
+    double at(double qx,
+              double qy) const
+    {
+        return Optics::sampleApertureAtStop(transmission.data(), frame, std::min(1., std::max(-1., qx)), std::min(1., std::max(-1., qy)));
+    }
+};
+
+// Below this share of a sample the disc the extras are drawn in covers, the extras read as clear.
+const float kApertureCoverFloor = 1e-3f;
+
+ApertureExtras
+makeApertureExtras(const BokehShapeParams& shape,
+                   int size)
+{
+    ApertureExtras extras;
+
+    if (!BokehKernel::hasApertureExtras(shape)) {
+        return extras;
+    }
+    // The model's own shape, a disc of the iris's circumscribed circle, is divided out again, so
+    // that only the iris's edge antialiases the kernel's.
+    Optics::ApertureParams p = shape.aperture;
+    p.sizeX = 1.;
+    p.sizeY = 1.;
+    p.roundness = 1.;
+    p.softness = 0.;
+    p.rotation = 0.;
+    p.imageStrength = 0.;
+    Optics::ApertureParams clear = p;
+    clear.gratingStrength = 0.;
+    clear.scratchesStrength = 0.;
+    clear.dustStrength = 0.;
+    extras.frame.width = size;
+    extras.frame.height = size;
+    const std::size_t n = (std::size_t)size * size;
+    std::vector<float> masked(n, 0.f);
+    std::vector<float> open(n, 0.f);
+    const Optics::ApertureImage noImage;
+    if (!Optics::rasteriseApertureRows(Optics::buildApertureTables(p, extras.frame, 0, 0), noImage, 0, size, masked.data(), (std::size_t)size)
+        || !Optics::rasteriseApertureRows(Optics::buildApertureTables(clear, extras.frame, 0, 0), noImage, 0, size, open.data(), (std::size_t)size)) {
+        return extras;
+    }
+    extras.transmission.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        extras.transmission[i] = (open[i] > kApertureCoverFloor) ? std::min(1.f, std::max(0.f, masked[i] / open[i])) : 1.f;
+    }
+
+    return extras;
+}
+
+// The extras sampled at the resolution of a kernel of halo hx x hy, or finer.
+int
+apertureExtrasSize(int hx,
+                   int hy)
+{
+    return std::max(64, 2 * std::max(hx, hy) + 2);
+}
+
+// Scales weights, w x h from (-hx, -hy), by the extras at toQ(dx, dy); false, leaving them as they
+// were, when nothing would be left.
+template <typename ToQ>
+bool
+applyApertureExtras(const ApertureExtras& extras,
+                    int hx,
+                    int hy,
+                    ToQ toQ,
+                    std::vector<float>* weights)
+{
+    const int w = 2 * hx + 1;
+    std::vector<float> scaled(*weights);
+    double sum = 0.;
+
+    for (int dy = -hy; dy <= hy; ++dy) {
+        for (int dx = -hx; dx <= hx; ++dx) {
+            float& v = scaled[(std::size_t)(dy + hy) * w + (dx + hx)];
+            if (v == 0.f) {
+                continue;
+            }
+            double qx;
+            double qy;
+            toQ(dx, dy, &qx, &qy);
+            v = (float)(v * extras.at(qx, qy));
+            sum += v;
+        }
+    }
+    if (!(sum > 0.)) {
+        return false;
+    }
+    weights->swap(scaled);
+
+    return true;
+}
+
+// Near a line focus (astigmatism) a traced kernel is a long thin line; thinner than this, in pixels,
+// it would fall between the sample points, and pixels a little nearer the line focus would vanish
+// next to neighbours drawn at full length.
+const double kTracedMinThickness = 0.33;
+
+// A traced kernel in the iris's coordinates q, image-aligned with the iris's circumscribed circle of
+// radius 1: q is inv applied to a pixel offset less (offX, offY), inv row by row.
+struct TracedShape {
+    double inv[4] = { 1., 0., 0., 1. };
+    double offX = 0.;
+    double offY = 0.;
+    int nClip = 0;
+    double clipX[4] = { 0., 0., 0., 0. };
+    double clipY[4] = { 0., 0., 0., 0. };
+    double clipR[4] = { 0., 0., 0., 0. };
+    // The clip discs' feather width, in q.
+    double soft = 0.;
+    double character = 1.;
+    int nRings = 0;
+    const double* ringScale = nullptr;
+    const double* ringWeight = nullptr;
+
+    // The profile at fraction s of the iris's boundary: the lens's nested rings, blended with the
+    // flat ideal lens by the character.
+    double density(double s) const
+    {
+        double d = 0.;
+        for (int i = 0; i < nRings; ++i) {
+            if (s <= ringScale[i]) {
+                d += ringWeight[i];
+            }
+        }
+
+        return character * std::max(0., d) + (1. - character);
+    }
+
+    // Whether a ring's edge lies strictly between s0 and s1; the outermost, at the iris's own
+    // boundary, is the iris's edge.
+    bool ringEdgeWithin(double s0,
+                        double s1) const
+    {
+        for (int i = 0; i < nRings; ++i) {
+            if ((ringWeight[i] != 0.) && (ringScale[i] < 1.) && (ringScale[i] > s0) && (ringScale[i] < s1)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    double clipValue(int i,
+                     double qx,
+                     double qy) const
+    {
+        const double dx = qx - clipX[i];
+        const double dy = qy - clipY[i];
+        const double d2 = dx * dx + dy * dy;
+        if (soft <= 0.) {
+            return (d2 <= clipR[i] * clipR[i]) ? 1. : 0.;
+        }
+
+        return std::min(1., std::max(0., 0.5 + (clipR[i] - std::sqrt(d2)) / soft));
+    }
+};
+
+// The traced kernel's weights, unnormalised, as shapeWeights() gives a procedural one; false when
+// they sum to 0. Pixels whose footprint crosses no edge of the iris, a clip disc, a ring or the
+// texture take their centre's value.
+bool
+tracedWeights(const ShapeTest& test,
+              const TracedShape& k,
+              bool clips,
+              const Texture& tex,
+              int hx,
+              int hy,
+              std::vector<float>* out)
+{
+    const int w = 2 * hx + 1;
+    const int h = 2 * hy + 1;
+    std::vector<float>& weights = *out;
+    weights.assign((std::size_t)w * h, 0.f);
+    std::vector<double> gaussWeights;
+    if (tex.gaussian) {
+        gaussWeights.assign((std::size_t)w * h, 0.);
+    }
+    // How far from its centre, in q, a pixel reaches; the fraction of the boundary changes by at
+    // most 1 / inner per unit of q.
+    const double reach = 0.5 * (std::hypot(k.inv[0], k.inv[2]) + std::hypot(k.inv[1], k.inv[3]));
+    const double sReach = reach / std::max(1e-6, test.inner);
+    const int nClip = clips ? k.nClip : 0;
+    const double half = 0.5 * k.soft;
+    double sum = 0.;
+    double gaussSum = 0.;
+
+    for (int dy = -hy; dy <= hy; ++dy) {
+        for (int dx = -hx; dx <= hx; ++dx) {
+            const double px = dx - k.offX;
+            const double py = dy - k.offY;
+            const double qx = k.inv[0] * px + k.inv[1] * py;
+            const double qy = k.inv[2] * px + k.inv[3] * py;
+            const double rho = std::sqrt(qx * qx + qy * qy);
+            if (rho - reach >= 1.) {
+                continue;
+            }
+            const double s = shapeRadius(test, qx, qy);
+            const double s0 = std::max(0., s - sReach);
+            const double s1 = s + sReach;
+            if (s0 >= 1.) {
+                continue;
+            }
+            bool smooth = (s1 <= 1.) && !k.ringEdgeWithin(s0, s1) && !tex.changesWithin(std::max(0., rho - reach), rho + reach, s0, s1);
+            bool empty = false;
+            for (int i = 0; i < nClip; ++i) {
+                const double d = std::hypot(qx - k.clipX[i], qy - k.clipY[i]);
+                const double lo = d - reach;
+                const double hi = d + reach;
+                if (lo >= k.clipR[i] + half) {
+                    empty = true;
+                    break;
+                }
+                const auto straddles = [lo, hi](double e) {
+                    return (lo < e) && (hi > e);
+                };
+                if (straddles(k.clipR[i] + half) || ((half > 0.) && straddles(k.clipR[i] - half))) {
+                    smooth = false;
+                }
+            }
+            if (empty) {
+                continue;
+            }
+            const std::size_t index = (std::size_t)(dy + hy) * w + (dx + hx);
+            if (smooth) {
+                double v = k.density(s) * (tex.active ? tex.value(rho, s) : 1.);
+                for (int i = 0; i < nClip; ++i) {
+                    v *= k.clipValue(i, qx, qy);
+                }
+                weights[index] = (float)v;
+                sum += weights[index];
+                if (tex.gaussian) {
+                    gaussWeights[index] = v * tex.gauss(rho);
+                    gaussSum += gaussWeights[index];
+                }
+                continue;
+            }
+            double acc = 0.;
+            double gaussAcc = 0.;
+            for (int j = 0; j < kEdgeSamples; ++j) {
+                const double sy = py + ((j + 0.5) / kEdgeSamples - 0.5);
+                for (int i = 0; i < kEdgeSamples; ++i) {
+                    const double sx = px + ((i + 0.5) / kEdgeSamples - 0.5);
+                    const double ux = k.inv[0] * sx + k.inv[1] * sy;
+                    const double uy = k.inv[2] * sx + k.inv[3] * sy;
+                    if (!test.inside(ux, uy)) {
+                        continue;
+                    }
+                    const double r = std::sqrt(ux * ux + uy * uy);
+                    const double f = shapeRadius(test, ux, uy);
+                    double v = k.density(f) * (tex.active ? tex.value(r, f) : 1.);
+                    for (int c = 0; (c < nClip) && (v > 0.); ++c) {
+                        v *= k.clipValue(c, ux, uy);
+                    }
+                    acc += v;
+                    if (tex.gaussian) {
+                        gaussAcc += v * tex.gauss(r);
+                    }
+                }
+            }
+            const double samples = (double)(kEdgeSamples * kEdgeSamples);
+            weights[index] = (float)(acc / samples);
+            sum += weights[index];
+            if (tex.gaussian) {
+                gaussWeights[index] = gaussAcc / samples;
+                gaussSum += gaussWeights[index];
+            }
+        }
+    }
+    if (!(sum > 0.)) {
+        return false;
+    }
+    if (tex.gaussian && (gaussSum > 0.)) {
+        for (std::size_t i = 0; i < weights.size(); ++i) {
+            weights[i] = (float)(tex.discMix * weights[i] / sum + (1. - tex.discMix) * gaussWeights[i] / gaussSum);
+        }
+    }
+
+    return true;
+} // tracedWeights
 } // anonymous namespace
 
 BokehKernel::BokehKernel()
@@ -506,6 +800,14 @@ BokehKernel::shaped(const BokehShapeParams& shape,
     if (!filled) {
         return BokehKernel();
     }
+    const ApertureExtras extras = makeApertureExtras(shape, apertureExtrasSize(hx, hy));
+    if (extras.active()) {
+        const auto toQ = [rx, ry](int dx, int dy, double* qx, double* qy) {
+            *qx = dx / rx;
+            *qy = dy / ry;
+        };
+        applyApertureExtras(extras, hx, hy, toQ, &weights);
+    }
     BokehKernel kernel(hx, hy, std::move(weights));
     if (!kernel.normalise()) {
         return BokehKernel();
@@ -522,7 +824,18 @@ BokehKernel::isTextured(const BokehShapeParams& shape)
     }
     const Texture tex = makeTexture(shape);
 
-    return tex.active || tex.gaussian;
+    return tex.active || tex.gaussian || hasApertureExtras(shape);
+}
+
+bool
+BokehKernel::hasApertureExtras(const BokehShapeParams& shape)
+{
+    if (shape.shape == BokehShape::Image) {
+        return false;
+    }
+    const Optics::ApertureParams& a = shape.aperture;
+
+    return (a.gratingStrength > 0.) || (a.scratchesStrength > 0.) || (a.dustStrength > 0.);
 }
 
 BokehKernel
@@ -560,6 +873,163 @@ BokehKernel::quantised(int levels) const
 
     return kernel;
 }
+
+BokehKernel
+BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
+                        double radiusX,
+                        double radiusY,
+                        const BokehShapeParams& iris,
+                        const BokehTracedParams& traced)
+{
+    BokehShapeParams plain = iris;
+    plain.clip = BokehClip();
+    plain.sphericalAberration = 0.;
+    const double ch = clamp01(traced.character, 1.);
+    if (ch <= 0.) {
+        return gatherKernel(plain, radiusX, radiusY);
+    }
+    if (!std::isfinite(radiusX) || !std::isfinite(radiusY)) {
+        return BokehKernel();
+    }
+    const double rx = std::min(kMaxRadius, std::abs(radiusX));
+    const double ry = std::min(kMaxRadius, std::abs(radiusY));
+
+    double c = 1.;
+    double s = 0.;
+    const double field = std::hypot(finiteOr(traced.fieldX, 0.), finiteOr(traced.fieldY, 0.));
+    if (field > 1e-9) {
+        c = traced.fieldX / field;
+        s = traced.fieldY / field;
+    }
+    // The lens's map relative to the ideal lens, whose stop image is the iris as drawn; the stop's
+    // inversion through focus is folded into the sign of the rims' side, o.
+    double l[4];
+    for (int i = 0; i < 4; ++i) {
+        const double ideal = ((i == 0) || (i == 3)) ? 1. : 0.;
+        l[i] = (1. - ch) * ideal - ch * finiteOr(lens.a[i], -ideal);
+    }
+    // R l R^T, from the field's frame (x towards the frame edge) to the image's.
+    const double t0 = c * l[0] - s * l[2];
+    const double t1 = c * l[1] - s * l[3];
+    const double t2 = s * l[0] + c * l[2];
+    const double t3 = s * l[1] + c * l[3];
+    double p[4] = {
+        rx * (t0 * c - t1 * s),
+        rx * (t0 * s + t1 * c),
+        ry * (t2 * c - t3 * s),
+        ry * (t2 * s + t3 * c),
+    };
+
+    // The map's singular values, from the eigenvalues of p p^T.
+    const double e00 = p[0] * p[0] + p[1] * p[1];
+    const double e01 = p[0] * p[2] + p[1] * p[3];
+    const double e11 = p[2] * p[2] + p[3] * p[3];
+    const double mean = 0.5 * (e00 + e11);
+    const double spread = std::hypot(0.5 * (e00 - e11), e01);
+    const double sMax = std::sqrt(std::max(0., mean + spread));
+    const double sMin = std::sqrt(std::max(0., mean - spread));
+    if (!(sMax >= 0.5)) {
+        return BokehKernel();
+    }
+    if (sMin < kTracedMinThickness) {
+        // The left singular vector of the thin axis, then its right one; for a map flattened to a
+        // line that is any direction across the long one.
+        double ux = -e01;
+        double uy = e00 - (mean + spread);
+        if (std::hypot(ux, uy) < 1e-12 * std::max(1., e00)) {
+            ux = e11 - (mean + spread);
+            uy = -e01;
+        }
+        if (std::hypot(ux, uy) < 1e-12 * std::max(1., e11)) {
+            ux = 0.;
+            uy = 1.;
+        }
+        // (ux, uy) is the long axis's; the thin one is across it.
+        const double ul = std::hypot(ux, uy);
+        const double ax = -uy / ul;
+        const double ay = ux / ul;
+        double vx = p[0] * ax + p[2] * ay;
+        double vy = p[1] * ax + p[3] * ay;
+        if (sMin > 1e-9) {
+            vx /= sMin;
+            vy /= sMin;
+        } else {
+            const double lx = p[0] * ux + p[2] * uy;
+            const double ly = p[1] * ux + p[3] * uy;
+            const double ll = std::max(1e-300, std::hypot(lx, ly));
+            vx = -ly / ll;
+            vy = lx / ll;
+        }
+        const double add = kTracedMinThickness - sMin;
+        p[0] += add * ax * vx;
+        p[1] += add * ax * vy;
+        p[2] += add * ay * vx;
+        p[3] += add * ay * vy;
+    }
+    const double det = p[0] * p[3] - p[1] * p[2];
+    if (!(std::abs(det) > 0.) || !std::isfinite(det)) {
+        return BokehKernel();
+    }
+
+    TracedShape k;
+    k.inv[0] = p[3] / det;
+    k.inv[1] = -p[1] / det;
+    k.inv[2] = -p[2] / det;
+    k.inv[3] = p[0] / det;
+    const double o = traced.beyondFocus ? -1. : 1.;
+    const double shift = (traced.beyondFocus ? 1. : -1.) * ch * finiteOr(lens.shift, 0.);
+    k.offX = rx * shift * c;
+    k.offY = ry * shift * s;
+    k.character = ch;
+    k.soft = std::max(0., finiteOr(traced.clipSoftness, 0.));
+    for (int i = 0; i < std::min(4, std::max(0, lens.nClip)); ++i) {
+        if (!std::isfinite(lens.clipX[i]) || !std::isfinite(lens.clipR[i]) || !(lens.clipR[i] > 0.)) {
+            continue;
+        }
+        const double along = o * lens.clipX[i] / ch;
+        k.clipX[k.nClip] = along * c;
+        k.clipY[k.nClip] = along * s;
+        k.clipR[k.nClip] = lens.clipR[i] / ch;
+        ++k.nClip;
+    }
+    if ((lens.nRings > 0) && lens.ringScale && lens.ringWeight) {
+        k.nRings = lens.nRings;
+        k.ringScale = lens.ringScale;
+        k.ringWeight = lens.ringWeight;
+    }
+
+    const int hx = extent(std::hypot(p[0], p[1]) + std::abs(k.offX));
+    const int hy = extent(std::hypot(p[2], p[3]) + std::abs(k.offY));
+    const ShapeTest test = makeShapeTest(plain);
+    const Texture tex = makeTexture(plain);
+    std::vector<float> weights;
+    bool filled = tracedWeights(test, k, true, tex, hx, hy, &weights);
+    if (!filled && (k.nClip > 0)) {
+        filled = tracedWeights(test, k, false, tex, hx, hy, &weights);
+    }
+    if (!filled && (tex.active || tex.gaussian)) {
+        filled = tracedWeights(test, k, false, Texture(), hx, hy, &weights);
+    }
+    if (!filled) {
+        return BokehKernel();
+    }
+    const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
+    if (extras.active()) {
+        const auto toQ = [&k](int dx, int dy, double* qx, double* qy) {
+            const double px = dx - k.offX;
+            const double py = dy - k.offY;
+            *qx = k.inv[0] * px + k.inv[1] * py;
+            *qy = k.inv[2] * px + k.inv[3] * py;
+        };
+        applyApertureExtras(extras, hx, hy, toQ, &weights);
+    }
+    BokehKernel kernel(hx, hy, std::move(weights));
+    if (!kernel.normalise()) {
+        return BokehKernel();
+    }
+
+    return kernel.quantised(kTextureLevels);
+} // BokehKernel::fromTraced
 
 BokehKernel
 BokehKernel::fromImage(const float* values,

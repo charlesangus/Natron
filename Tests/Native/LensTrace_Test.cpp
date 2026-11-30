@@ -23,22 +23,27 @@
 // ***** END PYTHON BLOCK *****
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 
 using namespace Natron::Optics;
+using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensTable;
+using Natron::LensTrace::LensTableCache;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::TracedKernel;
 
@@ -354,4 +359,136 @@ TEST(LensTrace, ACancelledBuildReturnsNoTable)
     std::string error;
     EXPECT_EQ(LensTable::build(classic("dgauss50"), catalogue(), LensTableParams(), &error, [] { return true; }), nullptr);
     EXPECT_EQ(std::string("cancelled"), error);
+}
+
+TEST(LensTrace, WideOpenAtTheCornerADoubleGaussIsCutByARim)
+{
+    LensTableParams p;
+    p.fNumber = 2.;
+    p.colour = false;
+    const std::shared_ptr<const LensTable> table = build(classic("dgauss50"), p);
+    ASSERT_NE(table, nullptr);
+    for (const double u : { -1., 1. }) {
+        KernelLookup k;
+        table->lookup(u, 0.85, 1, &k);
+        ASSERT_GT(k.nClip, 0) << u;
+        // The share of the stop the rims cut away.
+        const int n = 200;
+        int inStop = 0, kept = 0;
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const double x = -1. + 2. * (i + 0.5) / n, y = -1. + 2. * (j + 0.5) / n;
+                if (x * x + y * y > 1.) {
+                    continue;
+                }
+                ++inStop;
+                bool inside = true;
+                for (int c = 0; c < k.nClip; ++c) {
+                    inside = inside && ((x - k.clipX[c]) * (x - k.clipX[c]) + y * y <= k.clipR[c] * k.clipR[c]);
+                }
+                kept += inside;
+            }
+        }
+        EXPECT_LT((double)kept / inStop, 0.9) << u;
+        EXPECT_LT(k.energy, 0.9) << u;
+    }
+}
+
+TEST(LensTrace, TheCacheTracesEachTableOnce)
+{
+    LensTableCache cache(4);
+    const Prescription lens = classic("dgauss50");
+    LensTableParams p;
+    p.colour = false;
+    std::string error;
+    const std::shared_ptr<const LensTable> a = cache.get(lens, catalogue(), p, &error);
+    ASSERT_NE(a, nullptr) << error;
+    EXPECT_EQ(cache.get(lens, catalogue(), p, &error), a);
+    EXPECT_EQ(cache.buildCount(), 1);
+
+    LensTableParams stopped = p;
+    stopped.fNumber = 5.6;
+    const std::shared_ptr<const LensTable> b = cache.get(lens, catalogue(), stopped, &error);
+    ASSERT_NE(b, nullptr) << error;
+    EXPECT_NE(b, a);
+    EXPECT_EQ(cache.buildCount(), 2);
+    EXPECT_EQ(cache.get(lens, catalogue(), p, &error), a);
+    EXPECT_EQ(cache.buildCount(), 2);
+}
+
+TEST(LensTrace, ConcurrentRequestsForOneTableTraceItOnce)
+{
+    LensTableCache cache;
+    const Prescription lens = classic("dgauss50");
+    LensTableParams p;
+    p.fNumber = 4.;
+    p.colour = false;
+    const int threads = 8;
+    std::vector<std::shared_ptr<const LensTable>> tables(threads);
+    std::atomic<int> ready { 0 };
+    std::vector<std::thread> workers;
+    for (int i = 0; i < threads; ++i) {
+        workers.emplace_back([&, i] {
+            ++ready;
+            while (ready.load() < threads) {
+                std::this_thread::yield();
+            }
+            std::string error;
+            tables[(size_t)i] = cache.get(lens, catalogue(), p, &error);
+        });
+    }
+    for (std::thread& w : workers) {
+        w.join();
+    }
+    EXPECT_EQ(cache.buildCount(), 1);
+    ASSERT_NE(tables[0], nullptr);
+    for (const std::shared_ptr<const LensTable>& t : tables) {
+        EXPECT_EQ(t, tables[0]);
+    }
+}
+
+TEST(LensTrace, TheCacheKeepsFailuresButNotCancelledBuilds)
+{
+    LensTableCache cache;
+    const Prescription lens = classic("dgauss50");
+    LensTableParams p;
+    p.colour = false;
+    std::string error;
+    EXPECT_EQ(cache.get(lens, catalogue(), p, &error, [] { return true; }), nullptr);
+    EXPECT_EQ(std::string("cancelled"), error);
+    EXPECT_NE(cache.get(lens, catalogue(), p, &error), nullptr) << error;
+    EXPECT_EQ(cache.buildCount(), 2);
+
+    Prescription stopless = lens;
+    for (Surface& s : stopless.surfaces) {
+        s.type = (s.type == SurfaceType::Stop) ? SurfaceType::Standard : s.type;
+    }
+    error.clear();
+    EXPECT_EQ(cache.get(stopless, catalogue(), p, &error), nullptr);
+    const std::string first = error;
+    EXPECT_FALSE(first.empty());
+    error.clear();
+    EXPECT_EQ(cache.get(stopless, catalogue(), p, &error), nullptr);
+    EXPECT_EQ(error, first);
+    EXPECT_EQ(cache.buildCount(), 3);
+}
+
+TEST(LensTrace, TheCacheReadsALensFileOnce)
+{
+    LensTableCache cache;
+    LensTableParams p;
+    p.colour = false;
+    std::string error;
+    const std::string triplet = NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx";
+    const std::shared_ptr<const LensTable> a = cache.getFile(triplet, catalogue(), p, &error);
+    ASSERT_NE(a, nullptr) << error;
+    EXPECT_EQ(cache.getFile(triplet, catalogue(), p, &error), a);
+    EXPECT_EQ(cache.buildCount(), 1);
+
+    error.clear();
+    EXPECT_EQ(cache.getFile(NATRON_TESTS_FIXTURES_DIR "/optics/bad-curvature.zmx", catalogue(), p, &error), nullptr);
+    EXPECT_NE(error.find("bad-curvature.zmx"), std::string::npos) << error;
+    error.clear();
+    EXPECT_EQ(cache.getFile(NATRON_TESTS_FIXTURES_DIR "/optics/no-such-lens.zmx", catalogue(), p, &error), nullptr);
+    EXPECT_FALSE(error.empty());
 }

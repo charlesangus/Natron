@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Optics/ApertureKnobs.h"
 #include "Engine/RectI.h"
 
 #define PLUGINID_NATRON_ZDEFOCUS "ZDefocus"
@@ -413,6 +414,7 @@ private:
     KnobDoubleWPtr _highlightGain;
     KnobChoiceWPtr _output;
     BokehKnobs _bokehKnobs;
+    Optics::ApertureKnobs _apertureKnobs;
 
     struct KernelCache;
     std::unique_ptr<KernelCache> _kernelCache;

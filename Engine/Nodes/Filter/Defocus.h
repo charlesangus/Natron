@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Optics/ApertureKnobs.h"
 #include "Engine/RectI.h"
 
 #define PLUGINID_NATRON_DEFOCUS "Defocus"
@@ -250,6 +251,7 @@ private:
     KnobDoubleWPtr _highlightGain;
 
     BokehKnobs _bokehKnobs;
+    Optics::ApertureKnobs _apertureKnobs;
 
     struct ShapeCache;
     std::unique_ptr<ShapeCache> _shapeCache;

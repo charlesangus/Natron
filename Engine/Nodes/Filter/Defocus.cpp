@@ -698,6 +698,16 @@ Defocus::initializeKnobs()
     page->addKnob(channelKnob);
     _kernelChannel = channelKnob;
 
+    // The node's own blades and rotation shape the iris; bokeh has no light position or aperture
+    // image.
+    Optics::ApertureKnobOptions apertureOptions;
+    apertureOptions.blades = false;
+    apertureOptions.rotation = false;
+    apertureOptions.shape = false;
+    apertureOptions.parallax = false;
+    apertureOptions.image = false;
+    _apertureKnobs = Optics::ApertureKnobs::create(this, page, "aperture", "Aperture", apertureOptions);
+
     _bokehKnobs.addLensKnobs(this, page);
 
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Threshold"));
@@ -743,6 +753,7 @@ Defocus::getParams(double time,
     params.shape.rotation = reader.value(_rotation);
     params.shape.roundness = reader.value(_roundness);
     _bokehKnobs.readTexture(reader, &params.shape);
+    params.shape.aperture = _apertureKnobs.params(reader);
     params.lens = _bokehKnobs.readLens(reader);
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));

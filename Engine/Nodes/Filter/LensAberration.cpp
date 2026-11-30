@@ -25,6 +25,7 @@
 
 #include "LensAberration.h"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <map>
@@ -46,6 +47,41 @@ uint64_t
 bitsOf(double value)
 {
     return std::bit_cast<uint64_t>(value);
+}
+
+// The aperture extras that shape a kernel, all 0 when there are none, as bokehApertureExtrasEqual()
+// tells them apart.
+std::array<uint64_t, 16>
+apertureBits(const BokehShapeParams& s)
+{
+    std::array<uint64_t, 16> bits = {};
+    if (!BokehKernel::hasApertureExtras(s)) {
+        return bits;
+    }
+    const Optics::ApertureParams& a = s.aperture;
+    const double values[16] = {
+        a.gratingStrength,
+        a.gratingDensity,
+        a.gratingLength,
+        a.gratingWidth,
+        a.gratingSoftness,
+        a.scratchesStrength,
+        a.scratchesDensity,
+        a.scratchesLength,
+        a.scratchesWidth,
+        a.scratchesRotation,
+        a.scratchesRotationVariation,
+        a.scratchesSoftness,
+        a.dustStrength,
+        a.dustDensity,
+        a.dustRadius,
+        a.dustSoftness,
+    };
+    for (int i = 0; i < 16; ++i) {
+        bits[i] = bitsOf(values[i]);
+    }
+
+    return bits;
 }
 } // anonymous namespace
 
@@ -259,7 +295,7 @@ BokehRunCache::KeyLess::operator()(const Key& a,
 
         return std::make_tuple((int)s.shape, s.blades, bitsOf(s.rotation), bitsOf(s.roundness), bitsOf(s.clip.offsetX), bitsOf(s.clip.offsetY), bitsOf(s.clip.radius),
                                bitsOf(s.innerSize), bitsOf(s.innerFeather), bitsOf(s.innerBrightness), s.catadioptric, bitsOf(s.catadioptricSize),
-                               bitsOf(s.sphericalAberration), bitsOf(s.filterShape), k.image, k.imageHash, k.imageWidth, k.imageHeight,
+                               bitsOf(s.sphericalAberration), bitsOf(s.filterShape), apertureBits(s), k.image, k.imageHash, k.imageWidth, k.imageHeight,
                                bitsOf(k.radiusX), bitsOf(k.radiusY));
     };
 

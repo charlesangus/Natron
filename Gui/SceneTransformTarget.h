@@ -49,20 +49,33 @@ enum ToolEnum {
     eToolTranslate,
     eToolRotate,
     eToolScale,
+    // Arrows, planes, rings and boxes together, each part dragging as its single-mode tool does.
+    eToolTransform,
     // The handle of the node being edited, drawn in place of the transform widget on the selection.
     eToolNodeHandle
 };
 
-// The frame the handles point along: the world's axes, or the current prim's.
+// The frame the handles point along: the world's axes, the current prim's, or its parent's.
 enum SpaceEnum {
     eSpaceWorld = 0,
-    eSpaceLocal
+    eSpaceLocal,
+    eSpaceParent
 };
 
-// Where the handles sit: the centre of the selection's bounds, or the current prim's origin.
+/**
+ * @brief Where the handles sit: the centre of the selection's bounds, the current prim's origin,
+ * or a pivot moved by hand on the current prim's target.
+ **/
 enum PivotEnum {
     ePivotSelectionCentre = 0,
-    ePivotCurrentPrim
+    ePivotCurrentPrim,
+    ePivotEdited
+};
+
+// A handle drag's change: one value, or for a plane handle the amounts along its two axes.
+struct Change {
+    double value = 0.;
+    double second = 0.;
 };
 } // namespace SceneTransform
 
@@ -103,6 +116,26 @@ public:
      * written, so that the scene will change to show it.
      **/
     virtual bool commit(const SceneTransformDrag& drag) = 0;
+
+    /**
+     * @brief Moves the pivot of the nodes that place drag's prims, those of them with a pivot
+     * knob, to drag.pivot (a world point) at drag.frame, keeping each prim where it is, as one
+     * undo step. delta is unused. Returns whether anything was written.
+     **/
+    virtual bool commitPivot(const SceneTransformDrag& /*drag*/)
+    {
+        return false;
+    }
+
+    /**
+     * @brief Keys every transform knob (translate, rotate, scale and uniform scale) of the nodes a
+     * commit() of drag would write, at drag.frame, as one undo step. delta is unused. Returns
+     * whether there was any such knob.
+     **/
+    virtual bool keyTransforms(const SceneTransformDrag& /*drag*/)
+    {
+        return false;
+    }
 };
 
 // Keeps the drags it is given and writes nothing, for tests.
@@ -190,8 +223,21 @@ public:
     explicit SceneTransformPolicyTarget(const Context& context);
 
     virtual bool commit(const SceneTransformDrag& drag) OVERRIDE FINAL;
+    virtual bool commitPivot(const SceneTransformDrag& drag) OVERRIDE FINAL;
+    virtual bool keyTransforms(const SceneTransformDrag& drag) OVERRIDE FINAL;
 
 private:
+    struct Placer {
+        NodePtr node;
+        // The op of node that places the prim, and the matrix placing its result in the world.
+        std::string opName;
+        double space[16];
+        bool hasSpace = false;
+    };
+
+    // The existing nodes commit() would write for drag's prims, each once, without creating any.
+    std::vector<Placer> findPlacers(const SceneTransformDrag& drag) const;
+
     Context _context;
 };
 

@@ -440,6 +440,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DScaleTool "scaleTool"
 #define kShortcutDescActionViewer3DScaleTool "Scale Tool"
 
+#define kShortcutIDActionViewer3DTransformTool "transformTool"
+#define kShortcutDescActionViewer3DTransformTool "Transform Tool"
+
 #define kShortcutIDActionViewer3DNodeHandleTool "nodeHandleTool"
 #define kShortcutDescActionViewer3DNodeHandleTool "Node Handle Tool"
 
@@ -451,6 +454,24 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DTogglePivot "toggleTransformPivot"
 #define kShortcutDescActionViewer3DTogglePivot "Toggle Selection Centre/Current Prim Pivot"
+
+#define kShortcutIDActionViewer3DTogglePivotMode "togglePivotMode"
+#define kShortcutDescActionViewer3DTogglePivotMode "Toggle Pivot Mode"
+
+#define kShortcutIDActionViewer3DHandleBigger "transformHandleBigger"
+#define kShortcutDescActionViewer3DHandleBigger "Bigger Transform Handle"
+
+#define kShortcutIDActionViewer3DHandleSmaller "transformHandleSmaller"
+#define kShortcutDescActionViewer3DHandleSmaller "Smaller Transform Handle"
+
+#define kShortcutIDActionViewer3DTogglePersistent "togglePersistentHandle"
+#define kShortcutDescActionViewer3DTogglePersistent "Toggle Persistent Handle"
+
+#define kShortcutIDActionViewer3DToggleDetach "toggleDetachedHandle"
+#define kShortcutDescActionViewer3DToggleDetach "Toggle Detached Handle"
+
+#define kShortcutIDActionViewer3DKeyTransform "keyTransform"
+#define kShortcutDescActionViewer3DKeyTransform "Key Transform"
 
 #define kShortcutIDActionViewer3DSetSelectionOnNode "setSelectionOnCurrentNode"
 #define kShortcutDescActionViewer3DSetSelectionOnNode "Set Selection on Current Node"

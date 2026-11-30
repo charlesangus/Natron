@@ -416,6 +416,12 @@ public:
     // scene units.
     double getViewer3DGuideSize() const;
 
+    // How many times their usual size the 3D view's transform handles are drawn.
+    double getViewer3DHandleSize() const;
+
+    // Sets the preference and saves it.
+    void setViewer3DHandleSize(double size);
+
     // Sets the preference, which applies a preset's bindings to the 3D viewer's shortcuts.
     void setViewer3DNavigation(Viewer3DNavigationEnum navigation);
 
@@ -744,6 +750,7 @@ private:
     KnobChoicePtr _rotoShapeDragRender;
     KnobChoicePtr _viewer3DNavigation;
     KnobDoublePtr _viewer3DGuideSize;
+    KnobDoublePtr _viewer3DHandleSize;
     KnobChoicePtr _viewer3DTransformTarget;
     KnobChoicePtr _viewer3DLighting;
     KnobChoicePtr _sceneStandInMode;

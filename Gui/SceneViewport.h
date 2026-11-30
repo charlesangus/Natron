@@ -77,6 +77,9 @@ struct GeoDisplayOptions;
 class UndoHistory;
 class SceneTransformTarget;
 struct SceneTransformDrag;
+namespace SceneTransform {
+struct Change;
+}
 
 /**
  * @brief Draws a scene with Storm (UsdImagingGLEngine on HgiGL) into a framebuffer of the GL
@@ -806,6 +809,48 @@ public:
 
     int getTransformPivot() const;
 
+    /**
+     * @brief Pivot-move mode: the selection's handles show only their translate parts, and a drag
+     * moves where the handles sit, not the prims; getPivotDrag() reads it at the release.
+     **/
+    void setTransformPivotMode(bool pivotMode);
+
+    bool isTransformPivotMode() const;
+
+    // How many times kHandleLengthPixels the handles are on screen.
+    void setTransformHandleScale(double scale);
+
+    double getTransformHandleScale() const;
+
+    /**
+     * @brief Persistent: the selection's handles stay on the prims selected now, whatever is
+     * selected later, and clear when none of them is left.
+     **/
+    void setTransformPersistent(bool persistent);
+
+    bool isTransformPersistent() const;
+
+    /**
+     * @brief Detached: the selection's handles stay where they are as the selection changes or
+     * moves by other means, and a drag of them moves the selection by the same delta and the
+     * handles with it.
+     **/
+    void setTransformDetached(bool detached);
+
+    bool isTransformDetached() const;
+
+    // Drops the edited pivots, so that the Edited pivot sits on each prim's origin again.
+    void clearEditedPivots();
+
+    // Whether the drag under way moves the selection's pivot rather than its prims.
+    bool isPivotTransformDrag() const;
+
+    /**
+     * @brief The pivot drag under way, for a change: drag->pivot is where it leaves the handles,
+     * kept from now on as the current prim's edited pivot. False if no pivot drag is under way.
+     **/
+    bool getPivotDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag);
+
     // Whether handles are drawn: the transform widget's on the selection or the op's.
     bool hasTransformHandles() const;
 
@@ -845,24 +890,31 @@ public:
     bool isSelectionTransformDrag() const;
 
     /**
-     * @brief The change a drag to the pixel (x, y) makes since beginTransformDrag(): the amount
-     * added to the translate or rotate value of the handle's axis, or the factor its scale value
-     * is multiplied by. False if the drag says nothing, as for a ring seen edge-on.
+     * @brief The change a drag to the pixel (x, y) makes since beginTransformDrag(), as
+     * SceneGizmo::computeDragChange() measures it: the amount added to the translate or rotate
+     * value of the handle's axis, the factor its scale value is multiplied by, or a plane's two
+     * amounts. False if the drag says nothing, as for a ring seen edge-on.
      **/
-    bool getTransformDragChange(double x, double y, int width, int height, double* change, bool* busy = nullptr) const;
+    bool getTransformDragChange(double x, double y, int width, int height, SceneTransform::Change* change, bool* busy = nullptr) const;
 
     /**
      * @brief Draws the prims the drag under way moves as a change of change would leave them,
      * without editing any node: a transient transform on the renderer's own layer. Returns
      * whether any prim is drawn moved.
      **/
-    bool previewTransformDrag(double change, bool* busy = nullptr);
+    bool previewTransformDrag(const SceneTransform::Change& change, bool* busy = nullptr);
 
     /**
-     * @brief The selection drag under way, for a change, as a target writes it. False if the drag
-     * under way does not move the selection.
+     * @brief The selection drag under way, for a change, as a target writes it; detached handles
+     * stay where it leaves them. False if the drag under way does not move the selection.
      **/
-    bool getTransformDrag(double change, double frame, SceneTransformDrag* drag) const;
+    bool getTransformDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag) const;
+
+    /**
+     * @brief The prims the selection's handles move now, as a drag of them would start with, in
+     * drag->prims, at frame and with an identity delta. False if no selection handles are drawn.
+     **/
+    bool getSelectionTransformPrims(double frame, SceneTransformDrag* drag, bool* busy = nullptr) const;
 
     void endTransformDrag();
 
@@ -1377,12 +1429,36 @@ public:
     void setTransformPivot(int pivot);
 
     /**
+     * @brief The selection handles' options, as SceneViewportRenderer has them. The handle scale
+     * is also saved as the Viewer 3D Handle Size preference. Refused while a handle is dragged.
+     **/
+    void setTransformPivotMode(bool pivotMode);
+
+    void setTransformHandleScale(double scale);
+
+    void setTransformPersistent(bool persistent);
+
+    void setTransformDetached(bool detached);
+
+    /**
+     * @brief Keys every transform knob the selection's handles drive at the current frame, as one
+     * undo step; with none to key, shows a message over the view instead. Returns whether any
+     * knob was keyed.
+     **/
+    bool keyTransforms();
+
+    /**
      * @brief The actions the view's bars and its context menu share, so both always show one state:
      * one per transform tool and per draw mode (named after their script names), the proxy, render
      * and guide purposes, one per lighting mode, and Show Grid. Their shortcuts only show in menus;
      * the keys themselves go through the view's own key handling.
      **/
     const QList<QAction*>& getTransformToolActions() const;
+    // One per transform space and per pivot, named after their script names.
+    const QList<QAction*>& getTransformSpaceActions() const;
+    const QList<QAction*>& getTransformPivotActions() const;
+    // Pivot Mode, Persistent Handle and Detached Handle.
+    const QList<QAction*>& getTransformOptionActions() const;
     const QList<QAction*>& getDrawModeActions() const;
     const QList<QAction*>& getPurposeActions() const;
     const QList<QAction*>& getLightingActions() const;
@@ -1679,9 +1755,12 @@ private:
     // Maps the component selection onto the geometry last synced, for the engine to highlight.
     void refreshComponentHighlight();
 
-    // Starts dragging the transform handle at pos (widget coordinates). False if none is there, or
-    // with busy set if an edit holds the stage and it can't tell.
-    bool beginHandleDrag(const QPoint& pos, bool* busy = nullptr);
+    /**
+     * @brief Starts dragging the transform handle at pos (widget coordinates), or handle from pos
+     * when it is given, as a middle drag anywhere does. False if none is there, or with busy set if
+     * an edit holds the stage and it can't tell.
+     **/
+    bool beginHandleDrag(const QPoint& pos, bool* busy = nullptr, int handle = -1);
 
     void dragHandle(const QPoint& pos);
 
@@ -1733,6 +1812,12 @@ private:
     void endCameraLock();
 
     void showContextMenu(const QPoint& globalPos);
+
+    // The menu of the transform handle's options, for a right click on the handle.
+    void showHandleMenu(const QPoint& globalPos);
+
+    // Shows message over the view for a few seconds.
+    void showTransformMessage(const QString& message);
 
     // A menu of the cameras at paths, under the pointer: the one picked is looked through, locked.
     void showLockCameraMenu(const std::vector<std::string>& paths);

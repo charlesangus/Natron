@@ -1425,6 +1425,14 @@ Settings::initializeKnobsViewers()
     _viewer3DGuideSize->setDisplayMinimum(0.1);
     _viewer3DGuideSize->setDisplayMaximum(100.);
     _viewersTab->addKnob(_viewer3DGuideSize);
+    _viewer3DHandleSize = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Handle Size"));
+    _viewer3DHandleSize->setName("viewer3DHandleSize");
+    _viewer3DHandleSize->setHintToolTip(tr("How many times their usual size the transform handles are drawn in the viewer's 3D view. "
+                                           "The 3D view's Bigger and Smaller Transform Handle shortcuts change it."));
+    _viewer3DHandleSize->setMinimum(0.1);
+    _viewer3DHandleSize->setDisplayMinimum(0.25);
+    _viewer3DHandleSize->setDisplayMaximum(4.);
+    _viewersTab->addKnob(_viewer3DHandleSize);
     _viewer3DTransformTarget = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Transform Target"));
     _viewer3DTransformTarget->setName("viewer3DTransformTarget");
     {
@@ -2004,6 +2012,7 @@ Settings::setDefaultValues()
     _rotoShapeDragRender->setDefaultValue((int)eRotoShapeDragRenderAdaptive);
     _viewer3DNavigation->setDefaultValue((int)eViewer3DNavigationNuke);
     _viewer3DGuideSize->setDefaultValue(3.);
+    _viewer3DHandleSize->setDefaultValue(1.);
     _viewer3DTransformTarget->setDefaultValue((int)eViewer3DTransformTargetOwner);
     _viewer3DLighting->setDefaultValue((int)eViewer3DLightingScene);
     _sceneStandInMode->setDefaultValue((int)eSceneStandInModeInteraction);
@@ -2924,6 +2933,19 @@ double
 Settings::getViewer3DGuideSize() const
 {
     return _viewer3DGuideSize->getValue();
+}
+
+double
+Settings::getViewer3DHandleSize() const
+{
+    return _viewer3DHandleSize->getValue();
+}
+
+void
+Settings::setViewer3DHandleSize(double size)
+{
+    _viewer3DHandleSize->setValue(size);
+    saveSetting(_viewer3DHandleSize.get());
 }
 
 void

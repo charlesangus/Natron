@@ -45,6 +45,40 @@ namespace {
     const double kBoxHalfSide = 0.09;
     const int kRingSegments = 64;
 
+    // The combined layout: arrows clear of the centre box, plane squares between them, boxes past
+    // their tips and rings around everything, so that no part covers another from any side.
+    const double kCombinedArrowStart = 0.2;
+    const double kCombinedArrowTip = 0.75;
+    const double kCombinedBoxCentre = 0.9;
+    const double kCombinedBoxHalfSide = 0.07;
+    const double kPlaneNear = 0.3;
+    const double kPlaneFar = 0.5;
+    const double kCombinedRingRadius = 1.15;
+    // The centre box faces the camera, so it is a point drawn and picked this many pixels around.
+    const double kCentreBoxHalfPixels = 7.;
+    // Points tried along each segment of a handle for a pixel to aim at.
+    const int kAimSamples = 8;
+
+    // The order combined handles win in, lowest first.
+    int
+    getCombinedRank(HandleKindEnum kind)
+    {
+        switch (kind) {
+        case eHandleKindUniformScale:
+            return 0;
+        case eHandleKindScale:
+            return 1;
+        case eHandleKindTranslate:
+            return 2;
+        case eHandleKindPlane:
+            return 3;
+        case eHandleKindRotate:
+            return 4;
+        }
+
+        return 5;
+    }
+
     GfVec3d
     unproject(const View& view,
               double ndcX,
@@ -162,6 +196,133 @@ namespace {
 
         return true;
     }
+
+    bool
+    isInsidePolygon(const std::vector<GfVec2d>& polygon,
+                    const GfVec2d& p)
+    {
+        bool inside = false;
+
+        for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++) {
+            const GfVec2d& a = polygon[i];
+            const GfVec2d& b = polygon[j];
+            if (((a[1] > p[1]) != (b[1] > p[1])) && (p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0])) {
+                inside = !inside;
+            }
+        }
+
+        return inside;
+    }
+
+    // How far pixel is from shape as drawn: 0 inside a filled one; the maximum double if no part
+    // of it is in front of the camera.
+    double
+    getShapeDistance(const View& view,
+                     const HandleShape& shape,
+                     const GfVec2d& pixel)
+    {
+        const std::size_t n = shape.points.size();
+        double distance = std::numeric_limits<double>::max();
+
+        if (n == 1) {
+            GfVec2d p;
+            if (project(view, shape.points[0], &p)) {
+                if (shape.filled) {
+                    const double outside = std::max(std::abs(p[0] - pixel[0]), std::abs(p[1] - pixel[1])) - kCentreBoxHalfPixels;
+                    distance = std::max(outside, 0.);
+                } else {
+                    distance = (p - pixel).GetLength();
+                }
+            }
+
+            return distance;
+        }
+        std::vector<GfVec2d> projected(n);
+        bool allProjected = true;
+        for (std::size_t k = 0; k < n; ++k) {
+            allProjected = project(view, shape.points[k], &projected[k]) && allProjected;
+        }
+        if (shape.filled && shape.closed && allProjected && (n >= 3) && isInsidePolygon(projected, pixel)) {
+            return 0.;
+        }
+        const std::size_t numSegments = shape.closed ? n : ((n > 0) ? n - 1 : 0);
+        for (std::size_t k = 0; (n > 1) && (k < numSegments); ++k) {
+            GfVec2d a, b;
+            if (project(view, shape.points[k], &a) && project(view, shape.points[(k + 1) % n], &b)) {
+                distance = std::min(distance, distanceToSegment(pixel, a, b));
+            }
+        }
+
+        return distance;
+    }
+
+    void
+    buildCombinedHandles(const Frame& frame,
+                         double length,
+                         std::vector<HandleShape>* shapes)
+    {
+        GfVec3d axes[3];
+
+        for (int i = 0; i < 3; ++i) {
+            axes[i] = frame.axes[i].GetNormalized();
+        }
+        for (int i = 0; i < 3; ++i) {
+            GfVec3d u, v;
+            makeBasis(axes[i], &u, &v);
+
+            HandleShape arrow;
+            arrow.handle = makeHandle(eHandleKindTranslate, i);
+            arrow.rank = getCombinedRank(eHandleKindTranslate);
+            const GfVec3d tip = frame.origin + axes[i] * (kCombinedArrowTip * length);
+            const GfVec3d back = tip - axes[i] * (kArrowHead * length);
+            const double barb = 0.4 * kArrowHead * length;
+            arrow.points = { frame.origin + axes[i] * (kCombinedArrowStart * length), tip, back + u * barb, tip, back - u * barb };
+            shapes->push_back(arrow);
+
+            const GfVec3d first = axes[getPlaneFirstAxis(i)];
+            const GfVec3d second = axes[getPlaneSecondAxis(i)];
+            HandleShape plane;
+            plane.handle = makeHandle(eHandleKindPlane, i);
+            plane.rank = getCombinedRank(eHandleKindPlane);
+            plane.closed = true;
+            plane.filled = true;
+            plane.points = { frame.origin + (first * kPlaneNear + second * kPlaneNear) * length, frame.origin + (first * kPlaneFar + second * kPlaneNear) * length,
+                             frame.origin + (first * kPlaneFar + second * kPlaneFar) * length, frame.origin + (first * kPlaneNear + second * kPlaneFar) * length };
+            shapes->push_back(plane);
+
+            const GfVec3d scaleAxis = frame.scaleAxes[i].GetNormalized();
+            GfVec3d su, sv;
+            makeBasis(scaleAxis, &su, &sv);
+            HandleShape box;
+            box.handle = makeHandle(eHandleKindScale, i);
+            box.rank = getCombinedRank(eHandleKindScale);
+            box.closed = true;
+            box.filled = true;
+            const GfVec3d centre = frame.origin + scaleAxis * (kCombinedBoxCentre * length);
+            const double half = kCombinedBoxHalfSide * length;
+            box.points = { centre + (su + sv) * half, centre + (su - sv) * half, centre - (su + sv) * half, centre - (su - sv) * half };
+            shapes->push_back(box);
+
+            const GfVec3d rotateAxis = frame.rotateAxes[i].GetNormalized();
+            GfVec3d ru, rv;
+            makeBasis(rotateAxis, &ru, &rv);
+            HandleShape ring;
+            ring.handle = makeHandle(eHandleKindRotate, i);
+            ring.rank = getCombinedRank(eHandleKindRotate);
+            ring.closed = true;
+            for (int k = 0; k < kRingSegments; ++k) {
+                const double angle = 2. * M_PI * k / kRingSegments;
+                ring.points.push_back(frame.origin + (ru * std::cos(angle) + rv * std::sin(angle)) * (kCombinedRingRadius * length));
+            }
+            shapes->push_back(ring);
+        }
+        HandleShape centre;
+        centre.handle = kUniformScaleHandle;
+        centre.rank = getCombinedRank(eHandleKindUniformScale);
+        centre.filled = true;
+        centre.points = { frame.origin };
+        shapes->push_back(centre);
+    } // buildCombinedHandles
 } // anonymous namespace
 
 View::View(const GfMatrix4d& viewMatrix,
@@ -304,17 +465,25 @@ computeOpSpace(const UsdPrim& prim,
 
 double
 getHandleLength(const View& view,
-                const Frame& frame)
+                const Frame& frame,
+                double scale)
 {
-    return worldSizeOfPixel(view, frame.origin) * kHandleLengthPixels;
+    return worldSizeOfPixel(view, frame.origin) * kHandleLengthPixels * scale;
 }
 
 std::vector<HandleShape>
 buildHandles(const Frame& frame,
-             double length)
+             double length,
+             LayoutEnum layout)
 {
     std::vector<HandleShape> shapes;
 
+    if (layout == eLayoutCombined) {
+        shapes.reserve(kNumAllHandles);
+        buildCombinedHandles(frame, length, &shapes);
+
+        return shapes;
+    }
     shapes.reserve(kNumHandles);
     for (int i = 0; i < 3; ++i) {
         const GfVec3d axis = frame.axes[i].GetNormalized();
@@ -366,29 +535,21 @@ hitTest(const View& view,
     double bestScore = std::numeric_limits<double>::max();
 
     for (const HandleShape& shape : shapes) {
-        const std::size_t n = shape.points.size();
-        double distance = std::numeric_limits<double>::max();
-        if (n == 1) {
-            GfVec2d p;
-            if (project(view, shape.points[0], &p)) {
-                distance = (p - pixel).GetLength();
-            }
-        }
-        const std::size_t numSegments = shape.closed ? n : ((n > 0) ? n - 1 : 0);
-        for (std::size_t k = 0; (n > 1) && (k < numSegments); ++k) {
-            GfVec2d a, b;
-            if (project(view, shape.points[k], &a) && project(view, shape.points[(k + 1) % n], &b)) {
-                distance = std::min(distance, distanceToSegment(pixel, a, b));
-            }
-        }
+        const double distance = getShapeDistance(view, shape, pixel);
         if (distance > kHitTolerancePixels) {
             continue;
         }
-        // A box sits on its arrow: anywhere on the box picks the box. An arrow wins a tie with a
-        // ring seen edge-on along it, as it is drawn over the rings.
-        const HandleKindEnum kind = getHandleKind(shape.handle);
-        const double score = (kind == eHandleKindScale) ? distance - kHitTolerancePixels : (kind == eHandleKindTranslate) ? distance - 0.5
-                                                                                                                          : distance;
+        double score = distance;
+        if (shape.rank >= 0) {
+            // Ranks further apart than any distance on a handle, so the rank decides first.
+            score += shape.rank * (2. * kHitTolerancePixels + 1.);
+        } else {
+            // A box sits on its arrow: anywhere on the box picks the box. An arrow wins a tie
+            // with a ring seen edge-on along it, as it is drawn over the rings.
+            const HandleKindEnum kind = getHandleKind(shape.handle);
+            score = (kind == eHandleKindScale) ? distance - kHitTolerancePixels : (kind == eHandleKindTranslate) ? distance - 0.5
+                                                                                                                 : distance;
+        }
         if (score < bestScore) {
             bestScore = score;
             best = shape.handle;
@@ -398,16 +559,90 @@ hitTest(const View& view,
     return best;
 }
 
+namespace {
+    bool
+    getCombinedHandlePixel(const View& view,
+                           const Frame& frame,
+                           int handle,
+                           double scale,
+                           GfVec2d* pixel)
+    {
+        const std::vector<HandleShape> shapes = buildHandles(frame, getHandleLength(view, frame, scale), eLayoutCombined);
+        const HandleShape* target = nullptr;
+
+        for (const HandleShape& shape : shapes) {
+            if (shape.handle == handle) {
+                target = &shape;
+            }
+        }
+        if (!target) {
+            return false;
+        }
+        std::vector<GfVec2d> projected;
+        for (const GfVec3d& p : target->points) {
+            GfVec2d q;
+            if (project(view, p, &q)) {
+                projected.push_back(q);
+            }
+        }
+        if (projected.empty()) {
+            return false;
+        }
+        std::vector<GfVec2d> candidates;
+        if (target->filled) {
+            GfVec2d centroid(0.);
+            for (const GfVec2d& q : projected) {
+                centroid += q;
+            }
+            candidates.push_back(centroid / (double)projected.size());
+        } else {
+            const std::size_t n = projected.size();
+            const std::size_t numSegments = target->closed ? n : ((n > 0) ? n - 1 : 0);
+            for (std::size_t k = 0; k < numSegments; ++k) {
+                for (int i = 0; i < kAimSamples; ++i) {
+                    const double t = (i + 0.5) / kAimSamples;
+                    candidates.push_back(projected[k] * (1. - t) + projected[(k + 1) % n] * t);
+                }
+            }
+        }
+        bool found = false;
+        double bestClearance = -1.;
+        for (const GfVec2d& candidate : candidates) {
+            if (hitTest(view, shapes, candidate) != handle) {
+                continue;
+            }
+            double clearance = std::numeric_limits<double>::max();
+            for (const HandleShape& shape : shapes) {
+                if (shape.handle != handle) {
+                    clearance = std::min(clearance, getShapeDistance(view, shape, candidate));
+                }
+            }
+            if (clearance > bestClearance) {
+                bestClearance = clearance;
+                *pixel = candidate;
+                found = true;
+            }
+        }
+
+        return found;
+    } // getCombinedHandlePixel
+} // anonymous namespace
+
 bool
 getHandlePixel(const View& view,
                const Frame& frame,
                int handle,
-               GfVec2d* pixel)
+               GfVec2d* pixel,
+               LayoutEnum layout,
+               double scale)
 {
+    if (layout == eLayoutCombined) {
+        return isHandle(handle) && getCombinedHandlePixel(view, frame, handle, scale, pixel);
+    }
     if ((handle < 0) || (handle >= kNumHandles)) {
         return false;
     }
-    const double length = getHandleLength(view, frame);
+    const double length = getHandleLength(view, frame, scale);
     const int axis = getHandleAxis(handle);
     GfVec3d point;
     switch (getHandleKind(handle)) {
@@ -425,6 +660,9 @@ getHandlePixel(const View& view,
     case eHandleKindScale:
         point = frame.origin + frame.scaleAxes[axis].GetNormalized() * (kBoxCentre * length);
         break;
+    case eHandleKindPlane:
+    case eHandleKindUniformScale:
+        return false;
     }
 
     return project(view, point, pixel);
@@ -436,9 +674,10 @@ computeDragChange(const View& view,
                   int handle,
                   const GfVec2d& pressPixel,
                   const GfVec2d& pixel,
-                  double* change)
+                  double* change,
+                  double* second)
 {
-    if ((handle < 0) || (handle >= kNumHandles)) {
+    if (!isHandle(handle)) {
         return false;
     }
     const int axis = getHandleAxis(handle);
@@ -476,6 +715,39 @@ computeDragChange(const View& view,
             return false;
         }
         *change = std::max(s1 / s0, 0.001);
+
+        return true;
+    }
+    case eHandleKindPlane: {
+        // Least squares in the two translate axes, which a non-orthogonal op frame may skew.
+        const GfVec3d a = frame.axes[getPlaneFirstAxis(axis)];
+        const GfVec3d b = frame.axes[getPlaneSecondAxis(axis)];
+        const GfVec3d n = GfCross(a, b);
+        if (!second || (n.GetLength() <= 0.)) {
+            return false;
+        }
+        GfVec3d p0, p1;
+        if (!intersectPlane(view, frame.origin, n.GetNormalized(), pressPixel, &p0) || !intersectPlane(view, frame.origin, n.GetNormalized(), pixel, &p1)) {
+            return false;
+        }
+        const GfVec3d d = p1 - p0;
+        const double aa = GfDot(a, a);
+        const double ab = GfDot(a, b);
+        const double bb = GfDot(b, b);
+        const double determinant = aa * bb - ab * ab;
+        if (determinant <= 1e-12 * aa * bb) {
+            return false;
+        }
+        const double da = GfDot(d, a);
+        const double db = GfDot(d, b);
+        *change = (da * bb - db * ab) / determinant;
+        *second = (db * aa - da * ab) / determinant;
+
+        return true;
+    }
+    case eHandleKindUniformScale: {
+        const GfVec2d moved = pixel - pressPixel;
+        *change = std::max(1. + (moved[0] - moved[1]) / kHandleLengthPixels, 0.001);
 
         return true;
     }

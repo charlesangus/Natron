@@ -46,12 +46,12 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 413.2: Curve ops
 
-- [ ] M413.P2.T1 — `GeoResample` and `GeoCarve`
+- [x] M413.P2.T1 — `GeoResample` and `GeoCarve`
   - files: `Engine/Nodes/Geometry/GeoResample.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoCarve.{h,cpp,reg.inc}`, `Tests/GeoResample_Test.cpp`
   - approach: Arc-length parameterise polylines and Beziers (M420 - Spline Curve Primitive's helpers); resample by length or count with attribute interpolation; write `curveu` and `tangentu`. Carve extracts or cuts by U ranges.
   - verify: `GeoResample_Test`: a 10-unit line at length 1 gives 11 points evenly spaced; a Bezier resample lies on the curve; carve 0.25–0.75 keeps the middle half.
   - size: M
-- [ ] M413.P2.T2 — `GeoSweep` and `GeoRevolve`
+- [x] M413.P2.T2 — `GeoSweep` and `GeoRevolve`
   - files: `Engine/Nodes/Geometry/GeoSweep.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoRevolve.{h,cpp,reg.inc}`, `Tests/GeoSweep_Test.cpp`
   - approach: Sweep: rotation-minimising frames along the backbone (double reflection), cross-section from input 2 or generated, scale/twist ramps over `curveu`, caps, `uv` from u and cross-section length. Revolve: rotate curve copies about the axis, stitch, cap, `uv`.
   - verify: `GeoSweep_Test`: a circle swept along a straight line is a cylinder of the right radius and length with consistent winding; revolving a line segment parallel to the axis gives a cylinder; a profile touching the axis has no degenerate faces.
@@ -71,6 +71,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 - 2026-11-12 — **Modeling list split on sizing (/cat-plan):** PolyBevel, PolyReduce and Remesh moved to M414 - Geometry Advanced Modeling.
 - 2026-11-12 — **Curve ops handle a real Bezier primitive (user, /cat-plan grill),** added by M420 - Spline Curve Primitive, not polylines only.
+- 2026-11-30 — Implementer choices (M413.P1–P2): GeoClean defaults degenerate, duplicates and unused points on, winding and manifold off; GeoDivide bricker welds new points across shared edges and has no plane-count cap; a shared arc-length helper `Engine/Geo/GeoCurveArc` serves Resample, Carve, Sweep and Revolve; Carve cuts Beziers exactly and outputs polylines; Sweep with no cross-section input sweeps a point (traces the backbone); Sweep and Revolve carry point/primitive/vertex attributes and groups (backbone wins name clashes).
 - 2026-11-12 — **Ships in F21 - Geometry Operators with M362 - Geometry Operators II and the other operator batches (user).**
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

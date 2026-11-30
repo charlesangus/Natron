@@ -74,3 +74,4 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-11-12 — **Ships in F21 - Geometry Operators with M362 - Geometry Operators II and the other operator batches (user).**
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.
+- 2026-11-30 — Correction: M413.P1.T2's plan commit named 15e495710f by mistake; the code is 0df26c8a6a (PM).

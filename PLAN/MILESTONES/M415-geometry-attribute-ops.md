@@ -65,7 +65,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 415.3: Proof
 
-- [ ] M415.P3.T1 — GUI check and docs
+- [x] M415.P3.T1 — GUI check and docs
   - files: `Tests/gui/m415_attribute_ops.py`, `Engine/Nodes/Geometry/docs/*.md`
   - approach: A chain colouring a mesh by curvature, transferring it to scattered points, noising and blurring it, displayed in the viewer. Docs written fresh.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.

@@ -139,7 +139,8 @@ TEST(GeoDictOps, MergeRemapsTheSecondInputsTableIntoTheFirst)
     // Id 3 is in both tables, at different indices.
     const GeoDetailConstPtr b = std::make_shared<const GeoDetail>(dictCube(3));
     std::vector<std::string> warnings;
-    const GeoDetail out = GeoMerge::merge({ a, b }, &warnings);
+    const std::vector<GeoDetailConstPtr> inputs = { a, b };
+    const GeoDetail out = GeoMerge::merge(inputs, &warnings);
     EXPECT_TRUE(warnings.empty());
 
     const std::vector<std::int64_t> expected = { 0, 1, 2, 3, 4, 5, 3, 4, 5, 6, 7, 8 };
@@ -165,7 +166,8 @@ TEST(GeoDictOps, MergeAgainstANonDictFollowsTheIncompatibleTypeRule)
     const GeoDetailConstPtr dict = std::make_shared<const GeoDetail>(dictCube(0));
 
     std::vector<std::string> warnings;
-    const GeoDetail out = GeoMerge::merge({ dict, nonDict }, &warnings);
+    const std::vector<GeoDetailConstPtr> inputs = { dict, nonDict };
+    const GeoDetail out = GeoMerge::merge(inputs, &warnings);
     EXPECT_EQ(std::size_t(1), warnings.size());
     const GeoAttribute* meta = out.findAttribute(eGeoAttribClassPrimitive, kMeta);
     ASSERT_NE(nullptr, meta);

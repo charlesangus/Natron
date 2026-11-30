@@ -59,13 +59,13 @@ Give port networks their presentation inside a builder's graph tab: left-to-righ
   - verify: gtest — every type class has a colour; array gives pill, varying gives diamond, otherwise circle; two custom type names get different ring colours.
   - size: M
 
-- [ ] M351.P1.T1 — Add the builder shell and port node drawing
+- [x] M351.P1.T1 — Add the builder shell and port node drawing
   - files: `Engine/Nodes/Network/NetworkBuilder.{h,cpp}`, `Engine/Nodes/Scene/USDMaterialBuilder.{h,cpp}`, `Gui/PortNodeGui.{h,cpp}`, `Gui/PortListLayout.{h,cpp}`, `Gui/NodeGraph.cpp`, `Tests/gui/shader_graph_nodes.py`
   - approach: `NetworkBuilder`, a `NodeGroup` subclass with `isSubGraphUserVisible` true, a target set, and dive-in to its own tab; `USDMaterialBuilder` derives from it with targets `cycles` and `moonray` and a Scene output. Dispatch `PortNodeGui` for network nodes; it uses a `PortListLayout` built from the port descriptors, inputs left and named outputs right. Draw the header in the category colour with the renderer stripe, the title, each port's shape and colour from `PortTypes`, labels, and read-only summaries beside unconnected promoted ports. Show promoted and port-only ports. Laid out left to right.
   - verify: an Xvfb script at 1920x1080 creates a builder, dives in, and creates Principled BSDF and `DwaBaseMaterial`; it asserts the visible port count matches each node's promoted plus port-only attributes; screenshots go to the user, one file each.
   - size: L
 
-- [ ] M351.P1.T2 — Draw bezier pipes between ports
+- [x] M351.P1.T2 — Draw bezier pipes between ports
   - files: `Gui/Edge.{h,cpp}`, `Gui/PortListLayout.cpp`, `Gui/PortNodeGui.cpp`, `Tests/gui/shader_graph_edges.py`
   - approach: when both ends use a `PortListLayout`, `Edge` draws a cubic bezier with horizontal tangents from the layout, coloured by the source port's type, thicker for arrays, and a two-colour gradient where source and destination type classes differ. The downstream node records the output name. No per-input edge exists for an unconnected port. Bend points and splice hints are not shown on pipes.
   - verify: an Xvfb script connects the Color and Alpha outputs of one image texture to two inputs and a float output to a color input, moves nodes, saves and reloads, and asserts the same connections and output names; `graph_connector_goldens.py` still passes; a screenshot goes to the user.
@@ -79,13 +79,13 @@ Give port networks their presentation inside a builder's graph tab: left-to-righ
 
 ## Phase 351.2: Connecting
 
-- [ ] M351.P2.T1 — Typed connection dragging
+- [x] M351.P2.T1 — Typed connection dragging
   - files: `Engine/Nodes/Network/PortTypes.{h,cpp}`, `Gui/PortNodeGui.cpp`, `Gui/NodeGraph10.cpp`, `Tests/Network/PortTypes_Test.cpp`, `Tests/gui/shader_graph_drag.py`
   - approach: `PortTypes` answers whether an output port can connect to an input port, with a reason when it can't. Each target registers its implicit conversions (Cycles' and MoonRay's here); ports of nodes sharing no target never connect. Clicking an output port picks up a new pipe; clicking an input port picks up its pipe, or a new one when unconnected; clicking a pipe picks it up by the nearer end. Dropping on a port connects; dropping on empty space disconnects. During a drag incompatible ports dim to about 30% and compatible ones get a halo. A refused drop changes nothing and shows the reason in the status bar. Kiss, shake, splice and insert don't run inside port graphs.
   - verify: gtest — float to color on Cycles allowed, closure to float refused with "closure cannot feed float", Cycles to MoonRay refused with "no shared target"; an Xvfb script drags onto a compatible and an incompatible port, picks a pipe up by each end, drops one on empty space (disconnected), and asserts the status-bar text; a screenshot of the dimming goes to the user.
   - size: M
 
-- [ ] M351.P2.T2 — Promote from the panel
+- [x] M351.P2.T2 — Promote from the panel
   - files: `Gui/KnobGui.cpp`, `Gui/KnobGui.h`, `Tests/gui/shader_graph_promote.py`
   - approach: a small control beside each promotable knob, shown only on shader nodes. A connected port's knob greys out, and demoting a connected port asks first.
   - verify: an Xvfb script promotes an attribute, connects it, sees the knob disabled, demotes it through the question and sees the knob enabled; a screenshot goes to the user.
@@ -99,31 +99,31 @@ Give port networks their presentation inside a builder's graph tab: left-to-righ
 
 ## Phase 351.3: Menu
 
-- [ ] M351.P3.T1 — Limit Tab to one target
+- [x] M351.P3.T1 — Limit Tab to one target
   - files: `Gui/TabMenuBridge.cpp`, `Gui/NodeGraph25.cpp`, `Tests/gui/shader_graph_tab.py`
   - approach: inside a builder's graph, Tab lists the nodes supporting the current target plus Backdrop. Shift+Tab switches among the container's targets, with the menu showing which is current. The main graph's Tab offers `USDMaterialBuilder` and no shader.
   - verify: an Xvfb script opens Tab in both graphs and asserts the entries; Shift+Tab swaps shader lists; a screenshot goes to the user.
   - size: M
 
-- [ ] M351.P3.T2 — Draw missing shaders with ports
+- [x] M351.P3.T2 — Draw missing shaders with ports
   - files: `Gui/NodeGraph.cpp`, `Gui/PortNodeGui.cpp`, `Tests/gui/shader_graph_missing.py`
   - approach: a `MissingPluginNode` inside a shader graph draws with its stored inputs as ports, marked with Natron's usual missing look, so its connections stay visible.
   - verify: an Xvfb script loads a project naming an unknown shader, asserts its connections are drawn and that saving keeps them; a screenshot goes to the user.
   - size: M
 
-- [ ] M351.P3.T3 — Shift-drop creates a wired node
+- [x] M351.P3.T3 — Shift-drop creates a wired node
   - files: `Gui/NodeGraph10.cpp`, `Gui/TabMenuBridge.cpp`, `Gui/PortNodeGui.cpp`, `Tests/gui/shader_graph_shift_drop.py`
   - approach: shift-dropping a picked-up pipe on empty space opens the Tab menu filtered to nodes with a shared target and a type-compatible port (via `PortTypes`). The created node appears at the drop point with its compatible ports highlighted — inputs when the pipe's output end is held, outputs when its input end is — the first one connected, and scroll or up/down move the connection to the next or previous compatible port until the user clicks or presses Enter/Escape. Escape cancels the creation and drops the pipe as a disconnect. One undo step covers the creation and the wiring. Written against `ConnectorLayout` so M550 - Classic Graph Shift-Drop Creation can reuse it on radial nodes.
   - verify: an Xvfb script shift-drops a closure pipe, picks a BSDF, cycles with the down key, and asserts the final input; undo removes node and pipe; a screenshot of the highlight goes to the user.
   - size: M
 
-- [ ] M351.P3.T4 — Refuse non-network nodes inside a builder
+- [x] M351.P3.T4 — Refuse non-network nodes inside a builder
   - files: Engine/AppInstance.cpp (createNodeInternal), Engine/Nodes/Network/NetworkBuilder.*, the toolbar and right-click node menus inside a builder's graph
   - approach: the Scope's edge case "non-network nodes pasted or created by script inside: refused by the kind check" has no check on creation today; ordinary compositing nodes chosen from the toolbar or right-click submenus are created inside a builder. Refuse them with the usual message (Dots and Backdrops allowed), and inside a builder show no compositing nodes in those menus
   - verify: GUI script: the toolbar/right-click menus inside a builder offer no compositing nodes; a Python createNode of Blur into the builder is refused with a message
   - size: M
 
-- [ ] M351.P3.T5 — Type-name search aliases in the shader Tab menu
+- [x] M351.P3.T5 — Type-name search aliases in the shader Tab menu
   - files: the shader manifests' layout tables (cycles_layout.json, moonray_layout.json) or the network menu's entry builder, Gui/Resources/TabTabTab/tabtabtab_natron.py
   - approach: each renderer-native constant/basic-type node gets search aliases so typing a type name finds it: "float"/"scalar"/"value" → Cycles Value and MoonRay ConstantScalarMap; "color"/"colour"/"rgb" → Cycles RGB and MoonRay ConstantColorMap; "vector"/"xyz" → Cycles Combine XYZ (and MoonRay's vector primvar reader); "int"/"integer" → the float constants with a note that the renderer has no int constant. Aliases live with the target registrations (no renderer names in generic code). The menu matches aliases like names and shows the real node name.
   - verify: GUI script types each alias inside a builder per target and checks the expected entries are offered
@@ -168,3 +168,4 @@ Give port networks their presentation inside a builder's graph tab: left-to-righ
 - 2026-11-29 — **Selection style (user):** style 1, inset ports + edge outline, becomes the only style; remove the other four and NATRON_PORT_SELECTION_STYLE.
 - 2026-11-29 — m351-uat4b (release, e8b97e83d5): ctest 1094/1094, 13/14 GUI (m121_routing_mix fails only the known main AdjustBBox Num Pixels 0 check). Label section + style 1 only. Round 4 AppImage + steps + screenshots sent; Needs: uat.
 - 2026-11-30 — **UAT round 4 (user):** unify the node typography (three different font sizes/appearances → one) and set the label section off with a slightly sunken colour. Being fixed.
+- 2026-11-30 — m351-uat5 (release, 266fa6cba4): all 13 shader-graph GUI scripts green (m121_routing_mix fails only the known main AdjustBBox check). **User:** design testing done, Needs cleared on F2; proceed with the feature. Screenshots of the unified typography and sunken label sent. PR into feature/f2-native-shader-networks next.

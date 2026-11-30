@@ -571,7 +571,7 @@ GeoAttribPromote::updateVisibility()
     const KnobBoolPtr usePiece = _usePiece.lock();
     const KnobStringPtr piece = _piece.lock();
     if (usePiece && piece) {
-        piece->setEnabled(usePiece->getValue());
+        piece->setAllDimensionsEnabled(usePiece->getValue());
     }
     const KnobBoolPtr useIndex = _useIndex.lock();
     const KnobStringPtr index = _index.lock();
@@ -580,12 +580,12 @@ GeoAttribPromote::updateVisibility()
         const bool winner = geoReduceHasWinner((GeoReduceMethodEnum)method->getValue());
         useIndex->setSecret(!winner);
         index->setSecret(!winner);
-        index->setEnabled(useIndex->getValue());
+        index->setAllDimensionsEnabled(useIndex->getValue());
     }
     const KnobBoolPtr changeName = _changeName.lock();
     const KnobStringPtr newName = _newName.lock();
     if (changeName && newName) {
-        newName->setEnabled(changeName->getValue());
+        newName->setAllDimensionsEnabled(changeName->getValue());
     }
 }
 

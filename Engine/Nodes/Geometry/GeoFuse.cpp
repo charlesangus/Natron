@@ -1414,7 +1414,7 @@ GeoFuse::updateVisibility()
     const auto enable = [](const KnobBoolWPtr& toggle, const KnobIPtr& k) {
         const KnobBoolPtr t = toggle.lock();
         if (t && k) {
-            k->setEnabled(t->getValue());
+            k->setAllDimensionsEnabled(t->getValue());
         }
     };
     const bool nearPoints = mode == eGeoFuseSnapToNearPoints;
@@ -1441,7 +1441,7 @@ GeoFuse::updateVisibility()
 
     if (const KnobChoicePtr output = _outputPositions.lock()) {
         if (const KnobStringPtr weight = _weightAttribute.lock()) {
-            weight->setEnabled(geoReduceUsesWeights(outputMethod(output->getValue())));
+            weight->setAllDimensionsEnabled(geoReduceUsesWeights(outputMethod(output->getValue())));
         }
     }
     enable(_useTargetGroup, _targetGroup.lock());

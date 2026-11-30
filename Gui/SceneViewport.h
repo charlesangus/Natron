@@ -30,6 +30,7 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -57,6 +58,7 @@
 
 class QContextMenuEvent;
 class QKeyEvent;
+class QMenu;
 class QMouseEvent;
 class QOpenGLContextGroup;
 class QPainter;
@@ -289,6 +291,8 @@ public:
      * against is the same either way. Main thread.
      **/
     bool needsStageFrame() const;
+    // Whether drawOverlays() is still copying a budget's boxes over several frames, each owing the next.
+    bool isUploadingBudgetBoxes() const;
 
     /**
      * @brief Queues a draw state change for this renderer's engine; needsBackgroundFrame() holds
@@ -376,6 +380,7 @@ public:
         long long lastInputAddedEpochMs = 0;
         unsigned long long stageEdits = 0;
         unsigned long long stageLoadEdits = 0;
+        unsigned long long absorbedLoadEdits = 0;
         unsigned long long stageNotices = 0;
         unsigned long long resyncedPaths = 0;
         unsigned long long infoOnlyPaths = 0;
@@ -511,6 +516,34 @@ public:
     void cancelStageLoads(const std::vector<std::string>& paths);
 
     bool hasPendingStageLoads() const;
+
+    enum LoadHoldEnum {
+        eLoadHoldNone,
+        eLoadHoldBudget,
+        eLoadHoldMemory
+    };
+
+    /**
+     * @brief The faces loaded past which the stage holds the chunks a load with descendants still
+     * asks for, 0 for no limit. A new limit makes the held chunks pending again. Returns whether
+     * the limit is new. Any thread.
+     **/
+    bool setLoadFaceLimit(U64 faces);
+
+    // Ends a load chunk's wait for the budget, for good, as the view closes. Any thread.
+    void stopLoadPacing();
+
+    // Why chunks are held, eLoadHoldNone while none is. Any thread.
+    LoadHoldEnum getStageLoadHold() const;
+
+    // The faces the committed loads brought in, as countCommittedStageLoads() last counted them.
+    U64 getLoadedFaces() const;
+
+    /**
+     * @brief Counts the faces the loads committed since the last call brought in, one load at a
+     * time under the lock shared, and forgets those of the unloaded. The load thread.
+     **/
+    void countCommittedStageLoads(const std::function<bool()>& cancelled);
 
     // Whether a load request waits, before the stage exists too, or a batch is being serviced.
     bool hasOutstandingStageLoads() const;
@@ -1063,6 +1096,124 @@ public:
      **/
     void setRenderEverything(bool on);
 
+    // As SceneViewBudget::Settings has them.
+    struct BudgetSettings {
+        unsigned long long limit = 20000000;
+        bool countWholeScene = false;
+        double cullDistance = 0.;
+        double fractionDistance = 0.;
+        double fractionPercent = 25.;
+    };
+
+    // Of ViewerInstance::BudgetBoxesEnum.
+    enum BudgetBoxesEnum {
+        eBudgetBoxesBoxWire,
+        eBudgetBoxesBoxShaded,
+        eBudgetBoxesMarker,
+        eBudgetBoxesOff
+    };
+
+    /**
+     * @brief Asks the box worker for a polygon budget against the camera of the last frame rendered,
+     * which Storm's filter then applies. False when no frame has rendered yet. The budget holds
+     * while a frame's camera differs from the last one, until the next request.
+     **/
+    bool requestBudget(const BudgetSettings& settings);
+    // Storm's filter has a request with no budget applied for it yet, or holds back prims a load
+    // brought in until one is. Any thread.
+    bool isBudgetOutstanding() const;
+    // Everything the budget took out draws again.
+    void stopBudget();
+    // Changes whenever a frame renders from another camera than the frame before it.
+    unsigned long long getFrameCameraSerial() const;
+    void setBudgetBoxes(BudgetBoxesEnum budgetBoxes);
+
+    struct BudgetStats {
+        // Whether the engine's filter applies a budget: Storm's alone does.
+        bool bound = false;
+        // Of the request the applied budget answers, 0 for none.
+        unsigned long long serial = 0;
+        unsigned long long requested = 0;
+        // Of the latest budget the worker solved, applied or not, 0 for none.
+        unsigned long long solved = 0;
+        // The unit counts the worker dropped as stale before they published.
+        unsigned long long countsDiscarded = 0;
+        unsigned long long counted = 0;
+        unsigned long long drawn = 0;
+        unsigned long long limit = 0;
+        unsigned long long demoted = 0;
+        unsigned long long culled = 0;
+        // The unit too heavy to draw within the limit on its own, empty for none.
+        std::string aloneOverLimit;
+        long long aloneOverLimitInstance = -1;
+        // Of the filter.
+        unsigned long long hidden = 0;
+        unsigned long long masked = 0;
+        // Gprims a load brought in, held until a budget knows them.
+        unsigned long long held = 0;
+        unsigned long long facedMeshes = 0;
+        // What the last frame drew in place of what the budget took out.
+        unsigned long long budgetBoxCount = 0;
+        unsigned long long budgetBoxInstances = 0;
+        unsigned long long budgetBoxMarkers = 0;
+        // What the last frame drew for prims a load brought in while they are held.
+        unsigned long long heldBoxCount = 0;
+        // The budgets applied, the frames that drew budget boxes, and those that drew none right
+        // after one that drew some.
+        unsigned long long applies = 0;
+        unsigned long long budgetBoxFrames = 0;
+        unsigned long long budgetBoxDrops = 0;
+        // The frames drawn while a load's prims were held: those that drew their boxes, and those
+        // that drew none of them.
+        unsigned long long heldBoxFrames = 0;
+        unsigned long long heldBareFrames = 0;
+        // The camera the budget was solved for, and the distance demotion starts from (infinite
+        // for none).
+        double eye[3] = { 0., 0., 0. };
+        double demoteDistance = 0.;
+        // Only while setRecordBudget() is on: the demoted, culled and fractioned units, an
+        // instance as "instancer[index]".
+        std::vector<std::string> demotedPaths;
+        std::vector<std::string> culledPaths;
+        std::vector<std::string> fractionedPaths;
+        // Of the box worker's latest units: the time from the start of their pass to their
+        // publication, and of that the time it read the stage; and the units it read rather than
+        // kept from an earlier pass, since it started.
+        double countMs = 0.;
+        double countReadMs = 0.;
+        unsigned long long unitsComputed = 0;
+        // Of the latest budget the worker solved: its solve, and the building of its boxes.
+        double solveMs = 0.;
+        double boxesMs = 0.;
+        // The solves the worker dropped once started, as the camera moved again, and the budgets it
+        // published that the render thread would not apply, their units counted before a later draw
+        // state, time or edit.
+        unsigned long long solvesDiscarded = 0;
+        unsigned long long solvesRefused = 0;
+        // Of the latest budget applied, in ms, -1 for unknown: from the camera's last move to the
+        // start of the solve, and from the request to it; from the start of the solve to the end of
+        // the apply, and the apply alone; from the apply, and from the camera's last move, to the end
+        // of the first frame rendered with it, and the frames rendered from the move to that one.
+        double stopToSolveMs = -1.;
+        double requestToSolveMs = -1.;
+        double solveToApplyMs = -1.;
+        double applyMs = -1.;
+        double firstFrameMs = -1.;
+        double stopToFrameMs = -1.;
+        unsigned long long stopToFrameFrames = 0;
+        // Only while NATRON_DRAW_STATE_TIMING is 1: by name, the render thread's work on draw
+        // states and the budget, as SceneDrawTiming records it.
+        struct Span {
+            double lastMs = 0.;
+            double maxMs = 0.;
+            double totalMs = 0.;
+            unsigned long long count = 0;
+        };
+        std::map<std::string, Span> spans;
+    };
+    BudgetStats getBudgetStats() const;
+    void setRecordBudget(bool record);
+
     // Pausing keeps a progressive render's samples; unpausing continues from them.
     void setRefinementPaused(bool paused);
 
@@ -1183,13 +1334,16 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
-    // The 2D viewer's stale cue, drawn over the view the same way.
+    // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
+    // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
+    // work's name, empty once current) and natronSceneStaleCueText (the line shown).
     void setStaleCue(StaleCueStyleEnum style, bool visible);
 
     bool isStaleCueVisible() const;
 
-    // Whether what is drawn is behind the latest scene asked for: a sync, its take-in or the frame
-    // after an edit is still to come. Navigation alone never makes the view out of date.
+    // Whether what is drawn is behind the latest scene asked for: payload loads, a polygon budget
+    // after the camera's rest, a draw state change, a sync, its take-in or the frame after an edit
+    // is still to come. Navigation alone never makes the view out of date.
     bool isOutOfDate() const;
 
     void clearScene();
@@ -1398,6 +1552,16 @@ public:
 
     // The node whose scene is shown: new cameras are placed near it, in its group.
     void setViewedNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief The Viewer node whose polygon budget knobs the view reads, and what runs an edit of
+     * them from the view's menu as one undoable entry. Without a node there is no budget.
+     **/
+    void setPolygonBudgetKnobs(const std::function<NodePtr()>& viewerNode,
+                               const std::function<void(const QString& text, const std::function<void()>& apply)>& edit);
+
+    // Reads the polygon budget knobs again after one changed.
+    void refreshPolygonBudget();
 
     /**
      * @brief What the selection is used for. setOnNodeBlocker says why setOnNode can't take the
@@ -1795,6 +1959,10 @@ private:
     // A restore's load set stops standing in for loads the stage has yet to take.
     void forgetRestoredLoads();
     void publishDrawStats();
+    void publishBudget();
+    void onCameraIdle();
+    void editPolygonBudgetKnob(const char* name, const QString& text, double value);
+    void addPolygonBudgetMenu(QMenu* menu);
 
     void onBackgroundFrameDone();
 
@@ -1852,8 +2020,25 @@ private:
 
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
+    void noteBlankPaint();
 
-    void paintStaleCue(QPainter& painter);
+    // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
+    enum StaleWorkEnum {
+        eStaleWorkNone,
+        eStaleWorkLoading,
+        eStaleWorkBudget,
+        eStaleWorkDrawStates,
+        eStaleWorkScene,
+        eStaleWorkRendering
+    };
+
+    StaleWorkEnum staleWork() const;
+
+    // The stale cue's line for work, empty for eStaleWorkNone.
+    QString staleWorkText(StaleWorkEnum work) const;
+
+    // Puts the stale cue's widgets over the view, and hands them the cue to draw.
+    void placeStaleCue();
 
     void publishGeoBounds();
 

@@ -124,6 +124,7 @@ kindOfStorage(GeoStorageEnum storage)
     case eGeoStorageFloat64:
         return eArrayKindFloat64;
     case eGeoStorageInt32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         return eArrayKindInt32;
     }
@@ -163,6 +164,8 @@ storageName(GeoStorageEnum storage)
         return "float64";
     case eGeoStorageString:
         return "string";
+    case eGeoStorageDict:
+        return "dict";
     }
 
     return "";
@@ -1419,6 +1422,7 @@ struct GeoPySession::Impl {
             case eGeoStorageFloat64:
                 readDense<double>(*a, cls, *d);
                 break;
+            case eGeoStorageDict:
             case eGeoStorageString:
                 break;
             }
@@ -1676,6 +1680,7 @@ struct GeoPySession::Impl {
         case eGeoStorageFloat64:
             writeDense<double>(*a, cls, std::span<const double>(d.as<double>(), n));
             break;
+        case eGeoStorageDict:
         case eGeoStorageString:
             break;
         }

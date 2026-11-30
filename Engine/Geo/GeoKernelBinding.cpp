@@ -299,6 +299,7 @@ readFloat(const GeoAttribute& a, GeoOffset offset, int component)
         return double(a.get<float>(std::size_t(offset), component));
     case eGeoStorageFloat64:
         return a.get<double>(std::size_t(offset), component);
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -317,6 +318,7 @@ readInt(const GeoAttribute& a, GeoOffset offset, int component)
         return toInt32(a.get<float>(std::size_t(offset), component));
     case eGeoStorageFloat64:
         return toInt32(a.get<double>(std::size_t(offset), component));
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -346,6 +348,7 @@ readNumericArray(const GeoAttribute& a, GeoOffset offset, std::vector<double>& o
     case eGeoStorageFloat64:
         take(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -379,6 +382,7 @@ writeNumericArray(GeoAttribute& a, GeoOffset offset, const std::vector<double>& 
     case eGeoStorageFloat64:
         put(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -511,6 +515,7 @@ withStorage(GeoStorageEnum storage, F&& f)
 {
     switch (storage) {
     case eGeoStorageInt32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         f(std::int32_t());
         break;

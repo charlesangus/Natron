@@ -106,6 +106,8 @@ geoReadNumeric(const GeoAttribute& attribute,
         break;
     case eGeoStorageString:
         throw std::invalid_argument("geoReadNumeric: string attribute " + attribute.name());
+    case eGeoStorageDict:
+        throw std::invalid_argument("geoReadNumeric: dict attribute " + attribute.name());
     }
 }
 
@@ -129,6 +131,8 @@ geoWriteNumeric(GeoAttribute& attribute,
         break;
     case eGeoStorageString:
         throw std::invalid_argument("geoWriteNumeric: string attribute " + attribute.name());
+    case eGeoStorageDict:
+        throw std::invalid_argument("geoWriteNumeric: dict attribute " + attribute.name());
     }
 }
 
@@ -158,6 +162,8 @@ geoCopyElement(GeoAttribute& destination,
             destination.setStringArray(destinationOffset, std::span<const std::string>(values.data(), values.size()));
             break;
         }
+        case eGeoStorageDict:
+            throw std::invalid_argument("geoCopyElement: dict attribute " + source.name());
         }
 
         return;

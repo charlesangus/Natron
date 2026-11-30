@@ -97,6 +97,7 @@ storageBytes(GeoStorageEnum storage)
     switch (storage) {
     case eGeoStorageInt32:
     case eGeoStorageFloat32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         return 4;
     case eGeoStorageInt64:
@@ -549,6 +550,7 @@ gatherComponents(const GeoAttribute& a,
     case eGeoStorageFloat64:
         a.copyDense<double>(at, std::span<double>(reinterpret_cast<double*>(flat.data()), scalars));
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -2174,6 +2176,8 @@ copyAcross(const GeoAttribute& src,
             dst.setStringArray(dstOffset, v);
             break;
         }
+        case eGeoStorageDict:
+            break;
         }
 
         return;
@@ -2207,6 +2211,8 @@ copyAcross(const GeoAttribute& src,
         for (int c = 0; c < tuple; ++c) {
             dst.setString(dstOffset, src.getString(srcOffset, c), c);
         }
+        break;
+    case eGeoStorageDict:
         break;
     }
 }
@@ -2437,6 +2443,7 @@ scatterComponents(GeoAttribute& a,
     case eGeoStorageFloat64:
         a.scatterDense<double>(at, std::span<const double>(reinterpret_cast<const double*>(flat.data()), scalars));
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }

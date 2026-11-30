@@ -112,6 +112,7 @@ visitStorage(GeoStorageEnum storage,
 {
     switch (storage) {
     case eGeoStorageInt32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         f(std::int32_t());
         return;

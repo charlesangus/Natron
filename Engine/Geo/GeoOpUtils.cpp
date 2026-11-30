@@ -55,6 +55,7 @@ visitNumericStorage(GeoStorageEnum storage,
     case eGeoStorageFloat64:
         f(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -186,6 +187,7 @@ numericComponent(const GeoAttribute& a,
         return componentAsDouble<float>(a, offset, component);
     case eGeoStorageFloat64:
         return componentAsDouble<double>(a, offset, component);
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }

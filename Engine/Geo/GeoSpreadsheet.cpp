@@ -71,6 +71,8 @@ appendComponent(std::string& s,
     case eGeoStorageString:
         s += a.getString(offset, component);
         break;
+    case eGeoStorageDict:
+        break;
     }
 }
 
@@ -152,6 +154,8 @@ arrayText(const GeoAttribute& a,
         appendFlat(s, v, tupleSize, maxTuples);
         break;
     }
+    case eGeoStorageDict:
+        break;
     }
 
     return s;
@@ -171,6 +175,7 @@ numericComponent(const GeoAttribute& a,
         return double(a.get<float>(offset, component));
     case eGeoStorageFloat64:
         return a.get<double>(offset, component);
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }

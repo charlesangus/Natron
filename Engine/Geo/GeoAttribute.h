@@ -44,6 +44,7 @@
 
 #include "Global/GlobalDefines.h"
 
+#include "Engine/Geo/GeoDict.h"
 #include "Engine/Geo/GeoPage.h"
 
 NATRON_NAMESPACE_ENTER
@@ -54,6 +55,7 @@ enum GeoStorageEnum {
     eGeoStorageFloat32,
     eGeoStorageFloat64,
     eGeoStorageString,
+    eGeoStorageDict,
 };
 
 enum GeoTypeInfoEnum {
@@ -66,7 +68,7 @@ enum GeoTypeInfoEnum {
     eGeoTypeInfoQuaternion,
 };
 
-/** @brief Bytes of one tuple component; strings are stored as int32 string-table indices. */
+/** @brief Bytes of one tuple component; strings and dicts are stored as int32 table indices. */
 std::size_t geoStorageComponentBytes(GeoStorageEnum storage);
 
 template <typename T>
@@ -133,6 +135,35 @@ private:
     std::unordered_map<std::string, std::int32_t, Hash, std::equal_to<>> _index;
 };
 
+/**
+ * @brief Interned dicts of one dict attribute, mirroring GeoStringTable. Index 0 is always the
+ * empty dict, the default of every dict attribute. Equal dicts share one index. Dicts are never
+ * removed.
+ **/
+class GeoDictTable {
+public:
+    GeoDictTable();
+
+    /** @brief -1 when absent. */
+    std::int32_t find(const GeoDict& dict) const;
+    /** @brief Throws std::invalid_argument on a null dict. */
+    std::int32_t intern(const GeoDictConstPtr& dict);
+
+    const GeoDictConstPtr& at(std::int32_t index) const
+    {
+        return _dicts.at(static_cast<std::size_t>(index));
+    }
+
+    std::size_t size() const noexcept
+    {
+        return _dicts.size();
+    }
+
+private:
+    std::vector<GeoDictConstPtr> _dicts;
+    std::unordered_multimap<U64, std::int32_t> _index;
+};
+
 template <typename T>
 struct GeoPageView {
     std::size_t pageIndex;
@@ -168,7 +199,7 @@ struct GeoMutablePageView {
  * Elements are addressed by storage offset; dense element numbers are the index maps' business.
  *
  * Typed access takes T matching the storage exactly (int32_t, int64_t, float, double). A string
- * attribute is also accessible as int32_t string-table indices through every typed member.
+ * or dict attribute is also accessible as int32_t table indices through every typed member.
  *
  * Array attributes keep one (start, count) int64 pair per element into a paged pool of tuples.
  * setArray() always appends to the pool, because gathered() may leave several elements sharing
@@ -237,8 +268,8 @@ public:
 
     /**
      * @brief Sets the value new elements take. Only allowed while the attribute is empty, since
-     * untouched pages alias the default; throws std::logic_error otherwise. Not for strings or
-     * arrays, whose default is always empty.
+     * untouched pages alias the default; throws std::logic_error otherwise. Not for strings, dicts
+     * or arrays, whose default is always empty.
      **/
     template <typename T>
     void setDefault(std::span<const T> tuple)
@@ -283,7 +314,7 @@ public:
     {
         checkScalarAccess<T>(false);
         checkComponent(component);
-        checkStringIndices(&value, 1);
+        checkTableIndices(&value, 1);
         unsigned char element[kMaxTupleSize * sizeof(double)];
         std::memcpy(element, _values.element(checkedOffset(offset)), _values.elementBytes());
         std::memcpy(element + component * sizeof(T), &value, sizeof(T));
@@ -295,7 +326,7 @@ public:
     {
         checkScalarAccess<T>(false);
         checkTupleSpan(tuple.size());
-        checkStringIndices(tuple.data(), tuple.size());
+        checkTableIndices(tuple.data(), tuple.size());
         _values.setElement(checkedOffset(offset), tuple.data());
     }
 
@@ -308,6 +339,14 @@ public:
     const GeoStringTable& stringTable() const;
     /** @brief Interns @p s in this attribute's table, detaching the table if it is shared. */
     std::int32_t internString(std::string_view s);
+
+    GeoDictConstPtr getDict(std::size_t offset, int component = 0) const;
+    /** @brief Throws std::invalid_argument on a null dict. */
+    void setDict(std::size_t offset, const GeoDictConstPtr& value, int component = 0);
+
+    const GeoDictTable& dictTable() const;
+    /** @brief Interns @p dict in this attribute's table, detaching the table if it is shared. */
+    std::int32_t internDict(const GeoDictConstPtr& dict);
 
     /** @brief Number of tuples in the element's array. */
     std::size_t arrayLength(std::size_t offset) const;
@@ -329,12 +368,15 @@ public:
     void setArray(std::size_t offset, std::span<const T> values)
     {
         checkScalarAccess<T>(true);
-        checkStringIndices(values.data(), values.size());
+        checkTableIndices(values.data(), values.size());
         setArrayBytes(offset, values.data(), values.size());
     }
 
     void getStringArray(std::size_t offset, std::vector<std::string>& out) const;
     void setStringArray(std::size_t offset, std::span<const std::string> values);
+
+    void getDictArray(std::size_t offset, std::vector<GeoDictConstPtr>& out) const;
+    void setDictArray(std::size_t offset, std::span<const GeoDictConstPtr> values);
 
     /** @brief Rewrites the pool so it holds only the ranges elements reference, in offset order. */
     void compactArrayPool();
@@ -362,7 +404,7 @@ public:
     {
         checkScalarAccess<T>(false);
         checkDenseSpan(end >= begin ? end - begin : 0, in.size());
-        checkStringIndices(in.data(), in.size());
+        checkTableIndices(in.data(), in.size());
         _values.scatterIn(begin, end, in.data());
     }
 
@@ -371,7 +413,7 @@ public:
     {
         checkScalarAccess<T>(false);
         checkDenseSpan(offsets.size(), in.size());
-        checkStringIndices(in.data(), in.size());
+        checkTableIndices(in.data(), in.size());
         _values.scatterIn(offsets, in.data());
     }
 
@@ -381,7 +423,7 @@ public:
     {
         checkScalarAccess<T>(false);
         checkTupleSpan(tuple.size());
-        checkStringIndices(tuple.data(), tuple.size());
+        checkTableIndices(tuple.data(), tuple.size());
         _values.fill(begin, end, tuple.data());
     }
 
@@ -458,7 +500,8 @@ public:
 
     /**
      * @brief An attribute whose element i is this attribute's element sourceOffsets[i]. Pages
-     * that map onto themselves stay shared; the string table and array pool are shared.
+     * that map onto themselves stay shared; the string and dict tables and the array pool are
+     * shared.
      **/
     GeoAttribute gathered(std::span<const std::size_t> sourceOffsets) const;
 
@@ -473,7 +516,7 @@ public:
         return _pool;
     }
 
-    /** @brief Covers the description, the pages, the string table and the array pool. Never 0. */
+    /** @brief Covers the description, the pages, the string and dict tables and the array pool. Never 0. */
     U64 contentHash() const;
 
     std::size_t getSizeInBytes() const;
@@ -489,7 +532,8 @@ private:
     {
         static_assert(std::is_same_v<T, std::int32_t> || std::is_same_v<T, std::int64_t> || std::is_same_v<T, float> || std::is_same_v<T, double>,
                       "GeoAttribute stores int32_t, int64_t, float or double");
-        const bool storageMatches = _desc.storage == GeoStorageOf<T>::value || (_desc.storage == eGeoStorageString && std::is_same_v<T, std::int32_t>);
+        const bool indexed = _desc.storage == eGeoStorageString || _desc.storage == eGeoStorageDict;
+        const bool storageMatches = _desc.storage == GeoStorageOf<T>::value || (indexed && std::is_same_v<T, std::int32_t>);
         if (!storageMatches) {
             throwTypeMismatch();
         }
@@ -497,11 +541,11 @@ private:
     }
 
     template <typename T>
-    void checkStringIndices(const T* values, std::size_t count) const
+    void checkTableIndices(const T* values, std::size_t count) const
     {
         if constexpr (std::is_same_v<T, std::int32_t>) {
-            if (_desc.storage == eGeoStorageString) {
-                checkStringIndexValues(values, count);
+            if (_desc.storage == eGeoStorageString || _desc.storage == eGeoStorageDict) {
+                checkTableIndexValues(values, count);
             }
         }
     }
@@ -511,16 +555,18 @@ private:
     void checkComponent(int component) const;
     void checkTupleSpan(std::size_t count) const;
     void checkDenseSpan(std::size_t elements, std::size_t count) const;
-    void checkStringIndexValues(const std::int32_t* values, std::size_t count) const;
+    void checkTableIndexValues(const std::int32_t* values, std::size_t count) const;
     std::size_t checkedOffset(std::size_t offset) const;
     ArrayRange arrayRange(std::size_t offset) const;
     void setArrayBytes(std::size_t offset, const void* values, std::size_t componentCount);
     GeoStringTable& stringTableForWriting();
+    GeoDictTable& dictTableForWriting();
 
     GeoAttributeDesc _desc;
     GeoPagedColumn _values;
     GeoPagedColumn _pool;
     std::shared_ptr<GeoStringTable> _strings;
+    std::shared_ptr<GeoDictTable> _dicts;
 };
 
 NATRON_NAMESPACE_EXIT

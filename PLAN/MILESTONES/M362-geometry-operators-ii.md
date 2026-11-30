@@ -124,12 +124,12 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: edge groups extrude along averaged adjacent face normals (interior) or the in-surface outward direction (boundary). Point Normal mode reads point `N`, computing it if absent. The front transform uses both TRS stacks with orders, pivots, Local/Global space and shear (`geoComposeTransform` extended with shear), applied on top of Distance and Twist.
   - verify: a grid's boundary edge extrudes in-plane; an interior edge extrudes along +Z; point-normal mode on a sphere patch; translate (0,0,1) with distance 0 equals distance 1; Global vs Local differ on two tilted faces.
   - size: L
-- [ ] M362.P4.T3 — Curved and external spines, ramps and local attributes
+- [x] M362.P4.T3 — Curved and external spines, ramps and local attributes
   - files: `Engine/Nodes/Geometry/GeoPolyExtrude.cpp`, `Engine/Geo/GeoExtrudeSpine.{h,cpp}`, `Tests/GeoPolyExtrude_Test.cpp`
   - approach: Curved spine is a cubic Hermite between back and front frames with magnitude and stiffness. Curve From Second Input samples the input polyline, with reverse, axial rotation and the two blends. Curvature-sensitive spacing by curvature-weighted arc length. Thickness and twist ramps via `KnobParametric` (as `Engine/Nodes/Color/ColorCorrect.cpp`), plus the curve attributes and scales. The seven local attributes scale or override per front.
   - verify: a curved spine with stiffness 0 passes the expected midpoint; a quarter-arc spine input bends the extrusion onto it; a thickness ramp at 0.25 halves the mid-section; a `zscale` of 2 doubles one face's distance.
   - size: L
-- [ ] M362.P4.T4 — Extrusion normals and side UVs
+- [x] M362.P4.T4 — Extrusion normals and side UVs
   - files: `Engine/Nodes/Geometry/GeoPolyExtrude.cpp`, `Tests/GeoPolyExtrude_Test.cpp`
   - approach: Add Vertex Normals with Cusp Angle and the boundary cusp toggles, through `GeoNormals`' helper. Side UVs only when `uv` exists on the input, in the three styles and three scalings.
   - verify: a box face extrusion with cusp 60 keeps sides flat-shaded; Unit Square side UVs span 0–1; Match 3D Scale UV lengths equal 3D edge lengths.

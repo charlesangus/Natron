@@ -39,7 +39,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - verify: `GeoBVH_Test` checks ray hits and closest points against brute force on random triangles; `GeoWrangle_Test` cases for each builtin on a unit sphere give the analytic results.
   - size: L
 
-- [ ] M415.P1.T2 — Output arguments in the kernel language; `intersect` and `xyzdist`'s prim/uv
+- [x] M415.P1.T2 — Output arguments in the kernel language; `intersect` and `xyzdist`'s prim/uv
   - files: `Engine/Kernel/KernelTypes.h`, `Engine/Kernel/KernelParser.cpp`, `Engine/Kernel/KernelRunner.cpp`, `Engine/Geo/GeoKernelBinding.cpp`, `Tests/KernelParser_Test.cpp`, `Tests/GeoWrangle_Test.cpp`
   - approach: Add an output flag to `KernelParameter`. The parser requires a writable argument of exact type for an output parameter, appends output temporaries to the call's results and writes them back; the binding's pre-pass marks attributes written through outputs. Then bind `intersect(input, [group,] orig, dir, &pos, &uvw)` returning the hit prim (-1 on miss) and the `xyzdist(input, [group,] pos, &prim, &uv [, maxdist])` form, on `GeoBVH`.
   - verify: `KernelParser_Test`: an output argument that is a literal or a mismatched type is a compile error; a local written through an output reads back. `GeoWrangle_Test`: `intersect` along -X from (2,0,0) on the unit sphere returns a prim and pos x≈1; `xyzdist`'s prim/uv fed to `primuv` gives the closest point.

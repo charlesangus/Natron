@@ -1345,15 +1345,25 @@ namespace {
         Serialization::eraseTemplateNodes(&other.nodes.nodes);
         remapNodeIds(other.nodes.nodes, plan.baseToMine);
 
+        // Members the version lacks, such as nodes a later version added, are in scope through the import's own base.
+        std::set<std::string> scope = plan.scope;
+        for (const Serialization::TemplateImportSerialization& entry : project->getTemplateImports()) {
+            if ((entry.key == templateKey) && entry.base) {
+                const Serialization::MergePlan own = Serialization::planMerge(*entry.base, mine, *entry.base, templateKey);
+                scope.insert(own.scope.begin(), own.scope.end());
+                break;
+            }
+        }
+
         ChangeSummary all = compare(project, other);
         ChangeSummary summary;
         summary.other = all.other;
         summary.live = all.live;
         summary.source = source;
-        summary.scope = std::make_shared<const std::set<std::string>>(plan.scope);
+        summary.scope = std::make_shared<const std::set<std::string>>(scope);
         summary.templateKey = templateKey;
         for (NodeChange& change : all.nodes) {
-            if ((change.kind == NodeChange::eRemoved) || (plan.scope.find(change.nodeId) != plan.scope.end())) {
+            if ((change.kind == NodeChange::eRemoved) || (scope.find(change.nodeId) != scope.end())) {
                 summary.nodes.push_back(std::move(change));
             }
         }

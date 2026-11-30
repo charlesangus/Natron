@@ -431,6 +431,10 @@ Gui::applyTemplateUpdate()
         }
     }
 
+    if (!_imp->templateUpdateReportPath.isEmpty()) {
+        _imp->templateUpdateReport += QString::fromUtf8("\n\n") + tr("Saved to %1").arg(QDir::toNativeSeparators(_imp->templateUpdateReportPath));
+    }
+
     QDialog* dialog = _imp->templateUpdateReportDialog.data();
     QPlainTextEdit* text = 0;
     if (!dialog) {
@@ -450,11 +454,7 @@ Gui::applyTemplateUpdate()
     }
     dialog->setWindowTitle(tr("Template Update Report"));
     if (text) {
-        QString shown = _imp->templateUpdateReport;
-        if (!_imp->templateUpdateReportPath.isEmpty()) {
-            shown += QString::fromUtf8("\n\n") + tr("Saved to %1").arg(QDir::toNativeSeparators(_imp->templateUpdateReportPath));
-        }
-        text->setPlainText(shown);
+        text->setPlainText(_imp->templateUpdateReport);
     }
     dialog->show();
     dialog->raise();

@@ -38,17 +38,17 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 
 ## Phase 313.2: Surface Maps
 
-- [ ] M313.P2.T1 — Per-texel shading frame from the bake raster
+- [x] M313.P2.T1 — Per-texel shading frame from the bake raster
   - files: `Engine/Nodes/Scene/SceneRaster.{h,cpp}`, `libs/mikktspace/mikktspace.{c,h}` (vendored, zlib; record the source), `Tests/Scene/SceneRaster_Test.cpp`
   - approach: `BakeArgs::shadingFrame`; when set, `BakeBuffers` adds `worldShadingNormal` (authored normals interpolated, face normal without them) and `worldTangent` (xyz + bitangent sign in w) from MikkTSpace over the triangulated corners and `st`; nothing extra when off.
   - verify: UV sphere: shading normal = normalised position within 1e-3; tangent parallel to dP/du; a quad's tangent = +X with sign +1.
   - size: M
-- [ ] M313.P2.T2 — Bake ambient occlusion
+- [x] M313.P2.T2 — Bake ambient occlusion
   - files: `Engine/Nodes/Scene/MaterialBakeMaps.{h,cpp}` (new), `MaterialBake.{h,cpp}`, `MaterialBake_Test.cpp`
   - approach: `TilesArgs` gains `occlusionSamples`, `occlusionDistance`, `occlusionScope` {self, scene}. Once per `bakeTiles` build a `UtilityScene` from `SceneRaster::triangulateMeshes` over `drawnMeshes(stage, {})` and `EmbreeTracer::update` with a stop flag tied to `cancelled`; per covered texel, cosine-weighted Hammersley rays seeded by texel index, offset along the face normal (offset scaled to scene size), tMax = distance, `occluded()` batched per row; self scope uses an `OcclusionFilter` whose caster mask holds only the baked mesh. AO = 1 - blocked/samples, linear, scalar convention (R=G=B, A=1, `MaterialBake.h:49`). Computed purposes (`ambientOcclusion`) bypass `Backend::addPurposes` and bake only when named in P1.T1's `purposes`; cancel check per row.
   - verify: plane under a parallel plane at h, distance D: AO = (h/D)^2 within 2/sqrt(samples); plane under a box: AO rises with distance from the box and is 1 past D; self scope with the box gives 1; abort mid-tile returns false with an empty error.
   - size: L
-- [ ] M313.P2.T3 — Bake normal maps
+- [x] M313.P2.T3 — Bake normal maps
   - files: `MaterialBakeMaps.{h,cpp}`, `MaterialBake.cpp`, `MaterialBake_Test.cpp`
   - approach: `TilesArgs::normalSpace` {tangent, object, world}. Evaluate PreviewSurface `normal` through the backend's Source path (vec3, fallback (0,0,1), after scale/bias and layer paint), decode with the renderer's frame, re-encode in the P2.T1 MikkTSpace frame. Tangent → purpose `normal`, n*0.5+0.5; object/world → `objectNormal`/`worldNormal`, signed [-1,1] in half. No `normal` input → flat file plus a warning naming the mesh.
   - verify: sphere, tangent mode, no input → (0.5,0.5,1) and a warning; a constant (0.6,0,0.8) input round-trips within 1e-3; object mode = normalised position.
@@ -101,3 +101,4 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 - 2026-11-29 (user) — AO and tangent-space normal maps are In now (not a stub); high-to-low trace transfer stays Out unless asked. Projection bakes do not test occlusion (match the live look). Output is EXR half only. Open: whether USDWrite bakes projections onto UV'd meshes automatically or behind a knob (explained to the user, awaiting answer).
 - 2026-11-29 (PM, consultant) — AO and normal maps added as Phase 313.2 (old P2-P4 renumbered P3-P5): AO via EmbreeTracer over a UtilityScene snapshot (no GPU device), purposes ambientOcclusion / normal / objectNormal / worldNormal; tangent space in the MikkTSpace convention (vendored, zlib). AO keeps the scalar R=G=B convention. Natron's own decoder uses a per-triangle frame, so a stub to switch it to MikkTSpace is filed to the inbox.
 - 2026-11-29 — Phase 313.1 in 7f73e239be (milestone/m313-usdbaketextures-node), not yet built: an unknown or empty-result channel choice is an error before any file is written; padding copies a side neighbour then a corner one per ring; Backend::bakeMesh reports covered texels (alpha can't, since projections give covered texels alpha 0).
+- 2026-11-29 — Phase 313.2 in 7f73e239be: mikktspace vendored (libs/mikktspace, upstream 3e895b49d05e, zlib; licence in tools/license/components); extra worldDpDu/worldDpDv buffers to decode the normal input in the renderer's frame; channel table fromMesh flag (ambientOcclusion, normal); normalSpace picks the file name normal/objectNormal/worldNormal; AO rays on the face normal; cancelled must be thread-safe. Gate m313-gate1 (phases 1-2).

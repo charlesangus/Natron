@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoBezier.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
@@ -379,4 +380,140 @@ TEST(GeoUsdConvert, MissingPscaleUsesTheDefaultPointWidth)
 {
     EXPECT_EQ(VtFloatArray({ 0.03f }), pointWidths(nullptr, 0., 0.03));
     EXPECT_EQ(VtFloatArray({ 0.01f }), pointWidths(nullptr, 0., GeoUsdConvertOptions().defaultPointWidth));
+}
+
+namespace {
+
+// One Bezier curve of the given order per path, each over its own run of points.
+GeoDetailConstPtr
+makeBezierCurves(std::int32_t order,
+                 const std::vector<std::pair<std::string, bool>>& curves,
+                 std::int32_t vertexCount)
+{
+    GeoDetailBuilder b;
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    std::vector<std::string> paths;
+    for (std::size_t c = 0; c < curves.size(); ++c) {
+        const GeoOffset first = b.appendPoints(GeoIndex(vertexCount));
+        std::vector<GeoOffset> corners;
+        for (std::int32_t i = 0; i < vertexCount; ++i) {
+            b.setPointPosition(first + i, double(c) * 10. + double(i), double(i % 3), double(c));
+            corners.push_back(first + i);
+        }
+        const std::int32_t counts[] = { vertexCount };
+        b.appendBezierCurves(order, curves[c].second, counts, corners);
+        paths.push_back(curves[c].first);
+    }
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    for (std::size_t c = 0; c < paths.size(); ++c) {
+        path.setString(c, paths[c]);
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+GeoDetail
+readBack(const GeoDetailConstPtr& detail,
+         const std::vector<std::string>& primPaths,
+         std::vector<std::string>* warnings)
+{
+    const GeoUsdConvert convert(detail, GeoUsdConvertOptions());
+    const SdfLayerRefPtr layer = authored(convert);
+    if (warnings) {
+        *warnings = convert.warnings();
+    }
+    const UsdStageRefPtr stage = UsdStage::Open(layer);
+    GeoDetailBuilder b;
+    for (const std::string& name : primPaths) {
+        std::string err;
+        EXPECT_TRUE(geoUsdReadPrim(stage->GetPrimAtPath(SdfPath(name)), UsdTimeCode::Default(), nullptr, b, nullptr, &err)) << err;
+    }
+
+    return b.finish();
+}
+} // anonymous namespace
+
+TEST(GeoUsdConvert, CubicBezierCurvesBecomeBezierBasisCurves)
+{
+    const GeoDetailConstPtr detail = makeBezierCurves(4, { { "/geo/open", false } }, 7);
+    const GeoUsdConvert convert(detail, GeoUsdConvertOptions());
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    const UsdGeomBasisCurves curves(stage->GetPrimAtPath(SdfPath("/geo/open")));
+    ASSERT_TRUE(static_cast<bool>(curves));
+    TfToken type;
+    TfToken basis;
+    TfToken wrap;
+    curves.GetTypeAttr().Get(&type);
+    curves.GetBasisAttr().Get(&basis);
+    curves.GetWrapAttr().Get(&wrap);
+    EXPECT_EQ(UsdGeomTokens->cubic, type);
+    EXPECT_EQ(UsdGeomTokens->bezier, basis);
+    EXPECT_EQ(UsdGeomTokens->nonperiodic, wrap);
+}
+
+TEST(GeoUsdConvert, OpenAndClosedBezierCurvesRoundTrip)
+{
+    GeoDetailBuilder b;
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    const GeoOffset openFirst = b.appendPoints(7);
+    const GeoOffset closedFirst = b.appendPoints(6);
+    std::vector<GeoOffset> openCorners;
+    std::vector<GeoOffset> closedCorners;
+    for (int i = 0; i < 7; ++i) {
+        b.setPointPosition(openFirst + i, double(i), double(i * i), 0.5);
+        openCorners.push_back(openFirst + i);
+    }
+    for (int i = 0; i < 6; ++i) {
+        b.setPointPosition(closedFirst + i, 20. + double(i), -double(i), 2.);
+        closedCorners.push_back(closedFirst + i);
+    }
+    const std::int32_t openCount[] = { 7 };
+    const std::int32_t closedCount[] = { 6 };
+    b.appendBezierCurves(4, false, openCount, openCorners);
+    b.appendBezierCurves(4, true, closedCount, closedCorners);
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    path.setString(0, "/geo/open");
+    path.setString(1, "/geo/closed");
+    const GeoDetailConstPtr detail = std::make_shared<const GeoDetail>(b.finish());
+
+    std::vector<std::string> warnings;
+    const GeoDetail back = readBack(detail, { "/geo/open", "/geo/closed" }, &warnings);
+    EXPECT_TRUE(warnings.empty());
+    ASSERT_EQ(GeoIndex(2), back.primitiveCount());
+    ASSERT_EQ(GeoIndex(13), back.pointCount());
+    for (GeoOffset prim = 0; prim < 2; ++prim) {
+        ASSERT_EQ(eGeoPrimitiveBezierCurve, back.primitiveType(prim));
+        const GeoBezierCurve curve(back, prim);
+        const GeoBezierCurve expected(*detail, prim);
+        EXPECT_EQ(expected.order(), curve.order());
+        EXPECT_EQ(expected.closed(), curve.closed());
+        ASSERT_EQ(expected.controlPoints().size(), curve.controlPoints().size());
+        for (std::size_t i = 0; i < curve.controlPoints().size(); ++i) {
+            for (int axis = 0; axis < 3; ++axis) {
+                EXPECT_EQ(expected.controlPoints()[i][axis], curve.controlPoints()[i][axis]);
+            }
+        }
+    }
+}
+
+TEST(GeoUsdConvert, NonCubicBezierCurvesBecomeLinearCurves)
+{
+    const GeoDetailConstPtr detail = makeBezierCurves(3, { { "/geo/quad", false } }, 5);
+    const GeoUsdConvert convert(detail, GeoUsdConvertOptions());
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    const UsdGeomBasisCurves curves(stage->GetPrimAtPath(SdfPath("/geo/quad")));
+    ASSERT_TRUE(static_cast<bool>(curves));
+    TfToken type;
+    curves.GetTypeAttr().Get(&type);
+    EXPECT_EQ(UsdGeomTokens->linear, type);
+    EXPECT_FALSE(convert.warnings().empty());
+
+    std::vector<std::string> warnings;
+    const GeoDetail back = readBack(detail, { "/geo/quad" }, &warnings);
+    ASSERT_EQ(GeoIndex(1), back.primitiveCount());
+    EXPECT_EQ(eGeoPrimitivePolyline, back.primitiveType(0));
 }

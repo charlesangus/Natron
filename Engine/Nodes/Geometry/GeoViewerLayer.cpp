@@ -540,7 +540,7 @@ GeoViewerLayer::mapComponentHits(const GeoUsdConvert& convert,
             }
         } else if (selection->type == eGeoComponentPrimitives) {
             if (hit.index >= 0) {
-                if ((kind != eGeoUsdPrimMesh) && (kind != eGeoUsdPrimCurves)) {
+                if ((kind != eGeoUsdPrimMesh) && (kind != eGeoUsdPrimCurves) && (kind != eGeoUsdPrimBezierCurves) && (kind != eGeoUsdPrimBezierCurvesClosed)) {
                     continue;
                 }
                 const std::vector<std::size_t>& offsets = convert.partitionPrimitives(std::size_t(partition));
@@ -584,7 +584,7 @@ GeoViewerLayer::componentHighlights(const GeoUsdConvert& convert,
         }
         for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
             const GeoUsdPrimKindEnum kind = convert.partitionKind(partition);
-            if ((kind != eGeoUsdPrimMesh) && (kind != eGeoUsdPrimCurves)) {
+            if ((kind != eGeoUsdPrimMesh) && (kind != eGeoUsdPrimCurves) && (kind != eGeoUsdPrimBezierCurves) && (kind != eGeoUsdPrimBezierCurvesClosed)) {
                 continue;
             }
             std::vector<int> faces;

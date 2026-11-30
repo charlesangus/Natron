@@ -626,17 +626,26 @@ GeoDetailBuilder::validate() const
 void
 GeoDetailBuilder::validateBezierCurves() const
 {
-    const GeoAttribute* orders = _detail.findAttribute(eGeoAttribClassPrimitive, kGeoBezierOrderAttr);
-    if (!orders) {
+    bool anyBezier = false;
+    _detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+        anyBezier = anyBezier || _detail.primitiveType(primitive) == eGeoPrimitiveBezierCurve;
+    });
+    if (!anyBezier) {
         return;
     }
+    const GeoAttribute* orders = _detail.findAttribute(eGeoAttribClassPrimitive, kGeoBezierOrderAttr);
     const GeoAttribute* closeds = _detail.findAttribute(eGeoAttribClassPrimitive, kGeoBezierClosedAttr);
+    const GeoAttributeDesc orderDesc { kGeoBezierOrderAttr, eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    const GeoAttributeDesc closedDesc { kGeoBezierClosedAttr, eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    if (!orders || !(orders->desc() == orderDesc) || !closeds || !(closeds->desc() == closedDesc)) {
+        throw std::invalid_argument("GeoDetailBuilder: Bezier curves need int32 scalar bezierOrder and bezierClosed primitive attributes");
+    }
     _detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
         if (_detail.primitiveType(primitive) != eGeoPrimitiveBezierCurve) {
             return;
         }
-        const std::int32_t order = orders && orders->desc().storage == eGeoStorageInt32 ? orders->get<std::int32_t>(std::size_t(primitive)) : kGeoBezierDefaultOrder;
-        const bool closed = closeds && closeds->desc().storage == eGeoStorageInt32 && closeds->get<std::int32_t>(std::size_t(primitive)) != 0;
+        const std::int32_t order = orders->get<std::int32_t>(std::size_t(primitive));
+        const bool closed = closeds->get<std::int32_t>(std::size_t(primitive)) != 0;
         if (!geoBezierVertexCountValid(order, closed, _detail.primitiveVertices(primitive).count)) {
             throw std::invalid_argument("GeoDetailBuilder: a Bezier curve's vertex count does not fit its order");
         }

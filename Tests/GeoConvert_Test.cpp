@@ -238,6 +238,34 @@ TEST(GeoConvert, PolylineToBezierToPolylineRoundTrips)
     }
 }
 
+TEST(GeoConvert, ClosedPolylineBecomesAClosedBezierWithoutDuplicatedEnd)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    const Points square = { { 0, 0, 0 }, { 2, 0, 0 }, { 2, 2, 0 }, { 0, 2, 0 } };
+    for (std::size_t i = 0; i < square.size(); ++i) {
+        b.setPointPosition(first + GeoOffset(i), square[i][0], square[i][1], square[i][2]);
+    }
+    const std::vector<GeoOffset> loop = { first, first + 1, first + 2, first + 3, first };
+    b.appendPrimitive(eGeoPrimitivePolyline, loop);
+    GeoDetailBuilder edit(b.finish());
+    GeoConvertParams params;
+    params.direction = eGeoConvertPolylineToBezier;
+    std::string error;
+    ASSERT_TRUE(GeoConvert::convert(edit, params, &error)) << error;
+    const GeoDetail out = edit.finish();
+
+    const GeoOffset prim = onlyPrimitive(out);
+    ASSERT_EQ(eGeoPrimitiveBezierCurve, out.primitiveType(prim));
+    const GeoBezierCurve curve(out, prim);
+    EXPECT_TRUE(curve.closed());
+    EXPECT_EQ(12, out.primitiveVertices(prim).count);
+    EXPECT_EQ(4, curve.spanCount());
+    // Tangents wrap: the handle before the first anchor comes from the last-to-second chord.
+    EXPECT_NEAR(-1. / 3., vertexPosition(out, prim, 11)[0], 1e-9);
+    EXPECT_NEAR(2. - 1. / 3., vertexPosition(out, prim, 2)[0], 1e-9);
+}
+
 TEST(GeoConvert, EnsurePolylinesConvertsOnlyWhenThereAreCurves)
 {
     GeoDetailBuilder b;

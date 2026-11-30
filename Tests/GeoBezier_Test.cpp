@@ -174,6 +174,30 @@ TEST(GeoBezier, PlainAppendWithBadCountFailsAtFinish)
     EXPECT_THROW(b.finish(), std::invalid_argument);
 }
 
+TEST(GeoBezier, MissingOrWronglyTypedIntrinsicsFailAtFinish)
+{
+    {
+        GeoDetailBuilder b;
+        const std::vector<GeoOffset> points = addPoints(b, { { 0., 0., 0. }, { 1., 0., 0. }, { 2., 0., 0. }, { 3., 0., 0. } });
+        b.appendPrimitive(eGeoPrimitiveBezierCurve, points);
+        EXPECT_THROW(b.finish(), std::invalid_argument);
+    }
+    {
+        GeoDetailBuilder b;
+        const std::vector<GeoOffset> points = addPoints(b, { { 0., 0., 0. }, { 1., 0., 0. }, { 2., 0., 0. }, { 3., 0., 0. } });
+        b.appendPrimitive(eGeoPrimitiveBezierCurve, points);
+        GeoAttributeDesc order;
+        order.name = kGeoBezierOrderAttr;
+        order.storage = eGeoStorageFloat32;
+        b.addAttribute(eGeoAttribClassPrimitive, order);
+        GeoAttributeDesc closed;
+        closed.name = kGeoBezierClosedAttr;
+        closed.storage = eGeoStorageInt32;
+        b.addAttribute(eGeoAttribClassPrimitive, closed);
+        EXPECT_THROW(b.finish(), std::invalid_argument);
+    }
+}
+
 TEST(GeoBezier, ContentHashChangesWithOrderAndClosedFlag)
 {
     const GeoDetail cubic = makeCurve(4, false, 7);

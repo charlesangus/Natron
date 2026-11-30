@@ -262,6 +262,10 @@ std::size_t geoPolylinesToBezier(GeoDetailBuilder& builder,
 bool geoEnsurePolylines(GeoDetailConstPtr* detail,
                         std::string* infoMessage);
 
+/** @brief The same conversion applied in place to @p builder. */
+bool geoEnsurePolylines(GeoDetailBuilder& builder,
+                        std::string* infoMessage);
+
 /** @brief Calls f(edge) for each edge of @p prim when it is a polygon or polyline. */
 template <typename F>
 void

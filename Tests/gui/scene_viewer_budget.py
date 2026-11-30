@@ -77,7 +77,7 @@ try:
     from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QImage, QMouseEvent, QWheelEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMainWindow, QSpinBox, QWidget, QWidgetAction
+    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QMainWindow, QWidget, QWidgetAction
     from pxr import Gf, Kind, Sdf, Usd, UsdGeom, Vt
 
     import NatronEngine
@@ -756,10 +756,10 @@ try:
             names = set(a.objectName() for a in menu.actions())
             check({"polygonBudget", "countWholeScene", "loadBudget"} <= names, "the submenu has the toggles (%r)" %
                   sorted(names))
-            load_box = menu.findChild(QSpinBox, "loadLimit")
+            load_box = menu.findChild(QDoubleSpinBox, "loadLimit")
             check(load_box is not None and load_box.value() == viewer.getParam("loadLimit").getValue(),
                   "the submenu's Load Limit shows the knob (%r)" % (load_box.value() if load_box is not None else None))
-            box = menu.findChild(QSpinBox, "polygonLimit")
+            box = menu.findChild(QDoubleSpinBox, "polygonLimit")
             if check(box is not None and box.value() == limit, "the submenu's Polygon Limit shows the knob (%r)" %
                      (box.value() if box is not None else None)):
                 shot("scene-budget-menu.png")

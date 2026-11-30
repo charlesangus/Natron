@@ -73,7 +73,6 @@
 #include <QPointer>
 #include <QSet>
 #include <QSignalBlocker>
-#include <QSpinBox>
 #include <QThread>
 #include <QTimer>
 #include <QUndoCommand>
@@ -101,7 +100,6 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
-#include "Engine/Nodes/Scene/SceneBudgetProbe.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -2530,7 +2528,6 @@ struct SceneViewportRenderer::Implementation {
         try {
             SceneDrawFilter::registerForAllRenderers();
             CyclesAovs::registerSceneIndices();
-            SceneBudgetProbe::registerForStorm();
             StormPtexBindingFilter::registerForStorm();
             StormTextureBudget::registerForStorm();
             LiveTextureSceneIndex::registerSceneIndices();
@@ -2823,7 +2820,6 @@ struct SceneViewportRenderer::Implementation {
                 const Span span(this, "filterApply");
                 filter->applyDeltas(deltas, drawRevealBatch);
             }
-            SceneBudgetProbe::service(engineInstanceId);
             drawRevealStepDue = true;
         }
         std::size_t stepped = 0;
@@ -13254,50 +13250,6 @@ SceneViewport::setDrawTimingTrace(bool trace)
     }
 }
 
-bool
-SceneViewport::probeBudgetApply(const QString& kind,
-                                double share,
-                                bool prepareOnly)
-{
-    SceneBudgetProbe::KindEnum probeKind = SceneBudgetProbe::eKindNone;
-    if (!SceneBudgetProbe::isEnabled() || !SceneBudgetProbe::kindFromName(kind.toStdString(), &probeKind)) {
-        return false;
-    }
-    SceneBudgetProbe::request(probeKind, share, prepareOnly);
-    // The empty change carries the probe to the render thread, where the filter's service runs it,
-    // and makes the frame that shows it a counted and timed draw change.
-    _imp->renderer.postDrawDelta(SceneDrawDelta(), 0);
-    if (_imp->usesRenderThread) {
-        Implementation* imp = _imp.get();
-        _imp->postToRenderThread([imp]() { imp->renderer.applyPendingDrawDeltas(); });
-    }
-    publishState();
-    update();
-
-    return true;
-}
-
-void
-SceneViewport::publishBudgetProbe()
-{
-    const SceneBudgetProbe::Result result = SceneBudgetProbe::lastResult();
-    QVariantMap published;
-    published[QString::fromUtf8("enabled")] = SceneBudgetProbe::isEnabled();
-    published[QString::fromUtf8("serial")] = QVariant::fromValue<qulonglong>(result.serial);
-    published[QString::fromUtf8("kind")] = QString::fromUtf8(SceneBudgetProbe::kindName(result.kind));
-    published[QString::fromUtf8("share")] = result.share;
-    published[QString::fromUtf8("prepareOnly")] = result.prepareOnly;
-    published[QString::fromUtf8("found")] = result.found;
-    published[QString::fromUtf8("candidates")] = QVariant::fromValue<qulonglong>(result.candidates);
-    published[QString::fromUtf8("selected")] = QVariant::fromValue<qulonglong>(result.selected);
-    published[QString::fromUtf8("faces")] = QVariant::fromValue<qulonglong>(result.faces);
-    published[QString::fromUtf8("instancedMeshes")] = QVariant::fromValue<qulonglong>(result.instancedMeshes);
-    published[QString::fromUtf8("notices")] = QVariant::fromValue<qulonglong>(result.notices);
-    published[QString::fromUtf8("prepareMs")] = result.prepareMs;
-    published[QString::fromUtf8("sendMs")] = result.sendMs;
-    setProperty("natronSceneBudgetProbe", published);
-}
-
 void
 SceneViewport::requestUnload(const QStringList& paths)
 {
@@ -17291,17 +17243,20 @@ SceneViewport::addPolygonBudgetMenu(QMenu* menu)
         { kViewerParamPolygonLimit, tr("Polygon Limit") },
         { kViewerParamLoadLimit, tr("Load Limit") },
     };
+    // Face counts pass 2^31 on heavy scenes; a double counts every face exactly up to 2^53.
+    const double largestExactCount = 9007199254740992.;
     for (const auto& limit : limits) {
-        QSpinBox* box = new QSpinBox;
+        QDoubleSpinBox* box = new QDoubleSpinBox;
         box->setObjectName(QString::fromUtf8(limit.name));
-        box->setRange(0, std::numeric_limits<int>::max());
+        box->setDecimals(0);
+        box->setRange(0., largestExactCount);
         box->setGroupSeparatorShown(true);
-        box->setValue(int(viewerKnobNumber(node, limit.name, 0.)));
+        box->setValue(viewerKnobNumber(node, limit.name, 0.));
         box->setKeyboardTracking(false);
         addRow(limit.label, box);
         const char* name = limit.name;
         const QString label = limit.label;
-        QObject::connect(box, qOverload<int>(&QSpinBox::valueChanged), this, [this, name, label](int value) {
+        QObject::connect(box, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, name, label](double value) {
             editPolygonBudgetKnob(name, label, value);
         });
     }

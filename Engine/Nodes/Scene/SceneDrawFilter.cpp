@@ -1044,7 +1044,7 @@ SceneDrawFilter::GetPrim(const SdfPath& primPath) const
     if (!_budgetFaces.empty() && (primPath.GetNameToken() == budgetFacesChildName())) {
         const auto found = _budgetFaces.find(primPath.GetParentPath());
         if (found != _budgetFaces.end()) {
-            return facesSubset(found->second);
+            return (isFiltering() && subsetOfAbsent(primPath)) ? HdSceneIndexPrim() : facesSubset(found->second);
         }
     }
     HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(primPath);
@@ -1373,11 +1373,14 @@ SceneDrawFilter::sendChanges()
     added.reserve(addedCount);
     // Hydra holds a mesh's geomSubsets only while it holds the mesh, as each dirties its mesh: they
     // leave ahead of it and come back after it.
-    const auto addSubsets = [&added](const Node& mesh, bool typed) {
+    const auto addSubsets = [this, &added](const Node& mesh, bool typed) {
         for (const Node* child = mesh.firstChild; child; child = child->next) {
             if (child->type == HdPrimTypeTokens->geomSubset) {
                 added.emplace_back(*child->path, typed ? child->type : TfToken());
             }
+        }
+        if (!_budgetFaces.empty() && (_budgetFaces.count(*mesh.path) != 0)) {
+            added.emplace_back(mesh.path->AppendChild(budgetFacesChildName()), typed ? HdPrimTypeTokens->geomSubset : TfToken());
         }
     };
     for (const Node* node : _changes) {
@@ -1797,6 +1800,11 @@ SceneDrawFilter::_PrimsAdded(const HdSceneIndexBase& /*sender*/,
     if (deferred) {
         _revealing = true;
     }
+    for (HdSceneIndexObserver::AddedPrimEntry& restored : restoredFaces) {
+        if (isFiltering() && subsetOfAbsent(restored.primPath)) {
+            restored.primType = TfToken();
+        }
+    }
     if (restoredFaces.empty()) {
         _SendPrimsAdded(rewritten.empty() ? entries : rewritten);
 
@@ -2146,19 +2154,29 @@ SceneDrawFilter::applyBudget(const Budget& budget)
             dirtied.emplace_back(path, maskLocators());
         }
     }
+    // A mesh out of Hydra keeps its faces for when it comes back, their subset held untyped like its
+    // authored ones; dirtying either would reach a mesh Hydra does not hold.
+    const bool filtering = isFiltering();
     for (const auto& entry : _budgetFaces) {
         if (faces.count(entry.first) == 0) {
-            removed.emplace_back(entry.first.AppendChild(budgetFacesChildName()));
-            dirtied.emplace_back(entry.first, topologyLocators());
+            const SdfPath subset = entry.first.AppendChild(budgetFacesChildName());
+            removed.emplace_back(subset);
+            if (!(filtering && subsetOfAbsent(subset))) {
+                dirtied.emplace_back(entry.first, topologyLocators());
+            }
         }
     }
     for (const auto& entry : faces) {
+        const SdfPath subset = entry.first.AppendChild(budgetFacesChildName());
+        const bool absent = filtering && subsetOfAbsent(subset);
         const auto old = _budgetFaces.find(entry.first);
         if (old == _budgetFaces.end()) {
-            added.emplace_back(entry.first.AppendChild(budgetFacesChildName()), HdPrimTypeTokens->geomSubset);
-            dirtied.emplace_back(entry.first, topologyLocators());
-        } else if (old->second != entry.second) {
-            dirtied.emplace_back(entry.first.AppendChild(budgetFacesChildName()), subsetLocators());
+            added.emplace_back(subset, absent ? TfToken() : HdPrimTypeTokens->geomSubset);
+            if (!absent) {
+                dirtied.emplace_back(entry.first, topologyLocators());
+            }
+        } else if ((old->second != entry.second) && !absent) {
+            dirtied.emplace_back(subset, subsetLocators());
             dirtied.emplace_back(entry.first, topologyLocators());
         }
     }

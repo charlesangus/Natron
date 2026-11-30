@@ -624,9 +624,9 @@ public:
         KnobIntWPtr maxSamples; // 0: the render delegate's own count
         KnobBoolWPtr refinementPaused;
         KnobBoolWPtr polygonBudget;
-        KnobIntWPtr polygonLimit;
+        KnobDoubleWPtr polygonLimit;
         KnobBoolWPtr loadBudget;
-        KnobIntWPtr loadLimit;
+        KnobDoubleWPtr loadLimit;
         KnobBoolWPtr countWholeScene;
         KnobDoubleWPtr cullDistance; // 0: off
         KnobDoubleWPtr fractionDistance; // 0: off

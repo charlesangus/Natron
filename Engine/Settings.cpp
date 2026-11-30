@@ -1430,10 +1430,12 @@ Settings::initializeKnobsViewers()
     _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
     _viewer3DPolygonBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonBudget) + tr(" A new Viewer starts from this.").toStdString());
     _viewersTab->addKnob(_viewer3DPolygonBudget);
-    _viewer3DPolygonLimit = AppManager::createKnob<KnobInt>(this, tr("Viewer 3D Polygon Limit"));
+    _viewer3DPolygonLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Polygon Limit"));
     _viewer3DPolygonLimit->setName("viewer3DPolygonLimit");
     _viewer3DPolygonLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonLimit) + tr(" A new Viewer starts from this.").toStdString());
     _viewer3DPolygonLimit->setMinimum(0);
+    _viewer3DPolygonLimit->setDecimals(0);
+    _viewer3DPolygonLimit->setIncrement(1.);
     _viewer3DPolygonLimit->setDisplayMinimum(0);
     _viewer3DPolygonLimit->setDisplayMaximum(100000000);
     _viewersTab->addKnob(_viewer3DPolygonLimit);
@@ -1441,10 +1443,12 @@ Settings::initializeKnobsViewers()
     _viewer3DLoadBudget->setName("viewer3DLoadBudget");
     _viewer3DLoadBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadBudget) + tr(" A new Viewer starts from this.").toStdString());
     _viewersTab->addKnob(_viewer3DLoadBudget);
-    _viewer3DLoadLimit = AppManager::createKnob<KnobInt>(this, tr("Viewer 3D Load Limit"));
+    _viewer3DLoadLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Load Limit"));
     _viewer3DLoadLimit->setName("viewer3DLoadLimit");
     _viewer3DLoadLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadLimit) + tr(" A new Viewer starts from this.").toStdString());
     _viewer3DLoadLimit->setMinimum(0);
+    _viewer3DLoadLimit->setDecimals(0);
+    _viewer3DLoadLimit->setIncrement(1.);
     _viewer3DLoadLimit->setDisplayMinimum(0);
     _viewer3DLoadLimit->setDisplayMaximum(1000000000);
     _viewersTab->addKnob(_viewer3DLoadLimit);
@@ -2995,7 +2999,7 @@ Settings::getViewer3DPolygonBudget() const
     return _viewer3DPolygonBudget->getValue();
 }
 
-int
+double
 Settings::getViewer3DPolygonLimit() const
 {
     return _viewer3DPolygonLimit->getValue();
@@ -3007,7 +3011,7 @@ Settings::getViewer3DLoadBudget() const
     return _viewer3DLoadBudget->getValue();
 }
 
-int
+double
 Settings::getViewer3DLoadLimit() const
 {
     return _viewer3DLoadLimit->getValue();

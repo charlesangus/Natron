@@ -995,9 +995,9 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsStartFromThePreferences)
 {
     PreferencesOverride preferences;
     preferences.set<KnobBool>("viewer3DPolygonBudget", false);
-    preferences.set<KnobInt>("viewer3DPolygonLimit", 1234567);
+    preferences.set<KnobDouble>("viewer3DPolygonLimit", 1234567.);
     preferences.set<KnobBool>("viewer3DLoadBudget", true);
-    preferences.set<KnobInt>("viewer3DLoadLimit", 7654321);
+    preferences.set<KnobDouble>("viewer3DLoadLimit", 13800000000.);
     preferences.set<KnobBool>("viewer3DCountWholeScene", true);
     preferences.set<KnobDouble>("viewer3DCullDistance", 500.);
     preferences.set<KnobDouble>("viewer3DFractionDistance", 80.);
@@ -1007,9 +1007,9 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsStartFromThePreferences)
     NodePtr node = createViewer();
     ASSERT_TRUE(bool(node));
     EXPECT_FALSE(knobOf<KnobBool>(node, kViewerParamPolygonBudget)->getValue());
-    EXPECT_EQ(1234567, knobOf<KnobInt>(node, kViewerParamPolygonLimit)->getValue());
+    EXPECT_DOUBLE_EQ(1234567., knobOf<KnobDouble>(node, kViewerParamPolygonLimit)->getValue());
     EXPECT_TRUE(knobOf<KnobBool>(node, kViewerParamLoadBudget)->getValue());
-    EXPECT_EQ(7654321, knobOf<KnobInt>(node, kViewerParamLoadLimit)->getValue());
+    EXPECT_DOUBLE_EQ(13800000000., knobOf<KnobDouble>(node, kViewerParamLoadLimit)->getValue());
     EXPECT_TRUE(knobOf<KnobBool>(node, kViewerParamCountWholeScene)->getValue());
     EXPECT_DOUBLE_EQ(500., knobOf<KnobDouble>(node, kViewerParamCullDistance)->getValue());
     EXPECT_DOUBLE_EQ(80., knobOf<KnobDouble>(node, kViewerParamFractionDistance)->getValue());
@@ -1022,14 +1022,14 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsDefault)
     NodePtr node = createViewer();
     ASSERT_TRUE(bool(node));
     KnobBoolPtr budget = knobOf<KnobBool>(node, kViewerParamPolygonBudget);
-    KnobIntPtr limit = knobOf<KnobInt>(node, kViewerParamPolygonLimit);
+    KnobDoublePtr limit = knobOf<KnobDouble>(node, kViewerParamPolygonLimit);
     KnobChoicePtr budgetBoxes = knobOf<KnobChoice>(node, kViewerParamBudgetBoxes);
     ASSERT_TRUE(budget != nullptr && limit != nullptr && budgetBoxes != nullptr);
     EXPECT_TRUE(budget->getDefaultValue(0));
-    EXPECT_EQ(20000000, limit->getDefaultValue(0));
+    EXPECT_DOUBLE_EQ(20000000., limit->getDefaultValue(0));
     // Loading is not limited unless asked; its limit is ten times the draw limit.
     EXPECT_FALSE(knobOf<KnobBool>(node, kViewerParamLoadBudget)->getDefaultValue(0));
-    EXPECT_EQ(200000000, knobOf<KnobInt>(node, kViewerParamLoadLimit)->getDefaultValue(0));
+    EXPECT_DOUBLE_EQ(200000000., knobOf<KnobDouble>(node, kViewerParamLoadLimit)->getDefaultValue(0));
     EXPECT_FALSE(knobOf<KnobBool>(node, kViewerParamCountWholeScene)->getDefaultValue(0));
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(node, kViewerParamCullDistance)->getDefaultValue(0));
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(node, kViewerParamFractionDistance)->getDefaultValue(0));
@@ -1050,10 +1050,10 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsSurviveSaveAndLoad)
     const std::string name = node->getScriptName();
     const std::string otherName = other->getScriptName();
 
-    knobOf<KnobInt>(node, kViewerParamPolygonLimit)->setValue(4321);
+    knobOf<KnobDouble>(node, kViewerParamPolygonLimit)->setValue(4321.);
     knobOf<KnobDouble>(node, kViewerParamCullDistance)->setValue(75.);
     knobOf<KnobChoice>(node, kViewerParamBudgetBoxes)->setValue(int(ViewerInstance::eBudgetBoxesBoxShaded));
-    EXPECT_EQ(20000000, knobOf<KnobInt>(other, kViewerParamPolygonLimit)->getValue());
+    EXPECT_DOUBLE_EQ(20000000., knobOf<KnobDouble>(other, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(other, kViewerParamCullDistance)->getValue());
 
     QTemporaryDir tmp;
@@ -1067,16 +1067,16 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsSurviveSaveAndLoad)
     other.reset();
 
     PreferencesOverride preferences;
-    preferences.set<KnobInt>("viewer3DPolygonLimit", 99);
+    preferences.set<KnobDouble>("viewer3DPolygonLimit", 99.);
     preferences.set<KnobDouble>("viewer3DCullDistance", 3.);
 
     ASSERT_TRUE(project->loadProject(dirPath, fileName));
     NodePtr loaded = project->getNodeByName(name);
     NodePtr loadedOther = project->getNodeByName(otherName);
     ASSERT_TRUE(bool(loaded) && bool(loadedOther));
-    EXPECT_EQ(4321, knobOf<KnobInt>(loaded, kViewerParamPolygonLimit)->getValue());
+    EXPECT_DOUBLE_EQ(4321., knobOf<KnobDouble>(loaded, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(75., knobOf<KnobDouble>(loaded, kViewerParamCullDistance)->getValue());
     EXPECT_EQ(int(ViewerInstance::eBudgetBoxesBoxShaded), knobOf<KnobChoice>(loaded, kViewerParamBudgetBoxes)->getValue());
-    EXPECT_EQ(20000000, knobOf<KnobInt>(loadedOther, kViewerParamPolygonLimit)->getValue());
+    EXPECT_DOUBLE_EQ(20000000., knobOf<KnobDouble>(loadedOther, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(loadedOther, kViewerParamCullDistance)->getValue());
 }

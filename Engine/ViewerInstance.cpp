@@ -535,13 +535,13 @@ ViewerInstance::onEffectCreated(bool /*mayCreateFileDialog*/,
     if (KnobBoolPtr knob = k.polygonBudget.lock()) {
         knob->setValue(settings->getViewer3DPolygonBudget());
     }
-    if (KnobIntPtr knob = k.polygonLimit.lock()) {
+    if (KnobDoublePtr knob = k.polygonLimit.lock()) {
         knob->setValue(settings->getViewer3DPolygonLimit());
     }
     if (KnobBoolPtr knob = k.loadBudget.lock()) {
         knob->setValue(settings->getViewer3DLoadBudget());
     }
-    if (KnobIntPtr knob = k.loadLimit.lock()) {
+    if (KnobDoublePtr knob = k.loadLimit.lock()) {
         knob->setValue(settings->getViewer3DLoadLimit());
     }
     if (KnobBoolPtr knob = k.countWholeScene.lock()) {
@@ -1137,9 +1137,11 @@ ViewerInstance::initializeKnobs()
     polygonBudget->setDefaultValue(true);
     k.polygonBudget = polygonBudget;
 
-    KnobIntPtr polygonLimit = createViewerKnob<KnobInt>(this, page, tr("Polygon Limit"), kViewerParamPolygonLimit,
-                                                        hint(kViewerParamPolygonLimit), 1, budgetGroup);
+    KnobDoublePtr polygonLimit = createViewerKnob<KnobDouble>(this, page, tr("Polygon Limit"), kViewerParamPolygonLimit,
+                                                              hint(kViewerParamPolygonLimit), 1, budgetGroup);
     polygonLimit->setMinimum(0);
+    polygonLimit->setDecimals(0);
+    polygonLimit->setIncrement(1.);
     polygonLimit->setDisplayMinimum(0);
     polygonLimit->setDisplayMaximum(100000000);
     polygonLimit->setDefaultValue(20000000);
@@ -1149,9 +1151,11 @@ ViewerInstance::initializeKnobs()
                                                         hint(kViewerParamLoadBudget), 1, budgetGroup);
     k.loadBudget = loadBudget;
 
-    KnobIntPtr loadLimit = createViewerKnob<KnobInt>(this, page, tr("Load Limit"), kViewerParamLoadLimit,
-                                                     hint(kViewerParamLoadLimit), 1, budgetGroup);
+    KnobDoublePtr loadLimit = createViewerKnob<KnobDouble>(this, page, tr("Load Limit"), kViewerParamLoadLimit,
+                                                           hint(kViewerParamLoadLimit), 1, budgetGroup);
     loadLimit->setMinimum(0);
+    loadLimit->setDecimals(0);
+    loadLimit->setIncrement(1.);
     loadLimit->setDisplayMinimum(0);
     loadLimit->setDisplayMaximum(1000000000);
     loadLimit->setDefaultValue(200000000);

@@ -632,7 +632,6 @@ whose engine lost the filter fails rather than reporting a cheap nothing.
 | `sibling_shot` | Screen grabs around one change on the sibling row, the branch and the root as control | `*_shot_changed_*`, `*_shot_frame_coverage`, `shot_reading`; `control_changed_pixels` at least 1 |
 | `orbit10k`, `boxes_shot` | orbit10k: `children` on every prim above the depth whose geometry-holding prims number nearest `BENCH_BOXES`, so each prim at that depth is one box, then, once that is on screen, an orbit; boxes_shot: `bbox` on the root and a grab | `orbit_fps`, `boxes_drawn`, `box_depth`, `boxes_presented_ms`, `stand_in_mode` (orbit10k forces Off and restores the previous mode), `paint_count` (orbit10k); skipped until the viewer publishes `natronSceneDrawBoxes` |
 | `draw_budget` | once the loads settled, an unjudged warm-up `bbox` and clear on the sibling row; then `bbox` then clear on the sibling row and on the widest row, `BENCH_BUDGET_REPEATS` times (default 2), then once more each with a trace | `draw_changes`, one entry per change; `sibling_picture_ms_max`, `wide_picture_ms_max`; `traced_stall_ms`; `warmup_change_ms` and `warmup_restore_ms` |
-| `budget_apply_probe` | once every draw change is on screen and no load is pending, each change a polygon budget would make, then its clear: 1%, 10% and 50% of the gprims no instancer draws held invisible, the same shares of every instancer's instances masked off, half the faces of 1,000 meshes listed invisible; needs `NATRON_BUDGET_PROBE=1` | per step (`gprims_1`, `gprims_10`, `gprims_50`, `instances_*`, `faces_50`, each with a `_clear`): `<step>_stall_ms` judged, the frame's parts and `*_over_steady` in `budget_steps`; `budget_probes`, one entry per step; `budget_probe_skip` when no probe serves the engine |
 | `budget_orbit` | the polygon budget at its defaults: an orbit of `BENCH_BUDGET_ORBIT_S` (default 2) seconds, a stop, a wait for the stop's budget to reach the screen, `BENCH_BUDGET_STOPS` times (default 10); the interaction stand-in is Off during it and restored; not applicable when the viewer publishes no `natronSceneBudget` or the Viewer's budget is off | `budget_stops` (per stop: `applied_ms`, `stall_ms`, `worst_frame_ms`, `frames`, `counted`, `drawn`, `demoted`, `culled`, `masked`, `faced_meshes`), `budget_orbit_fps`, `budget_stop_stall_ms`, `budget_stop_worst_frame_ms`; budgets `budget_orbit_fps` at least 30 (GPU only), `budget_stop_stall_ms` and `budget_stop_worst_frame_ms` at most 100, `budget_stops_applied` equal to the stops; judged on Island as well as the city |
 
 `frame_ms` is `total_ms` less `apply_ms`: from the call to the image that shows the change, without the
@@ -719,50 +718,6 @@ picture against 100 ms, one line per change with the parts above, and each trace
 counters. The results go to `build/bench-gpu/heavy-scene-budget.jsonl`. The script's header
 lists its environment; `SCENE_DIR`, `LOBBY_DIR` and `ISLAND_DIR` say where the scenes are, and Docker
 is only needed while the fixtures are missing.
-
-### Budget apply probe
-
-`budget_apply_probe` measures what Storm pays to take in the changes a viewer polygon budget would
-make, before that budget exists. With `NATRON_BUDGET_PROBE=1` set when Natron starts, the Storm engine
-gets one more scene index after all of its filters (`Engine/Nodes/Scene/SceneBudgetProbe.cpp`); without
-it nothing is registered and the scenario skips. The viewer's `probeBudgetApply(kind, share,
-prepareOnly)` slot asks it for a change and posts an empty draw change, so the frame that takes the
-change in is the one `presented_after_call` waits for and the one the timing record describes. The
-probe makes its change on the render thread inside that frame's apply, so it counts in `apply_ms`.
-
-- `gprims`: a visibility-false overlay on a share of the gprims no instancer draws, chosen by a hash
-  of the path, and a visibility dirty on each: the notices `SceneDrawFilter` sends to hold a prim
-  invisible.
-- `instances`: a share of each instancer's instances, chosen by a hash of the instance index, masked
-  off over the instancer's own mask, and a mask dirty on each instancer.
-- `faces`: under each of 1,000 meshes (the lowest path hashes; meshes an instancer draws only make up
-  the count), an added `geomSubset` child, a face set whose visibility is false, listing a share of its
-  faces, and a topology dirty on the mesh. OpenUSD 0.26's `HdMeshTopologySchema` has no
-  `invisibleFaces`: the scene index adapter builds the topology's invisible faces from such subsets, so
-  that is how a scene index reaches them. `changed_pixels` compares grabs of the viewport before and
-  after this change; no changed pixels with the meshes on screen would mean Storm does not omit them.
-- `clear` undoes all of it; `none` changes nothing and times a steady frame.
-
-Each step first chooses what to change on a frame of its own (`choose_ms`, not timed with the step),
-then times a steady frame, the change, a steady frame after it and the clear. A step's stall is the
-main thread's longest gap over the change's frame alone. Run it with `NATRON_DRAW_STATE_TIMING=1`, or
-the render-thread parts (`apply_ms`, `render_ms`, `gpu_tail_ms`) are missing. Locally, under Xvfb, on
-the loaded city (frame numbers are not valid there):
-
-```
-docker exec -e BENCH_FIXTURE=city -e BENCH_LOAD_ALL=1 -e BENCH_SCENARIOS=populate_full,load_all,budget_apply_probe \
-    -e NATRON_BUDGET_PROBE=1 -e NATRON_DRAW_STATE_TIMING=1 -e GUI_TEST_TIMEOUT=3600 natron-dev \
-    Tests/gui/run-gui-test.sh tools/bench/heavy_scene_bench.py build/release/Natron.AppImage
-```
-
-On the GPU host or a cloud VM, the loaded city, then flat and Island, through the `budget` runs:
-
-```
-NATRON_BUDGET_PROBE=1 ONLY_LABELS=budget-city ONLY_SCENARIOS=populate_full,load_all,budget_apply_probe \
-    tools/bench/heavy_scene_gpu_host.sh budget /path/to/Natron.AppImage
-NATRON_BUDGET_PROBE=1 ONLY_LABELS=budget-flat,budget-island ONLY_SCENARIOS=populate_full,budget_apply_probe \
-    tools/bench/heavy_scene_gpu_host.sh budget /path/to/Natron.AppImage
-```
 
 ### Waived budgets
 

@@ -1790,6 +1790,68 @@ TEST_F(SceneDrawFilterTest, AFractionedMeshOmitsItsHashedFacesThroughAnInvisible
     EXPECT_EQ(after.end(), std::find(after.begin(), after.end(), child));
 }
 
+TEST_F(SceneDrawFilterTest, HidingAFractionedMeshTakesItsFaceSubsetOutOfHydraWithItAndShowingItBringsItBack)
+{
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.invisibleFaces[SdfPath("/World/c")] = VtIntArray { 0, 2 };
+    filter->applyBudget(budget);
+    const SdfPath child = SdfPath("/World/c").AppendChild(SceneDrawFilter::budgetFacesChildName());
+    ASSERT_EQ(HdPrimTypeTokens->geomSubset, filter->GetPrim(child).primType);
+    recorder.reset();
+
+    filter->applyDelta(states.setState("/World/c", eSceneDrawStateHidden));
+
+    EXPECT_EQ(1u, recorder.leftHydra.count("/World/c"));
+    EXPECT_EQ(1u, recorder.leftHydra.count(child.GetString()));
+    EXPECT_TRUE(filter->GetPrim(child).primType.IsEmpty());
+    EXPECT_EQ(1u, filter->getBudgetFacedMeshCount());
+    recorder.reset();
+
+    filter->applyDelta(states.clearAllStates());
+
+    EXPECT_EQ(1u, recorder.shows.count("/World/c"));
+    EXPECT_EQ(1u, recorder.enteredInvisible.count(child.GetString()));
+    EXPECT_EQ(HdPrimTypeTokens->geomSubset, filter->GetPrim(child).primType);
+}
+
+TEST_F(SceneDrawFilterTest, ABudgetAppliedUnderAMeshARuleHidesSendsNoTypedSubsetNorDirtiesTheMesh)
+{
+    filter->setBudgetBound(true);
+    filter->applyDelta(states.setState("/World/c", eSceneDrawStateHidden));
+    recorder.reset();
+    SceneDrawFilter::Budget budget;
+    budget.invisibleFaces[SdfPath("/World/c")] = VtIntArray { 0, 2 };
+    const SdfPath child = SdfPath("/World/c").AppendChild(SceneDrawFilter::budgetFacesChildName());
+
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.enteredInvisible.empty());
+    EXPECT_TRUE(recorder.shows.empty());
+    EXPECT_TRUE(recorder.dirtied.empty());
+    EXPECT_EQ(1u, recorder.leftHydra.count(child.GetString()));
+    EXPECT_TRUE(filter->GetPrim(child).primType.IsEmpty());
+    recorder.reset();
+
+    budget.invisibleFaces[SdfPath("/World/c")] = VtIntArray { 1 };
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.empty());
+
+    filter->applyDelta(states.clearAllStates());
+
+    EXPECT_EQ(1u, recorder.enteredInvisible.count(child.GetString()));
+    EXPECT_EQ(VtIntArray { 1 }, filter->getBudgetInvisibleFaces(SdfPath("/World/c")));
+    filter->applyDelta(states.setState("/World/c", eSceneDrawStateHidden));
+    recorder.reset();
+
+    filter->clearBudget();
+
+    EXPECT_EQ(1u, recorder.removed.count(child.GetString()));
+    EXPECT_TRUE(recorder.dirtied.empty());
+    EXPECT_EQ(0u, filter->getBudgetFacedMeshCount());
+}
+
 TEST_F(SceneDrawFilterTest, AFilterTheBudgetIsNotBoundToIgnoresIt)
 {
     addPointInstancer(scene);

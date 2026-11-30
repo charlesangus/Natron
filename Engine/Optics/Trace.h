@@ -28,6 +28,7 @@
  * Coordinates are the prescription's: mm, first vertex at z = 0, light along +z.
  */
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,6 +69,9 @@ namespace Optics {
         // The largest |xy| / semi-diameter over the lens surfaces the ray crossed (the stop and the
         // image plane excluded): above 1 the ray was vignetted by some element.
         double rrel = 0.;
+        // Bit i is set when the ray crossed lens surface i outside its semi-diameter; surfaces from
+        // 64 on are not recorded. The bokeh tables fit a clip disc to each surface's own rim.
+        std::uint64_t vignettedBy = 0;
         // Where the ray crossed the stop, divided by the stop's semi-diameter. The parsers reject a
         // stop without one; a Prescription built in code with none reports the position in mm.
         // sampleApertureAtStop() (Aperture.h) reads an aperture mask here.

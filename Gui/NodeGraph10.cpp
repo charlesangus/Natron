@@ -336,6 +336,29 @@ NodeGraphPrivate::applyDetailLevel()
 }
 
 void
+NodeGraph::refreshDotRingZoom()
+{
+    const double zoom = std::abs(transform().m11());
+    if (zoom == _imp->dotRingZoom) {
+        return;
+    }
+    _imp->dotRingZoom = zoom;
+    std::vector<Edge*> rings;
+    {
+        QMutexLocker l(&_imp->_nodesMutex);
+        for (NodesGuiList::const_iterator it = _imp->_nodes.begin(); it != _imp->_nodes.end(); ++it) {
+            Edge* output = dynamic_cast<DotGui*>(it->get()) ? (*it)->getOutputArrow() : 0;
+            if (output && output->isDotRing()) {
+                rings.push_back(output);
+            }
+        }
+    }
+    for (std::vector<Edge*>::const_iterator it = rings.begin(); it != rings.end(); ++it) {
+        (*it)->initLine();
+    }
+}
+
+void
 NodeGraph::refreshDetailLevel()
 {
     const bool lowDetail = std::abs(transform().m22()) * _imp->lowDetailFontHeight < NATRON_NODEGRAPH_LOW_DETAIL_TEXT_HEIGHT_PX;
@@ -538,18 +561,18 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
     // if mouse is exactly on node, select it
     // do not select text that may go beyond the Node box
     // see https://github.com/MrKepzie/Natron/issues/1604
-    // The broad-phase square reaches as far as the largest grab radius below (a dangling edge's,
-    // or a Dot ring's reach) on every side of the cursor. It still runs against each edge's drawn
+    // The broad-phase square reaches as far as the largest grab radius below (a dangling edge's)
+    // on every side of the cursor; a Dot ring's shape is its whole hit area, so it needs no more. It still runs against each edge's drawn
     // shape; the radii that decide which one actually wins are applied afterwards, against the
     // nearest point on its line.
     // Grab radii are kept in viewport pixels (not scene units) so they don't shrink when the
     // graph is zoomed out. An arrowhead grows with the zoom, so the radius never falls short of
     // half its width in scene units.
+    refreshDotRingZoom();
     const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
     assert(zoomFactor != 0);
     const double headReach = Edge::arrowheadWidthPixels() / 2.;
-    const double ringReach = Edge::kDotRingReachPerGrabRadius * std::max(Edge::grabRadiusPixels(false), headReach * zoomFactor);
-    double tolerance = std::max(std::max(Edge::grabRadiusPixels(true), headReach * zoomFactor), ringReach);
+    double tolerance = std::max(Edge::grabRadiusPixels(true), headReach * zoomFactor);
     QRect toleranceRect(mousePosViewport.x() - tolerance,
                         mousePosViewport.y() - tolerance,
                         2. * tolerance,
@@ -627,9 +650,7 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
             EdgeNearbyCandidate candidate;
             candidate.line = QLineF((*it)->mapToScene((*it)->line().p1()), (*it)->mapToScene((*it)->line().p2()));
             candidate.isDangling = (*it)->isDangling();
-            // A Dot's ring is grabbed from its disk's edge out to a multiple of the grab radius past
-            // the ring.
-            candidate.onNub = (*it)->isScenePointOnNub(scenePos, grabRadius);
+            candidate.onNub = (*it)->isScenePointOnNub(scenePos);
             candidate.onArrowhead = (*it)->isScenePointOnArrowhead(scenePos);
             candidate.isDotRing = (*it)->isDotRing();
             candidates.push_back(candidate);

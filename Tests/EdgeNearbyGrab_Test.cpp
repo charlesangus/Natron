@@ -130,17 +130,31 @@ TEST(EdgeNearbyGrab, ADotRingIsPickedInItsHitAreaWhateverItsLine)
     EXPECT_EQ(0, pickNearestEdgeCandidate(QPointF(5, 0), candidates, 20., 20.));
 }
 
-TEST(EdgeNearbyGrab, ADotRingGivesWayToAPipeWithinReach)
+TEST(EdgeNearbyGrab, ADotRingInItsHitAreaBeatsAPipeWithinReach)
 {
     std::vector<EdgeNearbyCandidate> candidates;
 
     candidates.push_back(makeCandidate(QPointF(5, 0), QPointF(5, 0), true));
     candidates[0].isDotRing = true;
     candidates[0].onNub = true;
-    candidates.push_back(makeCandidate(QPointF(0, 15), QPointF(10, 15), false)); // 15 away
+    candidates.push_back(makeCandidate(QPointF(0, 1), QPointF(10, 1), false)); // 1 away
+
+    EXPECT_EQ(0, pickNearestEdgeCandidate(QPointF(5, 0), candidates, 20., 20.));
+    candidates[0].onNub = false;
+    EXPECT_EQ(1, pickNearestEdgeCandidate(QPointF(5, 0), candidates, 20., 20.));
+}
+
+TEST(EdgeNearbyGrab, ANubBeatsADotRing)
+{
+    std::vector<EdgeNearbyCandidate> candidates;
+
+    candidates.push_back(makeCandidate(QPointF(5, 0), QPointF(5, 0), true));
+    candidates[0].isDotRing = true;
+    candidates[0].onNub = true;
+    candidates.push_back(makeCandidate(QPointF(0, 8), QPointF(10, 8), true));
+    candidates[1].onNub = true;
 
     EXPECT_EQ(1, pickNearestEdgeCandidate(QPointF(5, 0), candidates, 20., 20.));
-    EXPECT_EQ(0, pickNearestEdgeCandidate(QPointF(5, 0), candidates, 10., 10.));
 }
 
 TEST(EdgeNearbyGrab, APressOnADotInputArrowheadPicksItOverNearerPipes)

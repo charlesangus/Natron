@@ -870,7 +870,8 @@ try:
         yield ("sleep", SETTLE_MS)
         send_mouse(QEvent.MouseMove, to_view(dc), Qt.NoButton, Qt.NoButton)
         yield ("sleep", SETTLE_MS)
-        check(ring_hovered(dot) is True, "the ring shows with the pointer on the Dot's disk")
+        check(ring_hovered(dot) is False,
+              "the ring stays hidden with the pointer on the Dot's disk, where a press moves the Dot")
         shoot("pipe-grab-dot-ring.png")
         ring_radius = DOT_DIAMETER / 2.0 + DOT_RING_GAP + DEFAULTS["pipeWidth"] / 2.0
         on_ring = to_view((dc[0] - ring_radius - 2.0, dc[1]))
@@ -893,6 +894,45 @@ try:
         fed = dot.getInput(0)
         check(fed is not None and fed.getScriptName() == upper.getScriptName(),
               "the ring drag left the Dot's own input alone (input %r)" % (fed.getScriptName() if fed else None))
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
+
+        gt.section("dot-ring-zoomed-out")
+        far = create("Blur", dc[0] - 250.0, dc[1] - 150.0)
+        app.clearSelection()
+        require(far.getInput(0) is None, "the Blur up and left of the Dot starts unconnected")
+        zoom = 0.25
+        root_graph().resetTransform()
+        root_graph().scale(zoom, zoom)
+        root_graph().centerOn(dc[0], dc[1])
+        yield ("sleep", SETTLE_MS)
+        dc = dot_centre(dot)
+        dot_pre = dot.getPosition()
+        send_mouse(QEvent.MouseMove, to_view(dc), Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        check(ring_hovered(dot) is False, "zoomed out, the ring stays hidden with the pointer on the Dot's disk")
+        # The ring's gap and stroke keep their pixel size at any zoom; the disk scales with the view.
+        ring_px = DOT_DIAMETER / 2.0 * zoom + DOT_RING_GAP + DEFAULTS["pipeWidth"] / 2.0
+        centre_px = to_view(dc)
+        on_ring_far = (centre_px[0] - int(round(ring_px)), centre_px[1])
+        report("NOTE zoomed-out ring press at %r, %.1f px left of the centre %r" % (on_ring_far, ring_px, centre_px))
+        send_mouse(QEvent.MouseMove, on_ring_far, Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        check(ring_hovered(dot) is True, "zoomed out, the ring shows with the pointer on it, beside the Dot's own pipes")
+        shoot("pipe-grab-dot-ring-zoomed-out.png")
+        drag_between(on_ring_far, to_view(centre(far)))
+        yield ("sleep", SETTLE_MS)
+        fed = far.getInput(0)
+        check(fed is not None and fed.getScriptName() == dot.getScriptName(),
+              "zoomed out, a press on the highlighted ring drags a pipe that connects the Dot to a Blur (input %r)"
+              % (fed.getScriptName() if fed else None))
+        check(near(dot.getPosition(), dot_pre), "zoomed out, the ring press leaves the Dot where it was (%r -> %r)"
+              % (dot_pre, dot.getPosition()))
+        fed = dot.getInput(0)
+        check(fed is not None and fed.getScriptName() == upper.getScriptName(),
+              "zoomed out, the ring drag left the Dot's own input alone (input %r)" % (fed.getScriptName() if fed else None))
+        root_graph().resetTransform()
+        root_graph().centerOn(dc[0], dc[1])
         app.clearSelection()
         yield ("sleep", SETTLE_MS)
         before = dot.getPosition()

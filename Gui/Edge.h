@@ -86,17 +86,20 @@ public:
     bool isDangling() const;
 
     // Whether scenePoint is on the drawn output nub; false for every edge not drawn as one. For a
-    // Dot's ring (isDotRing()) it is whether scenePoint is outside the Dot's disk and at most
-    // kDotRingReachPerGrabRadius times grabRadius, in scene units, outside the ring.
-    bool isScenePointOnNub(const QPointF& scenePoint, double grabRadius = 0.) const;
-
-    static constexpr double kDotRingReachPerGrabRadius = 2.;
+    // Dot's ring (isDotRing()) it is whether scenePoint is outside the Dot's disk and within the
+    // ring's hit area, which is also its shape(): the ring's stroke and the pipes' grab radius
+    // past it, at the zoom the ring was last laid out for.
+    bool isScenePointOnNub(const QPointF& scenePoint) const;
 
     // Whether scenePoint is inside the arrowhead as laid out, drawn or not.
     bool isScenePointOnArrowhead(const QPointF& scenePoint) const;
 
     // The output of a Dot in the Nub style: a ring around the disk, drawn only while hovered.
     bool isDotRing() const;
+
+    // The circle a Dot's ring stroke is centred on and the stroke's width, in item coordinates;
+    // false when this is not a Dot's ring.
+    bool getDotRingStroke(QRectF* circle, double* strokeWidth) const;
 
     // Re-reads the Pipe Width preference into the pen. The caller re-lays the line, whose arrow
     // head scales with the width.
@@ -142,9 +145,16 @@ public:
 
     static const int kHoverHighlightDataKey = 0;
 
-    bool isOutputEdge() const;
+    // Left undrawn while a node drag previews connections that would replace this edge: the pipe a
+    // drop would splice into, or a free input or output stub the drop would connect. Scripts read
+    // the state back through QGraphicsItem::data(kHiddenByPreviewDataKey).
+    void setHiddenByPreview(bool hidden);
 
-    void setIsSpliceHint(bool hint);
+    bool isHiddenByPreview() const;
+
+    static const int kHiddenByPreviewDataKey = 1;
+
+    bool isOutputEdge() const;
 
     static QColor selectionColorWithAlpha(int alpha = 255);
 
@@ -211,7 +221,7 @@ struct EdgeNearbyCandidate {
     // its grab radius; a Dot's input arrowhead sits among the pipes leaving the Dot's centre.
     bool onArrowhead = false;
     // The candidate is a Dot's ring: it is picked only when scenePos is in its hit area (onNub),
-    // and then only when no other candidate is within its grab radius.
+    // and then over every candidate that is neither on its nub nor on its arrowhead.
     bool isDotRing = false;
 };
 
@@ -220,7 +230,7 @@ struct EdgeNearbyCandidate {
  * those within their own grab radius (danglingGrabRadius for an unconnected input or output stub,
  * grabRadius for everything else) or with onArrowhead set, or -1 if none qualify. A candidate with
  * onNub set wins over every one without it, then one with onArrowhead set over the rest, except
- * that a Dot's ring loses to every other qualifying candidate.
+ * that a Dot's ring ranks between the two: under any onNub or onArrowhead candidate, over the rest.
  **/
 int pickNearestEdgeCandidate(const QPointF& scenePos,
                              const std::vector<EdgeNearbyCandidate>& candidates,

@@ -1114,6 +1114,83 @@ geoComposeTransform(const std::array<double, 3>& translate,
     return geoMatrixMultiply(m, translation(-pivot[0], -pivot[1], -pivot[2]));
 }
 
+namespace {
+GeoMatrix4
+orderedRotation(const std::array<double, 3>& degrees,
+                GeoRotateOrderEnum order)
+{
+    static const int kAxes[6][3] = {
+        { 0, 1, 2 },
+        { 0, 2, 1 },
+        { 1, 0, 2 },
+        { 1, 2, 0 },
+        { 2, 0, 1 },
+        { 2, 1, 0 },
+    };
+    const int o = (order >= eGeoRotateOrderXYZ && order <= eGeoRotateOrderZYX) ? int(order) : 0;
+    GeoMatrix4 rotation = geoMatrixIdentity();
+    for (int i = 0; i < 3; ++i) {
+        const int axis = kAxes[o][i];
+        rotation = geoMatrixMultiply(axisRotation(axis, degrees[std::size_t(axis)]), rotation);
+    }
+
+    return rotation;
+}
+} // anonymous namespace
+
+GeoMatrix4
+geoComposeTransform(const std::array<double, 3>& translate,
+                    const std::array<double, 3>& rotateDegrees,
+                    const std::array<double, 3>& scale,
+                    const std::array<double, 3>& shear,
+                    const std::array<double, 3>& pivot,
+                    const std::array<double, 3>& pivotRotateDegrees,
+                    GeoTransformOrderEnum transformOrder,
+                    GeoRotateOrderEnum rotateOrder)
+{
+    GeoMatrix4 scaling = geoMatrixIdentity();
+    scaling[0] = scale[0];
+    scaling[5] = scale[1];
+    scaling[10] = scale[2];
+    GeoMatrix4 shearing = geoMatrixIdentity();
+    shearing[1] = shear[0];
+    shearing[2] = shear[1];
+    shearing[6] = shear[2];
+    const GeoMatrix4 steps[3] = {
+        geoMatrixMultiply(shearing, scaling),
+        orderedRotation(rotateDegrees, rotateOrder),
+        translation(translate[0], translate[1], translate[2]),
+    };
+    // Indices into steps, first applied first.
+    static const int kOrders[6][3] = {
+        { 0, 1, 2 },
+        { 0, 2, 1 },
+        { 1, 0, 2 },
+        { 1, 2, 0 },
+        { 2, 0, 1 },
+        { 2, 1, 0 },
+    };
+    const int o = (transformOrder >= eGeoTransformOrderSRT && transformOrder <= eGeoTransformOrderTRS) ? int(transformOrder) : 0;
+    GeoMatrix4 local = geoMatrixIdentity();
+    for (int i = 0; i < 3; ++i) {
+        local = geoMatrixMultiply(steps[kOrders[o][i]], local);
+    }
+
+    const GeoMatrix4 pivotRotation = orderedRotation(pivotRotateDegrees, rotateOrder);
+    GeoMatrix4 pivotInverseRotation = pivotRotation;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            pivotInverseRotation[r * 4 + c] = pivotRotation[c * 4 + r];
+        }
+    }
+    GeoMatrix4 m = translation(pivot[0], pivot[1], pivot[2]);
+    m = geoMatrixMultiply(m, pivotRotation);
+    m = geoMatrixMultiply(m, local);
+    m = geoMatrixMultiply(m, pivotInverseRotation);
+
+    return geoMatrixMultiply(m, translation(-pivot[0], -pivot[1], -pivot[2]));
+}
+
 std::set<GeoEdge>
 geoAllEdges(const GeoDetail& detail)
 {

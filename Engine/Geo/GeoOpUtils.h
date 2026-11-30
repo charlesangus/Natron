@@ -317,6 +317,32 @@ GeoMatrix4 geoComposeTransform(const std::array<double, 3>& translate,
                                const std::array<double, 3>& pivot,
                                GeoRotateOrderEnum order);
 
+/** @brief The order scale, rotate and translate apply in, first named first. */
+enum GeoTransformOrderEnum {
+    eGeoTransformOrderSRT = 0,
+    eGeoTransformOrderSTR,
+    eGeoTransformOrderRST,
+    eGeoTransformOrderRTS,
+    eGeoTransformOrderTSR,
+    eGeoTransformOrderTRS,
+};
+
+/**
+ * @brief Scale with shear, rotate (degrees, in @p rotateOrder) and translate applied in
+ * @p transformOrder, all in a pivot frame placed at @p pivot and turned by
+ * @p pivotRotateDegrees (also in @p rotateOrder). Shear is x by y, x by z and y by z, applied
+ * after the scale. With no shear, no pivot rotation and Scale Rot Trans this is the
+ * five-argument geoComposeTransform().
+ **/
+GeoMatrix4 geoComposeTransform(const std::array<double, 3>& translate,
+                               const std::array<double, 3>& rotateDegrees,
+                               const std::array<double, 3>& scale,
+                               const std::array<double, 3>& shear,
+                               const std::array<double, 3>& pivot,
+                               const std::array<double, 3>& pivotRotateDegrees,
+                               GeoTransformOrderEnum transformOrder,
+                               GeoRotateOrderEnum rotateOrder);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Geo_GeoOpUtils_h

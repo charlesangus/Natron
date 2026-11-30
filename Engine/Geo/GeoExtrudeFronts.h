@@ -47,7 +47,10 @@ enum GeoExtrudeDivideEnum {
 
 /**
  * @brief A side of a front face that no other face of the front shares, from @p from to @p to
- * in the face's winding order.
+ * in the face's winding order. For an edge front, a selected edge: @p primitive is a polygon
+ * that uses it, or a polyline when no polygon does, and the edge runs along its winding, except
+ * that an edge only one polygon uses runs against it so that the side quad from, to, moved to,
+ * moved from faces the same way as that polygon. The vertices are @p primitive's.
  **/
 struct GeoExtrudeBoundaryEdge {
     GeoOffset primitive = GeoIndexMap::kInvalidOffset;
@@ -57,16 +60,20 @@ struct GeoExtrudeBoundaryEdge {
     GeoOffset toVertex = GeoIndexMap::kInvalidOffset;
 };
 
-/** @brief Faces that extrude together, with what extruding them needs. */
+/** @brief Faces, or edges, that extrude together, with what extruding them needs. */
 struct GeoExtrudeFront {
-    // Ascending element numbers.
+    // Ascending element numbers; empty for an edge front.
     std::vector<GeoOffset> primitives;
     // Every point the faces use, once, in the order the faces first use them.
     std::vector<GeoOffset> points;
-    // In face order, then in each face's winding order.
+    // In face order, then in each face's winding order; for an edge front, every edge.
     std::vector<GeoExtrudeBoundaryEdge> boundary;
-    // The average of the faces' unit normals, normalized; zero when they cancel out.
+    // The average of the faces' unit normals, normalized; zero when they cancel out. For an
+    // edge front, the average of the edges' directions, normalized.
     std::array<double, 3> normal = { 0., 0., 0. };
+    // Per point, for an edge front only: the normalized average of the directions of the
+    // point's edges in the front.
+    std::vector<std::array<double, 3>> directions;
     // The average position of the points.
     std::array<double, 3> centre = { 0., 0., 0. };
 };
@@ -88,6 +95,26 @@ std::vector<GeoExtrudeFront> geoExtrudeFronts(const GeoDetail& detail,
                                               const GeoElementMask& primitives,
                                               const std::set<GeoEdge>& splitEdges,
                                               GeoExtrudeDivideEnum divide);
+
+/**
+ * @brief The direction a polygon edge extrudes in: the normalized average of the unit normals of
+ * the polygons sharing it when there are two or more, and for an edge of a single polygon the
+ * direction in that polygon's plane, square to the edge, pointing away from the polygon. Zero
+ * for an edge no polygon uses.
+ **/
+std::array<double, 3> geoExtrudeEdgeDirection(const GeoDetail& detail,
+                                              const GeoEdge& edge);
+
+/**
+ * @brief Gathers @p edges into fronts, ordered by their lowest edge. With connected components,
+ * edges sharing a point that is not selected in @p splitPoints (a mask over point offsets) join
+ * one front. Each front's boundary holds its edges and its directions the points' directions
+ * (see geoExtrudeEdgeDirection()). Edges no live polygon or polyline uses are left out.
+ **/
+std::vector<GeoExtrudeFront> geoExtrudeEdgeFronts(const GeoDetail& detail,
+                                                  const std::set<GeoEdge>& edges,
+                                                  const GeoElementMask& splitPoints,
+                                                  GeoExtrudeDivideEnum divide);
 
 NATRON_NAMESPACE_EXIT
 

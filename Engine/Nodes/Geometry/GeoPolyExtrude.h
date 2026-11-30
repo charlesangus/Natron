@@ -150,16 +150,6 @@ enum GeoPolyExtrudeTransformSpaceEnum {
     eGeoPolyExtrudeTransformSpaceGlobal,
 };
 
-/** @brief The order scale, rotate and translate apply in, first named first. */
-enum GeoPolyExtrudeTransformOrderEnum {
-    eGeoPolyExtrudeTransformOrderSRT = 0,
-    eGeoPolyExtrudeTransformOrderSTR,
-    eGeoPolyExtrudeTransformOrderRST,
-    eGeoPolyExtrudeTransformOrderRTS,
-    eGeoPolyExtrudeTransformOrderTSR,
-    eGeoPolyExtrudeTransformOrderTRS,
-};
-
 enum GeoPolyExtrudeUVStyleEnum {
     eGeoPolyExtrudeUVStyleRectangular = 0,
     eGeoPolyExtrudeUVStyleUnitSquare,
@@ -192,7 +182,7 @@ struct GeoPolyExtrudeParams {
 
     bool transformExtrudedFront = false;
     GeoPolyExtrudeTransformSpaceEnum transformSpace = eGeoPolyExtrudeTransformSpaceLocal;
-    GeoPolyExtrudeTransformOrderEnum transformOrder = eGeoPolyExtrudeTransformOrderSRT;
+    GeoTransformOrderEnum transformOrder = eGeoTransformOrderSRT;
     GeoRotateOrderEnum rotateOrder = eGeoRotateOrderXYZ;
     std::array<double, 3> translate = { 0., 0., 0. };
     std::array<double, 3> rotate = { 0., 0., 0. };
@@ -200,7 +190,7 @@ struct GeoPolyExtrudeParams {
     std::array<double, 3> shear = { 0., 0., 0. };
     std::array<double, 3> pivotTranslate = { 0., 0., 0. };
     std::array<double, 3> pivotRotation = { 0., 0., 0. };
-    GeoPolyExtrudeTransformOrderEnum preTransformOrder = eGeoPolyExtrudeTransformOrderSRT;
+    GeoTransformOrderEnum preTransformOrder = eGeoTransformOrderSRT;
     GeoRotateOrderEnum preRotateOrder = eGeoRotateOrderXYZ;
     std::array<double, 3> preTranslate = { 0., 0., 0. };
     std::array<double, 3> preRotate = { 0., 0., 0. };
@@ -271,7 +261,7 @@ struct GeoPolyExtrudeParams {
 };
 
 /**
- * @brief Extrudes polygons of the Source geometry along their normals.
+ * @brief Extrudes polygons or edges of the Source geometry along their normals.
  *
  * The selected polygons gather into fronts (see geoExtrudeFronts()). Each front gets new points
  * and its faces move onto them: along the front's normal by Distance, inward by Inset across
@@ -279,6 +269,11 @@ struct GeoPolyExtrudeParams {
  * quads join every boundary edge of a front to its moved copy, Divisions rows of them; the
  * original faces, reversed, can stay behind as the back. Points of the front that nothing uses
  * afterwards are deleted.
+ *
+ * When Group names edges, the edges gather into fronts instead (see geoExtrudeEdgeFronts()),
+ * each point moving along the directions of its edges, and only side quads are made. Point
+ * Normal mode moves every point along its own N instead, and Transform Extruded Front adds a
+ * transform of the moved front on top of Distance and Twist.
  **/
 class GeoPolyExtrude
     : public NativeEffectBase {
@@ -291,8 +286,8 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOPOLYEXTRUDE,
         .label = "GeoPolyExtrude",
-        .description = "Extrude polygons along their normals, insetting and twisting the moved faces and joining them to the "
-                       "rest of the geometry with side faces.",
+        .description = "Extrude polygons or edges along their normals, insetting, twisting and transforming the moved "
+                       "fronts and joining them to the rest of the geometry with side faces.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -300,7 +295,7 @@ public:
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
         .geoGroupKnob = kGeoPolyExtrudeParamGroup,
-        .geoGroupClasses = eGeoGroupClassPrimitives,
+        .geoGroupClasses = eGeoGroupClassPrimitives | eGeoGroupClassEdges,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -312,9 +307,10 @@ public:
     virtual ~GeoPolyExtrude();
 
     /**
-     * @brief Extrudes the polygons of @p builder's detail. @p spine is the second input's detail
-     * or null. False with @p error set for a malformed pattern, a Group naming a primitive group
-     * that does not exist, or an invalid output group name.
+     * @brief Extrudes the polygons or edges of @p builder's detail. @p spine is the second input's
+     * detail or null. False with @p error set for a malformed pattern, a Group naming a primitive
+     * or edge group that does not exist, a Group mixing polygons and edges, or an invalid output
+     * group name.
      **/
     static bool extrude(GeoDetailBuilder& builder,
                         const GeoDetail* spine,

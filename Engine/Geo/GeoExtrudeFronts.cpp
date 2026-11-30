@@ -54,6 +54,135 @@ isExtrudable(const GeoDetail& detail,
 {
     return detail.primitiveType(prim) == eGeoPrimitivePolygon && detail.primitiveVertices(prim).count >= 3;
 }
+
+typedef std::array<double, 3> Vec3;
+
+Vec3
+unit(const Vec3& v)
+{
+    const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (length <= 1e-12) {
+        return { 0., 0., 0. };
+    }
+
+    return { v[0] / length, v[1] / length, v[2] / length };
+}
+
+/** @brief A primitive's use of an edge, @p fromVertex to @p toVertex in its winding order. */
+struct EdgeUse {
+    GeoOffset primitive = GeoIndexMap::kInvalidOffset;
+    GeoOffset fromVertex = GeoIndexMap::kInvalidOffset;
+    GeoOffset toVertex = GeoIndexMap::kInvalidOffset;
+};
+
+/** @brief Calls f(fromVertex, toVertex) for each segment geoForEachPrimitiveEdge() visits. */
+template <typename F>
+void
+forEachSegment(const GeoDetail& detail,
+               GeoOffset prim,
+               F&& f)
+{
+    const GeoPrimitiveTypeEnum type = detail.primitiveType(prim);
+    if (type != eGeoPrimitivePolygon && type != eGeoPrimitivePolyline) {
+        return;
+    }
+    const GeoVertexRange range = detail.primitiveVertices(prim);
+    if (range.count < 2) {
+        return;
+    }
+    const GeoOffset segments = (type == eGeoPrimitivePolygon && range.count > 2) ? range.count : range.count - 1;
+    for (GeoOffset i = 0; i < segments; ++i) {
+        const GeoOffset va = range.start + i;
+        const GeoOffset vb = range.start + (i + 1) % range.count;
+        if (detail.vertexPoint(va) != detail.vertexPoint(vb)) {
+            f(va, vb);
+        }
+    }
+}
+
+Vec3
+edgeDirection(const GeoDetail& detail,
+              const std::vector<EdgeUse>& uses)
+{
+    std::vector<const EdgeUse*> polygons;
+    for (const EdgeUse& use : uses) {
+        if (isExtrudable(detail, use.primitive)) {
+            polygons.push_back(&use);
+        }
+    }
+    if (polygons.empty()) {
+        return { 0., 0., 0. };
+    }
+    if (polygons.size() == 1) {
+        const Vec3 n = unit(geoExtrudeNewellNormal(detail, polygons[0]->primitive));
+        const Vec3 a = detail.pointPosition(detail.vertexPoint(polygons[0]->fromVertex));
+        const Vec3 b = detail.pointPosition(detail.vertexPoint(polygons[0]->toVertex));
+        const Vec3 e = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+
+        return unit({ e[1] * n[2] - e[2] * n[1], e[2] * n[0] - e[0] * n[2], e[0] * n[1] - e[1] * n[0] });
+    }
+    Vec3 sum = { 0., 0., 0. };
+    for (const EdgeUse* use : polygons) {
+        const Vec3 n = unit(geoExtrudeNewellNormal(detail, use->primitive));
+        for (int c = 0; c < 3; ++c) {
+            sum[c] += n[c];
+        }
+    }
+
+    return unit(sum);
+}
+
+/** @brief The front entry for an edge with @p uses, or one with an invalid primitive when there are none. */
+GeoExtrudeBoundaryEdge
+edgeEntry(const GeoDetail& detail,
+          const std::vector<EdgeUse>& uses)
+{
+    GeoExtrudeBoundaryEdge entry;
+    const EdgeUse* chosen = nullptr;
+    int polygons = 0;
+    for (const EdgeUse& use : uses) {
+        if (isExtrudable(detail, use.primitive)) {
+            if (polygons++ == 0) {
+                chosen = &use;
+            }
+        }
+    }
+    if (!chosen && !uses.empty()) {
+        chosen = &uses.front();
+    }
+    if (!chosen) {
+        return entry;
+    }
+    entry.primitive = chosen->primitive;
+    if (polygons == 1) {
+        entry.fromVertex = chosen->toVertex;
+        entry.toVertex = chosen->fromVertex;
+    } else {
+        entry.fromVertex = chosen->fromVertex;
+        entry.toVertex = chosen->toVertex;
+    }
+    entry.from = detail.vertexPoint(entry.fromVertex);
+    entry.to = detail.vertexPoint(entry.toVertex);
+
+    return entry;
+}
+
+void
+finishCentre(const GeoDetail& detail,
+             GeoExtrudeFront& front)
+{
+    for (const GeoOffset p : front.points) {
+        const std::array<double, 3> pos = detail.pointPosition(p);
+        for (int c = 0; c < 3; ++c) {
+            front.centre[c] += pos[c];
+        }
+    }
+    if (!front.points.empty()) {
+        for (int c = 0; c < 3; ++c) {
+            front.centre[c] /= double(front.points.size());
+        }
+    }
+}
 } // anonymous namespace
 
 std::array<double, 3>
@@ -163,17 +292,115 @@ geoExtrudeFronts(const GeoDetail& detail,
                 front.normal[c] = normalSum[c] / length;
             }
         }
-        for (const GeoOffset p : front.points) {
-            const std::array<double, 3> pos = detail.pointPosition(p);
-            for (int c = 0; c < 3; ++c) {
-                front.centre[c] += pos[c];
+        finishCentre(detail, front);
+    }
+
+    return fronts;
+}
+
+std::array<double, 3>
+geoExtrudeEdgeDirection(const GeoDetail& detail,
+                        const GeoEdge& edge)
+{
+    std::vector<EdgeUse> uses;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        forEachSegment(detail, prim, [&](GeoOffset va, GeoOffset vb) {
+            if (GeoEdge(detail.vertexPoint(va), detail.vertexPoint(vb)) == edge) {
+                uses.push_back({ prim, va, vb });
+            }
+        });
+    });
+
+    return edgeDirection(detail, uses);
+}
+
+std::vector<GeoExtrudeFront>
+geoExtrudeEdgeFronts(const GeoDetail& detail,
+                     const std::set<GeoEdge>& edges,
+                     const GeoElementMask& splitPoints,
+                     GeoExtrudeDivideEnum divide)
+{
+    std::map<GeoEdge, std::vector<EdgeUse>> usesOf;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        forEachSegment(detail, prim, [&](GeoOffset va, GeoOffset vb) {
+            const GeoEdge edge(detail.vertexPoint(va), detail.vertexPoint(vb));
+            if (edges.count(edge)) {
+                usesOf[edge].push_back({ prim, va, vb });
+            }
+        });
+    });
+
+    std::vector<GeoExtrudeBoundaryEdge> entries;
+    std::vector<Vec3> entryDirections;
+    for (const auto& used : usesOf) {
+        const GeoExtrudeBoundaryEdge entry = edgeEntry(detail, used.second);
+        if (entry.primitive == GeoIndexMap::kInvalidOffset) {
+            continue;
+        }
+        entries.push_back(entry);
+        entryDirections.push_back(edgeDirection(detail, used.second));
+    }
+
+    std::vector<std::size_t> parent(entries.size());
+    std::iota(parent.begin(), parent.end(), std::size_t(0));
+    if (divide == eGeoExtrudeDivideConnectedComponents) {
+        std::map<GeoOffset, std::size_t> firstEdge;
+        for (std::size_t k = 0; k < entries.size(); ++k) {
+            for (const GeoOffset p : { entries[k].from, entries[k].to }) {
+                if (std::size_t(p) < splitPoints.size() && splitPoints[std::size_t(p)]) {
+                    continue;
+                }
+                const auto inserted = firstEdge.try_emplace(p, k);
+                if (!inserted.second) {
+                    const std::size_t a = findRoot(parent, inserted.first->second);
+                    const std::size_t b = findRoot(parent, k);
+                    if (a != b) {
+                        parent[std::max(a, b)] = std::min(a, b);
+                    }
+                }
             }
         }
-        if (!front.points.empty()) {
+    }
+
+    std::vector<GeoExtrudeFront> fronts;
+    std::vector<std::vector<Vec3>> directionSums;
+    std::vector<std::size_t> frontOfRoot(entries.size(), std::size_t(-1));
+    std::vector<std::map<GeoOffset, std::size_t>> slots;
+    for (std::size_t k = 0; k < entries.size(); ++k) {
+        const std::size_t root = findRoot(parent, k);
+        if (frontOfRoot[root] == std::size_t(-1)) {
+            frontOfRoot[root] = fronts.size();
+            fronts.emplace_back();
+            directionSums.emplace_back();
+            slots.emplace_back();
+        }
+        const std::size_t f = frontOfRoot[root];
+        GeoExtrudeFront& front = fronts[f];
+        front.boundary.push_back(entries[k]);
+        for (const GeoOffset p : { entries[k].from, entries[k].to }) {
+            const auto inserted = slots[f].try_emplace(p, front.points.size());
+            if (inserted.second) {
+                front.points.push_back(p);
+                directionSums[f].push_back({ 0., 0., 0. });
+            }
+            Vec3& sum = directionSums[f][inserted.first->second];
             for (int c = 0; c < 3; ++c) {
-                front.centre[c] /= double(front.points.size());
+                sum[c] += entryDirections[k][c];
             }
         }
+        for (int c = 0; c < 3; ++c) {
+            front.normal[c] += entryDirections[k][c];
+        }
+    }
+
+    for (std::size_t f = 0; f < fronts.size(); ++f) {
+        GeoExtrudeFront& front = fronts[f];
+        front.normal = unit(front.normal);
+        front.directions.reserve(front.points.size());
+        for (const Vec3& sum : directionSums[f]) {
+            front.directions.push_back(unit(sum));
+        }
+        finishCentre(detail, front);
     }
 
     return fronts;

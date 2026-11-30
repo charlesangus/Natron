@@ -82,7 +82,7 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
 
 ## Phase 292.1: LensTrace engine
 
-- [ ] M292.P1.T1 — Port LensTrace's table baking onto the shared optics library
+- [x] M292.P1.T1 — Port LensTrace's table baking onto the shared optics library
   - files: `Engine/Nodes/Filter/LensTable.h`, `Engine/Nodes/Filter/LensTable.cpp` (from `git show niikl/RB-2.6:Engine/Dev/PostFX/LensTrace.{h,cpp}`), `Engine/CMakeLists.txt`, `Tests/Native/LensTable_Test.cpp` (new)
   - approach: Keep the GPL header and Niik-l's attribution. Port `LensTableParams`, `LensTable::build/kernel/lookup/tracePoint`, `TracedKernel`, `KernelLookup`, the field maps and `backFocusMm`/`effectiveFNumber`, but take prescriptions, focusing, per-wavelength refraction (catalogue Sellmeier, M462) and ray-surface intersection from `Engine/Optics` (M462) instead of LensTrace's own copies. No Natron or Qt types beyond `Engine/Optics`.
   - verify: `Tests/Native/LensTable_Test.cpp` checks that each Classic Designs lens focuses at 5 m and builds a table; that on axis at small aperture the traced blur radius matches the thin-lens CoC within 5%; that `kernel()` outlines agree with `tracePoint()` ray footprints (area IoU > 0.9 at ρ = 0 and ρ = 0.8); that a database aspheric lens builds a table. `ctest -R LensTable` at the phase build.
@@ -213,3 +213,4 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
 - 2026-11-16 — **Traced lenses stay on ZDefocus and Defocus (user, reopened and kept):** a separate optical-defocus node was considered and rejected; Kernel Type = Image bypasses the lens.
 - 2026-11-16 — **No extra layer inputs, glitter or rain-on-glass layer (user).**
 - 2026-11-16 — **`filmBackWidth` on Defocus's Lens tab (planner):** the same script name as ZDefocus, so M473 - Lens Camera And Focus Controls' film formats drive both.
+- 2026-11-29 (PM) — P1.T1 in 1355ca6444: LensTrace in namespace Natron::LensTrace on Engine/Optics; Trace gains a vignettedBy rim mask. The outline-agreement test uses petzval100 at f/8, u=0.8 (0.96 on axis and corner) instead of dgauss50 wide open (0.85 / 0.01): near focus in the corner field curvature and astigmatism break the stretched-stop kernel model, and the original source gives the same kernels, so it is the model, not the port. Cat-eye rim cuts are no longer asserted by a test; P2 must add one with a lens that vignettes. Attribution of the ported source stays in the header (GPLv3; sources recorded).

@@ -75,6 +75,7 @@ enum class Fn : std::uint8_t {
     eNearPoints,
     eXyzDist,
     eMinPos,
+    eIntersect,
     ePrimUV,
     eInPointGroup,
     eInPrimGroup,
@@ -109,6 +110,14 @@ KernelParameter
 param(KernelType t)
 {
     return KernelParameter { t, false };
+}
+
+KernelParameter
+outputParam(KernelType t)
+{
+    KernelParameter p { t, false };
+    p.output = true;
+    return p;
 }
 
 std::vector<FnEntry>
@@ -148,6 +157,12 @@ buildFunctionTable()
     add("nearpoints", Fn::eNearPoints, iarr, { constantParam(i), param(v), param(f), param(i) }, false);
     add("xyzdist", Fn::eXyzDist, f, { constantParam(i), param(v) }, false);
     add("xyzdist", Fn::eXyzDist, f, { constantParam(i), constantParam(s), param(v) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), param(v), outputParam(i), outputParam(v) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), param(v), outputParam(i), outputParam(v), param(f) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), constantParam(s), param(v), outputParam(i), outputParam(v) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), constantParam(s), param(v), outputParam(i), outputParam(v), param(f) }, false);
+    add("intersect", Fn::eIntersect, i, { constantParam(i), param(v), param(v), outputParam(v), outputParam(v) }, false);
+    add("intersect", Fn::eIntersect, i, { constantParam(i), constantParam(s), param(v), param(v), outputParam(v), outputParam(v) }, false);
     add("minpos", Fn::eMinPos, v, { constantParam(i), param(v) }, false);
     add("minpos", Fn::eMinPos, v, { constantParam(i), param(v), param(f) }, false);
     add("minpos", Fn::eMinPos, v, { constantParam(i), constantParam(s), param(v) }, false);
@@ -564,6 +579,7 @@ private:
     void readElement(const KernelCall& call, const CallSite& site);
     void readParameter(const KernelCall& call, const GeoKernelParameter& parameter);
     void surfaceQuery(const KernelCall& call, const CallSite& site);
+    void rayQuery(const KernelCall& call, const CallSite& site);
     void interpolatePrimitive(const KernelCall& call, const CallSite& site);
     GeoKernelEdit& queueEdit(GeoKernelEditKind kind, int lane);
 
@@ -811,7 +827,8 @@ GeoKernelRun::prepareCall(std::uint32_t instruction, const KernelInstruction& in
         }
         break;
     case Fn::eXyzDist:
-    case Fn::eMinPos: {
+    case Fn::eMinPos:
+    case Fn::eIntersect: {
         site.detail = input(handle);
         if (!site.detail) {
             break;
@@ -1366,6 +1383,9 @@ GeoKernelWorker::call(const KernelCall& call)
     case Fn::eMinPos:
         surfaceQuery(call, site);
         return;
+    case Fn::eIntersect:
+        rayQuery(call, site);
+        return;
     case Fn::ePrimUV:
         interpolatePrimitive(call, site);
         return;
@@ -1501,9 +1521,12 @@ void
 GeoKernelWorker::surfaceQuery(const KernelCall& call, const CallSite& site)
 {
     KernelRegisters& r = call.registers;
-    const std::size_t groupArgs = call.function.signature.params[1].type.base == B::eString ? 1 : 0;
+    const std::vector<KernelParameter>& params = call.function.signature.params;
+    const std::size_t groupArgs = params[1].type.base == B::eString ? 1 : 0;
     const std::size_t at = 1 + groupArgs;
-    const bool limited = call.function.signature.params.size() > 2 + groupArgs;
+    const bool outputs = std::any_of(params.begin(), params.end(), [](const KernelParameter& p) { return p.output; });
+    const std::size_t values = std::size_t(std::count_if(params.begin(), params.end(), [](const KernelParameter& p) { return !p.output; }));
+    const bool limited = values > 2 + groupArgs;
     const float* x = r.f(call.arguments[at].reg);
     const float* y = r.f(call.arguments[at + 1].reg);
     const float* z = r.f(call.arguments[at + 2].reg);
@@ -1520,12 +1543,51 @@ GeoKernelWorker::surfaceQuery(const KernelCall& call, const CallSite& site)
         }
         if (site.fn == Fn::eXyzDist) {
             r.f(call.results[0].reg)[l] = hit.primitive < 0 ? -1.f : float(hit.distance);
+            if (outputs) {
+                const bool found = hit.primitive >= 0;
+                r.i(call.results[1].reg)[l] = found ? std::int32_t(hit.primitive) : -1;
+                r.f(call.results[2].reg)[l] = found ? float(hit.uv[0]) : 0.f;
+                r.f(call.results[3].reg)[l] = found ? float(hit.uv[1]) : 0.f;
+                r.f(call.results[4].reg)[l] = 0.f;
+            }
             continue;
         }
         const std::array<double, 3>& found = hit.primitive < 0 ? p : hit.position;
         for (std::size_t c = 0; c < 3; ++c) {
             r.f(call.results[c].reg)[l] = float(found[c]);
         }
+    }
+}
+
+void
+GeoKernelWorker::rayQuery(const KernelCall& call, const CallSite& site)
+{
+    KernelRegisters& r = call.registers;
+    const std::size_t at = call.function.signature.params[1].type.base == B::eString ? 2 : 1;
+    const bool searchable = site.bvh && !site.noPrimitives;
+    for (int l = 0; l < call.laneCount; ++l) {
+        if (!call.mask[l]) {
+            continue;
+        }
+        std::array<double, 3> origin;
+        std::array<double, 3> direction;
+        for (std::size_t c = 0; c < 3; ++c) {
+            origin[c] = r.f(call.arguments[at + c].reg)[l];
+            direction[c] = r.f(call.arguments[at + 3 + c].reg)[l];
+        }
+        GeoBVH::Hit hit;
+        if (searchable) {
+            // The direction's length is the ray's: it reaches no further than origin + direction.
+            hit = site.bvh->intersect(origin, direction, 1., site.group);
+        }
+        const bool found = hit.primitive >= 0;
+        r.i(call.results[0].reg)[l] = found ? std::int32_t(hit.primitive) : -1;
+        for (std::size_t c = 0; c < 3; ++c) {
+            r.f(call.results[1 + c].reg)[l] = float(found ? hit.position[c] : origin[c] + direction[c]);
+        }
+        r.f(call.results[4].reg)[l] = found ? float(hit.uv[0]) : 0.f;
+        r.f(call.results[5].reg)[l] = found ? float(hit.uv[1]) : 0.f;
+        r.f(call.results[6].reg)[l] = 0.f;
     }
 }
 

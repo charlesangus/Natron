@@ -456,3 +456,115 @@ TEST_F(GeoWrangleTest, PrimuvReturnsPAtTheClosestPrimitivesUV)
     }
     EXPECT_NEAR(1., std::sqrt(double(q[0]) * q[0] + double(q[1]) * q[1] + double(q[2]) * q[2]), 0.01);
 }
+
+TEST_F(GeoWrangleTest, IntersectAlongMinusXHitsTheUnitSphere)
+{
+    NodePtr sphere = unitSphere();
+    ASSERT_TRUE(sphere != NULL);
+    NodePtr node = wrangle(_cube,
+                           "vector pos;\n"
+                           "vector uvw;\n"
+                           "f@hit = intersect(1, {2, 0, 0}, {-10, 0, 0}, pos, uvw);\n"
+                           "v@pos = pos;\n"
+                           "v@q = primuv(1, \"P\", int(f@hit), uvw);\n"
+                           "f@w = uvw.z;\n"
+                           "vector away;\n"
+                           "vector awayuvw = {1, 1, 1};\n"
+                           "f@miss = intersect(1, {2, 0, 0}, {10, 0, 0}, away, awayuvw);\n"
+                           "v@away = away;\n"
+                           "v@awayuvw = awayuvw;\n"
+                           "vector shy;\n"
+                           "vector shyuvw;\n"
+                           "f@shy = intersect(1, {2, 0, 0}, {-0.5, 0, 0}, shy, shyuvw);\n"
+                           "f@grouped = intersect(1, \"nowhere\", {2, 0, 0}, {-10, 0, 0}, shy, shyuvw);",
+                           3);
+    ASSERT_TRUE(node != NULL);
+    connectNodes(sphere, node, 1, true);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+
+    EXPECT_GE(detailFloat(*result, "hit"), 0.f);
+    const std::array<float, 3> pos = detailVector(*result, "pos");
+    EXPECT_NEAR(1.f, pos[0], 0.01f);
+    EXPECT_NEAR(0.f, pos[1], 0.01f);
+    EXPECT_NEAR(0.f, pos[2], 0.01f);
+    const std::array<float, 3> q = detailVector(*result, "q");
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(pos[std::size_t(c)], q[std::size_t(c)], 1e-5f) << "component " << c;
+    }
+    EXPECT_FLOAT_EQ(0.f, detailFloat(*result, "w"));
+
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "miss"));
+    const std::array<float, 3> away = detailVector(*result, "away");
+    const std::array<float, 3> awayUVW = detailVector(*result, "awayuvw");
+    EXPECT_FLOAT_EQ(12.f, away[0]);
+    EXPECT_FLOAT_EQ(0.f, away[1]);
+    EXPECT_FLOAT_EQ(0.f, away[2]);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_FLOAT_EQ(0.f, awayUVW[std::size_t(c)]) << "component " << c;
+    }
+    // The direction's length bounds the ray, which stops at x = 1.5, short of the sphere.
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "shy"));
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "grouped"));
+}
+
+TEST_F(GeoWrangleTest, XyzdistPrimAndUVFeedPrimuv)
+{
+    NodePtr sphere = unitSphere();
+    ASSERT_TRUE(sphere != NULL);
+    NodePtr node = wrangle(_cube,
+                           "int prim;\n"
+                           "vector uv;\n"
+                           "f@d = xyzdist(1, {2, 0.3, 0.2}, prim, uv);\n"
+                           "f@prim = prim;\n"
+                           "f@w = uv.z;\n"
+                           "v@q = primuv(1, \"P\", prim, uv);\n"
+                           "v@m = minpos(1, {2, 0.3, 0.2});\n"
+                           "int farprim = 7;\n"
+                           "vector faruv = {1, 1, 1};\n"
+                           "f@far = xyzdist(1, {2, 0.3, 0.2}, farprim, faruv, 0.5);\n"
+                           "f@farprim = farprim;\n"
+                           "v@faruv = faruv;\n"
+                           "i@groupprim = 5;\n"
+                           "vector groupuv;\n"
+                           "f@grouped = xyzdist(1, \"nowhere\", {2, 0, 0}, i@groupprim, groupuv);\n"
+                           "f@groupprimread = i@groupprim;\n"
+                           "int allprim;\n"
+                           "f@all = xyzdist(1, \"\", {2, 0.3, 0.2}, allprim, groupuv, 10);\n"
+                           "f@allprim = allprim;",
+                           3);
+    ASSERT_TRUE(node != NULL);
+    connectNodes(sphere, node, 1, true);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+
+    EXPECT_GE(detailFloat(*result, "prim"), 0.f);
+    EXPECT_FLOAT_EQ(0.f, detailFloat(*result, "w"));
+    const std::array<float, 3> q = detailVector(*result, "q");
+    const std::array<float, 3> m = detailVector(*result, "m");
+    const std::array<float, 3> p { 2.f, 0.3f, 0.2f };
+    double gap = 0.;
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(m[std::size_t(c)], q[std::size_t(c)], 1e-5f) << "component " << c;
+        const double e = double(q[std::size_t(c)]) - double(p[std::size_t(c)]);
+        gap += e * e;
+    }
+    EXPECT_NEAR(std::sqrt(gap), double(detailFloat(*result, "d")), 1e-5);
+
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "far"));
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "farprim"));
+    const std::array<float, 3> farUV = detailVector(*result, "faruv");
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_FLOAT_EQ(0.f, farUV[std::size_t(c)]) << "component " << c;
+    }
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "grouped"));
+    EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "groupprimread"));
+    EXPECT_FLOAT_EQ(detailFloat(*result, "d"), detailFloat(*result, "all"));
+    EXPECT_FLOAT_EQ(detailFloat(*result, "prim"), detailFloat(*result, "allprim"));
+}

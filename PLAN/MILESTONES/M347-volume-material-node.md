@@ -30,7 +30,7 @@ A new `USDVolumeMaterial` node with one set of volume controls, translated into 
 
 ## Phase 347.1: Research
 
-- [ ] M347.P1.T1 — Confirm the three shading routes
+- [x] M347.P1.T1 — Confirm the three shading routes
   - files: milestone `## Decisions` only
   - approach: Read `pxr/imaging/hdSt` volume sources and `fallbackVolume.glslfx`, `Cycles` `PrincipledVolumeNode` sockets (`src/scene/shader_nodes.cpp`) and the bundled `moonray/coredata/BaseVolume.json`. Check `.local/docs/solaris`, `.local/docs/katana` and `.local/docs/gaffer` for how others expose these controls. Record the control-to-parameter table and any Storm limit. If Storm can't take a custom volume shader, put it to the user before building.
   - verify: The table covers every control for every renderer, and each entry cites the source it came from.
@@ -38,17 +38,17 @@ A new `USDVolumeMaterial` node with one set of volume controls, translated into 
 
 ## Phase 347.2: Node
 
-- [ ] M347.P2.T1 — Add USDVolumeMaterial with Cycles output
+- [x] M347.P2.T1 — Add USDVolumeMaterial with Cycles output
   - files: `Engine/Nodes/Scene/USDVolumeMaterial.h`, `Engine/Nodes/Scene/USDVolumeMaterial.cpp`, `Engine/Nodes/Scene/USDVolumeMaterial.reg.inc`, `Engine/CMakeLists.txt`, `Tests/Scene/USDVolumeMaterial_Test.cpp`
   - approach: Follow `USDPreviewSurface` for structure and knob helpers. Author a `UsdShadeMaterial` with a `cycles_principled_volume` shader; the terminal output name must be `outputs:Volume` on the shader (`material.cpp` looks up the socket by that name, and `outputs:volume` fails with "Could not find terminal output"). Labels match script names. No (un)premult knob, since this isn't a colour node.
   - verify: The test asserts the authored network, and a Cycles render of the fixture changes as Density and Colour change.
   - size: L
-- [ ] M347.P2.T2 — Add the MoonRay output
+- [x] M347.P2.T2 — Add the MoonRay output
   - files: `Engine/Nodes/Scene/USDVolumeMaterial.cpp`, `Tests/Scene/USDVolumeMaterial_Test.cpp`
   - approach: On the same material, author a `BaseVolume` shader under `outputs:moonray:volume`, mapped per the T1 table.
   - verify: The test asserts the network, and a MoonRay fixture render changes as Density and Colour change.
   - size: M
-- [ ] M347.P2.T3 — Add the Storm approximation
+- [x] M347.P2.T3 — Add the Storm approximation
   - files: `Engine/Nodes/Scene/USDVolumeMaterial.cpp`, `Engine/Nodes/Scene/Resources/` (the shader file), `Tests/Scene/USDVolumeMaterial_Test.cpp`
   - approach: Author the Storm route confirmed by T1 for density, colour and emission. It approximates: it needn't match path-traced lighting, only read as the same look. Keep Storm's fallback working when the material isn't bound.
   - verify: A Storm fixture render's colour and thickness follow the knobs, under the GL test recipe.
@@ -56,12 +56,12 @@ A new `USDVolumeMaterial` node with one set of volume controls, translated into 
 
 ## Phase 347.3: Delivery
 
-- [ ] M347.P3.T1 — Node docs and icon
+- [x] M347.P3.T1 — Node docs and icon
   - files: `Engine/Nodes/Scene/docs/USDVolumeMaterial.md`, `Gui/Resources/Images/NativeNodes/USDVolumeMaterial.png`, `Gui/GuiResources.qrc`
   - approach: Document each control and where a renderer approximates it. No Nuke references.
   - verify: The docs build lists the node, and the icon appears in the node menu.
   - size: M
-- [ ] M347.P3.T2 — GUI check of the panel and look
+- [x] M347.P3.T2 — GUI check of the panel and look
   - files: `Tests/gui/usd_volume_material.py`
   - approach: Build `USDVolume -> USDAssignMaterial` with `USDVolumeMaterial` under the GUI harness, change Colour and Density, and render with each renderer. Shoot the panel and each render, one file per screenshot.
   - verify: The script passes through `Tests/gui/run-gui-test.sh`, and the screenshots go to the user for sign-off.
@@ -97,3 +97,4 @@ A new `USDVolumeMaterial` node with one set of volume controls, translated into 
 - 2026-11-30 (PM) — Storm only rebuilds a volume's shader on DirtyMaterialId, and material edits never dirty the volumes bound to it; the ctest passed only because it made a fresh engine per render. Fixed by a Storm scene-index filter (StormVolumeMaterialFilter) that dirties volume bindings on material change, registered in HydraRender and the viewer; the ctest now keeps one engine.
 - 2026-11-30 (PM) — Storm root cause: a knob edit arrives as a re-add of the material (sublayer resync), so HdStMaterial kept the first render's volume params; the filter now removes then re-adds a bound material (359f188a27, + unit test). The GUI's cyan red look was the test's white Absorption Color (no absorption); the red look now uses black and asserts red > green/blue per renderer (18b64b734c). gate3d + GUI rerun green (usd_volume_material 52/52, usd_volume_node 37/37, 7 ctests). Red renders sent for sign-off; Needs: response.
 - 2026-11-30 (user) — Screenshots approved (panel and the corrected red renders).
+- 2026-11-30 (PM) — Merged into feature/f1-vdb-volumes via PR #424 (review r1 6 fixed; final1 + PR CI green).

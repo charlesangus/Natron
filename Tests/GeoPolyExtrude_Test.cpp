@@ -654,3 +654,148 @@ TEST(GeoPolyExtrudeTest, ComposeTransformWithShearAndOrders)
     EXPECT_NEAR(0., alongY[0], 1e-12);
     EXPECT_NEAR(2., alongY[1], 1e-12);
 }
+
+namespace {
+GeoDetail
+runWithSpine(const GeoDetail& input,
+             const GeoDetail& spine,
+             const GeoPolyExtrudeParams& params)
+{
+    GeoDetailBuilder builder(input);
+    std::string why;
+    std::vector<std::string> warnings;
+    EXPECT_TRUE(GeoPolyExtrude::extrude(builder, &spine, params, &why, &warnings)) << why;
+
+    return builder.finish();
+}
+
+/** @brief The average of @p count points of @p d starting at offset @p first. */
+Vec3
+centroid(const GeoDetail& d,
+         GeoOffset first,
+         int count)
+{
+    Vec3 sum = { 0., 0., 0. };
+    for (int i = 0; i < count; ++i) {
+        const Vec3 p = d.pointPosition(first + GeoOffset(i));
+        for (int c = 0; c < 3; ++c) {
+            sum[c] += p[c] / double(count);
+        }
+    }
+
+    return sum;
+}
+} // anonymous namespace
+
+TEST(GeoPolyExtrudeTest, CurvedSpinePassesTheHermiteMidpoint)
+{
+    const GeoDetail face = mesh(square({ 0., 0., 0. }, { 1., 0., 0. }, { 0., 1., 0. }), { { 0, 1, 2, 3 } });
+    GeoPolyExtrudeParams p;
+    p.spineShape = eGeoPolyExtrudeSpineCurved;
+    p.divisions = 2;
+    p.transformExtrudedFront = true;
+    p.transformSpace = eGeoPolyExtrudeTransformSpaceGlobal;
+    p.rotate = { 0., 90., 0. };
+    const GeoMatrix4 turn = geoComposeTransform({ 0., 0., 0. }, p.rotate, { 1., 1., 1. }, { 0., 0., 0. }, { 0., 0., 0. }, { 0., 0., 0. },
+                                                p.transformOrder, p.rotateOrder);
+    const Vec3 n1 = geoTransformPoint(turn, { 0., 0., 1. });
+    ASSERT_NEAR(0., n1[2], 1e-9);
+    p.translate = { n1[0], n1[1], 1. + n1[2] };
+    const GeoDetail out = run(face, p);
+
+    // Back and front normals are square to each other, so the curve is symmetric and its arc
+    // length midpoint is its parameter midpoint.
+    const double length = std::sqrt(2.);
+    const Vec3 p1 = p.translate;
+    const Vec3 t0 = { 0., 0., length };
+    const Vec3 t1 = { n1[0] * length, n1[1] * length, n1[2] * length };
+    const Vec3 middle = centroid(out, 8, 4);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(p1[c] / 2. + (t0[c] - t1[c]) / 8., middle[c], 1e-6);
+    }
+    const Vec3 front = centroid(out, 4, 4);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(p1[c], front[c], 1e-9);
+    }
+}
+
+TEST(GeoPolyExtrudeTest, QuarterArcSpineBendsTheExtrusion)
+{
+    const GeoDetail face = mesh(square({ 0., 0., 0. }, { 1., 0., 0. }, { 0., 1., 0. }), { { 0, 1, 2, 3 } });
+    const int samples = 129;
+    GeoDetailBuilder arc;
+    const GeoOffset first = arc.appendPoints(samples);
+    std::vector<GeoOffset> line;
+    for (int i = 0; i < samples; ++i) {
+        const double angle = M_PI / 2. * double(i) / double(samples - 1);
+        arc.setPointPosition(first + i, 2. - 2. * std::cos(angle), 0., 2. * std::sin(angle));
+        line.push_back(first + i);
+    }
+    arc.appendPrimitive(eGeoPrimitivePolyline, line);
+    const GeoDetail spine = arc.finish();
+
+    GeoPolyExtrudeParams p;
+    p.spineShape = eGeoPolyExtrudeSpineFromSecondInput;
+    p.divisions = 8;
+    p.frontBlend = 0.;
+    p.backBlend = 0.;
+    const GeoDetail out = runWithSpine(face, spine, p);
+
+    const Vec3 end = centroid(out, 4, 4);
+    EXPECT_NEAR(2., end[0], 1e-6);
+    EXPECT_NEAR(0., end[1], 1e-6);
+    EXPECT_NEAR(2., end[2], 1e-6);
+    const Vec3 normal = unitVector(geoExtrudeNewellNormal(out, 0));
+    EXPECT_NEAR(1., normal[0], 1e-3);
+    EXPECT_NEAR(0., normal[1], 1e-3);
+    EXPECT_NEAR(0., normal[2], 1e-3);
+}
+
+TEST(GeoPolyExtrudeTest, ThicknessRampAtAQuarterHalvesTheMiddle)
+{
+    const GeoDetail face = mesh(square({ 0., 0., 0. }, { 1., 0., 0. }, { 0., 1., 0. }), { { 0, 1, 2, 3 } });
+    GeoPolyExtrudeParams p;
+    p.distance = 1.;
+    p.divisions = 2;
+    p.thicknessRamp = [](double) {
+        return 0.25;
+    };
+    const GeoDetail out = run(face, p);
+
+    for (GeoOffset i = 0; i < 4; ++i) {
+        const Vec3 middle = out.pointPosition(8 + i);
+        EXPECT_NEAR(0.25, std::abs(middle[0]), 1e-9);
+        EXPECT_NEAR(0.25, std::abs(middle[1]), 1e-9);
+        EXPECT_NEAR(0.5, middle[2], 1e-9);
+    }
+}
+
+TEST(GeoPolyExtrudeTest, DistanceScaleAttributeDoublesOneFace)
+{
+    std::vector<Vec3> points = square({ 0., 0., 0. }, { 1., 0., 0. }, { 0., 1., 0. });
+    const std::vector<Vec3> other = square({ 3., 0., 0. }, { 1., 0., 0. }, { 0., 1., 0. });
+    points.insert(points.end(), other.begin(), other.end());
+    GeoDetailBuilder builder(mesh(points, { { 0, 1, 2, 3 }, { 4, 5, 6, 7 } }));
+    GeoAttributeDesc desc;
+    desc.name = "zscale";
+    desc.storage = eGeoStorageFloat32;
+    GeoAttribute& zscale = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    zscale.set<float>(0, 2.f);
+    zscale.set<float>(1, 1.f);
+    const GeoDetail faces = builder.finish();
+
+    GeoPolyExtrudeParams p;
+    p.divideInto = eGeoExtrudeDivideIndividualElements;
+    p.distance = 1.;
+    p.useDistanceScale = true;
+    const GeoDetail out = run(faces, p);
+
+    const double expected[2] = { 2., 1. };
+    for (GeoOffset prim = 0; prim < 2; ++prim) {
+        for (const auto& [before, after] : movedCorners(faces, out, { prim })) {
+            EXPECT_NEAR(before[0], after[0], 1e-9);
+            EXPECT_NEAR(before[1], after[1], 1e-9);
+            EXPECT_NEAR(before[2] + expected[prim], after[2], 1e-9);
+        }
+    }
+}

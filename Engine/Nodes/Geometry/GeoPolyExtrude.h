@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -239,10 +240,15 @@ struct GeoPolyExtrudeParams {
     bool useThicknessAttribute = true;
     std::string thicknessAttribute = "thickness";
     bool useThicknessRamp = true;
+    // The ramp's value v at a fraction of the way from the back to the front; it scales by 2v.
+    // Empty reads as the flat 0.5 the knob starts at.
+    std::function<double(double)> thicknessRamp;
     double rangeHalfWidth = 180.;
     bool useTwistAttribute = true;
     std::string twistAttribute = "twist";
     bool useLocalTwistRamp = true;
+    // The ramp's value v turns by (2v - 1) Range Half-Widths; empty reads as 0.5, no turn.
+    std::function<double(double)> localTwistRamp;
 
     bool useDistanceScale = false;
     std::string distanceScale = "zscale";
@@ -274,6 +280,12 @@ struct GeoPolyExtrudeParams {
  * each point moving along the directions of its edges, and only side quads are made. Point
  * Normal mode moves every point along its own N instead, and Transform Extruded Front adds a
  * transform of the moved front on top of Distance and Twist.
+ *
+ * A curved spine carries the rows along a Hermite curve from the front's place and normal to
+ * where Distance and the transform put it; a spine from the second input carries them along that
+ * curve, moved to start at each front's centre (see GeoExtrudeSpine). Thickness and twist ramps
+ * scale and turn each row about the spine, and local attributes scale a front's distance, inset,
+ * twist and divisions or replace its frame.
  **/
 class GeoPolyExtrude
     : public NativeEffectBase {

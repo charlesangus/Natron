@@ -30,16 +30,39 @@ Each edge makes one quad per division, facing the same way as the polygon it bor
 - **Inset** moves the front's boundary inward, each boundary edge staying parallel to the original; a negative inset moves it outward. Points inside the front do not move with the inset.
 - **Limit Insetting** stops the inset where a boundary edge would shrink to nothing, so the front never turns inside out. A square inset by more than half its width ends with every point at its centre. **Use Common Limit** stops every front at the smallest front's limit.
 - **Twist** turns the front about its normal through its centre, in degrees.
-- **Divisions** is the number of rows of side polygons; each row is an even step of distance, inset, twist and transform.
+- **Divisions** is the number of rows of side polygons; each row is a step of distance, inset, twist and transform, even unless the spacing says otherwise.
 
 ## Front transform
 
 With **Transform Extruded Front** on, the moved front is transformed again. The pre-transform (**Pre-Translate**, **Pre-Rotate**, **Pre-Scale**, **Pre-Shear** in their own orders) applies first, then the transform (**Translate**, **Rotate**, **Scale**, **Shear**) in **Transform Order** and **Rotate Order**, about **Pivot Translate** with axes turned by **Pivot Rotation**. Shear applies after the scale.
 
-- **Local** space measures everything in the front's own frame: its normal is Z, its first boundary edge sets X, and its centre is the origin. Translate (0, 0, 1) then moves a front as far as a Distance of 1.
+- **Local** space measures everything in the front's own frame: its normal is Z, its first boundary edge (or X Direction) sets X, and its centre is the origin. Translate (0, 0, 1) then moves a front as far as a Distance of 1.
 - **Global** space uses the world axes and origin, so every front moves the same way.
 
 Each division row gets an even share of the transform: translation, rotation and shear scale with the row, and scale steps from 1 to its value.
+
+## Spine
+
+**Spine Shape** sets the path the rows follow from the original polygons to the moved front.
+
+- **Straight** moves every row along the front's normal.
+- **Curved** follows a cubic Hermite curve from the front's centre, leaving along its normal, to where Distance and the front transform put the centre, arriving along the transformed normal. **Back Magnitude** and **Front Magnitude** scale the curve's tangents at each end, as fractions of the distance between the ends. **Back Stiffness** and **Front Stiffness** pull each end's tangent from the normal towards the straight line between the ends; at 1 the curve leaves or arrives along that line. Any turn about the spine the transform asks for spreads evenly over the rows.
+- **Curve From Second Input** follows the first polyline or polygon of the Spine input, moved so that it starts at each front's centre. **Reverse Direction** follows it from its last point. **Axial Rotation** turns the curve about its starting direction, in degrees. **Back Blend** and **Front Blend** are the fractions of the curve, at its start and end, over which the rows turn from the original normal to the curve's direction and from the curve's direction to the transformed front normal. Distance has no effect along such a spine; the curve's length sets how far the front goes. Without a curve on the Spine input the extrusion is straight, with a warning.
+
+**Spacing** **Uniform** puts the rows at equal steps of length along the spine; **Curvature Sensitive** crowds them where the spine bends. Inset, twist, the front transform and the ramps progress with each row's place along the spine.
+
+## Thickness and twist
+
+- A row's thickness scales its points about the spine. It is **Thickness Scale**, times the **Thickness Attribute** point attribute of a second-input curve where it has one, times twice the **Thickness Ramp**'s value at the row's place along the spine, from the back (left) to the front (right). The ramp's default of 0.5 everywhere keeps the thickness unchanged; 0.25 halves it and 1 doubles it.
+- A row's twist is Twist, spread along the spine, plus the **Local Twist Ramp** and the **Twist Attribute** point attribute of a second-input curve. **Range Half-Width** maps the ramp's 0 to 1 onto minus to plus Range Half-Width degrees, so the default 0.5 adds nothing, and the attribute's value is multiplied by it.
+
+## Local attributes
+
+**Distance Scale** to **Center** on the Local Control page each turn on a numeric attribute, named by the control after them. A front reads the attribute's average over its polygons when they have it as a primitive attribute, otherwise over its points. An attribute that is missing, or has too few components, has no effect and raises a warning naming it.
+
+- **Distance Scale** (`zscale`), **Inset Scale** (`insetscale`) and **Twist Scale** (`twistscale`) multiply the front's Distance, Inset and Twist.
+- **Divisions Scale** (`divsscale`) multiplies Divisions, rounded and at least 1.
+- **Z Direction** (`localz`) replaces the front's normal, and for edges every point's direction. **X Direction** (`localx`) sets the X axis of the front's local frame, laid square to Z. **Center** (`localctr`) replaces the front's centre.
 
 ## Output
 
@@ -56,4 +79,5 @@ Original points that no polygon uses any more are deleted. Element numbers of de
 - **Group** picks the polygons or edges to extrude, as a primitive or edge group pattern; empty picks every polygon. A group name that does not exist is an error naming it, as is a pattern mixing polygons and edges.
 - **Divide Into**, **Split Group** and **Split Group Name** gather the polygons or edges into fronts.
 - **Distance**, **Inset**, **Twist**, **Divisions** and **Extrusion Mode** shape the extrusion; the Transform page transforms the front.
-- **Spine Shape** and the Spine page, **Add Vertex Normals** with its cusp controls, **Generate Unwrapped Texture Coordinates for Sides** with **Style** and **Scaling**, and the Local Control page are present but currently have no effect.
+- **Spine Shape** and the Spine page shape the path the rows follow; the Local Control page shapes the thickness and twist along the spine and reads per-front attributes.
+- **Add Vertex Normals** with its cusp controls, and **Generate Unwrapped Texture Coordinates for Sides** with **Style** and **Scaling**, are present but currently have no effect.

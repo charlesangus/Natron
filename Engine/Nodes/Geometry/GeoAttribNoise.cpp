@@ -50,7 +50,8 @@ using GeoAttribOps::Vec3;
 // Streams of one attribute's components are spaced this far apart in the seed so that the
 // octaves of one component (which use seed + k) never meet those of another.
 constexpr std::uint32_t kStreamStride = 1013u;
-constexpr int kStreamsPerAttribute = GeoAttribute::kMaxTupleSize;
+// Curl noise draws its components in groups of three streams, so a full-width attribute reaches past kMaxTupleSize.
+constexpr int kStreamsPerAttribute = (GeoAttribute::kMaxTupleSize + 2) / 3 * 3;
 
 // The curl's finite-difference step, in noise space.
 constexpr double kCurlStep = 0.01;

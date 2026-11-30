@@ -177,7 +177,7 @@ geoAttribTransfer(GeoDetailBuilder& builder,
                   const GeoDetail& source,
                   const GeoAttribTransferParams& params,
                   std::string* errorMessage,
-                  std::string* warningMessage)
+                  std::string* infoMessage)
 {
     auto fail = [errorMessage](const std::string& message) {
         if (errorMessage) {
@@ -261,8 +261,8 @@ geoAttribTransfer(GeoDetailBuilder& builder,
             surfaceFromPoints = true;
             tree = source.pointTree();
             reverse = source.reverseTopology();
-            if (warningMessage) {
-                *warningMessage = "The source has no polygons: primitive and vertex attributes come from the primitives and vertices of the nearest points.";
+            if (infoMessage) {
+                *infoMessage = "The source has no polygons: primitive and vertex attributes come from the primitives and vertices of the nearest points.";
             }
         }
     }
@@ -284,30 +284,39 @@ geoAttribTransfer(GeoDetailBuilder& builder,
 
             return true;
         }
-        const GeoIndex nearest = tree->nearest(q, radius);
-        if (nearest < 0) {
-            return false;
-        }
-        const GeoOffset point = source.pointMap().offsetFromIndex(nearest);
-        out.distance = distanceBetween(q, source.pointPosition(point));
-        if (needVertices) {
-            const std::span<const GeoOffset> vertices = reverse->pointVertices(point);
-            if (vertices.empty()) {
-                return false;
+        std::vector<GeoIndex> candidates;
+        tree->within(q, radius, 0, candidates);
+        std::vector<GeoOffset> primitives;
+        for (GeoIndex index : candidates) {
+            const GeoOffset point = source.pointMap().offsetFromIndex(index);
+            if (needVertices) {
+                for (GeoOffset vertex : reverse->pointVertices(point)) {
+                    if (sourceGrouped && !sourcePrimitiveMask[(std::size_t)source.vertexPrimitive(vertex)]) {
+                        continue;
+                    }
+                    out.vertices[0] = vertex;
+                    out.weights[0] = 1.;
+                    out.vertexCount = 1;
+                    out.distance = distanceBetween(q, source.pointPosition(point));
+
+                    return true;
+                }
+            } else {
+                primitives.clear();
+                reverse->pointPrimitives(point, source.topology(), primitives);
+                for (GeoOffset primitive : primitives) {
+                    if (sourceGrouped && !sourcePrimitiveMask[(std::size_t)primitive]) {
+                        continue;
+                    }
+                    out.primitive = primitive;
+                    out.distance = distanceBetween(q, source.pointPosition(point));
+
+                    return true;
+                }
             }
-            out.vertices[0] = vertices[0];
-            out.weights[0] = 1.;
-            out.vertexCount = 1;
-        } else {
-            std::vector<GeoOffset> primitives;
-            reverse->pointPrimitives(point, source.topology(), primitives);
-            if (primitives.empty()) {
-                return false;
-            }
-            out.primitive = primitives.front();
         }
 
-        return true;
+        return false;
     };
 
     if (!bindings[eGeoAttribClassPrimitive].empty()) {
@@ -644,13 +653,13 @@ GeoAttribTransfer::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     const GeoAttribTransferParams params = readParams(args.time, args.view);
-    std::string warning;
-    const StatusEnum status = renderGeometryFromInput(args, 0, [&source, &params, &warning](GeoDetailBuilder& detail, std::string* error) { return geoAttribTransfer(detail, *source, params, error, &warning) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
+    std::string info;
+    const StatusEnum status = renderGeometryFromInput(args, 0, [&source, &params, &info](GeoDetailBuilder& detail, std::string* error) { return geoAttribTransfer(detail, *source, params, error, &info) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
     if (status == eStatusOK) {
-        if (warning.empty()) {
+        if (info.empty()) {
             clearPersistentMessage(false);
         } else {
-            setPersistentMessage(eMessageTypeWarning, warning);
+            setPersistentMessage(eMessageTypeInfo, info);
         }
     }
 

@@ -98,6 +98,15 @@ public:
                       std::vector<Hit>& out,
                       const GeoElementGroup* group = nullptr) const;
 
+    /**
+     * @brief The hit farthest from the origin among all triangles the ray crosses, so a folded
+     * primitive reports its far crossing. Equal distances go to the lower primitive number.
+     **/
+    Hit intersectFarthest(const std::array<double, 3>& origin,
+                          const std::array<double, 3>& direction,
+                          double maxT = std::numeric_limits<double>::infinity(),
+                          const GeoElementGroup* group = nullptr) const;
+
     /** @brief The closest surface point within maxDistance (inclusive), or a miss. */
     Hit closest(const std::array<double, 3>& position,
                 double maxDistance = std::numeric_limits<double>::infinity(),

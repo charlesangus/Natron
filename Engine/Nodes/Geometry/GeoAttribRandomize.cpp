@@ -186,6 +186,10 @@ geoAttribRandomize(GeoDetailBuilder& builder,
         if (unitDistribution && isIntegerStorage(*attribute)) {
             return fail("The attribute \"" + attribute->name() + "\" holds integers, which cannot take unit directions or orientations.");
         }
+        if (unitDistribution && attribute->tupleSize() != desc.tupleSize) {
+            return fail("The attribute \"" + attribute->name() + "\" has " + std::to_string(attribute->tupleSize()) + " components, but a "
+                        + (distribution == eGeoAttribRandomizeDirection ? "direction needs 3." : "orientation needs 4."));
+        }
 
         const int count = attribute->tupleSize();
         const std::uint64_t seed = (std::uint64_t)(std::int64_t)params.seed;

@@ -88,7 +88,7 @@ struct GeoAttribTransferParams {
  * source's, holding the source's default where nothing was transferred.
  *
  * Primitive and vertex attributes are read from the source's polygons. A source without any
- * falls back to its nearest points' vertices and primitives and sets *warningMessage.
+ * falls back to its nearest points' vertices and primitives and sets *infoMessage.
  *
  * Fails, with *errorMessage set, for a malformed group pattern or for an attribute whose
  * description cannot be reconciled with the destination's (text against numbers, array against
@@ -98,7 +98,7 @@ bool geoAttribTransfer(GeoDetailBuilder& destination,
                        const GeoDetail& source,
                        const GeoAttribTransferParams& params,
                        std::string* errorMessage,
-                       std::string* warningMessage);
+                       std::string* infoMessage);
 
 /**
  * @brief Transfers attributes from the Source geometry onto the Destination geometry by proximity.

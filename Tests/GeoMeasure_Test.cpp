@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <set>
 #include <span>
@@ -415,6 +416,47 @@ TEST(GeoSortTest, SortingByPositionXOrdersPointsAndPrimitivesFollow)
         members.insert(ids->get<std::int32_t>((std::size_t)p));
     });
     EXPECT_EQ(members, (std::set<std::int32_t> { 2, 7, 30 }));
+}
+
+TEST(GeoSortTest, NaNKeysSortAfterEveryNumberAndKeepTheirOrder)
+{
+    const GeoDetail base = withIds(grid());
+    GeoDetailBuilder builder(base);
+    GeoAttributeDesc desc;
+    desc.storage = eGeoStorageFloat32;
+    desc.name = "key";
+    GeoAttribute& key = builder.addAttribute(eGeoAttribClassPoint, desc);
+    const std::vector<GeoOffset> live = liveOffsets(base, eGeoAttribClassPoint);
+    for (GeoOffset p : live) {
+        key.set<float>((std::size_t)p, p % 3 == 0 ? std::numeric_limits<float>::quiet_NaN() : (float)(100 - p));
+    }
+    const GeoDetail source = builder.finish();
+
+    GeoSortParams params;
+    params.pointSort = eGeoSortByAttribute;
+    params.pointAttribute = "key";
+    params.pointComponent = 0;
+    bool ok = false;
+    const GeoDetail out = sorted(source, params, &ok);
+    ASSERT_TRUE(ok);
+    const GeoAttribute* ids = out.findAttribute(eGeoAttribClassPoint, "id");
+    ASSERT_NE(ids, nullptr);
+    std::vector<std::int32_t> order;
+    for (GeoOffset p : liveOffsets(out, eGeoAttribClassPoint)) {
+        order.push_back(ids->get<std::int32_t>((std::size_t)p));
+    }
+    std::vector<std::int32_t> expected;
+    for (std::size_t i = live.size(); i-- > 0;) {
+        if (live[i] % 3 != 0) {
+            expected.push_back((std::int32_t)live[i]);
+        }
+    }
+    for (GeoOffset p : live) {
+        if (p % 3 == 0) {
+            expected.push_back((std::int32_t)p);
+        }
+    }
+    EXPECT_EQ(expected, order);
 }
 
 TEST(GeoSortTest, ReverseReversesBothClasses)

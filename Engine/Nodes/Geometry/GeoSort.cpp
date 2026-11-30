@@ -90,7 +90,10 @@ sortByKeys(Order& order,
            const std::vector<double>& keysByOffset)
 {
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return keysByOffset[a] < keysByOffset[b];
+        const double ka = keysByOffset[a];
+        const double kb = keysByOffset[b];
+        // NaN keys form one equivalence class after every number, which keeps the comparison a strict weak ordering.
+        return !std::isnan(ka) && (std::isnan(kb) || ka < kb);
     });
 }
 

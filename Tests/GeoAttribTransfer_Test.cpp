@@ -247,3 +247,35 @@ TEST(GeoAttribTransfer, TextAgainstNumbersIsAnErrorNamingTheAttribute)
     EXPECT_FALSE(geoAttribTransfer(builder, source, params, &error, nullptr));
     EXPECT_NE(std::string::npos, error.find("\"Cd\"")) << error;
 }
+
+TEST(GeoAttribTransfer, PolygonlessSourceSkipsIsolatedPointsAndReportsInfo)
+{
+    GeoDetailBuilder sourceBuilder;
+    const GeoOffset first = sourceBuilder.appendPoints(3);
+    sourceBuilder.setPointPosition(first, 0., 0., 0.);
+    sourceBuilder.setPointPosition(first + 1, 5., 0., 0.);
+    sourceBuilder.setPointPosition(first + 2, 6., 0., 0.);
+    const GeoOffset line[] = { first + 1, first + 2 };
+    sourceBuilder.appendPrimitive(eGeoPrimitivePolyline, line);
+    sourceBuilder.addAttribute(eGeoAttribClassPrimitive, GeoAttributeDesc { "id", eGeoStorageInt32, 1, eGeoTypeInfoNone, false });
+    GeoAttribute* sourceId = sourceBuilder.attributeForWriting(eGeoAttribClassPrimitive, "id");
+    sourceBuilder.detail().primitiveMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        sourceId->set<std::int32_t>((std::size_t)p, 7);
+    });
+    const GeoDetail source = sourceBuilder.finish();
+
+    GeoDetailBuilder builder(gridDetail(0.1, 1., 1));
+    GeoAttribTransferParams params;
+    params.pointAttributes.clear();
+    params.primitiveAttributes = "id";
+    std::string error;
+    std::string info;
+    ASSERT_TRUE(geoAttribTransfer(builder, source, params, &error, &info)) << error;
+    EXPECT_FALSE(info.empty());
+    const GeoDetail out = builder.finish();
+    const GeoAttribute* id = out.findAttribute(eGeoAttribClassPrimitive, "id");
+    ASSERT_NE(nullptr, id);
+    out.primitiveMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        EXPECT_EQ(7, id->get<std::int32_t>((std::size_t)p));
+    });
+}

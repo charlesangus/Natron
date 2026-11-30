@@ -206,7 +206,6 @@ geoRay(GeoDetailBuilder& builder,
     std::vector<RayResult> results;
     {
         const GeoDetail& d = builder.detail();
-        std::vector<GeoBVH::Hit> all;
         d.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
             if (!mask[(std::size_t)point]) {
                 return;
@@ -232,10 +231,7 @@ geoRay(GeoDetailBuilder& builder,
                     direction = { direction[0] / length, direction[1] / length, direction[2] / length };
                     const Vec3 origin { p[0] + direction[0] * params.bias, p[1] + direction[1] * params.bias, p[2] + direction[2] * params.bias };
                     if (params.intersectFarthestSurface) {
-                        bvh->intersectAll(origin, direction, reach, all);
-                        if (!all.empty()) {
-                            hit = all.back();
-                        }
+                        hit = bvh->intersectFarthest(origin, direction, reach);
                     } else {
                         hit = bvh->intersect(origin, direction, reach);
                     }

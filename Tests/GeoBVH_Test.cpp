@@ -443,3 +443,25 @@ TEST(GeoBVHTest, ARayAlongMinusXFromTwoHitsTheUnitSphereAtOne)
     ASSERT_GE(closest.primitive, 0);
     EXPECT_NEAR(1., closest.distance, 0.01);
 }
+
+TEST(GeoBVHTest, FarthestHitFindsTheFarCrossingOfAFoldedPolygon)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(4);
+    builder.setPointPosition(first, 0., 0., 0.);
+    builder.setPointPosition(first + 1, 1., 0.2, 0.);
+    builder.setPointPosition(first + 2, 1., 1., 2.);
+    builder.setPointPosition(first + 3, 1., 0.4, 3.);
+    const GeoOffset quad[] = { first, first + 1, first + 2, first + 3 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, quad);
+    const GeoDetail detail = builder.finish();
+    const GeoBVH bvh(detail);
+
+    const GeoBVH::Hit nearest = bvh.intersect({ 0.9, 0.6, 10. }, { 0., 0., -1. });
+    const GeoBVH::Hit farthest = bvh.intersectFarthest({ 0.9, 0.6, 10. }, { 0., 0., -1. });
+    ASSERT_GE(nearest.primitive, 0);
+    ASSERT_GE(farthest.primitive, 0);
+    EXPECT_NEAR(2.3, nearest.position[2], 1e-6);
+    EXPECT_NEAR(1.05, farthest.position[2], 1e-6);
+    EXPECT_EQ(-1, bvh.intersectFarthest({ 5., 5., 10. }, { 0., 0., -1. }).primitive);
+}

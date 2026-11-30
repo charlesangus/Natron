@@ -396,6 +396,22 @@ TEST(GeoAttribRandomizeTest, DirectionsAndOrientationsAreUnitLength)
     }
 }
 
+TEST(GeoAttribRandomizeTest, UnitDistributionsRejectAnAttributeOfTheWrongTupleSize)
+{
+    GeoDetailBuilder base(gridDetail());
+    base.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "r", eGeoStorageFloat32, 2, eGeoTypeInfoNone, false });
+    const GeoDetail grid = base.finish();
+    for (GeoAttribRandomizeDistributionEnum kind : { eGeoAttribRandomizeDirection, eGeoAttribRandomizeOrientation }) {
+        GeoAttribRandomizeParams p;
+        p.attribute = "r";
+        p.distribution = kind;
+        GeoDetailBuilder builder(grid);
+        std::string error;
+        EXPECT_FALSE(geoAttribRandomize(builder, p, &error));
+        EXPECT_NE(std::string::npos, error.find("\"r\""));
+    }
+}
+
 TEST(GeoAttribRandomizeTest, UniformStaysInRange)
 {
     GeoAttribRandomizeParams p;

@@ -12,7 +12,7 @@ Name the attributes in **Point Attributes**, **Vertex Attributes**, **Primitive 
 - A destination primitive takes the value of the source primitive closest to its centre.
 - A destination vertex takes the source vertex values interpolated at the closest point of the source's polygons.
 
-A source with no polygons cannot be walked as a surface, so its primitive and vertex attributes come from the primitives and vertices of the nearest source points instead, and the node shows a warning.
+A source with no polygons cannot be walked as a surface, so its primitive and vertex attributes come from the primitives and vertices of the nearest source points instead, and the node shows an info message.
 
 ## Groups
 

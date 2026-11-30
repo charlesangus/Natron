@@ -873,6 +873,54 @@ GeoBVH::intersectAll(const std::array<double, 3>& origin, const std::array<doubl
 }
 
 GeoBVH::Hit
+GeoBVH::intersectFarthest(const std::array<double, 3>& origin, const std::array<double, 3>& direction, double maxT,
+                          const GeoElementGroup* group) const
+{
+    Hit best;
+    if (_nodes.empty() || !(maxT >= 0.)) {
+        return best;
+    }
+    const Vec3 inverse { 1. / direction[0], 1. / direction[1], 1. / direction[2] };
+    std::int32_t stack[kStackSize];
+    int top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+        const Node& node = _nodes[std::size_t(stack[--top])];
+        if (rayBox(node.lo, node.hi, origin, inverse, direction, maxT) < 0.) {
+            continue;
+        }
+        if (node.left < 0) {
+            for (std::uint32_t k = node.begin; k < node.end; ++k) {
+                const Triangle& tri = _triangles[_order[k]];
+                double t, b1, b2;
+                if (!included(tri, group) || !rayTriangle(tri.p, origin, direction, t, b1, b2)) {
+                    continue;
+                }
+                if (!(t >= 0. && t <= maxT)) {
+                    continue;
+                }
+                const bool farther = best.primitive < 0 || t > best.distance
+                    || (t == best.distance && GeoIndex(tri.primitive) < best.primitive);
+                if (farther) {
+                    best.primitive = tri.primitive;
+                    best.distance = t;
+                    best.position = interpolate(tri.p, 1. - b1 - b2, b1, b2);
+                    best.uv = triangleUV(tri, b1, b2);
+                }
+            }
+            continue;
+        }
+        if (top + 2 > kStackSize) {
+            throw std::runtime_error("GeoBVH: tree too deep");
+        }
+        stack[top++] = node.left;
+        stack[top++] = node.right;
+    }
+
+    return best;
+}
+
+GeoBVH::Hit
 GeoBVH::closest(const std::array<double, 3>& position, double maxDistance, const GeoElementGroup* group) const
 {
     Hit best;

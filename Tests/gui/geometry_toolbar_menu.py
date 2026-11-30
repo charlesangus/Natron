@@ -31,7 +31,7 @@ GEOMETRY_IDS = [
     "GeoCarve", "GeoClean", "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoDivide", "GeoEdit",
     "GeoGroup", "GeoImportOBJ", "GeoMerge",
     "GeoNormals", "GeoPeak", "GeoPrimitive", "GeoPython",
-    "GeoResample", "GeoScatter", "GeoSmooth", "GeoSubdivide", "GeoToUSD",
+    "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth", "GeoSubdivide", "GeoSweep", "GeoToUSD",
     "GeoTransform", "GeoTriangulate", "GeoUVProject", "GeoWrangle",
     "USDToGeo",
 ]

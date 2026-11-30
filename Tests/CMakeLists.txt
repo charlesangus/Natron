@@ -100,6 +100,7 @@ set(Tests_SOURCES
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
     GeoUVProject_Test.cpp

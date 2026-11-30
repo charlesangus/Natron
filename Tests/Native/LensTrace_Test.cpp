@@ -31,6 +31,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -314,7 +315,7 @@ matchLookup(const LensTable& table,
 
 } // namespace
 
-TEST(LensTrace, EveryClassicDesignFocusesAtFiveMetresAndBuildsATable)
+TEST(LensTraceFocus, EveryClassicDesignFocusesAtFiveMetresAndBuildsATable)
 {
     int classics = 0;
     for (const LensInfo& info : database().lenses()) {
@@ -572,100 +573,237 @@ sweepParams(const LensInfo& info,
     return p;
 }
 
-// The cost test's wide-open tables, by lens id, which the sweep takes rather than build them again.
-std::map<std::string, std::shared_ptr<const LensTable>>&
-wideOpenTables()
-{
-    static std::map<std::string, std::shared_ptr<const LensTable>> tables;
-
-    return tables;
-}
-
-/**
- * @brief Checks that the halo ZDefocus gives table's lookups from its reach cuts off no more than
- * LensTable::kReachTail of their kernels' weight, across the field, past both ends of the table, at
- * two lens characters, at a stop scaled up as without Clamp To Lens, and with the thin-lens radius
- * held down as Max Size does; and without a radius at infinity, as when the circle of confusion
- * there is unknown. Prints the reach, the largest halo over the larger of the thin-lens radii and
- * the most weight cut off.
- **/
+template <typename F>
 void
-expectKernelsWithinTheirBound(const LensTable& table,
-                              const std::string& name)
+forEachInParallel(size_t n,
+                  const F& f)
 {
-    struct Job {
-        double rho, u, radius, radiusAtInfinity, character, stopScale;
-        int channel;
-        int halo, bound;
-        double clipped;
-    };
-    const double rhos[3] = { 0., 0.9, 1. };
-    const double us[9] = { -6., -4., -1., -0.1, 0.02, 0.1, 0.5, 1.5, 4. };
-    const double inf = 6.;
-    std::vector<Job> jobs;
-    for (double rho : rhos) {
-        for (double u : us) {
-            for (int c = 0; c < 3; ++c) {
-                for (double character : { 1., 0.5 }) {
-                    for (double stopScale : { 1., 1.5 }) {
-                        const double thin = std::abs(u) * inf;
-                        jobs.push_back({ rho, u, thin, inf, character, stopScale, c, 0, 0, 0. });
-                        jobs.push_back({ rho, u, 0.5 * thin, inf, character, stopScale, c, 0, 0, 0. });
-                        if (std::abs(u) == 4.) {
-                            jobs.push_back({ rho, u, inf, 0., character, stopScale, c, 0, 0, 0. });
-                        }
-                    }
-                }
-            }
-        }
-    }
     std::atomic<size_t> next(0);
-    const auto work = [&] {
-        for (size_t i = next++; i < jobs.size(); i = next++) {
-            Job& j = jobs[i];
-            std::unique_ptr<KernelLookup> lookup(new KernelLookup());
-            table.lookup(j.u, j.rho, j.channel, lookup.get());
-            for (double& a : lookup->a) {
-                a *= j.stopScale;
-            }
-            lookup->shift *= j.stopScale;
-            BokehTracedParams traced;
-            traced.character = j.character;
-            traced.fieldX = 0.6 * j.rho;
-            traced.fieldY = 0.8 * j.rho;
-            traced.beyondFocus = j.u > 0.;
-            traced.radiusAtInfinityX = j.stopScale * j.radiusAtInfinity;
-            traced.radiusAtInfinityY = j.stopScale * j.radiusAtInfinity;
-            const double reach = table.reach(std::max(j.radius, std::abs(j.u) * j.radiusAtInfinity), j.radiusAtInfinity);
-            j.bound = BokehKernel::tracedExtent(j.radius, j.stopScale * reach);
-            traced.maxHaloX = j.bound;
-            traced.maxHaloY = j.bound;
-            const BokehKernel kernel = BokehKernel::fromTraced(*lookup, j.radius, j.radius, BokehShapeParams(), traced, &j.clipped);
-            j.halo = std::max(kernel.haloX(), kernel.haloY());
-        }
-    };
     std::vector<std::thread> pool;
     const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
     for (int t = 0; t < nT; ++t) {
-        pool.emplace_back(work);
+        pool.emplace_back([&] {
+            for (size_t i = next++; i < n; i = next++) {
+                f(i);
+            }
+        });
     }
     for (std::thread& t : pool) {
         t.join();
     }
+}
 
-    double widest = 0.;
-    double mostClipped = 0.;
+struct SweepTable {
+    std::string name;
+    std::shared_ptr<const LensTable> table;
+};
+
+// Every classic design's table at kSweepStops[stop], built once per process for the sweep and
+// reach checks at that stop.
+const std::vector<SweepTable>&
+sweepTables(int stop)
+{
+    static std::vector<SweepTable> tables[2];
+    static bool built[2] = { false, false };
+    if (!built[stop]) {
+        built[stop] = true;
+        for (const LensInfo& info : database().lenses()) {
+            if (info.vendor != kClassicDesignsVendor) {
+                continue;
+            }
+            Prescription lens;
+            std::string error;
+            EXPECT_TRUE(database().prescription(info.id, &lens, &error)) << error;
+            tables[stop].push_back({ info.id.substr(info.id.rfind('/') + 1), build(lens, sweepParams(info, kSweepStops[stop])) });
+        }
+    }
+
+    return tables[stop];
+}
+
+// Prints one LensTraceSweep line per lens, rho, u and channel, for the record of the table's
+// accuracy.
+void
+expectLookupsMatchTheirTracedSpots(int stop)
+{
+    const std::vector<SweepTable>& tables = sweepTables(stop);
+    ASSERT_EQ(9u, tables.size());
+    const double rhos[4] = { 0., 0.5, 0.9, 1. };
+    const double us[5] = { -1., -0.1, 0.02, 0.1, 0.5 };
+    struct Job {
+        size_t table;
+        double rho, u;
+        int channel;
+        bool traced;
+        SpotMatch match;
+    };
+    std::vector<Job> jobs;
+    for (size_t t = 0; t < tables.size(); ++t) {
+        ASSERT_NE(tables[t].table, nullptr) << tables[t].name;
+        for (double rho : rhos) {
+            for (double u : us) {
+                for (int c = 0; c < 3; ++c) {
+                    jobs.push_back({ t, rho, u, c, false, SpotMatch() });
+                }
+            }
+        }
+    }
+    forEachInParallel(jobs.size(), [&](size_t i) {
+        Job& j = jobs[i];
+        j.traced = matchLookup(*tables[j.table].table, j.u, j.rho, j.channel, &j.match);
+    });
+
+    double worstIoU = 1., worstL1 = 0.;
     for (const Job& j : jobs) {
-        mostClipped = std::max(mostClipped, j.clipped);
-        EXPECT_LE(j.clipped, LensTable::kReachTail) << name << " f/" << table.params().fNumber << " rho " << j.rho << " u " << j.u << " channel " << j.channel
+        const LensTable& table = *tables[j.table].table;
+        const std::string& name = tables[j.table].name;
+        if (!j.traced) {
+            std::printf("LensTraceSweep lens=%s f=%.2f rho=%.2f u=%+.2f ch=%d empty\n",
+                        name.c_str(), table.effectiveFNumber(), j.rho, j.u, j.channel);
+            continue;
+        }
+        std::printf("LensTraceSweep lens=%s f=%.2f rho=%.2f u=%+.2f ch=%d iou=%.3f l1=%.3f\n",
+                    name.c_str(), table.effectiveFNumber(), j.rho, j.u, j.channel, j.match.iou, j.match.l1);
+        worstIoU = std::min(worstIoU, j.match.iou);
+        worstL1 = std::max(worstL1, j.match.l1);
+        EXPECT_GE(j.match.iou, 0.9) << name << " f/" << kSweepStops[stop] << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
+        EXPECT_LE(j.match.l1, 0.15) << name << " f/" << kSweepStops[stop] << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
+    }
+    std::printf("LensTraceSweepWorst f/%g iou=%.3f l1=%.3f\n", kSweepStops[stop], worstIoU, worstL1);
+    std::fflush(stdout);
+}
+
+/**
+ * @brief Checks that the halo ZDefocus gives each table's lookups from its reach cuts off no more
+ * than LensTable::kReachTail of their kernels' weight, across the field, past both ends of the
+ * table, at two lens characters, at a stop scaled up as without Clamp To Lens, and with the
+ * thin-lens radius held down as Max Size does; and without a radius at infinity, as when the circle
+ * of confusion there is unknown. Prints, per lens, the reach, the largest halo over the larger of
+ * the thin-lens radii and the most weight cut off.
+ **/
+void
+expectKernelsWithinTheirBound(int stop)
+{
+    const std::vector<SweepTable>& tables = sweepTables(stop);
+    ASSERT_EQ(9u, tables.size());
+    const double rhos[3] = { 0., 0.9, 1. };
+    const double us[9] = { -6., -4., -1., -0.1, 0.02, 0.1, 0.5, 1.5, 4. };
+    const double inf = 6.;
+    struct Sample {
+        size_t table;
+        double rho, u;
+        int channel;
+        std::unique_ptr<KernelLookup> lookup;
+    };
+    std::vector<Sample> points;
+    for (size_t t = 0; t < tables.size(); ++t) {
+        ASSERT_NE(tables[t].table, nullptr) << tables[t].name;
+        for (double rho : rhos) {
+            for (double u : us) {
+                for (int c = 0; c < 3; ++c) {
+                    points.push_back({ t, rho, u, c, nullptr });
+                }
+            }
+        }
+    }
+    forEachInParallel(points.size(), [&](size_t i) {
+        Sample& pt = points[i];
+        pt.lookup.reset(new KernelLookup());
+        tables[pt.table].table->lookup(pt.u, pt.rho, pt.channel, pt.lookup.get());
+    });
+
+    struct Job {
+        size_t point;
+        double radius, radiusAtInfinity, character, stopScale;
+        int halo, bound;
+        double clipped;
+    };
+    std::vector<Job> jobs;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const double u = points[i].u;
+        for (double character : { 1., 0.5 }) {
+            for (double stopScale : { 1., 1.5 }) {
+                const double thin = std::abs(u) * inf;
+                jobs.push_back({ i, thin, inf, character, stopScale, 0, 0, 0. });
+                jobs.push_back({ i, 0.5 * thin, inf, character, stopScale, 0, 0, 0. });
+                if (std::abs(u) == 4.) {
+                    jobs.push_back({ i, inf, 0., character, stopScale, 0, 0, 0. });
+                }
+            }
+        }
+    }
+    // At full character a spot mesh draws the kernel from the radius at infinity alone, so there
+    // the thin-lens radius held down by Max Size gives the same kernel whenever it gives the same
+    // bound, and that kernel is drawn once.
+    std::map<std::tuple<size_t, double, double, double, int, double>, size_t> firstOf;
+    std::vector<size_t> drawn(jobs.size());
+    std::vector<size_t> distinct;
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        Job& j = jobs[i];
+        const Sample& pt = points[j.point];
+        const double reach = tables[pt.table].table->reach(std::max(j.radius, std::abs(pt.u) * j.radiusAtInfinity), j.radiusAtInfinity);
+        j.bound = BokehKernel::tracedExtent(j.radius, j.stopScale * reach);
+        const bool meshAlone = pt.lookup->useMesh && (j.radiusAtInfinity > 0.) && (j.character >= 1.);
+        const auto key = std::make_tuple(j.point, j.character, j.stopScale, j.radiusAtInfinity, j.bound, meshAlone ? -1. : j.radius);
+        const auto found = firstOf.emplace(key, i);
+        drawn[i] = found.first->second;
+        if (found.second) {
+            distinct.push_back(i);
+        }
+    }
+    // The widest kernels take far the longest to splat; started first, they don't leave the
+    // pool waiting on one of them at the end.
+    std::stable_sort(distinct.begin(), distinct.end(), [&jobs](size_t a, size_t b) {
+        return jobs[a].bound * jobs[a].stopScale > jobs[b].bound * jobs[b].stopScale;
+    });
+    forEachInParallel(distinct.size(), [&](size_t d) {
+        Job& j = jobs[distinct[d]];
+        const Sample& pt = points[j.point];
+        KernelLookup* lookup = pt.lookup.get();
+        std::unique_ptr<KernelLookup> scaled;
+        if (j.stopScale != 1.) {
+            scaled.reset(new KernelLookup(*lookup));
+            for (double& a : scaled->a) {
+                a *= j.stopScale;
+            }
+            scaled->shift *= j.stopScale;
+            lookup = scaled.get();
+        }
+        BokehTracedParams traced;
+        traced.character = j.character;
+        traced.fieldX = 0.6 * pt.rho;
+        traced.fieldY = 0.8 * pt.rho;
+        traced.beyondFocus = pt.u > 0.;
+        traced.radiusAtInfinityX = j.stopScale * j.radiusAtInfinity;
+        traced.radiusAtInfinityY = j.stopScale * j.radiusAtInfinity;
+        traced.maxHaloX = j.bound;
+        traced.maxHaloY = j.bound;
+        const BokehKernel kernel = BokehKernel::fromTraced(*lookup, j.radius, j.radius, BokehShapeParams(), traced, &j.clipped);
+        j.halo = std::max(kernel.haloX(), kernel.haloY());
+    });
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        jobs[i].halo = jobs[drawn[i]].halo;
+        jobs[i].clipped = jobs[drawn[i]].clipped;
+    }
+
+    std::vector<double> widest(tables.size(), 0.), mostClipped(tables.size(), 0.);
+    for (const Job& j : jobs) {
+        const Sample& pt = points[j.point];
+        const std::string& name = tables[pt.table].name;
+        mostClipped[pt.table] = std::max(mostClipped[pt.table], j.clipped);
+        EXPECT_LE(j.clipped, LensTable::kReachTail) << name << " f/" << kSweepStops[stop] << " rho " << pt.rho << " u " << pt.u << " channel " << pt.channel
                                                     << " radius " << j.radius << " at infinity " << j.radiusAtInfinity << " character " << j.character
                                                     << " stop scale " << j.stopScale;
         if (j.stopScale == 1.) {
-            widest = std::max(widest, j.halo / std::max({ j.radius, j.radiusAtInfinity, 1. }));
+            widest[pt.table] = std::max(widest[pt.table], j.halo / std::max({ j.radius, j.radiusAtInfinity, 1. }));
         }
     }
-    std::printf("LensTraceReach lens=%s f=%.2f abs_max=%.3f rel_end=%.3f widest_over_radius=%.3f most_clipped=%.2e\n",
-                name.c_str(), table.effectiveFNumber(), table.absMax(), table.relEnd(), widest, mostClipped);
+    for (size_t t = 0; t < tables.size(); ++t) {
+        const LensTable& table = *tables[t].table;
+        std::printf("LensTraceReach lens=%s f=%.2f abs_max=%.3f rel_end=%.3f widest_over_radius=%.3f most_clipped=%.2e\n",
+                    tables[t].name.c_str(), table.effectiveFNumber(), table.absMax(), table.relEnd(), widest[t], mostClipped[t]);
+    }
+    std::fflush(stdout);
 } // expectKernelsWithinTheirBound
 
 double
@@ -678,7 +816,7 @@ msSince(std::chrono::steady_clock::time_point t0)
 
 // Prints one LensTraceCost line per lens, for the record of the table's cost: built with and without
 // spot meshes, and at Draft quality. Each build is timed alone, as each already uses every core.
-TEST(LensTrace, EveryClassicDesignsBuildCostIsRecorded)
+TEST(LensTraceCost, EveryClassicDesignsBuildCostIsRecorded)
 {
     int classics = 0;
     for (const LensInfo& info : database().lenses()) {
@@ -717,87 +855,31 @@ TEST(LensTrace, EveryClassicDesignsBuildCostIsRecorded)
                     name.c_str(), table->effectiveFNumber(), buildMs, plainMs, table->meshBytes(), table->meshEntries(), entries,
                     draftMs, draft->meshBytes(), draft->meshEntries(), draftEntries);
         std::fflush(stdout);
-        wideOpenTables()[info.id] = table;
     }
     EXPECT_EQ(9, classics);
 }
 
-// Prints one LensTraceSweep line per lens, stop, rho, u and channel, for the record of the table's
-// accuracy, and one LensTraceReach line per lens and stop.
-TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
+// Each suite is a ctest entry with its own timeout, so the sweep and reach checks are split by stop:
+// the wide-open reach check alone takes most of one. Tables built for a stop serve both checks when
+// they run in one process.
+TEST(LensTraceSweepWideOpen, EveryClassicDesignsLookupMatchesItsTracedSpot)
 {
-    const double rhos[4] = { 0., 0.5, 0.9, 1. };
-    const double us[5] = { -1., -0.1, 0.02, 0.1, 0.5 };
-    double worstIoU = 1., worstL1 = 0.;
-    int classics = 0;
-    for (const LensInfo& info : database().lenses()) {
-        if (info.vendor != kClassicDesignsVendor) {
-            continue;
-        }
-        ++classics;
-        Prescription lens;
-        std::string error;
-        ASSERT_TRUE(database().prescription(info.id, &lens, &error)) << error;
-        const std::string name = info.id.substr(info.id.rfind('/') + 1);
-        for (double stop : kSweepStops) {
-            std::shared_ptr<const LensTable> table;
-            const auto kept = wideOpenTables().find(info.id);
-            if ((stop == kSweepStops[0]) && (kept != wideOpenTables().end())) {
-                table = kept->second;
-                wideOpenTables().erase(kept);
-            } else {
-                table = build(lens, sweepParams(info, stop));
-            }
-            ASSERT_NE(table, nullptr) << info.id;
+    expectLookupsMatchTheirTracedSpots(0);
+}
 
-            struct Job {
-                double rho, u;
-                int channel;
-                bool traced;
-                SpotMatch match;
-            };
-            std::vector<Job> jobs;
-            for (double rho : rhos) {
-                for (double u : us) {
-                    for (int c = 0; c < 3; ++c) {
-                        jobs.push_back({ rho, u, c, false, SpotMatch() });
-                    }
-                }
-            }
-            std::atomic<size_t> next(0);
-            const auto work = [&] {
-                for (size_t i = next++; i < jobs.size(); i = next++) {
-                    jobs[i].traced = matchLookup(*table, jobs[i].u, jobs[i].rho, jobs[i].channel, &jobs[i].match);
-                }
-            };
-            std::vector<std::thread> pool;
-            const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
-            for (int t = 0; t < nT; ++t) {
-                pool.emplace_back(work);
-            }
-            for (std::thread& t : pool) {
-                t.join();
-            }
+TEST(LensTraceSweepStoppedDown, EveryClassicDesignsLookupMatchesItsTracedSpot)
+{
+    expectLookupsMatchTheirTracedSpots(1);
+}
 
-            for (const Job& j : jobs) {
-                if (!j.traced) {
-                    std::printf("LensTraceSweep lens=%s f=%.2f rho=%.2f u=%+.2f ch=%d empty\n",
-                                name.c_str(), table->effectiveFNumber(), j.rho, j.u, j.channel);
-                    continue;
-                }
-                std::printf("LensTraceSweep lens=%s f=%.2f rho=%.2f u=%+.2f ch=%d iou=%.3f l1=%.3f\n",
-                            name.c_str(), table->effectiveFNumber(), j.rho, j.u, j.channel, j.match.iou, j.match.l1);
-                worstIoU = std::min(worstIoU, j.match.iou);
-                worstL1 = std::max(worstL1, j.match.l1);
-                EXPECT_GE(j.match.iou, 0.9) << name << " f/" << stop << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
-                EXPECT_LE(j.match.l1, 0.15) << name << " f/" << stop << " rho " << j.rho << " u " << j.u << " channel " << j.channel;
-            }
-            expectKernelsWithinTheirBound(*table, name);
-            std::fflush(stdout);
-        }
-    }
-    std::printf("LensTraceSweepWorst iou=%.3f l1=%.3f\n", worstIoU, worstL1);
-    EXPECT_EQ(9, classics);
+TEST(LensTraceReachWideOpen, EveryClassicDesignsKernelsAreWithinTheirReach)
+{
+    expectKernelsWithinTheirBound(0);
+}
+
+TEST(LensTraceReachStoppedDown, EveryClassicDesignsKernelsAreWithinTheirReach)
+{
+    expectKernelsWithinTheirBound(1);
 }
 
 TEST(LensTrace, ABuildCancelledPartWayReturnsNoTable)

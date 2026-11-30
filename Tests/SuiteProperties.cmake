@@ -56,6 +56,9 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # Fast build: about 65 s, almost all wide22's and fisheye10's wide spot-mesh kernels past
+    # the table's ends; debug under ctest -j runs about 4x that.
+    LensTraceReachWideOpen 900
 )
 
 set(_natron_long_suites "")

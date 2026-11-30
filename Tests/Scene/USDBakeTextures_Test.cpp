@@ -92,6 +92,56 @@ const char* const kTwoTileScene = "#usda 1.0\n"
                                   "    }\n"
                                   "}\n";
 
+// Two quads, each under a material of its own constant inputs, both laid out over [0.25, 0.75]
+// of tile 1001.
+const char* const kTwoMeshScene = "#usda 1.0\n"
+                                  "(\n"
+                                  "    defaultPrim = \"World\"\n"
+                                  "    upAxis = \"Y\"\n"
+                                  ")\n"
+                                  "def Xform \"World\"\n{\n"
+                                  "    def Mesh \"Left\" (\n"
+                                  "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                  "    )\n    {\n"
+                                  "        int[] faceVertexCounts = [4]\n"
+                                  "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                  "        point3f[] points = [(-3, -1, 0), (-1, -1, 0), (-1, 1, 0), (-3, 1, 0)]\n"
+                                  "        texCoord2f[] primvars:st = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)] (\n"
+                                  "            interpolation = \"vertex\"\n"
+                                  "        )\n"
+                                  "        rel material:binding = </World/LeftLook>\n"
+                                  "    }\n"
+                                  "    def Mesh \"Right\" (\n"
+                                  "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                  "    )\n    {\n"
+                                  "        int[] faceVertexCounts = [4]\n"
+                                  "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                  "        point3f[] points = [(1, -1, 0), (3, -1, 0), (3, 1, 0), (1, 1, 0)]\n"
+                                  "        texCoord2f[] primvars:st = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)] (\n"
+                                  "            interpolation = \"vertex\"\n"
+                                  "        )\n"
+                                  "        rel material:binding = </World/RightLook>\n"
+                                  "    }\n"
+                                  "    def Material \"LeftLook\"\n    {\n"
+                                  "        token outputs:surface.connect = </World/LeftLook/Surface.outputs:surface>\n"
+                                  "        def Shader \"Surface\"\n        {\n"
+                                  "            uniform token info:id = \"UsdPreviewSurface\"\n"
+                                  "            color3f inputs:diffuseColor = (0.2, 0.4, 0.6)\n"
+                                  "            float inputs:roughness = 0.3\n"
+                                  "            token outputs:surface\n"
+                                  "        }\n"
+                                  "    }\n"
+                                  "    def Material \"RightLook\"\n    {\n"
+                                  "        token outputs:surface.connect = </World/RightLook/Surface.outputs:surface>\n"
+                                  "        def Shader \"Surface\"\n        {\n"
+                                  "            uniform token info:id = \"UsdPreviewSurface\"\n"
+                                  "            color3f inputs:diffuseColor = (0.9, 0.1, 0.5)\n"
+                                  "            float inputs:roughness = 0.8\n"
+                                  "            token outputs:surface\n"
+                                  "        }\n"
+                                  "    }\n"
+                                  "}\n";
+
 std::vector<float>
 readTile(const QString& path)
 {
@@ -153,15 +203,16 @@ protected:
         return (type == (int)eMessageTypeError) ? message : QString();
     }
 
-    // USDRead of the two-tile scene into a USDBakeTextures baking Diffuse Color and Roughness at
-    // kTile texels, without padding, into dir.
-    NodePtr createBaker(const QTemporaryDir& dir)
+    // USDRead of scene, the two-tile one by default, into a USDBakeTextures baking Diffuse Color
+    // and Roughness at kTile texels, without padding, into dir.
+    NodePtr createBaker(const QTemporaryDir& dir,
+                        const char* scene = kTwoTileScene)
     {
         const QString scenePath = dir.filePath(QString::fromUtf8("scene.usda"));
         {
             QFile f(scenePath);
             EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            f.write(kTwoTileScene);
+            f.write(scene);
         }
         NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr baker = createNode(QString::fromUtf8(PLUGINID_NATRON_USDBAKETEXTURES));
@@ -259,6 +310,7 @@ TEST_F(USDBakeTexturesTest, KnobsHaveTheirNamesLabelsAndDefaults)
     KnobString* primPattern = getKnob<KnobString>(node, kUSDBakeTexturesParamPrimPattern);
     ASSERT_TRUE(primPattern != NULL);
     EXPECT_EQ(std::string("//*"), primPattern->getDefaultValue(0));
+    expectChoice(kUSDBakeTexturesParamBakeGrouping, "Bake Grouping", (int)USDBakeTextures::eBakeGroupingPerMesh, 2);
     expectLabel(kUSDBakeTexturesParamUvPrimvar, "UV Primvar");
     KnobString* uvPrimvar = getKnob<KnobString>(node, kUSDBakeTexturesParamUvPrimvar);
     ASSERT_TRUE(uvPrimvar != NULL);
@@ -297,6 +349,7 @@ TEST_F(USDBakeTexturesTest, KnobsHaveTheirNamesLabelsAndDefaults)
     const char* const all[] = {
         kUSDBakeTexturesParamFile,
         kUSDBakeTexturesParamPrimPattern,
+        kUSDBakeTexturesParamBakeGrouping,
         kUSDBakeTexturesParamUvPrimvar,
         kUSDBakeTexturesParamResolution,
         kUSDBakeTexturesParamPadding,
@@ -352,6 +405,76 @@ TEST_F(USDBakeTexturesTest, BakesEachChosenChannelPerTileAndFrame)
     }
     EXPECT_FALSE(QFileInfo::exists(out.filePath(QString::fromUtf8("bake.1003.0001.exr"))));
     EXPECT_EQ(8, (int)out.entryList(QStringList() << QString::fromUtf8("*.exr"), QDir::Files).size());
+}
+
+// Meshes laid out over the same tile bake files of their own, in a folder named after each mesh
+// whether Filename places <group> or not, each with its own material's values.
+TEST_F(USDBakeTexturesTest, EachMeshBakesItsOwnFileSet)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr baker = createBaker(dir, kTwoMeshScene);
+    ASSERT_NE(baker, nullptr);
+    KnobOutputFile* filename = getKnob<KnobOutputFile>(baker, kUSDBakeTexturesParamFile);
+    ASSERT_TRUE(filename != NULL);
+
+    const char* const patterns[] = { "added/bake.<UDIM>.####.exr", "placed/<group>/<channel>.<UDIM>.####.exr" };
+    const char* const diffuse[] = { "bake", "diffuseColor" };
+    const char* const roughness[] = { "bake_roughness", "roughness" };
+    for (int p = 0; p < 2; ++p) {
+        filename->setValue(dir.filePath(QString::fromUtf8(patterns[p])).toStdString());
+        ASSERT_EQ(eStatusOK, bakeOffMainThread(baker, 1, 1)) << errorOf(baker).toStdString();
+        EXPECT_TRUE(errorOf(baker).isEmpty()) << errorOf(baker).toStdString();
+
+        const QDir out(dir.filePath(QString::fromUtf8(patterns[p]).section(QLatin1Char('/'), 0, 0)));
+        const QDir left(out.filePath(QString::fromUtf8("World_Left")));
+        const QDir right(out.filePath(QString::fromUtf8("World_Right")));
+        const QString diffuseFile = QString::fromUtf8(diffuse[p]) + QString::fromUtf8(".1001.0001.exr");
+        const QString roughnessFile = QString::fromUtf8(roughness[p]) + QString::fromUtf8(".1001.0001.exr");
+        expectCentre(left.filePath(diffuseFile), 0.2f, 0.4f, 0.6f);
+        expectCentre(left.filePath(roughnessFile), 0.3f, 0.3f, 0.3f);
+        expectCentre(right.filePath(diffuseFile), 0.9f, 0.1f, 0.5f);
+        expectCentre(right.filePath(roughnessFile), 0.8f, 0.8f, 0.8f);
+        EXPECT_EQ(2, (int)left.entryList(QStringList() << QString::fromUtf8("*.exr"), QDir::Files).size()) << patterns[p];
+        EXPECT_EQ(2, (int)right.entryList(QStringList() << QString::fromUtf8("*.exr"), QDir::Files).size()) << patterns[p];
+        EXPECT_TRUE(out.entryList(QStringList() << QString::fromUtf8("*.exr"), QDir::Files).isEmpty()) << patterns[p];
+    }
+}
+
+// Per Material bakes the meshes bound to one material into one set named after the material,
+// and meshes of different materials into sets of their own.
+TEST_F(USDBakeTexturesTest, PerMaterialBakesTheMeshesOfAMaterialIntoOneSet)
+{
+    const std::string shared = QString::fromUtf8(kTwoMeshScene).replace(QString::fromUtf8("</World/RightLook>"), QString::fromUtf8("</World/LeftLook>")).toStdString();
+    const char* const scenes[] = { kTwoMeshScene, shared.c_str() };
+    for (int s = 0; s < 2; ++s) {
+        QTemporaryDir dir;
+        ASSERT_TRUE(dir.isValid());
+        NodePtr baker = createBaker(dir, scenes[s]);
+        ASSERT_NE(baker, nullptr);
+        KnobOutputFile* filename = getKnob<KnobOutputFile>(baker, kUSDBakeTexturesParamFile);
+        KnobChoice* grouping = getKnob<KnobChoice>(baker, kUSDBakeTexturesParamBakeGrouping);
+        ASSERT_TRUE(filename && grouping);
+        filename->setValue(dir.filePath(QString::fromUtf8("out/<group>/<channel>.<UDIM>.####.exr")).toStdString());
+        grouping->setValue((int)USDBakeTextures::eBakeGroupingPerMaterial);
+
+        ASSERT_EQ(eStatusOK, bakeOffMainThread(baker, 1, 1)) << errorOf(baker).toStdString();
+        EXPECT_TRUE(errorOf(baker).isEmpty()) << errorOf(baker).toStdString();
+
+        const QDir out(dir.filePath(QString::fromUtf8("out")));
+        const QDir leftLook(out.filePath(QString::fromUtf8("World_LeftLook")));
+        expectCentre(leftLook.filePath(QString::fromUtf8("diffuseColor.1001.0001.exr")), 0.2f, 0.4f, 0.6f);
+        expectCentre(leftLook.filePath(QString::fromUtf8("roughness.1001.0001.exr")), 0.3f, 0.3f, 0.3f);
+        QStringList expected;
+        expected << QString::fromUtf8("World_LeftLook");
+        if (s == 0) {
+            const QDir rightLook(out.filePath(QString::fromUtf8("World_RightLook")));
+            expectCentre(rightLook.filePath(QString::fromUtf8("diffuseColor.1001.0001.exr")), 0.9f, 0.1f, 0.5f);
+            expectCentre(rightLook.filePath(QString::fromUtf8("roughness.1001.0001.exr")), 0.8f, 0.8f, 0.8f);
+            expected << QString::fromUtf8("World_RightLook");
+        }
+        EXPECT_EQ(expected, out.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) << s;
+    }
 }
 
 TEST_F(USDBakeTexturesTest, APathWithoutUdimOrFrameIsAnErrorBeforeBaking)

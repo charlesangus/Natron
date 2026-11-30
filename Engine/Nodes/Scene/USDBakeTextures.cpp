@@ -158,25 +158,53 @@ USDBakeTextures::initializeKnobs()
 
     KnobOutputFilePtr filename = createKnob<KnobOutputFile>(tr("Filename"));
     filename->setName(kUSDBakeTexturesParamFile);
-    filename->setHintToolTip(tr("The OpenEXR files to bake, one per channel, UDIM tile and frame. <UDIM> stands for the tile "
-                                "number and a frame token such as #### for the frame, as in tex.<UDIM>.####.exr, which a range "
-                                "of more than one frame needs. Diffuse Color takes the name as it is; any other channel adds "
-                                "_<channel> before the '.' or '_' that precedes <UDIM>, as in tex_roughness.1001.0001.exr. "
-                                "Existing files are overwritten."));
+    filename->setHintToolTip(tr("The OpenEXR files to bake, one per group, channel, UDIM tile and frame, as in "
+                                "textures/<group>/<channel>.<UDIM>.####.exr. A relative path is relative to the working "
+                                "directory. <UDIM> stands for the tile number and a frame token such as #### for the frame, "
+                                "which a range of more than one frame needs. <group> stands for the mesh or material of "
+                                "Bake Grouping, its prim path with '/' and other characters a file name cannot hold made "
+                                "'_': /World/Box gives World_Box, so textures/World_Box/diffuseColor.1001.0001.exr. Groups "
+                                "whose paths give the same name add _2, _3 and so on in path order. A path without "
+                                "<group> bakes more than one group into folders named so, inserted before the file name. "
+                                "<channel> stands for the channel's name, such as diffuseColor or roughness; a path "
+                                "without it takes Diffuse Color as it is and adds _<channel> for any other channel before "
+                                "the '.' or '_' that precedes <UDIM>. Missing folders are created and existing files are "
+                                "overwritten."));
     filename->setAnimationEnabled(false);
     page->addKnob(filename);
     _filename = filename;
 
     _primPattern.create(this, page, kUSDBakeTexturesParamPrimPattern, tr("Prim Pattern"),
                         tr("The meshes to bake; other prims the pattern matches are ignored, and so, with a warning, are "
-                           "meshes without the UV Primvar and meshes inside instances. All of them share one UDIM texture "
-                           "set: where their UV layouts overlap, the later mesh wins."));
+                           "meshes without the UV Primvar and meshes inside instances. Each group of Bake Grouping bakes its "
+                           "own UDIM texture set (see Filename)."));
     {
         KnobStringPtr knob = _primPattern.getKnob();
         if (knob) {
             knob->setDefaultValue("//*");
         }
     }
+
+    KnobChoicePtr bakeGrouping = createKnob<KnobChoice>(tr("Bake Grouping"));
+    bakeGrouping->setName(kUSDBakeTexturesParamBakeGrouping);
+    bakeGrouping->setHintToolTip(tr("Which meshes bake into one UDIM texture set, named by <group> in Filename."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("perMesh", tr("Per Mesh").toStdString(),
+                                       tr("Each mesh bakes its own set, so meshes laid out over the same tiles do not overwrite "
+                                          "each other. <group> is the mesh's path.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("perMaterial", tr("Per Material").toStdString(),
+                                       tr("The meshes bound to one material bake into one set, and a mesh without a material "
+                                          "into its own. <group> is the material's path. Where meshes of a set overlap in UV, "
+                                          "the later mesh in the scene wins.")
+                                           .toStdString()));
+        bakeGrouping->populateChoices(options);
+    }
+    bakeGrouping->setDefaultValue((int)eBakeGroupingPerMesh);
+    bakeGrouping->setAnimationEnabled(false);
+    page->addKnob(bakeGrouping);
+    _bakeGrouping = bakeGrouping;
 
     KnobStringPtr uvPrimvar = createKnob<KnobString>(tr("UV Primvar"));
     uvPrimvar->setName(kUSDBakeTexturesParamUvPrimvar);
@@ -500,6 +528,9 @@ USDBakeTextures::writeFrameRange(int firstFrame,
                         .arg(lastFrame));
     }
 
+    KnobChoicePtr bakeGroupingKnob = _bakeGrouping.lock();
+    const bool perMaterial = bakeGroupingKnob && (bakeGroupingKnob->getValue() == (int)eBakeGroupingPerMaterial);
+
     std::set<std::string> purposes;
     for (std::size_t i = 0; i < _channels.size(); ++i) {
         KnobBoolPtr channel = _channels[i].lock();
@@ -572,9 +603,6 @@ USDBakeTextures::writeFrameRange(int firstFrame,
             return eStatusOK;
         }
         const QString pattern = patternAt(frame);
-        if (!QDir().mkpath(QFileInfo(pattern).absolutePath())) {
-            return fail(tr("Cannot create the directory %1.").arg(QFileInfo(pattern).absolutePath()));
-        }
 
         ScenePayload scene;
         std::string error;
@@ -621,6 +649,13 @@ USDBakeTextures::writeFrameRange(int firstFrame,
         }
         if (args.meshes.empty()) {
             return fail(tr("Prim Pattern matches no mesh with the primvar %1 to bake the look of.").arg(QString::fromStdString(stName.GetString())));
+        }
+        args.meshPatterns = MaterialBake::groupPathPatterns(args.pathPattern, MaterialBake::bakeGroups(stage, args.meshes, perMaterial));
+        for (const std::pair<const PXR_NS::SdfPath, std::string>& meshPattern : args.meshPatterns) {
+            const QString directory = QFileInfo(QString::fromStdString(meshPattern.second)).absolutePath();
+            if (!QDir().mkpath(directory)) {
+                return fail(tr("Cannot create the directory %1.").arg(directory));
+            }
         }
 
         LiveTextureStore::instance().prepare(SceneOps::getLiveTextures(scene), frame, cancelled);

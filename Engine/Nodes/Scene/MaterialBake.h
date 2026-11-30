@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -141,6 +142,9 @@ struct TilesArgs {
     int size = 0;
     // An absolute path holding the <UDIM> token; see purposePath().
     std::string pathPattern;
+    // When not empty, each of meshes bakes its own files at its entry here, which holds <UDIM>,
+    // instead of every mesh sharing pathPattern's; see groupPathPatterns().
+    std::map<PXR_NS::SdfPath, std::string> meshPatterns;
     // Names from kMaterialBakePurposeDiffuseColor, optionalPurposes() and computedPurposes(); empty
     // bakes every one but the computed ones.
     std::set<std::string> purposes;
@@ -167,8 +171,10 @@ struct BakedFile {
 /**
  * @brief Bakes every purpose backend gives any of args.meshes, and diffuseColor, that
  * args.purposes holds (all of them when it is empty), and the computed purposes it names, into one half-float OpenEXR file per UDIM tile
- * the meshes cover, at the path purposePath() gives. Where meshes' UV layouts overlap the later
- * mesh wins. Each tile then grows its covered texels args.padding rings outwards, a ring's texel
+ * the meshes cover, at the path purposePath() gives. Meshes sharing a pattern (all of them, when
+ * args.meshPatterns is empty) share its files, and where their UV layouts overlap the later mesh
+ * wins; a mesh missing from a non-empty args.meshPatterns is an error. Ambient occlusion traces
+ * the whole stage whatever the grouping. Each tile then grows its covered texels args.padding rings outwards, a ring's texel
  * copying a neighbour of the ring within, edge neighbours before corner ones; texels further out
  * stay zero. A name in args.purposes that is no purpose, or a choice that leaves nothing to bake,
  * is an error before any file is written, as are occlusion samples or distance of zero or less when
@@ -184,9 +190,10 @@ bool bakeTiles(Backend& backend,
                std::string* error) WARN_UNUSED_RETURN;
 
 /**
- * @brief The file of purpose at udimTile: pattern with <UDIM> replaced by the tile number, and for
- * a purpose other than diffuseColor "_<purpose>" inserted before the '.' or '_' that precedes
- * <UDIM> (or "_<purpose>." right before it when neither does). False with *error set when the
+ * @brief The file of purpose at udimTile: pattern with <UDIM> replaced by the tile number and every
+ * <channel> by purpose. A pattern without <channel> takes diffuseColor as it is, and for any other
+ * purpose has "_<purpose>" inserted before the '.' or '_' that precedes <UDIM> (or "_<purpose>."
+ * right before it when neither does). False with *error set when the
  * pattern holds no <UDIM>.
  **/
 bool purposePath(const std::string& pattern,
@@ -194,6 +201,39 @@ bool purposePath(const std::string& pattern,
                  int udimTile,
                  std::string* path,
                  std::string* error) WARN_UNUSED_RETURN;
+
+/**
+ * @brief A file-name form of each of paths, unique among them: the path without its leading '/',
+ * with '/' and every character but an ASCII letter, digit or '_' made '_' (World_Geo_Box for
+ * /World/Geo/Box), which also makes it a valid prim name once prefixed. Where paths give one
+ * name, each after the first in path order adds _2, _3 and so on, skipping names already given.
+ **/
+std::map<PXR_NS::SdfPath, std::string> pathFileNames(const std::vector<PXR_NS::SdfPath>& paths);
+
+/**
+ * @brief pattern with every <group> replaced by name. A pattern without <group> is returned as it
+ * is, or, when insert is set, with the folder "<name>/" inserted before its file name.
+ **/
+std::string groupPathPattern(const std::string& pattern,
+                             const std::string& name,
+                             bool insert);
+
+/**
+ * @brief The group each of meshes bakes with: the mesh itself, or with perMaterial the material
+ * bound to it for the preview purpose, which a mesh without one does not share.
+ **/
+std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> bakeGroups(const PXR_NS::UsdStageRefPtr& stage,
+                                                      const std::vector<PXR_NS::SdfPath>& meshes,
+                                                      bool perMaterial);
+
+/**
+ * @brief The files each mesh of groupOfMesh bakes into, with the other meshes of its group (a prim
+ * path, such as the mesh's own or its material's): groupPathPattern() of pattern with the group's
+ * pathFileNames() name, its folder inserted when pattern holds no <group> and there is more than
+ * one group, so that a single group keeps the path as it is.
+ **/
+std::map<PXR_NS::SdfPath, std::string> groupPathPatterns(const std::string& pattern,
+                                                         const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>& groupOfMesh);
 
 /**
  * @brief The image at path as size * size RGBA texels into *rgba, resampled bilinearly when the

@@ -48,6 +48,7 @@
 #define kUSDWriteParamExportLiveTextures "exportLiveTextures"
 #define kUSDWriteParamBakeToTexture "bakeToTexture"
 #define kUSDWriteParamBakeTexturePath "bakeTexturePath"
+#define kUSDWriteParamBakeGrouping "bakeGrouping"
 #define kUSDWriteParamBakeResolution "bakeResolution"
 
 NATRON_NAMESPACE_ENTER
@@ -82,6 +83,11 @@ public:
     enum PathModeEnum {
         ePathModeRelative = 0,
         ePathModeAbsolute
+    };
+
+    enum BakeGroupingEnum {
+        eBakeGroupingPerMesh = 0,
+        eBakeGroupingPerMaterial
     };
 
     enum FrameRangeEnum {
@@ -157,6 +163,7 @@ private:
     KnobBoolWPtr _exportLiveTextures;
     KnobBoolWPtr _bakeToTexture;
     KnobOutputFileWPtr _bakeTexturePath;
+    KnobChoiceWPtr _bakeGrouping;
     KnobIntWPtr _bakeResolution;
     KnobChoiceWPtr _frameRange;
     KnobIntWPtr _firstFrame;

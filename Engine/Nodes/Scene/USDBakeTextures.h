@@ -43,6 +43,7 @@
 // The same name as Write's file knob, which `NatronRenderer -w <node> <file>` overrides.
 #define kUSDBakeTexturesParamFile "filename"
 #define kUSDBakeTexturesParamPrimPattern "primPattern"
+#define kUSDBakeTexturesParamBakeGrouping "bakeGrouping"
 #define kUSDBakeTexturesParamUvPrimvar "uvPrimvar"
 #define kUSDBakeTexturesParamResolution "resolution"
 #define kUSDBakeTexturesParamPadding "padding"
@@ -63,8 +64,9 @@ NATRON_NAMESPACE_ENTER
  * selects into UDIM texture files, one half-float OpenEXR file per channel, UDIM tile and frame,
  * laid out by the meshes' UV Primvar. Each channel is a toggle named after the UsdPreviewSurface
  * input it bakes, plus Ambient Occlusion and Normal, which are computed from the meshes. The file
- * names come from Filename, with <UDIM> for the tile number and a frame token such as ####; a
- * channel other than diffuseColor adds _<channel> to the name (MaterialBake::purposePath()).
+ * names come from Filename, with <UDIM> for the tile number and a frame token such as ####. Each
+ * group of Bake Grouping, a mesh or a material, bakes its own files, in the folder <group> names
+ * (MaterialBake::groupPathPatterns()), and <channel> names the channel (MaterialBake::purposePath()).
  *
  * Render, the render queue and `NatronRenderer -w` run it as a single render that bakes every frame
  * of the range on the render thread, which an abort stops between and within meshes. Its output is
@@ -73,6 +75,11 @@ NATRON_NAMESPACE_ENTER
 class USDBakeTextures
     : public NativeEffectBase {
 public:
+    enum BakeGroupingEnum {
+        eBakeGroupingPerMesh = 0,
+        eBakeGroupingPerMaterial
+    };
+
     enum OcclusionScopeEnum {
         eOcclusionScopeScene = 0,
         eOcclusionScopeSelf
@@ -154,6 +161,7 @@ private:
 
     KnobOutputFileWPtr _filename;
     PrimSelector _primPattern;
+    KnobChoiceWPtr _bakeGrouping;
     KnobStringWPtr _uvPrimvar;
     KnobIntWPtr _resolution;
     KnobIntWPtr _padding;

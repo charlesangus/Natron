@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -628,4 +629,50 @@ TEST(MaterialBake, AnObjectSpaceNormalMapOfAMovedSphereHoldsItsUnmovedPositions)
             EXPECT_NEAR(p[2], texel(world, x, y, 2), 5e-3f) << x << " " << y;
         }
     }
+}
+
+TEST(MaterialBake, PathFileNamesAreFileSafeAndUnique)
+{
+    const PXR_NS::SdfPath box("/World/Geo/Box");
+    const PXR_NS::SdfPath flat("/World/Geo_Box");
+    const PXR_NS::SdfPath taken("/World/Geo_Box_2");
+    const std::map<PXR_NS::SdfPath, std::string> names = MaterialBake::pathFileNames({ taken, flat, box });
+
+    ASSERT_EQ(3u, names.size());
+    EXPECT_EQ(std::string("World_Geo_Box"), names.at(box));
+    EXPECT_EQ(std::string("World_Geo_Box_2"), names.at(taken));
+    EXPECT_EQ(std::string("World_Geo_Box_3"), names.at(flat));
+}
+
+TEST(MaterialBake, AGroupPathPatternPlacesTheGroupNameOrAddsItsFolder)
+{
+    EXPECT_EQ(std::string("/t/tex_World_Box.<UDIM>.exr"), MaterialBake::groupPathPattern("/t/tex_<group>.<UDIM>.exr", "World_Box", false));
+    EXPECT_EQ(std::string("/t/World_Box/World_Box.<UDIM>.exr"), MaterialBake::groupPathPattern("/t/<group>/<group>.<UDIM>.exr", "World_Box", true));
+    EXPECT_EQ(std::string("/t/tex.<UDIM>.exr"), MaterialBake::groupPathPattern("/t/tex.<UDIM>.exr", "World_Box", false));
+    EXPECT_EQ(std::string("/t/World_Box/tex.<UDIM>.exr"), MaterialBake::groupPathPattern("/t/tex.<UDIM>.exr", "World_Box", true));
+    EXPECT_EQ(std::string("World_Box/tex.<UDIM>.exr"), MaterialBake::groupPathPattern("tex.<UDIM>.exr", "World_Box", true));
+
+    const PXR_NS::SdfPath a("/A");
+    const PXR_NS::SdfPath b("/B");
+    const PXR_NS::SdfPath look("/Looks/Shared");
+    const std::map<PXR_NS::SdfPath, std::string> one = MaterialBake::groupPathPatterns("/t/tex.<UDIM>.exr", { { a, a } });
+    EXPECT_EQ(std::string("/t/tex.<UDIM>.exr"), one.at(a));
+    const std::map<PXR_NS::SdfPath, std::string> two = MaterialBake::groupPathPatterns("/t/tex.<UDIM>.exr", { { a, a }, { b, b } });
+    EXPECT_EQ(std::string("/t/A/tex.<UDIM>.exr"), two.at(a));
+    EXPECT_EQ(std::string("/t/B/tex.<UDIM>.exr"), two.at(b));
+    const std::map<PXR_NS::SdfPath, std::string> shared = MaterialBake::groupPathPatterns("/t/<group>/tex.<UDIM>.exr", { { a, look }, { b, look } });
+    EXPECT_EQ(std::string("/t/Looks_Shared/tex.<UDIM>.exr"), shared.at(a));
+    EXPECT_EQ(std::string("/t/Looks_Shared/tex.<UDIM>.exr"), shared.at(b));
+}
+
+TEST(MaterialBake, AChannelTokenNamesThePurposeInsteadOfASuffix)
+{
+    std::string path;
+    std::string error;
+    ASSERT_TRUE(MaterialBake::purposePath("/t/Box/<channel>.<UDIM>.####.exr", "roughness", 1001, &path, &error)) << error;
+    EXPECT_EQ(std::string("/t/Box/roughness.1001.####.exr"), path);
+    ASSERT_TRUE(MaterialBake::purposePath("/t/Box/<channel>.<UDIM>.####.exr", kMaterialBakePurposeDiffuseColor, 1002, &path, &error)) << error;
+    EXPECT_EQ(std::string("/t/Box/diffuseColor.1002.####.exr"), path);
+    ASSERT_TRUE(MaterialBake::purposePath("/t/Box/tex.<UDIM>.####.exr", "roughness", 1001, &path, &error)) << error;
+    EXPECT_EQ(std::string("/t/Box/tex_roughness.1001.####.exr"), path);
 }

@@ -127,6 +127,7 @@
 #include "Engine/RectI.h"
 #endif
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
 #include "Engine/TLSHolder.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -2014,6 +2015,7 @@ RenderThread::makeEngine(EngineEntry& entry,
     MoonRayAovs::registerSceneIndices();
     StormPtexBindingFilter::registerForStorm();
     StormTextureBudget::registerForStorm();
+    StormVolumeMaterialFilter::registerForStorm();
     LiveTextureSceneIndex::registerSceneIndices();
     int threads = 0;
     if (cycles && !openCyclesSession(cancel, &threads, error)) {

@@ -110,6 +110,7 @@
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -2205,6 +2206,7 @@ struct SceneViewportRenderer::Implementation {
             CyclesAovs::registerSceneIndices();
             StormPtexBindingFilter::registerForStorm();
             StormTextureBudget::registerForStorm();
+            StormVolumeMaterialFilter::registerForStorm();
             LiveTextureSceneIndex::registerSceneIndices();
             {
                 TfErrorMark mark;

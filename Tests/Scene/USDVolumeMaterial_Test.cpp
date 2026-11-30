@@ -244,6 +244,7 @@ class USDVolumeMaterialTest
 protected:
     virtual void TearDown() OVERRIDE
     {
+        HydraRender::release(this);
         SceneQueryPool::instance().releaseIdle();
 
         BaseTest::TearDown();
@@ -379,7 +380,9 @@ protected:
 
     /**
      * assign's scene at frame 1 through the fixture's camera, rendered by renderer at kSize x kSize
-     * with an engine of this test's own. False after a gtest failure.
+     * with an engine of this test's own, kept from one render to the next as USDRender keeps its
+     * own, so that a knob edit reaches the renderer as an edit of the scene it already has. False
+     * after a gtest failure.
      **/
     bool render(const NodePtr& assign,
                 const std::string& renderer,
@@ -413,7 +416,6 @@ protected:
         request.pixelAspect = 1.;
         HydraRender::Result result;
         const bool rendered = HydraRender::render(request, &result, &error);
-        HydraRender::release(this);
         if (!rendered) {
             ADD_FAILURE() << renderer << ": " << error;
 

@@ -114,12 +114,12 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 362.4: PolyExtrude
 
-- [ ] M362.P4.T1 — `GeoPolyExtrude` face extrusion core
+- [x] M362.P4.T1 — `GeoPolyExtrude` face extrusion core
   - files: `Engine/Nodes/Geometry/GeoPolyExtrude.{h,cpp,reg.inc}`, `Engine/Geo/GeoExtrudeFronts.{h,cpp}`, `Tests/GeoPolyExtrude_Test.cpp`
   - approach: fronts from the primitive group: connected components over shared edges (`geoForEachEdge`), the split group, or individual elements. Newell normals per face, averaged per front. Distance, Inset (Limit Insetting, Use Common Limit), Twist and Divisions on a straight spine. Front, back and side output with all eight groups plus Preserve and the three Copy options. Point and vertex attributes interpolated along the sides (`GeoInterpolate`), primitive attributes copied. Every Scope knob created now; later tasks wire the rest.
   - verify: `GeoPolyExtrude_Test`: one box face at distance 1 gives 10 faces and correct bounds; connected vs individual on a 2×2 grid; inset limit stops at a point; side and front groups hold the right prims; `uv` and a primitive group carry over.
   - size: L
-- [ ] M362.P4.T2 — Edge extrusion, point-normal mode and the front transform
+- [x] M362.P4.T2 — Edge extrusion, point-normal mode and the front transform
   - files: `Engine/Nodes/Geometry/GeoPolyExtrude.cpp`, `Engine/Geo/GeoExtrudeFronts.cpp`, `Tests/GeoPolyExtrude_Test.cpp`
   - approach: edge groups extrude along averaged adjacent face normals (interior) or the in-surface outward direction (boundary). Point Normal mode reads point `N`, computing it if absent. The front transform uses both TRS stacks with orders, pivots, Local/Global space and shear (`geoComposeTransform` extended with shear), applied on top of Distance and Twist.
   - verify: a grid's boundary edge extrudes in-plane; an interior edge extrudes along +Z; point-normal mode on a sphere patch; translate (0,0,1) with distance 0 equals distance 1; Global vs Local differ on two tilted faces.
@@ -183,3 +183,4 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-11-30 — USD dict bridge (implementer, M362.P1.T3): a dict array in customData is a `VtDictionary` keyed "0".."n-1" with a `natron:dictArray` marker, since usda has no dictionary-array type; exported names are listed under `natron:dictKeys:*` so only those read back; array or multi-component dict attributes are skipped with an export warning. Known gap: an empty float array inside a varying (JSON) dict reads back as an empty int array.
 - 2026-11-30 — Phase 1 and M362.P2.T1 green on a remote build with the Geo, SceneToGeo, Kernel and NativeKnobRepeat tests (002dc16262). Reducer choices (implementer, M362.P2.T3): array attributes can't be reduced; Max/Min/Median/Mode pick per component with the winner from component 0; ties go to the earliest source; strings take Mode/First/Last/Array of All/Unique Values only; dicts merge keys (later source wins) for numeric methods.
 - 2026-11-30 — Fuse grid semantics (implementer, M362.P3.T2): Grid Lines puts N lines across the bounding box (cell = extent/(N−1)), Power of 2 uses N = 2^p; Grid Tolerance is a percentage of the cell measured from the rounded position, and one failing axis leaves the point. Check against the reference at the Feature's UAT.
+- 2026-11-30 — PolyExtrude (implementers, M362.P4.T1–T2): front polygons are the originals rewired to new points, so they keep numbers, attributes and groups; inset moves only boundary points (mitred, capped at 10× the inset); edge mode makes side quads only; Local space takes X from the front's first boundary edge; the pre-transform applies before the main transform. Check the pre-transform order and Local X against the reference at the Feature's UAT.

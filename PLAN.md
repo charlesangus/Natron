@@ -738,6 +738,7 @@ future core work has solid ground to build on.
 | M677 | Utility CPU Shade Profiling | todo | M650 |  | E19 |  | | [M677-utility-cpu-shade-profiling.md](PLAN/MILESTONES/M677-utility-cpu-shade-profiling.md) |
 | M678 | MoonRay Hang And SceneWorker Threads | todo | - |  | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
 | M679 | Viewer Budget Orbit Performance | todo | M481 |  | E9 |  | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |
+| M680 | CopyToPoints 2.0 Parity | todo | - |  | E9 | F21 | | [M680-copytopoints-2-0-parity.md](PLAN/MILESTONES/M680-copytopoints-2-0-parity.md) |
 
 # Epics
 

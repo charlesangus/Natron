@@ -263,8 +263,10 @@ earClip(const std::vector<Vec3>& points, std::vector<std::uint32_t>& remaining, 
             drop = c;
         }
     }
-    const int ax = drop == 0 ? 1 : 0;
-    const int ay = drop == 2 ? 1 : 2;
+    // Cyclic axes keep the projection right-handed about the dropped axis; (x, z) when dropping y
+    // would mirror it and invert every turn below.
+    const int ax = (drop + 1) % 3;
+    const int ay = (drop + 2) % 3;
     // Orients the projection counter-clockwise, so a convex corner has a positive turn.
     const double sign = normal[drop] < 0. ? -1. : 1.;
     const auto turn = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {

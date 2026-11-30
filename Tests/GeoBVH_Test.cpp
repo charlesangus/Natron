@@ -322,6 +322,21 @@ TEST(GeoBVHTest, AConcavePolygonIsHitOnlyInsideItsOutline)
     EXPECT_NEAR(0.5, notch.distance, 1e-12);
 }
 
+TEST(GeoBVHTest, AConcavePolygonFacingYIsHitOnlyInsideItsOutline)
+{
+    // An L in the XZ plane: the square [1, 2] x [1, 2] is its notch.
+    const GeoDetail detail = polygons({ { { 0., 0., 0. }, { 2., 0., 0. }, { 2., 0., 1. }, { 1., 0., 1. }, { 1., 0., 2. }, { 0., 0., 2. } } });
+    const GeoBVH bvh(detail);
+    ASSERT_EQ(4u, bvh.triangleCount());
+
+    EXPECT_EQ(-1, bvh.intersect({ 1.5, 1., 1.5 }, { 0., -1., 0. }).primitive);
+    for (const Vec3& inside : { Vec3 { 0.5, 1., 0.5 }, Vec3 { 1.5, 1., 0.5 }, Vec3 { 0.5, 1., 1.5 } }) {
+        const GeoBVH::Hit hit = bvh.intersect(inside, { 0., -1., 0. });
+        ASSERT_EQ(0, hit.primitive);
+        EXPECT_NEAR(1., hit.distance, 1e-12);
+    }
+}
+
 TEST(GeoBVHTest, PrimitiveUVPlacesTriangleAndQuadCornersOnTheUnitSquare)
 {
     const GeoDetail detail = polygons({ { { 0., 0., 0. }, { 2., 0., 0. }, { 0., 3., 0. } },

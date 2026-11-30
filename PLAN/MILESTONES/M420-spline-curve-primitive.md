@@ -39,7 +39,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 420.2: Nodes and bridges
 
-- [ ] M420.P2.T1 — `GeoCurve` and `GeoConvert`
+- [x] M420.P2.T1 — `GeoCurve` and `GeoConvert`
   - files: `Engine/Nodes/Geometry/GeoCurve.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoConvert.{h,cpp,reg.inc}`, `Engine/Geo/GeoOpUtils.{h,cpp}`, `Tests/GeoConvert_Test.cpp`
   - approach: `GeoCurve` builds one primitive from a coordinate string or input points; `GeoConvert` converts Bezier ↔ polyline, preserving and interpolating attributes. Add a shared `ensurePolylines()` helper in `GeoOpUtils` that existing curve-consuming operators call, with an info message.
   - verify: `GeoConvert_Test`: Bezier → polyline at LOD 10 gives 10 segments per span on the curve; polyline → Bezier → polyline round-trips within tolerance; attributes interpolate.

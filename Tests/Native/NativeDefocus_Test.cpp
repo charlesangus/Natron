@@ -53,11 +53,16 @@
 #include "Engine/Nodes/Filter/Defocus.h"
 #include "Engine/Nodes/Filter/DepthOfField.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensStages.h"
+#include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Prescription.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
@@ -970,4 +975,126 @@ TEST_F(NativeDefocusTest, SizeFromLensInFrontPicksTheInFrontKernel)
     RenderedPlane behind;
     ASSERT_TRUE(renderRGBA(plain, kWindow, &behind));
     EXPECT_GT(neighbourhoodDifference(lens, cx, cy, behind, cx, cy, 8), 1e-3);
+}
+
+// A traced Defocus whose size leaves nothing to defocus, so that only the image stages act.
+TEST_F(NativeDefocusTest, TracedStagesAtZeroAreBitIdentical)
+{
+    const int cx = 32;
+    const int cy = 24;
+    NodePtr point = makeBoxOverBlack(RectI(cx, cy, cx + 1, cy + 1), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(point));
+    NodePtr defocus = makeTracedDefocus(point, 12., "Classic Designs/petzval100");
+    ASSERT_TRUE(bool(defocus));
+
+    RenderedPlane before;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &before));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+    RenderedPlane warped;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &warped));
+    EXPECT_GT(countDiffering(before.pixels, warped.pixels), (std::size_t)0) << "the distortion changes the image";
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 0. }));
+    RenderedPlane after;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &after));
+    EXPECT_EQ(countDiffering(before.pixels, after.pixels), (std::size_t)0);
+
+    // With nothing to defocus either, the node is the source.
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSize, { 0. }));
+    RenderedPlane source;
+    RenderedPlane none;
+    ASSERT_TRUE(renderRGBA(point, kWindow, &source));
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &none));
+    EXPECT_EQ(countDiffering(source.pixels, none.pixels), (std::size_t)0);
+}
+
+// With Lens Distortion at 1, a point lands where the lens's radial map puts it.
+TEST_F(NativeDefocusTest, TracedDistortionMovesPointsByTheRadialMap)
+{
+    const std::string lensName = "Classic Designs/petzval100";
+    NodePtr probeSource = makeBoxOverBlack(RectI(1, 1, 2, 2), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(probeSource));
+    NodePtr probe = makeTracedDefocus(probeSource, 0., lensName);
+    ASSERT_TRUE(bool(probe));
+    ASSERT_TRUE(setKnobValues(probe, kTracedLensParamDistortion, { 1. }));
+    const DefocusParams params = paramsOf(probe);
+    ASSERT_TRUE(params.traced.enabled);
+
+    Optics::LensDatabase db(NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz");
+    Optics::GlassCatalogue catalogue;
+    Optics::Prescription prescription;
+    std::string error;
+    ASSERT_TRUE(catalogue.load(NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json", &error)) << error;
+    ASSERT_TRUE(db.prescription(lensName, &prescription, &error)) << error;
+    LensTrace::LensTableParams tableParams = params.traced.table;
+    tableParams.spotMeshes = false;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(prescription, catalogue, tableParams, &error);
+    ASSERT_TRUE(bool(table)) << error;
+    const LensTrace::LensStages stages(*table, params.traced.stages);
+    ASSERT_TRUE(stages.warps());
+
+    NodeMetadataConstPtr metadata = probe->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(metadata));
+    const TracedStageGeometry g(metadata->getOutputFormat(), metadata->getPixelAspectRatio(-1), RenderScale());
+
+    const int dots[4][2] = { { 12, 10 }, { 52, 10 }, { 12, 38 }, { 52, 38 } };
+    double largestMove = 0.;
+    for (const auto& dot : dots) {
+        const double px = dot[0] + 0.5;
+        const double py = dot[1] + 0.5;
+        // The output position whose source is the dot, by fixed point on the map.
+        double qx = px;
+        double qy = py;
+        for (int i = 0; i < 40; ++i) {
+            const double fx = (qx - g.centreX) * g.par / g.halfDiagonal;
+            const double fy = (qy - g.centreY) / g.halfDiagonal;
+            double ox, oy;
+            stages.sourceOffset(1, fx, fy, &ox, &oy);
+            qx -= (g.centreX + ox * g.halfDiagonal / g.par) - px;
+            qy -= (g.centreY + oy * g.halfDiagonal) - py;
+        }
+        largestMove = std::max(largestMove, std::hypot(qx - px, qy - py));
+
+        NodePtr point = makeBoxOverBlack(RectI(dot[0], dot[1], dot[0] + 1, dot[1] + 1), { 1., 1., 1., 1. });
+        ASSERT_TRUE(bool(point));
+        NodePtr defocus = makeTracedDefocus(point, 0., lensName);
+        ASSERT_TRUE(bool(defocus));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+        RenderedPlane out;
+        ASSERT_TRUE(renderRGBA(defocus, kWindow, &out));
+        double sum = 0.;
+        double mx = 0.;
+        double my = 0.;
+        for (int y = dot[1] - 6; y <= dot[1] + 6; ++y) {
+            for (int x = dot[0] - 6; x <= dot[0] + 6; ++x) {
+                const double v = pixelAt(out, x, y, 0);
+                sum += v;
+                mx += v * (x + 0.5);
+                my += v * (y + 0.5);
+            }
+        }
+        ASSERT_GT(sum, 0.5);
+        EXPECT_NEAR(mx / sum, qx, 0.5);
+        EXPECT_NEAR(my / sum, qy, 0.5);
+    }
+    EXPECT_GT(largestMove, 0.05) << "the grid moves, or the check proves nothing";
+}
+
+// The vignetting darkens the colour channels and leaves the alpha as it was.
+TEST_F(NativeDefocusTest, TracedVignettingLeavesAlphaAlone)
+{
+    NodePtr flat = makeConstant(kWindow, { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(flat));
+    NodePtr defocus = makeTracedDefocus(flat, 0., "Classic Designs/petzval100");
+    ASSERT_TRUE(bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+
+    RenderedPlane out;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &out));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            ASSERT_EQ(pixelAt(out, x, y, 3), 1.f);
+        }
+    }
+    EXPECT_LT(pixelAt(out, kWindow.x2 - 1, kWindow.y2 - 1, 0), pixelAt(out, kWindow.x2 / 2, kWindow.y2 / 2, 0));
 }

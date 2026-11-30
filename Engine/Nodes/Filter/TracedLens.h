@@ -35,6 +35,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensStages.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Optics/ApertureKnobs.h"
@@ -48,6 +49,14 @@
 #define kTracedLensParamQuality "lensQuality"
 #define kTracedLensParamQualityHigh "high"
 #define kTracedLensParamQualityDraft "draft"
+#define kTracedLensParamDistortion "lensDistortion"
+#define kTracedLensParamBreathing "lensBreathing"
+#define kTracedLensParamLateralCA "lensLateralCA"
+#define kTracedLensParamVignetting "lensVignetting"
+#define kTracedLensParamVignettingSpread "lensVignettingSpread"
+#define kTracedLensParamVignettingMode "lensVignettingMode"
+#define kTracedLensParamVignettingModeRelative "relative"
+#define kTracedLensParamVignettingModeAbsolute "absolute"
 
 NATRON_NAMESPACE_ENTER
 
@@ -62,11 +71,15 @@ struct TracedLensSettings {
     LensTrace::LensTableParams table;
     double character = 1.;
     bool clampToLens = false;
+    // The image stages' amounts, applied after the defocus.
+    LensTrace::LensStageAmounts stages;
 };
 
 /**
  * @brief The traced lens controls of a defocus node: the shared lens selection with a Procedural
- * model first, then Lens Character, Lens Colour, Clamp To Lens and Lens Quality.
+ * model first, then Lens Character, Lens Colour, Clamp To Lens and Lens Quality, and the image
+ * stages' Lens Distortion, Lens Breathing, Lens Lateral CA, Lens Vignetting, Lens Vignetting Spread
+ * and Lens Vignetting Mode.
  **/
 class TracedLensKnobs {
 public:
@@ -78,7 +91,7 @@ public:
     bool traced(const KnobReader& reader) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Enables settings and reads every knob of the table into it but its geometry: focal
+     * @brief Enables settings and reads the image stages' amounts and every knob of the table into it but its geometry: focal
      * length, f-number, focus distance and field radius are the caller's.
      **/
     void read(const KnobReader& reader,
@@ -122,6 +135,12 @@ private:
     KnobBoolWPtr _colour;
     KnobBoolWPtr _clampToLens;
     KnobChoiceWPtr _quality;
+    KnobDoubleWPtr _distortion;
+    KnobDoubleWPtr _breathing;
+    KnobDoubleWPtr _lateralCA;
+    KnobDoubleWPtr _vignetting;
+    KnobDoubleWPtr _vignettingSpread;
+    KnobChoiceWPtr _vignettingMode;
 };
 
 /**
@@ -138,6 +157,62 @@ private:
     std::mutex _mutex;
     std::string _error;
 };
+
+/**
+ * @brief Where the frame sits for a traced lens's image stages: its centre and half-diagonal, which
+ * turn the stages' field radius into pixels at the render scale.
+ **/
+struct TracedStageGeometry {
+    // The format's centre in full-resolution pixels.
+    double centreX = 0.;
+    double centreY = 0.;
+    // The format's half-diagonal in canonical units, and the pixel aspect ratio.
+    double halfDiagonal = 1.;
+    double par = 1.;
+    double scaleX = 1.;
+    double scaleY = 1.;
+
+    TracedStageGeometry() = default;
+    TracedStageGeometry(const RectI& format,
+                        double pixelAspectRatio,
+                        const RenderScale& scale);
+};
+
+/// Whether any image stage's amount is set, so that a render may have to resample.
+bool tracedStagesRequested(const TracedLensSettings& settings) WARN_UNUSED_RETURN;
+
+/// The stages of table, or null when no stage is set; they may still leave the image as it is.
+std::shared_ptr<const LensTrace::LensStages> tracedStages(const LensTrace::LensTable& table,
+                                                          const TracedLensSettings& settings) WARN_UNUSED_RETURN;
+
+/**
+ * @brief How far the stages' resampling pass reads past the pixels it writes. Without stages, which
+ * is before the table is traced, the most any table's stages move the image.
+ **/
+void tracedStageHalo(const TracedLensSettings& settings,
+                     const LensTrace::LensStages* stages,
+                     const TracedStageGeometry& geometry,
+                     int* haloX,
+                     int* haloY);
+
+/**
+ * @brief Appends the stages' pass to list: it reads the list's result slot over window grown by its
+ * halo and writes window of a new result slot, so the passes before it must compute that grown
+ * window. Does nothing when no stage is set or stages is known to leave the image as it is; with no
+ * stages otherwise, the pass has its halo and no work, for planning.
+ **/
+void appendTracedStagePass(PassList* list,
+                           const TracedLensSettings& settings,
+                           const std::shared_ptr<const LensTrace::LensStages>& stages,
+                           const TracedStageGeometry& geometry,
+                           const RectI& window);
+
+/// The list of a render whose lens leaves nothing to defocus: just the stages' pass, or empty.
+PassList tracedStagesOnlyPasses(const TracedLensSettings& settings,
+                                const std::shared_ptr<const LensTrace::LensStages>& stages,
+                                const TracedStageGeometry& geometry,
+                                const RectI& window,
+                                EdgeMode edgeMode) WARN_UNUSED_RETURN;
 
 /// A focus at infinity, or past it, traces at a kilometre.
 double tracedFocusDistanceMm(double focusMm) WARN_UNUSED_RETURN;

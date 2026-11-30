@@ -45,6 +45,15 @@ lens. `size` still sets the bokeh's size; only its shape comes from the lens.
   shape is the iris, with its texture and the aperture knobs.
 - `lensCharacter`, `lensColour`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset` and
   `useAspheric` are ZDefocus's.
+- The image stages resample the defocused image once per channel, after the defocus, by what the
+  traced lens does to the whole frame. `lensDistortion` (0 to 1) takes the lens's geometric
+  distortion; `lensBreathing` (x and y, -1 to 2) the growth or shrink of the image as the lens
+  focuses; `lensLateralCA` (0 to 1) scales red and blue differently from green towards the
+  corners. `lensVignetting` (0 to 1) darkens the colour towards the corners, never the alpha;
+  `lensVignettingSpread` (0 to 4) pulls that falloff in towards the centre with the corners as
+  dark as before, and `lensVignettingMode` Relative keeps the centre at the source's exposure
+  while Absolute also takes the light the iris and stopping down remove. All at 0, the default,
+  skip the pass. The region of interest grows by the farthest the stages move the image.
 
 With a traced lens the Cat Eye, Cat Eye Orientation, Chromatic Aberration, Chromatic Offset and
 Spherical Aberration knobs are disabled: the lens has its own. The Image kernel type disables the
@@ -79,6 +88,12 @@ node is as above. The Lens page's knobs set a traced lens's table either way.
 | `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
 | `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
 | `lensQuality` | Lens Quality | High | Traced lenses: High or Draft |
+| `lensDistortion` | Lens Distortion | 0 | Traced lenses: how much of the lens's geometric distortion the image takes, 0 to 1 |
+| `lensBreathing` | Lens Breathing | 0, 0 | Traced lenses: the image's growth or shrink as the lens focuses, across and up, -1 to 2 |
+| `lensLateralCA` | Lens Lateral CA | 0 | Traced lenses: the lens's lateral colour, 0 to 1 |
+| `lensVignetting` | Lens Vignetting | 0 | Traced lenses: the lens's falloff towards the corners on the colour, not the alpha, 0 to 1 |
+| `lensVignettingSpread` | Lens Vignetting Spread | 0 | Traced lenses: pulls the falloff in towards the centre, 0 to 4 |
+| `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
 | `focusSide` | Focus Side | Behind | Traced lenses: Behind (`behind`) or In Front (`inFront`) of the focus |
 | `relativeDefocus` | Relative Defocus | 1 | Traced lenses: the blur over that of a point at infinity, 0.01 to 100 |
 | `highlightThreshold` | Highlight Threshold | 1 | Values above it are highlights, at least 0 |

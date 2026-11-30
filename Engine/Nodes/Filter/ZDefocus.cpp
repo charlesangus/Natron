@@ -2030,6 +2030,16 @@ ZDefocus::resolveDepthChannel(double time,
     return knob->resolve(present, layer, channel) && (*channel >= 0);
 }
 
+TracedStageGeometry
+ZDefocus::stageGeometry(double time,
+                        ViewIdx view,
+                        const PassContext& context) const
+{
+    NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+
+    return TracedStageGeometry(metadata ? metadata->getOutputFormat() : RectI(), context.pixelAspectRatio, context.scale);
+}
+
 PassList
 ZDefocus::opPasses(double time,
                    ViewIdx view,
@@ -2055,16 +2065,19 @@ ZDefocus::opPasses(double time,
         return PassList();
     }
     const PassContext context = getPassContext(time, view, scale);
+    const TracedStageGeometry geometry = stageGeometry(time, view, context);
     const std::vector<ZDefocusSlice> sliceList = slices(params, context);
+    std::shared_ptr<const LensTrace::LensTable> table;
+    if (params.traced.enabled && (!sliceList.empty() || tracedStagesRequested(params.traced))) {
+        table = _tracedLensKnobs.planningTable(this, time, view, params.traced.table);
+    }
+    // Without a table, the stages' pass plans for the most they move the image.
+    const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, params.traced) : std::shared_ptr<const LensTrace::LensStages>();
     if (sliceList.empty()) {
-        return PassList();
+        return tracedStagesOnlyPasses(params.traced, stages, geometry, RectI(), context.edgeMode);
     }
     int haloX = 0;
     int haloY = 0;
-    std::shared_ptr<const LensTrace::LensTable> table;
-    if (params.traced.enabled) {
-        table = _tracedLensKnobs.planningTable(this, time, view, params.traced.table);
-    }
     halo(params, context, sliceList, table.get(), &haloX, &haloY);
     // Every slice gathers its layer and its coverage, at most two reads per kernel row each.
     const std::size_t taps = (std::size_t)(2 * (2 * haloY + 1)) * sliceList.size();
@@ -2074,6 +2087,7 @@ ZDefocus::opPasses(double time,
     // repeating its edge rows and columns.
     list.stretchReachX = 0;
     list.stretchReachY = 0;
+    appendTracedStagePass(&list, params.traced, stages, geometry, RectI());
 
 #ifdef NATRON_HAVE_GPU
     ImageLayerDesc depthLayer;
@@ -2469,6 +2483,15 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
     ZDefocusStatePtr state = std::make_shared<ZDefocusState>();
     std::vector<ZDefocusSlice> sliceList;
+    // The traced lens's image stages resample what the defocus computes over the window and their reach.
+    const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
+    std::shared_ptr<const LensTrace::LensStages> stages;
+    int warpHaloX = 0;
+    int warpHaloY = 0;
+    RectI window = args.roi;
+    const auto withoutBlur = [&]() {
+        return runPassesCpu(*this, plan, args, tracedStagesOnlyPasses(params.traced, stages, geometry, args.roi, full.edgeMode));
+    };
 
     if (!params.gathers()) {
         state->cocRect = args.roi;
@@ -2496,18 +2519,23 @@ ZDefocus::renderOp(const RenderActionArgs& args,
             if (!table) {
                 return runPassesCpu(*this, plan, args, PassList());
             }
+            stages = tracedStages(*table, params.traced);
+            if (stages && !stages->isIdentity()) {
+                tracedStageHalo(params.traced, stages.get(), geometry, &warpHaloX, &warpHaloY);
+                window = RectI(args.roi.x1 - warpHaloX, args.roi.y1 - warpHaloY, args.roi.x2 + warpHaloX, args.roi.y2 + warpHaloY);
+            }
         } else {
             _lensError.set(getNode(), std::string());
         }
         NodeMetadataConstPtr metadata = getRenderMetadata(args.time, args.view);
         const RectI format = metadata ? metadata->getOutputFormat() : RectI();
-        setUpLens(params, context, sliceList, format, args.roi, _runCache, image, table, state.get());
+        setUpLens(params, context, sliceList, format, window, _runCache, image, table, state.get());
         if (state->layers.empty()) {
-            return runPassesCpu(*this, plan, args, PassList());
+            return withoutBlur();
         }
         state->cocRect = passListSourceRoI(args.roi, full);
         state->highlight = params.highlight;
-        state->window = args.roi;
+        state->window = window;
         state->edgeMode = full.edgeMode;
     } else {
         _lensError.set(getNode(), std::string());
@@ -2545,7 +2573,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
     if (PassExec::isEmptyRect(state->cocRect)) {
-        return runPassesCpu(*this, plan, args, PassList());
+        return withoutBlur();
     }
 
     // The depth under every pixel the passes read, from the Source's selected layer.
@@ -2656,10 +2684,12 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     const PassExtent extent = passListExtent(full);
     const Pass& first = full.passes.front();
 
-    PassList list = resultPasses(extent.haloX, extent.haloY, first.tapsPerSample, state, used);
+    // The first pass carries the defocus's halo; the stages' pass adds its own.
+    PassList list = resultPasses(std::max(0, extent.haloX - warpHaloX), std::max(0, extent.haloY - warpHaloY), first.tapsPerSample, state, used);
     list.edgeMode = full.edgeMode;
     list.stretchReachX = full.stretchReachX;
     list.stretchReachY = full.stretchReachY;
+    appendTracedStagePass(&list, params.traced, stages, geometry, args.roi);
 
     return runPassesCpu(*this, plan, args, list);
 } // ZDefocus::renderOp

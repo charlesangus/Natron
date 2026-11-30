@@ -372,6 +372,11 @@ private:
                               ViewIdx view,
                               const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /// Where the frame sits for the traced lens's image stages.
+    TracedStageGeometry stageGeometry(double time,
+                                      ViewIdx view,
+                                      const PassContext& context) const WARN_UNUSED_RETURN;
+
     bool isImageKernel(double time, ViewIdx view) const WARN_UNUSED_RETURN;
     /// Whether the Output is Result, the one output that gathers and so the one that reads the Kernel.
     bool gathersAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;

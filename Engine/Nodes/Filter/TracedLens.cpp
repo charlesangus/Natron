@@ -45,6 +45,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
+#include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Optics/Glass.h"
@@ -54,6 +55,7 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const int kLensQualityDraft = 1;
+const int kVignettingModeAbsolute = 1;
 const double kFarthestFocusMm = 1e6;
 
 double
@@ -129,6 +131,85 @@ TracedLensKnobs::create(KnobHolder* holder,
     qualityKnob->setAnimationEnabled(false);
     page->addKnob(qualityKnob);
     _quality = qualityKnob;
+
+    KnobDoublePtr distortionKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Lens Distortion"));
+    distortionKnob->setName(kTracedLensParamDistortion);
+    distortionKnob->setHintToolTip(EffectInstance::tr("Traced lenses: how much of the lens's geometric distortion the image takes, after the defocus. "
+                                                      "0 leaves the image alone, 1 is the real lens."));
+    distortionKnob->setMinimum(0.);
+    distortionKnob->setMaximum(1.);
+    distortionKnob->setDisplayMinimum(0.);
+    distortionKnob->setDisplayMaximum(1.);
+    distortionKnob->setDefaultValue(0.);
+    page->addKnob(distortionKnob);
+    _distortion = distortionKnob;
+
+    KnobDoublePtr breathingKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Lens Breathing"), 2);
+    breathingKnob->setName(kTracedLensParamBreathing);
+    breathingKnob->setHintToolTip(EffectInstance::tr("Traced lenses: how much the image grows or shrinks as the lens focuses, across and up. "
+                                                     "0 leaves the image alone, 1 is the real lens, and a negative value does the opposite."));
+    breathingKnob->setDimensionName(0, "x");
+    breathingKnob->setDimensionName(1, "y");
+    for (int d = 0; d < 2; ++d) {
+        breathingKnob->setMinimum(-1., d);
+        breathingKnob->setMaximum(2., d);
+        breathingKnob->setDisplayMinimum(-1., d);
+        breathingKnob->setDisplayMaximum(2., d);
+        breathingKnob->setDefaultValue(0., d);
+    }
+    page->addKnob(breathingKnob);
+    _breathing = breathingKnob;
+
+    KnobDoublePtr lateralKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Lens Lateral CA"));
+    lateralKnob->setName(kTracedLensParamLateralCA);
+    lateralKnob->setHintToolTip(EffectInstance::tr("Traced lenses: how much of the lens's lateral colour the image takes, the red and blue "
+                                                   "channels scaled differently from the green towards the corners. 0 is none, 1 the real lens."));
+    lateralKnob->setMinimum(0.);
+    lateralKnob->setMaximum(1.);
+    lateralKnob->setDisplayMinimum(0.);
+    lateralKnob->setDisplayMaximum(1.);
+    lateralKnob->setDefaultValue(0.);
+    page->addKnob(lateralKnob);
+    _lateralCA = lateralKnob;
+
+    KnobDoublePtr vignettingKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Lens Vignetting"));
+    vignettingKnob->setName(kTracedLensParamVignetting);
+    vignettingKnob->setHintToolTip(EffectInstance::tr("Traced lenses: how much of the lens's falloff towards the corners darkens the colour, not the alpha. "
+                                                      "0 is none, 1 the real lens."));
+    vignettingKnob->setMinimum(0.);
+    vignettingKnob->setMaximum(1.);
+    vignettingKnob->setDisplayMinimum(0.);
+    vignettingKnob->setDisplayMaximum(1.);
+    vignettingKnob->setDefaultValue(0.);
+    page->addKnob(vignettingKnob);
+    _vignetting = vignettingKnob;
+
+    KnobDoublePtr spreadKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Lens Vignetting Spread"));
+    spreadKnob->setName(kTracedLensParamVignettingSpread);
+    spreadKnob->setHintToolTip(EffectInstance::tr("Traced lenses: pulls the vignetting's falloff in towards the centre, the corners as dark as before."));
+    spreadKnob->setMinimum(0.);
+    spreadKnob->setMaximum(4.);
+    spreadKnob->setDisplayMinimum(0.);
+    spreadKnob->setDisplayMaximum(4.);
+    spreadKnob->setDefaultValue(0.);
+    page->addKnob(spreadKnob);
+    _vignettingSpread = spreadKnob;
+
+    KnobChoicePtr modeKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Lens Vignetting Mode"));
+    modeKnob->setName(kTracedLensParamVignettingMode);
+    modeKnob->setHintToolTip(EffectInstance::tr("Traced lenses: what the vignetting's falloff measures."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kTracedLensParamVignettingModeRelative, EffectInstance::tr("Relative").toStdString(),
+                                       EffectInstance::tr("The physical falloff, with the frame's centre keeping the source's exposure.").toStdString()));
+        options.push_back(ChoiceOption(kTracedLensParamVignettingModeAbsolute, EffectInstance::tr("Absolute").toStdString(),
+                                       EffectInstance::tr("The whole light loss, including what the iris and the other rims mask and what stopping down takes away.").toStdString()));
+        modeKnob->populateChoices(options);
+    }
+    modeKnob->setDefaultValue(0);
+    modeKnob->setAnimationEnabled(false);
+    page->addKnob(modeKnob);
+    _vignettingMode = modeKnob;
 } // TracedLensKnobs::create
 
 bool
@@ -150,6 +231,14 @@ TracedLensKnobs::read(const KnobReader& reader,
     table.glassVendor = _lensKnobs.glassVendor(reader);
     table.abbeOffset = _lensKnobs.abbeOffset(reader);
     table.useAspheric = _lensKnobs.useAspheric(reader);
+    LensTrace::LensStageAmounts& stages = settings->stages;
+    stages.distortion = clampedKnob(reader.value(_distortion), 0., 1., 0.);
+    stages.breathingX = clampedKnob(reader.value(_breathing, 0), -1., 2., 0.);
+    stages.breathingY = clampedKnob(reader.value(_breathing, 1), -1., 2., 0.);
+    stages.lateralCA = clampedKnob(reader.value(_lateralCA), 0., 1., 0.);
+    stages.vignetting = clampedKnob(reader.value(_vignetting), 0., 1., 0.);
+    stages.vignettingSpread = clampedKnob(reader.value(_vignettingSpread), 0., 4., 0.);
+    stages.vignettingMode = (reader.value(_vignettingMode) == kVignettingModeAbsolute) ? LensTrace::LensVignettingMode::Absolute : LensTrace::LensVignettingMode::Relative;
     table.quality = (reader.value(_quality) == kLensQualityDraft) ? LensTrace::LensTableQuality::Draft : LensTrace::LensTableQuality::High;
 }
 
@@ -170,7 +259,8 @@ TracedLensKnobs::refresh(KnobHolder* holder,
         enable(name, !imageKernel);
     }
     for (const char* name : { kTracedLensParamCharacter, kTracedLensParamColour, kTracedLensParamClampToLens, kTracedLensParamQuality, "glassVendor", "abbeOffset",
-                              "useAspheric" }) {
+                              "useAspheric", kTracedLensParamDistortion, kTracedLensParamBreathing, kTracedLensParamLateralCA, kTracedLensParamVignetting,
+                              kTracedLensParamVignettingSpread, kTracedLensParamVignettingMode }) {
         enable(name, traced);
     }
     // The traced lens has its own cat-eye, colour fringes and spherical aberration.
@@ -418,5 +508,216 @@ tracedKernelRuns(const LensTrace::LensTable& table,
         return BokehKernel::fromTraced(*lookup, radiusX, radiusY, shape, key.traced).runs();
     });
 } // tracedKernelRuns
+
+namespace {
+
+// The farthest, in field radii, the stages read an output pixel's colour from: a bound on every
+// table's maps, so that the pass's halo holds its reads whether or not the table is traced yet.
+const double kMaxStageDisplacement = 0.5;
+
+bool
+warpsRequested(const LensTrace::LensStageAmounts& a)
+{
+    return (a.distortion != 0.) || (a.breathingX != 0.) || (a.breathingY != 0.) || (a.lateralCA != 0.);
+}
+
+Resampler::FilterSpec
+stageFilter()
+{
+    return Resampler::FilterSpec(Resampler::eFilterCubic);
+}
+
+/// What the stages' pass reads: the stages, where the frame is, and the window it writes.
+struct StagePassState {
+    std::shared_ptr<const LensTrace::LensStages> stages;
+    TracedStageGeometry geometry;
+    Resampler::FilterSpec filter;
+    EdgeMode edgeMode = EdgeMode::Black;
+    RectI window;
+    int sourceSlot = 0;
+    int resultSlot = 0;
+};
+
+std::function<PassRowFn(const PassScratch&)>
+stagePassWorker(const std::shared_ptr<const StagePassState>& state)
+{
+    return [state](const PassScratch& scratch) -> PassRowFn {
+        const StagePassState* s = state.get();
+        const PassScratch* buffers = &scratch;
+        std::shared_ptr<std::vector<float>> coords = std::make_shared<std::vector<float>>(3 * (std::size_t)std::max(1, scratch.width));
+
+        return [s, buffers, coords](int line) {
+            const int height = buffers->height;
+            const int width = buffers->width;
+            const int p = line / height;
+            const int y = line % height;
+            const RectI& rect = buffers->rect;
+            const int gy = rect.y1 + y;
+            const int x1 = std::clamp(s->window.x1 - rect.x1, 0, width);
+            const int x2 = std::clamp(s->window.x2 - rect.x1, x1, width);
+            if ((gy < s->window.y1) || (gy >= s->window.y2) || (x1 == x2)) {
+                return;
+            }
+            const LensTrace::LensStages& stages = *s->stages;
+            const TracedStageGeometry& g = s->geometry;
+            const int bit = buffers->channelBits[p];
+            const bool colour = (bit >= 0) && (bit <= 2);
+            const int channel = colour ? bit : 1;
+            const int n = x2 - x1;
+            float* const sx = coords->data();
+            float* const sy = sx + width;
+            float* const rho = sy + width;
+            const std::size_t row = (std::size_t)y * width;
+            const float* const src = buffers->plane(s->sourceSlot, p) + row;
+            float* const dst = buffers->plane(s->resultSlot, p) + row;
+            const double fy = ((gy + 0.5) / g.scaleY - g.centreY) / g.halfDiagonal;
+            for (int i = 0; i < n; ++i) {
+                const double fx = (((rect.x1 + x1 + i) + 0.5) / g.scaleX - g.centreX) * g.par / g.halfDiagonal;
+                rho[i] = (float)std::hypot(fx, fy);
+                double ox = fx;
+                double oy = fy;
+                if (stages.warps()) {
+                    stages.sourceOffset(channel, fx, fy, &ox, &oy);
+                    double dx = ox - fx;
+                    double dy = oy - fy;
+                    const double d = std::hypot(dx, dy);
+                    if (d > kMaxStageDisplacement) {
+                        dx *= kMaxStageDisplacement / d;
+                        dy *= kMaxStageDisplacement / d;
+                    }
+                    ox = fx + dx;
+                    oy = fy + dy;
+                }
+                sx[i] = (float)((g.centreX + ox * g.halfDiagonal / g.par) * g.scaleX);
+                sy[i] = (float)((g.centreY + oy * g.halfDiagonal) * g.scaleY);
+            }
+            if (stages.warps()) {
+                const Resampler::SourceImage image(buffers->plane(s->sourceSlot, p), rect, 1);
+                Resampler::resampleRowFromCoords(image, sx, sy, nullptr, n, s->filter, false, s->edgeMode, Resampler::eWrapNone, Resampler::eWrapNone, dst + x1, 1);
+            } else {
+                std::copy(src + x1, src + x2, dst + x1);
+            }
+            if (colour && stages.vignettes()) {
+                for (int i = 0; i < n; ++i) {
+                    dst[x1 + i] *= (float)stages.illumination(rho[i]);
+                }
+            }
+        };
+    };
+}
+
+} // anonymous namespace
+
+TracedStageGeometry::TracedStageGeometry(const RectI& format,
+                                         double pixelAspectRatio,
+                                         const RenderScale& scale)
+{
+    par = (std::isfinite(pixelAspectRatio) && (pixelAspectRatio > 0.)) ? pixelAspectRatio : 1.;
+    const OfxPointD rs = scale.toOfxPointD();
+    scaleX = (std::isfinite(rs.x) && (rs.x > 0.)) ? rs.x : 1.;
+    scaleY = (std::isfinite(rs.y) && (rs.y > 0.)) ? rs.y : 1.;
+    centreX = ((double)format.x1 + (double)format.x2) / 2.;
+    centreY = ((double)format.y1 + (double)format.y2) / 2.;
+    const double half = std::hypot(std::max(0, format.x2 - format.x1) * par / 2., std::max(0, format.y2 - format.y1) / 2.);
+    halfDiagonal = (half > 0.) ? half : 1.;
+}
+
+bool
+tracedStagesRequested(const TracedLensSettings& settings)
+{
+    const LensTrace::LensStageAmounts& a = settings.stages;
+
+    return settings.enabled && (warpsRequested(a) || (a.vignetting != 0.));
+}
+
+std::shared_ptr<const LensTrace::LensStages>
+tracedStages(const LensTrace::LensTable& table,
+             const TracedLensSettings& settings)
+{
+    if (!tracedStagesRequested(settings)) {
+        return std::shared_ptr<const LensTrace::LensStages>();
+    }
+
+    return std::make_shared<const LensTrace::LensStages>(table, settings.stages);
+}
+
+void
+tracedStageHalo(const TracedLensSettings& settings,
+                const LensTrace::LensStages* stages,
+                const TracedStageGeometry& geometry,
+                int* haloX,
+                int* haloY)
+{
+    *haloX = 0;
+    *haloY = 0;
+    const bool warps = stages ? stages->warps() : warpsRequested(settings.stages);
+    if (!tracedStagesRequested(settings) || !warps) {
+        return;
+    }
+    const double d = stages ? std::min(stages->maxDisplacement(), kMaxStageDisplacement) : kMaxStageDisplacement;
+    const int reach = (int)std::ceil(stageFilter().radius()) + 1;
+    *haloX = (int)std::ceil(d * geometry.halfDiagonal / geometry.par * geometry.scaleX) + reach;
+    *haloY = (int)std::ceil(d * geometry.halfDiagonal * geometry.scaleY) + reach;
+}
+
+void
+appendTracedStagePass(PassList* list,
+                      const TracedLensSettings& settings,
+                      const std::shared_ptr<const LensTrace::LensStages>& stages,
+                      const TracedStageGeometry& geometry,
+                      const RectI& window)
+{
+    if (!tracedStagesRequested(settings) || (stages && stages->isIdentity())) {
+        return;
+    }
+    int haloX = 0;
+    int haloY = 0;
+    tracedStageHalo(settings, stages.get(), geometry, &haloX, &haloY);
+
+    if (haloX > 0 || haloY > 0) {
+        // The stages read what the defocus computed past the window, which Stretch's reach would not hold.
+        list->stretchReachX = -1;
+        list->stretchReachY = -1;
+    }
+    std::shared_ptr<StagePassState> state;
+    if (stages) {
+        state = std::make_shared<StagePassState>();
+        state->stages = stages;
+        state->geometry = geometry;
+        state->filter = stageFilter();
+        state->edgeMode = list->edgeMode;
+        state->window = window;
+        state->sourceSlot = list->resultSlot;
+    }
+    const int slot = list->scratchSlots++;
+    if (state) {
+        state->resultSlot = slot;
+    }
+    list->resultSlot = slot;
+
+    Pass pass = Pass::gather(haloX, haloY, true, state ? stagePassWorker(state) : std::function<PassRowFn(const PassScratch&)>());
+    pass.slot = slot;
+    // The cubic filter's taps.
+    pass.tapsPerSample = 16;
+    list->passes.push_back(pass);
+}
+
+PassList
+tracedStagesOnlyPasses(const TracedLensSettings& settings,
+                       const std::shared_ptr<const LensTrace::LensStages>& stages,
+                       const TracedStageGeometry& geometry,
+                       const RectI& window,
+                       EdgeMode edgeMode)
+{
+    PassList list;
+
+    list.edgeMode = edgeMode;
+    // One gather of the source, whose reads past the scratch repeat its edge rows and columns.
+    list.stretchReachX = 0;
+    list.stretchReachY = 0;
+    appendTracedStagePass(&list, settings, stages, geometry, window);
+
+    return list.passes.empty() ? PassList() : list;
+}
 
 NATRON_NAMESPACE_EXIT

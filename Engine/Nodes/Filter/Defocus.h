@@ -249,6 +249,11 @@ private:
                               ViewIdx view,
                               const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /// Where the frame sits for the traced lens's image stages.
+    TracedStageGeometry stageGeometry(double time,
+                                      ViewIdx view,
+                                      const PassContext& context) const WARN_UNUSED_RETURN;
+
     bool isImageKernel(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     // Whether the Kernel Channel resolves in the connected Kernel input.

@@ -1286,6 +1286,16 @@ Defocus::resolveKernelChannel(double time,
     return knob->resolve(present, layer, channel) && (*channel >= 0);
 }
 
+TracedStageGeometry
+Defocus::stageGeometry(double time,
+                       ViewIdx view,
+                       const PassContext& context) const
+{
+    NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+
+    return TracedStageGeometry(metadata ? metadata->getOutputFormat() : RectI(), context.pixelAspectRatio, context.scale);
+}
+
 PassList
 Defocus::opPasses(double time,
                   ViewIdx view,
@@ -1301,6 +1311,9 @@ Defocus::opPasses(double time,
         table = _tracedLensKnobs.planningTable(this, time, view, params.traced.table);
     }
     PassList list = passes(params, context, std::shared_ptr<const BokehKernel>(), RectI(), table.get());
+    // Without a table, the stages' pass plans for the most they move the image.
+    appendTracedStagePass(&list, params.traced, table ? tracedStages(*table, params.traced) : std::shared_ptr<const LensTrace::LensStages>(),
+                          stageGeometry(time, view, context), RectI());
 
 #ifdef NATRON_HAVE_GPU
     if (!list.empty() && fitsGpu(params, list)) {
@@ -1482,6 +1495,21 @@ Defocus::renderOp(const RenderActionArgs& args,
     } else {
         _lensError.set(getNode(), std::string());
     }
+    // The traced lens's image stages resample what the defocus computes over the window and their reach.
+    const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
+    const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, params.traced) : std::shared_ptr<const LensTrace::LensStages>();
+    int warpHaloX = 0;
+    int warpHaloY = 0;
+    if (stages && !stages->isIdentity()) {
+        tracedStageHalo(params.traced, stages.get(), geometry, &warpHaloX, &warpHaloY);
+    }
+    const RectI window(args.roi.x1 - warpHaloX, args.roi.y1 - warpHaloY, args.roi.x2 + warpHaloX, args.roi.y2 + warpHaloY);
+    const auto withStages = [&](PassList list) {
+        list.edgeMode = context.edgeMode;
+        appendTracedStagePass(&list, params.traced, stages, geometry, args.roi);
+
+        return runPassesCpu(*this, plan, args, list);
+    };
     std::shared_ptr<const BokehKernel> kernel;
     std::shared_ptr<const DefocusKernelImage> kernelImage;
     bool empty = false;
@@ -1495,15 +1523,15 @@ Defocus::renderOp(const RenderActionArgs& args,
     if (params.shape.shape == BokehShape::Image) {
         setKernelWarning(empty ? kernelEmptyMessage() : std::string());
         if (!kernelImage || empty) {
-            return runPassesCpu(*this, plan, args, PassList());
+            return withStages(PassList());
         }
     }
     if (!params.lens.isActive()) {
         if (!kernel || kernel->isIdentity()) {
-            return runPassesCpu(*this, plan, args, PassList());
+            return withStages(PassList());
         }
 
-        return runPassesCpu(*this, plan, args, passes(params, context, kernel, args.roi));
+        return withStages(passes(params, context, kernel, window));
     }
 
     // The lens aberrations: a kernel per channel group and cell.
@@ -1547,7 +1575,7 @@ Defocus::renderOp(const RenderActionArgs& args,
         };
     }
 
-    return runPassesCpu(*this, plan, args, lensPasses(params, context, lens, build, args.roi, table.get()));
+    return withStages(lensPasses(params, context, lens, build, window, table.get()));
 }
 
 void

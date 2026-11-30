@@ -44,7 +44,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: `GeoCurve` builds one primitive from a coordinate string or input points; `GeoConvert` converts Bezier ↔ polyline, preserving and interpolating attributes. Add a shared `ensurePolylines()` helper in `GeoOpUtils` that existing curve-consuming operators call, with an info message.
   - verify: `GeoConvert_Test`: Bezier → polyline at LOD 10 gives 10 segments per span on the curve; polyline → Bezier → polyline round-trips within tolerance; attributes interpolate.
   - size: M
-- [ ] M420.P2.T2 — Bridge and display support
+- [x] M420.P2.T2 — Bridge and display support
   - files: `Engine/Nodes/Geometry/GeoUsdConvert.cpp`, `Tests/GeoToUSD_Test.cpp` (or M358's bridge test)
   - approach: In the partitioner, map Bezier prims to a `BasisCurves` partition with cubic/bezier, `curveVertexCounts`, `wrap` for closed; non-cubic orders become linear curves after conversion. `USDToGeo` maps bezier `BasisCurves` back.
   - verify: the bridge test round-trips a cubic Bezier through `GeoToUSD` and `USDToGeo` with identical control points; a GUI screenshot under Xvfb shows the curve drawn smoothly.
@@ -59,3 +59,4 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-11-30 — Order and closed flag are int32 primitive attributes `bezierOrder`/`bezierClosed` (implementer): the file format and `contentHash()` carry them with no format change; `finish()` validates vertex counts, including on read.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.
+- 2026-11-30 — Bridge (implementer, M420.P2.T2): open and closed cubic Beziers are separate `BasisCurves` partitions, because `wrap` is per prim; non-cubic orders export as linear curves with an "Info:" bridge warning; `GeoViewerLayer` primitive picking accepts the two Bezier kinds. `GeoConvert` converts only polylines to Bezier (never polygons) and doesn't carry groups to new primitives.

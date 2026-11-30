@@ -734,6 +734,7 @@ future core work has solid ground to build on.
 | M673 | Connected IOR In Delegates | todo | M650 |  | E9 |  | | [M673-connected-ior-in-delegates.md](PLAN/MILESTONES/M673-connected-ior-in-delegates.md) |
 | M674 | ContentBasedFill Node | todo | M238 |  | E3 |  | | [M674-contentbasedfill-node.md](PLAN/MILESTONES/M674-contentbasedfill-node.md) |
 | M675 | Connector Goldens Follow-up | todo | M351 |  | E9 | F2 | | [M675-connector-goldens-follow-up.md](PLAN/MILESTONES/M675-connector-goldens-follow-up.md) |
+| M676 | USDBakeTextures Binding Follow-ups | todo | M313 |  | E9 | F11 | | [M676-usdbaketextures-binding-follow-ups.md](PLAN/MILESTONES/M676-usdbaketextures-binding-follow-ups.md) |
 
 # Epics
 

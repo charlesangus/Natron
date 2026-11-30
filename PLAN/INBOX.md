@@ -1,13 +1,5 @@
 ## Pending
 
-### 2026-11-30 — change-request — USDBakeTextures follow-ups from review
-- refs: M313
-- from: bosley-executor (review r1 on PR #422, deferred)
-
-1. A mesh whose material comes from an ancestor's strongerThanDescendants binding keeps that material after a per-mesh bake: our direct binding can't beat it. Fix needs rewriting/excluding that ancestor binding (as already done for collection bindings) or composing a check.
-2. Refactor: share the bake abort adapter and threadCount() across MaterialBake / USDBakeTextures / USDTexturePaint via a common header.
-Small follow-up milestone under F11 - Texture Painting.
-
 ### 2026-11-30 — change-request — USDRender spec-AOV self-deadlock (USDRenderNodeTest "flake")
 - refs: M650 (found in its PR CI), none
 - from: bosley-executor

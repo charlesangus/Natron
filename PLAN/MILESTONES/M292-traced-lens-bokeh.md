@@ -131,7 +131,7 @@ Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
 
 ## Phase 292.3: Lens menu on ZDefocus and Defocus (CPU)
 
-- [ ] M292.P3.T1 — ZDefocus Lens knobs and traced kernels (CPU)
+- [x] M292.P3.T1 — ZDefocus Lens knobs and traced kernels (CPU)
   - files: `Engine/Nodes/Filter/ZDefocus.h`, `Engine/Nodes/Filter/ZDefocus.cpp`
   - approach: Add M463's shared lens knobs (`lensModel`, `lens`, `lensFile`, `glassVendor`, `abbeOffset`, `useAspheric`) plus `lensCharacter`, `lensColour` and `clampToLens` to the Bokeh tab, with labels from their script names. With a traced lens, disable M133's procedural catEye, swirl, CA and spherical knobs. Per slice × cell × channel, compute u from the slice's signed CoC divided by the CoC at infinity, and ρ from the cell centre. Fetch the kernel through `LensTableCache`, then `BokehKernel::fromTraced` (set `radiusAtInfinityX/Y` from the slice's CoC at infinity). Apply `clampToLens`. A lens error sets a node error and passes the input through.
   - verify: `Tests/Native/NativeZDefocus_Test.cpp` cases: Procedural is bit-identical to the existing goldens; Double-Gauss renders differ between centre and corner cells; a bad lens file gives a persistent node error and identity output.
@@ -153,6 +153,12 @@ Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
   - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Engine/Nodes/Filter/LensAberration.{h,cpp}` (the cell grid), `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: Render a dense grid of point highlights at constant depth through Petzval and through dgauss50 at f/2 near focus (mesh entries) (strong field variation) twice: on the 32 px cell grid and on a 4 px grid as the reference. If any point's kernel energy differs from the reference by more than 2% (L1 over its footprint), blend each pixel's kernel between its four nearest cells with bilinear weights. Blend the gathered results, not the kernels, so run tables stay per cell. Keep the cost under 2× the unblended gather. Record the measured seam error, and whether blending was needed, in `## Decisions`.
   - verify: the new test passes the 2% bound against the 4 px reference; Procedural mode is bit-identical to the goldens.
+  - size: L
+
+- [ ] M292.P3.T5 — Cache traced kernels and bound the halo from the table
+  - files: `Engine/Nodes/Filter/{ZDefocus.cpp,ZDefocus.h,LensAberration.h,LensAberration.cpp,LensTable.h,LensTable.cpp,LensTableCache.h,LensTableCache.cpp,BokehKernel.cpp}`, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/LensTrace_Test.cpp`
+  - approach: per the 2026-11-30 cache/halo decision: traced kernels through BokehRunCache with exact keys and single-flight builds under a process-wide evicting byte budget; the table records absMax/relEnd at build; halo from a non-blocking peek with fixed caps when cold; fromTraced clips runs to the same caps.
+  - verify: a second render of the same frame builds no traced kernels (counter); concurrent tiles build each kernel once; the halo covers every traced run (test asserts run extent ≤ halo for the Classic Designs sweep entries); output is bit-identical whether the table was cached when tiles were planned or not.
   - size: L
 
 ## Phase 292.4: Image stages

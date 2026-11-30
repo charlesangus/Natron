@@ -1347,13 +1347,14 @@ struct SceneViewportRenderer::Implementation {
     int dragHandle = SceneGizmo::kNoHandle;
     SceneGizmo::Frame dragFrame;
     GfVec2d dragPressPixel;
-    // Added to each drag pixel: a drag anchored on its handle starts at the handle's own pixel.
     GfVec2d dragPixelOffset { 0., 0. };
     // A drag of the selection's widget moves the prims as they were at the press; a drag of an
     // op's handles changes the op's values, the op's result placed by dragOpSpace and each other
     // target's by its own space.
     bool dragSelection = false;
     std::vector<SceneTransformPrim> dragPrims;
+    // In Local space, each of dragPrims' own frame, about which it turns and stretches.
+    std::vector<SceneGizmo::Frame> dragPrimFrames;
     GfMatrix4d dragOpSpace = GfMatrix4d(1.);
     std::vector<std::pair<std::string, GfMatrix4d>> dragOpTargets;
     double dragChange = 0.;
@@ -1368,8 +1369,9 @@ struct SceneViewportRenderer::Implementation {
     bool detached = false;
     mutable bool hasDetachedOrigin = false;
     mutable GfVec3d detachedOrigin = GfVec3d(0.);
-    // Pivots moved by hand, by prim path, in the prim's own space so that they follow it.
-    std::map<std::string, GfVec3d> editedPivots;
+    // The current prim's pivot moved by hand, in the prim's own space so that it follows it.
+    std::string editedPivotPath;
+    GfVec3d editedPivotLocal = GfVec3d(0.);
     // Translate handles on picked geometry components, set by the main thread. Their drag keeps
     // its change in an atomic, as the drag edits a node rather than the stage and must not wait
     // for the stage lock that each sync of those edits takes.
@@ -3191,15 +3193,32 @@ struct SceneViewportRenderer::Implementation {
         return moved;
     }
 
+    /**
+     * @brief The world change of each of dragPrims for change: the handle's delta, except that in
+     * Local space a turn or stretch is about each prim's own frame.
+     **/
+    std::vector<GfMatrix4d> computePrimDeltas(const SceneTransform::Change& change) const
+    {
+        const GfMatrix4d delta = SceneTransformWidget::computeDelta(dragFrame, dragHandle, change.value, change.second);
+        const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(dragHandle);
+        const bool own = (dragPrimFrames.size() == dragPrims.size()) && (kind != SceneGizmo::eHandleKindTranslate) && (kind != SceneGizmo::eHandleKindPlane);
+        std::vector<GfMatrix4d> deltas;
+
+        for (std::size_t i = 0; i < dragPrims.size(); ++i) {
+            deltas.push_back(own ? SceneTransformWidget::computeDelta(dragPrimFrames[i], dragHandle, change.value, change.second) : delta);
+        }
+
+        return deltas;
+    }
+
     // The world point of prim's edited pivot, if it has one.
     bool findEditedPivot(const UsdPrim& prim,
                          GfVec3d* world) const
     {
-        const std::map<std::string, GfVec3d>::const_iterator found = editedPivots.find(prim.GetPath().GetString());
-        if ((found == editedPivots.end()) || !prim.IsA<UsdGeomXformable>()) {
+        if (editedPivotPath.empty() || (prim.GetPath().GetString() != editedPivotPath) || !prim.IsA<UsdGeomXformable>()) {
             return false;
         }
-        *world = UsdGeomXformable(prim).ComputeLocalToWorldTransform(UsdTimeCode(timeCode())).Transform(found->second);
+        *world = UsdGeomXformable(prim).ComputeLocalToWorldTransform(UsdTimeCode(timeCode())).Transform(editedPivotLocal);
 
         return true;
     }
@@ -6115,9 +6134,17 @@ SceneViewportRenderer::isTransformDetached() const
 }
 
 void
-SceneViewportRenderer::clearEditedPivots()
+SceneViewportRenderer::setEditedPivot(const std::string& path,
+                                      const double local[3])
 {
-    _imp->editedPivots.clear();
+    _imp->editedPivotPath = path;
+    _imp->editedPivotLocal = GfVec3d(local[0], local[1], local[2]);
+}
+
+void
+SceneViewportRenderer::clearEditedPivot()
+{
+    _imp->editedPivotPath.clear();
 }
 
 bool
@@ -6138,7 +6165,8 @@ SceneViewportRenderer::getPivotDrag(const SceneTransform::Change& change,
     // The prims stay put through a pivot drag, so their world transforms at the press still hold.
     const SceneTransformPrim& current = _imp->dragPrims.back();
     const GfMatrix4d world = SceneTransformWidget::loadMatrix(current.world);
-    _imp->editedPivots[current.path] = world.GetInverse().Transform(pivot);
+    _imp->editedPivotPath = current.path;
+    _imp->editedPivotLocal = world.GetInverse().Transform(pivot);
     drag->prims = _imp->dragPrims;
     SceneTransformWidget::storeMatrix(GfMatrix4d(1.), drag->delta);
     drag->tool = _imp->transformTool;
@@ -6303,6 +6331,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
         return false;
     }
     _imp->dragPrims.clear();
+    _imp->dragPrimFrames.clear();
     _imp->dragOpTargets.clear();
     _imp->componentDragChange = 0.;
     if (_imp->hasComponentHandles) {
@@ -6310,10 +6339,22 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     } else if (selection) {
         const double time = _imp->timeCode();
         UsdGeomXformCache xforms((UsdTimeCode(time)));
-        for (const UsdPrim& prim : _imp->transformablePrims()) {
+        const std::vector<UsdPrim> prims = _imp->transformablePrims();
+        for (const UsdPrim& prim : prims) {
             SceneTransformPrim described;
             SceneTransformWidget::describePrim(prim, &xforms, time, &described);
             _imp->dragPrims.push_back(described);
+        }
+        if ((_imp->transformSpace == SceneTransform::eSpaceLocal) && (prims.size() > 1)) {
+            for (std::size_t i = 0; i < prims.size(); ++i) {
+                // A pivot that is not the selection's centre was put on the current prim.
+                SceneGizmo::Frame own = frame;
+                if (((i + 1 < prims.size()) || (_imp->transformPivot == SceneTransform::ePivotSelectionCentre))
+                    && !SceneTransformWidget::computeFrame({ prims[i] }, time, SceneTransform::eSpaceLocal, SceneTransform::ePivotCurrentPrim, &own)) {
+                    own = frame;
+                }
+                _imp->dragPrimFrames.push_back(own);
+            }
         }
     } else {
         if (!_imp->computeTargetSpace(_imp->handles.primPath, _imp->handles.opName, &_imp->dragOpSpace)) {
@@ -6391,9 +6432,9 @@ SceneViewportRenderer::previewTransformDrag(const SceneTransform::Change& change
     if (_imp->dragSelection && _imp->pivotMode) {
         // Only the handles move, drawn from dragChange.
     } else if (_imp->dragSelection) {
-        const GfMatrix4d delta = SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second);
-        for (const SceneTransformPrim& prim : _imp->dragPrims) {
-            deltas.push_back(std::make_pair(prim.path, delta));
+        const std::vector<GfMatrix4d> primDeltas = _imp->computePrimDeltas(change);
+        for (std::size_t i = 0; i < primDeltas.size(); ++i) {
+            deltas.push_back(std::make_pair(_imp->dragPrims[i].path, primDeltas[i]));
         }
     } else {
         // W = inner * op * space, so W' = W * space^-1 op^-1 op' space.
@@ -6439,6 +6480,15 @@ SceneViewportRenderer::getTransformDrag(const SceneTransform::Change& change,
     drag->prims = _imp->dragPrims;
     const GfMatrix4d delta = SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second);
     SceneTransformWidget::storeMatrix(delta, drag->delta);
+    drag->primDeltas.clear();
+    if (!_imp->dragPrimFrames.empty()) {
+        for (const GfMatrix4d& primDelta : _imp->computePrimDeltas(change)) {
+            std::array<double, 16> stored;
+            SceneTransformWidget::storeMatrix(primDelta, stored.data());
+            drag->primDeltas.push_back(stored);
+        }
+    }
+    drag->uniformScale = (SceneGizmo::getHandleKind(_imp->dragHandle) == SceneGizmo::eHandleKindUniformScale) ? change.value : 1.;
     if (_imp->detached) {
         // The detached handles go where the drag left them.
         _imp->detachedOrigin = delta.Transform(_imp->dragFrame.origin);
@@ -6495,6 +6545,7 @@ SceneViewportRenderer::endTransformDrag()
     _imp->dragComponents = false;
     _imp->componentDragChange = 0.;
     _imp->dragPrims.clear();
+    _imp->dragPrimFrames.clear();
     _imp->dragOpTargets.clear();
     _imp->dragChange = 0.;
     _imp->dragSecond = 0.;
@@ -7683,6 +7734,15 @@ matchesKeyBinding(const char* actionID,
     return ((binding->key == key) && ((modifiers & relevant) == binding->modifiers)) || (binding->altKey && (binding->altKey == key) && ((modifiers & relevant) == binding->altModifiers));
 }
 
+// The handle size keys ignore Shift, as the Viewer's zoom keys do: '+' takes it on most layouts.
+bool
+matchesHandleSizeKey(const char* actionID,
+                     Qt::KeyboardModifiers modifiers,
+                     int key)
+{
+    return matchesKeyBinding(actionID, modifiers, key) || matchesKeyBinding(actionID, modifiers & ~Qt::ShiftModifier, key);
+}
+
 // The transform widget's tools, their key actions, script names and menu labels.
 struct TransformToolEntry {
     SceneTransform::ToolEnum tool;
@@ -7734,8 +7794,8 @@ isTransformKey(Qt::KeyboardModifiers modifiers,
 {
     return (transformToolForKey(modifiers, key) >= 0) || matchesKeyBinding(kShortcutIDActionViewer3DCycleTool, modifiers, key)
         || matchesKeyBinding(kShortcutIDActionViewer3DToggleSpace, modifiers, key) || matchesKeyBinding(kShortcutIDActionViewer3DTogglePivot, modifiers, key)
-        || matchesKeyBinding(kShortcutIDActionViewer3DTogglePivotMode, modifiers, key) || matchesKeyBinding(kShortcutIDActionViewer3DHandleBigger, modifiers, key)
-        || matchesKeyBinding(kShortcutIDActionViewer3DHandleSmaller, modifiers, key) || matchesKeyBinding(kShortcutIDActionViewer3DTogglePersistent, modifiers, key)
+        || matchesKeyBinding(kShortcutIDActionViewer3DTogglePivotMode, modifiers, key) || matchesHandleSizeKey(kShortcutIDActionViewer3DHandleBigger, modifiers, key)
+        || matchesHandleSizeKey(kShortcutIDActionViewer3DHandleSmaller, modifiers, key) || matchesKeyBinding(kShortcutIDActionViewer3DTogglePersistent, modifiers, key)
         || matchesKeyBinding(kShortcutIDActionViewer3DToggleDetach, modifiers, key) || matchesKeyBinding(kShortcutIDActionViewer3DKeyTransform, modifiers, key);
 }
 
@@ -8878,6 +8938,93 @@ struct SceneViewport::Implementation {
     int lastHandle = SceneGizmo::kNoHandle;
     std::shared_ptr<SceneTransformTarget> transformTarget;
     SceneTransformRecorder transformRecorder;
+    // Edited pivots of targets with no pivot knob, by target node and prim path, in the prim's
+    // own space. A target with a pivot knob keeps its edited pivot in the knob instead.
+    struct EditedPivot {
+        NodeWPtr node;
+        GfVec3d local = GfVec3d(0.);
+    };
+    std::map<std::pair<const Node*, std::string>, EditedPivot> editedPivots;
+    // The target, or its pivot knob, may have changed since the renderer was given the pivot.
+    bool editedPivotDirty = true;
+
+    // Drops the pivots of deleted target nodes, whose addresses a new node may take.
+    void dropDeadEditedPivots()
+    {
+        for (std::map<std::pair<const Node*, std::string>, EditedPivot>::iterator it = editedPivots.begin(); it != editedPivots.end();) {
+            if (it->second.node.lock().get() != it->first.first) {
+                it = editedPivots.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    // Keeps the pivot drag's result for its target, when the target has no pivot knob to hold it.
+    void rememberEditedPivot(const SceneTransformDrag& drag)
+    {
+        editedPivotDirty = true;
+        if (!transformTarget || drag.prims.empty()) {
+            return;
+        }
+        dropDeadEditedPivots();
+        bool hasKnob = false;
+        double knobPivot[3];
+        const NodePtr owner = transformTarget->findPivotOwner(drag, &hasKnob, knobPivot);
+        if (!owner) {
+            return;
+        }
+        const SceneTransformPrim& current = drag.prims.back();
+        const std::pair<const Node*, std::string> key(owner.get(), current.path);
+        if (hasKnob) {
+            editedPivots.erase(key);
+
+            return;
+        }
+        EditedPivot edited;
+        edited.node = owner;
+        edited.local = SceneTransformWidget::loadMatrix(current.world).GetInverse().Transform(GfVec3d(drag.pivot[0], drag.pivot[1], drag.pivot[2]));
+        editedPivots[key] = edited;
+    }
+
+    // Gives the renderer the Edited pivot of the current prim's target, as it stands now.
+    void refreshEditedPivot()
+    {
+        if (!editedPivotDirty || !transformTarget || (renderer.getTransformPivot() != SceneTransform::ePivotEdited) || renderer.isPivotTransformDrag()) {
+            return;
+        }
+        SceneTransformDrag drag;
+        bool busy = false;
+        if (!renderer.getSelectionTransformPrims(frame, &drag, &busy) || drag.prims.empty()) {
+            if (!busy) {
+                renderer.clearEditedPivot();
+                editedPivotDirty = false;
+            }
+
+            return;
+        }
+        editedPivotDirty = false;
+        dropDeadEditedPivots();
+        bool hasKnob = false;
+        double knobPivot[3];
+        const NodePtr owner = transformTarget->findPivotOwner(drag, &hasKnob, knobPivot);
+        const SceneTransformPrim& current = drag.prims.back();
+        if (hasKnob) {
+            const GfVec3d local = SceneTransformWidget::loadMatrix(current.world).GetInverse().Transform(GfVec3d(knobPivot[0], knobPivot[1], knobPivot[2]));
+            const double values[3] = { local[0], local[1], local[2] };
+            renderer.setEditedPivot(current.path, values);
+
+            return;
+        }
+        const std::map<std::pair<const Node*, std::string>, EditedPivot>::const_iterator found = owner ? editedPivots.find(std::make_pair((const Node*)owner.get(), current.path)) : editedPivots.end();
+        if (found == editedPivots.end()) {
+            renderer.clearEditedPivot();
+
+            return;
+        }
+        const double values[3] = { found->second.local[0], found->second.local[1], found->second.local[2] };
+        renderer.setEditedPivot(current.path, values);
+    }
     // A drag of picked components, made on handleNode's GeoEdit: its edits before the drag, the
     // geometry shown then and what the picked components drag in it.
     std::string componentBaseText;
@@ -10450,6 +10597,7 @@ SceneViewport::onSynced(U64 serial,
                         U64 awaitedMatch)
 {
     _imp->syncedSerial = std::max(_imp->syncedSerial, serial);
+    _imp->editedPivotDirty = true;
     const bool firstOfNode = (_imp->newNodeSerial != 0) && (serial >= _imp->newNodeSerial);
     if (firstOfNode) {
         _imp->newNodeSerial = 0;
@@ -12490,6 +12638,7 @@ SceneViewport::setSelection(const QStringList& paths)
         p.push_back(path.toStdString());
     }
     _imp->renderer.setSelectedPrims(p);
+    _imp->editedPivotDirty = true;
     setProperty("natronSceneSelection", paths);
     publishGeoPick();
     update();
@@ -13028,6 +13177,7 @@ SceneViewport::setTransformTool(int tool)
     }
     _imp->renderer.setTransformTool(tool);
     _imp->renderer.setHighlightedTransformHandle(SceneGizmo::kNoHandle);
+    _imp->editedPivotDirty = true;
     publishState();
     update();
 }
@@ -13078,6 +13228,8 @@ SceneViewport::setTransformPivot(int pivot)
         return;
     }
     _imp->renderer.setTransformPivot(pivot);
+    _imp->editedPivotDirty = true;
+    _imp->refreshEditedPivot();
     publishState();
     update();
 }
@@ -13115,6 +13267,7 @@ SceneViewport::setTransformPersistent(bool persistent)
         return;
     }
     _imp->renderer.setTransformPersistent(persistent);
+    _imp->editedPivotDirty = true;
     publishState();
     update();
 }
@@ -13784,6 +13937,7 @@ SceneViewport::resizeEvent(QResizeEvent* e)
 void
 SceneViewport::paintGL()
 {
+    _imp->refreshEditedPivot();
     if (_imp->overlayGLReleaseOwed) {
         _imp->overlayGLReleaseOwed = false;
         _imp->renderer.releaseOverlayGL();
@@ -14380,6 +14534,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
                                int forcedHandle)
 {
     refreshTransformHandles();
+    _imp->refreshEditedPivot();
     const qreal dpr = devicePixelRatio();
     const int w = int(width() * dpr);
     const int h = int(height() * dpr);
@@ -14508,6 +14663,7 @@ SceneViewport::endHandleDrag()
             SceneTransformDrag drag;
             if (_imp->renderer.getPivotDrag(change, _imp->frame, &drag)) {
                 editedPivot = true;
+                _imp->rememberEditedPivot(drag);
                 if (_imp->transformTarget && !property("natronSceneTransformRecordOnly").toBool()) {
                     _imp->transformTarget->commitPivot(drag);
                 }
@@ -14815,8 +14971,8 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 
         return;
     }
-    const bool bigger = matchesKeyBinding(kShortcutIDActionViewer3DHandleBigger, e->modifiers(), e->key());
-    if (bigger || matchesKeyBinding(kShortcutIDActionViewer3DHandleSmaller, e->modifiers(), e->key())) {
+    const bool bigger = matchesHandleSizeKey(kShortcutIDActionViewer3DHandleBigger, e->modifiers(), e->key());
+    if (bigger || matchesHandleSizeKey(kShortcutIDActionViewer3DHandleSmaller, e->modifiers(), e->key())) {
         const double scale = _imp->renderer.getTransformHandleScale();
         setTransformHandleScale(bigger ? scale * kHandleScaleStep : std::max(kMinHandleScale, scale / kHandleScaleStep));
         e->accept();

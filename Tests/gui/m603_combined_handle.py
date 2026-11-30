@@ -1,36 +1,14 @@
-"""The 3D view's combined transform handle and its options (M603 - Combined Transform Handle).
+"""The 3D view's combined transform handle: its parts, space, pivot, size, persistent, detached
+and MMB-anywhere options, K to key the target's transform knobs, and the handle's own menu.
 
 Graph: USDLight Key (Prim Path /Key, translate 3 1 0) and USDRead(scene-reference.usda) into USDMerge
 Merge, into USDEditTransform Edit (pattern /World/Box, Replace mode), into Viewer1, with the Maya
 navigation preset (plain Middle drag is free). The light /Key is placed by Key's own transform
-knobs; the box /World/Box by Edit's, which has a pivot knob. Drags are written, not recorded.
+knobs; the box /World/Box by Edit's, which has a pivot knob.
 
 Handles are read from natronSceneTransformHandles (handle, x, y; handle = kind * 3 + axis, kind 0
 translate, 1 rotate, 2 scale, 3 plane, and 12 the centre box) and the frame from
 natronSceneTransformFrame (origin, then X, Y and Z axes).
-
-Checks:
-  - the left bar's Transform button picks the transform tool and shows it checked; Y from Scale
-    reaches it; it draws arrows, rings, boxes, planes and the centre box together;
-  - on the light, a drag of the X arrow changes Key's translate and a drag of the X ring changes
-    Key's rotate;
-  - Parent Space picked from the bar's Space menu is what the view and its context menu show;
-  - + and - change natronSceneTransformHandleScale and the drawn size;
-  - K keys Key's translate, rotate, scale and uniform scale at the current frame; one Undo removes
-    the keys;
-  - an MMB drag in empty space, after the X arrow, moves the light along X as far as a drag of the arrow would, so it stays in view;
-  - Persistent keeps the handle on the light while the selection clears;
-  - ' detaches: the handle stays where it was while the box is selected;
-  - on the box, Insert then a drag of the X arrow moves Edit's pivot and leaves the box in place,
-    and the pivot becomes Edited Pivot; Insert again, then a ring drag turns the box about the
-    moved pivot, which stays put;
-  - a right-click on the handle opens the handle menu, with the options, instead of the general
-    context menu.
-
-Screenshots (one file each): m603-combined-handle.png, m603-pivot-mode.png, m603-handle-menu.png.
-
-Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and results.txt go to
-$NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
 """
 import math
 import os
@@ -47,6 +25,8 @@ GRID_ROWS = 14
 MAYA_PRESET = 1
 LIGHT = "/Key"
 BOX = "/World/Box"
+BALL = "/World/Ball"
+ALWAYS_EDIT = 2
 MODE_REPLACE = 1
 TRANSLATE_X = 0
 ROTATE_X = 3
@@ -106,6 +86,13 @@ try:
     light_translate = key_light.getParam("translate")
     light_rotate = key_light.getParam("rotate")
     light_knobs = [key_light.getParam(n) for n in ("translate", "rotate", "scale", "uniformScale")]
+    light_scale = key_light.getParam("scale")
+    light_uniform = key_light.getParam("uniformScale")
+    edit_knobs = [edit.getParam(n) for n in ("translate", "rotate", "scale", "uniformScale")]
+    edit_translate = edit.getParam("translate")
+    transform_target = settings.getParam("viewer3DTransformTarget")
+    require(transform_target is not None, "Preferences have a viewer3DTransformTarget parameter")
+    original_target = transform_target.getValue()
     edit_pivot = edit.getParam("pivot")
     edit_rotate = edit.getParam("rotate")
 
@@ -188,13 +175,13 @@ try:
     def tool():
         return str(prop("natronSceneTransformTool"))
 
-    def mouse(v, kind, pos, button, buttons):
-        event = QMouseEvent(kind, QPointF(pos), v.mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier)
+    def mouse(v, kind, pos, button, buttons, modifiers=Qt.NoModifier):
+        event = QMouseEvent(kind, QPointF(pos), v.mapToGlobal(QPointF(pos)), button, buttons, modifiers)
         QApplication.sendEvent(v, event)
 
-    def click(v, pos):
-        mouse(v, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
-        mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+    def click(v, pos, modifiers=Qt.NoModifier):
+        mouse(v, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton, modifiers)
+        mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, modifiers)
         QApplication.processEvents()
         return selection()
 
@@ -345,6 +332,17 @@ try:
         report("NOTE rotate %r -> %r" % (before, values(light_rotate)))
         check(changed(values(light_rotate), before), "a drag of the X ring changes Key's rotate")
 
+        scale_before = values(light_scale)
+        uniform_before = light_uniform.getValue()
+        check(drag_handle(v, UNIFORM_SCALE, QPointF(40.0, 0.0)), "the centre box is drawn")
+        yield from wait_scene("the centre box drag")
+        report("NOTE uniform scale %r -> %r, scale %r -> %r" % (uniform_before, light_uniform.getValue(), scale_before, values(light_scale)))
+        check(light_uniform.getValue() > 1.05 * uniform_before, "a drag of the centre box grows Key's uniform scale")
+        check(close(values(light_scale), scale_before), "and leaves Key's three scales as they were")
+        check(edit_undo(), "Edit > Undo is available after the centre box drag")
+        yield from wait_scene("the undo of the centre box drag")
+        check(near(light_uniform.getValue(), uniform_before, 1e-6), "one Undo restores Key's uniform scale (%r)" % (light_uniform.getValue(),))
+
         section("Space and pivot from the bar")
         parent = bar_menu_action("sceneToolSpace", "Parent Space")
         if check(parent is not None, "the bar's Space menu lists Parent Space"):
@@ -389,10 +387,10 @@ try:
         button.click()
         yield settle()
         extent = handle_extent()
-        key(v, Qt.Key_Plus)
+        key(v, Qt.Key_Plus, Qt.ShiftModifier)
         yield settle()
         scale = float(prop("natronSceneTransformHandleScale") or 0.0)
-        check(near(scale, 1.25, 1e-6), "+ makes the handle 1.25 times larger (%r)" % (scale,))
+        check(near(scale, 1.25, 1e-6), "Shift and + makes the handle 1.25 times larger (%r)" % (scale,))
         check(handle_extent() > 1.15 * extent, "the drawn handle grows (%g -> %g)" % (extent, handle_extent()))
         check(near(handle_size.getValue(), 1.25, 1e-6), "the size is saved in the Preferences (%r)" % (handle_size.getValue(),))
         key(v, Qt.Key_Minus)
@@ -454,6 +452,58 @@ try:
         yield settle()
         check(not prop("natronSceneTransformDetached") and not close(origin(), at_light), "' again puts the handle back on the box")
 
+        section("K keys what a drag would write")
+        transform_target.setValue(ALWAYS_EDIT)
+        edit.getParam("primPattern").setValue(BOX + " " + BALL)
+        yield from wait_scene("Edit's pattern naming the ball too")
+        check(selection() == [BOX], "the box alone is selected (%r)" % (selection(),))
+        key(v, Qt.Key_K)
+        yield settle()
+        check(not any(p.getIsAnimated(0) for p in edit_knobs),
+              "with Always Edit Node, K keys none of Edit's knobs while Edit matches more than the selection, as a drag would insert a new node")
+        check("Nothing to key" in str(prop("natronSceneTransformMessage") or ""), "K says there was nothing to key (%r)" % (prop("natronSceneTransformMessage"),))
+        edit.getParam("primPattern").setValue(BOX)
+        yield from wait_scene("Edit's pattern naming the box alone")
+        key(v, Qt.Key_K)
+        yield settle()
+        check(all(keyed_at(p, time) for p in edit_knobs), "with Edit matching just the selection, K keys Edit's knobs")
+        check(edit_undo(), "Edit > Undo is available after K on Edit")
+        yield settle()
+        check(not any(p.getIsAnimated(0) for p in edit_knobs), "one Undo removes Edit's keys")
+        transform_target.setValue(original_target)
+
+        section("Local space on several prims")
+        local = view_action("local")
+        require(local is not None, "the view has a Local Space action")
+        local.trigger()
+        yield settle()
+        light_point = guides().get(LIGHT)
+        require(light_point is not None, "the light's guide is drawn")
+        click(v, light_point, Qt.ShiftModifier)
+        yield settle()
+        check(selection() == sorted([LIGHT, BOX]), "Shift and a click on the light adds it to the selection (%r)" % (selection(),))
+        light_before = values(light_translate)
+        light_rotate_before = values(light_rotate)
+        edit_before = values(edit_translate)
+        edit_rotate_before = values(edit_rotate)
+        for offset in (QPointF(0.0, 80.0), QPointF(80.0, 0.0)):
+            check(drag_handle(v, ROTATE_X, offset), "the X ring is drawn on the two prims")
+            yield from wait_scene("the local ring drag on the two prims")
+            if changed(values(light_rotate), light_rotate_before):
+                break
+        report("NOTE local turn: Key translate %r -> %r, Edit translate %r -> %r" % (light_before, values(light_translate), edit_before, values(edit_translate)))
+        check(changed(values(light_rotate), light_rotate_before) and changed(values(edit_rotate), edit_rotate_before), "the ring drag turns the light and the box")
+        check(close(values(light_translate), light_before, 1e-3) and close(values(edit_translate), edit_before, 1e-3),
+              "each turns about its own origin, so neither moves")
+        check(edit_undo(), "Edit > Undo is available after the local ring drag")
+        yield from wait_scene("the undo of the local ring drag")
+        check(close(values(edit_rotate), edit_rotate_before, 1e-3), "one Undo turns the box back")
+        if world is not None:
+            world.trigger()
+        click(v, box_point)
+        yield settle()
+        check(selection() == [BOX], "the box alone is selected again (%r)" % (selection(),))
+
         section("Pivot-move mode")
         current = view_action("currentPrim")
         if current is not None:
@@ -475,6 +525,13 @@ try:
         key(v, Qt.Key_Insert)
         yield settle()
         check(not prop("natronSceneTransformPivotMode"), "Insert turns pivot-move mode off")
+        moved_pivot = values(edit_pivot)
+        edit_pivot.set(moved_pivot[0] + 0.5, moved_pivot[1], moved_pivot[2])
+        yield from wait_scene("the change of Edit's pivot knob")
+        check(changed(origin(), moved), "the Edited pivot follows Edit's pivot knob (%r, %r)" % (origin(), moved))
+        edit_pivot.set(moved_pivot[0], moved_pivot[1], moved_pivot[2])
+        yield from wait_scene("the pivot knob put back")
+        check(close(origin(), moved, 1e-3), "and comes back with it (%r, %r)" % (origin(), moved))
         rotate_before = values(edit_rotate)
         for offset in (QPointF(0.0, 80.0), QPointF(80.0, 0.0)):
             check(drag_handle(v, ROTATE_X, offset), "the X ring is drawn")
@@ -508,6 +565,7 @@ try:
 
         navigation.setValue(original_navigation)
         handle_size.setValue(original_handle_size)
+        transform_target.setValue(original_target)
 
     run(steps())
 except Exception:

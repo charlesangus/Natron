@@ -839,15 +839,21 @@ public:
 
     bool isTransformDetached() const;
 
-    // Drops the edited pivots, so that the Edited pivot sits on each prim's origin again.
-    void clearEditedPivots();
+    /**
+     * @brief The Edited pivot of the prim at path, a point in the prim's own space, so that it
+     * follows the prim. Any other current prim's Edited pivot sits on its origin.
+     **/
+    void setEditedPivot(const std::string& path, const double local[3]);
+
+    // No prim has an Edited pivot, so the Edited pivot sits on the current prim's origin.
+    void clearEditedPivot();
 
     // Whether the drag under way moves the selection's pivot rather than its prims.
     bool isPivotTransformDrag() const;
 
     /**
      * @brief The pivot drag under way, for a change: drag->pivot is where it leaves the handles,
-     * kept from now on as the current prim's edited pivot. False if no pivot drag is under way.
+     * set as the current prim's edited pivot. False if no pivot drag is under way.
      **/
     bool getPivotDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag);
 

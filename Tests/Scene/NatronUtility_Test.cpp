@@ -312,6 +312,11 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
     }
 
+    void setRenderMode(const char* mode)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(mode)));
+    }
+
     // A failed frame surfaces as the next Render() throwing. Returns its message, or empty when the
     // frame converged instead.
     std::string renderError()
@@ -1517,6 +1522,27 @@ TEST(NatronUtilityRender, AutoWithoutRayQueryRendersOnTheCpuWithoutAWarning)
     EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
     EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
+}
+
+TEST(NatronUtilityRender, AutoRasterWithoutRayQueryRendersAsRayOnTheCpuNamingTheExtension)
+{
+    const ScopedEnv noRayQuery("NATRON_GPU_NO_RAY_QUERY", "1");
+    UtilityGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceAuto);
+    render.setRenderMode(kUtilityRenderModeRaster);
+    render.render();
+    EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+
+    const std::string warning = render.textStat(kUtilityStatWarning);
+
+    EXPECT_NE(std::string::npos, warning.find("rendered in Ray mode")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("VK_KHR_ray_query")) << warning;
 }
 
 TEST(NatronUtilityRender, AutoRendersOnTheCpuWhenTheGpuRunsOutOfMemory)

@@ -2084,7 +2084,8 @@ WavefrontGpu::Implementation::recordResolve(Recorder& rec,
  * @brief Fills the batch's camera rays and their hits as RayGen and recordIntersect() would for one sample of
  * every pixel, at the pass's jitter and time: each tile of the batch, at most the device's image limit on a side,
  * is drawn into a visibility buffer and its hits rebuilt from it, every tile in one raster context submitted
- * before the batch's compute context, which then takes the buffers back.
+ * before the batch's compute context, which waits for it on the device. The buffers both read and write are shared
+ * by the graphics and compute families, so no ownership changes hands.
  **/
 bool
 WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
@@ -2132,12 +2133,6 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     }
 
     const int step = static_cast<int>(std::min<std::uint32_t>(side, static_cast<std::uint32_t>(std::numeric_limits<int>::max())));
-    const std::array<std::pair<gpu::GpuBuffer*, VkDeviceSize>, 4> handed = {
-        std::make_pair(&rays, static_cast<VkDeviceSize>(kRayArrays * count * sizeof(float))),
-        std::make_pair(&weights, static_cast<VkDeviceSize>(count * sizeof(float))),
-        std::make_pair(&hitValues, static_cast<VkDeviceSize>(kHitArrays * count * sizeof(float))),
-        std::make_pair(&hitIds, static_cast<VkDeviceSize>(kHitArrays * count * sizeof(std::uint32_t))),
-    };
     const std::atomic<bool>& stop = rec.stop();
     // Every call after a context's abort check has fired fails, not only the one that ran it: a stop that lands
     // between draws and the rebuild must still end the frame as stopped rather than as failed.
@@ -2199,7 +2194,6 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
         for (int tileX = 0; tileX < rect.width; tileX += step) {
             const int tileWidth = std::min(step, rect.width - tileX);
             const int tileHeight = std::min(step, rect.height - tileY);
-            const bool last = tileX + tileWidth >= rect.width && tileY + tileHeight >= rect.height;
             const std::size_t texels = static_cast<std::size_t>(tileWidth) * tileHeight;
 
             if (stop.load(std::memory_order_relaxed)) {
@@ -2273,13 +2267,6 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
             if (gpu::GpuStatus s = ctx->dispatchBindings(rasterHitsKernel, bindings, std::as_bytes(std::span(&params, 1)), { static_cast<std::uint32_t>(texels), 1, 1 }); !s) {
                 return failUnlessStopped("WavefrontGpu could not rebuild the hits of a visibility pass", s);
             }
-            if (last) {
-                for (const auto& [buffer, bytes] : handed) {
-                    if (gpu::GpuStatus s = ctx->releaseToOtherQueue(*buffer, 0, bytes); !s) {
-                        return failUnlessStopped("WavefrontGpu could not hand a visibility pass's hits to its compute queue", s);
-                    }
-                }
-            }
         }
     }
 
@@ -2313,11 +2300,6 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     rec.ctx().hold(pending);
     if (rasterTimestamp != kNoTimestamp) {
         rec.addRasterTimestamp(rasterTimestamp);
-    }
-    for (const auto& [buffer, bytes] : handed) {
-        if (gpu::GpuStatus s = rec.ctx().acquireFromOtherQueue(*buffer, 0, bytes); !s) {
-            return failUnlessStopped("WavefrontGpu could not take a visibility pass's hits on its compute queue", s);
-        }
     }
 
     return true;

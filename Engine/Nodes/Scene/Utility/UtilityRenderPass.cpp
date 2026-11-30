@@ -887,8 +887,9 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                 onCpu = true;
             }
 #endif
+            std::string unavailable;
+
             if (!onCpu) {
-                std::string unavailable;
                 WavefrontGpu* gpu = _renderParam->gpuExecutor(&unavailable);
 
                 if (!gpu) {
@@ -948,7 +949,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 #endif
             }
             if (onCpu) {
-                drawInRay("the frame was rendered on the CPU");
+                drawInRay(unavailable.empty() ? std::string("the frame was rendered on the CPU") : "the frame was rendered on the CPU because " + unavailable);
                 finished = drawSamples(*_renderParam->executor());
             }
             _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));

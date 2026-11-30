@@ -33,9 +33,10 @@ class GpuAccelRecorder;
 // The command buffers come from a pool owned by the registry and private to the creating
 // thread, so a context must be used and destroyed on that thread.
 //
-// Buffers are exclusive to one queue family. A buffer that crosses between a compute context and a raster
-// context in another family is released in the context that last used it with releaseToOtherQueue() and
-// acquired in the next with acquireFromOtherQueue(), the second submitted to wait for the first.
+// GpuBuffer::createDeviceLocal() and createStaging() buffers are shared by every family of the device when the
+// graphics family is not the compute family, so a compute context and a raster context only need the second
+// submitted to wait for the first to pass a buffer between them. Other buffers are exclusive to one family and
+// cross with releaseToOtherQueue() in the context that last used them and acquireFromOtherQueue() in the next.
 class GpuRecordContext {
 public:
     // Without a pool the context cannot hand out scratch buffers; without a pipeline cache it cannot
@@ -125,7 +126,8 @@ public:
 
     // The halves of a queue-family ownership transfer of a buffer range between a compute context and a raster
     // context: the context that used the range last releases it, and the one that uses it next, submitted to
-    // wait for the first, acquires it with the same range. Nothing is recorded when both queues are in one family.
+    // wait for the first, acquires it with the same range. Nothing is recorded when both queues are in one family;
+    // on a buffer shared by both families the pair is only a memory barrier.
     GpuStatus releaseToOtherQueue(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
     GpuStatus acquireFromOtherQueue(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
     ~GpuRecordContext();

@@ -1,22 +1,8 @@
-"""Natron Utility Render Mode and Raster Samples knobs (M514 - Utility Raster Mode).
+"""Checks the Natron Utility Render Mode and Raster Samples knobs: their labels, choices and defaults, that
+Raster Samples is only active in Raster, and that a Raster frame renders, either rasterized or as Ray with the
+Raster fallback warning where the device cannot rasterize, the warning clearing when Ray is chosen again.
 
-Graph: USDRead of a generated stage (a camera facing one coloured card, a distant light and a dome light) into
-USDRenderSettings (Default Renderer Natron Utility) into USDRender, a Write on the USDRender. The knobs are
-found on the settings node by suffix, as the Natron Utility page prefix is derived from the renderer id.
-
-Checks:
-  1. knobs:  Render Mode and Raster Samples exist, are labelled like their script names, Render Mode offers Ray
-             and Raster and defaults to Ray, Raster Samples defaults to 32 with a minimum of 1 and a display
-             maximum of 256.
-  2. ray:    in Ray, Raster Samples is hidden or disabled, and the card renders with no Raster fallback warning.
-  3. raster: in Raster, Raster Samples is visible and enabled, and the card renders. Where the device cannot
-             rasterize (llvmpipe may lack the capability) the frame renders as Ray with the node warning "Render
-             Mode is Raster, but ..."; either outcome passes, a warning without an image does not.
-  4. back:   Ray again renders with the warning gone.
-The settings panel is shot with Raster selected.
-
-Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
-(default build/gui-test-out/). Exit status 0 only if every check passed.
+Run through Tests/gui/run-gui-test.sh; exit status 0 only if every check passed.
 """
 import os
 import sys

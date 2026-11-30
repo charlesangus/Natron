@@ -95,6 +95,7 @@ set(Tests_SOURCES
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
     GeoRender_Test.cpp
+    GeoResample_Test.cpp
     GeoScatter_Test.cpp
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp

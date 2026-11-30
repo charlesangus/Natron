@@ -75,7 +75,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: a detail dict, or a primitive dict uniform over a `path` partition, becomes `customData[<name>]` (`VtDictionary`) on that prim. Varying primitive, point and vertex dicts become JSON string primvars tagged with primvar customData `natron:dict = true`. `USDToGeo` turns tagged primvars and the bridge's customData keys back into dict attributes. Untagged strings stay strings.
   - verify: `GeoUsdConvert_Test`: detail and uniform dicts land in customData, varying ones as tagged JSON primvars; `SceneToGeo_Test`: geo → USD → geo round-trips every dict attribute with equal content hashes.
   - size: M
-- [ ] M362.P1.T4 — Dicts in the Python wrangle
+- [x] M362.P1.T4 — Dicts in the Python wrangle
   - files: `Engine/Nodes/Geometry/GeoPyBuffer.{h,cpp}`, `Engine/Nodes/Geometry/GeoPython.cpp`, `Tests/GeoPython_Test.cpp`
   - approach: dict attributes appear as Python lists of `dict` (lists of lists for arrays), converted on first access and scattered back only when assigned. Assigning a list of dicts to a new name creates a dict attribute. An unconvertible value is a node error with the traceback.
   - verify: `GeoPython_Test`: a script reads a primitive dict, adds a key and writes it back, and the result carries the key; an unwritten dict stays shared; assigning a set reports an error on the node.

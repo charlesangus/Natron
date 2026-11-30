@@ -1,5 +1,5 @@
-"""The 3D view's combined transform handle: its parts, space, pivot, size, persistent, detached
-and MMB-anywhere options, K to key the target's transform knobs, and the handle's own menu.
+"""The 3D view's combined transform handle: its parts, space, pivot, size, persistent and detached
+options, K to key the target's transform knobs, and the handle's own menu.
 
 Graph: USDLight Key (Prim Path /Key, translate 3 1 0) and USDRead(scene-reference.usda) into USDMerge
 Merge, into USDEditTransform Edit (pattern /World/Box, Replace mode), into Viewer1, with the Maya
@@ -408,20 +408,6 @@ try:
         check(edit_undo(), "Edit > Undo is available after K")
         yield settle()
         check(not any(p.getIsAnimated(0) for p in light_knobs), "one Undo removes the keys")
-
-        section("MMB drag anywhere")
-        check(drag_handle(v, TRANSLATE_X, QPointF(40.0, 0.0)), "the X arrow is drawn")
-        yield from wait_scene("the X arrow drag")
-        before = values(light_translate)
-        empty = QPointF(v.width() * 0.1, v.height() * 0.85)
-        drag(v, empty, empty + QPointF(80.0, 0.0), Qt.MiddleButton)
-        yield from wait_scene("the MMB drag")
-        after = values(light_translate)
-        report("NOTE MMB translate %r -> %r" % (before, after))
-        check(changed(after, before) and near(after[1], before[1], 1e-4) and near(after[2], before[2], 1e-4),
-              "an MMB drag in empty space moves the light along X, as the last handle part did")
-        check(LIGHT in guides() and handles() != {},
-              "the MMB drag moves the light as a drag of the arrow itself would, so it stays in view (%r)" % (after,))
 
         section("Persistent and detached")
         persistent = view_action("persistent")

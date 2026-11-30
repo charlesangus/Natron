@@ -888,10 +888,9 @@ public:
     /**
      * @brief Starts dragging handle from the pixel (x, y): later changes are measured against the
      * handles as they are now, and a drag of the selection's widget moves the prims it has now.
-     * Clears any drag preview first. False if the handle is not drawn. An anchored drag applies the
-     * mouse's motion from the handle's own pixel rather than from (x, y).
+     * Clears any drag preview first. False if the handle is not drawn.
      **/
-    bool beginTransformDrag(int handle, double x, double y, int width, int height, bool* busy = nullptr, bool anchored = false);
+    bool beginTransformDrag(int handle, double x, double y, int width, int height, bool* busy = nullptr);
 
     // Whether the drag under way moves the selection, rather than an op's values.
     bool isSelectionTransformDrag() const;
@@ -1763,11 +1762,10 @@ private:
     void refreshComponentHighlight();
 
     /**
-     * @brief Starts dragging the transform handle at pos (widget coordinates), or handle from pos
-     * when it is given, as a middle drag anywhere does. False if none is there, or with busy set if
+     * @brief Starts dragging the transform handle at pos (widget coordinates). False if none is there, or with busy set if
      * an edit holds the stage and it can't tell.
      **/
-    bool beginHandleDrag(const QPoint& pos, bool* busy = nullptr, int handle = -1);
+    bool beginHandleDrag(const QPoint& pos, bool* busy = nullptr);
 
     void dragHandle(const QPoint& pos);
 

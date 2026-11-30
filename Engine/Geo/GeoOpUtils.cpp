@@ -634,7 +634,7 @@ geoEvalAttribCompare(const GeoAttribute& attribute,
                      std::size_t offset,
                      const GeoAttribCompare& compare)
 {
-    if (attribute.isArray() || compare.component < 0 || compare.component >= attribute.tupleSize()) {
+    if (attribute.isArray() || attribute.storage() == eGeoStorageDict || compare.component < 0 || compare.component >= attribute.tupleSize()) {
         return false;
     }
     if (attribute.storage() == eGeoStorageString) {
@@ -860,7 +860,7 @@ geoPromotedDesc(const GeoAttributeDesc& a,
     if (a.isArray != b.isArray) {
         return std::nullopt;
     }
-    if ((a.storage == eGeoStorageString) != (b.storage == eGeoStorageString)) {
+    if ((a.storage == eGeoStorageString) != (b.storage == eGeoStorageString) || (a.storage == eGeoStorageDict) != (b.storage == eGeoStorageDict)) {
         return std::nullopt;
     }
     GeoAttributeDesc out = a;
@@ -868,7 +868,7 @@ geoPromotedDesc(const GeoAttributeDesc& a,
     if (out.typeInfo == eGeoTypeInfoNone) {
         out.typeInfo = b.typeInfo;
     }
-    if (a.storage == eGeoStorageString) {
+    if (a.storage == eGeoStorageString || a.storage == eGeoStorageDict) {
         return out;
     }
     const bool wide = isWideStorage(a.storage) || isWideStorage(b.storage);
@@ -898,6 +898,37 @@ geoCopyAttributeElements(const GeoAttribute& src,
     const int shared = std::min(srcTuple, dstTuple);
     const bool srcString = src.storage() == eGeoStorageString;
     if (srcString != (dst.storage() == eGeoStorageString)) {
+        return;
+    }
+    const bool srcDict = src.storage() == eGeoStorageDict;
+    if (srcDict != (dst.storage() == eGeoStorageDict)) {
+        return;
+    }
+
+    if (srcDict) {
+        if (src.isArray()) {
+            std::vector<GeoDictConstPtr> in;
+            std::vector<GeoDictConstPtr> out;
+            for (std::size_t i = 0; i < n; ++i) {
+                src.getDictArray(srcOffsets[i], in);
+                const std::size_t tuples = in.size() / std::size_t(srcTuple);
+                out.assign(tuples * std::size_t(dstTuple), GeoDict::emptyDict());
+                for (std::size_t t = 0; t < tuples; ++t) {
+                    for (int c = 0; c < shared; ++c) {
+                        out[t * std::size_t(dstTuple) + std::size_t(c)] = in[t * std::size_t(srcTuple) + std::size_t(c)];
+                    }
+                }
+                dst.setDictArray(dstOffsets[i], out);
+            }
+
+            return;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            for (int c = 0; c < shared; ++c) {
+                dst.setDict(dstOffsets[i], src.getDict(srcOffsets[i], c), c);
+            }
+        }
+
         return;
     }
 

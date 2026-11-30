@@ -83,7 +83,7 @@ copyArray(GeoAttribute& destination,
 bool
 geoIsNumeric(const GeoAttribute& attribute)
 {
-    return !attribute.isArray() && (attribute.storage() != eGeoStorageString) && (attribute.tupleSize() <= kMaxTuple);
+    return !attribute.isArray() && (attribute.storage() != eGeoStorageString) && (attribute.storage() != eGeoStorageDict) && (attribute.tupleSize() <= kMaxTuple);
 }
 
 void
@@ -162,8 +162,12 @@ geoCopyElement(GeoAttribute& destination,
             destination.setStringArray(destinationOffset, std::span<const std::string>(values.data(), values.size()));
             break;
         }
-        case eGeoStorageDict:
-            throw std::invalid_argument("geoCopyElement: dict attribute " + source.name());
+        case eGeoStorageDict: {
+            std::vector<GeoDictConstPtr> values;
+            source.getDictArray(sourceOffset, values);
+            destination.setDictArray(destinationOffset, std::span<const GeoDictConstPtr>(values.data(), values.size()));
+            break;
+        }
         }
 
         return;
@@ -172,6 +176,13 @@ geoCopyElement(GeoAttribute& destination,
         // String indices are local to each attribute's table, so the text is what is copied.
         for (int c = 0; c < source.tupleSize(); ++c) {
             destination.setString(destinationOffset, source.getString(sourceOffset, c), c);
+        }
+
+        return;
+    }
+    if (source.storage() == eGeoStorageDict) {
+        for (int c = 0; c < source.tupleSize(); ++c) {
+            destination.setDict(destinationOffset, source.getDict(sourceOffset, c), c);
         }
 
         return;

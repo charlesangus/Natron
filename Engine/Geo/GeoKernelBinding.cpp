@@ -284,7 +284,7 @@ clampInt32(std::int64_t value)
 bool
 isNumericStorage(GeoStorageEnum storage)
 {
-    return storage != eGeoStorageString;
+    return storage != eGeoStorageString && storage != eGeoStorageDict;
 }
 
 double
@@ -420,7 +420,7 @@ descFor(const std::string& name, KernelType type)
 bool
 canRead(const GeoAttribute& a, KernelType type)
 {
-    return a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString);
+    return a.storage() != eGeoStorageDict && a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString);
 }
 
 bool
@@ -435,7 +435,8 @@ canWrite(const GeoAttribute& a, KernelType type)
 std::string
 typeMismatch(const std::string& name, GeoAttribClassEnum cls, const GeoAttribute& a, KernelType type)
 {
-    std::string stored = a.storage() == eGeoStorageString ? "string" : std::to_string(a.tupleSize()) + "-component number";
+    std::string stored = a.storage() == eGeoStorageDict ? "dict" : a.storage() == eGeoStorageString ? "string"
+                                                                                                    : std::to_string(a.tupleSize()) + "-component number";
     if (a.isArray()) {
         stored += " array";
     }
@@ -779,7 +780,7 @@ GeoKernelRun::prepareCall(std::uint32_t instruction, const KernelInstruction& in
         site.detail = input(handle);
         const std::string attribute = constantString(args[1], name);
         site.attribute = site.detail ? site.detail->findAttribute(site.cls, attribute) : nullptr;
-        if (site.attribute && (site.attribute->isArray() || (site.attribute->storage() == eGeoStorageString) != (function.signature.result.base == B::eString))) {
+        if (site.attribute && (site.attribute->isArray() || site.attribute->storage() == eGeoStorageDict || (site.attribute->storage() == eGeoStorageString) != (function.signature.result.base == B::eString))) {
             throw KernelRunError(typeMismatch(attribute, site.cls, *site.attribute, function.signature.result));
         }
         break;

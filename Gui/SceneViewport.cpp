@@ -1347,6 +1347,8 @@ struct SceneViewportRenderer::Implementation {
     int dragHandle = SceneGizmo::kNoHandle;
     SceneGizmo::Frame dragFrame;
     GfVec2d dragPressPixel;
+    // Added to each drag pixel: a drag anchored on its handle starts at the handle's own pixel.
+    GfVec2d dragPixelOffset { 0., 0. };
     // A drag of the selection's widget moves the prims as they were at the press; a drag of an
     // op's handles changes the op's values, the op's result placed by dragOpSpace and each other
     // target's by its own space.
@@ -6278,9 +6280,10 @@ bool
 SceneViewportRenderer::beginTransformDrag(int handle,
                                           double x,
                                           double y,
-                                          int /*width*/,
-                                          int /*height*/,
-                                          bool* busy)
+                                          int width,
+                                          int height,
+                                          bool* busy,
+                                          bool anchored)
 {
     SceneGizmo::Frame frame;
     bool selection = false;
@@ -6328,6 +6331,14 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragSelection = selection;
     _imp->dragFrame = frame;
     _imp->dragPressPixel = GfVec2d(x, y);
+    _imp->dragPixelOffset = GfVec2d(0., 0.);
+    GfVec2d handlePixel;
+    // Measured from a pixel far off the handle, an axis seen at a grazing angle turns a few
+    // pixels into a huge move, so the mouse's motion is applied from the handle's own pixel.
+    if (anchored && SceneGizmo::getHandlePixel(_imp->makeView(width, height), frame, handle, &handlePixel, _imp->getLayout(selection), _imp->handleScale)) {
+        _imp->dragPressPixel = handlePixel;
+        _imp->dragPixelOffset = handlePixel - GfVec2d(x, y);
+    }
     _imp->dragChange = 0.;
     _imp->dragSecond = 0.;
     _imp->dragChanged = false;
@@ -6361,7 +6372,7 @@ SceneViewportRenderer::getTransformDragChange(double x,
         return false;
     }
 
-    return SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, _imp->dragHandle, _imp->dragPressPixel, GfVec2d(x, y), &change->value, &change->second);
+    return SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, _imp->dragHandle, _imp->dragPressPixel, GfVec2d(x, y) + _imp->dragPixelOffset, &change->value, &change->second);
 }
 
 bool
@@ -14401,7 +14412,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
             _imp->lastHandle = handle;
         }
     }
-    if (!_imp->renderer.beginTransformDrag(handle, pixel[0], pixel[1], w, h, busy)) {
+    if (!_imp->renderer.beginTransformDrag(handle, pixel[0], pixel[1], w, h, busy, forcedHandle != SceneGizmo::kNoHandle)) {
         _imp->componentDetail.reset();
 
         return false;

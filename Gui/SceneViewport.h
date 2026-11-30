@@ -882,9 +882,10 @@ public:
     /**
      * @brief Starts dragging handle from the pixel (x, y): later changes are measured against the
      * handles as they are now, and a drag of the selection's widget moves the prims it has now.
-     * Clears any drag preview first. False if the handle is not drawn.
+     * Clears any drag preview first. False if the handle is not drawn. An anchored drag applies the
+     * mouse's motion from the handle's own pixel rather than from (x, y).
      **/
-    bool beginTransformDrag(int handle, double x, double y, int width, int height, bool* busy = nullptr);
+    bool beginTransformDrag(int handle, double x, double y, int width, int height, bool* busy = nullptr, bool anchored = false);
 
     // Whether the drag under way moves the selection, rather than an op's values.
     bool isSelectionTransformDrag() const;

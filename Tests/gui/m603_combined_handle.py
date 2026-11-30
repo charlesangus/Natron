@@ -18,7 +18,7 @@ Checks:
   - + and - change natronSceneTransformHandleScale and the drawn size;
   - K keys Key's translate, rotate, scale and uniform scale at the current frame; one Undo removes
     the keys;
-  - an MMB drag in empty space, after the X arrow, moves the light along X;
+  - an MMB drag in empty space, after the X arrow, moves the light along X as far as a drag of the arrow would, so it stays in view;
   - Persistent keeps the handle on the light while the selection clears;
   - ' detaches: the handle stays where it was while the box is selected;
   - on the box, Insert then a drag of the X arrow moves Edit's pivot and leaves the box in place,
@@ -422,6 +422,8 @@ try:
         report("NOTE MMB translate %r -> %r" % (before, after))
         check(changed(after, before) and near(after[1], before[1], 1e-4) and near(after[2], before[2], 1e-4),
               "an MMB drag in empty space moves the light along X, as the last handle part did")
+        check(LIGHT in guides() and handles() != {},
+              "the MMB drag moves the light as a drag of the arrow itself would, so it stays in view (%r)" % (after,))
 
         section("Persistent and detached")
         persistent = view_action("persistent")
@@ -433,7 +435,7 @@ try:
         click(v, QPoint(2, 2))
         yield settle()
         check(selection() == [], "a click on nothing clears the selection (%r)" % (selection(),))
-        check(handles() != {} and close(origin(), kept), "the persistent handle stays on the light (%r, %r)" % (origin(), kept))
+        check(handles() != {} and close(origin(), kept), "the persistent handle stays on the light (%r, %r, %d handles drawn)" % (origin(), kept, len(handles())))
         persistent.trigger()
         yield settle()
         check(not prop("natronSceneTransformPersistent") and handles() == {}, "Persistent off: no selection, no handle")

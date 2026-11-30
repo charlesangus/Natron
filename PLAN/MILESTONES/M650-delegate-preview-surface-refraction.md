@@ -34,3 +34,4 @@ is unchecked; the user's current host can't run it, so check it on a GPU VM.
 
 ## Decisions
 - 2026-11-30 (user) — UAT approved.
+- 2026-11-30 (user) — Fix the USDRender spec-AOV self-deadlock here (it hung NatronUtilityGoldenTest and USDRenderNodeTest in this PR's CI): hash read before the lock, clearSpecAovs bumps a generation; regression test ALayerQueryUnderADirtyHashCompletes. SceneWorker keeps one thread per worker and coalesces posts (no thread-per-post); thread creation isn't guarded.

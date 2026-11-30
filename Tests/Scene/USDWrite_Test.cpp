@@ -2242,10 +2242,11 @@ TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
         EXPECT_EQ(QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr"),
                   fileNames(dir + QString::fromUtf8("/scene_textures/Box")));
 
-        // The projected cap holds the plate's straight colour and its alpha: the surface reads that alpha as opacity.
+        // The plate's pixels are premultiplied, so the files hold their straight colour with the alpha, which the surface reads as opacity.
+        const double expectedTexel[4] = { plateColour[0] / plateColour[3], plateColour[1] / plateColour[3], plateColour[2] / plateColour[3], plateColour[3] };
         const PXR_NS::GfVec4f front = bakedTexel(tile1001, resolution, resolution * 3 / 4, resolution * 3 / 4);
         for (int c = 0; c < 4; ++c) {
-            EXPECT_NEAR(plateColour[c], front[c], 1e-3f) << "channel " << c;
+            EXPECT_NEAR(expectedTexel[c], front[c], 1e-3f) << "channel " << c;
         }
         // Behind the projector, Outside Black.
         const PXR_NS::GfVec4f back = bakedTexel(tile1002, resolution, resolution / 2, resolution / 2);
@@ -2363,9 +2364,11 @@ TEST_F(USDWriteProjectionTest, BakeGroupingBakesEachMeshOrEachMaterialIntoFilesO
         EXPECT_EQ(QStringList() << QString::fromUtf8("Box") << QString::fromUtf8("Far_Box"), textures.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name));
         EXPECT_EQ(tiles, fileNames(textures.filePath(QString::fromUtf8("Box"))));
         EXPECT_EQ(tiles, fileNames(textures.filePath(QString::fromUtf8("Far_Box"))));
+        // The plate's pixels are premultiplied, so the files hold their straight colour with the alpha.
+        const double expectedTexel[4] = { plateColour[0] / plateColour[3], plateColour[1] / plateColour[3], plateColour[2] / plateColour[3], plateColour[3] };
         const PXR_NS::GfVec4f front = bakedTexel(textures.filePath(QString::fromUtf8("Box/proj.1001.exr")), resolution, resolution * 3 / 4, resolution * 3 / 4);
         for (int c = 0; c < 4; ++c) {
-            EXPECT_NEAR(plateColour[c], front[c], 1e-3f) << "channel " << c;
+            EXPECT_NEAR(expectedTexel[c], front[c], 1e-3f) << "channel " << c;
         }
         const PXR_NS::GfVec4f hidden = bakedTexel(textures.filePath(QString::fromUtf8("Far_Box/proj.1001.exr")), resolution, resolution * 3 / 4, resolution * 3 / 4);
         EXPECT_NEAR(0.f, hidden[0], 1e-5f);

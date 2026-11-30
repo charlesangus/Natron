@@ -64,6 +64,7 @@
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 
 #include <OpenImageIO/imageio.h>
@@ -1473,6 +1474,24 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         if (!over || (shown == purposes.end())) {
                             ok = false;
                             break;
+                        }
+                        // A collection binding of the material, on the mesh or an ancestor, wins over the mesh's direct
+                        // binding however it is bound, so the mesh leaves those collections for the one it is bound to now.
+                        for (const PXR_NS::TfToken& purpose : shown->second) {
+                            for (PXR_NS::UsdPrim holder = prim; holder && !holder.IsPseudoRoot(); holder = holder.GetParent()) {
+                                for (const PXR_NS::UsdRelationship& rel : PXR_NS::UsdShadeMaterialBindingAPI(holder).GetCollectionBindingRels(purpose)) {
+                                    const PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding collectionBinding(rel);
+                                    if (!collectionBinding.IsValid() || (collectionBinding.GetMaterialPath() != materialPath)) {
+                                        continue;
+                                    }
+                                    const PXR_NS::UsdCollectionAPI collection = collectionBinding.GetCollection();
+                                    if (collection.ComputeMembershipQuery().IsPathIncluded(prim.GetPath())) {
+                                        const PXR_NS::UsdPrim collectionOwner = out->OverridePrim(collection.GetCollectionPath().GetPrimPath());
+                                        ok = ok && collectionOwner
+                                            && PXR_NS::UsdCollectionAPI(collectionOwner, collection.GetName()).CreateExcludesRel().AddTarget(prim.GetPath());
+                                    }
+                                }
+                            }
                         }
                         const PXR_NS::UsdShadeMaterialBindingAPI binding = PXR_NS::UsdShadeMaterialBindingAPI::Apply(over);
                         for (const PXR_NS::TfToken& purpose : shown->second) {

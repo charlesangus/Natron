@@ -216,6 +216,7 @@ public:
         _caption = caption.isEmpty() ? QString() : metrics.elidedText(caption, Qt::ElideRight, std::max(0., rect.width()));
         setData(kPortItemDataName, _text);
         setData(kPortItemDataFont, _font.toString());
+        setData(kPortItemDataTitleColor, _node->getTitleTextColor().name());
         setToolTip(caption.isEmpty() ? title : (title + QLatin1Char('\n') + caption));
         update();
     }
@@ -246,13 +247,12 @@ PortNodeTitle::paint(QPainter* painter,
     if ((graph && (graph->isDoingNavigatorRender() || graph->isLowDetail())) || (paintedTextHeight(painter, _font) < kTextMinPixelHeight)) {
         return;
     }
-    NodeGraphTextItem* label = _node->getNameItem();
     painter->save();
     painter->setClipRect(_rect, Qt::IntersectClip);
     const double rowHeight = PortListLayout::rowHeight();
     const QRectF nameRect(_rect.left(), _rect.top(), _rect.width(), _caption.isEmpty() ? _rect.height() : (_rect.height() - rowHeight));
     painter->setFont(_font);
-    painter->setPen(label ? label->defaultTextColor() : portTextColor());
+    painter->setPen(_node->getTitleTextColor());
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, _text);
     if (!_caption.isEmpty()) {
         painter->setPen(NodeGui::missingPluginOutline().color());
@@ -701,9 +701,15 @@ PortNodeGui::getLabelHeight() const
 }
 
 double
+PortNodeGui::getLabelGap() const
+{
+    return (_label && _hasLabel) ? _label->document()->documentMargin() : 0.;
+}
+
+double
 PortNodeGui::getRowsTop() const
 {
-    return getHeaderHeight() + getLabelHeight();
+    return getHeaderHeight() + getLabelHeight() + getLabelGap();
 }
 
 void
@@ -736,6 +742,7 @@ PortNodeGui::refreshLabel()
     _hasLabel = !plain.isEmpty();
     _label->setVisible(_hasLabel);
     _label->setData(kPortItemDataName, plain);
+    _label->setData(kPortItemDataLabelGap, getLabelGap());
     NodePtr node = getNode();
     _label->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
 }
@@ -748,7 +755,7 @@ PortNodeGui::layoutLabel(double width) const
     }
     _label->setTextWidth(std::max(0., width - 2 * textPadding()));
 
-    return _label->boundingRect().height();
+    return _label->boundingRect().height() + getLabelGap();
 }
 
 bool

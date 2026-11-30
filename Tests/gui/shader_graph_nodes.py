@@ -28,7 +28,8 @@ Then, on the BSDF:
 
 Port items carry their side, port name and node's fully qualified name in data() keys 0, 1 and 2.
 The title, label and body carry QFont.toString() of their text's font in key 4; the body carries
-its fill colour and the label section's in keys 5 and 6.
+its fill colour and the label section's in keys 5 and 6; the title carries its text colour in key 7
+and the label the gap below its section in key 8.
 Scene items are read through the graph's scene() and are never walked up with parentItem().
 """
 import json
@@ -315,13 +316,20 @@ try:
             check(w == bare_w, "the label does not widen the node (%r -> %r)" % (bare_w, w))
             line = QFontMetricsF(QApplication.font()).lineSpacing()
             check(r.height() > 2 * line, "the long label wraps onto more than one line (height %.1f, line %.1f)" % (r.height(), line))
+            gap = float(label.data(8) or 0)
+            check(gap > 0, "the label reports a gap below its section (got %r)" % label.data(8))
+            check(port_top is not None and abs((port_top - r.bottom()) - gap) < 1.0,
+                  "the first port sits the label's gap %.1f under the label section (label bottom %.1f, port top %r)"
+                  % (gap, r.bottom(), port_top))
             ys = input_port_ys(graph, bsdf_name)
             moved = [b - a for a, b in zip(bare_ys, ys)]
-            check(len(ys) == len(bare_ys) and all(abs(d - r.height()) < 0.5 for d in moved),
-                  "the ports move down by the label's height %.1f (moved %r)" % (r.height(), moved))
-            check(abs((h - bare_h) - r.height()) <= 1.0,
-                  "the node grows by the label's height (%r -> %r, label %.1f)" % (bare_h, h, r.height()))
+            check(len(ys) == len(bare_ys) and all(abs(d - (r.height() + gap)) < 0.5 for d in moved),
+                  "the ports move down by the label's height %.1f plus its gap %.1f (moved %r)" % (r.height(), gap, moved))
+            check(abs((h - bare_h) - (r.height() + gap)) <= 1.0,
+                  "the node grows by the label's height plus its gap (%r -> %r, label %.1f, gap %.1f)" % (bare_h, h, r.height(), gap))
         check_fonts(graph, bsdf_name, "plain label")
+        plain_title_color = titles[0].data(7)
+        check(bool(plain_title_color), "the title reports its text colour (got %r)" % plain_title_color)
         bodies = items_of(graph, "body", bsdf_name)
         if check(len(bodies) == 1, "the BSDF has one body item"):
             body_fill, label_fill = bodies[0].data(5), bodies[0].data(6)
@@ -336,6 +344,8 @@ try:
         if check(len(styled) == 1, "a label with a font tag shows one label item"):
             check(styled[0].data(1) == NODE_LABEL, "the styled label holds the label's text (got %r)" % styled[0].data(1))
         check_fonts(graph, bsdf_name, "styled label")
+        check(titles[0].data(7) == plain_title_color,
+              "a label's font colour does not change the title's colour (%r -> %r)" % (plain_title_color, titles[0].data(7)))
         yield ("sleep", SETTLE_MS)
         gt.shot("shader_graph_nodes_label_styled.png")
         label_knob.setValue("")

@@ -74,6 +74,10 @@ class PortItem;
 // On the body: the name of its fill colour, then of the label section's fill.
 #define kPortItemDataBodyFill 5
 #define kPortItemDataLabelFill 6
+// On the title: the name of the colour its text is drawn in.
+#define kPortItemDataTitleColor 7
+// On the label: the gap below its section, equal to the margin between its last line and the section's lower edge.
+#define kPortItemDataLabelGap 8
 
 enum PortHighlightEnum {
     ePortHighlightNone,
@@ -122,6 +126,15 @@ public:
         return _headerColor;
     }
 
+    /**
+     * @brief The title's text colour: it contrasts with the header, whatever font colour the
+     * node's label asks for.
+     **/
+    QColor getTitleTextColor() const
+    {
+        return contrastingLabelTextColor(_headerColor);
+    }
+
     const std::vector<PortNodeRow>& getInputRows() const
     {
         return _inputs;
@@ -144,7 +157,7 @@ public:
     // The node's name as the header shows it, before eliding.
     QString getTitleText() const;
 
-    // The hidden name item, whose colour the header's title takes.
+    // The hidden name item.
     using NodeGui::getNameItem;
 
     // The one font every text on the node is drawn in: the application's, as a regular node's
@@ -162,7 +175,11 @@ public:
     // The height of the label wrapped to the node's width, 0 when the label is empty.
     double getLabelHeight() const;
 
-    // How far under the body's top the port rows start: below the header and the label.
+    // The empty band between the label section and the port rows: the label's own bottom
+    // margin, 0 when the label is empty.
+    double getLabelGap() const;
+
+    // How far under the body's top the port rows start: below the header, the label and its gap.
     double getRowsTop() const;
 
     // How far inside the body's sides the port centres sit.

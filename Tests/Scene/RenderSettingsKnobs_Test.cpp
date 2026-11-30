@@ -367,6 +367,7 @@ TEST_F(RenderSettingsKnobsTest, NamesAndLabels)
     EXPECT_EQ(std::string("Enable OIDN"), RenderSettingsKnobs::labelFromScriptName("moonrayEnableOIDN", "moonray"));
     EXPECT_EQ(std::string("BSDF Samples"), RenderSettingsKnobs::labelFromScriptName("moonrayBsdfSamples", "moonray"));
     EXPECT_EQ(std::string("Cycles Settings"), RenderSettingsKnobs::labelFromScriptName("cyclesSettings", ""));
+    EXPECT_EQ(std::string("Deep Z Tolerance"), RenderSettingsKnobs::labelFromScriptName("moonrayDeepZTolerance", "moonray"));
 }
 
 // Every supported type gets a knob of its kind holding the declared default, labelled from its

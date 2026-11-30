@@ -831,7 +831,10 @@ RenderSettingsKnobs::labelFromScriptName(const std::string& scriptName,
         const bool upper = std::isupper((unsigned char)c);
         const bool digit = std::isdigit((unsigned char)c);
         const char prev = (i > 0) ? name[i - 1] : '\0';
-        const bool startsWord = words.empty() || (upper && !std::isupper((unsigned char)prev)) || (digit && !std::isdigit((unsigned char)prev)) || (!digit && std::isdigit((unsigned char)prev));
+        const bool nextLower = (i + 1 < name.size()) && std::islower((unsigned char)name[i + 1]);
+        // A one-letter word before a capitalised one, as Z in deepZTolerance; longer capital runs are acronyms.
+        const bool afterLetterWord = upper && std::isupper((unsigned char)prev) && nextLower && ((i < 2) || !std::isupper((unsigned char)name[i - 2]));
+        const bool startsWord = words.empty() || (upper && !std::isupper((unsigned char)prev)) || afterLetterWord || (digit && !std::isdigit((unsigned char)prev)) || (!digit && std::isdigit((unsigned char)prev));
         if (startsWord) {
             words.push_back(std::string());
         }

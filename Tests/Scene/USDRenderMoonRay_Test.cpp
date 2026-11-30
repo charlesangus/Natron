@@ -921,6 +921,7 @@ moonRayScriptNames()
         { "enableOIDN", "moonrayEnableOIDN" },
         { "denoiseAlbedoGuiding", "moonrayDenoiseAlbedoGuiding" },
         { "denoiseNormalGuiding", "moonrayDenoiseNormalGuiding" },
+        { "moonray:sceneVariable:deep_z_tolerance", "moonrayDeepZTolerance" },
         { "enableMotionBlur", "moonrayEnableMotionBlur" },
         { "disableLighting", "moonrayDisableLighting" },
         { "doubleSided", "moonrayDoubleSided" },
@@ -962,6 +963,7 @@ moonRayLayout()
         { "moonrayDepth", "moonray", true, { "moonrayMaxDepth", "moonrayMaxDiffuseDepth", "moonrayMaxGlossyDepth", "moonrayMaxMirrorDepth", "moonrayMaxVolumeDepth" } },
         { "moonrayFiltering", "moonray", true, { "moonrayPixelFilter", "moonrayPixelFilterWidth" } },
         { "moonrayDenoise", "moonray", true, { "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding", "moonrayDenoiseNormalGuiding" } },
+        { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance" } },
         { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayDoubleSided", "moonrayDecodeNormals", "moonrayPrune" } },
         { "moonrayPrune", "moonraySceneToggles", false, { "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume", "moonrayPruneWrapDeform", "moonrayPruneCurveDeform" } },
         { "moonraySubdivision", "moonray", false, { "moonraySubdivisionSurfaces", "moonrayMeshResolution", "moonrayAdaptiveError", "moonrayDicingCamera" } },
@@ -1225,6 +1227,7 @@ TEST_F(USDRenderMoonRayTest, CuratedKnobsReachTheDelegate)
     }
     // Every engine is given it, so it is not sent.
     EXPECT_EQ(0u, sent.count("forcePolygon"));
+    EXPECT_EQ(1u, std::count(nudged.begin(), nudged.end(), std::string("moonray:sceneVariable:deep_z_tolerance")));
     EXPECT_EQ(PXR_NS::VtValue(true), moonRayReported(node, "forcePolygon"));
 
     KnobBool* enableDenoise = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, denoise).get());
@@ -1237,6 +1240,86 @@ TEST_F(USDRenderMoonRayTest, CuratedKnobsReachTheDelegate)
     (void)renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), allPlanes(), &planes, &error, false);
     EXPECT_EQ(PXR_NS::VtValue(true), moonRayReported(node, denoise)) << error;
     EXPECT_EQ(PXR_NS::VtValue(true), moonRayReported(node, "enableOIDN")) << error;
+}
+
+namespace {
+// The value of variable in the SceneVariables block of the RDLA text at path; NaN if it is not there.
+double
+rdlaSceneVariable(const std::string& path,
+                  const std::string& variable)
+{
+    std::ifstream file(path);
+    std::string line;
+    bool inSceneVariables = false;
+    const std::string key = "[\"" + variable + "\"]";
+
+    while (std::getline(file, line)) {
+        if (line.compare(0, 14, "SceneVariables") == 0) {
+            inSceneVariables = true;
+        } else if (inSceneVariables && (line.compare(0, 1, "}") == 0)) {
+            break;
+        } else if (inSceneVariables) {
+            const std::size_t at = line.find(key);
+            const std::size_t equals = (at == std::string::npos) ? at : line.find('=', at);
+            if (equals != std::string::npos) {
+                return std::strtod(line.c_str() + equals + 1, nullptr);
+            }
+        }
+    }
+
+    return std::nan("");
+}
+} // anon namespace
+
+// Deep Z Tolerance reaches MoonRay's scene variables, as the scene MoonRay writes to rdlOutput
+// shows: its default, below MoonRay's own, without being sent, and an edited value once sent.
+TEST_F(USDRenderMoonRayTest, DeepZToleranceReachesTheSceneVariables)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>());
+    NodePtr node = createGraph();
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = moonRaySettingsOf(node);
+    ASSERT_NE(settings, nullptr);
+    const std::string key = "moonray:sceneVariable:deep_z_tolerance";
+    KnobDouble* tolerance = dynamic_cast<KnobDouble*>(settings->knob(kMoonRayRendererId, key).get());
+    ASSERT_NE(tolerance, nullptr);
+    EXPECT_EQ(std::string("moonrayDeepZTolerance"), tolerance->getName());
+    EXPECT_EQ(std::string("Deep Z Tolerance"), tolerance->getLabel());
+    const double natronDefault = tolerance->getDefaultValue(0);
+    EXPECT_NEAR(0.1, natronDefault, 1e-6);
+    EXPECT_LT(natronDefault, 2.0);
+    KnobString* rdlOutput = dynamic_cast<KnobString*>(settings->knob(kMoonRayRendererId, "rdlOutput").get());
+    ASSERT_NE(rdlOutput, nullptr);
+    KnobInt* samples = dynamic_cast<KnobInt*>(settings->knob(kMoonRayRendererId, MoonRaySettings::samplesKey()).get());
+    ASSERT_NE(samples, nullptr);
+    samples->setValue(2);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+
+    // MoonRay writes the file only when the path changes, so each render names a new one.
+    const std::string atDefault = tmp.path().toStdString() + "/deep-z-tolerance-default.rdla";
+    rdlOutput->setValue(atDefault);
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderAll(node, &planes, true));
+    EXPECT_EQ(0u, settings->values(kMoonRayRendererId).count(key));
+    EXPECT_EQ(PXR_NS::VtValue(0.1f), moonRayReported(node, key));
+    ASSERT_TRUE(QFileInfo::exists(QString::fromStdString(atDefault))) << atDefault;
+    EXPECT_NEAR(natronDefault, rdlaSceneVariable(atDefault, "deep_z_tolerance"), 1e-6) << atDefault;
+
+    tolerance->setValue(0.5);
+    const std::string edited = tmp.path().toStdString() + "/deep-z-tolerance-edited.rdla";
+    rdlOutput->setValue(edited);
+    planes.clear();
+    ASSERT_TRUE(renderAll(node, &planes, true));
+    RenderSettingsKnobs::Values sent = settings->values(kMoonRayRendererId);
+    ASSERT_EQ(1u, sent.count(key));
+    EXPECT_EQ(sent[key], moonRayReported(node, key));
+    ASSERT_TRUE(QFileInfo::exists(QString::fromStdString(edited))) << edited;
+    EXPECT_NEAR(0.5, rdlaSceneVariable(edited, "deep_z_tolerance"), 1e-6) << edited;
+    rdlOutput->setValue(std::string());
 }
 
 // Every setting MoonRay declares, but those Natron sets itself, is reached by a knob of the

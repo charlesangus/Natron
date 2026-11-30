@@ -11,6 +11,7 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
 ## Scope
 
 **In:**
+- Traced spot meshes where the stretched-stop kernel disagrees with the traced spot (user, 2026-11-30).
 - LensTrace's bokeh-table baking (`LensTable::build/kernel/lookup/tracePoint`, field maps), ported engine-free onto M462 - Shared Optics Library's prescriptions and tracer. Every database lens works, including the 9 built-ins (Double-Gauss, 22mm wide, 250mm tele, fisheye, Cooke triplet, Tessar, Sonnar, Petzval, Planar) in its Classic Designs group, plus `.zmx` and pbrt/Kolb `.dat` files.
 - The iris drawn by M465 - Aperture Model, so grating, scratches, dust and an aperture image shape the bokeh; with those at 0 the kernel is bit-identical to today's polygon iris.
 - A live bokeh preview of the selected lens in M463 - Bundled Lens Database's browser.
@@ -108,17 +109,37 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
   - verify: `Tests/Native/BokehKernel_Test.cpp` cases: all extras at 0 is bit-identical to the existing kernels; dust strength 1 changes the kernel and keeps its sum at 1 within 1e-6.
   - size: M
 
+## Phase 292.7: Traced spot meshes
+
+Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
+
+- [ ] M292.P7.T1 — Bake stop-to-sensor spot meshes with a per-entry agreement
+  - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Tests/Native/LensTrace_Test.cpp`
+  - approach: in `entry()`, resample the entry's already-traced rays (stop coords `sx,sy` → landing `hx,hy`, `LensTable.cpp:90-100`, front grid 56) onto a regular 25×25 stop mesh in mm relative to the chief ray (map each front-grid quad to its stop quad, invert bilinearly; no new traces); keep blocked vertices (rims stay the clip discs' job). `TracedKernel::agreement` = area IoU at 64² of the affine outline vs the mesh footprint; keep the mesh only where agreement < 0.95; `meshBytes()`. `lookup()` fills `KernelLookup::mesh` (inline float buffer, no allocation) and `useMesh` when any of the 4 neighbours has a mesh (affine neighbours become their affine mesh), otherwise today's fields untouched; interpolate meshes through focus; `cancelled` polling unchanged.
+  - verify: a test-only mesh support splat vs `tracePoint(…, 400)` binned at the same resolution: IoU ≥ 0.9 for dgauss50 f/2 at (u, ρ) = (0.5, 1), (0.3, 0.95) off-table and (0.02, 0.9) between the entries either side of focus; petzval100 f/8 keeps no mesh; a cancelled build returns null.
+  - size: L
+- [ ] M292.P7.T2 — Rasterise mesh spots in fromTraced
+  - files: `Engine/Nodes/Filter/BokehKernel.{h,cpp}`, `Tests/Native/BokehKernel_Test.cpp`
+  - approach: when `lens.useMesh`, splat mesh sub-quads (≥ 2 per output pixel) into the kernel, weighted by iris transmission at s (polygon or M465 mask), the feathered clip discs and its stop area; folds sum. `BokehTracedParams::radiusAtInfinityX/Y` (px) gives the mm→px scale (the thin-lens radius → 0 at focus). Character lerps towards the ideal mesh; the half-pixel single tap is decided from the mesh extent; then stacked extras, normalise and `quantised()` as today.
+  - verify: without `useMesh`, bit-identical to existing kernels; character 0 equals the procedural kernel exactly; dgauss50 f/2 corner at u = 0.5 differs from the affine kernel and its support IoU vs the binned `tracePoint` is ≥ 0.9; sum 1 within 1e-6.
+  - size: L
+- [ ] M292.P7.T3 — Accuracy sweep and cost record
+  - files: `Tests/Native/LensTrace_Test.cpp`
+  - approach: every Classic Designs lens at f/2 (clamped to its widest stop) and f/8, ρ ∈ {0, 0.5, 0.9, 1}, u ∈ {−1, −0.1, 0.02, 0.1, 0.5}, lensColour on: compare the lookup's spot with the brute-force fan (`tracePoint` 400, binned) — support IoU and density L1; log build time with and without meshes and `meshBytes()`; record them and the 0.95 threshold in `## Decisions`.
+  - verify: IoU ≥ 0.9 and L1 ≤ 0.15 everywhere the fan is non-empty; numbers recorded.
+  - size: M
+
 ## Phase 292.3: Lens menu on ZDefocus and Defocus (CPU)
 
 - [ ] M292.P3.T1 — ZDefocus Lens knobs and traced kernels (CPU)
   - files: `Engine/Nodes/Filter/ZDefocus.h`, `Engine/Nodes/Filter/ZDefocus.cpp`
-  - approach: Add M463's shared lens knobs (`lensModel`, `lens`, `lensFile`, `glassVendor`, `abbeOffset`, `useAspheric`) plus `lensCharacter`, `lensColour` and `clampToLens` to the Bokeh tab, with labels from their script names. With a traced lens, disable M133's procedural catEye, swirl, CA and spherical knobs. Per slice × cell × channel, compute u from the slice's signed CoC divided by the CoC at infinity, and ρ from the cell centre. Fetch the kernel through `LensTableCache`, then `BokehKernel::fromTraced`. Apply `clampToLens`. A lens error sets a node error and passes the input through.
+  - approach: Add M463's shared lens knobs (`lensModel`, `lens`, `lensFile`, `glassVendor`, `abbeOffset`, `useAspheric`) plus `lensCharacter`, `lensColour` and `clampToLens` to the Bokeh tab, with labels from their script names. With a traced lens, disable M133's procedural catEye, swirl, CA and spherical knobs. Per slice × cell × channel, compute u from the slice's signed CoC divided by the CoC at infinity, and ρ from the cell centre. Fetch the kernel through `LensTableCache`, then `BokehKernel::fromTraced` (set `radiusAtInfinityX/Y` from the slice's CoC at infinity). Apply `clampToLens`. A lens error sets a node error and passes the input through.
   - verify: `Tests/Native/NativeZDefocus_Test.cpp` cases: Procedural is bit-identical to the existing goldens; Double-Gauss renders differ between centre and corner cells; a bad lens file gives a persistent node error and identity output.
   - size: L
 
 - [ ] M292.P3.T2 — Defocus Lens knobs and traced kernels (CPU)
   - files: `Engine/Nodes/Filter/Defocus.h`, `Engine/Nodes/Filter/Defocus.cpp`
-  - approach: Add the same lens knobs to the Bokeh tab, and `focusSide` (Behind/In Front) and `relativeDefocus` (default 1). The table parameters come from the Lens tab knobs that M292.P3.T3 adds; until that task lands, use 50 mm, f/2.8, 36 mm film back and 5 m focus as constants. u = ±relativeDefocus, and the radius comes from `size`. Use M133's cell grid for ρ, with kernels cached per cell and channel.
+  - approach: Add the same lens knobs to the Bokeh tab, and `focusSide` (Behind/In Front) and `relativeDefocus` (default 1). The table parameters come from the Lens tab knobs that M292.P3.T3 adds; until that task lands, use 50 mm, f/2.8, 36 mm film back and 5 m focus as constants. u = ±relativeDefocus, and the radius comes from `size` (with `radiusAtInfinity` = size ÷ relativeDefocus). Use M133's cell grid for ρ, with kernels cached per cell and channel.
   - verify: `Tests/Native/NativeDefocus_Test.cpp` cases: Procedural is bit-identical to the goldens; Behind and In Front give different kernels for a Petzval lens; a corner cell shows a cat-eye.
   - size: M
 
@@ -130,7 +151,7 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
 
 - [ ] M292.P3.T4 — Measure and remove cell seams
   - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Engine/Nodes/Filter/LensAberration.{h,cpp}` (the cell grid), `Tests/Native/NativeZDefocus_Test.cpp`
-  - approach: Render a dense grid of point highlights at constant depth through Petzval (strong field variation) twice: on the 32 px cell grid and on a 4 px grid as the reference. If any point's kernel energy differs from the reference by more than 2% (L1 over its footprint), blend each pixel's kernel between its four nearest cells with bilinear weights. Blend the gathered results, not the kernels, so run tables stay per cell. Keep the cost under 2× the unblended gather. Record the measured seam error, and whether blending was needed, in `## Decisions`.
+  - approach: Render a dense grid of point highlights at constant depth through Petzval and through dgauss50 at f/2 near focus (mesh entries) (strong field variation) twice: on the 32 px cell grid and on a 4 px grid as the reference. If any point's kernel energy differs from the reference by more than 2% (L1 over its footprint), blend each pixel's kernel between its four nearest cells with bilinear weights. Blend the gathered results, not the kernels, so run tables stay per cell. Keep the cost under 2× the unblended gather. Record the measured seam error, and whether blending was needed, in `## Decisions`.
   - verify: the new test passes the 2% bound against the 4 px reference; Procedural mode is bit-identical to the goldens.
   - size: L
 
@@ -194,7 +215,7 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
   - verify: on the GPU host the median bake is ≤ 30 ms and the render holds ≥ 10 fps. Record both numbers and the CPU fallback's numbers in `## Decisions`.
   - size: M
 
-**Verification gate:** the full build and `ctest` pass, with GPU parity on RADV. With Lens Model = Procedural, the existing M131/M133 goldens are unchanged. The lens control audit has no MISSING rows. The cell-seam test passes, and the focus-rack timing meets ≤ 30 ms per bake and ≥ 10 fps at 2K on the GPU host, with its numbers recorded. The GUI check passes and its screenshots are shared with the user, who OKs them before sign-off. An AppImage built with `package.sh` is handed over for UAT.
+**Verification gate:** the full build and `ctest` pass, with GPU parity on RADV. With Lens Model = Procedural, the existing M131/M133 goldens are unchanged. The lens control audit has no MISSING rows. The cell-seam test passes, the P7.T3 sweep meets IoU ≥ 0.9, and the focus-rack timing meets ≤ 30 ms per bake and ≥ 10 fps at 2K on the GPU host, with its numbers recorded. The GUI check passes and its screenshots are shared with the user, who OKs them before sign-off. An AppImage built with `package.sh` is handed over for UAT.
 
 ## Decisions
 
@@ -216,3 +237,4 @@ Deps: M131 - Native Defocus Family, M133 - ZDefocus Lens Aberrations (`BokehKern
 - 2026-11-29 (PM) — P1.T1 in 1355ca6444: LensTrace in namespace Natron::LensTrace on Engine/Optics; Trace gains a vignettedBy rim mask. The outline-agreement test uses petzval100 at f/8, u=0.8 (0.96 on axis and corner) instead of dgauss50 wide open (0.85 / 0.01): near focus in the corner field curvature and astigmatism break the stretched-stop kernel model, and the original source gives the same kernels, so it is the model, not the port. Cat-eye rim cuts are no longer asserted by a test; P2 must add one with a lens that vignettes. Attribution of the ported source stays in the header (GPLv3; sources recorded).
 - 2026-11-30 (user) — Model the near-focus wide-open corner case properly (per-point traced spot shapes where the stretched-stop kernel fails), not approximate it; a new phase is being planned.
 - 2026-11-30 (PM) — Phase 292.2 done (unbuilt; host harness 31 BokehKernel + 12 LensTrace tests pass): `fromTraced` takes a BokehTracedParams (field direction, side of focus); LensTableCache (16 LRU, byte-exact keys, single-flight builds, failures cached, cancels not); the iris keeps today's shape and is multiplied by the aperture model's grating, scratches and dust (its own polygon would jump the kernel as soon as a strength is above 0, so Size, Roundness, Softness, Image and parallax are left out); LensAberration's run cache key now includes aperture settings. Cat-eye tests use dgauss50 f/2 (petzval100 never clips). To check in P3: coma shift vs centroid re-centre between cells; ring profile against the iris rather than the clipped outline; dgauss50's red/blue map scale differs a lot near focus on axis (0.14 vs 3.45 at u=1) — real axial colour or a LensTable bug.
+- 2026-11-30 (planner) — Near-focus wide-open corners: Phase 292.7 adds per-entry stop-to-sensor spot meshes (25×25, resampled from rays already traced), used where the affine kernel's agreement with the traced spot is < 0.95 (hybrid; no knob). Estimated +≤2.7 MB per table if every entry kept a mesh; build +<10%. Later-task additions: P5.T3 also bakes the meshes on the GPU (one thread per (u, ρ, channel, stop vertex), Newton ray-aiming; vertices within 1e-3 of the kernel radius, identical mesh flags); P6.T2 adds a dgauss50 f/2 corner near-focus golden; P6.T4 records the mesh-path kernel time separately. Risks: 56² front grid may be coarse in the corner (trace more rays only where agreement is low), interpolation through the focus gap (add entries at u = ±0.04 if needed), hybrid boundary not bit-exact (P3.T4 seam test absorbs it).

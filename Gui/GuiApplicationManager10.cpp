@@ -77,6 +77,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiGLRequirements.h"
 #include "Gui/HydraGLContextQt.h"
 #include "Gui/KnobGuiFactory.h"
+#include "Gui/NodeCreationTrace.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
@@ -244,6 +245,13 @@ public:
         }
 #  endif
 #endif
+    }
+
+    bool notify(QObject* receiver, QEvent* e) OVERRIDE
+    {
+        NodeCreationTrace::EventScope trace(receiver, e);
+
+        return QApplication::notify(receiver, e);
     }
 
 protected:
@@ -1032,6 +1040,12 @@ GuiApplicationManager::populateShortcuts()
                 registerKeybind(kShortcutGroupViewer3D, b.actionID, b.description, b.modifiers, b.key);
             }
         }
+        for (const SceneGraphBulkKeyBinding& b : getSceneGraphBulkKeyBindings()) {
+            registerKeybind(kShortcutGroupViewer3D, b.actionID, b.description, Qt::NoModifier, Qt::Key(0));
+        }
+        for (const SceneGraphBulkKeyBinding& b : getSceneGraphFoldKeyBindings()) {
+            registerKeybind(kShortcutGroupViewer3D, b.actionID, b.description, Qt::NoModifier, Qt::Key(0));
+        }
     }
 
     ///Player
@@ -1280,11 +1294,16 @@ GuiApplicationManager::releaseSceneViewEngines(bool keptOnly)
             if (!view) {
                 continue;
             }
-            // Other delegates hold host memory, not the GPU's, but the Storm engine kept behind
-            // one does.
-            const bool storm = RenderDelegates::isStorm(view->getRenderer().getActiveRendererId());
+            const std::string renderer = view->getRenderer().getActiveRendererId();
+            // The delegates other than Storm and Natron Utility hold host memory, not the GPU's, but
+            // the Storm engine kept behind one does.
+            const bool storm = RenderDelegates::isStorm(renderer);
             if ((!storm || !keptOnly) && (storm || view->getRenderer().hasEngine())) {
                 view->releaseEngine();
+            }
+            if (!keptOnly && (renderer == kRenderDelegateUtilityId)) {
+                // Its engine gives its GPU memory back on its own worker; the hand-off lives in this view's context.
+                view->releaseDeviceUpload();
             }
         }
     }

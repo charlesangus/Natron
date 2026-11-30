@@ -29,6 +29,7 @@ for finding where the time goes. Everything runs in the `natron-dev` container a
 | `reformat_filter_bench.sh`, `reformat_filter_bench.py` | CPU cost of a 4x Reformat downscale with Cubic and Lanczos 3, a main AppImage against a branch AppImage. |
 | `classify.py` | Prints a boundedness verdict (CPU, bandwidth, IO, RAM, host overhead) per result record. |
 | `bezier_keying_bench.py` | Keys Roto Beziers at 1..K frames in NatronRenderer and prints the keying time per K, the median per-edit cost and the log-log slope against K. |
+| `geo_scale.py` | Times GeoTransform, GeoEdit, GeoDelete, GeoToUSD, `geoEncodePattern` and `geoExpandPoints` on a 10M-point grid with the bench-only `DISABLED_GeoBenchTest` suite (`Tests/GeoBench_Test.cpp`) of two `Tests` binaries, and prints median time and peak RSS per stage, before against after. |
 
 Topologies: `chain` (N Grades in series), `mixed` (Grade/Blur/Transform/ColorCorrect in series),
 `wide` (sources merged by a balanced tree), `comp` (seeded random DAG with fan-out and merges).
@@ -152,12 +153,9 @@ records with the same `settings`, and records without the field count as empty.
 To compare runs made under different settings, pass `--pair-settings BEFORE_SETTINGS AFTER_SETTINGS`:
 rows of the first file whose `settings` equal the first value pair with rows of the second file whose
 `settings` equal the second, and `default` selects rows with empty `settings`. For example
-`compare.py --pair-settings renderSchedulerMode=0 renderSchedulerMode=1 legacy.jsonl taskgraph.jsonl`
-prints the Task graph / Legacy ratios.
+`compare.py --pair-settings default someKnob=1 before.jsonl after.jsonl`
+prints the ratios of the second file's rows to the first's.
 
-`BENCH_SETTINGS=renderSchedulerMode=0|1` selects the render scheduler: 1 (Task graph) is the
-default when unset, 0 selects Legacy pull. A run with empty `settings` therefore measures the
-Task graph scheduler.
 
 With `BENCH_RANGE` > 0 the record carries `range_frames`, `range_wall_s`, `range_cpu_s` and
 `range_parallelism` (`range_cpu_s / range_wall_s`, null without a range). `compare.py` prints the
@@ -199,7 +197,7 @@ while 20-frame runs throttle. Compare only runs of equal length that started fro
 ## GPU region bench
 
 `tools/bench/gpu_region_bench.sh <Natron.AppImage> [out-dir]` (default `build/bench/gpu-region`) runs each
-case with `NATRON_GPU=off` and `NATRON_GPU=auto` under `NATRON_RENDER_SCHEDULER=taskgraph` and
+case with `NATRON_GPU=off` and `NATRON_GPU=auto` with
 `NATRON_RENDER_PROFILE`, interleaved, the order flipping each round (`BENCH_ROUNDS`, default 3). Nothing is
 warmed up: pipeline compile, host import and pinning, pool warm-up and first-frame placement are part of
 every number. Kinds (`BENCH_KINDS`, run in this order):
@@ -354,8 +352,7 @@ edited node (`grade` or `hsv`), viewer zoom (`fit` or `100`), edited node's pane
 `NATRON_GPU` (`off` or `auto`) and the auto-proxy preference (`off` or `on`). Each run builds the Canon
 fixture -> RawPrepare -> RawTemperature -> RawHighlights -> RawDemosaic -> RawInputColor -> edited node
 -> Viewer, makes a few untimed edits, then changes one knob of the edited node `BENCH_EDITS` times
-(default 20). It needs the render profile, so it sets `NATRON_RENDER_PROFILE` and
-`NATRON_RENDER_SCHEDULER=taskgraph`.
+(default 20). It needs the render profile, so it sets `NATRON_RENDER_PROFILE`.
 
 `<out-dir>/edit_latency.jsonl` gets one line per edit: `latency_ms` (knob set to the profile file
 being written with the first completed viewer frame; the file's modification time, so a few
@@ -465,6 +462,69 @@ numbers. `Tests/BezierEditScaling_Test.cpp` prints the same single-shape figures
 directly, without the Python binding's overhead, and fails a release build when keying stops
 scaling linearly with the keyframe count.
 
+## Roto render throughput
+
+`roto_render_bench.py` times one Roto scenario per NatronRenderer run: Read (a looping checkerboard
+plate) -> Grade -> Roto or RotoPaint -> Write. Shape scenarios build N closed 24-point Beziers
+through the Python roto API, still or keyed on every frame, with a feather of 0 or more pixels.
+Stroke scenarios load a RotoPaint project of solid brush strokes. Frames 1..`BENCH_FRAMES` render one
+at a time, then the last frame renders again unchanged, after one item's colour changes and after
+the Grade's multiply changes. Each run appends one JSON line: `frame_cold_s` (frame 1),
+`frame_wall_med_s` and `frame_p95_s` (frames 2 on), `rerender_s`, `edit_color_s`, `edit_grade_s`,
+`build_s` and `rss_before_mb`, keyed by `topo` (`roto_<node>_<shapes|strokes>_<still|keyed>_f<feather>`),
+`n`, `res` and `settings`, so `compare.py` diffs two result files and prints the roto fields too.
+
+`roto_render_bench.sh` runs the matrix against an AppImage (`--appimage-extract-and-run`, no
+`LD_LIBRARY_PATH`, `xvfb-run` when there is no display). It writes the plates first, then runs
+every node x count x feather x motion x resolution, then the stroke projects it finds. Every run has
+`NATRON_CACHE_DISK_TIER=off`: the disk tier persists across processes (at the `diskTierLocation`
+setting, which `NATRON_DISK_CACHE_PATH` does not move), so a scenario would otherwise reuse the
+outputs of an identical scene run before it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BENCH_ROTO_NODES` | `roto rotopaint` | node kinds of the shape scenarios |
+| `BENCH_ROTO_COUNTS` | `1 30 100 300` | shape counts |
+| `BENCH_ROTO_FEATHERS` | `0 20` | feather distances in pixels |
+| `BENCH_ROTO_MOTIONS` | `still keyed` | still shapes, or a keyframe on every frame |
+| `BENCH_ROTO_RES` | `2k uhd` | 2K_DCP (2048x1080) and UHD_4K (3840x2160) |
+| `BENCH_ROTO_STROKES` | `50 300` | stroke projects to render; empty for none |
+| `BENCH_FRAMES` | `12` | frames per scenario |
+| `BENCH_THREADS` | unset | `--setting noRenderThreads=N`, recorded as `settings` |
+| `BENCH_LABEL` | empty | free text in every record |
+| `BENCH_ROTO_PROFILE` | `0` | `1` writes `NATRON_ROTO_RENDER_PROFILE` per scenario to `<out>/profile/` |
+| `BENCH_PLATES_DIR`, `BENCH_ROTO_STROKES_DIR` | `build/bench/fixtures` | plates and stroke projects |
+
+The single-run variables (`BENCH_ROTO_NODE`, `BENCH_ROTO_SOURCE`, `BENCH_N`, `BENCH_RES`,
+`BENCH_ROTO_FEATHER`, `BENCH_ROTO_MOTION`, `BENCH_ROTO_PLATES_ONLY`, ...) are in the script's header.
+
+```
+# The stroke projects, once per machine: 50 and 300 strokes at 2K and UHD.
+GUI_TEST_TIMEOUT=3600 Tests/gui/run-gui-test.sh tools/bench/gui/make_roto_strokes.py build/release/Natron.AppImage
+
+tools/bench/roto_render_bench.sh main.AppImage build/bench/roto-render/main
+tools/bench/roto_render_bench.sh branch.AppImage build/bench/roto-render/branch
+tools/bench/compare.py build/bench/roto-render/main/results.jsonl build/bench/roto-render/branch/results.jsonl
+```
+
+`make_roto_strokes.py` paints the strokes through synthetic pen events on the viewer, as
+`gui/roto_bench.py` does, since the Python API cannot create strokes. It sets every stroke's life
+time to All and saves `roto_strokes_<count>_<2k|uhd>.ntp`, which holds no images; an existing project
+is kept, so every machine renders the same strokes once it has them.
+
+### Per-stage profile
+
+With `NATRON_ROTO_RENDER_PROFILE=<path>` set, Natron and NatronRenderer append one JSON line per
+mask render and per RotoPaint render to the file. A mask line has `kind` `mask`, the node and item
+script names, `type` (`bezier` or `stroke`), `time`, `mipmap`, `hit` (cache hit), `pixels`,
+`total_ms`, `other_ms` and `<stage>_ms` / `<stage>_calls` for `cache_lookup`, `allocate`, `polygon`,
+`feather_setup`, `fill`, `feather` and `conversion`. A `rotopaint` line has the node, `time`,
+`mipmap`, `items`, `pixels` (the RoI area) and the stages `setup` (curves by render order, the
+tree nodes and the bottom merge) and `tree` (the merge tree render). Stage times are exclusive: a
+stage nested in another counts only in the inner one, and `other_ms` is the rest of the total. The
+masks a RotoPaint render draws on its own thread also count in its `tree_ms`. Unset, the timers cost
+one branch each.
+
 ## Heavy scene fixtures
 
 `heavy_scene_make.py` generates the two scenes the scene-viewer budgets run against, under
@@ -519,7 +579,7 @@ the viewer connection) and `to_first_frame` (from the connection to that frame).
 Loads count as over when nothing is pending or composing, every posted draw change is presented, no
 reveal runs, and the loaded layer count, load edits, prims added and posted changes have held still for
 `BENCH_SETTLE_S` (2 s). `load_all`, `reveal_load_all`, the scenarios that start from a settled scene and
-the workflow's Full + Load block and reopen wait for that, bounded by the scenario limit, and keep the
+the workflow's Load + Draw block and reopen wait for that, bounded by the scenario limit, and keep the
 counts before and after and the wait in a `*_settle` field; the time judged ends where the still window
 began.
 
@@ -661,7 +721,7 @@ M481 - Viewer Polygon Budgets lands.
 ### End-to-end budget run
 
 `workflow` chains what a user does on one scene in one process: `open`, a twirl into a payload,
-Full on one asset, Full + Load on a block, a pattern node (a USDEditTransform with a `primPattern`,
+Geometry on one asset, Load + Draw on a block, a pattern node (a USDEditTransform with a `primPattern`,
 `BENCH_PATTERN` or the branch's descendants) inserted below USDRead and viewed, a switch to that node
 with the Scene Graph panel following the selection, a prim selected in the inspector, a project save,
 and a reset and reopen of the saved project. Each step has its own `ms`, `stall_ms`, `stall_at`, `stalls_over_budget`, `started_at` and `ended_at` (the

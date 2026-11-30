@@ -126,6 +126,7 @@
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 #include "Serialization/NodeSerialization.h"
@@ -5032,8 +5033,9 @@ Node::initializeKnobs(bool loadingSerialization)
     assert( QThread::currentThread() == qApp->thread() );
     assert(!_imp->knobsInitialized);
 
-    ///For groups, declare the plugin knobs after the node knobs because we want to use the Node page
-    bool effectIsGroup = getPluginID() == PLUGINID_NATRON_GROUP;
+    /// For groups, declare the plugin knobs after the node knobs because we want to use the Node page
+    // A network builder is a NodeGroup too: its initializeKnobs() adds to the Node page.
+    bool effectIsGroup = getPluginID() == PLUGINID_NATRON_GROUP || dynamic_cast<NetworkBuilder*>(_imp->effect.get());
 
     if (!effectIsGroup) {
         //Initialize plug-in knobs

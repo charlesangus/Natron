@@ -35,6 +35,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -78,7 +79,9 @@ setSceneKnobValue(const KnobDoublePtr& knob,
                   double value)
 {
     if (animated) {
-        knob->setValueAtTime(frame, value, ViewSpec::all(), dimension, eValueChangedReasonNatronGuiEdited, nullptr);
+        // setValueAtTime writes the key it adds through this pointer unchecked.
+        KeyFrame key;
+        knob->setValueAtTime(frame, value, ViewSpec::all(), dimension, eValueChangedReasonNatronGuiEdited, &key);
     } else {
         knob->setValue(value, ViewSpec::all(), dimension, eValueChangedReasonNatronGuiEdited, nullptr);
     }
@@ -313,6 +316,19 @@ makeTransformEdits(const TransformKnobs& knobs,
             edits->push_back(makeSceneKnobEdit(knobs.scale, d, frame, values.scale[d]));
         }
     }
+    if (changedValue(base.uniformScale, values.uniformScale)) {
+        edits->push_back(makeSceneKnobEdit(knobs.uniformScale, 0, frame, values.uniformScale));
+    }
+}
+
+// The world delta of prim, one of drag's prims.
+GfMatrix4d
+getPrimDelta(const SceneTransformDrag& drag,
+             const SceneTransformPrim* prim)
+{
+    const std::size_t i = prim - drag.prims.data();
+
+    return (i < drag.primDeltas.size()) ? SceneTransformWidget::loadMatrix(drag.primDeltas[i].data()) : SceneTransformWidget::loadMatrix(drag.delta);
 }
 
 const SceneTransformOp*
@@ -330,12 +346,14 @@ findOp(const SceneTransformPrim& prim,
 
 /**
  * @brief The edits of node's transform knobs that move the result of its op, which space places
- * in the world, by the world delta: op' = op * space * delta * space^-1.
+ * in the world, by the world delta: op' = op * space * delta * space^-1. uniformScale, the part of
+ * delta that is a centre-box drag, goes to the uniform scale knob.
  **/
 bool
 makeOpEdits(const NodePtr& node,
             const GfMatrix4d& space,
             const GfMatrix4d& delta,
+            double uniformScale,
             double frame,
             std::vector<SceneKnobEdit>* edits)
 {
@@ -345,8 +363,11 @@ makeOpEdits(const NodePtr& node,
         return false;
     }
     const TransformValues base = readTransformValues(knobs, frame);
+    // Decomposed about the scaled uniform scale, the three scales keep what they were.
+    TransformValues scaled = base;
+    scaled.uniformScale *= uniformScale;
     TransformValues values;
-    if (!decomposeTransform(base.compose() * space * delta * space.GetInverse(), base, &values)) {
+    if (!decomposeTransform(base.compose() * space * delta * space.GetInverse(), scaled, &values)) {
         return false;
     }
     makeTransformEdits(knobs, frame, base, values, edits);
@@ -385,18 +406,18 @@ joinPaths(const std::vector<std::string>& paths)
 
 /**
  * @brief The edits of an existing USDEditTransform for prims, the current one last. Its one
- * transform applies to every prim it matches, so the delta is taken in the space of the last
- * prim's op; a prim it does not match yet gets the op appended last, in the prim's own frame.
+ * transform applies to every prim it matches, in each prim's own frame, so the last prim's
+ * delta is taken in the space of its op; a prim it does not match yet gets the op appended last, in the prim's own frame.
  * Prims the pattern misses are added to it.
  **/
 bool
 editExistingNode(const NodePtr& node,
                  const std::vector<const SceneTransformPrim*>& prims,
-                 const GfMatrix4d& delta,
-                 double frame,
+                 const SceneTransformDrag& drag,
                  UndoHistory* history,
                  const QString& text)
 {
+    const double frame = drag.frame;
     USDEditTransform* edit = toEditTransform(node);
 
     if (!edit || prims.empty()) {
@@ -421,7 +442,7 @@ editExistingNode(const NodePtr& node,
         }
     }
     std::vector<SceneKnobEdit> edits;
-    if (!makeOpEdits(node, space, delta, frame, &edits)) {
+    if (!makeOpEdits(node, space, getPrimDelta(drag, reference ? reference : prims.back()), drag.uniformScale, frame, &edits)) {
         return false;
     }
     std::vector<SceneStringEdit> strings;
@@ -445,15 +466,15 @@ editExistingNode(const NodePtr& node,
 
 /**
  * @brief Inserts a USDEditTransform after viewed, its pattern naming prims (the current one
- * last), set to move them by delta: its op goes last in each prim's op order, so in the last
+ * last), set to move them by drag: its op goes last in each prim's op order, so in the last
  * prim's frame W it is W * delta * W^-1, about the widget's pivot.
  **/
 NodePtr
 createEditNode(const NodePtr& viewed,
                const std::vector<const SceneTransformPrim*>& prims,
-               const GfMatrix4d& delta,
-               const GfVec3d& pivotWorld)
+               const SceneTransformDrag& drag)
 {
+    const GfVec3d pivotWorld(drag.pivot[0], drag.pivot[1], drag.pivot[2]);
     AppInstancePtr app = viewed ? viewed->getApp() : AppInstancePtr();
 
     if (!app || prims.empty()) {
@@ -463,8 +484,9 @@ createEditNode(const NodePtr& viewed,
     const GfMatrix4d worldInverse = world.GetInverse();
     TransformValues base;
     base.pivot = worldInverse.Transform(pivotWorld);
+    base.uniformScale = drag.uniformScale;
     TransformValues values;
-    if (!decomposeTransform(world * delta * worldInverse, base, &values)) {
+    if (!decomposeTransform(world * getPrimDelta(drag, prims.back()) * worldInverse, base, &values)) {
         return NodePtr();
     }
     std::vector<std::string> paths;
@@ -483,6 +505,7 @@ createEditNode(const NodePtr& viewed,
     args.addParamDefaultValueN<double>(kSceneParamTranslate, std::vector<double> { values.translate[0], values.translate[1], values.translate[2] });
     args.addParamDefaultValueN<double>(kSceneParamRotate, std::vector<double> { values.rotate[0], values.rotate[1], values.rotate[2] });
     args.addParamDefaultValueN<double>(kSceneParamScale, std::vector<double> { values.scale[0], values.scale[1], values.scale[2] });
+    args.addParamDefaultValue<double>(kSceneParamUniformScale, values.uniformScale);
     args.addParamDefaultValueN<double>(kUSDEditTransformParamPivot, std::vector<double> { base.pivot[0], base.pivot[1], base.pivot[2] });
     NodePtr node = app->createNode(args);
     if (!node) {
@@ -658,8 +681,6 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     const SceneEvaluationContext evaluation = _context.evaluationContext ? _context.evaluationContext() : SceneEvaluationContext();
     UndoHistory* history = _context.undoHistory ? _context.undoHistory() : nullptr;
     const Settings::Viewer3DTransformTargetEnum policy = appPTR->getCurrentSettings()->getViewer3DTransformTarget();
-    const GfMatrix4d delta = SceneTransformWidget::loadMatrix(drag.delta);
-    const GfVec3d pivot(drag.pivot[0], drag.pivot[1], drag.pivot[2]);
     const QString text = QObject::tr("Move %1").arg(QString::fromStdString(drag.prims.back().path));
 
     if (history) {
@@ -690,7 +711,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
             }
             const SceneTransformOp* op = owner ? findOp(*prim, getOwnerOpName(owner)) : nullptr;
             std::vector<SceneKnobEdit> edits;
-            if (op && makeOpEdits(owner, SceneTransformWidget::loadMatrix(op->space), delta, drag.frame, &edits)) {
+            if (op && makeOpEdits(owner, SceneTransformWidget::loadMatrix(op->space), getPrimDelta(drag, prim), drag.uniformScale, drag.frame, &edits)) {
                 applySceneKnobEdits(owner, drag.frame, edits, history, text);
                 written = written || !edits.empty();
             } else {
@@ -698,7 +719,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
             }
         }
         for (const std::pair<NodePtr, std::vector<const SceneTransformPrim*>>& group : replacing) {
-            if (editExistingNode(group.first, group.second, delta, drag.frame, history, text)) {
+            if (editExistingNode(group.first, group.second, drag, history, text)) {
                 written = true;
             }
         }
@@ -716,7 +737,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
                     rest.push_back(prim);
                 }
             }
-            if (!targeted.empty() && editExistingNode(open, targeted, delta, drag.frame, history, text)) {
+            if (!targeted.empty() && editExistingNode(open, targeted, drag, history, text)) {
                 written = true;
             }
         } else {
@@ -727,7 +748,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     case Settings::eViewer3DTransformTargetOpenEdit: {
         NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
         if (toEditTransform(open)) {
-            written = editExistingNode(open, rest, delta, drag.frame, history, text);
+            written = editExistingNode(open, rest, drag, history, text);
             rest.clear();
         }
         break;
@@ -741,7 +762,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
                 selected.insert(prim->path);
             }
             if (selected == std::set<std::string>(matched.begin(), matched.end())) {
-                written = editExistingNode(viewed, rest, delta, drag.frame, history, text);
+                written = editExistingNode(viewed, rest, drag, history, text);
                 rest.clear();
             }
         }
@@ -749,7 +770,7 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
     }
     }
 
-    if (!rest.empty() && createEditNode(viewed, rest, delta, pivot)) {
+    if (!rest.empty() && createEditNode(viewed, rest, drag)) {
         written = true;
     }
     if (history) {
@@ -758,5 +779,233 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
 
     return written;
 } // SceneTransformPolicyTarget::commit
+
+std::vector<SceneTransformPolicyTarget::Placer>
+SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
+{
+    std::vector<Placer> placers;
+    NodePtr viewed = _context.viewedNode ? _context.viewedNode() : NodePtr();
+
+    if (!viewed) {
+        return placers;
+    }
+    const SceneEvaluationContext evaluation = _context.evaluationContext ? _context.evaluationContext() : SceneEvaluationContext();
+    const Settings::Viewer3DTransformTargetEnum policy = appPTR->getCurrentSettings()->getViewer3DTransformTarget();
+    NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
+    if (!toEditTransform(open)) {
+        open.reset();
+    }
+    // A USDEditTransform names the op it authors on each prim it matches.
+    const auto editOpName = [](const NodePtr& node, const std::string& path, std::string* opName) {
+        std::vector<std::string> matched, opNames;
+        toEditTransform(node)->getMatchedPrims(&matched, &opNames);
+        const std::vector<std::string>::const_iterator it = std::find(matched.begin(), matched.end(), path);
+        if (it == matched.end()) {
+            return false;
+        }
+        *opName = opNames[it - matched.begin()];
+
+        return true;
+    };
+
+    // commit() reuses the viewed USDEditTransform only for exactly the prims it matches, and
+    // otherwise inserts a new one, which has nothing to key yet.
+    bool reusesViewed = false;
+    if ((policy == Settings::eViewer3DTransformTargetAlwaysEdit) && toEditTransform(viewed)) {
+        std::vector<std::string> matched, opNames;
+        toEditTransform(viewed)->getMatchedPrims(&matched, &opNames);
+        std::set<std::string> selected;
+        for (const SceneTransformPrim& prim : drag.prims) {
+            selected.insert(prim.path);
+        }
+        reusesViewed = (selected == std::set<std::string>(matched.begin(), matched.end()));
+    }
+
+    for (const SceneTransformPrim& prim : drag.prims) {
+        Placer placer;
+        placer.primPath = prim.path;
+        switch (policy) {
+        case Settings::eViewer3DTransformTargetOwner: {
+            NodePtr owner = findSceneTransformOwner(viewed, prim.path, evaluation);
+            if (toEditTransform(owner)) {
+                if (editOpName(owner, prim.path, &placer.opName)) {
+                    placer.node = owner;
+                }
+            } else if (owner && findOp(prim, getOwnerOpName(owner))) {
+                placer.node = owner;
+                placer.opName = getOwnerOpName(owner);
+            } else if (open && editOpName(open, prim.path, &placer.opName)) {
+                placer.node = open;
+            }
+            break;
+        }
+        case Settings::eViewer3DTransformTargetOpenEdit:
+            // commit() writes the open node for every prim, adding those it misses to its pattern.
+            if (open) {
+                placer.node = open;
+                editOpName(open, prim.path, &placer.opName);
+            }
+            break;
+        case Settings::eViewer3DTransformTargetAlwaysEdit:
+            if (reusesViewed && editOpName(viewed, prim.path, &placer.opName)) {
+                placer.node = viewed;
+            }
+            break;
+        }
+        const SceneTransformOp* op = placer.node ? findOp(prim, placer.opName) : nullptr;
+        if (op) {
+            std::copy(op->space, op->space + 16, placer.space);
+            placer.hasSpace = true;
+        }
+        placers.push_back(placer);
+    }
+
+    return placers;
+} // SceneTransformPolicyTarget::resolvePlacers
+
+std::vector<SceneTransformPolicyTarget::Placer>
+SceneTransformPolicyTarget::findPlacers(const SceneTransformDrag& drag) const
+{
+    std::vector<Placer> placers;
+
+    for (const Placer& placer : resolvePlacers(drag)) {
+        if (!placer.node) {
+            continue;
+        }
+        // A node placing several prims is written once, for the last of them: the current prim.
+        std::size_t i = 0;
+        while ((i < placers.size()) && (placers[i].node != placer.node)) {
+            ++i;
+        }
+        if (i == placers.size()) {
+            placers.push_back(placer);
+        } else if (placer.hasSpace || !placers[i].hasSpace) {
+            placers[i] = placer;
+        }
+    }
+
+    return placers;
+} // SceneTransformPolicyTarget::findPlacers
+
+NodePtr
+SceneTransformPolicyTarget::findPivotOwner(const SceneTransformDrag& drag,
+                                           bool* hasKnob,
+                                           double knobPivot[3]) const
+{
+    *hasKnob = false;
+    const std::vector<Placer> placers = resolvePlacers(drag);
+    if (placers.empty()) {
+        return NodePtr();
+    }
+    const Placer& placer = placers.back();
+    if (!placer.node) {
+        return _context.viewedNode ? _context.viewedNode() : NodePtr();
+    }
+    TransformKnobs knobs;
+    if (placer.hasSpace && getTransformKnobs(placer.node, &knobs) && knobs.pivot) {
+        const TransformValues values = readTransformValues(knobs, drag.frame);
+        // The inverse of commitPivot(): the op takes its pivot p to matrix(p), which its space
+        // places in the world.
+        const GfVec3d world = SceneTransformWidget::loadMatrix(placer.space).Transform(values.compose().Transform(values.pivot));
+        for (int i = 0; i < 3; ++i) {
+            knobPivot[i] = world[i];
+        }
+        *hasKnob = true;
+    }
+
+    return placer.node;
+}
+
+bool
+SceneTransformPolicyTarget::commitPivot(const SceneTransformDrag& drag)
+{
+    UndoHistory* history = _context.undoHistory ? _context.undoHistory() : nullptr;
+    const GfVec3d pivotWorld(drag.pivot[0], drag.pivot[1], drag.pivot[2]);
+    const QString text = drag.prims.empty() ? QString() : QObject::tr("Move Pivot of %1").arg(QString::fromStdString(drag.prims.back().path));
+    bool written = false;
+
+    if (history) {
+        history->openStep(text);
+    }
+    for (const Placer& placer : findPlacers(drag)) {
+        TransformKnobs knobs;
+        if (!placer.hasSpace || !getTransformKnobs(placer.node, &knobs) || !knobs.pivot) {
+            continue;
+        }
+        const TransformValues base = readTransformValues(knobs, drag.frame);
+        const GfMatrix4d matrix = base.compose();
+        // The op takes its pivot p to p + translate = matrix(p), which its space places in the
+        // world; the new p is the one matrix takes to where the pivot was moved.
+        const GfVec3d pivot = matrix.GetInverse().Transform(SceneTransformWidget::loadMatrix(placer.space).GetInverse().Transform(pivotWorld));
+        TransformValues moved = base;
+        moved.pivot = pivot;
+        TransformValues values;
+        if (!decomposeTransform(matrix, moved, &values)) {
+            continue;
+        }
+        std::vector<SceneKnobEdit> edits;
+        for (int d = 0; d < 3; ++d) {
+            if (changedValue(base.translate[d], values.translate[d])) {
+                edits.push_back(makeSceneKnobEdit(knobs.translate, d, drag.frame, values.translate[d]));
+            }
+            if (changedValue(base.pivot[d], pivot[d])) {
+                edits.push_back(makeSceneKnobEdit(knobs.pivot, d, drag.frame, pivot[d]));
+            }
+        }
+        if (!edits.empty()) {
+            applySceneKnobEdits(placer.node, drag.frame, edits, history, text);
+            written = true;
+        }
+    }
+    if (history) {
+        history->closeStep();
+    }
+
+    return written;
+} // SceneTransformPolicyTarget::commitPivot
+
+bool
+SceneTransformPolicyTarget::keyTransforms(const SceneTransformDrag& drag)
+{
+    UndoHistory* history = _context.undoHistory ? _context.undoHistory() : nullptr;
+    const QString text = drag.prims.empty() ? QString() : QObject::tr("Key Transform of %1").arg(QString::fromStdString(drag.prims.back().path));
+    bool found = false;
+
+    if (history) {
+        history->openStep(text);
+    }
+    for (const Placer& placer : findPlacers(drag)) {
+        TransformKnobs knobs;
+        if (!getTransformKnobs(placer.node, &knobs)) {
+            continue;
+        }
+        std::vector<SceneKnobEdit> edits;
+        for (const KnobDoublePtr& knob : { knobs.translate, knobs.rotate, knobs.scale, knobs.uniformScale }) {
+            // Public on the knob interface only.
+            const KnobIPtr base = knob;
+            if (!base->canAnimate() || !base->isAnimationEnabled()) {
+                continue;
+            }
+            for (int d = 0; d < knob->getDimension(); ++d) {
+                // Written as animated, so the write keys the value it already has; the undo then
+                // removes a key that was not there before.
+                SceneKnobEdit edit = makeSceneKnobEdit(knob, d, drag.frame, knob->getValueAtTime(drag.frame, d));
+                edit.animated = true;
+                edit.hadKey = knob->isAnimated(d) && (knob->getKeyFrameIndex(ViewSpec::current(), d, drag.frame) >= 0);
+                edits.push_back(edit);
+            }
+        }
+        if (edits.empty()) {
+            continue;
+        }
+        found = true;
+        applySceneKnobEdits(placer.node, drag.frame, edits, history, text);
+    }
+    if (history) {
+        history->closeStep();
+    }
+
+    return found;
+} // SceneTransformPolicyTarget::keyTransforms
 
 NATRON_NAMESPACE_EXIT

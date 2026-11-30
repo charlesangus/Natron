@@ -29,6 +29,7 @@
 #include <QButtonGroup>
 #include <QCoreApplication>
 #include <QFrame>
+#include <QMenu>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -85,6 +86,9 @@ SceneToolBar::SceneToolBar(QWidget* parent)
           tr("Rotate: draws the rotate handle on the selection.") },
         { "sceneToolScale", "lucide/expand.svg", kShortcutIDActionViewer3DScaleTool,
           tr("Scale: draws the scale handle on the selection.") },
+        { "sceneToolTransform", "natron/transform-combined.svg", kShortcutIDActionViewer3DTransformTool,
+          tr("Transform: draws move arrows and planes, rotate rings and scale boxes together on the selection. "
+             "Its right-click menu holds the handle's options.") },
     };
     for (const auto& tool : tools) {
         QToolButton* button = SceneBar::makeIconButton(this, tool.name, tool.icon, true);
@@ -112,6 +116,39 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         refreshTools();
     });
     layout->addWidget(_nodeHandle, 0, Qt::AlignHCenter);
+
+    // The menus show the view's own actions, so they agree with its context menu.
+    const struct
+    {
+        const char* name;
+        const char* icon;
+        QString tip;
+        bool space;
+    } menus[] = {
+        { "sceneToolSpace", "natron/transform-space.svg", tr("Space: whether the handles point along the world's axes, "
+                                                             "the current prim's or its parent's."),
+          true },
+        { "sceneToolPivot", "lucide/locate-fixed.svg", tr("Pivot: where the handles sit: the centre of the selection, "
+                                                          "the current prim's origin, or a pivot moved in pivot mode."),
+          false },
+    };
+    for (const auto& entry : menus) {
+        QToolButton* button = SceneBar::makeIconButton(this, entry.name, entry.icon, false);
+        button->setToolTip(entry.tip);
+        QMenu* menu = new QMenu(button);
+        menu->setObjectName(QString::fromUtf8(entry.name) + QString::fromUtf8("Menu"));
+        button->setMenu(menu);
+        button->setPopupMode(QToolButton::InstantPopup);
+        const bool space = entry.space;
+        QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, space]() {
+            menu->clear();
+            if (_viewport) {
+                menu->addActions(space ? _viewport->getTransformSpaceActions() : _viewport->getTransformPivotActions());
+            }
+        });
+        _menuButtons.push_back(button);
+        layout->addWidget(button, 0, Qt::AlignHCenter);
+    }
 
     layout->addWidget(SceneBar::makeSeparator(this, true));
 
@@ -177,6 +214,9 @@ SceneToolBar::setActive(bool shown,
 {
     _shown = shown;
     for (QToolButton* button : _toolButtons) {
+        button->setEnabled(shown && _viewport);
+    }
+    for (QToolButton* button : _menuButtons) {
         button->setEnabled(shown && _viewport);
     }
     for (QAbstractButton* button : _pickModes->buttons()) {

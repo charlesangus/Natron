@@ -43,8 +43,8 @@ NATRON_NAMESPACE_ENTER
 class SceneViewport;
 
 /**
- * @brief The 3D view's left bar: the transform tools, the node handle tool, then the geometry pick
- * modes. The node handle tool shows the handle the node being edited offers
+ * @brief The 3D view's left bar: the transform tools, the node handle tool, the transform space
+ * and pivot menus, then the geometry pick modes. The node handle tool shows the handle the node being edited offers
  * (NodeViewerContext::registerHandleTool()), and is disabled while there is none. The hidden
  * snapSlot widget holds the place of a tool still to come.
  **/
@@ -77,6 +77,8 @@ private:
     // In the order of the view's transform tool actions.
     std::vector<QToolButton*> _toolButtons;
     QToolButton* _nodeHandle = nullptr;
+    // The Space and Pivot menu buttons.
+    std::vector<QToolButton*> _menuButtons;
     // What _nodeHandle's tooltip says, to set it only when it changes.
     QString _nodeHandleTip;
     QButtonGroup* _pickModes;

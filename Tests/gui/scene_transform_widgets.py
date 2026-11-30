@@ -16,7 +16,7 @@ Checks:
   - E then a drag on the X box scales along X only;
   - D switches the frame to the box's own axes, turned 30 degrees about Y, and a drag of the X arrow
     then moves along that axis;
-  - Y cycles translate, rotate, scale; Q and Esc return to select;
+  - Y cycles translate, rotate, scale, transform; Q and Esc return to select;
   - the context menu's Transform submenu lists the tools with their keys.
 
 Screenshots: scene-transform-{translate,rotate,scale,local}.png (full window) and a _viewer.png crop
@@ -286,10 +286,10 @@ try:
 
         # Cycling and the select tool.
         cycled = []
-        for _ in range(3):
+        for _ in range(4):
             key(v, Qt.Key_Y)
             cycled.append(tool())
-        check(cycled == ["rotate", "scale", "translate"], "Y cycles the tools from translate (got %r)" % (cycled,))
+        check(cycled == ["rotate", "scale", "transform", "translate"], "Y cycles the tools from translate (got %r)" % (cycled,))
         key(v, Qt.Key_Q)
         check(tool() == "select", "Q picks the select tool (got %r)" % (tool(),))
         key(v, Qt.Key_T)

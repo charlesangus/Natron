@@ -79,3 +79,4 @@ A standalone Write-like node whose main job is baking a scene's bound look, per 
 ## Decisions
 
 - 2026-11-29 (PM, consultant) — Elaborated from the stub after M53 and M234 landed on feature/f11-texture-painting. Reference: a texture-baker ROP's UV attribute, resolution, per-channel files and island expansion; its renderer features are Out, so this is not a port.
+- 2026-11-29 (user) — AO and tangent-space normal maps are In now (not a stub); high-to-low trace transfer stays Out unless asked. Projection bakes do not test occlusion (match the live look). Output is EXR half only. Open: whether USDWrite bakes projections onto UV'd meshes automatically or behind a knob (explained to the user, awaiting answer).

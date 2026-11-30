@@ -188,10 +188,14 @@ bool
 OcclusionScene::build(const PXR_NS::UsdStageRefPtr& stage,
                       const std::vector<PXR_NS::SdfPath>& meshes,
                       PXR_NS::UsdTimeCode time,
+                      MaterialBake::OcclusionScopeEnum scope,
                       const std::function<bool()>& cancelled,
                       std::string* error)
 {
-    std::vector<PXR_NS::SdfPath> paths = SceneRaster::drawnMeshes(stage, std::vector<PXR_NS::SdfPath>(), time);
+    std::vector<PXR_NS::SdfPath> paths;
+    if (scope != MaterialBake::eOcclusionScopeSelf) {
+        paths = SceneRaster::drawnMeshes(stage, std::vector<PXR_NS::SdfPath>(), time);
+    }
     for (const PXR_NS::SdfPath& mesh : meshes) {
         if (std::find(paths.begin(), paths.end(), mesh) == paths.end()) {
             paths.push_back(mesh);

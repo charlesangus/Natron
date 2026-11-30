@@ -51,13 +51,15 @@ public:
     ~OcclusionScene();
 
     /**
-     * @brief Takes in every mesh stage draws at time, and each of meshes it does not. False with
+     * @brief Takes in every mesh stage draws at time, and each of meshes it does not; with the Self
+     * scope only meshes. False with
      * *error set when a mesh cannot be read or traced, and with *error empty once cancelled returns
      * true.
      **/
     bool build(const PXR_NS::UsdStageRefPtr& stage,
                const std::vector<PXR_NS::SdfPath>& meshes,
                PXR_NS::UsdTimeCode time,
+               MaterialBake::OcclusionScopeEnum scope,
                const std::function<bool()>& cancelled,
                std::string* error) WARN_UNUSED_RETURN;
 

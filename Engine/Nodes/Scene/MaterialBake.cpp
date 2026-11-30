@@ -1370,24 +1370,6 @@ optionalPurposes()
     return purposes;
 }
 
-const std::vector<std::string>&
-computedPurposes()
-{
-    static const std::vector<std::string> purposes = []() {
-        std::vector<std::string> names;
-
-        for (const PurposeInfo& info : kPurposes) {
-            if (info.fromMesh) {
-                names.push_back(info.name);
-            }
-        }
-
-        return names;
-    }();
-
-    return purposes;
-}
-
 std::unique_ptr<Backend>
 createPreviewSurfaceBackend()
 {
@@ -1629,9 +1611,15 @@ bakeTiles(Backend& backend,
     if (chosen(kMaterialBakePurposeDiffuseColor)) {
         purposes.push_back(kMaterialBakePurposeDiffuseColor);
     }
+    std::vector<std::string> unavailable;
     for (const std::string& purpose : optionalPurposes()) {
-        if (extra.count(purpose) && chosen(purpose)) {
+        if (!chosen(purpose)) {
+            continue;
+        }
+        if (extra.count(purpose)) {
             purposes.push_back(purpose);
+        } else if (!args.purposes.empty()) {
+            unavailable.push_back(purpose);
         }
     }
     if (purposes.empty() && !wantOcclusion && !wantNormal) {
@@ -1658,9 +1646,16 @@ bakeTiles(Backend& backend,
     for (const std::string& warning : flat) {
         warnings->push_back(warning);
     }
+    if (!unavailable.empty()) {
+        std::string joined;
+        for (const std::string& purpose : unavailable) {
+            joined += (joined.empty() ? "" : ", ") + purpose;
+        }
+        warnings->push_back("No material gives " + joined + "; it was not baked.");
+    }
 
     MaterialBakeMaps::OcclusionScene occlusionScene;
-    if (wantOcclusion && !occlusionScene.build(args.stage, args.meshes, args.time, args.cancelled, error)) {
+    if (wantOcclusion && !occlusionScene.build(args.stage, args.meshes, args.time, args.occlusionScope, args.cancelled, error)) {
         return false;
     }
 

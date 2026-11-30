@@ -68,9 +68,6 @@ namespace MaterialBake {
 // The purposes a backend may bake beyond diffuseColor, in the order their files are written.
 const std::vector<std::string>& optionalPurposes() WARN_UNUSED_RETURN;
 
-// The purposes computed from the meshes: ambientOcclusion and normal.
-const std::vector<std::string>& computedPurposes() WARN_UNUSED_RETURN;
-
 enum OcclusionScopeEnum {
     // Every drawn mesh of the stage blocks rays.
     eOcclusionScopeScene = 0,
@@ -145,7 +142,7 @@ struct TilesArgs {
     // When not empty, each of meshes bakes its own files at its entry here, which holds <UDIM>,
     // instead of every mesh sharing pathPattern's; see groupPathPatterns().
     std::map<PXR_NS::SdfPath, std::string> meshPatterns;
-    // Names from kMaterialBakePurposeDiffuseColor, optionalPurposes() and computedPurposes(); empty
+    // Names from kMaterialBakePurposeDiffuseColor, optionalPurposes(), ambientOcclusion and normal; empty
     // bakes every one but the computed ones.
     std::set<std::string> purposes;
     // How many texels beyond the meshes' UV islands take the value of the nearest covered texel.

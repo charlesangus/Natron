@@ -118,6 +118,27 @@ joinPaths(const std::set<std::string>& paths)
 
     return names.join(QString::fromUtf8(", "));
 }
+
+// A point instancer draws its prototype subtrees at many points, so a mesh below one is shared like an instance proxy.
+bool
+isPointInstancerPrototype(const PXR_NS::UsdPrim& mesh)
+{
+    for (PXR_NS::UsdPrim holder = mesh.GetParent(); holder && !holder.IsPseudoRoot(); holder = holder.GetParent()) {
+        const PXR_NS::UsdGeomPointInstancer instancer(holder);
+        if (!instancer) {
+            continue;
+        }
+        PXR_NS::SdfPathVector prototypes;
+        instancer.GetPrototypesRel().GetTargets(&prototypes);
+        for (const PXR_NS::SdfPath& prototype : prototypes) {
+            if (mesh.GetPath().HasPrefix(prototype)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
 } // anonymous namespace
 
 USDBakeTextures::USDBakeTextures(NodePtr node)
@@ -636,7 +657,7 @@ USDBakeTextures::writeFrameRange(int firstFrame,
             if (!prim || !prim.IsA<PXR_NS::UsdGeomMesh>()) {
                 continue;
             }
-            if (prim.IsInstanceProxy()) {
+            if (prim.IsInstanceProxy() || isPointInstancerPrototype(prim)) {
                 instanced.insert(path.GetString());
                 continue;
             }
@@ -648,7 +669,15 @@ USDBakeTextures::writeFrameRange(int firstFrame,
             args.meshes.push_back(path);
         }
         if (args.meshes.empty()) {
-            return fail(tr("Prim Pattern matches no mesh with the primvar %1 to bake the look of.").arg(QString::fromStdString(stName.GetString())));
+            QString message = tr("Prim Pattern matches no mesh with the primvar %1 to bake the look of.").arg(QString::fromStdString(stName.GetString()));
+            if (!withoutUvs.empty()) {
+                message += QString::fromUtf8(" ") + tr("Skipped %1, which have no such primvar.").arg(joinPaths(withoutUvs));
+            }
+            if (!instanced.empty()) {
+                message += QString::fromUtf8(" ") + tr("Skipped %1, which are shared by instances.").arg(joinPaths(instanced));
+            }
+
+            return fail(message);
         }
         args.meshPatterns = MaterialBake::groupPathPatterns(args.pathPattern, MaterialBake::bakeGroups(stage, args.meshes, perMaterial));
         for (const std::pair<const PXR_NS::SdfPath, std::string>& meshPattern : args.meshPatterns) {

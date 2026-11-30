@@ -82,6 +82,7 @@ set(Tests_SOURCES
     GeoFileCache_Test.cpp
     GeoFile_Test.cpp
     GeoEdit_Test.cpp
+    GeoFuse_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp
     GeoImportOBJ_Test.cpp

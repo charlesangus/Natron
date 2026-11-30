@@ -127,7 +127,9 @@ makeSoup(std::size_t count, std::uint32_t seed)
         std::array<Vec3, 3> tri;
         for (int c = 0; c < 3; ++c) {
             const Vec3 offset = random.inBox(1.5);
-            tri[std::size_t(c)] = { base[0] + offset[0] - 0.75, base[1] + offset[1] - 0.75, base[2] + offset[2] - 0.75 };
+            // P is stored as float32, so the brute-force reference must see the same rounded corners the BVH reads.
+            tri[std::size_t(c)] = { double(float(base[0] + offset[0] - 0.75)), double(float(base[1] + offset[1] - 0.75)),
+                                    double(float(base[2] + offset[2] - 0.75)) };
             const GeoOffset point = first + GeoOffset(3 * t) + c;
             builder.setPointPosition(point, tri[std::size_t(c)][0], tri[std::size_t(c)][1], tri[std::size_t(c)][2]);
             points.push_back(point);

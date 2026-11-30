@@ -385,7 +385,7 @@ TEST(KernelParserTest, BindingFunctionsResolveByExpectedType)
 TEST(KernelParserTest, OutputArgumentsAreWrittenBack)
 {
     Compiled c;
-    compile("int n = 5;\nvector d = {1, 2, 3};\nint hit = probe(0, @P, n, d);\ni@count = n;\n@dir = d;", c);
+    compile("int n = 5;\nvector d = {1, 2, 3};\nint hit = probe(0, @P, n, d);\ni@count = n;\nv@dir = d;", c);
     ASSERT_TRUE(c.ok) << c.error.message;
     ASSERT_EQ(1u, countOps(c.program, KernelOp::eCall));
     std::size_t pc = 0;

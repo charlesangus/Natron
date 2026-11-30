@@ -708,7 +708,7 @@ future core work has solid ground to build on.
 | M647 | Template Compare Layout | done | M104 | | E12 | F33 | | [M647-template-compare-layout.md](PLAN/MILESTONES/M647-template-compare-layout.md) |
 | M648 | Cycles Live Volume Refresh | done | M554 | | E9 | F1 | | [M648-cycles-live-volume-refresh.md](PLAN/MILESTONES/M648-cycles-live-volume-refresh.md) |
 | M649 | On-Graph Merge Resolution | done | M104, M647 | | E12 | F33 | | [M649-on-graph-merge-resolution.md](PLAN/MILESTONES/M649-on-graph-merge-resolution.md) |
-| M650 | Delegate Preview Surface Refraction | doing | - | bosley-executor | E9 | | uat | [M650-delegate-preview-surface-refraction.md](PLAN/MILESTONES/M650-delegate-preview-surface-refraction.md) |
+| M650 | Delegate Preview Surface Refraction | doing | - | bosley-executor | E9 | |  | [M650-delegate-preview-surface-refraction.md](PLAN/MILESTONES/M650-delegate-preview-surface-refraction.md) |
 | M651 | MoonRay Live Volume Refresh | done | M648 | | E9 | F1 | | [M651-moonray-live-volume-refresh.md](PLAN/MILESTONES/M651-moonray-live-volume-refresh.md) |
 | M652 | Cycles Shutter Dirtying Without Emulation | done | M648 | | E9 | F1 | | [M652-cycles-shutter-dirtying-without-emulation.md](PLAN/MILESTONES/M652-cycles-shutter-dirtying-without-emulation.md) |
 | M653 | Pipe Label Placement | todo | M521 |  | E10 |  | | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
@@ -767,7 +767,7 @@ future core work has solid ground to build on.
 | ID | Name | Status | Owner | Needs | Branch | Goal |
 |----|------|--------|-------|-------|--------|------|
 | F1 | VDB Volumes | open |  |  | feature/f1-vdb-volumes | Bring a VDB into the scene, shade it with one material across Storm, Cycles and MoonRay, and inspect it in the viewer. |
-| F2 | Native Shader Networks | open |  | uat | feature/f2-native-shader-networks | Build, tweak and render each renderer's native shading networks from one builder node, with full or nearly full coverage of Cycles and MoonRay. |
+| F2 | Native Shader Networks | open |  |  | feature/f2-native-shader-networks | Build, tweak and render each renderer's native shading networks from one builder node, with full or nearly full coverage of Cycles and MoonRay. |
 | F3 | Cycles And MoonRay Delegates | landed | misty-marten |  | feature/f3-cycles-and-moonray-delegates | Bundle Cycles and MoonRay and render through them in USDRender and the viewer, with full render settings, tested on one AppImage. |
 | F4 | Heavy Scene Viewer | landed |  |  | feature/f4-heavy-scene-viewer | Open and inspect production-sized USD scenes without blocking, with deferred loading, draw states and full prim inspection. |
 | F5 | Live Sessions V1 | open |  |  | feature/f5-live-sessions-v1 | Let several artists edit one graph live, with presence, per-user undo and viewer following. |
@@ -802,7 +802,7 @@ future core work has solid ground to build on.
 | F34 | Scene Lens Distortion | open |  |  | feature/f34-scene-lens-distortion | Camera lens distortion carried in the USD scene, authored on cameras and used by LensDistortion and the projection nodes. |
 | F36 | UI Polish Batch II | shipping | bosley-executor |  | feature/f36-ui-polish-batch-ii | Ship four small UI fixes — one-key answers in the save prompt, Raw and Loop toolbar icons, a USD toolbar category with functional submenus and easier-to-grab pipes — on one build and one merge. |
 | F35 | Pyro | open |  |  | feature/f35-pyro | A sparse-tile smoke and fire solver on native VDB volumes, with sourcing, shaping, collisions, look baking and quick setups, on GPU and CPU. Waits for F18 - Geometry Loops And Solver and F22 - Native VDB to land. |
-| F37 | Scene Graph Bulk Ops | landed | | uat | feature/f37-scene-graph-bulk-ops | Load, draw and expand whole Scene Graph branches in one action, by row or down to a kind, with a Purpose column. |
+| F37 | Scene Graph Bulk Ops | landed | |  | feature/f37-scene-graph-bulk-ops | Load, draw and expand whole Scene Graph branches in one action, by row or down to a kind, with a Purpose column. |
 | F38 | Scene Authoring And Lighting | open |  |  | feature/f38-scene-authoring-and-lighting | The survey-driven scene authoring and lighting set (M562–M581): relationship, tweak, metadata and layer editing, collections, light linking and mixing, render attributes and regions, catalogue, restructure, instances, constraints, queries, inspection and load masks. |
 | F39 | Edge Extend Family | open |  |  | feature/f39-edge-extend-family | Native edge-extend nodes (EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort) on a shared fill kit, plus EdgeDetail for restoring detail. |
 | F40 | 3D Viewer Tools | open | bosley-executor |  | feature/f40-3d-viewer-tools | Three-bar 3D viewer toolbars, a combined transform handle, geometry handles and component transforms, snapping, marker controls and group pickers, accepted in one UAT. |

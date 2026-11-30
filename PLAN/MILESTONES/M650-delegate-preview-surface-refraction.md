@@ -31,3 +31,6 @@ is unchecked; the user's current host can't run it, so check it on a GPU VM.
 **Verification gate:** the refraction tests pass in Cycles and MoonRay on a remote gate; the user confirms in UAT.
 - 2026-11-28 (user): MoonRay culling — hdMoonray maps USD doubleSided false/unauthored to MoonRay's native two-sided (MoonRay's own default); culling only when asked (moonray:side_type primvar, or a new Cull Backfaces setting, default off, replacing the Double Sided setting). Cause confirmed in source: hdMoonray GeometryMixin.cc:140-146 forced single-sided, MoonRay culls back faces in Embree for every ray type, so closed glass lost its exit hit.
 - 2026-11-29 — Gate6 green on 6342205e9d (Cycles ApplyPrimvars exported single-value constant primvars as empty, so a connected opacity read 0; fork f8b0523f). Review r1 closed (9 fixed). UAT AppImage + steps staged (build/appimages/Natron-m650-delegate-preview-surface-refraction.*); Needs: uat. MoonRay check needs a host that runs it.
+
+## Decisions
+- 2026-11-30 (user) — UAT approved.

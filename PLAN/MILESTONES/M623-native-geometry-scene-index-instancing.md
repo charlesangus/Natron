@@ -9,6 +9,7 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
 - Native instances (`instanceable` with internal references) are synthesised as Hydra instancers.
 - Packed USD prims (an `over` on the source path) draw as they do in a geometry view today: bounds guides only. Those guides are M625 - Native Geometry Viewer Stage Readers' to move.
 - Instancing fixtures in the parity oracle.
+- Packed copies' `viewportlod` (Display As from M680 - CopyToPoints 2.0 Parity) honoured in the viewer, and a million-copy CopyToPoints that orbits smoothly (user, 2026-11-30).
 
 **Out:**
 - Packed instances in viewer Cycles: M616 - Packed Instances In Viewer Cycles. Cycles and MoonRay viewers keep the staged path.
@@ -16,6 +17,7 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
 **Edge cases:**
 - Zero instances gives an instancer with empty topology, not a missing prim.
 - A protoIndices-only change dirties only the instance primvar, not the prototypes.
+- Instances of one prototype with different `viewportlod` values split into one instancer per value, so each draws its own way.
 
 ## Phase 623.1: Instancing
 
@@ -35,6 +37,19 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
   - verify: the parity test passes for both instancing modes.
   - size: M
 
-**Verification gate:** GeoSceneIndex_Test and GeoSceneIndexParity_Test pass in ctest, including the instancing fixtures. PR CI is green against the F41 - Native Geometry Scene Index branch.
+- [ ] M623.P1.T4 — Honour viewportlod on instanced copies
+  - files: `Engine/Nodes/Geometry/GeoSceneIndex.h/.cpp`, `Tests/Scene/GeoSceneIndex_Test.cpp`
+  - approach: Read the packed primitive's `viewportlod` string (full/points/box/centroid/hidden, written by CopyToPoints' Display As in M680 - CopyToPoints 2.0 Parity, or by any node). Group instances by value: full → the prototype; box → a bounds prototype (the same box guide as a bounds draw mode); centroid → a single-point prototype; points → a points prototype from the prototype's points; hidden → no instances. Also honour a `primvars:viewportlod` / drawMode arriving from USD the same way.
+  - verify: GeoSceneIndex_Test: a detail with packed copies at each of the five values gives the expected prototype per instancer and no instances for hidden.
+  - size: M
+- [ ] M623.P1.T5 — A million-copy orbit bench
+  - files: `tools/bench/heavy_scene_bench.py` (or a sibling bench script), `tools/bench/README.md`
+  - approach: Add a bench preset: a 1,000-polygon mesh packed-copied onto 1,000,000 scattered points by CopyToPoints, viewed in the geometry viewer, orbited like `budget_orbit`, reporting fps and the time from cook to first frame. Run it on the GPU host or a cloud GPU, before and after this milestone in one sitting.
+  - verify: the bench runs and its before/after numbers are in `## Decisions`.
+  - size: M
+
+**Verification gate:** GeoSceneIndex_Test and GeoSceneIndexParity_Test pass in ctest, including the instancing and viewportlod fixtures; the million-copy bench orbits at ≥30 fps on a cloud RTX 3090. PR CI is green against the F41 - Native Geometry Scene Index branch.
 
 ## Decisions
+
+- 2026-11-30 — CopyToPoints viewer half lands here (user): drawing CopyToPoints' packed copies as Hydra instancers, Display As (`viewportlod`) and a million-copy orbit bench extend this milestone rather than a new one.

@@ -46,6 +46,9 @@
 #define kUSDWriteParamFirstFrame "firstFrame"
 #define kUSDWriteParamLastFrame "lastFrame"
 #define kUSDWriteParamExportLiveTextures "exportLiveTextures"
+#define kUSDWriteParamBakeToTexture "bakeToTexture"
+#define kUSDWriteParamBakeTexturePath "bakeTexturePath"
+#define kUSDWriteParamBakeResolution "bakeResolution"
 
 NATRON_NAMESPACE_ENTER
 
@@ -63,6 +66,10 @@ NATRON_NAMESPACE_ENTER
  * Live Textures, to OpenEXR files in <file name>_textures beside it, one per frame for an image
  * that changes over time and one per UDIM tile, and the paths point at them; without it they are written as they
  * are, with a warning that only the Natron session that wrote them can read them.
+ *
+ * A USDProject3D projection is baked for renderers other than Storm: onto a mesh's UVs as the
+ * projected st it is given, or, with Bake To Texture, for a mesh with st of its own, into UDIM
+ * OpenEXR files at Bake Texture Path that the mesh reads through its own st.
  **/
 class USDWrite
     : public NativeEffectBase {
@@ -142,11 +149,15 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void refreshFrameRangeKnobs();
+    void refreshBakeKnobs();
 
     KnobOutputFileWPtr _filename;
     KnobChoiceWPtr _exportMode;
     KnobChoiceWPtr _pathMode;
     KnobBoolWPtr _exportLiveTextures;
+    KnobBoolWPtr _bakeToTexture;
+    KnobOutputFileWPtr _bakeTexturePath;
+    KnobIntWPtr _bakeResolution;
     KnobChoiceWPtr _frameRange;
     KnobIntWPtr _firstFrame;
     KnobIntWPtr _lastFrame;

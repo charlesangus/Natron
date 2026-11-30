@@ -66,6 +66,7 @@
 #include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -2077,6 +2078,194 @@ TEST_F(USDWriteProjectionTest, ADeformingMeshBakesOneSetOfUVsFromItsPointsAtTheH
         ASSERT_EQ((std::size_t)4, moved.size()) << mode.first;
         EXPECT_NEAR(0.f, moved[0][0], 1e-5f) << mode.first;
         expectNoProjectionData(dir, mode.first);
+    }
+}
+
+// A box from z = 0 to z = 4 around the projector, which sits at z = 50 / 18: its z = 0 cap faces
+// the projector inside the frame, on tile 1001; its z = 4 cap is behind the projector, on tile
+// 1002; its sides keep to the lower left of tile 1001.
+static void
+defineUdimBox(const PXR_NS::UsdStageRefPtr& stage,
+              const char* path)
+{
+    PXR_NS::UsdGeomMesh mesh = PXR_NS::UsdGeomMesh::Define(stage, PXR_NS::SdfPath(path));
+    PXR_NS::VtVec3fArray points(8);
+    for (int i = 0; i < 8; ++i) {
+        points[i] = PXR_NS::GfVec3f((i & 1) ? 0.5f : -0.5f, (i & 2) ? 0.5f : -0.5f, (i & 4) ? 4.f : 0.f);
+    }
+    const int faces[6][4] = { { 0, 1, 3, 2 }, { 4, 5, 7, 6 }, { 0, 2, 6, 4 }, { 1, 5, 7, 3 }, { 0, 4, 5, 1 }, { 2, 3, 7, 6 } };
+    PXR_NS::VtIntArray indices;
+    PXR_NS::VtVec2fArray st;
+    for (int f = 0; f < 6; ++f) {
+        float u0 = 0.5f, v0 = 0.5f, u1 = 1.f, v1 = 1.f;
+        if (f == 1) {
+            u0 = 1.f;
+            v0 = 0.f;
+            u1 = 2.f;
+        } else if (f > 1) {
+            u0 = 0.1f * (float)(f - 2);
+            v0 = 0.f;
+            u1 = u0 + 0.08f;
+            v1 = 0.4f;
+        }
+        const PXR_NS::GfVec2f corners[4] = { PXR_NS::GfVec2f(u0, v0), PXR_NS::GfVec2f(u1, v0), PXR_NS::GfVec2f(u1, v1), PXR_NS::GfVec2f(u0, v1) };
+        for (int c = 0; c < 4; ++c) {
+            indices.push_back(faces[f][c]);
+            st.push_back(corners[c]);
+        }
+    }
+    mesh.CreatePointsAttr().Set(points);
+    mesh.CreateFaceVertexCountsAttr().Set(PXR_NS::VtIntArray(6, 4));
+    mesh.CreateFaceVertexIndicesAttr().Set(indices);
+    PXR_NS::UsdGeomPrimvarsAPI(mesh.GetPrim()).CreatePrimvar(PXR_NS::TfToken("st"), PXR_NS::SdfValueTypeNames->TexCoord2fArray, PXR_NS::UsdGeomTokens->faceVarying).Set(st);
+}
+
+// The RGBA of one texel of a baked tile.
+static PXR_NS::GfVec4f
+bakedTexel(const QString& path,
+           int size,
+           int x,
+           int y)
+{
+    std::vector<float> rgba;
+    bool resampled = false;
+    std::string error;
+
+    EXPECT_TRUE(MaterialBake::readBaseTile(path.toStdString(), size, &rgba, &resampled, &error)) << path.toStdString() << ": " << error;
+    EXPECT_FALSE(resampled);
+    if (rgba.size() != (std::size_t)size * size * 4) {
+        ADD_FAILURE() << path.toStdString() << " holds " << rgba.size() << " values";
+
+        return PXR_NS::GfVec4f(-1.f);
+    }
+    const std::size_t i = ((std::size_t)y * size + x) * 4;
+
+    return PXR_NS::GfVec4f(rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+}
+
+// With Bake To Texture on, a mesh with UVs of its own keeps them and reads the projection from
+// UDIM tiles baked through them; off, the projection is baked to UVs written over them.
+TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    PXR_NS::VtVec2fArray authored;
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::Open(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        ASSERT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(file->GetPrimAtPath(PXR_NS::SdfPath("/Box"))).GetPrimvar(PXR_NS::TfToken("st")).ComputeFlattened(&authored));
+        ASSERT_EQ((std::size_t)24, authored.size());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box");
+    ASSERT_TRUE(bool(assign));
+    KnobColor* colour = getKnob<KnobColor>(plate, kConstantParamColor);
+    ASSERT_NE(colour, nullptr);
+    const double plateColour[4] = { 0.25, 0.5, 0.75, 1. };
+    for (int c = 0; c < 4; ++c) {
+        colour->setValue(plateColour[c], ViewSpec::all(), c);
+    }
+    getKnob<KnobChoice>(projector, kUSDProject3DParamOutside)->setValue((int)USDProject3D::eOutsideBlack);
+
+    const int resolution = 64;
+    for (const bool bake : { false, true }) {
+        const char* what = bake ? "on" : "off";
+        const QString dir = tmp.path() + QString::fromUtf8(bake ? "/on" : "/off");
+        ASSERT_TRUE(QDir().mkpath(dir));
+        const QString path = dir + QString::fromUtf8("/scene.usda");
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 3);
+        ASSERT_TRUE(writer && getWriter(writer));
+        KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+        KnobOutputFile* bakeTexturePath = getKnob<KnobOutputFile>(writer, kUSDWriteParamBakeTexturePath);
+        KnobInt* bakeResolution = getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution);
+        ASSERT_NE(bakeToTexture, nullptr);
+        ASSERT_NE(bakeTexturePath, nullptr);
+        ASSERT_NE(bakeResolution, nullptr);
+        EXPECT_EQ(std::string("Bake To Texture"), bakeToTexture->getLabel());
+        EXPECT_EQ(std::string("Bake Texture Path"), bakeTexturePath->getLabel());
+        EXPECT_EQ(std::string("Bake Resolution"), bakeResolution->getLabel());
+        EXPECT_FALSE(bakeToTexture->getValue());
+        EXPECT_EQ(std::string("<file>_proj.<UDIM>.exr"), bakeTexturePath->getValue());
+        EXPECT_FALSE(bakeTexturePath->isEnabled(0));
+        EXPECT_FALSE(bakeResolution->isEnabled(0));
+        bakeToTexture->setValue(bake);
+        EXPECT_EQ(bake, bakeTexturePath->isEnabled(0)) << what;
+        EXPECT_EQ(bake, bakeResolution->isEnabled(0)) << what;
+        bakeResolution->setValue(resolution);
+
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << what;
+        const QString message = messageOf(writer);
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << what;
+        const PXR_NS::UsdPrim box = stage->GetPrimAtPath(PXR_NS::SdfPath("/Box"));
+        ASSERT_TRUE(bool(box)) << what;
+        const PXR_NS::UsdGeomPrimvar st = PXR_NS::UsdGeomPrimvarsAPI(box).GetPrimvar(PXR_NS::TfToken("st"));
+        ASSERT_TRUE(bool(st)) << what;
+        EXPECT_EQ((std::size_t)0, st.GetAttr().GetNumTimeSamples()) << what;
+        PXR_NS::VtVec2fArray uvs;
+        ASSERT_TRUE(st.ComputeFlattened(&uvs)) << what;
+        const QString tile1001 = dir + QString::fromUtf8("/scene_proj.1001.exr");
+        const QString tile1002 = dir + QString::fromUtf8("/scene_proj.1002.exr");
+
+        if (!bake) {
+            EXPECT_NE(authored, uvs) << "the projection's UVs replace the box's own";
+            EXPECT_FALSE(QFileInfo::exists(tile1001));
+            EXPECT_FALSE(QFileInfo::exists(tile1002));
+            bakeToTexture->setValue(true);
+            EXPECT_TRUE(bakeTexturePath->isEnabled(0));
+            EXPECT_TRUE(bakeResolution->isEnabled(0));
+            bakeToTexture->setValue(false);
+            EXPECT_FALSE(bakeTexturePath->isEnabled(0));
+            EXPECT_FALSE(bakeResolution->isEnabled(0));
+            continue;
+        }
+
+        EXPECT_EQ(authored, uvs) << "the box's own UVs are written as they were";
+        EXPECT_FALSE(message.contains(QString::fromUtf8("behind"))) << message.toStdString();
+        EXPECT_EQ(QStringList() << QString::fromUtf8("scene_proj.1001.exr") << QString::fromUtf8("scene_proj.1002.exr"),
+                  fileNames(dir).filter(QString::fromUtf8("_proj.")));
+
+        // The projected cap reads the plate, as the live projection's premultiplied colour.
+        const PXR_NS::GfVec4f front = bakedTexel(tile1001, resolution, resolution * 3 / 4, resolution * 3 / 4);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(plateColour[c] * plateColour[3], front[c], 1e-3f) << "channel " << c;
+        }
+        // Behind the projector, Outside Black.
+        const PXR_NS::GfVec4f back = bakedTexel(tile1002, resolution, resolution / 2, resolution / 2);
+        EXPECT_NEAR(0.f, back[0], 1e-5f);
+        EXPECT_NEAR(0.f, back[1], 1e-5f);
+        EXPECT_NEAR(0.f, back[2], 1e-5f);
+        EXPECT_NEAR(1.f, back[3], 1e-5f);
+
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(box).ComputeBoundMaterial();
+        ASSERT_TRUE(bool(material));
+        const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+        ASSERT_TRUE(bool(surface));
+        PXR_NS::TfToken id;
+        ASSERT_TRUE(surface.GetShaderId(&id));
+        EXPECT_EQ(std::string("UsdPreviewSurface"), id.GetString());
+        PXR_NS::UsdShadeConnectableAPI texture;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(surface.GetInput(PXR_NS::TfToken("emissiveColor")).GetConnectedSource(&texture, &sourceName, &sourceType));
+        EXPECT_EQ(std::string("rgb"), sourceName.GetString());
+        const PXR_NS::UsdShadeShader textureShader(texture.GetPrim());
+        PXR_NS::SdfAssetPath file;
+        ASSERT_TRUE(textureShader.GetInput(PXR_NS::TfToken("file")).Get(&file));
+        EXPECT_EQ(std::string("./scene_proj.<UDIM>.exr"), file.GetAssetPath());
+        EXPECT_EQ((std::size_t)0, textureShader.GetInput(PXR_NS::TfToken("file")).GetAttr().GetNumTimeSamples());
+        PXR_NS::UsdShadeConnectableAPI reader;
+        ASSERT_TRUE(textureShader.GetInput(PXR_NS::TfToken("st")).GetConnectedSource(&reader, &sourceName, &sourceType));
+        std::string varname;
+        ASSERT_TRUE(PXR_NS::UsdShadeShader(reader.GetPrim()).GetInput(PXR_NS::TfToken("varname")).Get(&varname));
+        EXPECT_EQ(std::string("st"), varname);
+        expectNoProjectionData(dir, what);
     }
 }
 

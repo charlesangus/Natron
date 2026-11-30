@@ -85,6 +85,7 @@
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
@@ -653,6 +654,7 @@ TEST_F(NatronUtilityProject3DTest, NatronUtilityMatchesStormOnInteriorPixels)
 
     ASSERT_TRUE(HydraRender::render(request, &storm, &error)) << error;
     request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceCpu));
     ASSERT_TRUE(HydraRender::render(request, &utility, &error)) << error;
     EXPECT_EQ(std::string(), utility.warning);
 

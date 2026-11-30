@@ -106,7 +106,11 @@ acquireUtilityGpu(const std::atomic<bool>* cancel)
         (void)context->waitForInit(kGpuInitPoll);
     }
     if (!context->recoverIfLost() || !context->isAvailable()) {
-        result.unavailable = "no usable Vulkan device is available";
+        const std::string reason = context->unavailableReason();
+
+        result.unavailable = !reason.empty() ? reason
+            : context->isInitializing()      ? std::string("the GPU was still starting after ") + std::to_string(kGpuInitWait.count() / 1000) + " s"
+                                             : std::string("no usable Vulkan device is available");
 
         return result;
     }

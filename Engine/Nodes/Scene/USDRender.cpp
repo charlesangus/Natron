@@ -2839,7 +2839,7 @@ USDRender::canRenderOnGpu(const GpuQuery& query) const
         }
         const std::string missing = WavefrontGpu::missingSupport(*runtime);
         if (!missing.empty()) {
-            return refuseGpu("Natron Utility's GPU lacks " + missing);
+            return refuseGpu("Natron Utility cannot trace rays on the GPU: " + missing);
         }
         if (HydraRender::deviceFrameFellBack(this, context->generation(), utilityGpuBudget(), utilityDevice(query.time, query.view))) {
             return refuseGpu("Natron Utility's last GPU frame fell back to the CPU on this device and budget");

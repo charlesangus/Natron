@@ -1442,8 +1442,8 @@ GpuTracer::missingRayQuerySupport(const gpu::GpuDevice& device)
         return std::string();
     }
 
-    return device.info().name + " lacks VK_KHR_acceleration_structure, VK_KHR_ray_query, VK_KHR_deferred_host_operations "
-                                "or the bufferDeviceAddress feature, so it cannot trace rays";
+    return "the GPU '" + device.info().name + "' lacks VK_KHR_acceleration_structure, VK_KHR_ray_query, VK_KHR_deferred_host_operations "
+                                              "or the bufferDeviceAddress feature, so it cannot trace rays";
 }
 
 bool

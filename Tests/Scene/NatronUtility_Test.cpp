@@ -65,6 +65,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -73,6 +74,7 @@
 #include <gtest/gtest.h>
 
 #include <QTemporaryDir>
+#include <QtGlobal>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -1008,6 +1010,7 @@ TEST(NatronUtilityRender, AMaterialXMaterialIsMagentaAndTheWarningNamesIt)
                          + cubeAt("Left", boundTo("/Standard") + translated(-6., 0.))
                          + cubeAt("Right", kRedColor + translated(6., 0.)));
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
 
     EXPECT_EQ(GfVec4f(1.f, 0.f, 1.f, 1.f), render.colorAt(3, 8));
@@ -1072,6 +1075,7 @@ TEST(NatronUtilityRender, AMissingTextureReadsItsFallbackAndTheWarningNamesIt)
                            "}\n"
                          + cubeAt("Cube", boundTo("/Tex") + "    texCoord2f[] primvars:st = [(0.5, 0.5)] (interpolation = \"constant\")\n"));
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
 
     const GfVec4f color = render.colorAt(8, 8);
@@ -1349,6 +1353,82 @@ private:
     bool _swapped = false;
 };
 
+// Puts a GPU context in the application's place whose initialization failed, its selector matching no device.
+class UnavailableGpuRuntime {
+public:
+    UnavailableGpuRuntime()
+    {
+        GpuContextOptions options;
+
+        options.mode = GpuResolvedMode::Force;
+        options.device = "natron-test-no-such-device";
+        options.infoLog = [](const std::string&) { };
+
+        std::unique_ptr<GpuContext> own(new GpuContext(options));
+
+        (void)own->waitForInit(std::chrono::seconds(60));
+        _saved = appPTR->swapGpuContextForTests(std::move(own));
+    }
+
+    ~UnavailableGpuRuntime()
+    {
+        appPTR->swapGpuContextForTests(std::move(_saved));
+    }
+
+private:
+    std::unique_ptr<GpuContext> _saved;
+};
+
+std::mutex gDeviceLogMutex;
+std::vector<std::string> gDeviceLog;
+QtMessageHandler gPreviousHandler = nullptr;
+
+void
+collectDeviceLog(QtMsgType type,
+                 const QMessageLogContext& context,
+                 const QString& message)
+{
+    const std::string line = message.toStdString();
+
+    if (line.rfind("Natron Utility renders on ", 0) == 0) {
+        const std::lock_guard<std::mutex> l(gDeviceLogMutex);
+
+        gDeviceLog.push_back(line);
+
+        return;
+    }
+    if (gPreviousHandler) {
+        gPreviousHandler(type, context, message);
+    }
+}
+
+// Collects the lines the Utility renderer writes to the terminal naming the device a frame rendered on.
+class DeviceLogScope {
+public:
+    DeviceLogScope()
+    {
+        {
+            const std::lock_guard<std::mutex> l(gDeviceLogMutex);
+
+            gDeviceLog.clear();
+        }
+        gPreviousHandler = qInstallMessageHandler(collectDeviceLog);
+    }
+
+    ~DeviceLogScope()
+    {
+        qInstallMessageHandler(gPreviousHandler);
+        gPreviousHandler = nullptr;
+    }
+
+    std::vector<std::string> lines() const
+    {
+        const std::lock_guard<std::mutex> l(gDeviceLogMutex);
+
+        return gDeviceLog;
+    }
+};
+
 const std::uint64_t kStarvedPoolBytes = 1024;
 } // anon namespace
 
@@ -1508,7 +1588,7 @@ TEST(NatronUtilityRender, ForcedGpuWithoutRayQueryFailsNamingTheExtension)
     EXPECT_NE(std::string::npos, error.find("VK_KHR_ray_query")) << error;
 }
 
-TEST(NatronUtilityRender, AutoWithoutRayQueryRendersOnTheCpuWithoutAWarning)
+TEST(NatronUtilityRender, AutoWithoutRayQueryRendersOnTheCpuWarningNamingTheExtension)
 {
     const ScopedEnv noRayQuery("NATRON_GPU_NO_RAY_QUERY", "1");
     UtilityGpuRuntime runtime;
@@ -1521,7 +1601,62 @@ TEST(NatronUtilityRender, AutoWithoutRayQueryRendersOnTheCpuWithoutAWarning)
     render.render();
     EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
     EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+
+    const std::string warning = render.textStat(kUtilityStatWarning);
+
+    EXPECT_EQ(0u, warning.find("Rendered on the CPU: the GPU '")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("VK_KHR_ray_query")) << warning;
+}
+
+TEST(NatronUtilityRender, AutoWithTheGpuUnavailableRendersOnTheCpuWarningWithTheInitFailure)
+{
+    UnavailableGpuRuntime runtime;
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceAuto);
+    render.setRenderMode(kUtilityRenderModeRay);
+    render.render();
+    EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+
+    const std::string warning = render.textStat(kUtilityStatWarning);
+
+    // The Vulkan failure follows in brackets: the selector matching no device, or no loader or device at all.
+    EXPECT_EQ(0u, warning.find("Rendered on the CPU: no usable Vulkan device (")) << warning;
+}
+
+TEST(NatronUtilityRender, DeviceCpuWithTheGpuUnavailableRendersWithoutAWarning)
+{
+    UnavailableGpuRuntime runtime;
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceCpu);
+    render.setRenderMode(kUtilityRenderModeRay);
+    render.render();
+    EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
+}
+
+TEST(NatronUtilityRender, TheLogNamesTheDeviceAndWhyItIsTheCpuOnceUntilEitherChanges)
+{
+    UnavailableGpuRuntime runtime;
+    const DeviceLogScope log;
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceCpu);
+    render.setRenderMode(kUtilityRenderModeRay);
+    render.render();
+    render.setRenderMode(kUtilityRenderModeRaster);
+    render.render();
+    render.setDevice(kUtilityDeviceAuto);
+    render.render();
+
+    const std::vector<std::string> lines = log.lines();
+
+    ASSERT_EQ(2u, lines.size());
+    EXPECT_EQ("Natron Utility renders on CPU: Device is CPU", lines[0]);
+    EXPECT_EQ(0u, lines[1].find("Natron Utility renders on CPU: no usable Vulkan device (")) << lines[1];
 }
 
 TEST(NatronUtilityRender, AutoRasterWithoutRayQueryRendersAsRayOnTheCpuNamingTheExtension)

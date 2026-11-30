@@ -33,6 +33,9 @@
 #include <system_error>
 #include <thread>
 
+#include <QtCore/QDebug>
+#include <QtCore/QString>
+
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/imaging/hd/aov.h>
@@ -378,6 +381,26 @@ UtilityRenderParam::setFrameReport(const std::string& device,
 
     _reportDevice = device;
     _reportWarning = warning;
+}
+
+void
+UtilityRenderParam::logFrameDevice(const std::string& device,
+                                   const std::string& reason)
+{
+    {
+        const std::lock_guard<std::mutex> l(_reportMutex);
+
+        if (_deviceLogged && (device == _loggedDevice) && (reason == _loggedReason)) {
+            return;
+        }
+        _deviceLogged = true;
+        _loggedDevice = device;
+        _loggedReason = reason;
+    }
+
+    const std::string line = "Natron Utility renders on " + device + (reason.empty() ? std::string() : ": " + reason);
+
+    qInfo().noquote() << QString::fromStdString(line);
 }
 
 void

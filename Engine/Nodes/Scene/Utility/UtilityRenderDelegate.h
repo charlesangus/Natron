@@ -226,6 +226,12 @@ public:
                         const std::string& warning);
     void frameReport(std::string* device,
                      std::string* warning) const;
+    /**
+     * @brief Writes the device a frame rendered on, and why it is the CPU when it is, to the terminal log, when
+     * either differs from what the delegate last wrote. MT-safe.
+     **/
+    void logFrameDevice(const std::string& device,
+                        const std::string& reason);
     // What the stats report of the frame's samples per pixel. MT-safe.
     void setSampleProgress(std::size_t done,
                            std::size_t wanted);
@@ -290,6 +296,9 @@ private:
     mutable std::mutex _reportMutex;
     std::string _reportDevice;
     std::string _reportWarning;
+    bool _deviceLogged = false;
+    std::string _loggedDevice;
+    std::string _loggedReason;
     std::size_t _samplesDone = 0;
     std::size_t _samplesWanted = 0;
     std::uint64_t _framesBegun = 0;

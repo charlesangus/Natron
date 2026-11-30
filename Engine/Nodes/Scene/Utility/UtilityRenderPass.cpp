@@ -900,6 +900,9 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                         throw std::runtime_error("The Utility renderer cannot render on the GPU: " + unavailable);
                     }
                     onCpu = !stopped;
+                    if (onCpu) {
+                        warning = "Rendered on the CPU: " + unavailable;
+                    }
                 }
 #ifdef NATRON_HAVE_GPU
                 else {
@@ -949,8 +952,15 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 #endif
             }
             if (onCpu) {
-                drawInRay(unavailable.empty() ? std::string("the frame was rendered on the CPU") : "the frame was rendered on the CPU because " + unavailable);
+                // The device warning already names why the frame is on the CPU.
+                drawInRay("the frame was rendered on the CPU");
                 finished = drawSamples(*_renderParam->executor());
+            }
+            if (onCpu || renderedOn != "CPU") {
+                const std::string why = (device == Device::Cpu) ? std::string("Device is CPU") : !unavailable.empty() ? unavailable
+                                                                                                                      : warning;
+
+                _renderParam->logFrameDevice(renderedOn, onCpu ? why : std::string());
             }
             _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));
         } catch (const std::exception& e) {

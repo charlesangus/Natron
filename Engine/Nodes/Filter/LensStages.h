@@ -1,0 +1,107 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+/*
+ * The image-space stages of a traced lens, built from the field maps of a LensTable: distortion,
+ * focus breathing and lateral colour as one source-position map per colour channel, and relative
+ * illumination as a gain on colour. Each amount scales its effect from none (0) to the real lens (1),
+ * geometrically for the ratios and linearly for the gain.
+ *
+ * Positions are in units of the frame's corner radius from the optical centre (the table's field
+ * radius rho, 1 = corner), x to the right and y up.
+ */
+
+#ifndef Engine_Nodes_Filter_LensStages_h
+#define Engine_Nodes_Filter_LensStages_h
+
+#include <vector>
+
+#include "Engine/Nodes/Filter/LensTable.h"
+
+namespace Natron {
+namespace LensTrace {
+
+    enum class LensVignettingMode {
+        // The physical falloff with the centre held at the source exposure.
+        Relative,
+        // The traced light loss, including what the iris and the other rims mask and what stopping
+        // down takes away.
+        Absolute,
+    };
+
+    struct LensStageAmounts {
+        // 0..1
+        double distortion = 0.;
+        // Per axis, -1..2: 1 is the real lens, negative inverts.
+        double breathingX = 0., breathingY = 0.;
+        // 0..1
+        double lateralCA = 0.;
+        // 0..1
+        double vignetting = 0.;
+        // 0..4: pulls the falloff towards the centre, the corner value unchanged.
+        double vignettingSpread = 0.;
+        LensVignettingMode vignettingMode = LensVignettingMode::Relative;
+    };
+
+    class LensStages {
+    public:
+        // Every stage is a no-op when the table's field maps are empty.
+        LensStages(const LensTable& table,
+                   const LensStageAmounts& amounts);
+
+        // No stage changes the image, so a caller skips the resampling pass.
+        bool isIdentity() const { return !warps() && !vignettes(); }
+        bool warps() const { return _warps; }
+        bool vignettes() const { return _vignettes; }
+
+        // Where output position (x, y) takes its colour from, for channel 0 R, 1 G, 2 B.
+        void sourceOffset(int channel,
+                          double x,
+                          double y,
+                          double* sx,
+                          double* sy) const;
+        // Source radius over output radius from distortion and lateral colour, at output field radius rho.
+        double radialScale(int channel,
+                           double rho) const;
+        // Factors of the source offset along x and y from breathing.
+        double breathingScaleX() const { return _breathing[0]; }
+        double breathingScaleY() const { return _breathing[1]; }
+        // Colour gain at field radius rho.
+        double illumination(double rho) const;
+        // The farthest any source position lies from its output position, over the frame: how far the
+        // region of interest grows.
+        double maxDisplacement() const { return _maxDisplacement; }
+
+    private:
+        static double sample(const std::vector<double>& v,
+                             double rhoMax,
+                             double rho);
+
+        bool _warps = false, _vignettes = false;
+        double _rhoMax = 1.;
+        double _breathing[2] = { 1., 1. };
+        std::vector<double> _scale[3];
+        std::vector<double> _curve;
+        double _vignetting = 0., _spread = 0.;
+        double _maxDisplacement = 0.;
+    };
+
+} // namespace LensTrace
+} // namespace Natron
+
+#endif // Engine_Nodes_Filter_LensStages_h

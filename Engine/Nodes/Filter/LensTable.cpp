@@ -1754,6 +1754,15 @@ namespace LensTrace {
                     const double dXdh = (X[b] - X[a]) / std::max(1e-12, hb - ha);
                     tab->_mapIllum[i] = om[i] * (X[i] * dXdh) / hi;
                 }
+                // The centre's share of the light the widest stop would pass from the same object
+                // point: both are solid angles, the reference the cone of an ideal pupil of
+                // radius f / (2 widest f-number) at the object distance.
+                {
+                    const double d = mapSamples[(size_t)1 * n].objD;
+                    const double rp = p.focalLengthMm / (2. * tab->_widestF);
+                    const double ref = 6.283185307179586 * (1. - d / std::sqrt(d * d + rp * rp));
+                    tab->_mapExposure = (d > 0. && ref > 0.) ? std::clamp(om[0] / ref, 0., 1.) : 1.;
+                }
                 const double c0 = tab->_mapIllum[0];
                 for (int i = 0; i < n; ++i) {
                     tab->_mapIllum[i] = c0 > 0. ? std::clamp(tab->_mapIllum[i] / c0, 0., 1.5) : 1.;

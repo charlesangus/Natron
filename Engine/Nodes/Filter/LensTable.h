@@ -260,6 +260,10 @@ namespace LensTrace {
         double mapRhoMax() const { return _mapRhoMax; }
         const std::vector<double>& mapScale(int channel) const { return _mapScale[std::clamp(channel, 0, 2)]; }
         const std::vector<double>& mapIllum() const { return _mapIllum; }
+        // The light the centre passes at the table's f-number, as a fraction of what the lens's widest
+        // stop passes from the same point: mapIllum() is relative to the centre, this is what
+        // stopping down takes away. 1 when the field maps are empty.
+        double mapExposure() const { return _mapExposure; }
 
         // Clamped to the lens's widest stop.
         double effectiveFNumber() const { return _fNumber; }
@@ -299,6 +303,7 @@ namespace LensTrace {
         std::vector<TracedKernel> _k;
         double _mapRhoMax = 1.;
         std::vector<double> _mapScale[3], _mapIllum;
+        double _mapExposure = 1.;
 
         const TracedKernel& at(int ch, int iu, int ir) const { return _k[((size_t)ch * _u.size() + iu) * _rho.size() + ir]; }
     };

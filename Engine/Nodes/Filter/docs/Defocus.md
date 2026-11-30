@@ -30,6 +30,36 @@ with ZDefocus.
    source reads as Edge Mode says: black, or its edge pixels extended outwards. The Mask and Mix limit the result as the standard knobs do:
    each processed channel of the output is `in + mix * (out - in)`.
 
+**Traced lens.** `lensModel` picks the lens the bokeh comes from. Procedural (the default) is
+the Kernel Type's shape, changed only by the Lens Aberrations group, and leaves the node as
+above. Database (a lens of the bundled database, `lens`) and From File (a `.zmx` or `.dat`
+prescription file, `lensFile`) trace a real lens, as ZDefocus does: its table is traced once per
+lens and settings, from the Lens page's `focalLength`, `fStop`, `filmBackWidth` and
+`focusDistance`, and kept for later renders and shared with every other node tracing the same
+lens. `size` still sets the bokeh's size; only its shape comes from the lens.
+
+- The kernel is looked up at the relative defocus `relativeDefocus`, the blur over that of a point
+  at infinity, on the side of the focus `focusSide` names (in front of it the stop's image is
+  inverted), and at the field position of each 32-pixel cell, so the bokeh is cut and swirled
+  towards the corners as the lens's own barrel and stops cut it. The Kernel Type's Disc or Blades
+  shape is the iris, with its texture and the aperture knobs.
+- `lensCharacter`, `lensColour`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset` and
+  `useAspheric` are ZDefocus's.
+
+With a traced lens the Cat Eye, Cat Eye Orientation, Chromatic Aberration, Chromatic Offset and
+Spherical Aberration knobs are disabled: the lens has its own. The Image kernel type disables the
+lens knobs. A lens that cannot be read or traced is a node error naming it, and the image passes
+through unchanged until the lens is fixed. A traced lens renders on the CPU.
+
+**Lens page.** `sizeFromLens` on takes the size from a thin lens instead: the diameter an object
+`objectDistance` metres away blurs to through a `focalLength` millimetre lens at `fStop`, focused
+at `focusDistance` metres, its `filmBackWidth` millimetre film back spanning the format's width,
+as DepthOfField's Lens mode gives it. That diameter, capped at 500, replaces `size`, and its sign
+the `focusSide` (nearer than the focus is in front). A traced lens then takes its relative defocus
+from that diameter over the one at infinity. `size`, `focusSide` and `relativeDefocus` are
+disabled while it is on. An object at the focus distance leaves the image unchanged. Off, the
+node is as above. The Lens page's knobs set a traced lens's table either way.
+
 | Parameter | Label | Default | Meaning |
 |---|---|---|---|
 | `size` | Size | 10 | Bokeh diameter in pixels; 0 to 500; below one pixel the node is the identity |
@@ -39,8 +69,26 @@ with ZDefocus.
 | `rotation` | Rotation | 0 | Blades kernel: degrees counter-clockwise; at 0 a corner points up |
 | `roundness` | Roundness | 0 | Blades kernel: 0 straight blades to 1 the disc |
 | `kernelChannel` | Kernel Channel | `rgba.A` | Image kernel: the Kernel input's channel that holds the bokeh; a channel it lacks, or None, reads 0 |
+| `lensModel` | Lens Model | Procedural | Procedural, Database or From File |
+| `lens` | Lens | `Classic Designs/dgauss50` | Database: the lens's id, "vendor/name"; Lens Browse picks one |
+| `lensFile` | Lens File | | From File: a `.zmx` or `.dat` prescription file |
+| `glassVendor` | Glass Vendor | Schott | Traced lenses: the catalogue the lens's glasses are matched in |
+| `abbeOffset` | Abbe Offset | 0 | Traced lenses: added to every glass's Abbe number |
+| `useAspheric` | Use Aspheric | on | Traced lenses: off traces aspheres as spheres |
+| `lensCharacter` | Lens Character | 1 | Traced lenses: 0 an ideal lens with the same iris to 1 the traced lens |
+| `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
+| `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
+| `lensQuality` | Lens Quality | High | Traced lenses: High or Draft |
+| `focusSide` | Focus Side | Behind | Traced lenses: Behind (`behind`) or In Front (`inFront`) of the focus |
+| `relativeDefocus` | Relative Defocus | 1 | Traced lenses: the blur over that of a point at infinity, 0.01 to 100 |
 | `highlightThreshold` | Highlight Threshold | 1 | Values above it are highlights, at least 0 |
 | `highlightGain` | Highlight Gain | 1 | Factor on the highlights' excess over the threshold, 1 to 1000; 1 leaves them as they are |
+| `sizeFromLens` | Size From Lens | off | Lens page: the size and focus side from the lens and distances below |
+| `focalLength` | Focal Length | 50 | Lens page: millimetres |
+| `fStop` | F Stop | 2.8 | Lens page: the f-number |
+| `filmBackWidth` | Film Back Width | 36 | Lens page: millimetres the format's width spans |
+| `focusDistance` | Focus Distance | 5 | Lens page: metres the lens is focused at |
+| `objectDistance` | Object Distance | 10 | Lens page, Size From Lens: metres to the object |
 | `edgeMode` | Edge Mode | Input | What the bokeh reads beyond the image: the Source's own mode (Input), black (Black) or its edge pixels (Stretch) |
 
 The standard channel, mask, mix and unprocessed-channel knobs follow. The inputs are Source, an
@@ -57,7 +105,7 @@ Notes:
 
 GPU: Disc and Blades kernels whose reach is at most 256 pixels from the centre on either axis run
 on the GPU as a gather over the same runs, in float. A larger size, an Image kernel (the Kernel
-input is never read on the GPU) and a buffer beyond the kernels' 32-bit indices render on the CPU.
+input is never read on the GPU), a traced lens and a buffer beyond the kernels' 32-bit indices render on the CPU.
 The GPU holds the node's own CPU render (`Tests/Native/NativeDefocusGpu_Test.cpp`).
 
 Tolerance:

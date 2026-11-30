@@ -68,6 +68,34 @@ struct DepthOfFieldParams {
 };
 
 /**
+ * @brief Lens mode for distances in metres: a lens of focalLength millimetres at fStop focused
+ * focusDistance metres away, its filmBackWidth millimetre film back spanning imageWidth canonical
+ * pixels, and no circle of confusion over maxSize.
+ **/
+inline DepthOfFieldParams
+lensDepthOfFieldParams(double focalLength,
+                       double fStop,
+                       double filmBackWidth,
+                       double focusDistance,
+                       double imageWidth,
+                       double maxSize)
+{
+    DepthOfFieldParams params;
+
+    params.units = DepthUnits::Distance;
+    params.mode = DepthOfFieldMode::Lens;
+    params.focalPlane = focusDistance;
+    params.focalLength = focalLength;
+    params.fStop = fStop;
+    params.filmBackWidth = filmBackWidth;
+    params.imageWidth = imageWidth;
+    params.millimetresPerUnit = 1000.;
+    params.maxSize = maxSize;
+
+    return params;
+}
+
+/**
  * @brief The distance a raw depth value stands for, +infinity for a value <= 0 or non-finite in
  * either unit.
  **/

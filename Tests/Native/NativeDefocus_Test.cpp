@@ -48,13 +48,16 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/DepthOfField.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/LensDatabase.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
@@ -127,6 +130,30 @@ persistentMessage(const NodePtr& node)
     return message;
 }
 
+// The largest difference in red between a's pixels around (ax, ay) and b's around (bx, by).
+double
+neighbourhoodDifference(const RenderedPlane& a,
+                        int ax,
+                        int ay,
+                        const RenderedPlane& b,
+                        int bx,
+                        int by,
+                        int radius)
+{
+    double most = 0.;
+
+    for (int dy = -radius; dy <= radius; ++dy) {
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const float va = pixelAt(a, ax + dx, ay + dy, 0);
+            const float vb = pixelAt(b, bx + dx, by + dy, 0);
+            EXPECT_TRUE(std::isfinite(va) && std::isfinite(vb));
+            most = std::max(most, std::fabs((double)va - (double)vb));
+        }
+    }
+
+    return most;
+}
+
 GoldenVariant
 goldenVariant(const std::string& name,
               bool mask,
@@ -154,6 +181,19 @@ protected:
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
         project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeDefocus64x48", 1.));
+        // Fails harmlessly when another test opened the database first, from the same archive.
+        Optics::LensDatabase::setSharedArchivePath(NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz");
+    }
+
+    // A project of format width x height, before any node is made, so that the lens sees it.
+    void resetFormat(int width,
+                     int height)
+    {
+        ProjectPtr project = getApp()->getProject();
+
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, width, height, "nativeDefocusLens", 1.));
     }
 
     NodePtr makeParitySource()
@@ -225,6 +265,45 @@ protected:
         EXPECT_TRUE(setKnobValues(defocus, kDefocusParamSize, { size }));
 
         return defocus;
+    }
+
+    // A Defocus of `source` at `size` through the database lens `lens`, traced at Draft quality.
+    NodePtr makeTracedDefocus(const NodePtr& source,
+                              double size,
+                              const std::string& lens)
+    {
+        NodePtr defocus = makeDefocus(source, NodePtr(), size);
+
+        if (defocus) {
+            EXPECT_TRUE(setKnobValue(defocus, "lensModel", std::string("database")));
+            EXPECT_TRUE(setKnobValue(defocus, "lens", lens));
+            EXPECT_TRUE(setKnobValue(defocus, kDefocusParamLensQuality, std::string(kDefocusParamLensQualityDraft)));
+        }
+
+        return defocus;
+    }
+
+    static DefocusParams paramsOf(const NodePtr& node)
+    {
+        const Defocus* effect = dynamic_cast<const Defocus*>(node->getEffectInstance().get());
+
+        EXPECT_TRUE(effect != nullptr);
+
+        return effect ? effect->getParams(kTime, ViewIdx(0)) : DefocusParams();
+    }
+
+    // The width in canonical pixels of the format node renders.
+    static double formatWidthOf(const NodePtr& node)
+    {
+        NodeMetadataConstPtr metadata = node->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0));
+
+        EXPECT_TRUE(bool(metadata));
+        if (!metadata) {
+            return 0.;
+        }
+        const double par = metadata->getPixelAspectRatio(-1);
+
+        return (double)metadata->getOutputFormat().width() * ((par > 0.) ? par : 1.);
     }
 
     // The kernel a white pixel at (cx, cy) spreads into, compared with expected's weights.
@@ -690,4 +769,205 @@ TEST_F(NativeDefocusTest, StretchFarPastTheImageMatchesTheLaidOutEdge)
             }
         }
     }
+}
+
+// A Petzval lens's bokeh in front of the focus is not its bokeh behind it.
+TEST_F(NativeDefocusTest, TracedFocusSideChangesTheKernel)
+{
+    const int cx = 32;
+    const int cy = 24;
+    NodePtr point = makeBoxOverBlack(RectI(cx, cy, cx + 1, cy + 1), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(point));
+    NodePtr defocus = makeTracedDefocus(point, 12., "Classic Designs/petzval100");
+    ASSERT_TRUE(bool(defocus));
+
+    RenderedPlane behind;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &behind));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    EXPECT_LT(pixelAt(behind, cx, cy, 0), 0.5f) << "the point is defocused";
+
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusSide, std::string(kDefocusParamFocusSideInFront)));
+    RenderedPlane inFront;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &inFront));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    EXPECT_LT(pixelAt(inFront, cx, cy, 0), 0.5f) << "the point is defocused";
+    EXPECT_GT(neighbourhoodDifference(behind, cx, cy, inFront, cx, cy, 7), 1e-3);
+}
+
+// A traced Double-Gauss at f/2 cuts a corner cell's bokeh into a cat-eye, so the bokeh of a point
+// towards the corner differs from the centre's, where the procedural kernel draws both alike.
+TEST_F(NativeDefocusTest, TracedCornerCellShowsTheCatEye)
+{
+    const int centreX = 32;
+    const int centreY = 24;
+    const int cornerX = 52;
+    const int cornerY = 38;
+    NodePtr centre = makeBoxOverBlack(RectI(centreX, centreY, centreX + 1, centreY + 1), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(centre));
+    NodePtr points = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+    NodePtr corner = makeConstant(RectI(cornerX, cornerY, cornerX + 1, cornerY + 1), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(points) && bool(corner));
+    setBlackOutside(corner, true);
+    ASSERT_TRUE(setKnobValue(points, kNativeMergeParamOperation, std::string("over")));
+    connectNodes(centre, points, 0, true);
+    connectNodes(corner, points, 1, true);
+    NodePtr defocus = makeDefocus(points, NodePtr(), 8.);
+    ASSERT_TRUE(bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 10. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusSide, std::string(kDefocusParamFocusSideInFront)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamRelativeDefocus, { 32. }));
+
+    RenderedPlane procedural;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &procedural));
+    EXPECT_LT(pixelAt(procedural, centreX, centreY, 0), 0.5f) << "the points are defocused";
+    EXPECT_LT(neighbourhoodDifference(procedural, centreX, centreY, procedural, cornerX, cornerY, 5), 1e-4);
+
+    ASSERT_TRUE(setKnobValue(defocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(defocus, "lens", std::string("Classic Designs/dgauss50")));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamLensQuality, std::string(kDefocusParamLensQualityDraft)));
+    RenderedPlane traced;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &traced));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    EXPECT_LT(pixelAt(traced, centreX, centreY, 0), 0.5f) << "the traced lens defocuses too";
+    EXPECT_GT(neighbourhoodDifference(traced, centreX, centreY, traced, cornerX, cornerY, 5), 1e-3);
+}
+
+// A lens file that does not parse is a node error, and the image passes through unchanged.
+TEST_F(NativeDefocusTest, BadLensFileIsIdentityWithError)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, NodePtr(), 6.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValue(defocus, "lensModel", std::string("fromFile")));
+    ASSERT_TRUE(setKnobValue(defocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/bad-curvature.zmx")));
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(source, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &actual));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+    const QString message = persistentMessage(defocus);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("bad-curvature.zmx"))) << message.toStdString();
+
+    // The procedural lens takes the error back and defocuses again.
+    ASSERT_TRUE(setKnobValue(defocus, "lensModel", std::string(kDefocusParamLensModelProcedural)));
+    RenderedPlane procedural;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &procedural));
+    EXPECT_LT(0u, countDiffering(expected.pixels, procedural.pixels));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+}
+
+// With Size From Lens off and the procedural lens, the Lens page, Focus Side and Relative Defocus
+// change nothing.
+TEST_F(NativeDefocusTest, LensPageIsInertWithSizeFromLensOff)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    RenderedPlane before;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &before));
+
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 85. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 1.4 }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmBackWidth, { 24. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 2. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 30. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusSide, std::string(kDefocusParamFocusSideInFront)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamRelativeDefocus, { 3. }));
+    RenderedPlane after;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &after));
+    EXPECT_EQ(0u, countDiffering(before.pixels, after.pixels));
+}
+
+// Size From Lens blurs by the diameter DepthOfField's Lens mode gives the object, exactly as a
+// plain Defocus of that size does. The format is wide enough for a 50 mm lens to blur visibly.
+TEST_F(NativeDefocusTest, SizeFromLensMatchesDepthOfField)
+{
+    resetFormat(1920, 1080);
+    NodePtr source = makeBoxOverBlack(RectI(20, 15, 40, 30), { 1., 0.5, 0.25, 1. });
+    NodePtr defocus = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2.8 }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmBackWidth, { 36. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 5. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 10. }));
+
+    const double width = formatWidthOf(defocus);
+    EXPECT_EQ(1920., width);
+    const double coc = DepthOfField(lensDepthOfFieldParams(50., 2.8, 36., 5., width, 500.)).coc(10.);
+    const DefocusParams params = paramsOf(defocus);
+    EXPECT_EQ(std::abs(coc), params.size);
+    EXPECT_GT(params.size, 1.) << "the object is visibly out of focus";
+    EXPECT_FALSE(params.inFront);
+
+    NodePtr plain = makeDefocus(source, NodePtr(), std::abs(coc));
+    ASSERT_TRUE(bool(plain));
+    RenderedPlane expected, actual, sharp;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &actual));
+    ASSERT_TRUE(renderRGBA(source, kWindow, &sharp));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+    EXPECT_LT(0u, countDiffering(sharp.pixels, actual.pixels));
+}
+
+// An object at the focus distance is in focus: the source bit for bit.
+TEST_F(NativeDefocusTest, SizeFromLensAtTheFocusIsIdentity)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 5. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 5. }));
+    EXPECT_EQ(0., paramsOf(defocus).size);
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(source, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &actual));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+}
+
+// An object nearer than the focus takes the traced lens's In Front kernel: the bokeh of Focus Side
+// In Front at the same size and relative defocus, not Behind's.
+TEST_F(NativeDefocusTest, SizeFromLensInFrontPicksTheInFrontKernel)
+{
+    resetFormat(1920, 1080);
+    const int cx = 32;
+    const int cy = 24;
+    NodePtr point = makeBoxOverBlack(RectI(cx, cy, cx + 1, cy + 1), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(point));
+    NodePtr fromLens = makeTracedDefocus(point, 10., "Classic Designs/petzval100");
+    ASSERT_TRUE(bool(fromLens));
+    ASSERT_TRUE(setKnobValues(fromLens, kDefocusParamSizeFromLens, { 1. }));
+    ASSERT_TRUE(setKnobValues(fromLens, kDefocusParamFocusDistance, { 5. }));
+    ASSERT_TRUE(setKnobValues(fromLens, kDefocusParamObjectDistance, { 2. }));
+    const DefocusParams params = paramsOf(fromLens);
+    EXPECT_TRUE(params.inFront);
+    EXPECT_TRUE(params.traced.enabled);
+    EXPECT_LT(Defocus::tracedDefocus(params), 0.);
+    ASSERT_GT(params.size, 1.);
+    ASSERT_GT(params.cocAtInfinity, 0.);
+
+    RenderedPlane lens;
+    ASSERT_TRUE(renderRGBA(fromLens, kWindow, &lens));
+    EXPECT_TRUE(persistentMessage(fromLens).isEmpty()) << persistentMessage(fromLens).toStdString();
+    EXPECT_LT(pixelAt(lens, cx, cy, 0), 0.5f) << "the point is defocused";
+
+    NodePtr plain = makeTracedDefocus(point, params.size, "Classic Designs/petzval100");
+    ASSERT_TRUE(bool(plain));
+    ASSERT_TRUE(setKnobValues(plain, kDefocusParamFocusDistance, { 5. }));
+    ASSERT_TRUE(setKnobValues(plain, kDefocusParamRelativeDefocus, { params.size / params.cocAtInfinity }));
+    ASSERT_TRUE(setKnobValue(plain, kDefocusParamFocusSide, std::string(kDefocusParamFocusSideInFront)));
+    RenderedPlane inFront;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &inFront));
+    // The relative defocus round-trips through a division, which may move it by an ulp.
+    EXPECT_LT(neighbourhoodDifference(lens, cx, cy, inFront, cx, cy, 8), 1e-4);
+
+    ASSERT_TRUE(setKnobValue(plain, kDefocusParamFocusSide, std::string(kDefocusParamFocusSideBehind)));
+    RenderedPlane behind;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &behind));
+    EXPECT_GT(neighbourhoodDifference(lens, cx, cy, behind, cx, cy, 8), 1e-3);
 }

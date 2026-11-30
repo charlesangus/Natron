@@ -1,0 +1,219 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Filter_TracedLens_h
+#define Engine_Nodes_Filter_TracedLens_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Filter/BokehKernel.h"
+#include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Image/PassExecutor.h"
+#include "Engine/Optics/ApertureKnobs.h"
+#include "Engine/Optics/LensKnobs.h"
+#include "Engine/ViewIdx.h"
+
+#define kTracedLensModelProcedural "procedural"
+#define kTracedLensParamCharacter "lensCharacter"
+#define kTracedLensParamColour "lensColour"
+#define kTracedLensParamClampToLens "clampToLens"
+#define kTracedLensParamQuality "lensQuality"
+#define kTracedLensParamQualityHigh "high"
+#define kTracedLensParamQualityDraft "draft"
+
+NATRON_NAMESPACE_ENTER
+
+class KnobReader;
+
+/**
+ * @brief A traced lens's settings: the table to trace, how far its kernels depart from the ideal
+ * lens, and whether a lens that cannot open to the F-Stop also shrinks the blur to its widest stop.
+ **/
+struct TracedLensSettings {
+    bool enabled = false;
+    LensTrace::LensTableParams table;
+    double character = 1.;
+    bool clampToLens = false;
+};
+
+/**
+ * @brief The traced lens controls of a defocus node: the shared lens selection with a Procedural
+ * model first, then Lens Character, Lens Colour, Clamp To Lens and Lens Quality.
+ **/
+class TracedLensKnobs {
+public:
+    void create(KnobHolder* holder,
+                const KnobPagePtr& page,
+                const Optics::ApertureKnobs& aperture);
+
+    /// Whether the Lens Model traces a lens rather than drawing the Kernel Type's shape.
+    bool traced(const KnobReader& reader) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Enables settings and reads every knob of the table into it but its geometry: focal
+     * length, f-number, focus distance and field radius are the caller's.
+     **/
+    void read(const KnobReader& reader,
+              TracedLensSettings* settings) const;
+
+    /**
+     * @brief Enables the knobs that apply under the Lens Model and, with imageKernel, none of
+     * them; with a traced lens, disables the procedural aberrations it replaces.
+     **/
+    void refresh(KnobHolder* holder,
+                 bool imageKernel) const;
+
+    /// Forwards to the lens selection's knobChanged(); true when k is one of its knobs.
+    bool knobChanged(KnobI* k) const;
+
+    /**
+     * @brief The table of the selected lens with table's parameters, traced on a helper thread so
+     * that an abort of effect's render stops it; null with *error set when the lens cannot be read
+     * or traced, and with *cancelled set when the render was aborted.
+     **/
+    std::shared_ptr<const LensTrace::LensTable> table(const EffectInstance* effect,
+                                                      double time,
+                                                      ViewIdx view,
+                                                      const LensTrace::LensTableParams& table,
+                                                      std::string* error,
+                                                      bool* cancelled) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The table effect's passes are planned with: the traced one, waited for on a thread
+     * that renders effect, and null outside a render or on the user interface's thread until
+     * another render has traced it, or when the lens cannot be traced or the render was aborted.
+     **/
+    std::shared_ptr<const LensTrace::LensTable> planningTable(const EffectInstance* effect,
+                                                              double time,
+                                                              ViewIdx view,
+                                                              const LensTrace::LensTableParams& table) const WARN_UNUSED_RETURN;
+
+private:
+    Optics::LensKnobs _lensKnobs;
+    KnobDoubleWPtr _character;
+    KnobBoolWPtr _colour;
+    KnobBoolWPtr _clampToLens;
+    KnobChoiceWPtr _quality;
+};
+
+/**
+ * @brief A node's persistent error for a lens that cannot be traced, which only takes back the
+ * error it posted itself.
+ **/
+class TracedLensError {
+public:
+    /// Posts message as node's error, or with an empty one takes back the last one posted.
+    void set(const NodePtr& node,
+             const std::string& message);
+
+private:
+    std::mutex _mutex;
+    std::string _error;
+};
+
+/// A focus at infinity, or past it, traces at a kilometre.
+double tracedFocusDistanceMm(double focusMm) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The film back's half-diagonal in millimetres, filmBackWidthMm spanning an image of
+ * imageWidth x imageHeight square pixels; half the width without an image.
+ **/
+double tracedFieldRadiusMm(double filmBackWidthMm,
+                           double imageWidth,
+                           double imageHeight) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The table's relative defocus of a signed circle of confusion coc, relative to the circle
+ * of a point at infinity; ±4 on coc's side when that circle is unknown.
+ **/
+double tracedRelativeDefocus(double cocAtInfinity,
+                             double coc) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The thin-lens blur radii at infinity in pixels at context's scale for a bokeh aspectRatio
+ * wide, 0 when the circle of confusion at infinity is unknown.
+ **/
+void tracedRadiiAtInfinity(double cocAtInfinity,
+                           double aspectRatio,
+                           const PassContext& context,
+                           double* radiusX,
+                           double* radiusY);
+
+/**
+ * @brief The scale of table's maps and meshes, traced at the lens's widest stop when the F-Stop
+ * is wider: without Clamp To Lens, the ratio of the f-numbers, so that the blur keeps the F-Stop's
+ * size.
+ **/
+double tracedStopScale(const LensTrace::LensTable& table,
+                       const TracedLensSettings& settings) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The largest offsets of a traced kernel of relative defocus u, thin-lens radii radiusX and
+ * radiusY and radii at infinity infX and infY: where table's reach() puts all but
+ * LensTable::kReachTail of the kernel's light. Without a table, the extent of maxRadius, so that a
+ * region found before the lens is traced holds every kernel.
+ **/
+void tracedKernelCaps(const LensTrace::LensTable* table,
+                      const TracedLensSettings& settings,
+                      double u,
+                      double radiusX,
+                      double radiusY,
+                      double infX,
+                      double infY,
+                      double maxRadius,
+                      int* capX,
+                      int* capY);
+
+/**
+ * @brief The runs of table's kernel through cache for relative defocus u and thin-lens radii
+ * radiusX and radiusY, in cell (i, j) of lens and channel group group, of iris shape. Its spot
+ * meshes scale with the radii at infinity infX and infY, its maps and meshes with
+ * tracedStopScale(), and it is cut to capX and capY, which the halo holds.
+ **/
+BokehRunCache::Runs tracedKernelRuns(const LensTrace::LensTable& table,
+                                     const TracedLensSettings& settings,
+                                     const LensAberration& lens,
+                                     const BokehShapeParams& shape,
+                                     BokehRunCache& cache,
+                                     double u,
+                                     double radiusX,
+                                     double radiusY,
+                                     double infX,
+                                     double infY,
+                                     int capX,
+                                     int capY,
+                                     int group,
+                                     int i,
+                                     int j) WARN_UNUSED_RETURN;
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Filter_TracedLens_h

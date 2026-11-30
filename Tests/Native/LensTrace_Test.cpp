@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -150,7 +151,7 @@ insideHull(const std::vector<Point>& hull,
 }
 
 // Whether a sensor point (mm, relative to the chief ray) is inside the kernel's outline: the unit
-// stop disc cut by the clip discs, through the map and shift, at thin-lens radius rThin.
+// stop disc cut by the rim outline, through the map and shift, at thin-lens radius rThin.
 bool
 insideOutline(const TracedKernel& k,
               double rThin,
@@ -162,16 +163,11 @@ insideOutline(const TracedKernel& k,
     if (x * x + y * y > 1.) {
         return false;
     }
-    for (int i = 0; i < k.nClip; ++i) {
-        if ((x - k.clipX[i]) * (x - k.clipX[i]) + y * y > k.clipR[i] * k.clipR[i]) {
-            return false;
-        }
-    }
 
-    return true;
+    return !k.rim.cuts || k.rim.edge(x, y) >= 0.;
 }
 
-// Where the stop inside a lookup's clip discs lands, in mm relative to the chief ray, sampled n x n
+// Where the stop inside a lookup's rim outline lands, in mm relative to the chief ray, sampled n x n
 // over the stop: through its spot mesh, or without one through its outline, weighted by its ring
 // profile.
 void
@@ -191,11 +187,7 @@ lookupSpot(const LensTable& table,
         for (int i = 0; i < n; ++i) {
             const double x = -1. + 2. * (i + 0.5) / n, y = -1. + 2. * (j + 0.5) / n;
             const double r = std::sqrt(x * x + y * y);
-            bool in = r <= 1.;
-            for (int c = 0; (c < k.nClip) && in; ++c) {
-                in = (x - k.clipX[c]) * (x - k.clipX[c]) + y * y <= k.clipR[c] * k.clipR[c];
-            }
-            if (!in) {
+            if ((r > 1.) || (k.rim.cuts && k.rim.edge(x, y) < 0.)) {
                 continue;
             }
             if (!k.useMesh) {
@@ -287,8 +279,9 @@ matchSpots(const std::vector<Point>& pts,
     return r;
 }
 
-// The lookup at (u, rho) against the reference PSF of a 400 x 400 bundle; false when the bundle
-// misses the sensor.
+// The lookup at (u, rho) against the reference PSF of a 283 x 283 bundle; false when the bundle
+// misses the sensor. Against a 400 x 400 one, that bundle's own support IoU is at least 0.95 over the
+// sweep's points, so it leaves the 0.9 bound its margin.
 bool
 matchLookup(const LensTable& table,
             double u,
@@ -297,7 +290,7 @@ matchLookup(const LensTable& table,
             SpotMatch* out)
 {
     std::vector<double> hx, hy;
-    if (!table.tracePoint(u, rho, channel, 400, &hx, &hy) || hx.empty()) {
+    if (!table.tracePoint(u, rho, channel, 283, &hx, &hy) || hx.empty()) {
         return false;
     }
     std::vector<Point> fan;
@@ -384,8 +377,8 @@ TEST(LensTrace, OnAxisAtSmallApertureTheBlurIsTheThinLensCircleOfConfusion)
     }
 }
 
-// The outline is convex (a disc cut by discs, through an affine map), and so, nearly, is the
-// footprint of the rays that pass every rim; a fine grid makes its hull's area loss small. The
+// The outline is nearly convex (a disc cut by the rims' outline, through an affine map), and so is
+// the footprint of the rays that pass every rim; a fine grid makes its hull's area loss small. The
 // affine outline models a defocus-dominated blur: off axis close to focus and wide open, field
 // curvature and astigmatism dominate and the footprint is no longer an affine image of the stop, so
 // the comparison is made where the defocus dominates.
@@ -556,17 +549,94 @@ TEST(LensTrace, SpotMeshesFollowTheTracedSpotWhereTheOutlineCannot)
     EXPECT_FALSE(k.useMesh);
 }
 
-// Prints one LensTraceSweep line per lens, stop, rho, u and channel, and one LensTraceCost line per
-// lens, for the record of the table's accuracy and cost. The cost is taken wide open: a table traces
-// as many rays at any stop.
+namespace {
+
+// The sweep's two stops; the cost is taken at the first, wide open: a table traces as many rays at
+// any stop.
+const double kSweepStops[2] = { 2., 8. };
+
+LensTableParams
+sweepParams(const LensInfo& info,
+            double stop)
+{
+    LensTableParams p;
+    p.focalLengthMm = info.focalLength;
+    p.fNumber = stop;
+    p.focusDistanceMm = 5000.;
+    p.colour = true;
+
+    return p;
+}
+
+// The cost test's wide-open tables, by lens id, which the sweep takes rather than build them again.
+std::map<std::string, std::shared_ptr<const LensTable>>&
+wideOpenTables()
+{
+    static std::map<std::string, std::shared_ptr<const LensTable>> tables;
+
+    return tables;
+}
+
+double
+msSince(std::chrono::steady_clock::time_point t0)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+} // namespace
+
+// Prints one LensTraceCost line per lens, for the record of the table's cost: built with and without
+// spot meshes, and at Draft quality. Each build is timed alone, as each already uses every core.
+TEST(LensTrace, EveryClassicDesignsBuildCostIsRecorded)
+{
+    int classics = 0;
+    for (const LensInfo& info : database().lenses()) {
+        if (info.vendor != kClassicDesignsVendor) {
+            continue;
+        }
+        ++classics;
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database().prescription(info.id, &lens, &error)) << error;
+        const std::string name = info.id.substr(info.id.rfind('/') + 1);
+        LensTableParams p = sweepParams(info, kSweepStops[0]);
+
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        const std::shared_ptr<const LensTable> table = build(lens, p);
+        const double buildMs = msSince(t0);
+        ASSERT_NE(table, nullptr) << info.id;
+
+        p.spotMeshes = false;
+        t0 = std::chrono::steady_clock::now();
+        const std::shared_ptr<const LensTable> plain = build(lens, p);
+        const double plainMs = msSince(t0);
+        ASSERT_NE(plain, nullptr) << info.id;
+
+        p.spotMeshes = true;
+        p.quality = LensTableQuality::Draft;
+        t0 = std::chrono::steady_clock::now();
+        const std::shared_ptr<const LensTable> draft = build(lens, p);
+        const double draftMs = msSince(t0);
+        ASSERT_NE(draft, nullptr) << info.id;
+
+        const size_t entries = 3 * table->uAxis().size() * table->rhoAxis().size();
+        const size_t draftEntries = 3 * draft->uAxis().size() * draft->rhoAxis().size();
+        std::printf("LensTraceCost lens=%s f=%.2f build_ms=%.1f build_nomesh_ms=%.1f mesh_bytes=%zu mesh_entries=%d entries=%zu "
+                    "draft_build_ms=%.1f draft_mesh_bytes=%zu draft_mesh_entries=%d draft_entries=%zu\n",
+                    name.c_str(), table->effectiveFNumber(), buildMs, plainMs, table->meshBytes(), table->meshEntries(), entries,
+                    draftMs, draft->meshBytes(), draft->meshEntries(), draftEntries);
+        std::fflush(stdout);
+        wideOpenTables()[info.id] = table;
+    }
+    EXPECT_EQ(9, classics);
+}
+
+// Prints one LensTraceSweep line per lens, stop, rho, u and channel, for the record of the table's
+// accuracy.
 TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
 {
-    const double stops[2] = { 2., 8. };
     const double rhos[4] = { 0., 0.5, 0.9, 1. };
     const double us[5] = { -1., -0.1, 0.02, 0.1, 0.5 };
-    const auto msSince = [](std::chrono::steady_clock::time_point t0) {
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    };
     double worstIoU = 1., worstL1 = 0.;
     int classics = 0;
     for (const LensInfo& info : database().lenses()) {
@@ -578,40 +648,16 @@ TEST(LensTrace, EveryClassicDesignsLookupMatchesItsTracedSpot)
         std::string error;
         ASSERT_TRUE(database().prescription(info.id, &lens, &error)) << error;
         const std::string name = info.id.substr(info.id.rfind('/') + 1);
-        for (double stop : stops) {
-            LensTableParams p;
-            p.focalLengthMm = info.focalLength;
-            p.fNumber = stop;
-            p.focusDistanceMm = 5000.;
-            p.colour = true;
-
-            // Timed one at a time: each build already uses every core.
-            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-            const std::shared_ptr<const LensTable> table = build(lens, p);
-            const double buildMs = msSince(t0);
-            ASSERT_NE(table, nullptr) << info.id;
-
-            if (stop == stops[0]) {
-                p.spotMeshes = false;
-                t0 = std::chrono::steady_clock::now();
-                const std::shared_ptr<const LensTable> plain = build(lens, p);
-                const double plainMs = msSince(t0);
-                ASSERT_NE(plain, nullptr) << info.id;
-
-                p.spotMeshes = true;
-                p.quality = LensTableQuality::Draft;
-                t0 = std::chrono::steady_clock::now();
-                const std::shared_ptr<const LensTable> draft = build(lens, p);
-                const double draftMs = msSince(t0);
-                ASSERT_NE(draft, nullptr) << info.id;
-
-                const size_t entries = 3 * table->uAxis().size() * table->rhoAxis().size();
-                const size_t draftEntries = 3 * draft->uAxis().size() * draft->rhoAxis().size();
-                std::printf("LensTraceCost lens=%s f=%.2f build_ms=%.1f build_nomesh_ms=%.1f mesh_bytes=%zu mesh_entries=%d entries=%zu "
-                            "draft_build_ms=%.1f draft_mesh_bytes=%zu draft_mesh_entries=%d draft_entries=%zu\n",
-                            name.c_str(), table->effectiveFNumber(), buildMs, plainMs, table->meshBytes(), table->meshEntries(), entries,
-                            draftMs, draft->meshBytes(), draft->meshEntries(), draftEntries);
+        for (double stop : kSweepStops) {
+            std::shared_ptr<const LensTable> table;
+            const auto kept = wideOpenTables().find(info.id);
+            if ((stop == kSweepStops[0]) && (kept != wideOpenTables().end())) {
+                table = kept->second;
+                wideOpenTables().erase(kept);
+            } else {
+                table = build(lens, sweepParams(info, stop));
             }
+            ASSERT_NE(table, nullptr) << info.id;
 
             struct Job {
                 double rho, u;
@@ -680,7 +726,7 @@ TEST(LensTrace, WideOpenAtTheCornerADoubleGaussIsCutByARim)
     for (const double u : { -1., 1. }) {
         KernelLookup k;
         table->lookup(u, 0.85, 1, &k);
-        ASSERT_GT(k.nClip, 0) << u;
+        ASSERT_TRUE(k.rim.cuts) << u;
         // The share of the stop the rims cut away.
         const int n = 200;
         int inStop = 0, kept = 0;
@@ -691,11 +737,7 @@ TEST(LensTrace, WideOpenAtTheCornerADoubleGaussIsCutByARim)
                     continue;
                 }
                 ++inStop;
-                bool inside = true;
-                for (int c = 0; c < k.nClip; ++c) {
-                    inside = inside && ((x - k.clipX[c]) * (x - k.clipX[c]) + y * y <= k.clipR[c] * k.clipR[c]);
-                }
-                kept += inside;
+                kept += k.rim.edge(x, y) >= 0.;
             }
         }
         EXPECT_LT((double)kept / inStop, 0.9) << u;

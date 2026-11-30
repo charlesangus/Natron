@@ -520,11 +520,18 @@ struct TracedShape {
     double inv[4] = { 1., 0., 0., 1. };
     double offX = 0.;
     double offY = 0.;
-    int nClip = 0;
-    double clipX[4] = { 0., 0., 0., 0. };
-    double clipY[4] = { 0., 0., 0., 0. };
-    double clipR[4] = { 0., 0., 0., 0. };
-    // The clip discs' feather width, in q.
+    // What the lens's other rims cut out of the stop, null when nothing. A stop point s is drawn at
+    // q = o R s / ch, R the rotation by (rimC, rimS) to the field's direction: the cut fades with
+    // the character by growing away from the iris.
+    const LensTrace::RimOutline* rim = nullptr;
+    double rimO = 1.;
+    double rimC = 1.;
+    double rimS = 0.;
+    double rimCh = 1.;
+    double rimMin = 0.;
+    double rimMax = 0.;
+    double rimSlope = 0.;
+    // The rim's feather width, in q.
     double soft = 0.;
     double character = 1.;
     int nRings = 0;
@@ -559,23 +566,69 @@ struct TracedShape {
         return false;
     }
 
-    double clipValue(int i,
-                     double qx,
-                     double qy) const
+    void setRim(const LensTrace::RimOutline& outline,
+                double o,
+                double c,
+                double s,
+                double ch)
     {
-        const double dx = qx - clipX[i];
-        const double dy = qy - clipY[i];
-        const double d2 = dx * dx + dy * dy;
-        if (soft <= 0.) {
-            return (d2 <= clipR[i] * clipR[i]) ? 1. : 0.;
+        rim = &outline;
+        rimO = o;
+        rimC = c;
+        rimS = s;
+        rimCh = ch;
+        rimMin = *std::min_element(outline.r, outline.r + LensTrace::RimOutline::kSamples);
+        rimMax = *std::max_element(outline.r, outline.r + LensTrace::RimOutline::kSamples);
+        rimSlope = outline.slope();
+    }
+
+    // The rim outline's edge() at q, in q: positive inside. *dist gets q's distance from its centre.
+    double rimEdge(double qx,
+                   double qy,
+                   double* dist = nullptr) const
+    {
+        const double x = rimCh * rimO * (rimC * qx + rimS * qy);
+        const double y = rimCh * rimO * (-rimS * qx + rimC * qy);
+        if (dist) {
+            *dist = std::hypot(x - rim->cx, y) / rimCh;
         }
 
-        return std::min(1., std::max(0., 0.5 + (clipR[i] - std::sqrt(d2)) / soft));
+        return rim->edge(x, y) / rimCh;
+    }
+
+    double clipValue(double qx,
+                     double qy) const
+    {
+        const double e = rimEdge(qx, qy);
+        if (soft <= 0.) {
+            return (e >= 0.) ? 1. : 0.;
+        }
+
+        return std::min(1., std::max(0., 0.5 + e / soft));
+    }
+
+    // Bounds on rimEdge() within reach of q.
+    void rimEdgeWithin(double qx,
+                       double qy,
+                       double reach,
+                       double* lo,
+                       double* hi) const
+    {
+        double d;
+        const double e = rimEdge(qx, qy, &d);
+        *lo = rimMin / rimCh - (d + reach);
+        *hi = rimMax / rimCh - std::max(0., d - reach);
+        if (d > reach) {
+            // Along the outline's angle the radius changes by at most rimSlope per radian.
+            const double v = reach * (1. + rimSlope / (rimCh * (d - reach)));
+            *lo = std::max(*lo, e - v);
+            *hi = std::min(*hi, e + v);
+        }
     }
 };
 
 // The traced kernel's weights, unnormalised, as shapeWeights() gives a procedural one; false when
-// they sum to 0. Pixels whose footprint crosses no edge of the iris, a clip disc, a ring or the
+// they sum to 0. Pixels whose footprint crosses no edge of the iris, the rim outline, a ring or the
 // texture take their centre's value.
 bool
 tracedWeights(const ShapeTest& test,
@@ -598,7 +651,7 @@ tracedWeights(const ShapeTest& test,
     // most 1 / inner per unit of q.
     const double reach = 0.5 * (std::hypot(k.inv[0], k.inv[2]) + std::hypot(k.inv[1], k.inv[3]));
     const double sReach = reach / std::max(1e-6, test.inner);
-    const int nClip = clips ? k.nClip : 0;
+    const bool clip = clips && k.rim;
     const double half = 0.5 * k.soft;
     double sum = 0.;
     double gaussSum = 0.;
@@ -620,30 +673,24 @@ tracedWeights(const ShapeTest& test,
                 continue;
             }
             bool smooth = (s1 <= 1.) && !k.ringEdgeWithin(s0, s1) && !tex.changesWithin(std::max(0., rho - reach), rho + reach, s0, s1);
-            bool empty = false;
-            for (int i = 0; i < nClip; ++i) {
-                const double d = std::hypot(qx - k.clipX[i], qy - k.clipY[i]);
-                const double lo = d - reach;
-                const double hi = d + reach;
-                if (lo >= k.clipR[i] + half) {
-                    empty = true;
-                    break;
+            if (clip) {
+                double lo, hi;
+                k.rimEdgeWithin(qx, qy, reach, &lo, &hi);
+                if (hi <= -half) {
+                    continue;
                 }
                 const auto straddles = [lo, hi](double e) {
                     return (lo < e) && (hi > e);
                 };
-                if (straddles(k.clipR[i] + half) || ((half > 0.) && straddles(k.clipR[i] - half))) {
+                if (straddles(-half) || ((half > 0.) && straddles(half))) {
                     smooth = false;
                 }
-            }
-            if (empty) {
-                continue;
             }
             const std::size_t index = (std::size_t)(dy + hy) * w + (dx + hx);
             if (smooth) {
                 double v = k.density(s) * (tex.active ? tex.value(rho, s) : 1.);
-                for (int i = 0; i < nClip; ++i) {
-                    v *= k.clipValue(i, qx, qy);
+                if (clip) {
+                    v *= k.clipValue(qx, qy);
                 }
                 weights[index] = (float)v;
                 sum += weights[index];
@@ -667,8 +714,8 @@ tracedWeights(const ShapeTest& test,
                     const double r = std::sqrt(ux * ux + uy * uy);
                     const double f = shapeRadius(test, ux, uy);
                     double v = k.density(f) * (tex.active ? tex.value(r, f) : 1.);
-                    for (int c = 0; (c < nClip) && (v > 0.); ++c) {
-                        v *= k.clipValue(c, ux, uy);
+                    if (clip && (v > 0.)) {
+                        v *= k.clipValue(ux, uy);
                     }
                     acc += v;
                     if (tex.gaussian) {
@@ -728,7 +775,7 @@ meshWeights(const ShapeTest& test,
     if (tex.gaussian) {
         gaussAcc.assign(acc.size(), 0.);
     }
-    const int nClip = clips ? k.nClip : 0;
+    const bool clip = clips && k.rim;
     const auto splat = [w, h, hx, hy](std::vector<double>& to, double x, double y, double v) {
         const double fx = std::floor(x);
         const double fy = std::floor(y);
@@ -790,8 +837,8 @@ meshWeights(const ShapeTest& test,
                     if (tex.active) {
                         v *= tex.value(rho, shapeRadius(test, qx, qy));
                     }
-                    for (int i = 0; (i < nClip) && (v > 0.); ++i) {
-                        v *= k.clipValue(i, qx, qy);
+                    if (clip && (v > 0.)) {
+                        v *= k.clipValue(qx, qy);
                     }
                     if (extras && (v > 0.)) {
                         v *= extras->at(qx, qy);
@@ -1033,17 +1080,14 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         s = traced.fieldY / field;
     }
     const double o = traced.beyondFocus ? -1. : 1.;
-    const auto addClips = [&lens, &traced, o, c, s, ch](TracedShape* k) {
+    bool rimFinite = std::isfinite(lens.rim.cx);
+    for (const float r : lens.rim.r) {
+        rimFinite = rimFinite && std::isfinite(r);
+    }
+    const auto addClips = [&lens, &traced, rimFinite, o, c, s, ch](TracedShape* k) {
         k->soft = std::max(0., finiteOr(traced.clipSoftness, 0.));
-        for (int i = 0; i < std::min(4, std::max(0, lens.nClip)); ++i) {
-            if (!std::isfinite(lens.clipX[i]) || !std::isfinite(lens.clipR[i]) || !(lens.clipR[i] > 0.)) {
-                continue;
-            }
-            const double along = o * lens.clipX[i] / ch;
-            k->clipX[k->nClip] = along * c;
-            k->clipY[k->nClip] = along * s;
-            k->clipR[k->nClip] = lens.clipR[i] / ch;
-            ++k->nClip;
+        if (lens.rim.cuts && rimFinite) {
+            k->setRim(lens.rim, o, c, s, ch);
         }
     };
     const double infX = finiteOr(traced.radiusAtInfinityX, 0.);
@@ -1089,7 +1133,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         const ApertureExtras* ex = extras.active() ? &extras : nullptr;
         std::vector<float> weights;
         bool filled = meshWeights(test, k, true, tex, ex, vx, vy, o, c, s, hx, hy, &weights);
-        if (!filled && (k.nClip > 0)) {
+        if (!filled && k.rim) {
             filled = meshWeights(test, k, false, tex, ex, vx, vy, o, c, s, hx, hy, &weights);
         }
         if (!filled && (tex.active || tex.gaussian)) {
@@ -1200,7 +1244,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     const Texture tex = makeTexture(plain);
     std::vector<float> weights;
     bool filled = tracedWeights(test, k, true, tex, hx, hy, &weights);
-    if (!filled && (k.nClip > 0)) {
+    if (!filled && k.rim) {
         filled = tracedWeights(test, k, false, tex, hx, hy, &weights);
     }
     if (!filled && (tex.active || tex.gaussian)) {

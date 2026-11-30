@@ -22,8 +22,8 @@
  * place of the Cauchy estimate), paraxially focused and intersected by Engine/Optics, which also
  * traces aspheres; the entrance pupil and the iris ratio are paraxial instead of found with real
  * rays; an anamorphic lens is refused; rims past the 32nd surface still clip; colour off traces
- * green only; kernel() also returns the nearest entry's density, rims and validity; and the build
- * can be cancelled.
+ * green only; the rims' cut is a traced outline rather than fitted discs; kernel() also returns the
+ * nearest entry's density, rims and validity; and the build can be cancelled.
  */
 
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -88,10 +88,9 @@ namespace LensTrace {
 
         // Rays a side of the grid that finds where the bundle enters the lens, and of the bake's grid.
         constexpr int kCoarseGrid = 56;
-        // The bake's rays reach past the stop so the spot mesh's rim cells have rays to aim from.
-        constexpr double kBakeReach = 1.5;
-        // How far out, in stop radii, clip discs may be fitted to a rim's edge.
-        constexpr double kClipFitReaches[4] = { 1.05, 1.1, 1.25, kBakeReach };
+        // The bake's rays reach past the stop so the spot mesh's rim cells and the rim outline have
+        // rays to aim from.
+        constexpr double kBakeReach = RimOutline::kReach;
 
         // The rays traced from one object point (see LensTable::build).
         struct PointRays {
@@ -119,7 +118,8 @@ namespace LensTrace {
                    double fx,
                    double fy,
                    double s[2],
-                   double h[2])
+                   double h[2],
+                   std::uint64_t* blocked = nullptr)
         {
             SensorHit hit;
             if (!pr.channel.trace(pr.origin, normalised(Vec3 { fx - pr.origin.x, fy - pr.origin.y, 0. - pr.origin.z }), &hit)) {
@@ -129,6 +129,9 @@ namespace LensTrace {
             s[1] = hit.stopY;
             h[0] = hit.position.x - pr.chiefX;
             h[1] = hit.position.y;
+            if (blocked) {
+                *blocked = hit.blocked;
+            }
 
             return true;
         }
@@ -136,19 +139,21 @@ namespace LensTrace {
         // Broyden on the front-plane point f until its ray crosses the stop at (tx, ty); h is where that
         // ray lands. J0, d(stop)/d(front) row by row, is the grid's local estimate, so most aims take
         // one or two rays; without one, and wherever it stops converging, J is by finite differences.
-        // A step whose ray fails is halved.
+        // A step whose ray fails is halved. *blocked gets the rims the final ray misses.
         bool
         aimAtStop(const PointRays& pr,
                   double tx,
                   double ty,
                   const double J0[4],
                   double f[2],
-                  double h[2])
+                  double h[2],
+                  std::uint64_t* blocked = nullptr)
         {
             // A thousandth of a stop radius: a fiftieth of the finest mesh's step.
             const double tol = 1e-3;
             double s[2];
-            if (!traceFront(pr, f[0], f[1], s, h)) {
+            std::uint64_t blk = 0;
+            if (!traceFront(pr, f[0], f[1], s, h, &blk)) {
                 return false;
             }
             double J[4];
@@ -181,6 +186,10 @@ namespace LensTrace {
                 const double rx = tx - s[0], ry = ty - s[1];
                 const double res = std::fabs(rx) + std::fabs(ry);
                 if (res < tol) {
+                    if (blocked) {
+                        *blocked = blk;
+                    }
+
                     return true;
                 }
                 if (res > 0.5 * lastRes) {
@@ -198,7 +207,8 @@ namespace LensTrace {
                 bool moved = false;
                 for (int b = 0; b < 8 && !moved; ++b) {
                     double s2[2], h2[2];
-                    if (traceFront(pr, f[0] + dx, f[1] + dy, s2, h2)) {
+                    std::uint64_t b2 = 0;
+                    if (traceFront(pr, f[0] + dx, f[1] + dy, s2, h2, &b2)) {
                         const double ds[2] = { s2[0] - s[0], s2[1] - s[1] };
                         const double n2 = dx * dx + dy * dy;
                         if (n2 > 0.) {
@@ -214,6 +224,7 @@ namespace LensTrace {
                         s[1] = s2[1];
                         h[0] = h2[0];
                         h[1] = h2[1];
+                        blk = b2;
                         moved = true;
                     } else {
                         dx *= 0.5;
@@ -256,6 +267,236 @@ namespace LensTrace {
             return true;
         }
 
+        // Whether stop point (x, y) lies in the stop and inside the rim outline.
+        bool
+        insideStop(const RimOutline& rim,
+                   double x,
+                   double y,
+                   double inner = 0.)
+        {
+            if (x * x + y * y > 1.) {
+                return false;
+            }
+            const double dx = x - rim.cx;
+
+            return !rim.cuts || dx * dx + y * y < inner * inner || rim.edge(x, y) >= 0.;
+        }
+
+        // The rim outline: along each of its directions from the centre, the first stop point whose
+        // ray a rim blocks. The grid's nearest rays bracket it, and rays aimed at the stop bisect the
+        // bracket. A ray that cannot be aimed counts as blocked, and so does the outline's whole way
+        // past the first crossing it finds, so the outline errs inwards.
+        void
+        traceOutline(const PointRays& pr,
+                     RimOutline* out)
+        {
+            *out = RimOutline();
+            const int G = pr.grid;
+            const double reach = RimOutline::kReach;
+            const double box = reach + 0.25;
+            const int B = 40;
+            std::vector<std::vector<int>> buckets((size_t)B * B);
+            const auto bucketOf = [&](double v) {
+                return std::clamp((int)((v + box) / (2. * box) * B), 0, B - 1);
+            };
+            bool cut = false;
+            double sum = 0.;
+            int nPass = 0;
+            for (int i = 0; i < G * G; ++i) {
+                const int gx = i % G, gy = i / G;
+                if (!pr.val[i]) {
+                    // A ray the trace loses next to one that reaches within the outline's reach.
+                    const int nb[4] = { gx > 0 ? i - 1 : -1, gx + 1 < G ? i + 1 : -1, gy > 0 ? i - G : -1, gy + 1 < G ? i + G : -1 };
+                    for (const int n : nb) {
+                        cut = cut || (n >= 0 && pr.val[n] && pr.sx[n] * pr.sx[n] + pr.sy[n] * pr.sy[n] <= reach * reach);
+                    }
+                    continue;
+                }
+                const double r2 = pr.sx[i] * pr.sx[i] + pr.sy[i] * pr.sy[i];
+                cut = cut || (r2 <= reach * reach && pr.blk[i]);
+                if (r2 <= 1. && !pr.blk[i]) {
+                    sum += pr.sx[i];
+                    ++nPass;
+                }
+                if (std::fabs(pr.sx[i]) < box && std::fabs(pr.sy[i]) < box) {
+                    buckets[(size_t)bucketOf(pr.sy[i]) * B + bucketOf(pr.sx[i])].push_back(i);
+                }
+            }
+            if (!cut || nPass == 0) {
+                return;
+            }
+            out->cuts = true;
+            const auto nearest = [&](double x, double y, double* dist) {
+                const int bx = bucketOf(x), by = bucketOf(y);
+                int best = -1;
+                double bd = 1e30;
+                for (int ring = 1; ring <= 3 && best < 0; ++ring) {
+                    for (int j = std::max(0, by - ring); j <= std::min(B - 1, by + ring); ++j) {
+                        for (int i = std::max(0, bx - ring); i <= std::min(B - 1, bx + ring); ++i) {
+                            for (const int n : buckets[(size_t)j * B + i]) {
+                                const double d = (pr.sx[n] - x) * (pr.sx[n] - x) + (pr.sy[n] - y) * (pr.sy[n] - y);
+                                if (d < bd) {
+                                    bd = d;
+                                    best = n;
+                                }
+                            }
+                        }
+                    }
+                }
+                *dist = std::sqrt(bd);
+
+                return best;
+            };
+            // d(stop)/d(front) at grid ray i, from its neighbours, laid out as aimAtStop's J0.
+            const auto jacobianAt = [&](int i, double J[4]) {
+                const int gx = i % G, gy = i / G;
+                const int ix = gx + 1 < G && pr.val[i + 1] ? i + 1 : (gx > 0 && pr.val[i - 1] ? i - 1 : -1);
+                const int iy = gy + 1 < G && pr.val[i + G] ? i + G : (gy > 0 && pr.val[i - G] ? i - G : -1);
+                if (ix < 0 || iy < 0) {
+                    return false;
+                }
+                const double ex = (ix > i ? 1. : -1.) * pr.cellX, ey = (iy > i ? 1. : -1.) * pr.cellY;
+                J[0] = (pr.sx[ix] - pr.sx[i]) / ex;
+                J[1] = (pr.sx[iy] - pr.sx[i]) / ey;
+                J[2] = (pr.sy[ix] - pr.sy[i]) / ex;
+                J[3] = (pr.sy[iy] - pr.sy[i]) / ey;
+
+                return std::fabs(J[0] * J[3] - J[1] * J[2]) > 1e-300;
+            };
+            // Whether the ray through stop point (x, y) passes every rim; f is the front-plane point to
+            // start from, or NaN for the nearest grid ray's estimate, and gets the aimed one.
+            const auto passes = [&](double x, double y, double f[2]) {
+                double dist, J[4];
+                const int i = nearest(x, y, &dist);
+                const bool haveJ = i >= 0 && jacobianAt(i, J);
+                if (std::isnan(f[0])) {
+                    if (i < 0) {
+                        return false;
+                    }
+                    f[0] = pr.fx[i];
+                    f[1] = pr.fy[i];
+                    if (haveJ) {
+                        const double det = J[0] * J[3] - J[1] * J[2];
+                        const double rx = x - pr.sx[i], ry = y - pr.sy[i];
+                        f[0] += (J[3] * rx - J[1] * ry) / det;
+                        f[1] += (-J[2] * rx + J[0] * ry) / det;
+                    }
+                }
+                double h[2];
+                std::uint64_t blk = 0;
+                if (!aimAtStop(pr, x, y, haveJ ? J : nullptr, f, h, &blk)) {
+                    f[0] = f[1] = std::numeric_limits<double>::quiet_NaN();
+
+                    return false;
+                }
+
+                return blk == 0;
+            };
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            // The centre: the passing rays' centroid, which a rim's cut, near a disc's, leaves inside.
+            out->cx = sum / nPass;
+            {
+                double f[2] = { nan, nan };
+                if (!passes(out->cx, 0., f)) {
+                    int best = -1;
+                    for (int i = 0; i < G * G; ++i) {
+                        if (pr.val[i] && !pr.blk[i] && pr.sx[i] * pr.sx[i] + pr.sy[i] * pr.sy[i] <= 1. && (best < 0 || std::fabs(pr.sy[i]) < std::fabs(pr.sy[best]))) {
+                            best = i;
+                        }
+                    }
+                    out->cx = pr.sx[best];
+                    f[0] = f[1] = nan;
+                    if (!passes(out->cx, 0., f)) {
+                        std::fill(out->r, out->r + RimOutline::kSamples, 0.f);
+
+                        return;
+                    }
+                }
+            }
+            // The march's step and the bracket's width, in stop radii: the grid's rays are about 0.05
+            // apart in the stop.
+            const double step = 0.02, width = 0.08;
+            const double pi = 3.14159265358979323846;
+            for (int k = 0; k < RimOutline::kSamples; ++k) {
+                const double t = pi * k / (RimOutline::kSamples - 1);
+                const double dx = std::cos(t), dy = std::sin(t);
+                const double b = out->cx * dx;
+                const double cap = -b + std::sqrt(std::max(0., b * b - (out->cx * out->cx - reach * reach)));
+                const auto at = [&](double l, double f[2]) {
+                    return passes(out->cx + l * dx, l * dy, f);
+                };
+                // The first point along the direction whose nearest grid ray is blocked, or that has
+                // none near.
+                double hi = cap;
+                bool marked = false;
+                for (double l = step; l < cap; l += step) {
+                    double dist;
+                    const int i = nearest(out->cx + l * dx, l * dy, &dist);
+                    if (i < 0 || dist > 2. * width || pr.blk[i]) {
+                        hi = l;
+                        marked = true;
+                        break;
+                    }
+                }
+                double lo = -1.;
+                double fLo[2] = { nan, nan }, fHi[2] = { nan, nan };
+                if (!marked) {
+                    if (at(cap, fHi)) {
+                        out->r[k] = (float)cap;
+                        continue;
+                    }
+                } else {
+                    bool open = false;
+                    while (at(hi, fHi)) {
+                        lo = hi;
+                        std::copy(fHi, fHi + 2, fLo);
+                        if (hi >= cap) {
+                            open = true;
+                            break;
+                        }
+                        hi = std::min(cap, hi + width);
+                    }
+                    if (open) {
+                        out->r[k] = (float)cap;
+                        continue;
+                    }
+                }
+                if (lo < 0.) {
+                    lo = std::max(0., hi - width);
+                    while (!at(lo, fLo)) {
+                        hi = lo;
+                        std::copy(fLo, fLo + 2, fHi);
+                        fLo[0] = fLo[1] = nan;
+                        if (lo <= 0.) {
+                            break;
+                        }
+                        lo = std::max(0., lo - width);
+                    }
+                    if (hi <= 0.) {
+                        out->r[k] = 0.f;
+                        continue;
+                    }
+                }
+                // Down to 0.0025 stop radii, well under a pixel of the largest kernels.
+                for (int it = 0; it < 5; ++it) {
+                    const double mid = 0.5 * (lo + hi);
+                    double f[2] = { nan, nan };
+                    if (!std::isnan(fLo[0]) && !std::isnan(fHi[0])) {
+                        f[0] = 0.5 * (fLo[0] + fHi[0]);
+                        f[1] = 0.5 * (fLo[1] + fHi[1]);
+                    }
+                    if (at(mid, f)) {
+                        lo = mid;
+                        std::copy(f, f + 2, fLo);
+                    } else {
+                        hi = mid;
+                        std::copy(f, f + 2, fHi);
+                    }
+                }
+                out->r[k] = (float)lo;
+            }
+        }
+
         // The spot mesh: where a ray aimed at each vertex's stop point lands. Interpolating the grid's
         // rays instead overshoots the marginal rays wherever spherical aberration steepens towards the
         // rim. A vertex outside the stop holds the hit at the rim point in its direction, so the cells
@@ -264,6 +505,7 @@ namespace LensTrace {
         // starts from a solved neighbour, and one no ray reaches stays missing.
         void
         traceMesh(const PointRays& pr,
+                  const RimOutline& rim,
                   int meshN,
                   std::vector<float>* mesh)
         {
@@ -430,15 +672,16 @@ namespace LensTrace {
                     break;
                 }
             }
-            // A vertex outside the stop is only ever reached partway along its edges, at the rim, so
-            // its value is set for the edges from inside neighbours to reach the traced rim crossing
-            // there. Holding the rim hit itself would pull the outermost ring of the spot in wherever
-            // the rim cuts a cell rather than passing through a vertex.
+            // A vertex outside the stop or the rim outline is only ever reached partway along its edges,
+            // where the nearer of the two crosses them, so its value is set for the edges from inside
+            // neighbours to reach the traced crossing there. Holding the crossing's hit itself would
+            // pull the outermost ring of the spot in wherever the edge cuts a cell rather than passing
+            // through a vertex.
             std::vector<float> rimmed(*mesh);
             for (int v = half * meshN; v < nV; ++v) {
                 const int i = v % meshN, j = v / meshN;
                 const double vx = -1. + i * meshStep, vy = -1. + j * meshStep;
-                if (vx * vx + vy * vy <= 1. || std::isnan(front[2 * v])) {
+                if (insideStop(rim, vx, vy) || std::isnan(front[2 * v])) {
                     continue;
                 }
                 const int nb[4] = { i > 0 ? v - 1 : -1, i + 1 < meshN ? v + 1 : -1, j > 0 ? v - meshN : -1, j + 1 < meshN ? v + meshN : -1 };
@@ -449,12 +692,23 @@ namespace LensTrace {
                         continue;
                     }
                     const double mx = -1. + (m % meshN) * meshStep, my = -1. + (m / meshN) * meshStep;
-                    if (mx * mx + my * my > 1.) {
+                    if (!insideStop(rim, mx, my)) {
                         continue;
                     }
                     const double dx = vx - mx, dy = vy - my;
-                    const double qa = dx * dx + dy * dy, qb = 2. * (mx * dx + my * dy), qc = mx * mx + my * my - 1.;
-                    const double t = (-qb + std::sqrt(std::max(0., qb * qb - 4. * qa * qc))) / (2. * qa);
+                    double t = 1.;
+                    if (vx * vx + vy * vy > 1.) {
+                        const double qa = dx * dx + dy * dy, qb = 2. * (mx * dx + my * dy), qc = mx * mx + my * my - 1.;
+                        t = (-qb + std::sqrt(std::max(0., qb * qb - 4. * qa * qc))) / (2. * qa);
+                    }
+                    if (rim.cuts && rim.edge(mx + t * dx, my + t * dy) < 0.) {
+                        double lo = 0., hi = t;
+                        for (int it = 0; it < 30; ++it) {
+                            const double mid = 0.5 * (lo + hi);
+                            (rim.edge(mx + mid * dx, my + mid * dy) >= 0. ? lo : hi) = mid;
+                        }
+                        t = lo;
+                    }
                     if (!(t > 1e-3)) {
                         continue;
                     }
@@ -477,7 +731,7 @@ namespace LensTrace {
             mesh->swap(rimmed);
         }
 
-        // Area IoU, on a 64 x 64 grid over both, of where the stop inside the clip discs lands through
+        // Area IoU, on a 64 x 64 grid over both, of where the stop inside the rim outline lands through
         // the outline's map at thin-lens radius rThin and through the mesh. Both are drawn by the same
         // stop samples, so their edges are rasterised alike. *draws is false when the mesh holds none
         // of the stop. Where it misses part of the stop no ray reaches, so that part stays dark.
@@ -489,20 +743,14 @@ namespace LensTrace {
                       bool* draws)
         {
             const int S = 160, G = 64;
+            const double inner = k.rim.inner();
             std::vector<double> pts;
             pts.reserve(4 * S * S);
             int missing = 0, inside = 0;
             for (int j = 0; j < S; ++j) {
                 for (int i = 0; i < S; ++i) {
                     const double x = -1. + 2. * (i + 0.5) / S, y = -1. + 2. * (j + 0.5) / S;
-                    if (x * x + y * y > 1.) {
-                        continue;
-                    }
-                    bool in = true;
-                    for (int c = 0; c < k.nClip && in; ++c) {
-                        in = (x - k.clipX[c]) * (x - k.clipX[c]) + y * y <= k.clipR[c] * k.clipR[c];
-                    }
-                    if (!in) {
+                    if (!insideStop(k.rim, x, y, inner)) {
                         continue;
                     }
                     ++inside;
@@ -567,60 +815,6 @@ namespace LensTrace {
             return out;
         }
 
-        void
-        blendClips(const TracedKernel* const k[4],
-                   const double w[4],
-                   KernelLookup* out)
-        {
-            struct Rim {
-                int id;
-                double wHave, cx, R;
-            };
-            Rim rims[16];
-            int nR = 0;
-            for (int j = 0; j < 4; ++j) {
-                for (int i = 0; i < k[j]->nClip; ++i) {
-                    const int id = k[j]->clipRim[i];
-                    int r = 0;
-                    while (r < nR && rims[r].id != id) {
-                        ++r;
-                    }
-                    if (r == nR) {
-                        if (nR == 16) {
-                            continue;
-                        }
-                        rims[nR++] = Rim { id, 0., 0., 0. };
-                    }
-                    rims[r].wHave += w[j];
-                    rims[r].cx += w[j] * k[j]->clipX[i];
-                    rims[r].R += w[j] * k[j]->clipR[i];
-                }
-            }
-            out->nClip = 0;
-            while (out->nClip < 4) {
-                int bi = -1;
-                double bs = 1e-9;
-                for (int r = 0; r < nR; ++r) {
-                    if (rims[r].id != -2 && rims[r].wHave > bs) {
-                        bs = rims[r].wHave;
-                        bi = r;
-                    }
-                }
-                if (bi < 0) {
-                    break;
-                }
-                Rim& rm = rims[bi];
-                const double cx = rm.cx / rm.wHave, R = rm.R / rm.wHave;
-                // Where an entry has no cut from this rim, the disc grows towards one with the same
-                // centre that cuts nothing, so a cut fades in across the table.
-                const double rOpen = std::fabs(cx) + 1.02;
-                out->clipX[out->nClip] = cx;
-                out->clipR[out->nClip] = rm.wHave * R + (1. - rm.wHave) * std::max(R, rOpen);
-                ++out->nClip;
-                rm.id = -2;
-            }
-        }
-
     } // namespace
 
     struct LensTableBuilder {
@@ -635,7 +829,6 @@ namespace LensTrace {
         const std::vector<double>&sx = pr.sx, &sy = pr.sy, &hx = pr.hx, &hy = pr.hy;
         const std::vector<std::uint64_t>& blocked = pr.blk;
         const std::vector<unsigned char>& valid = pr.val;
-        const int grid = pr.grid;
 
         // 1. Affine map stop -> sensor by least squares over the rays that get through. A ray a rim
         // blocks is traced on regardless and lands anywhere, so it stays out of the fit.
@@ -713,13 +906,11 @@ namespace LensTrace {
         // rim under a perfect lens. Spherical aberration bunches them at the rim on one side of focus.
         std::vector<double> q;
         q.reserve(nIn);
-        std::uint64_t anyBlock = 0;
         int nPass = 0;
         for (size_t i = 0; i < sx.size(); ++i) {
             if (!valid[i] || sx[i] * sx[i] + sy[i] * sy[i] > 1.) {
                 continue;
             }
-            anyBlock |= blocked[i];
             if (blocked[i]) {
                 continue;
             }
@@ -754,7 +945,7 @@ namespace LensTrace {
             cntS[bs] += 1.;
             cntQ[std::min(nb - 1, (int)(q[j++] / qm * nb))] += 1.;
         }
-        // Density per annulus area, corrected for the part of each annulus the clip discs remove.
+        // Density per annulus area, corrected for the part of each annulus the rims remove.
         // Regularised: the kernel changes from pixel to pixel, so a noisy or extreme profile shows as
         // uneven coverage where neighbouring pixels use different entries. Near a line focus the
         // affine map is nearly singular and q means little, so the profile is uniform there.
@@ -792,129 +983,22 @@ namespace LensTrace {
         }
         k->valid = true;
 
-        // 3. Clip discs: each rim that blocks rays inside the stop cuts a disc out of it, centred on
-        // the tangential axis by symmetry. Fitted as x^2 + y^2 = 2 cx x + K to the boundary between
-        // neighbouring grid rays that pass and fail that rim.
-        struct Cand {
-            double cx, R, frac;
-            int rim;
-        };
-        std::vector<Cand> cands;
-        for (int sbit = 0; sbit < 64; ++sbit) {
-            const std::uint64_t m = std::uint64_t(1) << sbit;
-            if (!(anyBlock & m)) {
-                continue;
-            }
-            // Fitted to the edge out to each reach in turn, keeping the disc that misclassifies fewest
-            // grid rays inside the stop: pupil aberration bends a rim's edge away from a circle, and
-            // the edge outside the stop can pull the fit off where it matters, but too short an edge
-            // fits noise.
-            int nFail = 0;
-            for (int i = 0; i < grid * grid; ++i) {
-                nFail += valid[i] && sx[i] * sx[i] + sy[i] * sy[i] <= 1. && (blocked[i] & m);
-            }
-            if (nFail == 0) {
-                continue;
-            }
-            double bestCx = 0., bestR = 0.;
-            int bestWrong = -1;
-            for (const double reach : kClipFitReaches) {
-                double M[2][2] = { { 0, 0 }, { 0, 0 } }, V[2] = { 0, 0 };
-                int nb2 = 0;
-                for (int gy = 0; gy < grid; ++gy) {
-                    for (int gx = 0; gx < grid; ++gx) {
-                        const int i = gy * grid + gx;
-                        if (!valid[i]) {
-                            continue;
-                        }
-                        const int nbrs[2] = { gx + 1 < grid ? i + 1 : -1, gy + 1 < grid ? i + grid : -1 };
-                        for (const int nIdx : nbrs) {
-                            if (nIdx < 0 || !valid[nIdx] || ((blocked[i] & m) != 0) == ((blocked[nIdx] & m) != 0)) {
-                                continue;
-                            }
-                            const double x = 0.5 * (sx[i] + sx[nIdx]), y = 0.5 * (sy[i] + sy[nIdx]);
-                            if (x * x + y * y > reach * reach) {
-                                continue;
-                            }
-                            const double f0 = 2. * x, f1 = 1., rhs = x * x + y * y;
-                            M[0][0] += f0 * f0;
-                            M[0][1] += f0 * f1;
-                            M[1][1] += f1 * f1;
-                            V[0] += f0 * rhs;
-                            V[1] += f1 * rhs;
-                            ++nb2;
-                        }
-                    }
-                }
-                if (nb2 < 6) {
-                    continue;
-                }
-                M[1][0] = M[0][1];
-                const double d2 = M[0][0] * M[1][1] - M[0][1] * M[1][0];
-                if (std::fabs(d2) < 1e-12) {
-                    continue;
-                }
-                const double cx = (V[0] * M[1][1] - V[1] * M[0][1]) / d2;
-                const double K = (M[0][0] * V[1] - M[1][0] * V[0]) / d2;
-                const double R2 = K + cx * cx;
-                if (!(R2 > 1e-6)) {
-                    continue;
-                }
-                int wrong = 0;
-                for (int i = 0; i < grid * grid; ++i) {
-                    if (valid[i] && sx[i] * sx[i] + sy[i] * sy[i] <= 1.) {
-                        const bool out = (sx[i] - cx) * (sx[i] - cx) + sy[i] * sy[i] > R2;
-                        wrong += out != ((blocked[i] & m) != 0);
-                    }
-                }
-                if (bestWrong < 0 || wrong < bestWrong) {
-                    bestWrong = wrong;
-                    bestCx = cx;
-                    bestR = std::sqrt(R2);
-                }
-            }
-            if (bestWrong < 0) {
-                continue;
-            }
-            const double cx = bestCx;
-            cands.push_back(Cand { cx, bestR, (double)nFail / nIn, sbit });
-        }
-        std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.frac > b.frac; });
-        for (const Cand& c : cands) {
-            if (k->nClip >= 4) {
-                break;
-            }
-            // The passing region must be inside the circle.
-            if (c.R < std::fabs(c.cx) && c.R < 1.) {
-                continue;
-            }
-            // Rim rays land at qm, the scaled outline's edge, so stop coordinates are already the
-            // outline's unit coordinates and the discs need no rescaling.
-            k->clipX[k->nClip] = c.cx;
-            k->clipR[k->nClip] = c.R;
-            k->clipRim[k->nClip] = c.rim;
-            ++k->nClip;
-        }
+        // 3. What the other rims cut out of the stop.
+        traceOutline(pr, &k->rim);
 
         // Centre of the drawn outline: a centre that moves with depth and field leaves uneven
         // coverage wherever its rate of change steps, so callers keep each kernel centred on it.
         {
             double sw = 0., swx = 0.;
             const int g = 64;
+            const double inner = k->rim.inner();
             for (int gy = 0; gy < g; ++gy) {
                 for (int gx = 0; gx < g; ++gx) {
                     const double x = 2. * (gx + 0.5) / g - 1., y = 2. * (gy + 0.5) / g - 1.;
+                    if (!insideStop(k->rim, x, y, inner)) {
+                        continue;
+                    }
                     const double rr = std::sqrt(x * x + y * y);
-                    if (rr > 1.) {
-                        continue;
-                    }
-                    bool in = true;
-                    for (int i = 0; i < k->nClip && in; ++i) {
-                        in = (x - k->clipX[i]) * (x - k->clipX[i]) + y * y <= k->clipR[i] * k->clipR[i];
-                    }
-                    if (!in) {
-                        continue;
-                    }
                     const double d = k->density[std::min(nb - 1, (int)(rr * nb))];
                     sw += d;
                     swx += d * x;
@@ -1338,7 +1422,7 @@ namespace LensTrace {
             }
             if (p.spotMeshes) {
                 std::vector<float> mesh;
-                traceMesh(pr, meshN, &mesh);
+                traceMesh(pr, k.rim, meshN, &mesh);
                 bool draws = false;
                 k.agreement = meshAgreement(k, rInfMm * u, mesh, meshN, &draws);
                 if (draws) {
@@ -1346,6 +1430,28 @@ namespace LensTrace {
                 }
             }
         };
+
+        // Field maps at the focus distance (u = 0), traced in the same pool ahead of the entries: n
+        // field positions a channel, the green one with a grid for the illumination.
+        const int nMap = 33;
+        tab->_mapRhoMax = 1.05;
+        // The centre itself has no ratio: its limit.
+        const double rho0 = 0.01;
+        struct MapSample {
+            int result = 1;
+            double objX = 0., objD = 0., omega = 0.;
+        };
+        std::vector<MapSample> mapSamples((size_t)3 * nMap);
+        const auto mapSample = [&](int c, int i) {
+            const double h = std::max(rho0, tab->_mapRhoMax * i / (nMap - 1.)) * p.fieldRadiusMm;
+            PointRays pr;
+            MapSample& m = mapSamples[(size_t)c * nMap + i];
+            m.result = tab->_sampler(c, 0., h, c == 1 ? grid : 0, kBakeReach, &pr);
+            m.objX = pr.objX;
+            m.objD = pr.objD;
+            m.omega = pr.omega;
+        };
+        const int nMapTasks = nChannels * nMap;
 
         const int nEntries = (int)(nChannels * nU * nR);
         const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
@@ -1361,7 +1467,12 @@ namespace LensTrace {
                         stopped = true;
                         return;
                     }
-                    const int e = next.fetch_add(1);
+                    int e = next.fetch_add(1);
+                    if (e < nMapTasks) {
+                        mapSample(firstChannel + e / nMap, e % nMap);
+                        continue;
+                    }
+                    e -= nMapTasks;
                     if (e >= nEntries) {
                         return;
                     }
@@ -1420,29 +1531,21 @@ namespace LensTrace {
             }
         }
 
-        // Field maps at the focus distance (u = 0). A field position the lens can't reach holds the
-        // last one it can.
+        // The field maps. A field position the lens can't reach holds the last one it can.
         {
-            const int n = 33;
-            tab->_mapRhoMax = 1.05;
-            // The centre itself has no ratio: its limit.
-            const double rho0 = 0.01;
+            const int n = nMap;
             std::vector<double> X(n, 0.), om(n, 0.);
             bool ok = true;
             for (int c = firstChannel; c <= lastChannel && ok; ++c) {
-                if (cancelled && cancelled()) {
-                    return fail("cancelled");
-                }
                 std::vector<double>& sc = tab->_mapScale[c];
                 sc.assign(n, 1.);
                 int lastGood = -1;
                 for (int i = 0; i < n; ++i) {
                     const double rho = std::max(rho0, tab->_mapRhoMax * i / (n - 1.));
                     const double h = rho * p.fieldRadiusMm;
-                    PointRays pr;
+                    const MapSample& pr = mapSamples[(size_t)c * n + i];
                     const bool illum = c == 1;
-                    const int r = tab->_sampler(c, 0., h, illum ? grid : 0, kBakeReach, &pr);
-                    if (r == 0 && pr.objD > 0.) {
+                    if (pr.result == 0 && pr.objD > 0.) {
                         sc[i] = p.focalLengthMm * std::fabs(pr.objX) / (pr.objD * h);
                         if (illum) {
                             X[i] = std::fabs(pr.objX);
@@ -1542,19 +1645,14 @@ namespace LensTrace {
             r.energy += w[j] * k[j]->energy;
             r.centroid += w[j] * k[j]->centroid;
         }
-        // Clip discs differ in count between entries, so they and the profile come from the nearest.
+        // The rim outline and the profile come from the nearest.
         int best = 0;
         for (int j = 1; j < 4; ++j) {
             if (w[j] > w[best]) {
                 best = j;
             }
         }
-        r.nClip = k[best]->nClip;
-        for (int i = 0; i < r.nClip; ++i) {
-            r.clipX[i] = k[best]->clipX[i];
-            r.clipR[i] = k[best]->clipR[i];
-            r.clipRim[i] = k[best]->clipRim[i];
-        }
+        r.rim = k[best]->rim;
         for (int i = 0; i < TracedKernel::kRings; ++i) {
             r.density[i] = k[best]->density[i];
         }
@@ -1624,7 +1722,24 @@ namespace LensTrace {
         out->nRings = nb;
         out->ringScale = out->ringS;
         out->ringWeight = out->ringW;
-        blendClips(k, w, out);
+        // Centre and radius at each angle blend; an entry no rim cuts holds the circle at the
+        // outline's reach, so a cut grows in from there.
+        out->rim.cx = 0.;
+        out->rim.cuts = false;
+        for (int i = 0; i < RimOutline::kSamples; ++i) {
+            out->rim.r[i] = 0.f;
+        }
+        for (int j = 0; j < 4; ++j) {
+            if (!(w[j] > 0.)) {
+                continue;
+            }
+            const RimOutline& rj = k[j]->rim;
+            out->rim.cuts = out->rim.cuts || rj.cuts;
+            out->rim.cx += w[j] * rj.cx;
+            for (int i = 0; i < RimOutline::kSamples; ++i) {
+                out->rim.r[i] += (float)(w[j] * rj.r[i]);
+            }
+        }
 
         out->useMesh = false;
         for (int j = 0; j < 4; ++j) {

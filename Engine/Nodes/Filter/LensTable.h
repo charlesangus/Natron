@@ -26,8 +26,8 @@
  * defocus, normalised field radius and colour channel, the bokeh kernel as
  *   - a 2x2 map from aperture-stop coordinates to the sensor, relative to the thin-lens blur
  *     radius (real blur size, astigmatic stretch, near/far orientation),
- *   - up to 4 discs that the other elements' rims cut out of the stop (the mechanical cat-eye), in
- *     stop coordinates,
+ *   - the outline of the part of the stop the other elements' rims leave (the mechanical cat-eye),
+ *     traced as a polar curve in stop coordinates,
  *   - a shift of the kernel's centre (coma) and a radial brightness profile (spherical
  *     aberration),
  * with each channel traced at its own wavelength (axial colour). Field maps at the focus distance
@@ -41,6 +41,7 @@
 #define Engine_Nodes_Filter_LensTable_h
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -51,6 +52,61 @@
 
 namespace Natron {
 namespace LensTrace {
+
+    // The part of the stop that the rays through every rim but the stop's own reach, as a polar
+    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, r sin t), 0 <= t <= pi,
+    // passes every rim for r below radius(t). Mirror symmetric in y like the bundle. Traced out to
+    // kReach stop radii from the stop's centre, so the cut reaches past the stop's edge for clip
+    // feathering and blends smoothly where a rim comes into the stop; past it, the circle of that
+    // radius. A default outline cuts nothing.
+    struct RimOutline {
+        static constexpr int kSamples = 65;
+        static constexpr double kReach = 1.5;
+
+        double cx = 0.;
+        // False when no rim reaches within kReach; r then holds that circle.
+        bool cuts = false;
+        // radius(pi i / (kSamples - 1)).
+        float r[kSamples];
+
+        RimOutline() { std::fill(r, r + kSamples, (float)kReach); }
+
+        // Linear between the samples; t in [0, pi].
+        double radius(double t) const
+        {
+            const double f = std::clamp(t, 0., kPi) * ((kSamples - 1) / kPi);
+            const int i = std::min(kSamples - 2, (int)f);
+
+            return r[i] + (f - i) * (r[i + 1] - r[i]);
+        }
+
+        // radius() less the distance from the centre, along the stop point's own direction: positive
+        // inside, in stop radii.
+        double edge(double x,
+                    double y) const
+        {
+            const double dx = x - cx, dy = std::fabs(y);
+
+            return radius(std::atan2(dy, dx)) - std::sqrt(dx * dx + dy * dy);
+        }
+
+        // The smallest radius: every point nearer the centre is inside.
+        double inner() const { return *std::min_element(r, r + kSamples); }
+
+        // Largest rate of change of radius() with t.
+        double slope() const
+        {
+            double m = 0.;
+            for (int i = 0; i + 1 < kSamples; ++i) {
+                m = std::max(m, (double)std::fabs(r[i + 1] - r[i]));
+            }
+
+            return m * ((kSamples - 1) / kPi);
+        }
+
+    private:
+        static constexpr double kPi = 3.14159265358979323846;
+    };
 
     struct TracedKernel {
         static const int kRings = 8;
@@ -66,12 +122,8 @@ namespace LensTrace {
         double shift = 0.;
         // Centre of the clipped, profiled outline, in stop coordinates along x.
         double centroid = 0.;
-        int nClip = 0;
-        // Clip discs in stop coordinates, centred on the x axis.
-        double clipX[4] = { 0., 0., 0., 0. };
-        double clipR[4] = { 1., 1., 1., 1. };
-        // The surface each disc comes from, so lookups blend discs rim by rim.
-        int clipRim[4] = { -1, -1, -1, -1 };
+        // What the other rims cut out of the stop.
+        RimOutline rim;
         // Light passed, relative to the unvignetted stop.
         double energy = 1.;
         // False when the fit failed: a plain thin-lens disc.
@@ -80,16 +132,16 @@ namespace LensTrace {
         double density[kRings] = { 1., 1., 1., 1., 1., 1., 1., 1. };
         // The same profile as nested copies of the outline: scales and weights.
         std::vector<double> ringScale, ringWeight;
-        // Area IoU of the outline above with the traced spot of the same stop and clip discs; 1 when
+        // Area IoU of the outline above with the traced spot of the same stop and rim outline; 1 when
         // not measured.
         double agreement = 1.;
         // Where rays reach the stop: the traced spot as a mesh over the stop, n = the table's
         // meshSize() vertices a side. Vertex (i, j) is the stop point (-1 + 2 i / (n - 1),
         // -1 + 2 j / (n - 1)) and holds its ray's sensor hit relative to the chief ray (mm, x then y),
-        // row j after row j - 1. A vertex outside the stop holds the value that makes its edges from
-        // inside vertices pass through the traced rim crossings, so the stop's edge lands where its
-        // rays do. NaN where no ray reaches, or the vertex's cells all lie outside the stop. Rays a
-        // rim blocks keep their hits: the clip discs cut them.
+        // row j after row j - 1. A vertex outside the stop or the rim outline holds the value that
+        // makes its edges from inside vertices pass through the traced crossings of the nearer of
+        // the two, so the spot's edge lands where its rays do. NaN where no ray reaches, or the
+        // vertex's cells all lie outside the stop.
         std::vector<float> mesh;
     };
 
@@ -100,8 +152,7 @@ namespace LensTrace {
         double shift;
         double centroid;
         double energy;
-        int nClip;
-        double clipX[4], clipR[4];
+        RimOutline rim;
         int nRings;
         const double* ringScale;
         const double* ringWeight;
@@ -156,14 +207,14 @@ namespace LensTrace {
 
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
-        // Interpolated in u and rho except the clip discs, profile, agreement and mesh, which come
+        // Interpolated in u and rho except the rim outline, profile, agreement and mesh, which come
         // from the nearest entry. u never interpolates across focus. Every entry whose rays reach
         // the stop keeps a spot mesh.
         void kernel(double u, double rho, int channel, TracedKernel* out) const;
         // Like kernel(), but the absolute kernel is interpolated through focus, the profile blends,
-        // and clip discs blend rim by rim so a cut fades in across the table. Where any of the 4
-        // entries has a spot mesh, the meshes blend too, also through focus, an entry without one
-        // taking its outline's.
+        // and the rim outlines blend radially, centre and radius at each angle, so a cut moves and
+        // fades in across the table. Where any of the 4 entries has a spot mesh, the meshes blend
+        // too, also through focus, an entry without one taking its outline's.
         void lookup(double u, double rho, int channel, KernelLookup* out) const;
 
         // Reference PSF: traces a grid x grid bundle from the object point at (u, rho) and returns

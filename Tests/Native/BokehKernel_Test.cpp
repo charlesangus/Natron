@@ -961,6 +961,20 @@ partialTaps(const BokehKernel& kernel)
     return n;
 }
 
+// A rim outline that cuts the stop down to the disc of radius r about (cx, 0).
+LensTrace::RimOutline
+discRim(double cx,
+        double r)
+{
+    LensTrace::RimOutline rim;
+
+    rim.cx = cx;
+    rim.cuts = true;
+    std::fill(rim.r, rim.r + LensTrace::RimOutline::kSamples, (float)r);
+
+    return rim;
+}
+
 // The kernel's centre of weight along (dirX, dirY).
 double
 centroidAlong(const BokehKernel& kernel,
@@ -988,9 +1002,7 @@ TEST(BokehKernel, TracedAtCharacterZeroIsTheProceduralKernel)
     lens.a[0] = -1.4;
     lens.a[1] = 0.3;
     lens.shift = 0.2;
-    lens.nClip = 1;
-    lens.clipX[0] = 0.5;
-    lens.clipR[0] = 1.;
+    lens.rim = discRim(0.5, 1.);
     BokehTracedParams traced;
     traced.character = 0.;
     traced.fieldX = 0.6;
@@ -1032,9 +1044,7 @@ TEST(BokehKernel, TracedIdealLensIsTheProceduralShape)
 TEST(BokehKernel, TracedRimsCutTheSideAwayFromTheFieldBeyondFocus)
 {
     LensTrace::KernelLookup lens = idealLens();
-    lens.nClip = 1;
-    lens.clipX[0] = 0.6;
-    lens.clipR[0] = 1.;
+    lens.rim = discRim(0.6, 1.);
     BokehTracedParams traced;
     traced.fieldX = 1.;
     traced.fieldY = 1.;
@@ -1054,9 +1064,7 @@ TEST(BokehKernel, TracedRimsCutTheSideAwayFromTheFieldBeyondFocus)
 TEST(BokehKernel, TracedClipSoftnessFeathersTheRims)
 {
     LensTrace::KernelLookup lens = idealLens();
-    lens.nClip = 1;
-    lens.clipX[0] = 0.6;
-    lens.clipR[0] = 1.;
+    lens.rim = discRim(0.6, 1.);
     BokehTracedParams traced;
     traced.fieldX = 1.;
 
@@ -1099,7 +1107,7 @@ TEST(BokehKernel, TracedDoubleGaussIsCutAtTheCorner)
 
     LensTrace::KernelLookup corner = {};
     table->lookup(1., 0.85, 1, &corner);
-    ASSERT_GT(corner.nClip, 0);
+    ASSERT_TRUE(corner.rim.cuts);
     BokehTracedParams traced;
     traced.fieldX = 1.;
     traced.fieldY = 0.6;

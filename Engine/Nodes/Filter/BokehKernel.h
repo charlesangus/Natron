@@ -151,8 +151,8 @@ struct KernelLookup;
 struct BokehTracedParams {
     // Lens Character: 0 is an ideal lens, the procedural kernel of the same iris; 1 the traced lens.
     double character = 1.;
-    // Feathers the edges of the rims' clip discs over this fraction of the kernel's radius; 0 cuts
-    // them hard.
+    // Feathers the edge of the rims' cut over this fraction of the kernel's radius; 0 cuts it
+    // hard.
     double clipSoftness = 0.;
     // The kernel's position from the format's centre, x right and y up, 1 at the corners; only its
     // direction is used, and on axis the kernel's x is the image's.
@@ -241,7 +241,7 @@ public:
     /**
      * @brief The kernel of a traced lens at thin-lens radii radiusX and radiusY, in pixels, as the
      * defocus filters gather it. iris's Disc or Blades shape is the stop: it is mapped through the
-     * lens's 2x2 map, cut by its rim discs, shifted by its coma and weighted by its radial profile,
+     * lens's 2x2 map, cut by its rim outline, shifted by its coma and weighted by its radial profile,
      * then by iris's texture (inner ring, catadioptric hole, filter shape; its spherical aberration
      * and clip are the lens's own here and are ignored) and aperture extras, normalised to sum to 1 and quantised() to
      * kTextureLevels. traced.character blends the map, shift, rims and profile towards the ideal

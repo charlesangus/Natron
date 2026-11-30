@@ -1066,3 +1066,9 @@ Tests/gui/graph_connector_goldens.py now has a `kind_geometry` case (GeoPrimitiv
 1. A mesh whose material comes from an ancestor's strongerThanDescendants binding keeps that material after a per-mesh bake: our direct binding can't beat it. Fix needs rewriting/excluding that ancestor binding (as already done for collection bindings) or composing a check.
 2. Refactor: share the bake abort adapter and threadCount() across MaterialBake / USDBakeTextures / USDTexturePaint via a common header.
 Small follow-up milestone under F11 - Texture Painting.
+
+### 2026-11-30 — change-request — Natron Utility CPU path-tracing is very slow in debug builds
+- refs: M650
+- from: bosley-executor
+
+USDRenderUtilityPreviewRefractionTest renders 32×32 at 64 samples (ray depth 4, refraction depth 4) on the CPU Utility delegate and takes ~60-75 s per render in the debug PR CI build (watchdog shows the time in the wavefront workers' utilityShadeSurface). That's ~1 ms per sample path — worth profiling (debug asserts in hot loops? per-sample allocations?) and, if justified, making the CPU shade path cheaper; the M650 tests were split into one suite each as a stopgap.

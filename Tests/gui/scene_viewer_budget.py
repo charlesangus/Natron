@@ -25,7 +25,8 @@ natronSceneBoxes lists the budget boxes drawn while natronSceneRecordBoxes is se
     stops there too, and loading again goes past it;
   - on a fourth scene of twelve load chunks, counting the whole scene under a low Polygon Limit,
     the houses each load chunk brings in are drawn as budget boxes while the budget holds them
-    back, Load All ends with part of the scene drawn as budget boxes, and Load All, framing the scene and a
+    back, the stale cue names the work at the view's top right while the loads run and goes once
+    the view is current, Load All ends with part of the scene drawn as budget boxes, and Load All, framing the scene and a
     Hidden row set and cleared each end with nothing held back, budget boxes that went out at most
     once, and no budget applied nor Storm frame rendered once settled;
   - on a fifth scene of instanceable elements whose payload holds a nested payload, Load All counts
@@ -76,7 +77,7 @@ try:
     from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QImage, QMouseEvent, QWheelEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMainWindow, QSpinBox, QWidgetAction
+    from PySide6.QtWidgets import QApplication, QMainWindow, QSpinBox, QWidget, QWidgetAction
     from pxr import Gf, Kind, Sdf, Usd, UsdGeom, Vt
 
     import NatronEngine
@@ -1039,6 +1040,28 @@ try:
             v = view()
             return int(v.property("natronSceneBlankPaints") or 0) if v is not None else 0
 
+        def stale_cue():
+            """The view's stale cue: (shown, the work it is behind on, the line drawn, the corner part's
+            geometry in the view's parent and the view's own, or None for either before the first cue)."""
+            v = view()
+            if v is None:
+                return (False, "", "", None, None)
+            corner = v.parentWidget().findChild(QWidget, "natronSceneStaleCue") if v.parentWidget() is not None else None
+            return (bool(v.property("natronStaleCueVisible")), str(v.property("natronSceneStaleWork") or ""),
+                    str(v.property("natronSceneStaleCueText") or ""),
+                    corner.geometry() if corner is not None and corner.isVisible() else None, v.geometry())
+
+        # With no delay or hold the cue follows the view's state alone.
+        cue_delay = preferences.getParam("staleCueDelay")
+        cue_hold = preferences.getParam("staleCueHold")
+        cue_timing = (cue_delay.getValue(), cue_hold.getValue())
+        cue_delay.setValue(0)
+        cue_hold.setValue(0)
+        # The timing is read as the view falls behind, so the load must start from a current view.
+        ok = yield ("until", lambda: stale_cue()[1] == "", POLL_TIMEOUT_S)
+        check(ok, "the city's view is current before its Load All (%r)" % (stale_cue()[:3],))
+        cue_samples = []
+
         before = churn()
         blank_before = blank_paints()
         QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "loadAndDraw"))
@@ -1056,7 +1079,26 @@ try:
             sampled += 1
             if blank_paints() != blank_before:
                 flashes.append(sampled)
+            cue_samples.append((loads_pending(), int(budget().get("held", 0))) + stale_cue())
         after = yield from settles("Load All on the city", before)
+        loading = [c for c in cue_samples if c[0]]
+        current_while_loading = [c for c in loading if c[3] == ""]
+        check(loading and not current_while_loading,
+              "while the city loads the view reads as behind (%d of %d samples with loads pending read current)" %
+              (len(current_while_loading), len(loading)))
+        named = [c for c in cue_samples if c[2] and c[3] in ("loading", "budget") and c[4]]
+        check(named != [], "while the city loads the stale cue is up and names the loads or the budget (%r)" %
+              sorted(set((c[2], c[3], c[4]) for c in cue_samples)))
+        report("NOTE stale cue while the city loads: %r" % sorted(set((c[3], c[4]) for c in cue_samples)))
+        placed = [c for c in named if c[5] is not None]
+        check(placed != [] and all(c[6].contains(c[5]) and c[5].top() - c[6].top() < c[6].height() // 4
+                                   and c[6].right() - c[5].right() < c[6].width() // 4 for c in placed),
+              "the stale cue sits inside the view at its top right (%r in %r)" %
+              ((placed[0][5], placed[0][6]) if placed else (None, None)))
+        ok = yield ("until", lambda: stale_cue()[:3] == (False, "", ""), POLL_TIMEOUT_S)
+        check(ok, "once the city is loaded and its budget applied the stale cue goes (%r)" % (stale_cue()[:3],))
+        cue_delay.setValue(cue_timing[0])
+        cue_hold.setValue(cue_timing[1])
         held_box_frames = int(budget().get("heldBoxFrames", 0)) - held_box_frames
         held_bare_frames = int(budget().get("heldBareFrames", 0)) - held_bare_frames
         check(held_box_frames > 0, "houses the budget holds back while the city loads are drawn as budget boxes "

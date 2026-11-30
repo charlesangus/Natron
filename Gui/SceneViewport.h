@@ -1093,6 +1093,9 @@ public:
      * while a frame's camera differs from the last one, until the next request.
      **/
     bool requestBudget(const BudgetSettings& settings);
+    // Storm's filter has a request with no budget applied for it yet, or holds back prims a load
+    // brought in until one is. Any thread.
+    bool isBudgetOutstanding() const;
     // Everything the budget took out draws again.
     void stopBudget();
     // Changes whenever a frame renders from another camera than the frame before it.
@@ -1305,13 +1308,16 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
-    // The 2D viewer's stale cue, drawn over the view the same way.
+    // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
+    // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
+    // work's name, empty once current) and natronSceneStaleCueText (the line shown).
     void setStaleCue(StaleCueStyleEnum style, bool visible);
 
     bool isStaleCueVisible() const;
 
-    // Whether what is drawn is behind the latest scene asked for: a sync, its take-in or the frame
-    // after an edit is still to come. Navigation alone never makes the view out of date.
+    // Whether what is drawn is behind the latest scene asked for: payload loads, a polygon budget
+    // after the camera's rest, a draw state change, a sync, its take-in or the frame after an edit
+    // is still to come. Navigation alone never makes the view out of date.
     bool isOutOfDate() const;
 
     void clearScene();
@@ -1996,7 +2002,23 @@ private:
     void paintComposingStatus();
     void noteBlankPaint();
 
-    void paintStaleCue(QPainter& painter);
+    // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
+    enum StaleWorkEnum {
+        eStaleWorkNone,
+        eStaleWorkLoading,
+        eStaleWorkBudget,
+        eStaleWorkDrawStates,
+        eStaleWorkScene,
+        eStaleWorkRendering
+    };
+
+    StaleWorkEnum staleWork() const;
+
+    // The stale cue's line for work, empty for eStaleWorkNone.
+    QString staleWorkText(StaleWorkEnum work) const;
+
+    // Puts the stale cue's widgets over the view, and hands them the cue to draw.
+    void placeStaleCue();
 
     void publishGeoBounds();
 

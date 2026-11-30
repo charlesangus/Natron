@@ -58,6 +58,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFocusEvent>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QKeyEvent>
@@ -5924,6 +5925,15 @@ SceneViewportRenderer::requestBudget(const BudgetSettings& settings)
     return true;
 }
 
+bool
+SceneViewportRenderer::isBudgetOutstanding() const
+{
+    std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+    const BudgetStats& stats = _imp->budgetStats;
+
+    return stats.bound && ((stats.requested > stats.serial) || (stats.held != 0));
+}
+
 void
 SceneViewportRenderer::stopBudget()
 {
@@ -9851,6 +9861,95 @@ private:
     std::vector<Dimension> _dimensions;
     bool _firstRedo = true;
 };
+
+/*
+ * A part of the stale cue, a sibling over the 3D view rather than part of its paint: the view's
+ * paints are held while the render thread works, which is when the cue matters most, and the
+ * window still composes a sibling over the frame the view keeps. The corner part draws the dot and
+ * the line naming the work; an edge part is one side of the outline.
+ */
+class SceneStaleCueOverlay
+    : public QWidget {
+public:
+    enum PartEnum {
+        ePartCorner,
+        ePartEdge
+    };
+
+    // Widget pixels from the corner part's right edge to the dot's, and from the dot to the line.
+    static constexpr int kCornerPad = 2;
+    static constexpr int kTextGap = 6;
+    static constexpr int kShadowOffset = 1;
+
+    SceneStaleCueOverlay(QWidget* parent,
+                         PartEnum part)
+        : QWidget(parent)
+        , _part(part)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setFocusPolicy(Qt::NoFocus);
+        setObjectName(QString::fromUtf8((part == ePartCorner) ? "natronSceneStaleCue" : "natronSceneStaleCueEdge"));
+    }
+
+    void setCue(StaleCueStyleEnum style,
+                bool visible,
+                const QString& text)
+    {
+        if ((style == _style) && (visible == _visible) && (text == _text)) {
+            return;
+        }
+        _style = style;
+        _visible = visible;
+        _text = text;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*e*/) override
+    {
+        QPainter painter(this);
+        // Over a view whose paints are held nothing else repaints this area, so the cue drawn last
+        // must be wiped here or it would stay.
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        if (!_visible) {
+            return;
+        }
+        if (_part == ePartEdge) {
+            if (_style == eStaleCueStyleSubtleOutline) {
+                painter.fillRect(rect(), QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha));
+            }
+
+            return;
+        }
+        double textRight = width() - kCornerPad;
+        if (_style == eStaleCueStyleCornerDot) {
+            const double radius = StaleCueLook::kDotRadius;
+            const QPointF centre(width() - kCornerPad - radius, height() / 2.);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha));
+            painter.drawEllipse(centre, radius, radius);
+            textRight = centre.x() - radius - kTextGap;
+        }
+        if (!_text.isEmpty()) {
+            const QRectF textRect(0., 0., std::max(0., textRight - kShadowOffset), height() - kShadowOffset);
+            // The shadow keeps the line readable over a bright scene, where the cue's colour alone washes out.
+            painter.setPen(QColor(0, 0, 0, 160));
+            painter.drawText(textRect.translated(kShadowOffset, kShadowOffset), Qt::AlignRight | Qt::AlignVCenter, _text);
+            painter.setPen(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, 1.));
+            painter.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, _text);
+        }
+    }
+
+private:
+    PartEnum _part;
+    StaleCueStyleEnum _style = eStaleCueStyleOff;
+    bool _visible = false;
+    QString _text;
+};
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 struct SceneViewport::Implementation {
@@ -10805,6 +10904,14 @@ struct SceneViewport::Implementation {
 
     StaleCueStyleEnum staleCueStyle = eStaleCueStyleOff;
     bool staleCueVisible = false;
+    // Made at the first cue with a parent to put them in; the parent may delete them first.
+    QPointer<SceneStaleCueOverlay> staleCueCorner;
+    std::array<QPointer<SceneStaleCueOverlay>, 4> staleCueEdges;
+    // The work the cue names: the latest seen, kept while the cue's hold keeps it up after the work ends.
+    SceneViewport::StaleWorkEnum staleCueWork = SceneViewport::eStaleWorkNone;
+    SceneViewport::StaleWorkEnum staleWorkPublished = SceneViewport::eStaleWorkNone;
+    // While out of date: no event marks the end of every kind of work, so the state is read again.
+    QTimer* outOfDatePoll = nullptr;
     // The isOutOfDate() last announced by outOfDateChanged().
     bool outOfDatePublished = false;
     // The conversion natronGeoBounds was last published for, while a script asks for them.
@@ -11185,6 +11292,10 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->cameraIdleTimer->setSingleShot(true);
     _imp->cameraIdleTimer->setInterval(250);
     QObject::connect(_imp->cameraIdleTimer, &QTimer::timeout, this, [this]() { onCameraIdle(); });
+    _imp->outOfDatePoll = new QTimer(this);
+    _imp->outOfDatePoll->setSingleShot(true);
+    _imp->outOfDatePoll->setInterval(100);
+    QObject::connect(_imp->outOfDatePoll, &QTimer::timeout, this, [this]() { publishOutOfDate(); });
     _imp->componentWriteTimer = new QTimer(this);
     _imp->componentWriteTimer->setSingleShot(true);
     _imp->componentWriteTimer->setInterval(kComponentDragWriteMs);
@@ -11486,6 +11597,10 @@ SceneViewport::SceneViewport(QWidget* parent)
 SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
+    delete _imp->staleCueCorner.data();
+    for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
+        delete edge.data();
+    }
     _imp->closeView();
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
@@ -12257,8 +12372,11 @@ SceneViewport::setStaleCue(StaleCueStyleEnum style,
     }
     _imp->staleCueStyle = style;
     _imp->staleCueVisible = visible;
+    if (!visible && (_imp->staleWorkPublished == eStaleWorkNone)) {
+        _imp->staleCueWork = eStaleWorkNone;
+    }
     setProperty("natronStaleCueVisible", visible);
-    update();
+    placeStaleCue();
 }
 
 bool
@@ -12270,17 +12388,28 @@ SceneViewport::isStaleCueVisible() const
 bool
 SceneViewport::isOutOfDate() const
 {
-    if (_imp->requestedPayload.isEmpty() && _imp->requestedError.isEmpty() && !_imp->renderer.hasScene()) {
-        return false;
-    }
-
-    return (_imp->syncedSerial < _imp->requestedSerial) || _imp->stageAwaitsTakeIn() || _imp->composesScene();
+    return staleWork() != eStaleWorkNone;
 }
 
 void
 SceneViewport::publishOutOfDate()
 {
-    const bool outOfDate = isOutOfDate();
+    const StaleWorkEnum work = staleWork();
+    const bool outOfDate = (work != eStaleWorkNone);
+    if (outOfDate) {
+        _imp->staleCueWork = work;
+        if (isVisible() && !_imp->outOfDatePoll->isActive()) {
+            _imp->outOfDatePoll->start();
+        }
+    } else if (!_imp->staleCueVisible) {
+        _imp->staleCueWork = eStaleWorkNone;
+    }
+    if (work != _imp->staleWorkPublished) {
+        _imp->staleWorkPublished = work;
+        const char* const workNames[] = { "", "loading", "budget", "drawStates", "scene", "rendering" };
+        setProperty("natronSceneStaleWork", QString::fromUtf8(workNames[work]));
+        placeStaleCue();
+    }
     if (outOfDate == _imp->outOfDatePublished) {
         return;
     }
@@ -12315,39 +12444,6 @@ SceneViewport::publishGeoBounds()
         }
     });
     setProperty("natronGeoBounds", QVariantList { low[0], low[1], low[2], high[0], high[1], high[2] });
-}
-
-void
-SceneViewport::paintStaleCue(QPainter& painter)
-{
-    if (!_imp->staleCueVisible) {
-        return;
-    }
-    const QRectF bounds(rect());
-    switch (_imp->staleCueStyle) {
-    case eStaleCueStyleSubtleOutline: {
-        const QColor colour = QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha);
-        const double width = StaleCueLook::kOutlineWidth;
-        painter.fillRect(QRectF(bounds.left(), bounds.top(), bounds.width(), width), colour);
-        painter.fillRect(QRectF(bounds.left(), bounds.bottom() - width, bounds.width(), width), colour);
-        painter.fillRect(QRectF(bounds.left(), bounds.top() + width, width, bounds.height() - 2. * width), colour);
-        painter.fillRect(QRectF(bounds.right() - width, bounds.top() + width, width, bounds.height() - 2. * width), colour);
-        break;
-    }
-    case eStaleCueStyleCornerDot: {
-        const double radius = StaleCueLook::kDotRadius;
-        const QPointF centre(bounds.right() - (StaleCueLook::kDotInset + radius), bounds.top() + (StaleCueLook::kDotInset + radius));
-        painter.save();
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha));
-        painter.drawEllipse(centre, radius, radius);
-        painter.restore();
-        break;
-    }
-    case eStaleCueStyleOff:
-        break;
-    }
 }
 
 namespace {
@@ -14670,8 +14766,8 @@ SceneViewport::onCameraIdle()
     const PolygonBudgetKnobs knobs = readPolygonBudgetKnobs(_imp->budgetNodeProvider ? _imp->budgetNodeProvider() : NodePtr());
 
     // Before the first frame there is no camera to solve for; that frame starts the timer again.
-    if (knobs.on) {
-        _imp->renderer.requestBudget(knobs.settings);
+    if (knobs.on && _imp->renderer.requestBudget(knobs.settings)) {
+        publishOutOfDate();
     }
 }
 
@@ -14789,6 +14885,147 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("fractionedPaths")] = pathList(stats.fractionedPaths);
     setProperty("natronSceneBudget", published);
 } // publishBudget
+
+SceneViewport::StaleWorkEnum
+SceneViewport::staleWork() const
+{
+    const Implementation& imp = *_imp;
+
+    if (imp.requestedPayload.isEmpty() && imp.requestedError.isEmpty() && !imp.renderer.hasScene()) {
+        return eStaleWorkNone;
+    }
+    if (imp.renderer.hasOutstandingStageLoads() || (imp.loadRoundsServiced < imp.loadRoundsTaken.load())) {
+        return eStaleWorkLoading;
+    }
+    const bool drawable = imp.renderer.hasScene() && imp.error.isEmpty() && imp.renderer.getRendererError().empty();
+    // While the camera is still to rest the budget held is the one meant for the frames drawn.
+    if (drawable && !imp.cameraIdleTimer->isActive() && imp.renderer.isBudgetOutstanding()) {
+        const NodePtr node = imp.budgetNodeProvider ? imp.budgetNodeProvider() : NodePtr();
+        if (node && (viewerKnobNumber(node, kViewerParamPolygonBudget, 0.) != 0.)) {
+            return eStaleWorkBudget;
+        }
+    }
+    if (isDrawPolicyPending()) {
+        return eStaleWorkDrawStates;
+    }
+    if ((imp.syncedSerial < imp.requestedSerial) || imp.stageAwaitsTakeIn() || imp.composesScene()) {
+        return eStaleWorkScene;
+    }
+    // A frame for the camera alone is left out, as is another delegate's refinement: neither
+    // stands for work on what the view shows.
+    const bool storm = (imp.renderer.getActiveRendererId() == kRenderDelegateStormId);
+    if (drawable && (imp.renderer.needsBackgroundFrame() || (imp.drawJobsQueued > 0) || (storm && (!imp.renderer.isFillComplete() || imp.renderer.isUploadingBudgetBoxes())))) {
+        return eStaleWorkRendering;
+    }
+
+    return eStaleWorkNone;
+}
+
+QString
+SceneViewport::staleWorkText(StaleWorkEnum work) const
+{
+    const QChar ellipsis(0x2026);
+
+    switch (work) {
+    case eStaleWorkLoading:
+        return tr("Loading payloads%1").arg(ellipsis);
+    case eStaleWorkBudget:
+        return tr("Applying budget%1").arg(ellipsis);
+    case eStaleWorkDrawStates:
+        return tr("Applying draw states%1").arg(ellipsis);
+    case eStaleWorkScene:
+        return tr("Updating scene%1").arg(ellipsis);
+    case eStaleWorkRendering:
+        return tr("Rendering%1").arg(ellipsis);
+    case eStaleWorkNone:
+        break;
+    }
+
+    return QString();
+}
+
+void
+SceneViewport::placeStaleCue()
+{
+    Implementation& imp = *_imp;
+    QWidget* parent = parentWidget();
+    const StaleCueStyleEnum style = imp.staleCueStyle;
+    const bool shown = parent && !isHidden() && isVisible() && (style != eStaleCueStyleOff);
+    const QString text = imp.staleCueVisible ? staleWorkText(imp.staleCueWork) : QString();
+
+    if (property("natronSceneStaleCueText").toString() != text) {
+        setProperty("natronSceneStaleCueText", text);
+    }
+    if (!shown) {
+        if (imp.staleCueCorner) {
+            imp.staleCueCorner->hide();
+        }
+        for (const QPointer<SceneStaleCueOverlay>& edge : imp.staleCueEdges) {
+            if (edge) {
+                edge->hide();
+            }
+        }
+
+        return;
+    }
+    const auto ensure = [parent](QPointer<SceneStaleCueOverlay>& part, SceneStaleCueOverlay::PartEnum kind) {
+        if (!part) {
+            part = new SceneStaleCueOverlay(parent, kind);
+        } else if (part->parentWidget() != parent) {
+            part->setParent(parent);
+        }
+    };
+    const auto place = [](SceneStaleCueOverlay* part, const QRect& rect) {
+        if (part->geometry() != rect) {
+            part->setGeometry(rect);
+        }
+        if (part->isHidden()) {
+            part->show();
+            part->raise();
+        }
+    };
+    const QRect area = geometry();
+
+    ensure(imp.staleCueCorner, SceneStaleCueOverlay::ePartCorner);
+    {
+        // Sized for the longest line, so that a change of line never uncovers what a held view
+        // would not repaint.
+        const QFontMetrics metrics = imp.staleCueCorner->fontMetrics();
+        int textWidth = 0;
+        for (int work = eStaleWorkLoading; work <= eStaleWorkRendering; ++work) {
+            textWidth = std::max(textWidth, metrics.horizontalAdvance(staleWorkText(StaleWorkEnum(work))));
+        }
+        const int radius = int(std::ceil(StaleCueLook::kDotRadius));
+        const int inset = int(StaleCueLook::kDotInset);
+        const int height = std::max(metrics.height() + SceneStaleCueOverlay::kShadowOffset, 2 * radius) + 2 * SceneStaleCueOverlay::kCornerPad;
+        const int width = textWidth + SceneStaleCueOverlay::kShadowOffset + SceneStaleCueOverlay::kTextGap + 2 * radius + 2 * SceneStaleCueOverlay::kCornerPad;
+        const int right = area.right() + 1 - inset + SceneStaleCueOverlay::kCornerPad;
+        const int centreY = area.top() + inset + radius;
+        const QRect corner(right - width, centreY - height / 2, width, height);
+        place(imp.staleCueCorner, corner.intersected(area));
+        imp.staleCueCorner->setCue(style, imp.staleCueVisible, text);
+    }
+    const bool outline = (style == eStaleCueStyleSubtleOutline);
+    const int line = std::max(1, int(std::ceil(StaleCueLook::kOutlineWidth)));
+    const QRect sides[4] = {
+        QRect(area.left(), area.top(), area.width(), line),
+        QRect(area.left(), area.bottom() + 1 - line, area.width(), line),
+        QRect(area.left(), area.top() + line, line, std::max(0, area.height() - 2 * line)),
+        QRect(area.right() + 1 - line, area.top() + line, line, std::max(0, area.height() - 2 * line)),
+    };
+    for (std::size_t i = 0; i < imp.staleCueEdges.size(); ++i) {
+        QPointer<SceneStaleCueOverlay>& edge = imp.staleCueEdges[i];
+        if (!outline) {
+            if (edge) {
+                edge->hide();
+            }
+            continue;
+        }
+        ensure(edge, SceneStaleCueOverlay::ePartEdge);
+        place(edge, sides[i]);
+        edge->setCue(style, imp.staleCueVisible, QString());
+    }
+} // placeStaleCue
 
 void
 SceneViewport::setSelectionActions(const SelectionActions& actions)
@@ -15772,7 +16009,6 @@ SceneViewport::paintGL()
         painter.setBrush(QColor(255, 255, 255, 30));
         painter.drawRect(QRect(_imp->pressPos, _imp->lastPos).normalized());
     }
-    paintStaleCue(painter);
     painter.end();
     publishOutOfDate();
     if (converged) {
@@ -16310,6 +16546,20 @@ SceneViewport::event(QEvent* e)
 {
     if ((e->type() == QEvent::Move) && _imp->paintsHeld) {
         _imp->composeAreaOwed = true;
+    }
+    switch (e->type()) {
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::Hide:
+    case QEvent::ParentChange:
+        placeStaleCue();
+        break;
+    case QEvent::Show:
+        placeStaleCue();
+        publishOutOfDate();
+        break;
+    default:
+        break;
     }
     // The 3D viewer's keys win over the window shortcuts of the viewer tab around it.
     if (e->type() == QEvent::ShortcutOverride) {

@@ -486,6 +486,13 @@ try:
         check(close(values(edit_rotate), edit_rotate_before, 1e-3), "one Undo turns the box back")
         if world is not None:
             world.trigger()
+        # The Selection Centre handle sits between the light and the box, and its rings reach
+        # over the box: a click there grabs the handle instead of picking the box.
+        current = view_action("currentPrim")
+        require(current is not None, "the view has a Current Prim Pivot action")
+        current.trigger()
+        yield settle()
+        check(close(origin(), values(light_translate), 1e-3), "Current Prim Pivot puts the handle on the light (%r, %r)" % (origin(), values(light_translate)))
         click(v, box_point)
         yield settle()
         check(selection() == [BOX], "the box alone is selected again (%r)" % (selection(),))
@@ -514,9 +521,12 @@ try:
         moved_pivot = values(edit_pivot)
         edit_pivot.set(moved_pivot[0] + 0.5, moved_pivot[1], moved_pivot[2])
         yield from wait_scene("the change of Edit's pivot knob")
+        # The knob change reaches the handle with the sync it causes, which may not have started yet.
+        yield ("until", lambda: changed(origin(), moved), POLL_TIMEOUT_S)
         check(changed(origin(), moved), "the Edited pivot follows Edit's pivot knob (%r, %r)" % (origin(), moved))
         edit_pivot.set(moved_pivot[0], moved_pivot[1], moved_pivot[2])
         yield from wait_scene("the pivot knob put back")
+        yield ("until", lambda: close(origin(), moved, 1e-3), POLL_TIMEOUT_S)
         check(close(origin(), moved, 1e-3), "and comes back with it (%r, %r)" % (origin(), moved))
         rotate_before = values(edit_rotate)
         for offset in (QPointF(0.0, 80.0), QPointF(80.0, 0.0)):

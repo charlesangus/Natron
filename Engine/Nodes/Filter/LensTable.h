@@ -229,14 +229,18 @@ namespace LensTrace {
         // Vertices a side of every spot mesh, from params()' quality.
         int meshSize() const { return _meshN; }
 
-        // Bounds on how far from its centre any lookup() reaches, through its map and shift, its
-        // spot mesh, and an entry without a mesh drawn over the whole square of its stop as a mesh
-        // lookup draws it. absMax() is in thin-lens radii at infinity, for u within the table;
-        // relEnd() is relative to the thin-lens radius, for u past its ends, where lookups hold the
-        // relative kernel.
+        // The light a kernel may leave out past reach(): a kernel cut there keeps all but this
+        // fraction of the light its lookup() draws through a round stop, at any lens character.
+        static constexpr double kReachTail = 1e-4;
+
+        // How far from its centre any lookup() puts all but kReachTail of its light, through its map
+        // and shift or its spot mesh. A spot mesh's outlying vertices carry next to none of it, so
+        // its own extent is no bound. absMax() is in thin-lens radii at infinity, for u within the
+        // table; relEnd() is relative to the thin-lens radius, for u past its ends, where lookups
+        // hold the relative kernel.
         double absMax() const { return _absMax; }
         double relEnd() const { return _relEnd; }
-        // The larger of the two bounds for a thin-lens radius and radius at infinity in one unit.
+        // The larger of the two for a thin-lens radius and radius at infinity in one unit.
         double reach(double radius,
                      double radiusAtInfinity) const
         {

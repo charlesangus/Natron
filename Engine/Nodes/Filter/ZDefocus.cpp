@@ -44,7 +44,9 @@
 #include <utility>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QString>
+#include <QThread>
 
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
@@ -1672,16 +1674,28 @@ tracedStopScale(const LensTrace::LensTable& table,
 void
 ZDefocus::tracedCaps(const ZDefocusParams& params,
                      const PassContext& context,
+                     const LensTrace::LensTable* table,
+                     double coc,
                      double radiusX,
                      double radiusY,
                      int* capX,
                      int* capY)
 {
+    if (!table) {
+        *capX = BokehKernel::tracedExtent(radiusX, kMaxRadius);
+        *capY = BokehKernel::tracedExtent(radiusY, kMaxRadius);
+
+        return;
+    }
+    const double cocAtInfinity = tracedCocAtInfinity(params);
     double infX = 0.;
     double infY = 0.;
-    tracedRadiiAtInfinity(params, context, tracedCocAtInfinity(params), &infX, &infY);
-    *capX = BokehKernel::extent(std::min(kMaxRadius, kTracedHaloScale * std::max(std::abs(radiusX), infX)));
-    *capY = BokehKernel::extent(std::min(kMaxRadius, kTracedHaloScale * std::max(std::abs(radiusY), infY)));
+    tracedRadiiAtInfinity(params, context, cocAtInfinity, &infX, &infY);
+    const double stopScale = tracedStopScale(*table, params);
+    // Past Max Size's radius cap a mesh still scales with u.
+    const double u = std::abs(tracedDefocus(cocAtInfinity, coc));
+    *capX = BokehKernel::tracedExtent(radiusX, stopScale * table->reach(std::max(std::abs(radiusX), u * infX), infX));
+    *capY = BokehKernel::tracedExtent(radiusY, stopScale * table->reach(std::max(std::abs(radiusY), u * infY), infY));
 }
 
 void
@@ -1698,17 +1712,6 @@ ZDefocus::halo(const ZDefocusParams& params,
         return;
     }
     const double scale = params.lens.maxScale();
-    double cocAtInfinity = 0.;
-    double infX = 0.;
-    double infY = 0.;
-    double stopScale = 1.;
-    if (params.traced.enabled) {
-        cocAtInfinity = tracedCocAtInfinity(params);
-        tracedRadiiAtInfinity(params, context, cocAtInfinity, &infX, &infY);
-        if (table) {
-            stopScale = tracedStopScale(*table, params);
-        }
-    }
     for (const ZDefocusSlice& slice : slices) {
         double rx = slice.radiusX;
         double ry = slice.radiusY;
@@ -1725,13 +1728,7 @@ ZDefocus::halo(const ZDefocusParams& params,
         }
         int capX = 0;
         int capY = 0;
-        tracedCaps(params, context, rx, ry, &capX, &capY);
-        if (table) {
-            // Past Max Size's radius cap a mesh still scales with u.
-            const double u = std::abs(tracedDefocus(cocAtInfinity, slice.coc));
-            capX = std::min(capX, BokehKernel::tracedExtent(rx, stopScale * table->reach(std::max(rx, u * infX), infX)));
-            capY = std::min(capY, BokehKernel::tracedExtent(ry, stopScale * table->reach(std::max(ry, u * infY), infY)));
-        }
+        tracedCaps(params, context, table, slice.coc, rx, ry, &capX, &capY);
         *haloX = std::max(*haloX, capX);
         *haloY = std::max(*haloY, capY);
     }
@@ -2193,7 +2190,7 @@ ZDefocus::opPasses(double time,
     int haloY = 0;
     std::shared_ptr<const LensTrace::LensTable> table;
     if (params.traced.enabled) {
-        table = tracedTableIfBuilt(time, view, params);
+        table = planningTable(time, view, params);
     }
     halo(params, context, sliceList, table.get(), &haloX, &haloY);
     // Every slice gathers its layer and its coverage, at most two reads per kernel row each.
@@ -2472,7 +2469,7 @@ namespace {
  * that its spot meshes scale with that circle's radii. Its maps and meshes come from the lens's
  * stop, which is clamped to the widest the lens opens to: without Clamp To Lens they are scaled
  * back up by the ratio of the f-numbers so that the blur keeps the F-Stop's size. The kernel is
- * cut to ZDefocus::tracedCaps(), which the halo holds before the table is traced.
+ * cut to ZDefocus::tracedCaps(), which the halo holds.
  **/
 BokehRunCache::Runs
 tracedRuns(const LensTrace::LensTable& table,
@@ -2509,7 +2506,7 @@ tracedRuns(const LensTrace::LensTable& table,
     tracedRadiiAtInfinity(params, context, cocAtInfinity, &infX, &infY);
     traced.radiusAtInfinityX = stopScale * infX;
     traced.radiusAtInfinityY = stopScale * infY;
-    ZDefocus::tracedCaps(params, context, r.first, r.second, &traced.maxHaloX, &traced.maxHaloY);
+    ZDefocus::tracedCaps(params, context, &table, coc, r.first, r.second, &traced.maxHaloX, &traced.maxHaloY);
 
     return cache.tracedRuns(params.shape, r.first, r.second, key, [&table, &params, &key, &r]() {
         // Some tens of kilobytes of mesh, too much for a pool thread's stack.
@@ -2654,7 +2651,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         if (params.traced.enabled) {
             std::string error;
             bool cancelled = false;
-            table = tracedTable(args, params, &error, &cancelled);
+            table = tracedTable(args.time, args.view, params, &error, &cancelled);
             if (cancelled) {
                 return eStatusOK;
             }
@@ -3044,9 +3041,9 @@ ZDefocus::refreshLensKnobs()
 }
 
 std::shared_ptr<const LensTrace::LensTable>
-ZDefocus::tracedTableIfBuilt(double time,
-                             ViewIdx view,
-                             const ZDefocusParams& params) const
+ZDefocus::planningTable(double time,
+                        ViewIdx view,
+                        const ZDefocusParams& params) const
 {
     Optics::Prescription prescription;
     std::string error;
@@ -3057,19 +3054,27 @@ ZDefocus::tracedTableIfBuilt(double time,
     if (catalogue.glasses().empty()) {
         return std::shared_ptr<const LensTrace::LensTable>();
     }
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().peek(prescription, catalogue, params.traced.table);
+    // A user interface's thread asks for regions outside renders, and must neither trace nor wait.
+    const bool userInterfaceThread = (QThread::currentThread() == qApp->thread()) && !appPTR->isBackground();
+    if (table || !isRenderingTLS() || userInterfaceThread) {
+        return table;
+    }
+    bool cancelled = false;
 
-    return LensTrace::LensTableCache::global().peek(prescription, catalogue, params.traced.table);
+    return tracedTable(time, view, params, &error, &cancelled);
 }
 
 std::shared_ptr<const LensTrace::LensTable>
-ZDefocus::tracedTable(const RenderActionArgs& args,
+ZDefocus::tracedTable(double time,
+                      ViewIdx view,
                       const ZDefocusParams& params,
                       std::string* error,
                       bool* cancelled) const
 {
     *cancelled = false;
     Optics::Prescription prescription;
-    if (!_lensKnobs.resolve(KnobReader(args.time, args.view), &prescription, error)) {
+    if (!_lensKnobs.resolve(KnobReader(time, view), &prescription, error)) {
         return std::shared_ptr<const LensTrace::LensTable>();
     }
     std::string catalogueError;

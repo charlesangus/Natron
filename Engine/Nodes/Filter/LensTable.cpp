@@ -28,11 +28,14 @@
 
 #include "Engine/Nodes/Filter/LensTable.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <thread>
+#include <vector>
 
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Trace.h"
@@ -826,6 +829,139 @@ namespace LensTrace {
             return out;
         }
 
+        // Stop points a side of each spot mesh cell when its light is measured: every point then
+        // stands for an equal share of the stop, as the kernel's own samples do.
+        const int kReachSamples = 8;
+
+        // Whether the cell from stop corner (x0, y0), step a side, can hold a point of the unit stop.
+        bool
+        cellMeetsStop(double x0,
+                      double y0,
+                      double step)
+        {
+            const double nx = std::min(std::max(0., x0 + step), std::max(x0, 0.));
+            const double ny = std::min(std::max(0., y0 + step), std::max(y0, 0.));
+
+            return nx * nx + ny * ny <= 1.;
+        }
+
+        // The lens characters a spot mesh's reach is measured at.
+        const double kReachCharacters[] = { 1., 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1 };
+
+        // A spot mesh's reach in mm from the chief ray, rInfMm to the thin-lens radius at infinity:
+        // within it, at every lens character, the kernel keeps all but the fraction tail of the light
+        // through the round stop inside k's rim outline, which at character ch cuts stop point s where
+        // it cuts ch s. The kernel's halo is at least sqrt(2) times the thin-lens radius r, and a stop
+        // point lands within (1 - ch) r + ch |m| of the centre, m its mesh offset in thin-lens radii at
+        // infinity, so at ch the halo cuts only points whose |m| passes the reach times
+        // (1 - (1 - ch) / sqrt(2)) / ch, whatever r. The cut leaves the least light at ch = 1, so the
+        // tail is counted against that. The kernel splats the same stop points through the same
+        // cells, so outlying vertices that carry no light leave the reach alone.
+        double
+        meshEnergyReach(const TracedKernel& k,
+                        int n,
+                        double tail)
+        {
+            struct Cell {
+                double bound;
+                int ci, cj;
+            };
+            const std::vector<float>& mesh = k.mesh;
+            const double step = 2. / (n - 1);
+            const int m = kReachSamples;
+            // A landing's distance is the length of a bilinear blend of the cell's corners, so the
+            // farthest corner bounds the cell: cells are visited farthest first, and only until no
+            // nearer one can change the reach.
+            std::vector<Cell> cells;
+            size_t landings = 0;
+            size_t lit = 0;
+            for (int cj = 0; cj + 1 < n; ++cj) {
+                for (int ci = 0; ci + 1 < n; ++ci) {
+                    const double x0 = -1. + ci * step, y0 = -1. + cj * step;
+                    if (!cellMeetsStop(x0, y0, step)) {
+                        continue;
+                    }
+                    const size_t id[4] = { (size_t)cj * n + ci, (size_t)cj * n + ci + 1, (size_t)(cj + 1) * n + ci, (size_t)(cj + 1) * n + ci + 1 };
+                    bool valid = true;
+                    double bound = 0.;
+                    for (size_t v : id) {
+                        valid = valid && !std::isnan(mesh[2 * v]) && !std::isnan(mesh[2 * v + 1]);
+                        bound = std::max(bound, std::hypot((double)mesh[2 * v], (double)mesh[2 * v + 1]));
+                    }
+                    if (!valid) {
+                        continue;
+                    }
+                    cells.push_back({ bound, ci, cj });
+                    for (int b = 0; b < m; ++b) {
+                        const double sy = y0 + (b + 0.5) / m * step;
+                        for (int a = 0; a < m; ++a) {
+                            const double sx = x0 + (a + 0.5) / m * step;
+                            if (sx * sx + sy * sy > 1.) {
+                                continue;
+                            }
+                            ++landings;
+                            // The cut's light only sets how many landings the tail may leave out, a
+                            // handful at most, so every other point a side counts it.
+                            if (k.rim.cuts && (((a | b) & 1) == 0)) {
+                                lit += k.rim.edge(sx, sy) >= 0.;
+                            }
+                        }
+                    }
+                }
+            }
+            if (landings == 0) {
+                return 0.;
+            }
+            // A cut that leaves no light is dropped, as the kernel then drops it.
+            const bool cuts = k.rim.cuts && (lit > 0);
+            const size_t kept = (size_t)std::floor(tail * (cuts ? 4 * lit : landings)) + 1;
+            std::sort(cells.begin(), cells.end(), [](const Cell& p, const Cell& q) { return p.bound > q.bound; });
+            double reach = 0.;
+            // Without a cut, a lower character only shrinks the reach.
+            for (const double ch : kReachCharacters) {
+                std::vector<double> top;
+                for (const Cell& c : cells) {
+                    if ((top.size() == kept) && (c.bound <= top.front())) {
+                        break;
+                    }
+                    const double x0 = -1. + c.ci * step, y0 = -1. + c.cj * step;
+                    const size_t id[4] = { (size_t)c.cj * n + c.ci, (size_t)c.cj * n + c.ci + 1, (size_t)(c.cj + 1) * n + c.ci, (size_t)(c.cj + 1) * n + c.ci + 1 };
+                    for (int b = 0; b < m; ++b) {
+                        const double be = (b + 0.5) / m;
+                        for (int a = 0; a < m; ++a) {
+                            const double al = (a + 0.5) / m;
+                            const double sx = x0 + al * step, sy = y0 + be * step;
+                            if ((sx * sx + sy * sy > 1.) || (cuts && !(k.rim.edge(ch * sx, ch * sy) >= 0.))) {
+                                continue;
+                            }
+                            const double w[4] = { (1. - al) * (1. - be), al * (1. - be), (1. - al) * be, al * be };
+                            double px = 0., py = 0.;
+                            for (int q = 0; q < 4; ++q) {
+                                px += w[q] * mesh[2 * id[q]];
+                                py += w[q] * mesh[2 * id[q] + 1];
+                            }
+                            const double r = std::hypot(px, py);
+                            if (top.size() < kept) {
+                                top.push_back(r);
+                                std::push_heap(top.begin(), top.end(), std::greater<double>());
+                            } else if (r > top.front()) {
+                                std::pop_heap(top.begin(), top.end(), std::greater<double>());
+                                top.back() = r;
+                                std::push_heap(top.begin(), top.end(), std::greater<double>());
+                            }
+                        }
+                    }
+                }
+                const double r = top.empty() ? 0. : top.front();
+                reach = std::max(reach, r * ch / (1. - (1. - ch) / std::sqrt(2.)));
+                if (!cuts) {
+                    break;
+                }
+            }
+
+            return reach;
+        }
+
     } // namespace
 
     struct LensTableBuilder {
@@ -1523,40 +1659,49 @@ namespace LensTrace {
                 }
             }
         }
+        // Each entry's reach in thin-lens radii at infinity: the image of the unit stop through its
+        // outline, which draws the kernel wherever the radius at infinity is unknown, and through its
+        // spot mesh the radius holding all but kReachTail of its light. A lookup blends at most 4
+        // entries' absolute kernels with convex weights, so each stop point lands within the farthest
+        // of its 4 landings: an entry leaves a quarter of the tail, and no lookup puts more than
+        // kReachTail of its light past the farthest entry's reach.
+        std::vector<double> entryReach(tab->_k.size(), 0.);
+        {
+            std::atomic<size_t> nextEntry(0);
+            const auto reachOf = [&]() {
+                for (size_t e = nextEntry++; e < tab->_k.size(); e = nextEntry++) {
+                    const TracedKernel& k = tab->_k[e];
+                    const double au = std::fabs(tab->_u[(e / nR) % nU]);
+                    double reach = au * (largestSingularValue(k.a) + std::fabs(k.shift));
+                    if (!k.mesh.empty() && (rInfMm > 0.)) {
+                        reach = std::max(reach, meshEnergyReach(k, meshN, 0.25 * kReachTail) / rInfMm);
+                    }
+                    entryReach[e] = reach;
+                }
+            };
+            std::vector<std::thread> reachPool;
+            for (int t = 0; t < nT; ++t) {
+                reachPool.emplace_back(reachOf);
+            }
+            for (std::thread& t : reachPool) {
+                t.join();
+            }
+        }
         for (const TracedKernel& k : tab->_k) {
             if (!k.mesh.empty()) {
                 tab->_meshBytes += k.mesh.size() * sizeof(float);
                 ++tab->_meshEntries;
             }
         }
-        // A lookup blends its entries' absolute kernels with convex weights, so no lookup reaches
-        // past the farthest entry. The map's reach is its largest singular value, over the unit
-        // stop, or over the stop square's corners where a mesh lookup takes an entry's outline.
-        for (int c = 0; c < 3; ++c) {
-            for (size_t iu = 0; iu < nU; ++iu) {
-                const double au = std::fabs(tab->_u[iu]);
-                const bool end = (iu == 0) || (iu + 1 == nU);
-                for (size_t ir = 0; ir < nR; ++ir) {
-                    const TracedKernel& k = tab->at(c, (int)iu, (int)ir);
-                    const double sigma = largestSingularValue(k.a);
-                    const double shift = std::fabs(k.shift);
-                    double reach = au * ((k.mesh.empty() ? std::sqrt(2.) : 1.) * sigma + shift);
-                    if (rInfMm > 0.) {
-                        for (size_t v = 0; v + 1 < k.mesh.size(); v += 2) {
-                            const double h = std::hypot((double)k.mesh[v], (double)k.mesh[v + 1]);
-                            if (std::isfinite(h)) {
-                                reach = std::max(reach, h / rInfMm);
-                            }
-                        }
-                    }
-                    if (!std::isfinite(reach)) {
-                        continue;
-                    }
-                    tab->_absMax = std::max(tab->_absMax, reach);
-                    if (end) {
-                        tab->_relEnd = std::max(tab->_relEnd, reach / au);
-                    }
-                }
+        for (size_t e = 0; e < tab->_k.size(); ++e) {
+            const size_t iu = (e / nR) % nU;
+            const double reach = entryReach[e];
+            if (!std::isfinite(reach)) {
+                continue;
+            }
+            tab->_absMax = std::max(tab->_absMax, reach);
+            if ((iu == 0) || (iu + 1 == nU)) {
+                tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
             }
         }
 

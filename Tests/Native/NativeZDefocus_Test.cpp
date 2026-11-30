@@ -988,7 +988,8 @@ TEST_F(NativeZDefocusTest, TracedLensVariesAcrossTheField)
 }
 
 // A traced lens's kernels are kept across renders, and its output is the same whether its table
-// was already traced when the render was planned or not.
+// was already traced when the render was planned or not. Regions asked for outside a render, as the
+// user interface's thread asks for them, never trace the lens.
 TEST_F(NativeZDefocusTest, TracedKernelsAreKeptAndTheOutputDoesNotDependOnTheTableCache)
 {
     NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
@@ -1007,11 +1008,24 @@ TEST_F(NativeZDefocusTest, TracedKernelsAreKeptAndTheOutputDoesNotDependOnTheTab
     ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50")));
     const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
 
-    LensTrace::LensTableCache::global().clear();
+    LensTrace::LensTableCache& tables = LensTrace::LensTableCache::global();
+    tables.clear();
+    const int tablesBefore = tables.buildCount();
+    const EffectInstancePtr effect = zdefocus->getEffectInstance();
+    RectD rod;
+    bool isProjectFormat = false;
+    EXPECT_NE(eStatusFailed, effect->getRegionOfDefinition_public(effect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat));
+    double inputTime = 0.;
+    ViewIdx inputView(0);
+    int inputNb = -1;
+    EXPECT_FALSE(effect->isIdentity_public(false, effect->getRenderHash(), kTime, RenderScale::identity, kWindow, ViewIdx(0), &inputTime, &inputView, &inputNb));
+    EXPECT_EQ(tablesBefore, tables.buildCount()) << "no table is traced outside a render";
+
     const std::size_t before = cache->buildCount();
     RenderedPlane cold;
     ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &cold));
     EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_EQ(tablesBefore + 1, tables.buildCount()) << "the render traces the table once, for its plan and its kernels";
     const std::size_t built = cache->buildCount();
     EXPECT_GT(built, before);
 
@@ -1021,7 +1035,7 @@ TEST_F(NativeZDefocusTest, TracedKernelsAreKeptAndTheOutputDoesNotDependOnTheTab
     EXPECT_EQ(0u, countDiffering(cold.pixels, warm.pixels));
 
     // A table traced again is a new table, whose kernels are built afresh.
-    LensTrace::LensTableCache::global().clear();
+    tables.clear();
     RenderedPlane retraced;
     ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &retraced));
     EXPECT_EQ(cache->buildCount(), 2 * built - before);

@@ -582,12 +582,12 @@ wideOpenTables()
 }
 
 /**
- * @brief Checks that the kernels of table's lookups reach no further than the halo ZDefocus gives
- * them from table's bounds, across the field, past both ends of the table, at two lens characters,
- * at a stop scaled up as without Clamp To Lens, and with the thin-lens radius held down as Max Size
- * does; and without a radius at infinity, as when the circle of confusion there is unknown. Prints
- * the bounds and the largest reach over the larger of the thin-lens radii, which the halo's caps
- * scale.
+ * @brief Checks that the halo ZDefocus gives table's lookups from its reach cuts off no more than
+ * LensTable::kReachTail of their kernels' weight, across the field, past both ends of the table, at
+ * two lens characters, at a stop scaled up as without Clamp To Lens, and with the thin-lens radius
+ * held down as Max Size does; and without a radius at infinity, as when the circle of confusion
+ * there is unknown. Prints the reach, the largest halo over the larger of the thin-lens radii and
+ * the most weight cut off.
  **/
 void
 expectKernelsWithinTheirBound(const LensTable& table,
@@ -597,6 +597,7 @@ expectKernelsWithinTheirBound(const LensTable& table,
         double rho, u, radius, radiusAtInfinity, character, stopScale;
         int channel;
         int halo, bound;
+        double clipped;
     };
     const double rhos[3] = { 0., 0.9, 1. };
     const double us[9] = { -6., -4., -1., -0.1, 0.02, 0.1, 0.5, 1.5, 4. };
@@ -608,10 +609,10 @@ expectKernelsWithinTheirBound(const LensTable& table,
                 for (double character : { 1., 0.5 }) {
                     for (double stopScale : { 1., 1.5 }) {
                         const double thin = std::abs(u) * inf;
-                        jobs.push_back({ rho, u, thin, inf, character, stopScale, c, 0, 0 });
-                        jobs.push_back({ rho, u, 0.5 * thin, inf, character, stopScale, c, 0, 0 });
+                        jobs.push_back({ rho, u, thin, inf, character, stopScale, c, 0, 0, 0. });
+                        jobs.push_back({ rho, u, 0.5 * thin, inf, character, stopScale, c, 0, 0, 0. });
                         if (std::abs(u) == 4.) {
-                            jobs.push_back({ rho, u, inf, 0., character, stopScale, c, 0, 0 });
+                            jobs.push_back({ rho, u, inf, 0., character, stopScale, c, 0, 0, 0. });
                         }
                     }
                 }
@@ -635,10 +636,12 @@ expectKernelsWithinTheirBound(const LensTable& table,
             traced.beyondFocus = j.u > 0.;
             traced.radiusAtInfinityX = j.stopScale * j.radiusAtInfinity;
             traced.radiusAtInfinityY = j.stopScale * j.radiusAtInfinity;
-            const BokehKernel kernel = BokehKernel::fromTraced(*lookup, j.radius, j.radius, BokehShapeParams(), traced);
-            j.halo = std::max(kernel.haloX(), kernel.haloY());
             const double reach = table.reach(std::max(j.radius, std::abs(j.u) * j.radiusAtInfinity), j.radiusAtInfinity);
             j.bound = BokehKernel::tracedExtent(j.radius, j.stopScale * reach);
+            traced.maxHaloX = j.bound;
+            traced.maxHaloY = j.bound;
+            const BokehKernel kernel = BokehKernel::fromTraced(*lookup, j.radius, j.radius, BokehShapeParams(), traced, &j.clipped);
+            j.halo = std::max(kernel.haloX(), kernel.haloY());
         }
     };
     std::vector<std::thread> pool;
@@ -651,16 +654,18 @@ expectKernelsWithinTheirBound(const LensTable& table,
     }
 
     double widest = 0.;
+    double mostClipped = 0.;
     for (const Job& j : jobs) {
-        EXPECT_LE(j.halo, j.bound) << name << " f/" << table.params().fNumber << " rho " << j.rho << " u " << j.u << " channel " << j.channel
-                                   << " radius " << j.radius << " at infinity " << j.radiusAtInfinity << " character " << j.character
-                                   << " stop scale " << j.stopScale;
+        mostClipped = std::max(mostClipped, j.clipped);
+        EXPECT_LE(j.clipped, LensTable::kReachTail) << name << " f/" << table.params().fNumber << " rho " << j.rho << " u " << j.u << " channel " << j.channel
+                                                    << " radius " << j.radius << " at infinity " << j.radiusAtInfinity << " character " << j.character
+                                                    << " stop scale " << j.stopScale;
         if (j.stopScale == 1.) {
             widest = std::max(widest, j.halo / std::max({ j.radius, j.radiusAtInfinity, 1. }));
         }
     }
-    std::printf("LensTraceReach lens=%s f=%.2f abs_max=%.3f rel_end=%.3f widest_over_radius=%.3f\n",
-                name.c_str(), table.effectiveFNumber(), table.absMax(), table.relEnd(), widest);
+    std::printf("LensTraceReach lens=%s f=%.2f abs_max=%.3f rel_end=%.3f widest_over_radius=%.3f most_clipped=%.2e\n",
+                name.c_str(), table.effectiveFNumber(), table.absMax(), table.relEnd(), widest, mostClipped);
 } // expectKernelsWithinTheirBound
 
 double

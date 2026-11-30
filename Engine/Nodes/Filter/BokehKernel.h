@@ -255,18 +255,21 @@ public:
      * kernel instead of the map, shift and profile: the stop is splatted through it, the iris,
      * rims, texture and extras weighting each stop point, and the character blends each point's
      * position towards the ideal lens's.
+     * *clipped, when set, takes the fraction of the kernel's weight that traced's maxHaloX and
+     * maxHaloY cut off before it is normalised.
      **/
     static BokehKernel fromTraced(const LensTrace::KernelLookup& lens,
                                   double radiusX,
                                   double radiusY,
                                   const BokehShapeParams& iris,
-                                  const BokehTracedParams& traced) WARN_UNUSED_RETURN;
+                                  const BokehTracedParams& traced,
+                                  double* clipped = nullptr) WARN_UNUSED_RETURN;
 
     /**
-     * @brief A bound on fromTraced()'s haloX(), or haloY(), on an axis of thin-lens radius radius
-     * in pixels, when every point of the lookup's map and shift over the stop, and of its spot mesh
-     * scaled by the radius at infinity, lies within lensReach pixels of the kernel's centre, the
-     * map and shift relative to radius.
+     * @brief The halo, on an axis of thin-lens radius radius in pixels, that holds fromTraced()'s
+     * kernel when the lookup's map and shift over the stop, and its spot mesh scaled by the radius at
+     * infinity, put the light that counts within lensReach pixels of the kernel's centre, the map
+     * and shift relative to radius.
      **/
     static int tracedExtent(double radius,
                             double lensReach) WARN_UNUSED_RETURN;

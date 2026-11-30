@@ -773,9 +773,10 @@ tracedWeights(const ShapeTest& test,
 // footprints overlap and a smooth spot shows no moire.
 const double kMeshSplatStep = 0.5;
 
-// The weights of a kernel a square spot mesh draws, unnormalised; false when they sum to 0. vx and
-// vy hold each mesh vertex's pixel offset, NaN where the mesh has none; a stop point s takes the
-// iris at q = o R s, R the rotation by (c, sn).
+// The weights of a kernel a square spot mesh draws, unnormalised, within offsets hx and hy; false
+// when they sum to 0. vx and vy hold each mesh vertex's pixel offset, NaN where the mesh has none; a
+// stop point s takes the iris at q = o R s, R the rotation by (c, sn). *clipped, when set, takes the
+// fraction of the kernel's weight that falls outside hx and hy.
 bool
 meshWeights(const ShapeTest& test,
             const TracedShape& k,
@@ -789,7 +790,8 @@ meshWeights(const ShapeTest& test,
             double sn,
             int hx,
             int hy,
-            std::vector<float>* out)
+            std::vector<float>* out,
+            double* clipped)
 {
     const int n = (int)std::lround(std::sqrt((double)vx.size()));
     const double step = 2. / (n - 1);
@@ -893,8 +895,15 @@ meshWeights(const ShapeTest& test,
     }
     std::vector<float>& weights = *out;
     weights.assign(acc.size(), 0.f);
+    const bool mix = tex.gaussian && (gaussSum > 0.);
+    double kept = 0.;
     for (std::size_t i = 0; i < acc.size(); ++i) {
-        weights[i] = (tex.gaussian && (gaussSum > 0.)) ? (float)(tex.discMix * acc[i] / sum + (1. - tex.discMix) * gaussAcc[i] / gaussSum) : (float)acc[i];
+        const double v = mix ? tex.discMix * acc[i] / sum + (1. - tex.discMix) * gaussAcc[i] / gaussSum : acc[i] / sum;
+        kept += v;
+        weights[i] = mix ? (float)v : (float)acc[i];
+    }
+    if (clipped) {
+        *clipped = std::max(0., 1. - kept);
     }
 
     return true;
@@ -1082,8 +1091,12 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
                         double radiusX,
                         double radiusY,
                         const BokehShapeParams& iris,
-                        const BokehTracedParams& traced)
+                        const BokehTracedParams& traced,
+                        double* clipped)
 {
+    if (clipped) {
+        *clipped = 0.;
+    }
     BokehShapeParams plain = iris;
     plain.clip = BokehClip();
     plain.sphericalAberration = 0.;
@@ -1143,37 +1156,39 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         if (!(std::max(reachX, reachY) >= 0.5)) {
             return BokehKernel();
         }
-        const double cap = std::max(reachX, reachY) > kMaxRadius ? kMaxRadius / std::max(reachX, reachY) : 1.;
+        // Past the caller's halo the mesh's outlying vertices carry next to none of the light, so
+        // they neither shrink the kernel to kMaxRadius nor widen the window splatted.
+        const double drawn = std::min(std::max(reachX, reachY), (double)std::max(traced.maxHaloX, traced.maxHaloY));
+        const double cap = drawn > kMaxRadius ? kMaxRadius / drawn : 1.;
         for (std::size_t v = 0; v < vx.size(); ++v) {
             vx[v] *= cap;
             vy[v] *= cap;
         }
-        const int hx = (int)std::ceil(reachX * cap);
-        const int hy = (int)std::ceil(reachY * cap);
+        const int fullX = (int)std::ceil(reachX * cap);
+        const int fullY = (int)std::ceil(reachY * cap);
+        const int hx = std::clamp(traced.maxHaloX, 0, fullX);
+        const int hy = std::clamp(traced.maxHaloY, 0, fullY);
         TracedShape k;
         addClips(&k);
         const ShapeTest test = makeShapeTest(plain);
         const Texture tex = makeTexture(plain);
-        const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
+        const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(fullX, fullY));
         const ApertureExtras* ex = extras.active() ? &extras : nullptr;
         std::vector<float> weights;
-        bool filled = meshWeights(test, k, true, tex, ex, vx, vy, o, c, s, hx, hy, &weights);
+        bool filled = meshWeights(test, k, true, tex, ex, vx, vy, o, c, s, hx, hy, &weights, clipped);
         if (!filled && k.rim) {
-            filled = meshWeights(test, k, false, tex, ex, vx, vy, o, c, s, hx, hy, &weights);
+            filled = meshWeights(test, k, false, tex, ex, vx, vy, o, c, s, hx, hy, &weights, clipped);
         }
         if (!filled && (tex.active || tex.gaussian)) {
-            filled = meshWeights(test, k, false, Texture(), ex, vx, vy, o, c, s, hx, hy, &weights);
+            filled = meshWeights(test, k, false, Texture(), ex, vx, vy, o, c, s, hx, hy, &weights, clipped);
         }
         if (!filled && ex) {
-            filled = meshWeights(test, k, false, Texture(), nullptr, vx, vy, o, c, s, hx, hy, &weights);
+            filled = meshWeights(test, k, false, Texture(), nullptr, vx, vy, o, c, s, hx, hy, &weights, clipped);
         }
         if (!filled) {
             return BokehKernel();
         }
-        int cropX = hx;
-        int cropY = hy;
-        cropWeights(traced.maxHaloX, traced.maxHaloY, &cropX, &cropY, &weights);
-        BokehKernel kernel(cropX, cropY, std::move(weights));
+        BokehKernel kernel(hx, hy, std::move(weights));
         if (!kernel.normalise()) {
             return BokehKernel();
         }
@@ -1291,9 +1306,20 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         };
         applyApertureExtras(extras, hx, hy, toQ, &weights);
     }
+    double full = 0.;
+    for (const float w : weights) {
+        full += w;
+    }
     int cropX = hx;
     int cropY = hy;
     cropWeights(traced.maxHaloX, traced.maxHaloY, &cropX, &cropY, &weights);
+    if (clipped) {
+        double kept = 0.;
+        for (const float w : weights) {
+            kept += w;
+        }
+        *clipped = full > 0. ? std::max(0., 1. - kept / full) : 0.;
+    }
     BokehKernel kernel(cropX, cropY, std::move(weights));
     if (!kernel.normalise()) {
         return BokehKernel();

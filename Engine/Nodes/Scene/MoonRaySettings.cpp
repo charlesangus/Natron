@@ -30,7 +30,8 @@ PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// Its default is MoonRay's own (scene_rdl2's SceneVariables), which a value equal to it leaves alone.
+// Its default is MoonRay's own (scene_rdl2's SceneVariables), which a value equal to it leaves alone,
+// unless the caller makes it an engine default.
 RenderSettingsKnobs::CuratedSetting
 sceneVariable(const char* variable,
               const char* name,
@@ -120,6 +121,7 @@ make()
     c.groups.push_back(groupSpec("depth", "", true, "How many times light may bounce. Lower is faster, but less light reaches the image."));
     c.groups.push_back(groupSpec("filtering", "", true, "How samples blend into pixels, trading sharpness against softness."));
     c.groups.push_back(groupSpec("denoise", "", true, "Asks MoonRay to remove noise from the image. In this build the denoiser it asks for is missing, so expect the image to stay noisy."));
+    c.groups.push_back(groupSpec("deep", "", false, "How the deep image keeps surfaces apart. It changes deep output only, never the flat image."));
     c.groups.push_back(groupSpec("sceneToggles", "", false, "Switches that change how the scene is read, mostly to speed up a render or track down a problem."));
     c.groups.push_back(groupSpec("prune", "sceneToggles", false, "Removes kinds of geometry from the render. Mostly useful for scenes that use MoonRay's studio geometry types."));
     c.groups.push_back(groupSpec("subdivision", "", false, "Renders meshes as smooth subdivision surfaces, by the subdivision scheme each mesh authors, tessellated finer where they cover more of the image."));
@@ -170,6 +172,14 @@ make()
         add("denoise", s);
     }
     add("denoise", declared("denoiseNormalGuiding", "Guides the denoiser with the surface normals, which keeps shape detail at some cost in time. It needs a render output marked as the normal input, which nothing sets up today, so expect no effect.", VtValue(false)));
+
+    {
+        // MoonRay's own default, 2, merges presence layers less than 1 apart, such as cards stacked
+        // a little behind one another, so Natron sends its own to every engine.
+        RenderSettingsKnobs::CuratedSetting s = sceneVariable("deep_z_tolerance", "deepZTolerance", "How far apart in depth, in scene units, two samples of a pixel may be and still merge into one deep sample, when they face the same way; samples merge within half this distance. Lower keeps close layers, such as cards a little behind one another, apart, and gives more deep samples where a surface slopes away from the camera; higher gives smaller deep images. 0.1 keeps layers more than 0.05 apart; MoonRay's own default is 2. It changes deep output only.", VtValue(0.1f), 0, 2);
+        s.engineDefault = true;
+        add("deep", s);
+    }
 
     add("sceneToggles", declared("enableMotionBlur", "Blurs what moves while the camera's shutter is open; the camera's shutter close must be later than its open. It takes more time and memory. Leave it on for finals and turn it off for faster previews.", VtValue(true)));
     add("sceneToggles", declared("disableLighting", "Sets every light to zero, so only glowing surfaces show. Use it to check emission or to rule out lights while tracking down a problem; leave it off otherwise.", VtValue(false)));

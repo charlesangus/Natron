@@ -80,6 +80,7 @@ try:
         G("moonrayFiltering", True, "moonrayPixelFilter", "moonrayPixelFilterWidth"),
         G("moonrayDenoise", True, "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding",
           "moonrayDenoiseNormalGuiding"),
+        G("moonrayDeep", False, "moonrayDeepZTolerance"),
         G("moonraySceneToggles", False, "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayDoubleSided",
           "moonrayDecodeNormals",
           G("moonrayPrune", False, "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume",

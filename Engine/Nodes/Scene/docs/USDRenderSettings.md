@@ -162,6 +162,13 @@ with no settings says only that.
 - Filtering: the pixel filter and its width.
 - Denoise: denoising and its guides. In this build MoonRay asks for a denoiser
   it lacks, so expect the image to stay noisy.
+- Deep: Deep Z Tolerance, how far apart in depth two samples of a pixel may be
+  and still merge into one deep sample. Natron sends 0.1 to every MoonRay
+  render, so layers more than 0.05 scene units apart, such as cards stacked a
+  little behind one another, stay separate. MoonRay's own default, 2, merges
+  layers less than 1 apart. Lower keeps closer layers apart and gives more deep
+  samples where a surface slopes away from the camera. It changes deep output
+  only.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
   - Prune: removing kinds of geometry from the render.
 - Subdivision: Subdivision Surfaces, and how finely the meshes are tessellated.

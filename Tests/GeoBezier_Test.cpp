@@ -176,10 +176,11 @@ TEST(GeoBezier, PlainAppendWithBadCountFailsAtFinish)
 
 TEST(GeoBezier, MissingOrWronglyTypedIntrinsicsFailAtFinish)
 {
-    {
+    for (const char* name : { kGeoBezierOrderAttr, kGeoBezierClosedAttr }) {
         GeoDetailBuilder b;
         const std::vector<GeoOffset> points = addPoints(b, { { 0., 0., 0. }, { 1., 0., 0. }, { 2., 0., 0. }, { 3., 0., 0. } });
         b.appendPrimitive(eGeoPrimitiveBezierCurve, points);
+        ASSERT_TRUE(b.removeAttribute(eGeoAttribClassPrimitive, name));
         EXPECT_THROW(b.finish(), std::invalid_argument);
     }
     {

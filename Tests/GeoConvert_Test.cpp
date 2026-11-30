@@ -262,8 +262,9 @@ TEST(GeoConvert, ClosedPolylineBecomesAClosedBezierWithoutDuplicatedEnd)
     EXPECT_EQ(12, out.primitiveVertices(prim).count);
     EXPECT_EQ(4, curve.spanCount());
     // Tangents wrap: the handle before the first anchor comes from the last-to-second chord.
-    EXPECT_NEAR(-1. / 3., vertexPosition(out, prim, 11)[0], 1e-9);
-    EXPECT_NEAR(2. - 1. / 3., vertexPosition(out, prim, 2)[0], 1e-9);
+    // Positions are stored as float32, so the expected handles are rounded the same way.
+    EXPECT_NEAR(double(float(-1. / 3.)), vertexPosition(out, prim, 11)[0], 1e-12);
+    EXPECT_NEAR(double(float(2. - 1. / 3.)), vertexPosition(out, prim, 2)[0], 1e-12);
 }
 
 TEST(GeoConvert, EnsurePolylinesConvertsOnlyWhenThereAreCurves)

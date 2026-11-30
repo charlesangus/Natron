@@ -568,17 +568,17 @@ GeoMeasure::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = createStringKnob(this, page, tr("Group"), kGeoMeasureParamGroup,
-                              tr("The elements that get a value: a group pattern over the Element Type (group names, globs, numbers, "
-                                 "@attr comparisons, ! and ^). Empty is every element. Elements outside it still shape curvature, "
-                                 "gradient and Laplacian."),
-                              std::string());
+    _group = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Group"), kGeoMeasureParamGroup,
+                                               tr("The elements that get a value: a group pattern over the Element Type (group names, globs, numbers, "
+                                                  "@attr comparisons, ! and ^). Empty is every element. Elements outside it still shape curvature, "
+                                                  "gradient and Laplacian."),
+                                               std::string());
 
     std::vector<ChoiceOption> elements;
     elements.push_back(ChoiceOption("points", tr("Points").toStdString(), tr("Write the value on each point.").toStdString()));
     elements.push_back(ChoiceOption("primitives", tr("Primitives").toStdString(), tr("Write the value on each primitive.").toStdString()));
-    _elementType = createChoiceKnob(this, page, tr("Element Type"), kGeoMeasureParamElementType,
-                                    tr("Where the value is stored."), elements, 1);
+    _elementType = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Element Type"), kGeoMeasureParamElementType,
+                                                     tr("Where the value is stored."), elements, 1);
 
     std::vector<ChoiceOption> measures;
     measures.push_back(ChoiceOption("perimeter", tr("Perimeter").toStdString(), tr("The length of the edges around each polygon, or along each polyline.").toStdString()));
@@ -590,7 +590,7 @@ GeoMeasure::initializeKnobs()
                                     tr("The direction and rate of fastest increase of a point attribute across the surface.").toStdString()));
     measures.push_back(ChoiceOption("laplacian", tr("Laplacian").toStdString(),
                                     tr("How far a point attribute at each point is from the average of its surroundings, per unit area.").toStdString()));
-    _measure = createChoiceKnob(this, page, tr("Measure"), kGeoMeasureParamMeasure, tr("What to measure."), measures, 1);
+    _measure = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Measure"), kGeoMeasureParamMeasure, tr("What to measure."), measures, 1);
 
     std::vector<ChoiceOption> curvatures;
     curvatures.push_back(ChoiceOption("gaussian", tr("Gaussian").toStdString(), tr("The product of the two principal curvatures.").toStdString()));
@@ -598,13 +598,13 @@ GeoMeasure::initializeKnobs()
     curvatures.push_back(ChoiceOption("curvedness", tr("Curvedness").toStdString(), tr("How strongly the surface bends, whichever way: the root mean square of the principal curvatures.").toStdString()));
     curvatures.push_back(ChoiceOption("minPrincipal", tr("Min Principal").toStdString(), tr("The smaller principal curvature.").toStdString()));
     curvatures.push_back(ChoiceOption("maxPrincipal", tr("Max Principal").toStdString(), tr("The larger principal curvature.").toStdString()));
-    _curvatureType = createChoiceKnob(this, page, tr("Curvature Type"), kGeoMeasureParamCurvatureType,
-                                      tr("Which curvature to compute."), curvatures, 1);
+    _curvatureType = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Curvature Type"), kGeoMeasureParamCurvatureType,
+                                                       tr("Which curvature to compute."), curvatures, 1);
 
-    _attribute = createStringKnob(this, page, tr("Attribute"), kGeoMeasureParamAttribute,
-                                  tr("The point attribute that Gradient and Laplacian differentiate. Use name.component, such as P.y, to pick one "
-                                     "component of a tuple."),
-                                  "P.y");
+    _attribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Attribute"), kGeoMeasureParamAttribute,
+                                                   tr("The point attribute that Gradient and Laplacian differentiate. Use name.component, such as P.y, to pick one "
+                                                      "component of a tuple."),
+                                                   "P.y");
 
     std::vector<ChoiceOption> accumulates;
     accumulates.push_back(ChoiceOption("perElement", tr("Per Element").toStdString(), tr("Each element keeps its own value.").toStdString()));
@@ -612,18 +612,18 @@ GeoMeasure::initializeKnobs()
                                        tr("Every element gets the sum over its piece.").toStdString()));
     accumulates.push_back(ChoiceOption("wholeDetail", tr("Whole Detail").toStdString(),
                                        tr("The sum over all elements, stored once as a detail attribute.").toStdString()));
-    _accumulate = createChoiceKnob(this, page, tr("Accumulate"), kGeoMeasureParamAccumulate,
-                                   tr("Whether to add the values up."), accumulates, 0);
+    _accumulate = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Accumulate"), kGeoMeasureParamAccumulate,
+                                                    tr("Whether to add the values up."), accumulates, 0);
 
-    _pieceAttribute = createStringKnob(this, page, tr("Piece Attribute"), kGeoMeasureParamPieceAttribute,
-                                       tr("Elements with the same value of this attribute are one piece. Empty uses the connected pieces of "
-                                          "the geometry."),
-                                       std::string());
+    _pieceAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Piece Attribute"), kGeoMeasureParamPieceAttribute,
+                                                        tr("Elements with the same value of this attribute are one piece. Empty uses the connected pieces of "
+                                                           "the geometry."),
+                                                        std::string());
 
-    _outputName = createStringKnob(this, page, tr("Output Name"), kGeoMeasureParamOutputName,
-                                   tr("The attribute to write. Empty uses the measure's name: perimeter, area, volume, curvature, gradient "
-                                      "or laplacian."),
-                                   std::string());
+    _outputName = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Output Name"), kGeoMeasureParamOutputName,
+                                                    tr("The attribute to write. Empty uses the measure's name: perimeter, area, volume, curvature, gradient "
+                                                       "or laplacian."),
+                                                    std::string());
 
     updateEnabled();
 } // GeoMeasure::initializeKnobs

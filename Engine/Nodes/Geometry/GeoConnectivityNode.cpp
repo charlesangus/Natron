@@ -318,34 +318,34 @@ GeoConnectivityNode::initializeKnobs()
     std::vector<ChoiceOption> types;
     types.push_back(ChoiceOption("point", tr("Point").toStdString(), tr("Number the points; two points are in one piece when a primitive uses both.").toStdString()));
     types.push_back(ChoiceOption("primitive", tr("Primitive").toStdString(), tr("Number the primitives; two primitives are in one piece when they touch.").toStdString()));
-    _connectivityType = createChoiceKnob(this, page, tr("Connectivity Type"), kGeoConnectivityParamConnectivityType,
-                                         tr("Which elements get a piece number."), types, 1);
+    _connectivityType = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Connectivity Type"), kGeoConnectivityParamConnectivityType,
+                                                          tr("Which elements get a piece number."), types, 1);
 
-    _attribute = createStringKnob(this, page, tr("Attribute"), kGeoConnectivityParamAttribute,
-                                  tr("The attribute that receives the piece number."), "class");
+    _attribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Attribute"), kGeoConnectivityParamAttribute,
+                                                   tr("The attribute that receives the piece number."), "class");
 
     std::vector<ChoiceOption> attributeTypes;
     attributeTypes.push_back(ChoiceOption("integer", tr("Integer").toStdString(), tr("The piece number.").toStdString()));
     attributeTypes.push_back(ChoiceOption("string", tr("String").toStdString(), tr("The Prefix followed by the piece number.").toStdString()));
-    _attributeType = createChoiceKnob(this, page, tr("Attribute Type"), kGeoConnectivityParamAttributeType,
-                                      tr("Whether the attribute holds the piece number or text built from it."), attributeTypes, 0);
+    _attributeType = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Attribute Type"), kGeoConnectivityParamAttributeType,
+                                                       tr("Whether the attribute holds the piece number or text built from it."), attributeTypes, 0);
 
-    _prefix = createStringKnob(this, page, tr("Prefix"), kGeoConnectivityParamPrefix,
-                               tr("The text put before the piece number when the attribute type is String."), "piece");
+    _prefix = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Prefix"), kGeoConnectivityParamPrefix,
+                                                tr("The text put before the piece number when the attribute type is String."), "piece");
 
-    _useUVConnectivity = createBoolKnob(this, page, tr("Use UV Connectivity"), kGeoConnectivityParamUseUVConnectivity,
-                                        tr("Treat vertices as the same only when they share a point and have the same uv, so the pieces "
-                                           "are the islands of the texture map."),
-                                        false);
+    _useUVConnectivity = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Use UV Connectivity"), kGeoConnectivityParamUseUVConnectivity,
+                                                         tr("Treat vertices as the same only when they share a point and have the same uv, so the pieces "
+                                                            "are the islands of the texture map."),
+                                                         false);
 
-    _uvAttribute = createStringKnob(this, page, tr("UV Attribute"), kGeoConnectivityParamUVAttribute,
-                                    tr("The vertex attribute that holds the uv."), "uv");
+    _uvAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("UV Attribute"), kGeoConnectivityParamUVAttribute,
+                                                     tr("The vertex attribute that holds the uv."), "uv");
 
     std::vector<ChoiceOption> connections;
     connections.push_back(ChoiceOption("sharedPoints", tr("Shared Points").toStdString(), tr("Primitives touching at a single point are one piece.").toStdString()));
     connections.push_back(ChoiceOption("sharedEdges", tr("Shared Edges").toStdString(), tr("Primitives are one piece only when they share a whole edge.").toStdString()));
-    _primitiveConnection = createChoiceKnob(this, page, tr("Primitive Connection"), kGeoConnectivityParamPrimitiveConnection,
-                                            tr("What makes two primitives touch."), connections, 0);
+    _primitiveConnection = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Primitive Connection"), kGeoConnectivityParamPrimitiveConnection,
+                                                             tr("What makes two primitives touch."), connections, 0);
 
     updateEnabled();
 } // GeoConnectivityNode::initializeKnobs

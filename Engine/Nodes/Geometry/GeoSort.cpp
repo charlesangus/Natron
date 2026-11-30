@@ -446,32 +446,32 @@ GeoSort::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _pointSort = createChoiceKnob(this, page, tr("Point Sort"), kGeoSortParamPointSort, tr("How to reorder the points."), sortModes(), 0);
-    _pointAttribute = createStringKnob(this, page, tr("Point Attribute"), kGeoSortParamPointAttribute,
-                                       tr("The point attribute to sort the points on."), "P");
-    _pointComponent = createIntKnob(this, page, tr("Point Component"), kGeoSortParamPointComponent,
-                                    tr("Which component of the point attribute to sort on, counting from 0."), 0, 0, GeoAttribute::kMaxTupleSize - 1, 3);
-    _pointOffset = createIntKnob(this, page, tr("Point Offset"), kGeoSortParamPointOffset,
-                                 tr("How many places Shift moves the points; negative moves them the other way."), 0, -1000000000, 1000000000, 100);
-    _reversePoints = createBoolKnob(this, page, tr("Reverse Points"), kGeoSortParamReversePoints,
-                                    tr("Reverse the point order after sorting."), false);
+    _pointSort = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Point Sort"), kGeoSortParamPointSort, tr("How to reorder the points."), sortModes(), 0);
+    _pointAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Point Attribute"), kGeoSortParamPointAttribute,
+                                                        tr("The point attribute to sort the points on."), "P");
+    _pointComponent = GeoAttribOps::geoOpsAddIntKnob(this, page, tr("Point Component"), kGeoSortParamPointComponent,
+                                                     tr("Which component of the point attribute to sort on, counting from 0."), 0, 0, GeoAttribute::kMaxTupleSize - 1, 3);
+    _pointOffset = GeoAttribOps::geoOpsAddIntKnob(this, page, tr("Point Offset"), kGeoSortParamPointOffset,
+                                                  tr("How many places Shift moves the points; negative moves them the other way."), 0, -1000000000, 1000000000, 100);
+    _reversePoints = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Reverse Points"), kGeoSortParamReversePoints,
+                                                     tr("Reverse the point order after sorting."), false);
 
-    _primitiveSort = createChoiceKnob(this, page, tr("Primitive Sort"), kGeoSortParamPrimitiveSort, tr("How to reorder the primitives."), sortModes(), 0);
-    _primitiveAttribute = createStringKnob(this, page, tr("Primitive Attribute"), kGeoSortParamPrimitiveAttribute,
-                                           tr("The primitive attribute to sort the primitives on."), std::string());
-    _primitiveComponent = createIntKnob(this, page, tr("Primitive Component"), kGeoSortParamPrimitiveComponent,
-                                        tr("Which component of the primitive attribute to sort on, counting from 0."), 0, 0, GeoAttribute::kMaxTupleSize - 1, 3);
-    _primitiveOffset = createIntKnob(this, page, tr("Primitive Offset"), kGeoSortParamPrimitiveOffset,
-                                     tr("How many places Shift moves the primitives; negative moves them the other way."), 0, -1000000000, 1000000000, 100);
-    _reversePrimitives = createBoolKnob(this, page, tr("Reverse Primitives"), kGeoSortParamReversePrimitives,
-                                        tr("Reverse the primitive order after sorting."), false);
+    _primitiveSort = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Primitive Sort"), kGeoSortParamPrimitiveSort, tr("How to reorder the primitives."), sortModes(), 0);
+    _primitiveAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Primitive Attribute"), kGeoSortParamPrimitiveAttribute,
+                                                            tr("The primitive attribute to sort the primitives on."), std::string());
+    _primitiveComponent = GeoAttribOps::geoOpsAddIntKnob(this, page, tr("Primitive Component"), kGeoSortParamPrimitiveComponent,
+                                                         tr("Which component of the primitive attribute to sort on, counting from 0."), 0, 0, GeoAttribute::kMaxTupleSize - 1, 3);
+    _primitiveOffset = GeoAttribOps::geoOpsAddIntKnob(this, page, tr("Primitive Offset"), kGeoSortParamPrimitiveOffset,
+                                                      tr("How many places Shift moves the primitives; negative moves them the other way."), 0, -1000000000, 1000000000, 100);
+    _reversePrimitives = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Reverse Primitives"), kGeoSortParamReversePrimitives,
+                                                         tr("Reverse the primitive order after sorting."), false);
 
-    _seed = createIntKnob(this, page, tr("Seed"), kGeoSortParamSeed, tr("Picks the shuffle for Random."), 0, -1000000000, 1000000000, 100);
-    _vector = createDoubleKnob(this, page, tr("Vector"), kGeoSortParamVector,
-                               tr("The direction Along Vector measures in."), 3, 0., -1., 1.);
+    _seed = GeoAttribOps::geoOpsAddIntKnob(this, page, tr("Seed"), kGeoSortParamSeed, tr("Picks the shuffle for Random."), 0, -1000000000, 1000000000, 100);
+    _vector = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Vector"), kGeoSortParamVector,
+                                                tr("The direction Along Vector measures in."), 3, 0., -1., 1.);
     _vector.lock()->setDefaultValue(1., 1);
-    _point = createDoubleKnob(this, page, tr("Point"), kGeoSortParamPoint,
-                              tr("The position Near to Point measures distance from."), 3, 0., -10., 10.);
+    _point = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Point"), kGeoSortParamPoint,
+                                               tr("The position Near to Point measures distance from."), 3, 0., -10., 10.);
 
     updateEnabled();
 } // GeoSort::initializeKnobs

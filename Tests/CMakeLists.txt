@@ -276,6 +276,7 @@ set(Tests_SOURCES
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
     ImageMetadata_Test.cpp
+    NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
     NativeMetadataPolicy_Test.cpp
     PerFrameMetadata_Test.cpp

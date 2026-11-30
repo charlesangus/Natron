@@ -773,10 +773,35 @@ tracedWeights(const ShapeTest& test,
 // footprints overlap and a smooth spot shows no moire.
 const double kMeshSplatStep = 0.5;
 
+// Blocks of a mesh cell whose image misses the window are integrated only for the share of the light
+// the window cuts, with about this many samples a side per cell rather than the splat's spacing.
+const int kFarCellSamples = 32;
+
+// Slack, in pixels, on a block's image bounds for the rounding of the samples' bilinear positions.
+const double kWindowSlack = 1e-3;
+
+// Slack, in the iris's coordinates, on the bounds that let a block of samples skip their weights.
+const double kUniformSlack = 1e-9;
+
+// Samples a side of the blocks a mesh cell's samples are classified in.
+const int kMeshBlockSide = 16;
+
+// What meshWeights() does with a block of a cell's samples: nothing; splat them, testing each's
+// weight or not; or only add them to the sums.
+enum class BlockMode {
+    Skip,
+    Splat,
+    UniformSplat,
+    Sum,
+    UniformSum,
+};
+
 // The weights of a kernel a square spot mesh draws, unnormalised, within offsets hx and hy; false
 // when they sum to 0. vx and vy hold each mesh vertex's pixel offset, NaN where the mesh has none; a
 // stop point s takes the iris at q = o R s, R the rotation by (c, sn). *clipped, when set, takes the
-// fraction of the kernel's weight that falls outside hx and hy.
+// fraction of the kernel's weight that falls outside hx and hy. Unless exact, light that lands
+// outside the window is integrated coarsely, or not at all when neither *clipped nor a Gaussian mix
+// needs the whole stop's sum; the weights within the window are the same either way.
 bool
 meshWeights(const ShapeTest& test,
             const TracedShape& k,
@@ -791,7 +816,8 @@ meshWeights(const ShapeTest& test,
             int hx,
             int hy,
             std::vector<float>* out,
-            double* clipped)
+            double* clipped,
+            bool exact = false)
 {
     const int n = (int)std::lround(std::sqrt((double)vx.size()));
     const double step = 2. / (n - 1);
@@ -820,8 +846,37 @@ meshWeights(const ShapeTest& test,
             }
         }
     };
+    // The stop's weight at s, each sample standing for weight; *rho takes the iris radius there.
+    const auto stopValue = [&test, &tex, &k, clip, extras, o, c, sn](double sx, double sy, double weight, double* rho) {
+        const double qx = o * (c * sx - sn * sy);
+        const double qy = o * (sn * sx + c * sy);
+        if (!test.inside(qx, qy)) {
+            return 0.;
+        }
+        double v = weight;
+        *rho = std::sqrt(qx * qx + qy * qy);
+        if (tex.active) {
+            v *= tex.value(*rho, shapeRadius(test, qx, qy));
+        }
+        if (clip && (v > 0.)) {
+            v *= k.clipValue(qx, qy);
+        }
+        if (extras && (v > 0.)) {
+            v *= extras->at(qx, qy);
+        }
+
+        return v;
+    };
+    // A splat at x reaches the window when -hx - 1 < x < hx + 1.
+    const double left = -hx - 1. - kWindowSlack;
+    const double right = hx + 1. + kWindowSlack;
+    const double bottom = -hy - 1. - kWindowSlack;
+    const double top = hy + 1. + kWindowSlack;
     double sum = 0.;
+    double farSum = 0.;
     double gaussSum = 0.;
+    bool approximate = false;
+    std::vector<BlockMode> modes;
 
     for (int cj = 0; cj + 1 < n; ++cj) {
         for (int ci = 0; ci + 1 < n; ++ci) {
@@ -848,48 +903,150 @@ meshWeights(const ShapeTest& test,
             const int m = std::min(1024, std::max(1, (int)std::ceil(edge / kMeshSplatStep)));
             // Each sample stands for an equal share of the stop's area.
             const double area = 1. / ((double)m * m);
-            for (int b = 0; b < m; ++b) {
-                const double be = (b + 0.5) / m;
-                for (int a = 0; a < m; ++a) {
-                    const double al = (a + 0.5) / m;
-                    const double sx = x0 + al * step;
-                    const double sy = y0 + be * step;
-                    const double qx = o * (c * sx - sn * sy);
-                    const double qy = o * (sn * sx + c * sy);
-                    if (!test.inside(qx, qy)) {
+            const auto at = [&vx, &vy, &id](double al, double be, double* px, double* py) {
+                const double w00 = (1. - al) * (1. - be);
+                const double w10 = al * (1. - be);
+                const double w01 = (1. - al) * be;
+                const double w11 = al * be;
+                *px = w00 * vx[id[0]] + w10 * vx[id[1]] + w01 * vx[id[2]] + w11 * vx[id[3]];
+                *py = w00 * vy[id[0]] + w10 * vy[id[1]] + w01 * vy[id[2]] + w11 * vy[id[3]];
+            };
+            // The cell's samples are classified in square blocks. Where a block's image misses the
+            // window its samples are not splatted. Where its part of the stop lies wholly outside the
+            // iris or the rim's cut its samples weigh nothing, and well inside both they weigh their
+            // area alone, so neither needs testing sample by sample. A Gaussian mix normalises by
+            // the whole stop's sums, so its far samples are all taken, in the order a full splat
+            // takes them.
+            const int stride = (exact || tex.gaussian) ? 1 : (m + kFarCellSamples - 1) / kFarCellSamples;
+            const int side = std::min(m, std::max(kMeshBlockSide, stride));
+            const int blocks = (m + side - 1) / side;
+            modes.resize((std::size_t)blocks);
+            for (int b0 = 0; b0 < m; b0 += side) {
+                const int b1 = std::min(m, b0 + side);
+                for (int i = 0; i < blocks; ++i) {
+                    const int a0 = i * side;
+                    const int a1 = std::min(m, a0 + side);
+                    BlockMode& mode = modes[(std::size_t)i];
+                    mode = BlockMode::Splat;
+                    if (!exact) {
+                        // A bilinear patch lies within the hull of its corners.
+                        double minX = std::numeric_limits<double>::infinity();
+                        double maxX = -minX;
+                        double minY = minX;
+                        double maxY = -minX;
+                        for (int corner = 0; corner < 4; ++corner) {
+                            double px, py;
+                            at((double)((corner & 1) ? a1 : a0) / m, (double)((corner & 2) ? b1 : b0) / m, &px, &py);
+                            minX = std::min(minX, px);
+                            maxX = std::max(maxX, px);
+                            minY = std::min(minY, py);
+                            maxY = std::max(maxY, py);
+                        }
+                        if ((maxX < left) || (minX > right) || (maxY < bottom) || (minY > top)) {
+                            mode = (clipped || tex.gaussian) ? BlockMode::Sum : BlockMode::Skip;
+                            approximate = approximate || (mode == BlockMode::Skip);
+                        }
+                    }
+                    const double sx0 = x0 + (double)a0 / m * step;
+                    const double sx1 = x0 + (double)a1 / m * step;
+                    const double sy0 = y0 + (double)b0 / m * step;
+                    const double sy1 = y0 + (double)b1 / m * step;
+                    double nearX, farX, nearY, farY;
+                    intervalDistances(sx0, sx1, &nearX, &farX);
+                    intervalDistances(sy0, sy1, &nearY, &farY);
+                    if (std::hypot(nearX, nearY) > 1. + kUniformSlack) {
+                        mode = BlockMode::Skip;
                         continue;
                     }
-                    double v = area;
-                    const double rho = std::sqrt(qx * qx + qy * qy);
-                    if (tex.active) {
-                        v *= tex.value(rho, shapeRadius(test, qx, qy));
+                    bool uniform = !tex.active && !extras && (std::hypot(farX, farY) < test.inner - kUniformSlack);
+                    if (clip && (mode != BlockMode::Skip)) {
+                        const double cx = 0.5 * (sx0 + sx1);
+                        const double cy = 0.5 * (sy0 + sy1);
+                        double lo, hi;
+                        k.rimEdgeWithin(o * (c * cx - sn * cy), o * (sn * cx + c * cy), 0.5 * std::hypot(sx1 - sx0, sy1 - sy0) + kUniformSlack, &lo, &hi);
+                        if (hi < -0.5 * k.soft - kUniformSlack) {
+                            mode = BlockMode::Skip;
+                            continue;
+                        }
+                        uniform = uniform && (lo > 0.5 * k.soft + kUniformSlack);
                     }
-                    if (clip && (v > 0.)) {
-                        v *= k.clipValue(qx, qy);
-                    }
-                    if (extras && (v > 0.)) {
-                        v *= extras->at(qx, qy);
-                    }
-                    if (!(v > 0.)) {
+                    if ((mode == BlockMode::Sum) && (stride > 1)) {
+                        // Only the share of the light the window cuts needs these, so a sample per
+                        // stride a side will do.
+                        mode = BlockMode::Skip;
+                        approximate = true;
+                        const int ca = (a1 - a0 + stride - 1) / stride;
+                        const int cb = (b1 - b0 + stride - 1) / stride;
+                        const double weight = area * ((double)(a1 - a0) * (b1 - b0) / ((double)ca * cb));
+                        for (int y = 0; y < cb; ++y) {
+                            const double be = (b0 + (y + 0.5) * (b1 - b0) / cb) / m;
+                            for (int x = 0; x < ca; ++x) {
+                                const double al = (a0 + (x + 0.5) * (a1 - a0) / ca) / m;
+                                double rho = 0.;
+                                const double v = stopValue(x0 + al * step, y0 + be * step, weight, &rho);
+                                if (v > 0.) {
+                                    farSum += v;
+                                }
+                            }
+                        }
                         continue;
                     }
-                    const double w00 = (1. - al) * (1. - be);
-                    const double w10 = al * (1. - be);
-                    const double w01 = (1. - al) * be;
-                    const double w11 = al * be;
-                    const double px = w00 * vx[id[0]] + w10 * vx[id[1]] + w01 * vx[id[2]] + w11 * vx[id[3]];
-                    const double py = w00 * vy[id[0]] + w10 * vy[id[1]] + w01 * vy[id[2]] + w11 * vy[id[3]];
-                    splat(acc, px, py, v);
-                    sum += v;
-                    if (tex.gaussian) {
-                        const double g = v * tex.gauss(rho);
-                        splat(gaussAcc, px, py, g);
-                        gaussSum += g;
+                    if (uniform) {
+                        mode = (mode == BlockMode::Sum) ? BlockMode::UniformSum : BlockMode::UniformSplat;
+                    }
+                }
+                for (int bb = b0; bb < b1; ++bb) {
+                    const double be = (bb + 0.5) / m;
+                    for (int i = 0; i < blocks; ++i) {
+                        const BlockMode mode = modes[(std::size_t)i];
+                        if (mode == BlockMode::Skip) {
+                            continue;
+                        }
+                        const bool uniform = (mode == BlockMode::UniformSplat) || (mode == BlockMode::UniformSum);
+                        const bool draw = (mode == BlockMode::Splat) || (mode == BlockMode::UniformSplat);
+                        const int a1 = std::min(m, (i + 1) * side);
+                        for (int a = i * side; a < a1; ++a) {
+                            const double al = (a + 0.5) / m;
+                            const double sx = x0 + al * step;
+                            const double sy = y0 + be * step;
+                            double rho = 0.;
+                            double v = area;
+                            if (!uniform) {
+                                v = stopValue(sx, sy, area, &rho);
+                            } else if (tex.gaussian) {
+                                const double qx = o * (c * sx - sn * sy);
+                                const double qy = o * (sn * sx + c * sy);
+                                rho = std::sqrt(qx * qx + qy * qy);
+                            }
+                            if (!(v > 0.)) {
+                                continue;
+                            }
+                            double px = 0.;
+                            double py = 0.;
+                            if (draw) {
+                                at(al, be, &px, &py);
+                                splat(acc, px, py, v);
+                            }
+                            sum += v;
+                            if (tex.gaussian) {
+                                const double g = v * tex.gauss(rho);
+                                if (draw) {
+                                    splat(gaussAcc, px, py, g);
+                                }
+                                gaussSum += g;
+                            }
+                        }
                     }
                 }
             }
         }
     }
+    if (approximate && !(sum > 0.)) {
+        // With nothing kept, whether the stop passes any light at all decides between an empty kernel
+        // and fromTraced()'s next fallback, so that is counted exactly.
+        return meshWeights(test, k, clips, tex, extras, vx, vy, o, c, sn, hx, hy, out, clipped, true);
+    }
+    sum += farSum;
     if (!(sum > 0.)) {
         return false;
     }

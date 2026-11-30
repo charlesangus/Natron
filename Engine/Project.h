@@ -510,6 +510,11 @@ public:
     qint64 getProjectCreationTime() const;
 
     /**
+     * @brief Who saves from this session, as user@host: the author a save or publish records.
+     **/
+    static std::string sessionAuthorName();
+
+    /**
      * @brief Hash of the project settings that change what nodes render: output format,
      * frame rate, views, OpenColorIO config and working space, layer registry and
      * render-affecting preferences. Never 0. Memoized until one of those changes; the OCIO

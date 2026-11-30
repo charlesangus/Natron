@@ -247,6 +247,7 @@ Project::publishTemplate(const std::string& key,
         manifest.appVersion = NATRON_VERSION_STRING;
         manifest.appCommit = GIT_COMMIT;
         manifest.saveDate = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
+        manifest.author = sessionAuthorName();
         manifest.creationDate = getProjectCreationTime();
         writer.setManifest(manifest);
         writeProjectFileAtomically(filePath, [&writer](Serialization::ZipOutput& output) { writer.write(output); }, [&]() {

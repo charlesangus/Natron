@@ -506,11 +506,18 @@ public:
         eTemplateNodeActionUpdateFromFile,
         eTemplateNodeActionCompareWithBase,
         eTemplateNodeActionDetach,
+        // With the version the template node's Target Version picks.
+        eTemplateNodeActionCompareWithTarget,
+        eTemplateNodeActionUpdateToTarget,
+        // On the node graph's selection.
+        eTemplateNodeActionAddSelected,
+        eTemplateNodeActionRemoveSelected,
     };
 
     /**
      * @brief Runs the action of a button of the template node, for the template import templateKey,
-     * as one undo step with the GUI's messages. Nothing to do without a GUI.
+     * as one undo step with the GUI's messages. An update is previewed as a comparison first and
+     * applied from there. Nothing to do without a GUI.
      **/
     virtual void runTemplateNodeAction(const NodePtr& /*templateNode*/,
                                        const std::string& /*templateKey*/,

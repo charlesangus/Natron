@@ -996,6 +996,72 @@ GuiApp::updateFromTemplate(const QString& /*templateKey*/,
     return QString();
 }
 
+QString
+GuiApp::previewTemplateUpdate(const QString& templateKey,
+                              const QString& filePath,
+                              bool allowMismatch)
+{
+    const GuiAppInstancePtr app = getInternalGuiApp();
+    QString path = filePath;
+    if (path.isEmpty()) {
+        for (const Serialization::TemplateImportSerialization& entry : app->getProject()->getTemplateImports()) {
+            if (entry.key == templateKey.toStdString()) {
+                path = QString::fromStdString(entry.path);
+                break;
+            }
+        }
+    }
+    QString error;
+    const ProjectMerge::UpdateStatus status = app->getGui()->previewTemplateUpdate(templateKey.toStdString(), path, allowMismatch, &error);
+    if (status == ProjectMerge::UpdateStatus::eError) {
+        app->appendToScriptEditor(error.toStdString());
+
+        return QString::fromUtf8("error");
+    }
+
+    return ProjectTemplateDetail::updateStatusName(status);
+}
+
+bool
+GuiApp::applyTemplateUpdate()
+{
+    return getInternalGuiApp()->getGui()->applyTemplateUpdate();
+}
+
+bool
+GuiApp::hasPendingTemplateUpdate() const
+{
+    return getInternalGuiApp()->getGui()->hasPendingTemplateUpdate();
+}
+
+QString
+GuiApp::getTemplateUpdateReport() const
+{
+    return getInternalGuiApp()->getGui()->getTemplateUpdateReport();
+}
+
+QString
+GuiApp::getTemplateUpdateReportPath() const
+{
+    return getInternalGuiApp()->getGui()->getTemplateUpdateReportPath();
+}
+
+bool
+GuiApp::compareWithTemplateVersion(const QString& templateKey,
+                                   const QString& filePath)
+{
+    ProjectMerge::ChangeSummary summary;
+    QString error;
+    if (!ProjectMerge::compareWithTemplateFile(getInternalGuiApp()->getProject(), templateKey.toStdString(), filePath, &summary, &error)) {
+        getInternalGuiApp()->appendToScriptEditor(error.toStdString());
+
+        return false;
+    }
+    getInternalGuiApp()->getGui()->compareWithTemplateVersion(templateKey.toStdString(), filePath);
+
+    return true;
+}
+
 bool
 GuiApp::isMergeConflictBadgeShown(Effect* effect) const
 {

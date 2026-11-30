@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <optional>
+#include <string>
 #include <utility>
 
 CLANG_DIAG_OFF(deprecated)
@@ -60,6 +62,7 @@ NATRON_NAMESPACE_ENTER
 
 namespace ProjectMerge {
 struct ChangeSummary;
+enum class UpdateStatus;
 }
 
 struct GuiPrivate;
@@ -788,11 +791,16 @@ public:
     void publishTemplate(const std::string& templateKey);
 
     /**
-     * @brief Merges the newest version with the template's ID in its publish folder into the
-     * project, as one undo step. Only a template ID mismatch asks before merging; the other
-     * outcomes are reported in the status bar, errors in a dialog.
+     * @brief Previews the update of the template import templateKey to the newest version with
+     * the template's ID in its publish folder, as updateTemplateFromPath() does.
      **/
     void updateTemplateToLatest(const std::string& templateKey);
+
+    /**
+     * @brief updateTemplateToLatest() with the version the template node's Target Version picks,
+     * or the newest when no scan of the publish folder has finished yet.
+     **/
+    void updateTemplateToTarget(const std::string& templateKey);
 
     /**
      * @brief updateTemplateToLatest() with a file the user picks, starting in the publish folder.
@@ -800,10 +808,38 @@ public:
     void updateTemplateFromFile(const std::string& templateKey);
 
     /**
-     * @brief updateTemplateToLatest() with the file at path.
+     * @brief Shows what merging the file at path into the project would change as the node
+     * graph's comparison, the update pending until applyTemplateUpdate() or until the comparison
+     * goes. Only a template ID mismatch asks before previewing. An update that changes nothing is
+     * made at once, since it only records the file; that and errors are reported in the status bar.
      **/
     void updateTemplateFromPath(const std::string& templateKey,
                                 const QString& path);
+
+    /**
+     * @brief updateTemplateFromPath() without the question a template ID mismatch asks: returns
+     * eUpdated when the update is pending, eUpToDate when it was made at once, and the other
+     * statuses, with error set, when nothing happened. Mismatches are refused unless allowMismatch.
+     **/
+    ProjectMerge::UpdateStatus previewTemplateUpdate(const std::string& templateKey,
+                                                     const QString& path,
+                                                     bool allowMismatch,
+                                                     QString* error);
+
+    /**
+     * @brief Makes the pending update as one undo step, reports the outcome in the status bar,
+     * and shows and saves the change report of an update that changed the graph. False when no
+     * update is pending.
+     **/
+    bool applyTemplateUpdate();
+    bool hasPendingTemplateUpdate() const;
+
+    /**
+     * @brief The report of the last update applied, and the file it was appended to, empty when
+     * the project was never saved.
+     **/
+    QString getTemplateUpdateReport() const;
+    QString getTemplateUpdateReportPath() const;
 
     /**
      * @brief Tags nodes as members of the template import templateKey, or takes them out of it,
@@ -811,6 +847,19 @@ public:
      **/
     void addToTemplate(const std::string& templateKey, const NodesList& nodes);
     void removeFromTemplate(const std::string& templateKey, const NodesList& nodes);
+
+    /**
+     * @brief Takes nodes out of the templates they are members of, by template key, as one undo
+     * step.
+     **/
+    void removeFromTemplates(const std::map<std::string, NodesList>& nodesByTemplate);
+
+    /**
+     * @brief addToTemplate() and removeFromTemplates() on the selection of the graph last
+     * selected; nodes already in, or not in, the template are left as they are.
+     **/
+    void addSelectionToTemplate(const std::string& templateKey);
+    void removeSelectionFromTemplate(const std::string& templateKey);
 
     /**
      * @brief Makes the members of the template import templateKey ordinary nodes and removes its
@@ -822,6 +871,14 @@ public:
      * @brief Compares the nodes of the template import templateKey with its stored base.
      **/
     void compareWithTemplateBase(const std::string& templateKey);
+
+    /**
+     * @brief Compares the nodes of the template import templateKey with the version of the
+     * template in the file at path, or with the version the template node's Target Version picks.
+     **/
+    void compareWithTemplateVersion(const std::string& templateKey,
+                                    const QString& path);
+    void compareWithTemplateTarget(const std::string& templateKey);
 
     /**
      * @brief The comparison the node graph shows, or null for none. Main thread only.

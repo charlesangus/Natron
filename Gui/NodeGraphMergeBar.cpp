@@ -105,6 +105,7 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
     , _waitingConflicts(0)
     , _restoreSelected(0)
     , _revertSelected(0)
+    , _applyUpdate(0)
     , _conflicts(0)
     , _conflictCount(0)
     , _error(0)
@@ -128,6 +129,9 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
     QPushButton* nextChange = addButton(comparison, _comparison, tr("Next Change"), "mergeBarNextChange", tr("Frame the next changed node."));
     _restoreSelected = addButton(comparison, _comparison, tr("Restore Selected"), "mergeBarRestoreSelected", tr("Bring the selected removed nodes back."));
     _revertSelected = addButton(comparison, _comparison, tr("Revert Selected"), "mergeBarRevertSelected", tr("Give the selected changed nodes the state the compared version has."));
+    _applyUpdate = addButton(comparison, _comparison, tr("Apply Update"), "mergeBarApplyUpdate",
+                             tr("Merge the template version into the graph, keeping the edits made here, and show a report of what changed."));
+    _applyUpdate->hide();
     QPushButton* clear = addButton(comparison, _comparison, tr("Clear Comparison"), "mergeBarClearComparison", tr("Stop showing the comparison."));
     layout->addWidget(_comparison, 1);
 
@@ -161,6 +165,9 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
         QString error;
         MergePicks::revert(_graph, MergePicks::selectedNodeIds(_graph), &error);
         showError(error);
+    });
+    QObject::connect(_applyUpdate, &QPushButton::clicked, this, [this]() {
+        _graph->getGui()->applyTemplateUpdate();
     });
     QObject::connect(clear, &QPushButton::clicked, this, [this]() {
         _graph->getGui()->clearGraphComparison();
@@ -264,9 +271,21 @@ NodeGraphMergeBar::refresh()
             }
         }
         const QString description = gui->getGraphComparisonDescription();
-        _compared->setText(description.isEmpty() ? tr("Comparing") : tr("Comparing with %1").arg(description));
+        if (gui->hasPendingTemplateUpdate()) {
+            _compared->setText(tr("Previewing %1").arg(description));
+        } else {
+            _compared->setText(description.isEmpty() ? tr("Comparing") : tr("Comparing with %1").arg(description));
+        }
         _compared->setToolTip(_compared->text());
-        _counts->setText(tr("%1 added, %2 changed, %3 removed, %4 moved").arg(added).arg(changed).arg(removed).arg(moved));
+        // An update preview compares the graph with what the update would make of it, so its
+        // ghosts are what the update adds and its added nodes what the update removes.
+        const bool update = gui->hasPendingTemplateUpdate();
+        if (update) {
+            _counts->setText(tr("the update adds %1, changes %2, removes %3, moves %4").arg(removed).arg(changed).arg(added).arg(moved));
+        } else {
+            _counts->setText(tr("%1 added, %2 changed, %3 removed, %4 moved").arg(added).arg(changed).arg(removed).arg(moved));
+        }
+        _applyUpdate->setVisible(update);
         _counts->setToolTip(_counts->text());
         const std::size_t waiting = gui->getApp()->getProject()->getMergeConflicts().size();
         _waitingConflicts->setText((waiting == 1) ? tr("1 merge conflict waiting") : tr("%1 merge conflicts waiting").arg(waiting));

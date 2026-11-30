@@ -4046,6 +4046,12 @@ Project::unlock() const
     _imp->projectLock.unlock();
 }
 
+std::string
+Project::sessionAuthorName()
+{
+    return generateGUIUserName();
+}
+
 qint64
 Project::getProjectCreationTime() const
 {

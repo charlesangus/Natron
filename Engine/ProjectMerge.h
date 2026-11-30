@@ -100,16 +100,22 @@ UpdateResult updateFromTemplate(const ProjectPtr& project,
                                 const OpApplier& applier = OpApplier(),
                                 bool allowMismatch = false);
 
+// A published version of a template. date (ISO 8601 UTC) and author are what the file's manifest
+// recorded when it was written, empty when it recorded nothing.
 struct TemplateVersion {
     QString path;
     int version = 0;
+    std::string date;
+    std::string author;
 };
 
-// A template file and the template identity and version its template node holds.
+// A template file, the template identity and version its template node holds, and who wrote it when.
 struct PublishedFile {
     QString path;
     std::string templateId;
     int version = 0;
+    std::string date;
+    std::string author;
 };
 
 /**
@@ -133,6 +139,14 @@ QThreadPool* folderScanPool();
  **/
 std::optional<TemplateVersion> findLatestVersion(const QString& dir,
                                                  const std::string& templateId);
+
+/**
+ * @brief Every version of the template templateId among the template files (*.ntpz) in dir, the
+ * newest first. A version found in several files is listed once, from the first file in file-name
+ * order. Reads what findLatestVersion() reads, and is safe to call from any thread.
+ **/
+std::vector<TemplateVersion> listTemplateVersions(const QString& dir,
+                                                  const std::string& templateId);
 
 // Scene units a node may move within its group, past its group's offset, before it counts as moved.
 const double kMovedThreshold = 10.;
@@ -272,6 +286,48 @@ bool compareWithTemplateBase(const ProjectPtr& project,
                              const std::string& templateKey,
                              ChangeSummary* summary,
                              QString* error);
+
+/**
+ * @brief How the nodes of the template import templateKey differ from the version of the template
+ * in the file at path, compared as compareWithTemplateBase() compares them with the stored base.
+ * The file's template nodes are left out. Returns false with error set when the project has no
+ * such import or the file cannot be read.
+ **/
+bool compareWithTemplateFile(const ProjectPtr& project,
+                             const std::string& templateKey,
+                             const QString& path,
+                             ChangeSummary* summary,
+                             QString* error);
+
+/**
+ * @brief What updateFromTemplate() would do, worked out without changing the project.
+ **/
+struct UpdatePreview {
+    // eUpdated when the update would change the graph or raise conflicts; the other statuses as
+    // updateFromTemplate() returns them, with error set for all but eUpToDate.
+    UpdateStatus status = UpdateStatus::eError;
+    QString error;
+    // eUpdated: the live project compared with the graph the update would make, as compare()
+    // compares it, so that the ghosts are the nodes the update adds, the added nodes the ones it
+    // removes and the changed nodes the ones it changes. Its picks take single changes of the update.
+    ChangeSummary summary;
+    // The conflicts the update would raise, each kept as mine in summary.
+    std::vector<Serialization::MergeConflict> conflicts;
+    // The version the file holds, 0 when it is not a version of the import's template.
+    int version = 0;
+};
+
+UpdatePreview previewUpdate(const ProjectPtr& project,
+                            const std::string& templateKey,
+                            const QString& newPath,
+                            bool allowMismatch = false);
+
+/**
+ * @brief A readable report of what changed from summary's other snapshot to its live one: the
+ * nodes added, removed and moved, the knobs changed with both values, and the connections
+ * changed, one change per line under a heading per kind. Kinds with no change say "none".
+ **/
+QString changeReport(const ChangeSummary& summary);
 
 /**
  * @brief What restoring a node does to an input that read from it in the other version and that

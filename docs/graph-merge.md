@@ -111,8 +111,24 @@ takes it with a three-way merge that keeps the artist's edits.
 Every template in a script is shown by a **Template** node. It has no inputs or output and never
 renders. Its knobs show the template's name, its template ID (which stays the same across all
 its versions), the version the shot was last merged with or published as, the publish folder
-and, when one exists, the path of a newer published version. Its buttons are Publish, Update to
-Latest, Update from File..., Compare with Base and Detach.
+and, when one exists, the path of a newer published version.
+
+**Target Version** lists the versions of the template published in the publish folder, newest
+first, each with its publish date and the name of whoever published it; it starts on the newest.
+The folder is read in the background when the script opens and after each publish or update, so
+a slow network share never holds up the interface. The buttons are:
+
+| Button              | What it does                                                          |
+|---------------------|-----------------------------------------------------------------------|
+| Compare With Target | Shows how the template's nodes differ from the Target Version.        |
+| Update To Target    | Shows the update to the Target Version, ready to apply.               |
+| Update To Latest    | Shows the update to the newest published version, ready to apply.     |
+| Update From File    | Picks any file and shows the update to it, ready to apply.            |
+| Compare With Base   | Shows what the shot changed since the version it was last merged with. |
+| Publish             | Writes the next version to the publish folder.                        |
+| Add Selected        | Puts the selected nodes in the template.                              |
+| Remove Selected     | Takes the selected nodes out of the template.                         |
+| Detach              | Makes the template's nodes ordinary nodes of the shot.                |
 
 A hull in the Template node's colour is drawn around the node and its members. Click the band
 along the hull's edge to select all of them, for example to move them or delete them together.
@@ -124,13 +140,24 @@ A node belongs to a template when:
 
 - it came from the template, or was added to it in a publish;
 - it was added by the artist between two members, wired below one and above another; or
-- it was added with **Add to Template** from the node graph's right-click menu.
+- it was made in the node graph (from the Tab menu, the toolbar or a shortcut) while every
+  selected node other than a backdrop belonged to that one template, members and its Template
+  node alike; or
+- it was added with **Add to Template** or the Template node's **Add Selected**.
+
+A node made while nothing is selected, while the selection holds nodes of no template or of two
+templates, or from a script with `app.createNode()`, joins no template.
 
 **Remove from Template** takes a node out: it stays in the shot, the hull no longer goes around
 it, and the next publish leaves it out. Only the selected nodes are taken out, including nodes
-the hull goes around only because they sit between members. Both entries appear in the
-right-click menu when the selected nodes that belong to a template, as the hull counts them, all
-belong to the same one, and each is one undo step.
+the hull goes around only because they sit between members.
+
+The node graph's right-click menu offers **Add to Template** whenever the script has a template
+and the selection holds a node outside it. When the selected members all belong to one template,
+or the script has only one, the nodes are added to that one; otherwise Add to Template is a
+submenu naming each template. **Remove from Template** appears whenever the selection holds a
+member. The Template node's Add Selected and Remove Selected do the same for that template. Each
+is one undo step.
 
 ### Workflow
 
@@ -149,21 +176,38 @@ belong to the same one, and each is one undo step.
    writes the version after the one the shot was last merged with or published as, under the
    template's current name, and renaming the template does not restart the numbering. Publish
    is not an undo step: a published file stays published.
-5. **The artist updates.** Press Update to Latest on the Template node, or choose it from the
-   right-click menu with any member selected. The newest version with the same template ID in
-   the publish folder is merged into the shot:
+5. **The artist reviews the update.** Press Update To Latest on the Template node, or choose
+   Update to Latest from the right-click menu with any member selected. Nothing changes yet: the
+   node graph shows what the update would do as a comparison. Nodes the update adds are drawn as
+   ghosts, nodes it would change or remove are tinted, and the merge bar says which version is
+   previewed and counts what the update adds, changes, removes and moves. The picks of the
+   comparison (Restore, Revert, Take, Remove) work as usual, so the artist can take parts of the
+   update ahead of the rest.
+6. **The artist applies it.** **Apply Update** on the merge bar merges the version into the shot:
    - nodes the artist added stay where they are, and nodes the supervisor added appear;
    - knobs only one side changed take that side's value;
    - knobs both changed keep the artist's value and are listed in the Merge Conflicts panel,
      where each can be switched to the template's value;
    - the whole update is one undo step.
 
-   When the shot already has the newest version, nothing changes and the status bar says the
-   template is up to date. When a newer version is published, the Template node shows its path.
+   Clear Comparison instead drops the update and leaves the shot as it was.
 
-Update from File... merges any file instead of the newest version, for example to go back to an
-older one. Compare with Base shows what the shot changed since the version it was last merged
-with or published as. Errors from both go to the status bar.
+   When the shot already has the newest version, there is nothing to review: the status bar says
+   the template is up to date. When a newer version is published, the Template node shows its
+   path.
+
+After an update is applied, a window lists what it changed: the nodes added, removed, and moved
+or renamed; each knob changed, with its value before and after; each connection changed, with
+the node it came from before and after; and the number of conflicts raised. The same report is
+appended to `<script name>_template_updates.txt` next to the script, once the script has been
+saved, so the history of updates stays with the shot.
+
+To go to a version other than the newest, for example back to an older one, pick it as the
+Target Version and press Update To Target, or use the right-click menu's **Update to Version**
+submenu. Update From File picks any file instead. Compare With Target, and the right-click
+menu's **Compare with Version** submenu, show how the template differs from a version without
+offering to update. Compare With Base shows what the shot changed since the version it was last
+merged with or published as. Errors from all of them go to the status bar.
 
 Publishing from a shot is allowed too. If the folder already holds that version or a newer one
 of the template, because someone else published it in the meantime, Publish refuses and says
@@ -180,7 +224,7 @@ node keeps the template, its name, ID and version, but saved merge conflicts are
 
 ### Safeguards
 
-- **Another template.** When the file picked with Update from File... is a version of a
+- **Another template.** When the file picked with Update From File is a version of a
   different template, or is not a published template at all (none of its Template nodes has the
   template's ID), a warning asks whether to cancel or to merge anyway. Cancel leaves the shot as it was.
 - **Too few matching nodes.** When fewer than a quarter of the nodes of the version the shot
@@ -207,7 +251,20 @@ status = app.updateTemplateToLatest(key) # "updated", "upToDate" or "lowMatch"
 
 `app.updateFromTemplate(key, path, allowMismatch=False)` merges a given file and returns the same
 statuses, or `"templateMismatch"` when the file is not a version of the template. Failures
-raise `RuntimeError`.
+raise `RuntimeError`. Both merge at once, without the review step, for pipeline scripts.
+
+In the GUI, the review step is scripted with:
+
+- `app.previewTemplateUpdate(key, path="", allowMismatch=False)` shows the update to `path`, or to
+  the file the import last merged with when it is empty, as the node graph's comparison. It
+  returns `"updated"` when the update waits for Apply Update, `"upToDate"`, `"lowMatch"`,
+  `"templateMismatch"`, or `"error"` with the reason in the script editor.
+- `app.hasPendingTemplateUpdate()` says whether an update waits; `app.applyTemplateUpdate()`
+  applies it as Apply Update does, and returns `False` when none waits.
+- `app.getTemplateUpdateReport()` and `app.getTemplateUpdateReportPath()` return the report of the
+  last update applied and the file it was appended to (empty for a script never saved).
+- `app.compareWithTemplateVersion(key, path)` compares the template with a published file as
+  Compare With Target does.
 
 ### From the command line
 
@@ -315,7 +372,8 @@ both, and is hidden when there is neither.
 
 - During a comparison it names what is compared, counts the added, changed, removed and moved
   nodes, and offers **Previous Change**, **Next Change**, **Restore Selected**, **Revert
-  Selected** and **Clear Comparison**. When merge conflicts are waiting, such as the splice
+  Selected** and **Clear Comparison**. While it previews a template update it offers **Apply
+  Update** as well. When merge conflicts are waiting, such as the splice
   choices a Restore adds, it counts them too.
 - While the project has merge conflicts it counts them and offers **Previous Conflict**,
   **Next Conflict**, **All Mine**, **All Theirs** and **Open Panel**.

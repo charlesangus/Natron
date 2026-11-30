@@ -37,6 +37,7 @@
 
 #include <QFileInfo>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
@@ -1648,4 +1649,154 @@ TEST_F(ProjectMergeTest, PendingSplicesBecomeSpliceChoicesThatReplaceEarlierOnes
     ASSERT_EQ(conflict.theirs.connections.size(), 1u);
     EXPECT_EQ(conflict.theirs.connections[0].sourceId, splice.restoredId);
     project()->setMergeConflicts(std::vector<Serialization::MergeConflict>());
+}
+
+TEST_F(ProjectMergeTest, PublishedVersionsAreListedNewestFirstWithDateAndAuthor)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr first = createBlur("Blur1");
+    NodePtr second = createBlur("Blur2");
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, first, second, false));
+    TemplateEdit edit;
+    ASSERT_TRUE(project()->defineTemplate({ first, second }, "tpl", NodeCollectionPtr(), &edit)) << edit.error.toStdString();
+    Serialization::TemplateImportSerialization defined = project()->getTemplateImports().front();
+    defined.publishDir = dir.path().toStdString();
+    project()->setTemplateImport(defined);
+    QString error;
+    ASSERT_TRUE(project()->publishTemplate(edit.key, &error)) << error.toStdString();
+    const QString v1 = QString::fromStdString(project()->getTemplateImports().front().path);
+    setSize(first, 4.);
+    ASSERT_TRUE(project()->publishTemplate(edit.key, &error)) << error.toStdString();
+    const QString v2 = QString::fromStdString(project()->getTemplateImports().front().path);
+
+    const std::vector<ProjectMerge::TemplateVersion> versions = ProjectMerge::listTemplateVersions(dir.path(), defined.templateId);
+    ASSERT_EQ(versions.size(), 2u);
+    EXPECT_EQ(versions[0].version, 2);
+    EXPECT_EQ(versions[1].version, 1);
+    EXPECT_EQ(QFileInfo(versions[0].path).canonicalFilePath(), QFileInfo(v2).canonicalFilePath());
+    EXPECT_EQ(QFileInfo(versions[1].path).canonicalFilePath(), QFileInfo(v1).canonicalFilePath());
+    for (const ProjectMerge::TemplateVersion& version : versions) {
+        EXPECT_FALSE(version.date.empty());
+        EXPECT_EQ(version.author, Project::sessionAuthorName());
+    }
+    EXPECT_TRUE(ProjectMerge::listTemplateVersions(dir.path(), "no_such_template").empty());
+}
+
+TEST_F(ProjectMergeTest, APreviewShowsWhatTheUpdateChangesWithoutChangingTheGraph)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveTemplateVersions(dir, &v1, &v2);
+    importShot(v1);
+    const Serialization::TemplateImportSerialization imported = project()->getTemplateImports().front();
+    NodePtr blur1 = nodeNamed("Blur1");
+    const double sizeBefore = blurSize(blur1)->getValue(0);
+    ASSERT_NE(sizeBefore, 4.);
+    const Serialization::ProjectSerialization before = state();
+
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), imported.key, v2);
+    ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+    EXPECT_TRUE(preview.conflicts.empty());
+    EXPECT_TRUE(Serialization::diffSnapshots(state(), before).empty());
+    EXPECT_DOUBLE_EQ(blurSize(blur1)->getValue(0), sizeBefore);
+    EXPECT_EQ(project()->getTemplateImports().front().path, imported.path);
+    EXPECT_EQ(project()->getTemplateImports().front().contentHash, imported.contentHash);
+    EXPECT_NE(preview.summary.source, nullptr);
+    const ProjectMerge::NodeChange* changed = preview.summary.find(blur1->getNodeId());
+    ASSERT_NE(changed, nullptr);
+    EXPECT_EQ(changed->kind, ProjectMerge::NodeChange::eChanged);
+    EXPECT_EQ(changed->knobs, std::vector<std::string>(1, kBlurParamSize));
+    EXPECT_EQ(preview.summary.find(nodeNamed("Artist")->getNodeId()), nullptr);
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), imported.key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    EXPECT_DOUBLE_EQ(blurSize(blur1)->getValue(0), 4.);
+    EXPECT_EQ(ProjectMerge::previewUpdate(project(), imported.key, v2).status, ProjectMerge::UpdateStatus::eUpToDate);
+    EXPECT_EQ(ProjectMerge::previewUpdate(project(), "no_such_key", v2).status, ProjectMerge::UpdateStatus::eError);
+}
+
+TEST_F(ProjectMergeTest, AChangeReportListsNodesKnobsAndConnections)
+{
+    const ProjectMerge::ChangeSummary nothing;
+    const QString empty = ProjectMerge::changeReport(nothing);
+    EXPECT_TRUE(empty.contains(QString::fromUtf8("Nodes added:\n  none")));
+    EXPECT_TRUE(empty.contains(QString::fromUtf8("Knobs changed:\n  none")));
+    EXPECT_TRUE(empty.contains(QString::fromUtf8("Connections changed:\n  none")));
+
+    NodePtr blur1 = createBlur("Blur1");
+    NodePtr blur2 = createBlur("Blur2");
+    NodePtr blur3 = createBlur("Blur3");
+    ASSERT_NE(blur1, nullptr);
+    ASSERT_NE(blur2, nullptr);
+    ASSERT_NE(blur3, nullptr);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, blur1, blur3, false));
+    Serialization::ProjectSerialization before;
+    project()->toSerialization(&before);
+
+    setSize(blur1, 5.);
+    blur2->destroyNode(true, false);
+    blur2.reset();
+    ASSERT_EQ(blur3->disconnectInput(0), 0);
+    ASSERT_NE(createBlur("Extra"), nullptr);
+
+    const QString report = ProjectMerge::changeReport(ProjectMerge::compare(project(), before));
+    const QStringList lines = report.split(QLatin1Char('\n'));
+    const int added = lines.indexOf(QString::fromUtf8("Nodes added:"));
+    const int removed = lines.indexOf(QString::fromUtf8("Nodes removed:"));
+    const int knobs = lines.indexOf(QString::fromUtf8("Knobs changed:"));
+    const int connections = lines.indexOf(QString::fromUtf8("Connections changed:"));
+    ASSERT_GE(added, 0) << report.toStdString();
+    ASSERT_GE(removed, 0) << report.toStdString();
+    ASSERT_GE(knobs, 0) << report.toStdString();
+    ASSERT_GE(connections, 0) << report.toStdString();
+    EXPECT_TRUE(lines.value(added + 1).startsWith(QString::fromUtf8("  Extra ("))) << report.toStdString();
+    EXPECT_TRUE(lines.value(removed + 1).startsWith(QString::fromUtf8("  Blur2 ("))) << report.toStdString();
+    const QString knobLine = lines.value(knobs + 1);
+    EXPECT_TRUE(knobLine.startsWith(QString::fromUtf8("  Blur1.%1: ").arg(QString::fromUtf8(kBlurParamSize)))) << report.toStdString();
+    EXPECT_TRUE(knobLine.endsWith(QString::fromUtf8("5")) || knobLine.contains(QString::fromUtf8("5,"))) << report.toStdString();
+    const QString connectionLine = lines.value(connections + 1);
+    EXPECT_TRUE(connectionLine.startsWith(QString::fromUtf8("  Blur3 input "))) << report.toStdString();
+    EXPECT_TRUE(connectionLine.endsWith(QString::fromUtf8("Blur1 \xe2\x86\x92 unconnected"))) << report.toStdString();
+}
+
+TEST_F(ProjectMergeTest, ATemplateComparesWithAnotherPublishedFile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveTemplateVersions(dir, &v1, &v2);
+    importShot(v1);
+    const std::string key = project()->getTemplateImports().front().key;
+    NodePtr blur1 = nodeNamed("Blur1");
+    const Serialization::ProjectSerialization before = state();
+
+    ProjectMerge::ChangeSummary summary;
+    QString error;
+    ASSERT_TRUE(ProjectMerge::compareWithTemplateFile(project(), key, v2, &summary, &error)) << error.toStdString();
+    EXPECT_TRUE(Serialization::diffSnapshots(state(), before).empty());
+    EXPECT_EQ(summary.templateKey, key);
+    EXPECT_NE(summary.source, nullptr);
+    const ProjectMerge::NodeChange* changed = summary.find(blur1->getNodeId());
+    ASSERT_NE(changed, nullptr);
+    EXPECT_EQ(changed->kind, ProjectMerge::NodeChange::eChanged);
+    EXPECT_EQ(changed->knobs, std::vector<std::string>(1, kBlurParamSize));
+    EXPECT_EQ(summary.find(nodeNamed("Artist")->getNodeId()), nullptr);
+
+    ProjectMerge::ChangeSummary same;
+    ASSERT_TRUE(ProjectMerge::compareWithTemplateFile(project(), key, v1, &same, &error)) << error.toStdString();
+    EXPECT_EQ(same.find(blur1->getNodeId()), nullptr);
+
+    ProjectMerge::ChangeSummary unused;
+    error.clear();
+    EXPECT_FALSE(ProjectMerge::compareWithTemplateFile(project(), "no_such_key", v2, &unused, &error));
+    EXPECT_FALSE(error.isEmpty());
+    error.clear();
+    EXPECT_FALSE(ProjectMerge::compareWithTemplateFile(project(), key, dir.path() + QString::fromUtf8("/missing.ntpz"), &unused, &error));
+    EXPECT_FALSE(error.isEmpty());
 }

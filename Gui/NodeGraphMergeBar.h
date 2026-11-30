@@ -94,6 +94,7 @@ private:
     QLabel* _waitingConflicts;
     QPushButton* _restoreSelected;
     QPushButton* _revertSelected;
+    QPushButton* _applyUpdate;
     QWidget* _conflicts;
     QLabel* _conflictCount;
     QLabel* _error;

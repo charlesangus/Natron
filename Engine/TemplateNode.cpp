@@ -32,7 +32,9 @@
 #include <vector>
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QMetaObject>
+#include <QStringList>
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -57,10 +59,15 @@ struct TemplateNodePrivate {
     KnobIntWPtr version;
     KnobPathWPtr publishDir;
     KnobStringWPtr newerVersion;
+    KnobChoiceWPtr targetVersion;
     KnobButtonWPtr publish;
+    KnobButtonWPtr compareWithTarget;
+    KnobButtonWPtr updateToTarget;
     KnobButtonWPtr updateToLatest;
     KnobButtonWPtr updateFromFile;
     KnobButtonWPtr compareWithBase;
+    KnobButtonWPtr addSelected;
+    KnobButtonWPtr removeSelected;
     KnobButtonWPtr detach;
     // Set while the knobs are being set from the entry, whose own values must not go back to it.
     bool refreshing = false;
@@ -68,6 +75,10 @@ struct TemplateNodePrivate {
     // The last newer-version check asked for; a scan or result of an earlier one is dropped.
     // Main thread only.
     unsigned checkSequence = 0;
+
+    // What the last scan found, the newest first. Main thread only.
+    std::vector<ProjectMerge::TemplateVersion> versions;
+    bool versionsScanned = false;
 
     // What the last deactivation detached, until the node is active again.
     struct Detached {
@@ -191,14 +202,38 @@ TemplateNode::initializeKnobs()
     newer->setIsPersistent(false);
     _imp->newerVersion = newer;
 
-    _imp->publish = button(this, page, tr("Publish"), "publish",
-                           tr("Writes the template's members as the next version in the publish folder."));
+    KnobChoicePtr target = AppManager::createKnob<KnobChoice>(this, tr("Target Version"));
+    target->setName("targetVersion");
+    target->setAnimationEnabled(false);
+    target->setEvaluateOnChange(false);
+    target->setIsPersistent(false);
+    target->setHintToolTip(tr("The published version Compare With Target and Update To Target use, with the date it was "
+                              "published and who published it when the file records them. The newest version unless "
+                              "another is picked."));
+    page->addKnob(target);
+    _imp->targetVersion = target;
+    setPublishedVersions(std::vector<ProjectMerge::TemplateVersion>());
+    _imp->versionsScanned = false;
+
+    _imp->compareWithTarget = button(this, page, tr("Compare With Target"), "compareWithTarget",
+                                     tr("Shows how the template's members differ from the target version."));
+    _imp->updateToTarget = button(this, page, tr("Update To Target"), "updateToTarget",
+                                  tr("Shows what merging the target version into the graph would change, keeping the edits made "
+                                     "here. Apply Update on the merge bar makes the change and reports it."));
     _imp->updateToLatest = button(this, page, tr("Update To Latest"), "updateToLatest",
-                                  tr("Merges the newest version in the publish folder into the graph, keeping the edits made here."));
+                                  tr("Shows what merging the newest version in the publish folder into the graph would change, "
+                                     "keeping the edits made here. Apply Update on the merge bar makes the change and reports it."));
     _imp->updateFromFile = button(this, page, tr("Update From File"), "updateFromFile",
-                                  tr("Merges a chosen version of the template into the graph, keeping the edits made here."));
+                                  tr("Shows what merging a chosen file of the template into the graph would change, keeping the "
+                                     "edits made here. Apply Update on the merge bar makes the change and reports it."));
     _imp->compareWithBase = button(this, page, tr("Compare With Base"), "compareWithBase",
                                    tr("Shows how the template's members differ from the imported version."));
+    _imp->publish = button(this, page, tr("Publish"), "publish",
+                           tr("Writes the template's members as the next version in the publish folder."));
+    _imp->addSelected = button(this, page, tr("Add Selected"), "addSelected",
+                               tr("Makes the nodes selected in the node graph members of the template."));
+    _imp->removeSelected = button(this, page, tr("Remove Selected"), "removeSelected",
+                                  tr("Makes the selected members of the template ordinary nodes; they stay in the graph."));
     _imp->detach = button(this, page, tr("Detach"), "detach",
                           tr("Makes the members ordinary nodes and removes the template; the members stay."));
 
@@ -314,21 +349,115 @@ TemplateNode::checkForNewerVersion()
         const std::string id = templateId->getValue();
         if (dir.isEmpty() || id.empty()) {
             self->setNewerVersion(std::string());
+            self->setPublishedVersions(std::vector<ProjectMerge::TemplateVersion>());
 
             return;
         }
         ProjectMerge::folderScanPool()->start([dir, id, weakNode, sequence]() {
-            const std::optional<ProjectMerge::TemplateVersion> latest = ProjectMerge::findLatestVersion(dir, id);
-            QMetaObject::invokeMethod(qApp, [weakNode, sequence, latest]() {
+            const std::vector<ProjectMerge::TemplateVersion> versions = ProjectMerge::listTemplateVersions(dir, id);
+            QMetaObject::invokeMethod(qApp, [weakNode, sequence, versions]() {
                 TemplateNode* self = templateNodeOf(weakNode);
                 if (!self || (self->_imp->checkSequence != sequence)) {
                     return;
                 }
                 KnobIntPtr version = self->_imp->version.lock();
-                const bool newer = version && latest && (latest->version > version->getValue());
-                self->setNewerVersion(newer ? latest->path.toStdString() : std::string()); }, Qt::QueuedConnection);
+                const bool newer = version && !versions.empty() && (versions.front().version > version->getValue());
+                self->setNewerVersion(newer ? versions.front().path.toStdString() : std::string());
+                self->setPublishedVersions(versions); }, Qt::QueuedConnection);
         });
     });
+}
+
+std::vector<ProjectMerge::TemplateVersion>
+TemplateNode::getPublishedVersions() const
+{
+    return _imp->versions;
+}
+
+bool
+TemplateNode::hasScannedVersions() const
+{
+    return _imp->versionsScanned;
+}
+
+QString
+TemplateNode::versionLabel(const ProjectMerge::TemplateVersion& version)
+{
+    QStringList parts;
+    parts << QString::fromUtf8("v%1").arg(version.version, 3, 10, QLatin1Char('0'));
+    if (!version.date.empty()) {
+        const QDateTime date = QDateTime::fromString(QString::fromStdString(version.date), Qt::ISODate);
+        parts << (date.isValid() ? date.toLocalTime().toString(QString::fromUtf8("yyyy-MM-dd HH:mm")) : QString::fromStdString(version.date));
+    }
+    if (!version.author.empty()) {
+        parts << QString::fromStdString(version.author);
+    }
+
+    return parts.join(QString::fromUtf8("  "));
+}
+
+void
+TemplateNode::setPublishedVersions(const std::vector<ProjectMerge::TemplateVersion>& versions)
+{
+    _imp->versions = versions;
+    _imp->versionsScanned = true;
+    KnobChoicePtr target = _imp->targetVersion.lock();
+    if (!target) {
+        return;
+    }
+    const std::string picked = target->getActiveEntry().id;
+    std::vector<ChoiceOption> options;
+    for (const ProjectMerge::TemplateVersion& version : versions) {
+        options.push_back(ChoiceOption(std::to_string(version.version), versionLabel(version).toStdString(), version.path.toStdString()));
+    }
+    if (options.empty()) {
+        ChoiceOption none(std::string(), tr("No published version").toStdString(), std::string());
+        none.disabled = true;
+        options.push_back(none);
+    }
+    target->populateChoices(options);
+    int index = 0;
+    for (std::size_t i = 0; i < options.size(); ++i) {
+        if (!picked.empty() && (options[i].id == picked)) {
+            index = (int)i;
+            break;
+        }
+    }
+    if (target->getValue() != index) {
+        target->setValue(index);
+    }
+}
+
+std::optional<ProjectMerge::TemplateVersion>
+TemplateNode::getTargetVersion() const
+{
+    KnobChoicePtr target = _imp->targetVersion.lock();
+    if (_imp->versions.empty()) {
+        return std::nullopt;
+    }
+    const int index = target ? target->getValue() : 0;
+    if ((index < 0) || (index >= (int)_imp->versions.size())) {
+        return _imp->versions.front();
+    }
+
+    return _imp->versions[index];
+}
+
+bool
+TemplateNode::setTargetVersion(int version)
+{
+    KnobChoicePtr target = _imp->targetVersion.lock();
+    for (std::size_t i = 0; i < _imp->versions.size(); ++i) {
+        if (_imp->versions[i].version == version) {
+            if (target) {
+                target->setValue((int)i);
+            }
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 namespace {
@@ -486,6 +615,10 @@ TemplateNode::knobChanged(KnobI* k,
         { _imp->updateFromFile, AppInstance::eTemplateNodeActionUpdateFromFile },
         { _imp->compareWithBase, AppInstance::eTemplateNodeActionCompareWithBase },
         { _imp->detach, AppInstance::eTemplateNodeActionDetach },
+        { _imp->compareWithTarget, AppInstance::eTemplateNodeActionCompareWithTarget },
+        { _imp->updateToTarget, AppInstance::eTemplateNodeActionUpdateToTarget },
+        { _imp->addSelected, AppInstance::eTemplateNodeActionAddSelected },
+        { _imp->removeSelected, AppInstance::eTemplateNodeActionRemoveSelected },
     };
     for (const std::pair<KnobButtonWPtr, AppInstance::TemplateNodeActionEnum>& action : actions) {
         if (k == action.first.lock().get()) {

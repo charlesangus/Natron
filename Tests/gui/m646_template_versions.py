@@ -8,15 +8,22 @@ imported again, Blur1's size set to 4, Blur3 added below Blur2 and put in the te
 context menu's Add to Template, and Publish writes grade_v002.ntpz. Another template, other, is
 defined and published from Python in its own folder.
 
-Reopening the artist's project, the Template node shows version 2 as newer. Update to Latest takes
-Blur1's size and Blur3 from version 2, keeps the artist's Blur2 size and raises no conflict; running
-it again says the template is up to date. Update from File... with other's file warns that it is
+Reopening the artist's project, the Template node shows version 2 as newer and offers both published
+versions, newest first, as its Target Version. Update to Latest first shows the update as the node
+graph's comparison and changes nothing; Apply Update on the merge bar takes Blur1's size and Blur3
+from version 2, keeps the artist's Blur2 size, raises no conflict, and shows a report of what it
+changed that is also written next to the project. Running it again says the template is up to date.
+Comparing with the version 1 target shows a comparison without an update to apply, and an update
+preview to version 1 that is cleared changes nothing. Update from File... with other's file warns that it is
 another template, and Cancel leaves the graph as it was. Remove from Template takes Blur3 out of the
 hull, and Add to Template puts it back. Mid, put between Blur1 and Blur2, is in the hull without an
-origin, and Remove from Template on it alone takes it out. Deleting the Template node detaches the template: the hull
+origin, and Remove from Template on it alone takes it out. A node made the node graph's way with a
+member selected joins the template; the Template node's Remove Selected and Add Selected take it out
+and put it back. Deleting the Template node detaches the template: the hull
 and the template actions are gone and the members stay. One undo brings the Template node, the hull
 and the template actions back. Copying and pasting the Template node and its members makes a
-second template with its own key; undoing the paste leaves the original as it was.
+second template with its own key, and with two templates a node outside both offers Add to Template
+as a submenu naming each; undoing the paste leaves the original as it was.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m646_template_versions.py
 """
@@ -39,7 +46,8 @@ TEMPLATE_ACTIONS = ("actionGraphUpdateToLatest", "actionGraphUpdateFromFile", "a
 try:
     from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QMainWindow, QMenu, QMessageBox, QTreeWidget
+    from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                                   QPlainTextEdit, QPushButton, QTreeWidget)
 
     import guitest as gt
     from guitest import check, require
@@ -284,6 +292,40 @@ try:
         yield ("sleep", SETTLE_MS)
         return selected_names()
 
+    def apply_update_button():
+        """The merge bar's Apply Update button that is shown, or None. Looked up afresh each time
+        so no wrapper outlives a yield."""
+        win = main_window()
+        if win is None:
+            return None
+        shown = [b for b in win.findChildren(QPushButton, "mergeBarApplyUpdate") if b.isVisible()]
+        return shown[0] if len(shown) == 1 else None
+
+    def report_text():
+        """The text of the update report window when it is shown, else None."""
+        win = main_window()
+        dialog = win.findChild(QDialog, "templateUpdateReportDialog") if win is not None else None
+        if dialog is None or not dialog.isVisible():
+            return None
+        text = dialog.findChild(QPlainTextEdit, "templateUpdateReportText")
+        return text.toPlainText() if text is not None else ""
+
+    def close_report():
+        win = main_window()
+        dialog = win.findChild(QDialog, "templateUpdateReportDialog") if win is not None else None
+        if dialog is not None:
+            dialog.close()
+        QApplication.processEvents()
+
+    def membership_menu(name, label):
+        """(Has Add to Template, has Remove from Template) in the context menu of node name, with
+        the selection kept."""
+        flag, menu = yield from open_graph_menu(name, label, False)
+        names = [a.objectName() for a in menu.actions() if a.objectName()]
+        menu.close()
+        yield from wait_returned(flag, label)
+        return ("actionGraphAddToTemplate" in names, "actionGraphRemoveFromTemplate" in names)
+
     def save_and_reset(path, label):
         require(app.saveProjectAs(path), "save " + label)
         require(app.resetProject(), "reset the project after " + label)
@@ -300,6 +342,9 @@ try:
         v2 = os.path.join(publish_dir, "grade_v002.ntpz")
         other_v1 = os.path.join(other_dir, "other_v001.ntpz")
         artist = os.path.join(gt.OUT, "m646_artist.ntpz")
+        report_path = os.path.join(gt.OUT, "m646_artist_template_updates.txt")
+        if os.path.exists(report_path):
+            os.remove(report_path)
         for folder in (publish_dir, other_dir):
             os.makedirs(folder, exist_ok=True)
         # Publish refuses to write over or below the versions an earlier run left in the folder.
@@ -380,11 +425,51 @@ try:
                     POLL_TIMEOUT_S)
         check(ok, "the reopened Template node shows version 2 as newer (%r)"
               % (template_node().getParam("newerVersion").getValue() if template_node() is not None else None))
+        target = template_node().getParam("targetVersion")
+        require(target is not None, "the Template node has a Target Version")
+        options = [target.getOption(i) for i in range(target.getNumOptions())]
+        check(options == ["2", "1"], "Target Version offers both published versions, newest first (%r)" % options)
+        check(target.getValue() == 0, "Target Version starts on the latest version (%r)" % target.getValue())
+        for name in ("compareWithTarget", "updateToTarget", "addSelected", "removeSelected"):
+            check(template_node().getParam(name) is not None, "the Template node has " + name)
+        before = snapshot()
         press("updateToLatest", "Update to Latest")
-        ok = yield ("until", lambda: app.getNode("Blur3") is not None, POLL_TIMEOUT_S)
-        require(ok, "Update to Latest adds Blur3", "status %r" % status_message())
+        ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
+        require(ok, "Update to Latest previews the update", "status %r" % status_message())
         yield ("sleep", SETTLE_MS)
-        check(modal_class() is None, "Update to Latest opens no dialog")
+        check(modal_class() is None, "the preview opens no dialog")
+        check(app.mergeBarMode() == "comparison", "the preview is the node graph's comparison (%r)" % app.mergeBarMode())
+        check("Apply Update" in status_message(), "the status bar says to apply the update (%r)" % status_message())
+        check(snapshot() == before, "the preview changes nothing")
+        check(app.getDiffGhostCount() == 1, "the preview draws Blur3, which the update adds, as a ghost (%d)" % app.getDiffGhostCount())
+        check(app.getDiffTint(app.getNode("Blur1")) == "changed", "the preview marks Blur1 as changed (%r)" % app.getDiffTint(app.getNode("Blur1")))
+        button = apply_update_button()
+        require(button is not None, "the merge bar shows Apply Update")
+        button.click()
+        button = None
+        ok = yield ("until", lambda: app.getNode("Blur3") is not None, POLL_TIMEOUT_S)
+        require(ok, "Apply Update adds Blur3", "status %r" % status_message())
+        yield ("sleep", SETTLE_MS)
+        check(modal_class() is None, "Apply Update opens no modal dialog (%r)" % modal_class())
+        check(not app.hasPendingTemplateUpdate(), "no update is pending once applied")
+        check(app.mergeBarMode() != "comparison", "the comparison is gone once the update is applied")
+        check(apply_update_button() is None, "Apply Update is hidden once the update is applied")
+        report = report_text()
+        check(report is not None, "Apply Update shows its report")
+        report = report or ""
+        check(report == app.getTemplateUpdateReport(), "the report shown is app.getTemplateUpdateReport()")
+        lines = report.splitlines()
+        added = lines.index("Nodes added:") if "Nodes added:" in lines else -1
+        check(added >= 0 and lines[added + 1].startswith("  Blur3 ("), "the report lists Blur3 as added (%r)" % report)
+        check(any(line.startswith("  Blur1.size: ") for line in lines), "the report lists Blur1's size change (%r)" % report)
+        check(not any(line.startswith("  Blur2.size: ") for line in lines), "the report does not list the artist's Blur2 size (%r)" % report)
+        check("Connections changed:" in lines and "Knobs changed:" in lines, "the report has knob and connection sections (%r)" % report)
+        check("Conflicts raised: 0" in report, "the report says no conflict was raised (%r)" % report)
+        check(os.path.normpath(app.getTemplateUpdateReportPath()) == os.path.normpath(report_path),
+              "the report is written next to the project (%r)" % app.getTemplateUpdateReportPath())
+        written = open(report_path).read() if os.path.exists(report_path) else ""
+        check("Blur3" in written and "Conflicts raised: 0" in written, "the report file holds the report (%r)" % written)
+        close_report()
         check(size_of(app.getNode("Blur1")) == (V2_SIZE, V2_SIZE), "the update takes version 2's Blur1 size (%r)" % (size_of(app.getNode("Blur1")),))
         check(size_of(app.getNode("Blur2")) == (ARTIST_SIZE, ARTIST_SIZE), "the update keeps the artist's Blur2 size (%r)" % (size_of(app.getNode("Blur2")),))
         check(source_of(app.getNode("Blur3")) == "Blur2", "Blur3 is fed by Blur2 (%r)" % source_of(app.getNode("Blur3")))
@@ -392,6 +477,28 @@ try:
         check(not any(app.isMergeConflictBadgeShown(app.getNode(n)) for n in ("Blur1", "Blur2", "Blur3")), "no node carries a conflict badge")
         check(template_node().getParam("version").getValue() == 2, "the Template node is at version 2 (%r)" % template_node().getParam("version").getValue())
         check(template_node().getParam("newerVersion").getValue() == "", "no newer version is shown after the update")
+
+        gt.section("target version")
+        before = snapshot()
+        template_node().getParam("targetVersion").set(1)
+        press("compareWithTarget", "Compare With Target on version 1")
+        ok = yield ("until", lambda: app.mergeBarMode() == "comparison", POLL_TIMEOUT_S)
+        check(ok, "Compare With Target shows the comparison with version 1 (%r)" % status_message())
+        check(not app.hasPendingTemplateUpdate(), "a comparison with a version leaves no update to apply")
+        check(apply_update_button() is None, "Apply Update is hidden for a plain comparison")
+        check(app.getDiffTint(app.getNode("Blur3")) == "added", "against version 1, Blur3 is added (%r)" % app.getDiffTint(app.getNode("Blur3")))
+        app.clearGraphComparison()
+        yield ("sleep", SETTLE_MS)
+        press("updateToTarget", "Update To Target on version 1")
+        ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
+        check(ok, "Update To Target previews the update to version 1 (%r)" % status_message())
+        check(apply_update_button() is not None, "the merge bar shows Apply Update for the target")
+        app.clearGraphComparison()
+        yield ("sleep", SETTLE_MS)
+        check(not app.hasPendingTemplateUpdate(), "clearing the comparison drops the pending update")
+        check(snapshot() == before, "comparing and previewing version 1 change nothing")
+        check(template_node().getParam("version").getValue() == 2, "the import stays at version 2")
+        template_node().getParam("targetVersion").set(0)
 
         gt.section("up to date")
         before = snapshot()
@@ -442,6 +549,33 @@ try:
         got = yield from hull_selection("the hull after removing Mid")
         check(got == sorted(members + ["Blur3"]), "Remove from Template takes Mid, and only Mid, out (%r)" % got)
 
+        gt.section("a new node joins the template")
+        app.setSelection([app.getNode("Blur3")])
+        QApplication.processEvents()
+        made = app.createNodeInGraph(BLUR)
+        require(made is not None, "createNodeInGraph() makes a Blur below Blur3")
+        joined = made.getScriptName()
+        made = None
+        yield ("sleep", SETTLE_MS)
+        app.setSelection([app.getNode(joined)])
+        has_add, has_remove = yield from membership_menu(joined, "the new node's menu")
+        check(has_remove and not has_add, "a node made with a member selected joins the template (add %r, remove %r)" % (has_add, has_remove))
+        app.setSelection([app.getNode(joined)])
+        press("removeSelected", "Remove Selected")
+        yield ("sleep", SETTLE_MS)
+        app.setSelection([app.getNode(joined)])
+        has_add, has_remove = yield from membership_menu(joined, "the menu after Remove Selected")
+        check(has_add and not has_remove, "Remove Selected takes the new node out (add %r, remove %r)" % (has_add, has_remove))
+        app.setSelection([app.getNode(joined)])
+        press("addSelected", "Add Selected")
+        yield ("sleep", SETTLE_MS)
+        app.setSelection([app.getNode(joined)])
+        has_add, has_remove = yield from membership_menu(joined, "the menu after Add Selected")
+        check(has_remove and not has_add, "Add Selected puts the new node back (add %r, remove %r)" % (has_add, has_remove))
+        app.getNode(joined).destroy()
+        yield ("sleep", SETTLE_MS)
+        require(app.getNode(joined) is None, "delete the new node")
+
         gt.section("delete the template node")
         view = graph_view()
         require(view is not None, "the node graph is up to delete in")
@@ -480,6 +614,17 @@ try:
         keys = sorted(n.getParam("templateKey").getValue() for n in template_nodes())
         check(len(set(keys)) == 2 and original_key in keys, "the pasted Template node has a key of its own (%r)" % keys)
         check(original.getParam("version").getValue() == 2, "the original template stays at version 2")
+        original = None
+        app.setSelection([app.getNode("Mid")])
+        flag, menu = yield from open_graph_menu("Mid", "Mid's menu with two templates", False)
+        submenu = menu.findChild(QMenu, "menuGraphAddToTemplate")
+        entries = sorted(a.objectName() for a in submenu.actions()) if submenu is not None else []
+        submenu = None
+        menu.close()
+        menu = None
+        yield from wait_returned(flag, "Mid's menu with two templates")
+        check(entries == sorted("actionGraphAddToTemplate:" + k for k in keys),
+              "with two templates, Add to Template is a submenu naming each (%r)" % entries)
         if undo("the paste"):
             ok = yield ("until", lambda: len(template_nodes()) == 1, POLL_TIMEOUT_S)
             check(ok, "one undo removes the pasted Template node")

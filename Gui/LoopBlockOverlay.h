@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -134,6 +135,21 @@ public:
     static std::vector<NodePtr> templateMembers(const NodesList& graphNodes,
                                                 const std::string& key,
                                                 const std::set<std::string>& excluded);
+
+    /**
+     * @brief The members of the hull of every template whose template node is among graphNodes,
+     * by template key, as templateMembers() finds them with the import's exclusions.
+     **/
+    typedef std::map<std::string, std::set<Node*>> TemplateHulls;
+    static TemplateHulls templateHulls(const NodesList& graphNodes,
+                                       const ProjectPtr& project);
+
+    /**
+     * @brief The templates node belongs to: a template node's own, otherwise the one its origin
+     * names and the ones whose hull holds it.
+     **/
+    static std::set<std::string> templatesOf(const NodePtr& node,
+                                             const TemplateHulls& hulls);
 
 public Q_SLOTS:
 

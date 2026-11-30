@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <list>
 #include <map>
 #include <set>
 
@@ -419,6 +420,64 @@ LoopBlockOverlay::templateMembers(const NodesList& graphNodes,
     }
 
     return members;
+}
+
+LoopBlockOverlay::TemplateHulls
+LoopBlockOverlay::templateHulls(const NodesList& graphNodes,
+                                const ProjectPtr& project)
+{
+    TemplateHulls hulls;
+    if (!project) {
+        return hulls;
+    }
+    const std::list<Serialization::TemplateImportSerialization> imports = project->getTemplateImports();
+    for (const NodePtr& node : graphNodes) {
+        TemplateNode* effect = templateEffectOf(node);
+        const std::string key = effect ? effect->getTemplateKey() : std::string();
+        if (key.empty()) {
+            continue;
+        }
+        std::set<std::string> excluded;
+        for (const Serialization::TemplateImportSerialization& entry : imports) {
+            if (entry.key == key) {
+                excluded = entry.excluded;
+                break;
+            }
+        }
+        std::set<Node*>& members = hulls[key];
+        for (const NodePtr& member : templateMembers(graphNodes, key, excluded)) {
+            members.insert(member.get());
+        }
+    }
+
+    return hulls;
+}
+
+std::set<std::string>
+LoopBlockOverlay::templatesOf(const NodePtr& node,
+                              const TemplateHulls& hulls)
+{
+    std::set<std::string> keys;
+    if (!node) {
+        return keys;
+    }
+    if (TemplateNode* effect = templateEffectOf(node)) {
+        if (!effect->getTemplateKey().empty()) {
+            keys.insert(effect->getTemplateKey());
+        }
+
+        return keys;
+    }
+    if (!node->getOriginTemplate().empty()) {
+        keys.insert(node->getOriginTemplate());
+    }
+    for (const std::pair<const std::string, std::set<Node*>>& hull : hulls) {
+        if (hull.second.count(node.get())) {
+            keys.insert(hull.first);
+        }
+    }
+
+    return keys;
 }
 
 namespace {

@@ -31,11 +31,14 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QCoreApplication>
+#include <QDialog>
 #include <QMessageBox>
 #include <QMutex>
 #include <QPointer>
@@ -192,6 +195,19 @@ public:
     Menu* menuUpdateFromTemplate;
     std::shared_ptr<ProjectMerge::ChangeSummary> graphComparison;
     QString graphComparisonDescription;
+
+    // An update shown as the graph comparison, made by Apply Update while that comparison, by its
+    // source, is the one shown.
+    struct PendingTemplateUpdate {
+        std::string templateKey;
+        QString path;
+        bool allowMismatch = false;
+        std::shared_ptr<const Serialization::ProjectSerialization> source;
+    };
+    std::optional<PendingTemplateUpdate> pendingTemplateUpdate;
+    QPointer<QDialog> templateUpdateReportDialog;
+    QString templateUpdateReport;
+    QString templateUpdateReportPath;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
 

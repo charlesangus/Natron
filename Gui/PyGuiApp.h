@@ -208,6 +208,35 @@ public:
     // updateFromTemplate() reporting a failure in error, with an empty status, instead of raising it.
     QString updateFromTemplateChecked(const QString& templateKey, const QString& filePath, bool allowMismatch, QString* error);
 
+    /**
+     * @brief Shows what merging a version of the template import templateKey into the project
+     * would change, as the node graph's comparison, the way the Update actions do: the file at
+     * filePath, or the one the import recorded when filePath is empty. Returns "updated" when the
+     * update is pending for applyTemplateUpdate(), "upToDate" when it changed nothing and was made
+     * at once, "lowMatch" or "templateMismatch" as updateFromTemplate() does, or "error" with the
+     * reason in the script editor.
+     **/
+    QString previewTemplateUpdate(const QString& templateKey, const QString& filePath = QString(), bool allowMismatch = false);
+
+    /**
+     * @brief Makes the pending update as one undo step and shows its change report, as Apply
+     * Update on the merge bar does. False when no update is pending.
+     **/
+    bool applyTemplateUpdate();
+    bool hasPendingTemplateUpdate() const;
+
+    // The report of the last update applied, and the file next to the project it was appended
+    // to, empty when the project was never saved.
+    QString getTemplateUpdateReport() const;
+    QString getTemplateUpdateReportPath() const;
+
+    /**
+     * @brief Shows over the node graphs how the nodes of the template import templateKey differ
+     * from the version of the template in the file at filePath. False when it could not be read,
+     * with the reason in the script editor.
+     **/
+    bool compareWithTemplateVersion(const QString& templateKey, const QString& filePath);
+
     // Whether effect's node shows the badge of a node with unresolved merge conflicts.
     bool isMergeConflictBadgeShown(Effect* effect) const;
 

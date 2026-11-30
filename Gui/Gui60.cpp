@@ -32,20 +32,30 @@
 
 #include <QAction>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDialog>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QStringList>
+#include <QTextStream>
 #include <QThreadPool>
+#include <QVBoxLayout>
 
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectMerge.h"
 #include "Engine/ProjectTemplate.h"
+#include "Engine/TemplateNode.h"
 
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiPrivate.h"
+#include "Gui/LoopBlockOverlay.h"
 #include "Gui/Menu.h"
 #include "Gui/MergeConflictResolve.h"
 #include "Gui/NodeGraph.h"
@@ -77,6 +87,48 @@ findImport(const ProjectPtr& project,
     }
 
     return std::nullopt;
+}
+
+TemplateNode*
+templateNodeFor(const ProjectPtr& project,
+                const std::string& key)
+{
+    const NodePtr node = project ? project->findTemplateNode(key) : NodePtr();
+
+    return node ? dynamic_cast<TemplateNode*>(node->getEffectInstance().get()) : 0;
+}
+
+NodesList
+selectionOf(NodeGraph* graph)
+{
+    NodesList nodes;
+    if (!graph) {
+        return nodes;
+    }
+    for (const NodeGuiPtr& gui : graph->getSelectedNodes()) {
+        if (NodePtr node = gui->getNode()) {
+            nodes.push_back(node);
+        }
+    }
+
+    return nodes;
+}
+
+// A version a template node's scan found reads as its number; any other file by its name.
+QString
+updateTargetName(const ProjectPtr& project,
+                 const std::string& key,
+                 const QString& path)
+{
+    if (TemplateNode* templateNode = templateNodeFor(project, key)) {
+        for (const ProjectMerge::TemplateVersion& version : templateNode->getPublishedVersions()) {
+            if (version.path == path) {
+                return QString::fromUtf8("v%1").arg(version.version, 3, 10, QLatin1Char('0'));
+            }
+        }
+    }
+
+    return QFileInfo(path).fileName();
 }
 } // anon namespace
 
@@ -199,6 +251,19 @@ Gui::updateTemplateToLatest(const std::string& templateKey)
 }
 
 void
+Gui::updateTemplateToTarget(const std::string& templateKey)
+{
+    TemplateNode* templateNode = templateNodeFor(getApp()->getProject(), templateKey);
+    const std::optional<ProjectMerge::TemplateVersion> target = templateNode ? templateNode->getTargetVersion() : std::nullopt;
+    if (!target) {
+        updateTemplateToLatest(templateKey);
+
+        return;
+    }
+    updateTemplateFromPath(templateKey, target->path);
+}
+
+void
 Gui::updateTemplateFromFile(const std::string& templateKey)
 {
     const std::optional<Serialization::TemplateImportSerialization> entry = findImport(getApp()->getProject(), templateKey);
@@ -215,25 +280,100 @@ Gui::updateTemplateFromFile(const std::string& templateKey)
     updateTemplateFromPath(templateKey, QString::fromStdString(chosen));
 }
 
+ProjectMerge::UpdateStatus
+Gui::previewTemplateUpdate(const std::string& templateKey,
+                           const QString& path,
+                           bool allowMismatch,
+                           QString* error)
+{
+    const QString title = tr("Update from Template");
+    const ProjectPtr project = getApp()->getProject();
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project, templateKey, path, allowMismatch);
+    const QString name = updateTargetName(project, templateKey, path);
+    if (error) {
+        *error = preview.error;
+    }
+    switch (preview.status) {
+    case ProjectMerge::UpdateStatus::eUpdated:
+        _imp->pendingTemplateUpdate = GuiPrivate::PendingTemplateUpdate { templateKey, path, allowMismatch, preview.summary.source };
+        setGraphComparison(preview.summary, tr("the update to %1").arg(name));
+        if (preview.conflicts.empty()) {
+            getApp()->showStatusMessage(tr("Review the update to %1, then Apply Update").arg(name));
+        } else {
+            getApp()->showStatusMessage(tr("Review the update to %1, which will raise %n conflict(s), then Apply Update", "", (int)preview.conflicts.size()).arg(name));
+        }
+
+        return preview.status;
+    case ProjectMerge::UpdateStatus::eUpToDate: {
+        // Nothing in the graph changes, but the import still records the file it is up to date with.
+        const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, templateKey, path, allowMismatch);
+        if (!result.ok) {
+            if (error) {
+                *error = result.error;
+            }
+            getApp()->showStatusMessage(tr("%1: %2").arg(title).arg(result.error));
+
+            return ProjectMerge::UpdateStatus::eError;
+        }
+        getApp()->showStatusMessage(tr("The template is up to date with %1").arg(name));
+
+        return preview.status;
+    }
+    case ProjectMerge::UpdateStatus::eTemplateMismatch:
+        return preview.status;
+    case ProjectMerge::UpdateStatus::eLowMatch:
+        getApp()->showStatusMessage(preview.error);
+
+        return preview.status;
+    case ProjectMerge::UpdateStatus::eError:
+        break;
+    }
+    getApp()->showStatusMessage(tr("%1: %2").arg(title).arg(preview.error));
+
+    return preview.status;
+}
+
 void
 Gui::updateTemplateFromPath(const std::string& templateKey,
                             const QString& path)
 {
-    const QString title = tr("Update from Template");
-    ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, templateKey, path, false);
-    if (result.status == ProjectMerge::UpdateStatus::eTemplateMismatch) {
-        QMessageBox box(QMessageBox::Warning, title, result.error, QMessageBox::Cancel, this);
-        box.setObjectName(QString::fromUtf8("templateMismatchDialog"));
-        QPushButton* mergeAnyway = box.addButton(tr("Merge Anyway"), QMessageBox::AcceptRole);
-        mergeAnyway->setObjectName(QString::fromUtf8("mergeAnywayButton"));
-        box.setDefaultButton(QMessageBox::Cancel);
-        box.exec();
-        if (box.clickedButton() != mergeAnyway) {
-            return;
-        }
-        result = MergeConflictResolve::updateFromTemplate(this, templateKey, path, true);
+    QString error;
+    if (previewTemplateUpdate(templateKey, path, false, &error) != ProjectMerge::UpdateStatus::eTemplateMismatch) {
+        return;
     }
-    const QString name = QFileInfo(path).fileName();
+    QMessageBox box(QMessageBox::Warning, tr("Update from Template"), error, QMessageBox::Cancel, this);
+    box.setObjectName(QString::fromUtf8("templateMismatchDialog"));
+    QPushButton* mergeAnyway = box.addButton(tr("Merge Anyway"), QMessageBox::AcceptRole);
+    mergeAnyway->setObjectName(QString::fromUtf8("mergeAnywayButton"));
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() != mergeAnyway) {
+        return;
+    }
+    previewTemplateUpdate(templateKey, path, true, 0);
+}
+
+bool
+Gui::hasPendingTemplateUpdate() const
+{
+    return _imp->pendingTemplateUpdate.has_value();
+}
+
+bool
+Gui::applyTemplateUpdate()
+{
+    if (!_imp->pendingTemplateUpdate) {
+        return false;
+    }
+    const GuiPrivate::PendingTemplateUpdate pending = *_imp->pendingTemplateUpdate;
+    const QString title = tr("Update from Template");
+    const ProjectPtr project = getApp()->getProject();
+    const QString name = updateTargetName(project, pending.templateKey, pending.path);
+    Serialization::ProjectSerialization before;
+    project->toSerialization(&before);
+    clearGraphComparison();
+
+    const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch);
     switch (result.status) {
     case ProjectMerge::UpdateStatus::eUpdated:
         if (result.conflicts.empty()) {
@@ -244,15 +384,87 @@ Gui::updateTemplateFromPath(const std::string& templateKey,
         break;
     case ProjectMerge::UpdateStatus::eUpToDate:
         getApp()->showStatusMessage(tr("The template is up to date with %1").arg(name));
-        break;
+
+        return true;
     case ProjectMerge::UpdateStatus::eTemplateMismatch:
     case ProjectMerge::UpdateStatus::eLowMatch:
         getApp()->showStatusMessage(result.error);
-        break;
+
+        return true;
     case ProjectMerge::UpdateStatus::eError:
         getApp()->showStatusMessage(tr("%1: %2").arg(title).arg(result.error));
-        break;
+
+        return true;
     }
+
+    const ProjectMerge::ChangeSummary changes = ProjectMerge::compare(project, before);
+    const std::optional<Serialization::TemplateImportSerialization> entry = findImport(project, pending.templateKey);
+    const QString templateName = (entry && !entry->name.empty()) ? QString::fromStdString(entry->name) : QString::fromStdString(pending.templateKey);
+    QStringList report;
+    report << tr("Update of template %1 to %2").arg(templateName).arg(name);
+    report << tr("Applied: %1").arg(QDateTime::currentDateTime().toString(Qt::ISODate));
+    report << tr("From: %1").arg(QDir::toNativeSeparators(pending.path));
+    report << QString();
+    report << ProjectMerge::changeReport(changes);
+    report << tr("Conflicts raised: %1").arg(result.conflicts.size());
+    _imp->templateUpdateReport = report.join(QString::fromUtf8("\n"));
+
+    _imp->templateUpdateReportPath.clear();
+    const QString projectDir = project->getProjectPath();
+    const QString projectFile = project->getProjectFilename();
+    if (project->hasProjectBeenSavedByUser() && !projectDir.isEmpty() && !projectFile.isEmpty()) {
+        const QString reportPath = QDir(projectDir).absoluteFilePath(QFileInfo(projectFile).completeBaseName() + QString::fromUtf8("_template_updates.txt"));
+        QFile file(reportPath);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+            QTextStream stream(&file);
+            stream << _imp->templateUpdateReport << "\n\n";
+            _imp->templateUpdateReportPath = reportPath;
+        } else {
+            getApp()->showStatusMessage(tr("Updated to %1, but the report could not be written to %2").arg(name).arg(reportPath));
+        }
+    }
+
+    QDialog* dialog = _imp->templateUpdateReportDialog.data();
+    QPlainTextEdit* text = 0;
+    if (!dialog) {
+        dialog = new QDialog(this);
+        dialog->setObjectName(QString::fromUtf8("templateUpdateReportDialog"));
+        dialog->setModal(false);
+        dialog->resize(640, 480);
+        QVBoxLayout* layout = new QVBoxLayout(dialog);
+        text = new QPlainTextEdit(dialog);
+        text->setObjectName(QString::fromUtf8("templateUpdateReportText"));
+        text->setReadOnly(true);
+        text->setLineWrapMode(QPlainTextEdit::NoWrap);
+        layout->addWidget(text);
+        _imp->templateUpdateReportDialog = dialog;
+    } else {
+        text = dialog->findChild<QPlainTextEdit*>(QString::fromUtf8("templateUpdateReportText"));
+    }
+    dialog->setWindowTitle(tr("Template Update Report"));
+    if (text) {
+        QString shown = _imp->templateUpdateReport;
+        if (!_imp->templateUpdateReportPath.isEmpty()) {
+            shown += QString::fromUtf8("\n\n") + tr("Saved to %1").arg(QDir::toNativeSeparators(_imp->templateUpdateReportPath));
+        }
+        text->setPlainText(shown);
+    }
+    dialog->show();
+    dialog->raise();
+
+    return true;
+}
+
+QString
+Gui::getTemplateUpdateReport() const
+{
+    return _imp->templateUpdateReport;
+}
+
+QString
+Gui::getTemplateUpdateReportPath() const
+{
+    return _imp->templateUpdateReportPath;
 }
 
 void
@@ -295,6 +507,86 @@ Gui::removeFromTemplate(const std::string& templateKey,
     if (!error.isEmpty()) {
         getApp()->showStatusMessage(tr("Remove from Template: %1").arg(error));
     }
+}
+
+void
+Gui::removeFromTemplates(const std::map<std::string, NodesList>& nodesByTemplate)
+{
+    QString error;
+    MergeConflictResolve::runTemplateEdit(this, 0, tr("Remove from Template"), [&](TemplateEdit* edit) {
+        bool ok = true;
+        for (const std::pair<const std::string, NodesList>& entry : nodesByTemplate) {
+            for (const NodePtr& node : entry.second) {
+                if (!getApp()->getProject()->removeFromTemplate(entry.first, node, edit) && ok) {
+                    ok = false;
+                    error = edit->error;
+                }
+            }
+        }
+
+        return ok;
+    });
+    if (!error.isEmpty()) {
+        getApp()->showStatusMessage(tr("Remove from Template: %1").arg(error));
+    }
+}
+
+void
+Gui::addSelectionToTemplate(const std::string& templateKey)
+{
+    NodeGraph* graph = getLastSelectedGraph();
+    if (!graph) {
+        graph = getNodeGraph();
+    }
+    const ProjectPtr project = getApp()->getProject();
+    NodesList graphNodes;
+    for (const NodeGuiPtr& gui : graph ? graph->getAllActiveNodes() : NodesGuiList()) {
+        if (NodePtr node = gui->getNode()) {
+            graphNodes.push_back(node);
+        }
+    }
+    const LoopBlockOverlay::TemplateHulls hulls = LoopBlockOverlay::templateHulls(graphNodes, project);
+    NodesList nodes;
+    for (const NodePtr& node : selectionOf(graph)) {
+        if (!dynamic_cast<TemplateNode*>(node->getEffectInstance().get()) && !LoopBlockOverlay::templatesOf(node, hulls).count(templateKey)) {
+            nodes.push_back(node);
+        }
+    }
+    if (nodes.empty()) {
+        getApp()->showStatusMessage(tr("Add Selected: select the nodes to add in the node graph"));
+
+        return;
+    }
+    addToTemplate(templateKey, nodes);
+}
+
+void
+Gui::removeSelectionFromTemplate(const std::string& templateKey)
+{
+    NodeGraph* graph = getLastSelectedGraph();
+    if (!graph) {
+        graph = getNodeGraph();
+    }
+    const ProjectPtr project = getApp()->getProject();
+    NodesList graphNodes;
+    for (const NodeGuiPtr& gui : graph ? graph->getAllActiveNodes() : NodesGuiList()) {
+        if (NodePtr node = gui->getNode()) {
+            graphNodes.push_back(node);
+        }
+    }
+    const LoopBlockOverlay::TemplateHulls hulls = LoopBlockOverlay::templateHulls(graphNodes, project);
+    NodesList nodes;
+    for (const NodePtr& node : selectionOf(graph)) {
+        if (!dynamic_cast<TemplateNode*>(node->getEffectInstance().get()) && LoopBlockOverlay::templatesOf(node, hulls).count(templateKey)) {
+            nodes.push_back(node);
+        }
+    }
+    if (nodes.empty()) {
+        getApp()->showStatusMessage(tr("Remove Selected: select members of the template in the node graph"));
+
+        return;
+    }
+    removeFromTemplate(templateKey, nodes);
 }
 
 void
@@ -342,6 +634,38 @@ Gui::compareWithTemplateBase(const std::string& templateKey)
     setGraphComparison(summary, templateBaseDescription(getApp()->getProject(), templateKey));
 }
 
+void
+Gui::compareWithTemplateVersion(const std::string& templateKey,
+                                const QString& path)
+{
+    const ProjectPtr project = getApp()->getProject();
+    ProjectMerge::ChangeSummary summary;
+    QString error;
+    if (!ProjectMerge::compareWithTemplateFile(project, templateKey, path, &summary, &error)) {
+        getApp()->showStatusMessage(tr("Compare with Version: %1").arg(error));
+
+        return;
+    }
+    const std::optional<Serialization::TemplateImportSerialization> entry = findImport(project, templateKey);
+    const QString templateName = (entry && !entry->name.empty()) ? QString::fromStdString(entry->name) : QString::fromStdString(templateKey);
+    setGraphComparison(summary, tr("%1 of template %2").arg(updateTargetName(project, templateKey, path)).arg(templateName));
+}
+
+void
+Gui::compareWithTemplateTarget(const std::string& templateKey)
+{
+    TemplateNode* templateNode = templateNodeFor(getApp()->getProject(), templateKey);
+    const std::optional<ProjectMerge::TemplateVersion> target = templateNode ? templateNode->getTargetVersion() : std::nullopt;
+    if (!target) {
+        getApp()->showStatusMessage(templateNode && templateNode->hasScannedVersions()
+                                        ? tr("Compare With Target: no version of the template is published")
+                                        : tr("Compare With Target: still looking for the published versions"));
+
+        return;
+    }
+    compareWithTemplateVersion(templateKey, target->path);
+}
+
 const ProjectMerge::ChangeSummary*
 Gui::getGraphComparison() const
 {
@@ -352,6 +676,9 @@ void
 Gui::setGraphComparison(const ProjectMerge::ChangeSummary& summary,
                         const QString& description)
 {
+    if (_imp->pendingTemplateUpdate && (_imp->pendingTemplateUpdate->source != summary.source)) {
+        _imp->pendingTemplateUpdate.reset();
+    }
     _imp->graphComparison = std::make_shared<ProjectMerge::ChangeSummary>(summary);
     _imp->graphComparisonDescription = description;
     Q_EMIT graphComparisonChanged();
@@ -360,6 +687,7 @@ Gui::setGraphComparison(const ProjectMerge::ChangeSummary& summary,
 void
 Gui::clearGraphComparison()
 {
+    _imp->pendingTemplateUpdate.reset();
     if (!_imp->graphComparison) {
         return;
     }

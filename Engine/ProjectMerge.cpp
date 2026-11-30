@@ -837,6 +837,137 @@ namespace {
             node->layout.y = source->second.node->layout.y + offset.second;
         });
     }
+    // The merge of a template version with the live project, worked out but not applied.
+    struct PreparedUpdate {
+        UpdateStatus status = UpdateStatus::eError;
+        QString error;
+        Serialization::TemplateImportSerialization entry;
+        std::optional<Serialization::TemplateNodeState> theirsState;
+        bool sameTemplate = false;
+        std::optional<Serialization::TemplateImportSerialization> updated;
+        std::vector<Serialization::MergeConflict> conflicts;
+        std::vector<Serialization::MergeConflict> toSave;
+        // The live project and the merged one, in their editable state.
+        Serialization::ProjectSerialization before;
+        Serialization::ProjectSerialization after;
+        std::vector<Serialization::GraphOp> ops;
+    };
+
+    // status stays eError, with error set, unless the merge was worked out; then it is eUpdated.
+    PreparedUpdate
+    prepareUpdate(const ProjectPtr& project,
+                  const std::string& templateKey,
+                  const QString& newPath,
+                  bool allowMismatch)
+    {
+        PreparedUpdate prepared;
+        const std::list<Serialization::TemplateImportSerialization> imports = project->getTemplateImports();
+        const Serialization::TemplateImportSerialization* found = nullptr;
+        for (const Serialization::TemplateImportSerialization& entry : imports) {
+            if (entry.key == templateKey) {
+                found = &entry;
+                break;
+            }
+        }
+        if (!found) {
+            prepared.error = QCoreApplication::translate("ProjectMerge", "The project has no template import named %1").arg(QString::fromStdString(templateKey));
+
+            return prepared;
+        }
+        if (!found->base) {
+            prepared.error = QCoreApplication::translate("ProjectMerge", "The template import %1 has no stored base to merge from").arg(QString::fromStdString(templateKey));
+
+            return prepared;
+        }
+        prepared.entry = *found;
+        const Serialization::TemplateImportSerialization& entry = prepared.entry;
+        const std::string path = newPath.toStdString();
+        if (path.empty()) {
+            prepared.error = QCoreApplication::translate("ProjectMerge", "No file was given to update the template import %1 from").arg(QString::fromStdString(templateKey));
+
+            return prepared;
+        }
+
+        Serialization::ProjectSerialization theirs;
+        Serialization::MergeOptions options;
+        try {
+            Serialization::ProjectBundleReader bundle(path);
+            Serialization::YamlWarnings warnings;
+            theirs = bundle.readProject(&warnings);
+            options.templateContentHash = Serialization::sha256Hex(bundle.projectYaml());
+        } catch (const std::exception& e) {
+            prepared.error = QCoreApplication::translate("ProjectMerge", "%1 cannot be read as a template: %2").arg(QString::fromStdString(path)).arg(QString::fromUtf8(e.what()));
+
+            return prepared;
+        }
+        theirs.templates.clear();
+        theirs.mergeConflicts.clear();
+        // The file is a version of the template when any of its template nodes stands for it; the
+        // first one names the file's template otherwise.
+        for (const Serialization::NodeSerialization* templateNode : Serialization::findTemplateNodes(theirs.nodes.nodes)) {
+            const Serialization::TemplateNodeState state = Serialization::readTemplateNode(*templateNode);
+            if (!entry.templateId.empty() && (state.templateId == entry.templateId)) {
+                prepared.theirsState = state;
+                prepared.sameTemplate = true;
+                break;
+            }
+            if (!prepared.theirsState) {
+                prepared.theirsState = state;
+            }
+        }
+        if (!prepared.sameTemplate) {
+            if (!allowMismatch) {
+                prepared.status = UpdateStatus::eTemplateMismatch;
+                prepared.error = prepared.theirsState
+                    ? QCoreApplication::translate("ProjectMerge", "%1 is a version of the template %2, not of %3").arg(QString::fromStdString(path)).arg(QString::fromStdString(prepared.theirsState->name)).arg(QString::fromStdString(entry.name))
+                    : QCoreApplication::translate("ProjectMerge", "%1 is not a published template").arg(QString::fromStdString(path));
+
+                return prepared;
+            }
+        }
+        Serialization::eraseTemplateNodes(&theirs.nodes.nodes);
+        options.templatePath = QFileInfo(QString::fromStdString(path)).absoluteFilePath().toStdString();
+        options.templateImportedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
+
+        Serialization::ProjectSerialization mine;
+        project->toSerialization(&mine);
+        const Serialization::ProjectSerialization& base = *entry.base;
+        const Serialization::MergePlan plan = Serialization::planMerge(base, mine, theirs, templateKey);
+        Serialization::MergeResult merged = Serialization::threeWayMerge(base, mine, theirs, plan, options);
+        if (!merged.error.empty()) {
+            prepared.status = UpdateStatus::eLowMatch;
+            prepared.error = QString::fromStdString(merged.error);
+
+            return prepared;
+        }
+        prepared.toSave = Serialization::conflictsToSave(base, mine, theirs, plan, merged);
+
+        for (const Serialization::TemplateImportSerialization& candidate : merged.merged.templates) {
+            if (candidate.key == templateKey) {
+                prepared.updated = candidate;
+                break;
+            }
+        }
+        if (!prepared.updated) {
+            prepared.error = QCoreApplication::translate("ProjectMerge", "The merge dropped the template import %1").arg(QString::fromStdString(templateKey));
+
+            return prepared;
+        }
+
+        prepared.before = Serialization::editableState(mine);
+        prepared.after = Serialization::editableState(merged.merged);
+        FlatNodes mineNodes;
+        std::vector<std::string> mineOrder;
+        flatten(prepared.before.nodes.nodes, std::string(), &mineNodes, &mineOrder);
+        keepMineDefaultKnobs(mineNodes, prepared.after.nodes.nodes);
+        keepMineDefaultKnobs(prepared.before.projectKnobs, &prepared.after.projectKnobs);
+        placeAddedNodes(theirs, plan, mineNodes, &prepared.after);
+        prepared.ops = Serialization::diffSnapshots(prepared.before, prepared.after);
+        prepared.conflicts = std::move(merged.conflicts);
+        prepared.status = UpdateStatus::eUpdated;
+
+        return prepared;
+    }
 } // anon namespace
 
 UpdateResult
@@ -848,112 +979,14 @@ updateFromTemplate(const ProjectPtr& project,
 {
     assert(QThread::currentThread() == qApp->thread());
     UpdateResult result;
-
-    const Serialization::TemplateImportSerialization* found = nullptr;
-    const std::list<Serialization::TemplateImportSerialization> imports = project->getTemplateImports();
-    for (const Serialization::TemplateImportSerialization& entry : imports) {
-        if (entry.key == templateKey) {
-            found = &entry;
-            break;
-        }
-    }
-    if (!found) {
-        result.error = QCoreApplication::translate("ProjectMerge", "The project has no template import named %1").arg(QString::fromStdString(templateKey));
+    PreparedUpdate prepared = prepareUpdate(project, templateKey, newPath, allowMismatch);
+    if (prepared.status != UpdateStatus::eUpdated) {
+        result.status = prepared.status;
+        result.error = prepared.error;
 
         return result;
     }
-    if (!found->base) {
-        result.error = QCoreApplication::translate("ProjectMerge", "The template import %1 has no stored base to merge from").arg(QString::fromStdString(templateKey));
-
-        return result;
-    }
-    const Serialization::TemplateImportSerialization entry = *found;
-    const std::string path = newPath.toStdString();
-    if (path.empty()) {
-        result.error = QCoreApplication::translate("ProjectMerge", "No file was given to update the template import %1 from").arg(QString::fromStdString(templateKey));
-
-        return result;
-    }
-
-    Serialization::ProjectSerialization theirs;
-    Serialization::MergeOptions options;
-    try {
-        Serialization::ProjectBundleReader bundle(path);
-        Serialization::YamlWarnings warnings;
-        theirs = bundle.readProject(&warnings);
-        options.templateContentHash = Serialization::sha256Hex(bundle.projectYaml());
-    } catch (const std::exception& e) {
-        result.error = QCoreApplication::translate("ProjectMerge", "%1 cannot be read as a template: %2").arg(QString::fromStdString(path)).arg(QString::fromUtf8(e.what()));
-
-        return result;
-    }
-    theirs.templates.clear();
-    theirs.mergeConflicts.clear();
-    // The file is a version of the template when any of its template nodes stands for it; the
-    // first one names the file's template otherwise.
-    std::optional<Serialization::TemplateNodeState> theirsState;
-    bool sameTemplate = false;
-    for (const Serialization::NodeSerialization* templateNode : Serialization::findTemplateNodes(theirs.nodes.nodes)) {
-        const Serialization::TemplateNodeState state = Serialization::readTemplateNode(*templateNode);
-        if (!entry.templateId.empty() && (state.templateId == entry.templateId)) {
-            theirsState = state;
-            sameTemplate = true;
-            break;
-        }
-        if (!theirsState) {
-            theirsState = state;
-        }
-    }
-    if (!sameTemplate) {
-        result.status = UpdateStatus::eTemplateMismatch;
-        result.error = theirsState
-            ? QCoreApplication::translate("ProjectMerge", "%1 is a version of the template %2, not of %3").arg(QString::fromStdString(path)).arg(QString::fromStdString(theirsState->name)).arg(QString::fromStdString(entry.name))
-            : QCoreApplication::translate("ProjectMerge", "%1 is not a published template").arg(QString::fromStdString(path));
-        if (!allowMismatch) {
-            return result;
-        }
-        result.status = UpdateStatus::eError;
-        result.error.clear();
-    }
-    Serialization::eraseTemplateNodes(&theirs.nodes.nodes);
-    options.templatePath = QFileInfo(QString::fromStdString(path)).absoluteFilePath().toStdString();
-    options.templateImportedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
-
-    Serialization::ProjectSerialization mine;
-    project->toSerialization(&mine);
-    const Serialization::ProjectSerialization& base = *entry.base;
-    const Serialization::MergePlan plan = Serialization::planMerge(base, mine, theirs, templateKey);
-    Serialization::MergeResult merged = Serialization::threeWayMerge(base, mine, theirs, plan, options);
-    if (!merged.error.empty()) {
-        result.status = UpdateStatus::eLowMatch;
-        result.error = QString::fromStdString(merged.error);
-
-        return result;
-    }
-    const std::vector<Serialization::MergeConflict> toSave = Serialization::conflictsToSave(base, mine, theirs, plan, merged);
-
-    std::optional<Serialization::TemplateImportSerialization> updated;
-    for (const Serialization::TemplateImportSerialization& candidate : merged.merged.templates) {
-        if (candidate.key == templateKey) {
-            updated = candidate;
-            break;
-        }
-    }
-    if (!updated) {
-        result.error = QCoreApplication::translate("ProjectMerge", "The merge dropped the template import %1").arg(QString::fromStdString(templateKey));
-
-        return result;
-    }
-
-    const Serialization::ProjectSerialization before = Serialization::editableState(mine);
-    Serialization::ProjectSerialization after = Serialization::editableState(merged.merged);
-    FlatNodes mineNodes;
-    std::vector<std::string> mineOrder;
-    flatten(before.nodes.nodes, std::string(), &mineNodes, &mineOrder);
-    keepMineDefaultKnobs(mineNodes, after.nodes.nodes);
-    keepMineDefaultKnobs(before.projectKnobs, &after.projectKnobs);
-    placeAddedNodes(theirs, plan, mineNodes, &after);
-    result.ops = Serialization::diffSnapshots(before, after);
+    result.ops = std::move(prepared.ops);
     if (!result.ops.empty()) {
         result.results = applier ? applier(result.ops) : applyAllOrNothing(project, result.ops);
     }
@@ -968,7 +1001,7 @@ updateFromTemplate(const ProjectPtr& project,
     }
     if (!problems.isEmpty()) {
         // An applier may stop partway; the update is all or nothing.
-        if (!restoreState(project, before)) {
+        if (!restoreState(project, prepared.before)) {
             problems.push_back(QCoreApplication::translate("ProjectMerge", "the operations that did apply could not all be undone"));
         }
         result.error = QCoreApplication::translate("ProjectMerge", "The update could not be applied: %1").arg(problems.join(QString::fromUtf8("; ")));
@@ -976,20 +1009,50 @@ updateFromTemplate(const ProjectPtr& project,
         return result;
     }
 
-    const bool upToDate = result.ops.empty() && merged.conflicts.empty();
-    if (sameTemplate) {
-        updated->name = theirsState->name;
-        updated->version = theirsState->version;
+    const bool upToDate = result.ops.empty() && prepared.conflicts.empty();
+    Serialization::TemplateImportSerialization& updated = *prepared.updated;
+    if (prepared.sameTemplate) {
+        updated.name = prepared.theirsState->name;
+        updated.version = prepared.theirsState->version;
     }
-    if (!upToDate || (updated->contentHash != entry.contentHash) || (updated->path != entry.path)) {
-        project->setTemplateImport(*updated);
+    const Serialization::TemplateImportSerialization& entry = prepared.entry;
+    if (!upToDate || (updated.contentHash != entry.contentHash) || (updated.path != entry.path)) {
+        project->setTemplateImport(updated);
     }
-    project->setMergeConflicts(toSave);
-    result.conflicts = std::move(merged.conflicts);
+    project->setMergeConflicts(prepared.toSave);
+    result.conflicts = std::move(prepared.conflicts);
     result.ok = true;
     result.status = upToDate ? UpdateStatus::eUpToDate : UpdateStatus::eUpdated;
 
     return result;
+}
+
+UpdatePreview
+previewUpdate(const ProjectPtr& project,
+              const std::string& templateKey,
+              const QString& newPath,
+              bool allowMismatch)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    UpdatePreview preview;
+    PreparedUpdate prepared = prepareUpdate(project, templateKey, newPath, allowMismatch);
+    preview.status = prepared.status;
+    preview.error = prepared.error;
+    if (prepared.sameTemplate) {
+        preview.version = prepared.theirsState->version;
+    }
+    if (prepared.status != UpdateStatus::eUpdated) {
+        return preview;
+    }
+    if (prepared.ops.empty() && prepared.conflicts.empty()) {
+        preview.status = UpdateStatus::eUpToDate;
+
+        return preview;
+    }
+    preview.summary = compare(project, prepared.after);
+    preview.conflicts = std::move(prepared.conflicts);
+
+    return preview;
 }
 
 std::vector<PublishedFile>
@@ -1009,7 +1072,8 @@ listPublishedFiles(const QString& dir)
                 continue;
             }
             const Serialization::TemplateNodeState state = Serialization::readTemplateNode(*templateNode);
-            files.push_back(PublishedFile { path, state.templateId, state.version });
+            const Serialization::BundleManifest& manifest = bundle.manifest();
+            files.push_back(PublishedFile { path, state.templateId, state.version, manifest.saveDate, manifest.author });
         } catch (const std::exception&) {
             continue;
         }
@@ -1018,21 +1082,37 @@ listPublishedFiles(const QString& dir)
     return files;
 }
 
+std::vector<TemplateVersion>
+listTemplateVersions(const QString& dir,
+                     const std::string& templateId)
+{
+    std::vector<TemplateVersion> versions;
+    if (templateId.empty()) {
+        return versions;
+    }
+    std::set<int> seen;
+    for (const PublishedFile& file : listPublishedFiles(dir)) {
+        if ((file.templateId == templateId) && seen.insert(file.version).second) {
+            versions.push_back(TemplateVersion { file.path, file.version, file.date, file.author });
+        }
+    }
+    std::stable_sort(versions.begin(), versions.end(), [](const TemplateVersion& a, const TemplateVersion& b) {
+        return a.version > b.version;
+    });
+
+    return versions;
+}
+
 std::optional<TemplateVersion>
 findLatestVersion(const QString& dir,
                   const std::string& templateId)
 {
-    std::optional<TemplateVersion> latest;
-    if (templateId.empty()) {
-        return latest;
-    }
-    for (const PublishedFile& file : listPublishedFiles(dir)) {
-        if ((file.templateId == templateId) && (!latest || (file.version > latest->version))) {
-            latest = TemplateVersion { file.path, file.version };
-        }
+    const std::vector<TemplateVersion> versions = listTemplateVersions(dir, templateId);
+    if (versions.empty()) {
+        return std::nullopt;
     }
 
-    return latest;
+    return versions.front();
 }
 
 QThreadPool*
@@ -1352,6 +1432,40 @@ compareWithTemplateBase(const ProjectPtr& project,
     Serialization::ProjectSerialization mine;
     project->toSerialization(&mine);
     *summary = compareWithTemplateVersion(project, mine, std::make_shared<const Serialization::ProjectSerialization>(*found->base), templateKey);
+
+    return true;
+}
+
+bool
+compareWithTemplateFile(const ProjectPtr& project,
+                        const std::string& templateKey,
+                        const QString& path,
+                        ChangeSummary* summary,
+                        QString* error)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    bool imported = false;
+    for (const Serialization::TemplateImportSerialization& entry : project->getTemplateImports()) {
+        if (entry.key == templateKey) {
+            imported = true;
+            break;
+        }
+    }
+    if (!imported) {
+        if (error) {
+            *error = QCoreApplication::translate("ProjectMerge", "The project has no template import named %1").arg(QString::fromStdString(templateKey));
+        }
+
+        return false;
+    }
+    Serialization::ProjectSerialization other;
+    if (!readSnapshot(path, &other, error)) {
+        return false;
+    }
+    other.templates.clear();
+    Serialization::ProjectSerialization mine;
+    project->toSerialization(&mine);
+    *summary = compareWithTemplateVersion(project, mine, std::make_shared<const Serialization::ProjectSerialization>(std::move(other)), templateKey);
 
     return true;
 }

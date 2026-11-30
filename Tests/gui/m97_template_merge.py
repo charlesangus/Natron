@@ -11,13 +11,14 @@ of the clean scenario sets Blur1's size to 4 and adds Blur3 fed by Blur2, added 
 the context menu, and is published from the same script. The shot imports version 1, the artist sets
 Blur2's size to 2, and Compare with Base tints Blur2 as changed; Escape in the node graph clears it.
 Compare with File against version 1 tints Blur2 again, and Escape in the Node Diff panel clears that.
-File > Update Template to Latest raises no conflict, takes Blur1's size and Blur3 from version 2 and
-keeps the artist's Blur2 size. Edit > Undo once restores exactly the graph before the update, so the
-update is one undo step.
+File > Update Template to Latest first shows the update as the node graph's comparison and changes
+nothing; app.applyTemplateUpdate() then makes it: it raises no conflict, takes Blur1's size and Blur3
+from version 2, keeps the artist's Blur2 size and shows its report. Edit > Undo once restores exactly
+the graph before the update, so the update is one undo step.
 
 The conflicted scenario has a version 2 that sets both sizes (Blur1 to 4, Blur2 to 6) while the artist
-set them to 2 and 3. Update to Latest on Blur1's context menu keeps the artist's values and raises
-two conflicts. The Merge Conflicts panel does not open by itself: the node graph's merge bar counts
+set them to 2 and 3. Update to Latest on Blur1's context menu, once applied, keeps the artist's
+values and raises two conflicts. The Merge Conflicts panel does not open by itself: the node graph's merge bar counts
 them and the graph frames the first conflicted node. Open Panel on the merge bar shows the panel,
 which lists both, and Theirs resolves the first from it. The project is saved with the other still
 unresolved, reset and reopened: the merge bar counts the one conflict again and the panel lists it,
@@ -45,7 +46,7 @@ CONFLICT_ARTIST = {"Blur1": 2.0, "Blur2": 3.0}
 try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton,
+    from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton,
                                    QTabBar, QTreeWidget)
 
     import guitest as gt
@@ -291,6 +292,25 @@ try:
         require(len(entries) == 1, "File > Update Template to Latest lists the one import (%r)" % [a.text() for a in menu.actions()])
         yield from activate(menu, entries[0], "File > Update Template to Latest > " + entries[0].text())
 
+    def apply_previewed_update(label):
+        """Waits for the update preview, checks it changed nothing, applies it and closes the report."""
+        before = snapshot(["Blur1", "Blur2", "Blur3"])
+        ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
+        require(ok, label + " previews the update first")
+        check(app.mergeBarMode() == "comparison", label + ": the preview is the node graph's comparison (%r)" % app.mergeBarMode())
+        check(snapshot(["Blur1", "Blur2", "Blur3"]) == before, label + ": the preview changes nothing")
+        require(app.applyTemplateUpdate(), label + ": app.applyTemplateUpdate() applies the pending update")
+        yield ("sleep", SETTLE_MS)
+        check(not app.hasPendingTemplateUpdate(), label + ": no update is pending once applied")
+        check("Nodes added:" in app.getTemplateUpdateReport(), label + ": the update has a report (%r)" % app.getTemplateUpdateReport())
+        win = main_window()
+        dialog = win.findChild(QDialog, "templateUpdateReportDialog") if win is not None else None
+        check(dialog is not None and dialog.isVisible(), label + ": the report is shown")
+        if dialog is not None:
+            dialog.close()
+        dialog = None
+        QApplication.processEvents()
+
     def graph_view():
         views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
         return views[0] if views else None
@@ -440,6 +460,7 @@ try:
         report("NOTE before the update %r" % (before,))
         check(before["Blur3"] is None, "Blur3 is absent before the update")
         yield from update_from_file_menu()
+        yield from apply_previewed_update("File > Update Template to Latest")
         blur1 = app.getNode("Blur1")
         blur2 = app.getNode("Blur2")
         blur3 = app.getNode("Blur3")
@@ -479,6 +500,7 @@ try:
             node.getParam(SIZE).set(CONFLICT_ARTIST[name], CONFLICT_ARTIST[name])
         count = 2
         yield from graph_menu("Blur1", "actionGraphUpdateToLatest", "Update to Latest")
+        yield from apply_previewed_update("Update to Latest")
         ok = yield ("until", lambda: bar_counts(count) and len(rows()) == count, POLL_TIMEOUT_S)
         require(ok, "the merge bar counts the conflicts (%r, %r)" % (app.mergeBarMode(), bar_count()))
         first = first_conflicted_name()

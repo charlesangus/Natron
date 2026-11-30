@@ -29,10 +29,13 @@
 #include "Global/Macros.h"
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/NoOpBase.h"
+#include "Engine/ProjectMerge.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -90,12 +93,36 @@ public:
     void setNewerVersion(const std::string& text);
 
     /**
-     * @brief Looks for a newer published version than the version knob's in the publish folder,
-     * off the main thread, and sets the newer-version indicator from what it finds. Calls made in
+     * @brief Lists the versions in the publish folder, off the main thread, and sets the
+     * newer-version indicator and the Target Version entries from what it finds. Calls made in
      * quick succession make one scan, and only the result of the last scan started is shown. Does
      * nothing without a GUI.
      **/
     void checkForNewerVersion();
+
+    /**
+     * @brief The published versions the last scan found, the newest first, and whether a scan has
+     * finished since the publish folder or template last changed.
+     **/
+    std::vector<ProjectMerge::TemplateVersion> getPublishedVersions() const;
+    bool hasScannedVersions() const;
+
+    /**
+     * @brief The version Target Version picks, the latest unless another was picked; none when the
+     * scan found no version.
+     **/
+    std::optional<ProjectMerge::TemplateVersion> getTargetVersion() const;
+
+    /**
+     * @brief Picks a published version as the target by number. False when the last scan did not
+     * find it.
+     **/
+    bool setTargetVersion(int version);
+
+    /**
+     * @brief How a version reads in a picker: its number, then the date and author when recorded.
+     **/
+    static QString versionLabel(const ProjectMerge::TemplateVersion& version);
 
     /**
      * @brief The newer published version the last scan found, or an empty string when it found
@@ -139,6 +166,7 @@ private:
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onSettingsPanelOpened() OVERRIDE FINAL;
     void writeThrough();
+    void setPublishedVersions(const std::vector<ProjectMerge::TemplateVersion>& versions);
     std::unique_ptr<TemplateNodePrivate> _imp;
 };
 

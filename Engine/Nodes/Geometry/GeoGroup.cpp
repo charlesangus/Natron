@@ -674,8 +674,14 @@ GeoGroup::renderGeometry(const GeoRenderActionArgs& args,
     p.entirelyContained = valueAt<bool>(_entirelyContained, p.entirelyContained, time, view);
     p.keepOriginal = valueAt<bool>(_keepOriginal, p.keepOriginal, time, view);
 
-    return renderGeometryFromInput(args, 0, [&p](GeoDetailBuilder& detail, std::string* error) {
+    const bool usesEdges = p.elements == eGeoGroupElementEdges || (p.promote && p.promoteTo == eGeoGroupPromoteEdges);
+    std::string info;
+    const StatusEnum status = renderGeometryFromInput(args, 0, [&p, usesEdges, &info](GeoDetailBuilder& detail, std::string* error) {
         try {
+            if (usesEdges) {
+                geoEnsurePolylines(detail, &info);
+            }
+
             return createGroup(detail, p, error) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
             if (error) {
@@ -684,6 +690,15 @@ GeoGroup::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
+    if (status == eStatusOK) {
+        if (info.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeInfo, info);
+        }
+    }
+
+    return status;
 }
 
 NATRON_NAMESPACE_EXIT

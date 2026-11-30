@@ -66,6 +66,9 @@ enum GeoUsdPackedModeEnum {
 enum GeoUsdPrimKindEnum {
     eGeoUsdPrimMesh = 0,
     eGeoUsdPrimCurves,
+    // Cubic Bezier BasisCurves, open and periodic.
+    eGeoUsdPrimBezierCurves,
+    eGeoUsdPrimBezierCurvesClosed,
     eGeoUsdPrimPoints,
     eGeoUsdPrimInstancer,
     eGeoUsdPrimNativeInstances,

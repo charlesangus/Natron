@@ -638,15 +638,15 @@ buildLayout(const std::string& renderer,
         layout->searchAliases.push_back(toStd(alias));
     }
 
-    const QJsonArray keyPorts = nodeLayout.value(QLatin1String("key_ports")).toArray();
-    if (keyPorts.isEmpty()) {
+    // An empty list is a node whose only default ports are its port-only attributes.
+    if (!nodeLayout.contains(QLatin1String("key_ports"))) {
         for (const NetworkAttribute& attribute : layout->attributes) {
             if (attribute.linkable) {
                 layout->defaultPorts.push_back(attribute.name);
             }
         }
     } else {
-        for (const QJsonValue& port : keyPorts) {
+        for (const QJsonValue& port : nodeLayout.value(QLatin1String("key_ports")).toArray()) {
             layout->defaultPorts.push_back(toStd(port));
         }
         for (const NetworkAttribute& attribute : layout->attributes) {

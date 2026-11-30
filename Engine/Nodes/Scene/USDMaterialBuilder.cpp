@@ -30,8 +30,14 @@
 NATRON_NAMESPACE_ENTER
 
 USDMaterialBuilder::USDMaterialBuilder(const NodePtr& node)
-    : NetworkBuilder(node, { kShaderTargetCycles, kShaderTargetMoonRay })
+    : NetworkBuilder(node, builderTargets())
 {
+}
+
+std::vector<std::string>
+USDMaterialBuilder::builderTargets()
+{
+    return { kShaderTargetCycles, kShaderTargetMoonRay };
 }
 
 USDMaterialBuilder::~USDMaterialBuilder()

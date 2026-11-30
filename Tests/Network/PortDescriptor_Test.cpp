@@ -45,6 +45,7 @@
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Project.h"
+#include "Engine/UndoCommand.h"
 
 #include "Serialization/ProjectBundleTestHelpers.h"
 
@@ -290,4 +291,33 @@ TEST_F(PortDescriptorTest, ShownPortsAndOutputNamesSurviveASaveAndLoad)
     EXPECT_TRUE(ramp->shown);
     EXPECT_EQ(std::string("ramp"), ramp->attribute);
     EXPECT_EQ(std::string("Alpha"), loaded->getOutputForInput("ramp"));
+}
+
+// The upstream's first output, a closure, cannot feed the colour port; only the named Alpha can.
+TEST_F(PortDescriptorTest, UndoingHidePortReconnectsThroughTheSavedOutput)
+{
+    NodePtr upstream = createNetworkNode();
+    NodePtr downstream = createNetworkNode();
+
+    ASSERT_TRUE(upstream && downstream);
+    NetworkNode* effect = networkEffect(downstream);
+    ASSERT_TRUE(effect);
+    const int baseColor = downstream->getInputNumberFromLabel("base_color");
+    ASSERT_EQ(0, baseColor);
+    EXPECT_EQ(NetworkNode::eConnectionTypeMismatch, NetworkNode::checkConnection(*networkEffect(upstream), "BSDF", *effect, "base_color"));
+    ASSERT_TRUE(effect->connectPort(baseColor, upstream, "Alpha"));
+    ASSERT_EQ(upstream, downstream->getInput(baseColor));
+    const std::vector<std::string> before = effect->getPorts();
+
+    UndoCommandPtr hide;
+    ASSERT_TRUE(makeNetworkPortCommand(downstream, "base_color", false, &hide));
+    ASSERT_TRUE(bool(hide));
+    hide->redo();
+    EXPECT_EQ(-1, downstream->getInputNumberFromLabel("base_color"));
+    EXPECT_TRUE(upstream->getOutputs().empty());
+
+    hide->undo();
+    EXPECT_EQ(before, effect->getPorts());
+    EXPECT_EQ(upstream, downstream->getInput(downstream->getInputNumberFromLabel("base_color")));
+    EXPECT_EQ(std::string("Alpha"), effect->getOutputForInput("base_color"));
 }

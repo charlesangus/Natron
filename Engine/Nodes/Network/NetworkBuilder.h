@@ -65,10 +65,18 @@ public:
 
     /**
      * @brief Whether a node of pluginId may live in this builder's graph: any network node type
-     * (see NetworkNode::registerPlugin()), plus Dots, Backdrops and the placeholder of a missing
-     * plug-in. Compositing nodes do not.
+     * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
+     * this builder's targets, plus Dots, Backdrops and the placeholder of a missing plug-in.
+     * Compositing nodes do not.
      **/
     bool acceptsPlugin(const std::string& pluginId) const;
+
+    /**
+     * @brief Records pluginId as a NetworkBuilder subclass building for targets, so that it can
+     * be nested inside builders sharing one of them. Called once per builder type at startup.
+     **/
+    static void registerBuilderPlugin(const std::string& pluginId,
+                                      const std::vector<std::string>& targets);
 
     virtual bool isSubGraphUserVisible() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {

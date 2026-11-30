@@ -1,10 +1,10 @@
-"""Pixel goldens for the classic node graph connectors (M351.P4.T1).
+"""Pixel goldens for the classic node graph connectors.
 
 Each case builds a small graph at fixed positions, renders the NodeGraph's QGraphicsScene (nodes and
 edges, no viewport chrome) at a fixed scale into a PNG crop of at most 256 px a side, and compares it
 exactly against Tests/fixtures/graph_connectors/<case>.png. A mismatch fails naming the case and
-writes <case>-actual.png next to results.txt. M351.P4.T2 moves the edge anchor maths into a layout
-class and must leave these images pixel-identical.
+writes <case>-actual.png next to results.txt. Edge anchors, tangents and pens must stay
+pixel-identical to these images.
 
 Recording: a case whose golden is missing is recorded instead of compared (NOTE RECORDED). Setting
 GUI_TEST_RECORD_GOLDENS=1 re-records every case; NATRON_GOLDEN_RECORD_DIR, when set, redirects the
@@ -16,7 +16,8 @@ Cases whose state Python cannot set directly are driven through the real input p
 through app.selectNode, bend points through the Control key press, and the highlight through the
 Ctrl-drag cut line (which highlights the pipes it crosses). The rendering-coloured edge is not
 covered: it is a transient state latched from a finished render's input execution counts, so it
-cannot be held still for an exact comparison.
+cannot be held still for an exact comparison. Network edges are drawn as port pipes, not classic
+connectors, so they have no case here.
 """
 import os
 import sys
@@ -245,6 +246,12 @@ try:
         connect(temp, 0, prep)
         return [prep, temp], None
 
+    def build_kind_geometry():
+        prim = create("GeoPrimitive", "geoPrim", 0, 0)
+        subdivide = create("GeoSubdivide", "geoSubdivide", 0, ROW_STEP)
+        connect(subdivide, 0, prim)
+        return [prim, subdivide], None
+
     def build_kind_polymorphic():
         dot = create("Dot", "dot", 0, 0)
         grade = create("Grade", "grade", 0, ROW_STEP)
@@ -265,6 +272,7 @@ try:
         ("kind_deep", build_kind_deep),
         ("kind_scene", build_kind_scene),
         ("kind_raw", build_kind_raw),
+        ("kind_geometry", build_kind_geometry),
         ("kind_polymorphic", build_kind_polymorphic),
     ]
 

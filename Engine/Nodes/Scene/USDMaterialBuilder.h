@@ -48,6 +48,8 @@ public:
 
     USDMaterialBuilder(const NodePtr& node);
 
+    static std::vector<std::string> builderTargets();
+
     virtual ~USDMaterialBuilder();
 
     virtual int getMajorVersion() const OVERRIDE FINAL WARN_UNUSED_RETURN

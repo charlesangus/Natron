@@ -26,11 +26,30 @@
 #include "NetworkBuilder.h"
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+struct BuilderRegistry {
+    std::mutex mutex;
+    std::map<std::string, std::vector<std::string>> targets;
+};
+
+BuilderRegistry&
+builderRegistry()
+{
+    static BuilderRegistry registry;
+
+    return registry;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 NetworkBuilder::NetworkBuilder(const NodePtr& node,
                                const std::vector<std::string>& targets)
@@ -79,8 +98,28 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
             return true;
         }
     }
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const std::map<std::string, std::vector<std::string>>::const_iterator builder = registry.targets.find(pluginId);
+    if (builder != registry.targets.end()) {
+        for (const std::string& target : builder->second) {
+            if (supportsTarget(target)) {
+                return true;
+            }
+        }
+    }
 
     return false;
+}
+
+void
+NetworkBuilder::registerBuilderPlugin(const std::string& pluginId,
+                                      const std::vector<std::string>& targets)
+{
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+
+    registry.targets[pluginId] = targets;
 }
 
 NATRON_NAMESPACE_EXIT

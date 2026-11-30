@@ -27,10 +27,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -246,6 +248,347 @@ recomputeNormals(GeoDetailBuilder& builder,
         setTuple3(*out, std::size_t(e), tuple3(*fresh, std::size_t(e)));
     }
 }
+
+void
+compressClusters(const std::vector<GeoIndex>& clusterOf,
+                 std::size_t count,
+                 Clusters& clusters)
+{
+    clusters.start.assign(1, 0);
+    std::vector<std::size_t> size(count, 0);
+    for (const GeoIndex c : clusterOf) {
+        if (c >= 0) {
+            ++size[std::size_t(c)];
+        }
+    }
+    std::vector<std::size_t> fill(count);
+    for (std::size_t c = 0; c < count; ++c) {
+        fill[c] = clusters.start.back();
+        clusters.start.push_back(clusters.start.back() + size[c]);
+    }
+    clusters.members.resize(clusters.start.back());
+    for (std::size_t i = 0; i < clusterOf.size(); ++i) {
+        if (clusterOf[i] >= 0) {
+            clusters.members[fill[std::size_t(clusterOf[i])]++] = GeoIndex(i);
+        }
+    }
+}
+
+struct GridCell {
+    std::array<std::int64_t, 3> key {};
+    std::array<double, 3> position {};
+    bool snaps = false;
+};
+
+// Every snapped point of the Group joins the cluster of its grid position, alone or not.
+void
+buildGridClusters(const GeoFuseParams& params,
+                  const std::vector<std::array<double, 3>>& positions,
+                  const GeoElementMask& snapMask,
+                  const std::vector<std::size_t>& offsets,
+                  Clusters& clusters,
+                  std::vector<std::array<double, 3>>& clusterPositions)
+{
+    const std::size_t n = positions.size();
+    std::array<double, 3> origin = { 0., 0., 0. };
+    std::array<double, 3> spacing = params.gridSpacing;
+    if (params.gridType != eGeoFuseGridSpacing) {
+        std::array<double, 3> lo = positions[0];
+        std::array<double, 3> hi = positions[0];
+        for (const std::array<double, 3>& p : positions) {
+            for (std::size_t a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], p[a]);
+                hi[a] = std::max(hi[a], p[a]);
+            }
+        }
+        for (std::size_t a = 0; a < 3; ++a) {
+            const int power = std::clamp(params.gridPower2[a], 0, 30);
+            const double lines = params.gridType == eGeoFuseGridLines ? double(std::max(params.gridLines[a], 2)) : double(std::max(1 << power, 2));
+            origin[a] = lo[a];
+            spacing[a] = (hi[a] - lo[a]) / (lines - 1.);
+        }
+    }
+    for (std::size_t a = 0; a < 3; ++a) {
+        origin[a] += params.gridOffset[a];
+    }
+    const double tolerance = std::max(params.gridTolerance, 0.) / 100.;
+
+    std::vector<GridCell> cells(n);
+    geoParallelFor(n, [&](std::size_t i) {
+        if (!snapMask[offsets[i]]) {
+            return;
+        }
+        GridCell& cell = cells[i];
+        cell.snaps = true;
+        for (std::size_t a = 0; a < 3; ++a) {
+            const double x = positions[i][a];
+            const double s = spacing[a];
+            if (!(s > 0.) || !std::isfinite(s)) {
+                cell.key[a] = std::bit_cast<std::int64_t>(x);
+                cell.position[a] = x;
+                continue;
+            }
+            const double q = (x - origin[a]) / s;
+            double r = std::floor(q + 0.5);
+            if (params.gridRounding == eGeoFuseGridRoundDown) {
+                r = std::floor(q);
+            } else if (params.gridRounding == eGeoFuseGridRoundUp) {
+                r = std::ceil(q);
+            }
+            if (!(std::abs(r) < 1e15)) {
+                cell.snaps = false;
+                return;
+            }
+            cell.key[a] = std::int64_t(r);
+            cell.position[a] = origin[a] + r * s;
+            if (std::abs(x - cell.position[a]) > tolerance * s * (1. + 1e-9)) {
+                cell.snaps = false;
+                return;
+            }
+        }
+    });
+
+    std::map<std::array<std::int64_t, 3>, GeoIndex> ids;
+    std::vector<GeoIndex> clusterOf(n, -1);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!cells[i].snaps) {
+            continue;
+        }
+        const auto inserted = ids.emplace(cells[i].key, GeoIndex(clusterPositions.size()));
+        if (inserted.second) {
+            clusterPositions.push_back(cells[i].position);
+        }
+        clusterOf[i] = inserted.first->second;
+    }
+    compressClusters(clusterOf, clusterPositions.size(), clusters);
+    for (std::size_t c = 0; c < clusterPositions.size(); ++c) {
+        clusters.dest.push_back(clusters.members[clusters.start[c]]);
+    }
+    clusters.target = clusters.dest;
+}
+
+// Each snapping point follows its attribute to the point it names, and on until a point that
+// does not snap; a loop ends at its lowest-numbered point. The points that meet at one end
+// form a cluster and take that end's position.
+void
+buildSpecifiedClusters(const GeoAttribute& snapTo,
+                       const std::vector<std::array<double, 3>>& positions,
+                       const GeoElementMask& snapMask,
+                       const std::vector<std::size_t>& offsets,
+                       Clusters& clusters,
+                       std::vector<std::array<double, 3>>& clusterPositions)
+{
+    const std::size_t n = positions.size();
+    std::vector<GeoIndex> next(n, -1);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!snapMask[offsets[i]]) {
+            continue;
+        }
+        const double v = numericComponent(snapTo, offsets[i], 0);
+        if (v >= 0. && v < double(n) && std::size_t(v) != i) {
+            next[i] = GeoIndex(v);
+        }
+    }
+
+    std::vector<GeoIndex> root(n, -1);
+    std::vector<char> state(n, 0);
+    std::vector<GeoIndex> path;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (state[i] == 2) {
+            continue;
+        }
+        path.clear();
+        GeoIndex current = GeoIndex(i);
+        GeoIndex resolved = -1;
+        for (;;) {
+            const std::size_t c = std::size_t(current);
+            if (state[c] == 2) {
+                resolved = root[c];
+                break;
+            }
+            if (state[c] == 1) {
+                resolved = current;
+                for (GeoIndex j = next[c]; j != current; j = next[std::size_t(j)]) {
+                    resolved = std::min(resolved, j);
+                }
+                break;
+            }
+            state[c] = 1;
+            path.push_back(current);
+            if (next[c] < 0) {
+                resolved = current;
+                break;
+            }
+            current = next[c];
+        }
+        for (const GeoIndex p : path) {
+            root[std::size_t(p)] = resolved;
+            state[std::size_t(p)] = 2;
+        }
+    }
+
+    std::vector<std::size_t> size(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        ++size[std::size_t(root[i])];
+    }
+    std::vector<GeoIndex> clusterOfRoot(n, -1);
+    std::vector<GeoIndex> clusterOf(n, -1);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t r = std::size_t(root[i]);
+        if (size[r] < 2) {
+            continue;
+        }
+        if (clusterOfRoot[r] < 0) {
+            clusterOfRoot[r] = GeoIndex(clusterPositions.size());
+            clusterPositions.push_back(positions[r]);
+            clusters.dest.push_back(GeoIndex(r));
+        }
+        clusterOf[i] = clusterOfRoot[r];
+    }
+    compressClusters(clusterOf, clusterPositions.size(), clusters);
+    clusters.target = clusters.dest;
+}
+
+bool
+snapAttributes(GeoDetailBuilder& builder,
+               const GeoDetail& input,
+               const std::vector<std::size_t>& offsets,
+               const Clusters& clusters,
+               const GeoFuseParams& params,
+               std::string* error,
+               std::vector<std::string>* warnings)
+{
+    const auto fail = [&](const std::string& why) {
+        if (error) {
+            *error = why;
+        }
+
+        return false;
+    };
+
+    std::vector<char> clustered(offsets.size(), 0);
+    for (const GeoIndex m : clusters.members) {
+        clustered[std::size_t(m)] = 1;
+    }
+    std::vector<std::size_t> sources;
+    std::vector<double> weights;
+    for (const GeoFuseAttributeSnap& entry : params.attributesToSnap) {
+        const GeoReduceMethodEnum method = GeoFuse::outputMethod(entry.outputValues);
+        const GeoAttribute* weight = nullptr;
+        if (geoReduceUsesWeights(method)) {
+            weight = input.findAttribute(eGeoAttribClassPoint, entry.weightAttribute);
+            if (!weight) {
+                return fail("The weight attribute '" + entry.weightAttribute + "' is not a point attribute.");
+            }
+            if (!isNumeric(weight->storage()) || weight->isArray()) {
+                return fail("The weight attribute '" + entry.weightAttribute + "' must be a number.");
+            }
+        }
+        std::vector<std::string> names;
+        for (std::size_t i = 0; i < input.attributeCount(eGeoAttribClassPoint); ++i) {
+            const std::string& name = input.attribute(eGeoAttribClassPoint, i).name();
+            if (name != params.positionAttribute && name != GeoDetail::kPositionName && geoNameMatchesPattern(entry.pointAttributes, name)) {
+                names.push_back(name);
+            }
+        }
+        for (const std::string& name : names) {
+            const GeoAttribute* src = input.findAttribute(eGeoAttribClassPoint, name);
+            std::string why;
+            const std::optional<GeoAttributeDesc> desc = geoReduceDesc(src->desc(), method, &why);
+            if (!desc) {
+                if (warnings) {
+                    warnings->push_back("Attributes to Snap: '" + name + "' was skipped: " + why);
+                }
+                continue;
+            }
+            const bool inPlace = *desc == src->desc();
+            GeoAttribute* dst = inPlace ? builder.attributeForWriting(eGeoAttribClassPoint, name) : &builder.addAttribute(eGeoAttribClassPoint, *desc);
+            const auto reduce = [&](std::span<const GeoIndex> members, std::size_t to) {
+                sources.clear();
+                weights.clear();
+                for (const GeoIndex m : members) {
+                    sources.push_back(offsets[std::size_t(m)]);
+                    if (weight) {
+                        weights.push_back(numericComponent(*weight, offsets[std::size_t(m)], 0));
+                    }
+                }
+                std::size_t winner = kGeoReduceNoWinner;
+
+                return geoReduceInto(*src, sources, weights, method, *dst, to, &winner, error);
+            };
+            if (!inPlace) {
+                for (std::size_t i = 0; i < offsets.size(); ++i) {
+                    const GeoIndex self = GeoIndex(i);
+                    if (!clustered[i] && !reduce(std::span<const GeoIndex>(&self, 1), offsets[i])) {
+                        return false;
+                    }
+                }
+            }
+            for (std::size_t c = 0; c < clusters.count(); ++c) {
+                const std::size_t destination = offsets[std::size_t(clusters.dest[c])];
+                if (!reduce(clusters.of(c), destination)) {
+                    return false;
+                }
+                for (const GeoIndex m : clusters.of(c)) {
+                    if (m != clusters.dest[c]) {
+                        dst->copyElement(offsets[std::size_t(m)], destination);
+                    }
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+void
+snapGroups(GeoDetailBuilder& builder,
+           const GeoDetail& input,
+           const std::vector<std::size_t>& offsets,
+           const Clusters& clusters,
+           const GeoFuseParams& params)
+{
+    for (const GeoFuseGroupSnap& entry : params.groupsToSnap) {
+        for (const std::string& name : input.groupNames(eGeoAttribClassPoint)) {
+            if (!geoNameMatchesPattern(entry.pointGroupNames, name)) {
+                continue;
+            }
+            const GeoElementGroup* source = input.findGroup(eGeoAttribClassPoint, name);
+            GeoElementGroup* group = builder.groupForWriting(eGeoAttribClassPoint, name);
+            if (!source || !group) {
+                continue;
+            }
+            for (std::size_t c = 0; c < clusters.count(); ++c) {
+                const std::span<const GeoIndex> members = clusters.of(c);
+                std::size_t inGroup = 0;
+                for (const GeoIndex m : members) {
+                    inGroup += source->contains(GeoOffset(offsets[std::size_t(m)])) ? 1 : 0;
+                }
+                bool result = false;
+                switch (entry.propagation) {
+                case eGeoFuseGroupUnion:
+                    result = inGroup > 0;
+                    break;
+                case eGeoFuseGroupLeastPointNumber:
+                    result = source->contains(GeoOffset(offsets[std::size_t(members.front())]));
+                    break;
+                case eGeoFuseGroupGreatestPointNumber:
+                    result = source->contains(GeoOffset(offsets[std::size_t(members.back())]));
+                    break;
+                case eGeoFuseGroupIntersect:
+                    result = inGroup == members.size();
+                    break;
+                case eGeoFuseGroupMostCommon:
+                    result = 2 * inGroup >= members.size();
+                    break;
+                }
+                for (const GeoIndex m : members) {
+                    group->set(GeoOffset(offsets[std::size_t(m)]), result);
+                }
+            }
+        }
+    }
+}
 } // anonymous namespace
 
 GeoReduceMethodEnum
@@ -275,17 +618,14 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
         return false;
     };
 
-    if (params.snapTo != eGeoFuseSnapToNearPoints) {
-        return fail("Snap To: this mode is unavailable; use Near Points.");
-    }
-
     const GeoDetail input = builder.detail();
     const std::vector<std::size_t> offsets = geoLiveOffsets(input.pointMap());
     const std::size_t n = offsets.size();
     if (n == 0) {
         return true;
     }
-    const bool sameGeometry = target == nullptr;
+    const bool nearMode = params.snapTo == eGeoFuseSnapToNearPoints;
+    const bool sameGeometry = target == nullptr || !nearMode;
     const GeoDetail& targetDetail = sameGeometry ? input : *target;
 
     const GeoAttribute* position = input.findAttribute(eGeoAttribClassPoint, params.positionAttribute);
@@ -307,211 +647,239 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
     if (!geoSelectElements(input, eGeoAttribClassPoint, params.group, &snapMask, error)) {
         return false;
     }
-    GeoElementMask targetMask;
-    if (params.useTargetGroup) {
-        if (!geoSelectElements(targetDetail, eGeoAttribClassPoint, params.targetGroup, &targetMask, error)) {
-            return false;
-        }
-    } else if (sameGeometry) {
-        targetMask = snapMask;
-    } else if (!geoSelectElements(targetDetail, eGeoAttribClassPoint, "", &targetMask, error)) {
-        return false;
-    }
-
-    const std::vector<std::size_t> targetOffsets = sameGeometry ? offsets : geoLiveOffsets(targetDetail.pointMap());
-    const std::size_t targetCount = targetOffsets.size();
     std::vector<std::array<double, 3>> positions(n);
     for (std::size_t i = 0; i < n; ++i) {
         positions[i] = tuple3(*position, offsets[i]);
     }
     std::vector<std::array<double, 3>> targetPositions;
-    if (!sameGeometry) {
-        targetPositions.resize(targetCount);
-        for (std::size_t k = 0; k < targetCount; ++k) {
-            targetPositions[k] = tuple3(*targetPosition, targetOffsets[k]);
-        }
-    }
-    const std::vector<std::array<double, 3>>& treePositions = sameGeometry ? positions : targetPositions;
-    std::vector<char> isTarget(targetCount);
-    bool everyPointIsTarget = true;
-    for (std::size_t k = 0; k < targetCount; ++k) {
-        isTarget[k] = targetMask[targetOffsets[k]];
-        everyPointIsTarget = everyPointIsTarget && isTarget[k];
-    }
-
-    std::shared_ptr<const GeoPointTree> tree;
-    if (everyPointIsTarget && params.positionAttribute == GeoDetail::kPositionName) {
-        tree = targetDetail.pointTree();
-    } else {
-        std::vector<std::array<double, 3>> treePoints;
-        std::vector<GeoIndex> treeIndices;
-        for (std::size_t k = 0; k < targetCount; ++k) {
-            if (isTarget[k]) {
-                treePoints.push_back(treePositions[k]);
-                treeIndices.push_back(GeoIndex(k));
-            }
-        }
-        tree = std::make_shared<GeoPointTree>(std::span<const std::array<double, 3>>(treePoints), std::span<const GeoIndex>(treeIndices));
-    }
-
-    const GeoAttribute* radius = nullptr;
-    if (params.useRadiusAttribute) {
-        radius = input.findAttribute(eGeoAttribClassPoint, params.radiusAttribute);
-        if (!radius) {
-            return fail("The radius attribute '" + params.radiusAttribute + "' is not a point attribute.");
-        }
-        if (!isNumeric(radius->storage()) || radius->isArray()) {
-            return fail("The radius attribute '" + params.radiusAttribute + "' must be a number.");
-        }
-    }
-
-    const GeoAttribute* match = nullptr;
-    const GeoAttribute* targetMatch = nullptr;
-    if (params.useMatchAttribute) {
-        match = input.findAttribute(eGeoAttribClassPoint, params.matchAttribute);
-        targetMatch = sameGeometry ? match : target->findAttribute(eGeoAttribClassPoint, params.matchAttribute);
-        if (!match || !targetMatch) {
-            return fail("The match attribute '" + params.matchAttribute + "' is not a point attribute" + (match ? " of the target geometry." : "."));
-        }
-        const auto supported = [](const GeoAttribute& a) {
-            return !a.isArray() && (isNumeric(a.storage()) || a.storage() == eGeoStorageString);
-        };
-        if (!supported(*match) || !supported(*targetMatch)) {
-            return fail("The match attribute '" + params.matchAttribute + "' must be a number, a vector or a string.");
-        }
-        if ((match->storage() == eGeoStorageString) != (targetMatch->storage() == eGeoStorageString) || match->tupleSize() != targetMatch->tupleSize()) {
-            return fail("The match attribute '" + params.matchAttribute + "' differs in type between the two geometries.");
-        }
-    }
-    const auto matches = [&](std::size_t i, std::size_t k) {
-        const std::size_t a = offsets[i];
-        const std::size_t b = targetOffsets[k];
-        bool equal = true;
-        for (int c = 0; c < match->tupleSize() && equal; ++c) {
-            if (match->storage() == eGeoStorageString) {
-                equal = match->getString(a, c) == targetMatch->getString(b, c);
-            } else {
-                equal = std::abs(numericComponent(*match, a, c) - numericComponent(*targetMatch, b, c)) <= params.matchTolerance;
-            }
-        }
-
-        return params.matchCondition == eGeoFuseMatchEqual ? equal : !equal;
-    };
-
-    const bool closest = params.snapUsing == eGeoFuseUsingClosestTargetPoint;
-    std::vector<GeoIndex> snapsTo(n, -1);
-    geoParallelFor(n, [&](std::size_t i) {
-        if (!snapMask[offsets[i]]) {
-            return;
-        }
-        const double distance = radius ? numericComponent(*radius, offsets[i], 0) : params.snapDistance;
-        if (!(distance >= 0.)) {
-            return;
-        }
-        thread_local std::vector<GeoIndex> found;
-        tree->within(positions[i], distance, 0, found);
-        GeoIndex best = -1;
-        for (const GeoIndex k : found) {
-            if (sameGeometry && k == GeoIndex(i)) {
-                continue;
-            }
-            if (match && !matches(i, std::size_t(k))) {
-                continue;
-            }
-            if (closest) {
-                best = k;
-                break;
-            }
-            if (best < 0 || k < best) {
-                best = k;
-            }
-        }
-        // A target point that is already the least target within reach is where others gather.
-        if (!closest && sameGeometry && best > GeoIndex(i) && isTarget[i]) {
-            best = -1;
-        }
-        snapsTo[i] = best;
-    });
-
+    std::vector<char> isTarget;
     Clusters clusters;
-    std::vector<GeoIndex> clusterOf(n, -1);
-    if (sameGeometry) {
-        std::vector<GeoIndex> parent(n);
-        std::iota(parent.begin(), parent.end(), GeoIndex(0));
-        for (std::size_t i = 0; i < n; ++i) {
-            if (snapsTo[i] < 0) {
-                continue;
+    std::vector<std::array<double, 3>> clusterPositions;
+    if (!nearMode) {
+        if (params.snapTo == eGeoFuseSnapToGrid) {
+            buildGridClusters(params, positions, snapMask, offsets, clusters, clusterPositions);
+        } else {
+            const GeoAttribute* snapTo = input.findAttribute(eGeoAttribClassPoint, params.targetPointsAttribute);
+            if (!snapTo) {
+                return fail("The target points attribute '" + params.targetPointsAttribute + "' is not a point attribute.");
             }
-            const GeoIndex a = findRoot(parent, GeoIndex(i));
-            const GeoIndex b = findRoot(parent, snapsTo[i]);
-            if (a != b) {
-                parent[std::size_t(std::max(a, b))] = std::min(a, b);
+            if (!isNumeric(snapTo->storage()) || snapTo->storage() == eGeoStorageFloat32 || snapTo->storage() == eGeoStorageFloat64 || snapTo->isArray() || snapTo->tupleSize() != 1) {
+                return fail("The target points attribute '" + params.targetPointsAttribute + "' must be an integer.");
+            }
+            buildSpecifiedClusters(*snapTo, positions, snapMask, offsets, clusters, clusterPositions);
+        }
+    }
+    if (nearMode) {
+        GeoElementMask targetMask;
+        if (params.useTargetGroup) {
+            if (!geoSelectElements(targetDetail, eGeoAttribClassPoint, params.targetGroup, &targetMask, error)) {
+                return false;
+            }
+        } else if (sameGeometry) {
+            targetMask = snapMask;
+        } else if (!geoSelectElements(targetDetail, eGeoAttribClassPoint, "", &targetMask, error)) {
+            return false;
+        }
+
+        const std::vector<std::size_t> targetOffsets = sameGeometry ? offsets : geoLiveOffsets(targetDetail.pointMap());
+        const std::size_t targetCount = targetOffsets.size();
+        if (!sameGeometry) {
+            targetPositions.resize(targetCount);
+            for (std::size_t k = 0; k < targetCount; ++k) {
+                targetPositions[k] = tuple3(*targetPosition, targetOffsets[k]);
             }
         }
-        std::vector<std::size_t> size(n, 0);
-        for (std::size_t i = 0; i < n; ++i) {
-            ++size[std::size_t(findRoot(parent, GeoIndex(i)))];
+        const std::vector<std::array<double, 3>>& treePositions = sameGeometry ? positions : targetPositions;
+        isTarget.assign(targetCount, 0);
+        bool everyPointIsTarget = true;
+        for (std::size_t k = 0; k < targetCount; ++k) {
+            isTarget[k] = targetMask[targetOffsets[k]];
+            everyPointIsTarget = everyPointIsTarget && isTarget[k];
         }
-        std::vector<GeoIndex> clusterOfRoot(n, -1);
-        std::vector<std::size_t> fill;
-        for (std::size_t i = 0; i < n; ++i) {
-            const std::size_t root = std::size_t(findRoot(parent, GeoIndex(i)));
-            if (size[root] < 2) {
-                continue;
+
+        std::shared_ptr<const GeoPointTree> tree;
+        if (everyPointIsTarget && params.positionAttribute == GeoDetail::kPositionName) {
+            tree = targetDetail.pointTree();
+        } else {
+            std::vector<std::array<double, 3>> treePoints;
+            std::vector<GeoIndex> treeIndices;
+            for (std::size_t k = 0; k < targetCount; ++k) {
+                if (isTarget[k]) {
+                    treePoints.push_back(treePositions[k]);
+                    treeIndices.push_back(GeoIndex(k));
+                }
             }
-            if (clusterOfRoot[root] < 0) {
-                clusterOfRoot[root] = GeoIndex(clusters.count());
-                clusters.dest.push_back(-1);
-                clusters.start.push_back(clusters.start.back() + size[root]);
-                fill.push_back(clusters.start[clusters.start.size() - 2]);
-            }
-            clusterOf[i] = clusterOfRoot[root];
+            tree = std::make_shared<GeoPointTree>(std::span<const std::array<double, 3>>(treePoints), std::span<const GeoIndex>(treeIndices));
         }
-        clusters.members.resize(clusters.start.back());
-        for (std::size_t i = 0; i < n; ++i) {
-            const GeoIndex c = clusterOf[i];
-            if (c < 0) {
-                continue;
+
+        const GeoAttribute* radius = nullptr;
+        if (params.useRadiusAttribute) {
+            radius = input.findAttribute(eGeoAttribClassPoint, params.radiusAttribute);
+            if (!radius) {
+                return fail("The radius attribute '" + params.radiusAttribute + "' is not a point attribute.");
             }
-            clusters.members[fill[std::size_t(c)]++] = GeoIndex(i);
-            if (clusters.dest[std::size_t(c)] < 0 && isTarget[i]) {
-                clusters.dest[std::size_t(c)] = GeoIndex(i);
+            if (!isNumeric(radius->storage()) || radius->isArray()) {
+                return fail("The radius attribute '" + params.radiusAttribute + "' must be a number.");
             }
         }
-        clusters.target = clusters.dest;
-    } else {
-        std::vector<GeoIndex> clusterOfTarget(targetCount, -1);
-        std::vector<std::size_t> size;
-        for (std::size_t i = 0; i < n; ++i) {
-            const GeoIndex k = snapsTo[i];
-            if (k < 0) {
-                continue;
+
+        const GeoAttribute* match = nullptr;
+        const GeoAttribute* targetMatch = nullptr;
+        if (params.useMatchAttribute) {
+            match = input.findAttribute(eGeoAttribClassPoint, params.matchAttribute);
+            targetMatch = sameGeometry ? match : target->findAttribute(eGeoAttribClassPoint, params.matchAttribute);
+            if (!match || !targetMatch) {
+                return fail("The match attribute '" + params.matchAttribute + "' is not a point attribute" + (match ? " of the target geometry." : "."));
             }
-            GeoIndex& c = clusterOfTarget[std::size_t(k)];
-            if (c < 0) {
-                c = GeoIndex(clusters.count());
-                clusters.dest.push_back(GeoIndex(i));
-                clusters.target.push_back(k);
-                size.push_back(0);
+            const auto supported = [](const GeoAttribute& a) {
+                return !a.isArray() && (isNumeric(a.storage()) || a.storage() == eGeoStorageString);
+            };
+            if (!supported(*match) || !supported(*targetMatch)) {
+                return fail("The match attribute '" + params.matchAttribute + "' must be a number, a vector or a string.");
             }
-            ++size[std::size_t(c)];
-            clusterOf[i] = c;
+            if ((match->storage() == eGeoStorageString) != (targetMatch->storage() == eGeoStorageString) || match->tupleSize() != targetMatch->tupleSize()) {
+                return fail("The match attribute '" + params.matchAttribute + "' differs in type between the two geometries.");
+            }
         }
-        std::vector<std::size_t> fill(size.size());
-        for (std::size_t c = 0; c < size.size(); ++c) {
-            fill[c] = clusters.start.back();
-            clusters.start.push_back(clusters.start.back() + size[c]);
-        }
-        clusters.members.resize(clusters.start.back());
-        for (std::size_t i = 0; i < n; ++i) {
-            if (clusterOf[i] >= 0) {
-                clusters.members[fill[std::size_t(clusterOf[i])]++] = GeoIndex(i);
+        const auto matches = [&](std::size_t i, std::size_t k) {
+            const std::size_t a = offsets[i];
+            const std::size_t b = targetOffsets[k];
+            bool equal = true;
+            for (int c = 0; c < match->tupleSize() && equal; ++c) {
+                if (match->storage() == eGeoStorageString) {
+                    equal = match->getString(a, c) == targetMatch->getString(b, c);
+                } else {
+                    equal = std::abs(numericComponent(*match, a, c) - numericComponent(*targetMatch, b, c)) <= params.matchTolerance;
+                }
+            }
+
+            return params.matchCondition == eGeoFuseMatchEqual ? equal : !equal;
+        };
+
+        const bool closest = params.snapUsing == eGeoFuseUsingClosestTargetPoint;
+        std::vector<GeoIndex> snapsTo(n, -1);
+        geoParallelFor(n, [&](std::size_t i) {
+            if (!snapMask[offsets[i]]) {
+                return;
+            }
+            const double distance = radius ? numericComponent(*radius, offsets[i], 0) : params.snapDistance;
+            if (!(distance >= 0.)) {
+                return;
+            }
+            thread_local std::vector<GeoIndex> found;
+            tree->within(positions[i], distance, 0, found);
+            GeoIndex best = -1;
+            for (const GeoIndex k : found) {
+                if (sameGeometry && k == GeoIndex(i)) {
+                    continue;
+                }
+                if (match && !matches(i, std::size_t(k))) {
+                    continue;
+                }
+                if (closest) {
+                    best = k;
+                    break;
+                }
+                if (best < 0 || k < best) {
+                    best = k;
+                }
+            }
+            // A target point that is already the least target within reach is where others gather.
+            if (!closest && sameGeometry && best > GeoIndex(i) && isTarget[i]) {
+                best = -1;
+            }
+            snapsTo[i] = best;
+        });
+
+        std::vector<GeoIndex> clusterOf(n, -1);
+        if (sameGeometry) {
+            std::vector<GeoIndex> parent(n);
+            std::iota(parent.begin(), parent.end(), GeoIndex(0));
+            for (std::size_t i = 0; i < n; ++i) {
+                if (snapsTo[i] < 0) {
+                    continue;
+                }
+                const GeoIndex a = findRoot(parent, GeoIndex(i));
+                const GeoIndex b = findRoot(parent, snapsTo[i]);
+                if (a != b) {
+                    parent[std::size_t(std::max(a, b))] = std::min(a, b);
+                }
+            }
+            std::vector<std::size_t> size(n, 0);
+            for (std::size_t i = 0; i < n; ++i) {
+                ++size[std::size_t(findRoot(parent, GeoIndex(i)))];
+            }
+            std::vector<GeoIndex> clusterOfRoot(n, -1);
+            std::vector<std::size_t> fill;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::size_t root = std::size_t(findRoot(parent, GeoIndex(i)));
+                if (size[root] < 2) {
+                    continue;
+                }
+                if (clusterOfRoot[root] < 0) {
+                    clusterOfRoot[root] = GeoIndex(clusters.count());
+                    clusters.dest.push_back(-1);
+                    clusters.start.push_back(clusters.start.back() + size[root]);
+                    fill.push_back(clusters.start[clusters.start.size() - 2]);
+                }
+                clusterOf[i] = clusterOfRoot[root];
+            }
+            clusters.members.resize(clusters.start.back());
+            for (std::size_t i = 0; i < n; ++i) {
+                const GeoIndex c = clusterOf[i];
+                if (c < 0) {
+                    continue;
+                }
+                clusters.members[fill[std::size_t(c)]++] = GeoIndex(i);
+                if (clusters.dest[std::size_t(c)] < 0 && isTarget[i]) {
+                    clusters.dest[std::size_t(c)] = GeoIndex(i);
+                }
+            }
+            clusters.target = clusters.dest;
+        } else {
+            std::vector<GeoIndex> clusterOfTarget(targetCount, -1);
+            std::vector<std::size_t> size;
+            for (std::size_t i = 0; i < n; ++i) {
+                const GeoIndex k = snapsTo[i];
+                if (k < 0) {
+                    continue;
+                }
+                GeoIndex& c = clusterOfTarget[std::size_t(k)];
+                if (c < 0) {
+                    c = GeoIndex(clusters.count());
+                    clusters.dest.push_back(GeoIndex(i));
+                    clusters.target.push_back(k);
+                    size.push_back(0);
+                }
+                ++size[std::size_t(c)];
+                clusterOf[i] = c;
+            }
+            std::vector<std::size_t> fill(size.size());
+            for (std::size_t c = 0; c < size.size(); ++c) {
+                fill[c] = clusters.start.back();
+                clusters.start.push_back(clusters.start.back() + size[c]);
+            }
+            clusters.members.resize(clusters.start.back());
+            for (std::size_t i = 0; i < n; ++i) {
+                if (clusterOf[i] >= 0) {
+                    clusters.members[fill[std::size_t(clusterOf[i])]++] = GeoIndex(i);
+                }
             }
         }
     }
     const std::size_t clusterCount = clusters.count();
 
-    if (sameGeometry) {
+    if (!nearMode) {
+        if (clusterCount > 0) {
+            GeoAttribute& out = params.positionAttribute == GeoDetail::kPositionName ? builder.positionForWriting()
+                                                                                     : *builder.attributeForWriting(eGeoAttribClassPoint, params.positionAttribute);
+            for (std::size_t c = 0; c < clusterCount; ++c) {
+                for (const GeoIndex m : clusters.of(c)) {
+                    setTuple3(out, offsets[std::size_t(m)], clusterPositions[c]);
+                }
+            }
+        }
+    } else if (sameGeometry) {
         const GeoReduceMethodEnum method = outputMethod(std::clamp(params.outputPositions, 0, kGeoFuseOutputPositionCount - 1));
         const GeoAttribute* weight = nullptr;
         if (geoReduceUsesWeights(method)) {
@@ -566,6 +934,13 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
                 setTuple3(out, offsets[std::size_t(m)], value);
             }
         }
+    }
+
+    if (clusterCount > 0 && !snapAttributes(builder, input, offsets, clusters, params, error, warnings)) {
+        return false;
+    }
+    if (clusterCount > 0) {
+        snapGroups(builder, input, offsets, clusters, params);
     }
 
     if (params.fuseSnappedPoints && clusterCount > 0) {
@@ -1165,6 +1540,30 @@ GeoFuse::readParams(double time,
     p.snappedPointsGroup = valueAt<std::string>(_snappedGroup, p.snappedPointsGroup, time, view);
     p.useSnappedDestinationAttribute = valueAt<bool>(_useSnappedDestination, p.useSnappedDestinationAttribute, time, view);
     p.snappedDestinationAttribute = valueAt<std::string>(_snappedDestination, p.snappedDestinationAttribute, time, view);
+
+    for (int block = 1; block <= _attributesToSnap.getBlockCount(); ++block) {
+        GeoFuseAttributeSnap e;
+        if (const KnobChoicePtr k = _attributesToSnap.getKnob<KnobChoice>(block, kGeoFuseParamAttributeSnapOutputValues)) {
+            e.outputValues = std::clamp(k->getValueAtTime(time, 0, view), 0, kGeoFuseOutputValueCount - 1);
+        }
+        if (const KnobStringPtr k = _attributesToSnap.getKnob<KnobString>(block, kGeoFuseParamAttributeSnapPointAttributes)) {
+            e.pointAttributes = k->getValueAtTime(time, 0, view);
+        }
+        if (const KnobStringPtr k = _attributesToSnap.getKnob<KnobString>(block, kGeoFuseParamAttributeSnapWeightAttribute)) {
+            e.weightAttribute = k->getValueAtTime(time, 0, view);
+        }
+        p.attributesToSnap.push_back(std::move(e));
+    }
+    for (int block = 1; block <= _groupsToSnap.getBlockCount(); ++block) {
+        GeoFuseGroupSnap e;
+        if (const KnobChoicePtr k = _groupsToSnap.getKnob<KnobChoice>(block, kGeoFuseParamGroupSnapPropagation)) {
+            e.propagation = (GeoFuseGroupPropagationEnum)std::clamp(k->getValueAtTime(time, 0, view), 0, (int)eGeoFuseGroupMostCommon);
+        }
+        if (const KnobStringPtr k = _groupsToSnap.getKnob<KnobString>(block, kGeoFuseParamGroupSnapPointGroupNames)) {
+            e.pointGroupNames = k->getValueAtTime(time, 0, view);
+        }
+        p.groupsToSnap.push_back(std::move(e));
+    }
 
     return p;
 }

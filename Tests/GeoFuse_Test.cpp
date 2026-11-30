@@ -318,18 +318,226 @@ TEST(GeoFuse, KeepFusedPointsLeavesThemUnused)
     }
 }
 
-TEST(GeoFuse, GridAndSpecifiedModesAreErrors)
+TEST(GeoFuse, GridSpacingSnapsToMultiples)
 {
-    GeoDetail detail = pointsAndPolygons({ { 0., 0., 0. } }, {});
+    GeoDetail detail = pointsAndPolygons({ { 0.12, 0.01, 0. }, { 0.27, 0., 0. }, { 0.74, 0., 0. }, { 1.31, 0., 0. } }, {});
     GeoFuseParams params;
-    std::string error;
     params.snapTo = eGeoFuseSnapToGrid;
-    EXPECT_FALSE(fuse(detail, params, nullptr, &error));
-    EXPECT_FALSE(error.empty());
+    params.gridSpacing = { 0.5, 0.5, 0.5 };
+    params.gridTolerance = 100.;
+    ASSERT_TRUE(fuse(detail, params));
+    ASSERT_EQ(detail.pointCount(), 3);
+    EXPECT_EQ(positionOf(detail, 0), (Vec3 { 0., 0., 0. }));
+    EXPECT_EQ(positionOf(detail, 1), (Vec3 { 0.5, 0., 0. }));
+    EXPECT_EQ(positionOf(detail, 2), (Vec3 { 1.5, 0., 0. }));
+}
+
+TEST(GeoFuse, GridOffsetMovesTheLines)
+{
+    GeoDetail detail = pointsAndPolygons({ { 0.3, 0., 0. } }, {});
+    GeoFuseParams params;
+    params.snapTo = eGeoFuseSnapToGrid;
+    params.gridSpacing = { 0.5, 0.5, 0.5 };
+    params.gridOffset = { 0.25, 0., 0. };
+    params.gridTolerance = 100.;
+    ASSERT_TRUE(fuse(detail, params));
+    EXPECT_EQ(positionOf(detail, 0)[0], 0.25);
+}
+
+TEST(GeoFuse, GridLinesSpanTheBoundingBox)
+{
+    GeoDetail lines = pointsAndPolygons({ { 0., 0., 0. }, { 1., 1., 1. }, { 0.3, 0.3, 0.3 } }, {});
+    GeoDetail power = lines;
+    GeoFuseParams params;
+    params.snapTo = eGeoFuseSnapToGrid;
+    params.gridTolerance = 100.;
+
+    params.gridType = eGeoFuseGridLines;
+    params.gridLines = { 3, 3, 3 };
+    ASSERT_TRUE(fuse(lines, params));
+    ASSERT_EQ(lines.pointCount(), 3);
+    EXPECT_EQ(positionOf(lines, 2), (Vec3 { 0.5, 0.5, 0.5 }));
+
+    params.gridType = eGeoFuseGridPowerOf2Lines;
+    params.gridPower2 = { 2, 2, 2 };
+    ASSERT_TRUE(fuse(power, params));
+    ASSERT_EQ(power.pointCount(), 3);
+    for (std::size_t a = 0; a < 3; ++a) {
+        EXPECT_NEAR(positionOf(power, 2)[a], 1. / 3., 1e-6);
+    }
+}
+
+TEST(GeoFuse, GridRoundingDownAndUp)
+{
+    const std::vector<Vec3> points = { { 0.8, 0., 0. }, { -0.2, 0., 0. } };
+    GeoFuseParams params;
+    params.snapTo = eGeoFuseSnapToGrid;
+    params.gridSpacing = { 0.5, 0.5, 0.5 };
+    params.gridTolerance = 100.;
+
+    GeoDetail down = pointsAndPolygons(points, {});
+    params.gridRounding = eGeoFuseGridRoundDown;
+    ASSERT_TRUE(fuse(down, params));
+    EXPECT_EQ(positionOf(down, 0)[0], 0.5);
+    EXPECT_EQ(positionOf(down, 1)[0], -0.5);
+
+    GeoDetail up = pointsAndPolygons(points, {});
+    params.gridRounding = eGeoFuseGridRoundUp;
+    ASSERT_TRUE(fuse(up, params));
+    EXPECT_EQ(positionOf(up, 0)[0], 1.);
+    EXPECT_EQ(positionOf(up, 1)[0], 0.);
+
+    GeoDetail nearest = pointsAndPolygons(points, {});
+    params.gridRounding = eGeoFuseGridRoundNearest;
+    ASSERT_TRUE(fuse(nearest, params));
+    EXPECT_EQ(positionOf(nearest, 0)[0], 1.);
+    EXPECT_EQ(positionOf(nearest, 1)[0], 0.);
+}
+
+TEST(GeoFuse, GridToleranceLeavesFarPointsAlone)
+{
+    GeoDetail detail = pointsAndPolygons({ { 0.02, 0., 0. }, { 0.4, 0., 0. } }, {});
+    GeoFuseParams params;
+    params.snapTo = eGeoFuseSnapToGrid;
+    params.gridSpacing = { 0.5, 0.5, 0.5 };
+    params.gridTolerance = 10.;
+    ASSERT_TRUE(fuse(detail, params));
+    ASSERT_EQ(detail.pointCount(), 2);
+    EXPECT_EQ(positionOf(detail, 0)[0], 0.);
+    EXPECT_NEAR(positionOf(detail, 1)[0], 0.4, 1e-6);
+}
+
+TEST(GeoFuse, SpecifiedPointsFollowTheAttribute)
+{
+    GeoDetail detail = pointsAndPolygons({ { 0., 0., 0. }, { 1., 0., 0. }, { 2., 0., 0. }, { 3., 0., 0. } }, {});
+    {
+        GeoDetailBuilder builder(detail);
+        GeoAttributeDesc desc;
+        desc.name = "snap_to";
+        desc.storage = eGeoStorageInt32;
+        GeoAttribute& a = builder.addAttribute(eGeoAttribClassPoint, desc);
+        const std::vector<std::size_t> offsets = geoLiveOffsets(builder.detail().pointMap());
+        const std::int32_t values[] = { -1, 0, 1, 99 };
+        for (std::size_t i = 0; i < 4; ++i) {
+            a.set<std::int32_t>(offsets[i], values[i]);
+        }
+        detail = builder.finish();
+    }
+
+    GeoFuseParams params;
     params.snapTo = eGeoFuseSnapToSpecifiedPoints;
-    error.clear();
-    EXPECT_FALSE(fuse(detail, params, nullptr, &error));
+    params.fuseSnappedPoints = false;
+    GeoDetail moved = detail;
+    ASSERT_TRUE(fuse(moved, params));
+    EXPECT_EQ(positionOf(moved, 1), (Vec3 { 0., 0., 0. }));
+    EXPECT_EQ(positionOf(moved, 2), (Vec3 { 0., 0., 0. }));
+    EXPECT_EQ(positionOf(moved, 3), (Vec3 { 3., 0., 0. }));
+
+    params.fuseSnappedPoints = true;
+    GeoDetail fused = detail;
+    ASSERT_TRUE(fuse(fused, params));
+    ASSERT_EQ(fused.pointCount(), 2);
+    EXPECT_EQ(positionOf(fused, 1), (Vec3 { 3., 0., 0. }));
+
+    params.targetPointsAttribute = "missing";
+    std::string error;
+    GeoDetail unchanged = detail;
+    EXPECT_FALSE(fuse(unchanged, params, nullptr, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST(GeoFuse, AttributesToSnapAverageAndConcatenate)
+{
+    GeoDetail detail = pointsAndPolygons({ { 0., 0., 0. }, { 0., 0., 0. }, { 5., 0., 0. } }, {});
+    {
+        GeoDetailBuilder builder(detail);
+        GeoAttributeDesc cdDesc;
+        cdDesc.name = "Cd";
+        cdDesc.storage = eGeoStorageFloat32;
+        cdDesc.tupleSize = 3;
+        GeoAttribute& cd = builder.addAttribute(eGeoAttribClassPoint, cdDesc);
+        GeoAttributeDesc tagDesc;
+        tagDesc.name = "tag";
+        tagDesc.storage = eGeoStorageFloat32;
+        GeoAttribute& tag = builder.addAttribute(eGeoAttribClassPoint, tagDesc);
+        const std::vector<std::size_t> offsets = geoLiveOffsets(builder.detail().pointMap());
+        cd.set<float>(offsets[0], 1.f, 0);
+        cd.set<float>(offsets[1], 1.f, 1);
+        cd.set<float>(offsets[2], 0.25f, 2);
+        for (std::size_t i = 0; i < 3; ++i) {
+            tag.set<float>(offsets[i], float(i + 1));
+        }
+        detail = builder.finish();
+    }
+
+    GeoFuseParams params;
+    GeoFuseAttributeSnap average;
+    average.pointAttributes = "Cd";
+    params.attributesToSnap.push_back(average);
+    GeoFuseAttributeSnap concatenate;
+    concatenate.outputValues = 14;
+    concatenate.pointAttributes = "tag";
+    params.attributesToSnap.push_back(concatenate);
+    ASSERT_TRUE(fuse(detail, params));
+    ASSERT_EQ(detail.pointCount(), 2);
+
+    const std::vector<std::size_t> offsets = geoLiveOffsets(detail.pointMap());
+    const GeoAttribute* cd = detail.findAttribute(eGeoAttribClassPoint, "Cd");
+    ASSERT_TRUE(cd != nullptr);
+    EXPECT_EQ(cd->get<float>(offsets[0], 0), 0.5f);
+    EXPECT_EQ(cd->get<float>(offsets[0], 1), 0.5f);
+    EXPECT_EQ(cd->get<float>(offsets[0], 2), 0.f);
+    EXPECT_EQ(cd->get<float>(offsets[1], 2), 0.25f);
+
+    const GeoAttribute* tag = detail.findAttribute(eGeoAttribClassPoint, "tag");
+    ASSERT_TRUE(tag != nullptr);
+    EXPECT_TRUE(tag->isArray());
+    std::vector<float> values;
+    tag->getArray<float>(offsets[0], values);
+    ASSERT_EQ(values.size(), std::size_t(2));
+    EXPECT_EQ(values[0], 1.f);
+    EXPECT_EQ(values[1], 2.f);
+    tag->getArray<float>(offsets[1], values);
+    ASSERT_EQ(values.size(), std::size_t(1));
+    EXPECT_EQ(values[0], 3.f);
+}
+
+TEST(GeoFuse, GroupPropagationIntersectDiffersFromUnion)
+{
+    GeoDetail detail = pointsAndPolygons({ { 0., 0., 0. }, { 0., 0., 0. }, { 5., 0., 0. } }, {});
+    {
+        GeoDetailBuilder builder(detail);
+        const std::vector<std::size_t> offsets = geoLiveOffsets(builder.detail().pointMap());
+        GeoElementGroup& g = builder.addGroup(eGeoAttribClassPoint, "g");
+        g.add(GeoOffset(offsets[1]));
+        detail = builder.finish();
+    }
+
+    const struct {
+        GeoFuseGroupPropagationEnum propagation;
+        bool expected;
+    } cases[] = {
+        { eGeoFuseGroupUnion, true },
+        { eGeoFuseGroupLeastPointNumber, false },
+        { eGeoFuseGroupGreatestPointNumber, true },
+        { eGeoFuseGroupIntersect, false },
+        { eGeoFuseGroupMostCommon, true },
+    };
+    for (const auto& c : cases) {
+        GeoFuseParams params;
+        GeoFuseGroupSnap entry;
+        entry.propagation = c.propagation;
+        entry.pointGroupNames = "g";
+        params.groupsToSnap.push_back(entry);
+        GeoDetail result = detail;
+        ASSERT_TRUE(fuse(result, params));
+        ASSERT_EQ(result.pointCount(), 2);
+        const GeoElementGroup* group = result.findGroup(eGeoAttribClassPoint, "g");
+        ASSERT_TRUE(group != nullptr);
+        const std::vector<std::size_t> offsets = geoLiveOffsets(result.pointMap());
+        EXPECT_EQ(group->contains(GeoOffset(offsets[0])), c.expected) << int(c.propagation);
+        EXPECT_FALSE(group->contains(GeoOffset(offsets[1])));
+    }
 }
 
 TEST(GeoFuse, MillionPointCloudIsThreadCountIndependent)

@@ -117,6 +117,28 @@ enum GeoFuseGridRoundingEnum {
     eGeoFuseGridRoundUp,
 };
 
+enum GeoFuseGroupPropagationEnum {
+    eGeoFuseGroupUnion = 0,
+    eGeoFuseGroupLeastPointNumber,
+    eGeoFuseGroupGreatestPointNumber,
+    eGeoFuseGroupIntersect,
+    eGeoFuseGroupMostCommon,
+};
+
+/** @brief One Attributes to Snap entry. */
+struct GeoFuseAttributeSnap {
+    // An Output Values choice index, see GeoFuse::outputMethod().
+    int outputValues = 0;
+    std::string pointAttributes;
+    std::string weightAttribute = "weight";
+};
+
+/** @brief One Groups to Snap entry. */
+struct GeoFuseGroupSnap {
+    GeoFuseGroupPropagationEnum propagation = eGeoFuseGroupUnion;
+    std::string pointGroupNames;
+};
+
 /** @brief Output Positions offers the first 14 choices; Attributes to Snap offers all 16. */
 inline constexpr int kGeoFuseOutputPositionCount = 14;
 inline constexpr int kGeoFuseOutputValueCount = 16;
@@ -163,6 +185,9 @@ struct GeoFuseParams {
     std::string snappedPointsGroup = "snapped_points";
     bool useSnappedDestinationAttribute = false;
     std::string snappedDestinationAttribute = "snapped_to";
+
+    std::vector<GeoFuseAttributeSnap> attributesToSnap;
+    std::vector<GeoFuseGroupSnap> groupsToSnap;
 };
 
 /**
@@ -175,6 +200,11 @@ struct GeoFuseParams {
  * members' positions in point-number order, and every member that moves takes it; target points
  * outside the Group move only with Modify Target. Fusing rewires every vertex of a cluster to its
  * lowest-numbered target point.
+ *
+ * Grid snaps each point of the Group to a grid position and gathers the points sharing one;
+ * Specified Points gathers each point with the point its Target Points Attribute names, following
+ * chains of such points to their end. Both ignore a target geometry. Attributes to Snap and
+ * Groups to Snap combine the attribute values and group memberships of each gathered set.
  *
  * With a target geometry each snap point snaps to one target point and takes its position;
  * points snapping to the same target point fuse into the lowest-numbered of them.

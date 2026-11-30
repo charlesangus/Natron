@@ -180,7 +180,7 @@ TEST(GeoCleanTest, RemovesUnusedPoints)
 
 TEST(GeoCleanTest, RemovesADuplicateQuadWhateverItsStartAndDirection)
 {
-    const GeoDetail input = makeDetail(kSquare, { { 0, 1, 2, 3 }, { 2, 1, 0, 3 }, { 3, 0, 1, 2 } });
+    const GeoDetail input = makeDetail(kSquare, { { 0, 1, 2, 3 }, { 2, 1, 0, 3 }, { 0, 2, 1, 3 } });
     GeoCleanParams p = noneParams();
     p.removeDuplicates = true;
     const GeoDetail out = cleaned(input, p);

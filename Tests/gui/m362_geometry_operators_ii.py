@@ -32,6 +32,7 @@ TYPE_FLOAT = 0
 TYPE_DICTIONARY = 7
 SHAPE_CUBE = 2
 SHAPE_SPHERE = 3
+BALL_RADIUS = 0.6
 OPERATION_SUBTRACT = 2
 SUBTRACT_A_MINUS_B = 0
 EXTRUDE_DISTANCE = 0.5
@@ -59,6 +60,7 @@ try:
 
     ball = make("GeoPrimitive")
     ball.getParam("type").setValue(SHAPE_SPHERE)
+    ball.getParam("sphereRadius").setValue(BALL_RADIUS)
 
     boolean = make("GeoBoolean")
     boolean.getParam("operation").setValue(OPERATION_SUBTRACT)
@@ -131,6 +133,9 @@ try:
             _found[name] = c
         return _found[name]
 
+    def shown_node():
+        return str(panel().property("natronGeometrySpreadsheetNode") or "")
+
     def panel_state(name):
         return panel().property("natronGeometrySpreadsheet" + name)
 
@@ -201,14 +206,33 @@ try:
         """Views node, waits for the spreadsheet to list its geometry, and checks it cooked cleanly."""
         section(plugin)
         view_node(node)
-        ok = yield ("until", lambda: settled() and class_count("Points") is not None, POLL_TIMEOUT_S)
+        child(QToolButton, SPREADSHEET + "Points").click()
+        name = node.getScriptName()
+        ok = yield ("until", lambda: shown_node() == name and settled() and class_count("Points") is not None, POLL_TIMEOUT_S)
         check(ok, "the %s output is listed (message %r)" % (plugin, message().text() if message() else None))
         check(problem(node) == "", "the %s cooks without an error (got %r)" % (plugin, problem(node)))
         shot(shot_name)
 
     def steps():
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
-        check(ok, "the viewer is up")
+        require(ok, "the viewer is up")
+        view_node(cube)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the scene view shows the cube (%r)" % (view().property("natronSceneError") if view() else None,))
+        require(panel() is not None, "the Geometry Spreadsheet panel exists")
+
+        home = view()
+        while home is not None and home.metaObject().className().split("::")[-1] != "TabWidget":
+            home = home.parentWidget()
+        require(home is not None, "the scene view is in a pane")
+        split = app.getTabWidget(home.objectName()).splitHorizontally()
+        require(split is not None, "split the viewer's pane")
+        require(app.moveTab("geometrySpreadsheet", split), "move the Geometry Spreadsheet panel beside the viewer")
+        split = None
+        ok = yield ("until", lambda: panel().isVisible(), POLL_TIMEOUT_S)
+        require(ok, "the panel shows")
+        require(table() is not None, "the panel has its table")
+        app.getViewer(viewer.getScriptName()).seek(1)
 
         yield from cooked(cube, "GeoPrimitive", "m362-GeoPrimitive.png")
         cube_prims = class_count("Primitives")

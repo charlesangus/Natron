@@ -439,12 +439,19 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
     }
 
+    Qt::KeyboardModifiers modifiers = e->modifiers();
+    Qt::Key key = (Qt::Key)e->key();
+
+    // Escape first cancels a gesture; only an idle one clears the comparison, which a locked
+    // group's graph shows too.
+    if ((key == Qt::Key_Escape) && (_imp->_evtState == eEventStateNone) && getGui() && getGui()->getGraphComparison()) {
+        getGui()->clearGraphComparison();
+    }
+
     if (!groupEdited) {
         return;
     }
 
-    Qt::KeyboardModifiers modifiers = e->modifiers();
-    Qt::Key key = (Qt::Key)e->key();
     // Shift or Alt can turn a digit into another symbol, depending on the keyboard layout.
     const Qt::Key digitKey = (Qt::Key)Gui::handleNativeKeys(e->key(), e->nativeScanCode(), e->nativeVirtualKey());
     int viewerInput = -1;
@@ -486,6 +493,14 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         createLinkedNodes();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphUnlinkNode, modifiers, key)) {
         unlinkSelectedNodes();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNextMergeConflict, modifiers, key)) {
+        goToNextMergeConflict();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousMergeConflict, modifiers, key)) {
+        goToPreviousMergeConflict();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNextComparisonChange, modifiers, key)) {
+        goToNextComparisonChange();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousComparisonChange, modifiers, key)) {
+        goToPreviousComparisonChange();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFrameNodes, modifiers, key)) {
         centerOnAllNodes();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSwitchInputs, modifiers, key)) {

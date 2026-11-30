@@ -203,6 +203,7 @@ public:
         QString path;
         bool allowMismatch = false;
         std::shared_ptr<const Serialization::ProjectSerialization> source;
+        std::shared_ptr<const Serialization::ProjectSerialization> baseline;
     };
     std::optional<PendingTemplateUpdate> pendingTemplateUpdate;
     QPointer<QDialog> templateUpdateReportDialog;

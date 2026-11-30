@@ -40,6 +40,7 @@ BLUR = "Blur"
 SIZE = "size"
 V2_SIZE = 4.0
 ARTIST_SIZE = 2.0
+PREVIEW_PICK_SIZE = 3.0
 TEMPLATE_ACTIONS = ("actionGraphUpdateToLatest", "actionGraphUpdateFromFile", "actionGraphCompareWithTemplateBase",
                     "actionGraphAddToTemplate", "actionGraphRemoveFromTemplate")
 
@@ -443,6 +444,9 @@ try:
         check(snapshot() == before, "the preview changes nothing")
         check(app.getDiffGhostCount() == 1, "the preview draws Blur3, which the update adds, as a ghost (%d)" % app.getDiffGhostCount())
         check(app.getDiffTint(app.getNode("Blur1")) == "changed", "the preview marks Blur1 as changed (%r)" % app.getDiffTint(app.getNode("Blur1")))
+        app.getNode("Blur2").getParam(SIZE).set(PREVIEW_PICK_SIZE, PREVIEW_PICK_SIZE)
+        yield ("sleep", SETTLE_MS)
+        check(app.hasPendingTemplateUpdate(), "editing the graph keeps the update pending")
         button = apply_update_button()
         require(button is not None, "the merge bar shows Apply Update")
         button.click()
@@ -462,7 +466,7 @@ try:
         added = lines.index("Nodes added:") if "Nodes added:" in lines else -1
         check(added >= 0 and lines[added + 1].startswith("  Blur3 ("), "the report lists Blur3 as added (%r)" % report)
         check(any(line.startswith("  Blur1.size: ") for line in lines), "the report lists Blur1's size change (%r)" % report)
-        check(not any(line.startswith("  Blur2.size: ") for line in lines), "the report does not list the artist's Blur2 size (%r)" % report)
+        check(any(line.startswith("  Blur2.size: ") for line in lines), "the report lists the size picked during the preview, measured from before the preview (%r)" % report)
         check("Connections changed:" in lines and "Knobs changed:" in lines, "the report has knob and connection sections (%r)" % report)
         check("Conflicts raised: 0" in report, "the report says no conflict was raised (%r)" % report)
         check(os.path.normpath(app.getTemplateUpdateReportPath()) == os.path.normpath(report_path),
@@ -471,7 +475,7 @@ try:
         check("Blur3" in written and "Conflicts raised: 0" in written, "the report file holds the report (%r)" % written)
         close_report()
         check(size_of(app.getNode("Blur1")) == (V2_SIZE, V2_SIZE), "the update takes version 2's Blur1 size (%r)" % (size_of(app.getNode("Blur1")),))
-        check(size_of(app.getNode("Blur2")) == (ARTIST_SIZE, ARTIST_SIZE), "the update keeps the artist's Blur2 size (%r)" % (size_of(app.getNode("Blur2")),))
+        check(size_of(app.getNode("Blur2")) == (PREVIEW_PICK_SIZE, PREVIEW_PICK_SIZE), "the update keeps the Blur2 size picked during the preview (%r)" % (size_of(app.getNode("Blur2")),))
         check(source_of(app.getNode("Blur3")) == "Blur2", "Blur3 is fed by Blur2 (%r)" % source_of(app.getNode("Blur3")))
         check(conflict_rows() == 0, "the clean update raises no conflict (%d)" % conflict_rows())
         check(not any(app.isMergeConflictBadgeShown(app.getNode(n)) for n in ("Blur1", "Blur2", "Blur3")), "no node carries a conflict badge")

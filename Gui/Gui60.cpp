@@ -288,6 +288,8 @@ Gui::previewTemplateUpdate(const std::string& templateKey,
 {
     const QString title = tr("Update from Template");
     const ProjectPtr project = getApp()->getProject();
+    const std::shared_ptr<Serialization::ProjectSerialization> baseline = std::make_shared<Serialization::ProjectSerialization>();
+    project->toSerialization(baseline.get());
     const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project, templateKey, path, allowMismatch);
     const QString name = updateTargetName(project, templateKey, path);
     if (error) {
@@ -295,7 +297,7 @@ Gui::previewTemplateUpdate(const std::string& templateKey,
     }
     switch (preview.status) {
     case ProjectMerge::UpdateStatus::eUpdated:
-        _imp->pendingTemplateUpdate = GuiPrivate::PendingTemplateUpdate { templateKey, path, allowMismatch, preview.summary.source };
+        _imp->pendingTemplateUpdate = GuiPrivate::PendingTemplateUpdate { templateKey, path, allowMismatch, preview.summary.source, baseline };
         setGraphComparison(preview.summary, tr("the update to %1").arg(name));
         if (preview.conflicts.empty()) {
             getApp()->showStatusMessage(tr("Review the update to %1, then Apply Update").arg(name));
@@ -369,8 +371,13 @@ Gui::applyTemplateUpdate()
     const QString title = tr("Update from Template");
     const ProjectPtr project = getApp()->getProject();
     const QString name = updateTargetName(project, pending.templateKey, pending.path);
+    // Picks taken while previewing already changed the graph, so the report is measured from the graph as it was when the preview began.
     Serialization::ProjectSerialization before;
-    project->toSerialization(&before);
+    if (pending.baseline) {
+        before = *pending.baseline;
+    } else {
+        project->toSerialization(&before);
+    }
     clearGraphComparison();
 
     const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch);

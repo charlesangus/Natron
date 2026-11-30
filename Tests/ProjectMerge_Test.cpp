@@ -1720,6 +1720,32 @@ TEST_F(ProjectMergeTest, APreviewShowsWhatTheUpdateChangesWithoutChangingTheGrap
     EXPECT_EQ(ProjectMerge::previewUpdate(project(), "no_such_key", v2).status, ProjectMerge::UpdateStatus::eError);
 }
 
+TEST_F(ProjectMergeTest, AReportMeasuredFromBeforeThePreviewIncludesEditsMadeDuringIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveTemplateVersions(dir, &v1, &v2);
+    importShot(v1);
+    const Serialization::TemplateImportSerialization imported = project()->getTemplateImports().front();
+    Serialization::ProjectSerialization baseline;
+    project()->toSerialization(&baseline);
+
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), imported.key, v2);
+    ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+    NodePtr artist = nodeNamed("Artist");
+    ASSERT_NE(artist, nullptr);
+    ASSERT_NE(blurSize(artist)->getValue(0), 7.);
+    setSize(artist, 7.);
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), imported.key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    const QString report = ProjectMerge::changeReport(ProjectMerge::compare(project(), baseline));
+    EXPECT_TRUE(report.contains(QString::fromUtf8("  Artist.%1: ").arg(QString::fromUtf8(kBlurParamSize)))) << report.toStdString();
+    EXPECT_TRUE(report.contains(QString::fromUtf8("  Blur1.%1: ").arg(QString::fromUtf8(kBlurParamSize)))) << report.toStdString();
+}
+
 TEST_F(ProjectMergeTest, AChangeReportListsNodesKnobsAndConnections)
 {
     const ProjectMerge::ChangeSummary nothing;

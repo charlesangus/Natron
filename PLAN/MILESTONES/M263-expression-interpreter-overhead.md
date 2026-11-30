@@ -44,13 +44,13 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 
 ## Phase 263.2: Sibling names (do the path M266 chose; strike the other with its reason)
 
-- [ ] M263.P2.T1 — Add a group-owned native name resolver with a generation counter
+- [ ] ~~M263.P2.T1 — Add a group-owned native name resolver with a generation counter~~ — struck: M266: uncached shim 4.4× slower than referenced-names at N=5000; the native resolver waits for M265 - Native Expression Evaluator
   - files: Engine/NodeGroup.h, Engine/NodeGroup.cpp, Tests/NodeCollectionResolver_Test.cpp
   - approach: Shim path only. Add `NodeCollection::resolveScriptName(const std::string&)` returning the activated, non-multi-instance sibling with that script name (an O(1) hash lookup kept alongside the node list), and a `getNodeSetGeneration()` that every add, remove, activate, deactivate and rename increments. It reads the live graph; it keeps no per-expression state.
   - verify: gtest in Tests/NodeCollectionResolver_Test.cpp: add, remove, rename and deactivate each change what the resolver returns and bump the generation; a multi-instance child is not returned.
   - size: M
 
-- [ ] M263.P2.T2 — Use the resolver as the expression functions' namespace and drop the per-sibling prelude
+- [ ] ~~M263.P2.T2 — Use the resolver as the expression functions' namespace and drop the per-sibling prelude~~ — struck: M266: uncached shim 4.4× slower than referenced-names at N=5000; the native resolver waits for M265 - Native Expression Evaluator
   - files: Engine/Knob.cpp, Engine/Knob.h, Engine/NodeGroup.cpp
   - approach: Shim path only. Define the namespace type in Python (a `dict` subclass whose `__missing__` calls the owning collection's `resolveScriptName`, then falls through to `__main__`'s dict) and keep one instance per collection. Cache each resolved node wrapper in it and clear that cache when `getNodeSetGeneration()` moves. Create each expression function with that namespace as its globals; remove the per-sibling lines from `declarePythonVariables` (Engine/Knob.cpp:2850-2866) and keep `app`, `thisGroup`, `thisNode`, `thisParam`, `random`, `randomInt`, `curve` and `dimension`. The listener pass `parseListenersFromExpression` evaluates against the same namespace and must register the same dependencies. Keep the keyword check at definition time.
   - verify: gtest in Tests/KnobExpressionSiblings_Test.cpp: a bare sibling reference evaluates; renaming the sibling makes the old name raise the same error text as before and the new one work; a sibling added after the expression was set resolves; deleting an unreferenced sibling leaves the expression valid; a helper defined in `__main__` is visible; listeners match the previous registration.
@@ -58,8 +58,8 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 
 - [ ] M263.P2.T3 — Emit the sibling line only for identifiers the expression uses
   - files: Engine/Knob.cpp, Tests/KnobExpressionSiblings_Test.cpp
-  - approach: Fallback path only (used when M266 - Expression Namespace Spike chose referenced-names-only). In `declarePythonVariables` extract the identifiers of the expression with `pythonCodeMask` (Engine/Knob.cpp:2584-2629) and emit the existing `if hasattr(...)` assignment only for those equal to a sibling's script name, looked up in a hash set built once per call. The parse for dependencies uses the same expression text.
-  - verify: the gtest cases of M263.P2.T2 pass (the namespace-specific ones adapted); an expression referencing one of 1000 siblings emits one sibling line.
+  - approach: M266 - Expression Namespace Spike chose this path. In `declarePythonVariables` extract the identifiers of the expression with `pythonCodeMask` (Engine/Knob.cpp:2584-2629) and emit the existing `if hasattr(...)` assignment only for those equal to a sibling's script name, looked up in a hash set built once per call. The parse for dependencies uses the same expression text.
+  - verify: gtest in Tests/KnobExpressionSiblings_Test.cpp: a bare sibling reference evaluates; renaming the sibling makes the old name raise the same error text as before and the new one work; deleting an unreferenced sibling leaves the expression valid (#1453); a helper defined in `__main__` is visible; listeners match the previous registration; an expression referencing one of 1000 siblings emits one sibling line.
   - size: M
 
 ## Phase 263.3: One GIL per batch (measure first)
@@ -92,3 +92,4 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 - 2026-10-27 — Shim gated on a spike (user): the namespace shim over a group-owned native resolver is preferred; M266 - Expression Namespace Spike measures it against referenced-names-only on the embedded interpreter, and M263's Phase 263.2 implements the winner. Micro-test on Python 3.11.2: shim about 1120 ns vs 284 ns plain per evaluation with 4 global names (the non-exact-dict cost, about 200 ns per lookup), current prelude 0.59 µs at N=10, 6.4 µs at N=100, 118 µs at N=1000.
 - 2026-10-27 — GIL batching is measured and droppable (user): PyGILState_Ensure nests and is cheap uncontended, so P3.T2 only ships if P3.T1 shows GIL handoff is a real share on a many-core host.
 - 2026-10-27 — Gate (user): at least 5x lower cold per-evaluation time at `exprchain` N=5000 and a N=5000 to N=100 ratio under 3.
+- 2026-11-30 — Referenced-names-only (M266 result, inbox): M266 - Expression Namespace Spike measured the uncached shim at 1655 ns vs 375 ns per evaluation at N=5000, all six semantics checks passing for every form, so P2.T3 ships and P2.T1/P2.T2 are struck. The cached shim was within ~130 ns at N=5000, should the user want the rule revisited.

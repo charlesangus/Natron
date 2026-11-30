@@ -1046,3 +1046,9 @@ New milestone, **MikkTSpace Normal Map Decoding**: Natron's renderer decodes tan
 - from: bosley-executor (Codex review r1 on PR #417, deferred)
 
 A UsdPreviewSurface whose `ior` input is connected (e.g. primvar-driven) is still handled wrongly by both pinned delegates: the Cycles fork decides whether to build its refracting graph from the parameter's fallback value rather than the connected value, and hdMoonray skips IOR relationships entirely, so a connected ior of 1 can keep the refractive path or default IOR instead of becoming plain transparency. Needs fork changes in Cycles and openmoonray/hdMoonray plus a refraction test with a connected ior. New small milestone under E9, after M650 - Delegate Preview Surface Refraction.
+
+### 2026-11-30 — change-request — M263 Phase 263.2: keep referenced-names-only, strike the shim tasks
+- refs: M263, M266
+- from: bosley-executor
+
+M266 - Expression Namespace Spike chose **referenced-names-only** by its rule (uncached shim 1655 ns vs 375 ns per evaluation at N=5000; all six semantics checks pass for every form; table in M266's Decisions). Apply to M263 - Expression Interpreter Overhead: keep M263.P2.T3 (emit the sibling line only for identifiers the expression uses); strike M263.P2.T1 and M263.P2.T2 (native resolver as namespace) with the reason "M266: uncached shim 4.4× slower than referenced-names at N=5000; the native resolver waits for M265 - Native Expression Evaluator". Note the cached shim was within ~130 ns at N=5000, in case the user wants the rule revisited.

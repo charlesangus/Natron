@@ -620,6 +620,27 @@ GeoDetailBuilder::validate() const
     if (!(p.desc() == GeoDetail::positionDesc(_detail._pointPrecision64))) {
         throw std::logic_error("GeoDetailBuilder: P lost its required description");
     }
+    validateBezierCurves();
+}
+
+void
+GeoDetailBuilder::validateBezierCurves() const
+{
+    const GeoAttribute* orders = _detail.findAttribute(eGeoAttribClassPrimitive, kGeoBezierOrderAttr);
+    if (!orders) {
+        return;
+    }
+    const GeoAttribute* closeds = _detail.findAttribute(eGeoAttribClassPrimitive, kGeoBezierClosedAttr);
+    _detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+        if (_detail.primitiveType(primitive) != eGeoPrimitiveBezierCurve) {
+            return;
+        }
+        const std::int32_t order = orders && orders->desc().storage == eGeoStorageInt32 ? orders->get<std::int32_t>(std::size_t(primitive)) : kGeoBezierDefaultOrder;
+        const bool closed = closeds && closeds->desc().storage == eGeoStorageInt32 && closeds->get<std::int32_t>(std::size_t(primitive)) != 0;
+        if (!geoBezierVertexCountValid(order, closed, _detail.primitiveVertices(primitive).count)) {
+            throw std::invalid_argument("GeoDetailBuilder: a Bezier curve's vertex count does not fit its order");
+        }
+    });
 }
 
 GeoAttribute&
@@ -737,8 +758,48 @@ GeoDetailBuilder::appendPrimitives(GeoPrimitiveTypeEnum type,
     topology.setVertexPrimitives(firstVertex, vertexPrimitives);
     topology.setPrimitives(firstPrimitive, type, starts, vertexCounts);
     topologyChanged();
+    if (type == eGeoPrimitiveBezierCurve) {
+        setBezierIntrinsics(firstPrimitive, firstPrimitive + GeoOffset(vertexCounts.size()), kGeoBezierDefaultOrder, false);
+    }
 
     return firstPrimitive;
+}
+
+GeoOffset
+GeoDetailBuilder::appendBezierCurves(std::int32_t order,
+                                     bool closed,
+                                     std::span<const std::int32_t> vertexCounts,
+                                     std::span<const GeoOffset> points)
+{
+    for (std::int32_t c : vertexCounts) {
+        if (!geoBezierVertexCountValid(order, closed, c)) {
+            throw std::invalid_argument("GeoDetailBuilder::appendBezierCurves: a vertex count does not fit the curve order");
+        }
+    }
+    const GeoOffset first = appendPrimitives(eGeoPrimitiveBezierCurve, vertexCounts, points);
+    setBezierIntrinsics(first, first + GeoOffset(vertexCounts.size()), order, closed);
+
+    return first;
+}
+
+void
+GeoDetailBuilder::setBezierIntrinsics(GeoOffset begin,
+                                      GeoOffset end,
+                                      std::int32_t order,
+                                      bool closed)
+{
+    if (begin >= end) {
+        return;
+    }
+    const std::int32_t values[2] = { order, closed ? 1 : 0 };
+    const char* names[2] = { kGeoBezierOrderAttr, kGeoBezierClosedAttr };
+    for (int i = 0; i < 2; ++i) {
+        GeoAttributeDesc desc { names[i], eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+        const GeoAttribute* existing = _detail.findAttribute(eGeoAttribClassPrimitive, names[i]);
+        GeoAttribute& a = (existing && existing->desc() == desc) ? *attributeForWriting(eGeoAttribClassPrimitive, names[i])
+                                                                 : addAttribute(eGeoAttribClassPrimitive, desc);
+        a.fill<std::int32_t>(std::size_t(begin), std::size_t(end), std::span<const std::int32_t>(&values[i], 1));
+    }
 }
 
 void
@@ -870,7 +931,9 @@ GeoDetailBuilder::deletePoints(std::span<const GeoOffset> points,
                 survivors.push_back(v);
             }
         }
-        if (GeoOffset(survivors.size()) < geoPrimitiveMinVertexCount(type)) {
+        // Losing a control point of a Bezier curve leaves a count that fits no whole curve.
+        if (GeoOffset(survivors.size()) < geoPrimitiveMinVertexCount(type)
+            || (type == eGeoPrimitiveBezierCurve && survivors.size() != std::size_t(range.count))) {
             primitiveMap.tombstone(primitive);
             vertexMap.tombstoneRange(range.start, end);
             continue;

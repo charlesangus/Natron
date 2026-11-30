@@ -1,0 +1,1213 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "GeoPolyExtrude.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <limits>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoInterpolate.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+
+typedef std::array<double, 3> Vec3;
+
+Vec3
+add(const Vec3& a,
+    const Vec3& b)
+{
+    return { a[0] + b[0], a[1] + b[1], a[2] + b[2] };
+}
+
+Vec3
+sub(const Vec3& a,
+    const Vec3& b)
+{
+    return { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+}
+
+Vec3
+mul(const Vec3& a,
+    double s)
+{
+    return { a[0] * s, a[1] * s, a[2] * s };
+}
+
+double
+dot(const Vec3& a,
+    const Vec3& b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+Vec3
+cross(const Vec3& a,
+      const Vec3& b)
+{
+    return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+
+Vec3
+normalized(const Vec3& a)
+{
+    const double length = std::sqrt(dot(a, a));
+
+    return length > 1e-12 ? mul(a, 1. / length) : Vec3 { 0., 0., 0. };
+}
+
+/** @brief @p v turned by @p radians about the unit (or zero) @p axis. */
+Vec3
+rotateAbout(const Vec3& v,
+            const Vec3& axis,
+            double radians)
+{
+    const double c = std::cos(radians);
+    const double s = std::sin(radians);
+
+    return add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1. - c)));
+}
+
+bool
+isBlank(const std::string& text)
+{
+    return text.find_first_not_of(" \t\r\n") == std::string::npos;
+}
+
+// A miter whose two edges fold back on each other would be unbounded; this caps it at ten
+// times the inset.
+constexpr double kMinMiterDenominator = 0.1;
+
+/** @brief How one front moves, and where its new points are. */
+struct FrontPlan {
+    std::map<GeoOffset, std::size_t> slot;
+    std::vector<Vec3> miter;
+    std::vector<char> onBoundary;
+    double insetLimit = std::numeric_limits<double>::infinity();
+    double inset = 0.;
+    std::vector<GeoOffset> frontPoint;
+    std::vector<GeoOffset> firstRowPoint;
+};
+
+/** @brief Where a new element's attribute values come from. */
+struct VertexSource {
+    GeoOffset from = GeoIndexMap::kInvalidOffset;
+    GeoOffset to = GeoIndexMap::kInvalidOffset;
+    double t = 0.;
+};
+
+enum NewPrimKindEnum {
+    eNewPrimBack = 0,
+    eNewPrimSide,
+};
+
+struct NewPrim {
+    NewPrimKindEnum kind = eNewPrimBack;
+    GeoOffset source = GeoIndexMap::kInvalidOffset;
+};
+
+/** @brief A vertex of @p prim that uses @p point, or kInvalidOffset. */
+GeoOffset
+vertexOfPoint(const GeoDetail& detail,
+              GeoOffset prim,
+              GeoOffset point)
+{
+    const GeoVertexRange range = detail.primitiveVertices(prim);
+    for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
+        if (detail.vertexPoint(v) == point) {
+            return v;
+        }
+    }
+
+    return GeoIndexMap::kInvalidOffset;
+}
+} // anonymous namespace
+
+bool
+GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
+                        const GeoDetail* /*spine*/,
+                        const GeoPolyExtrudeParams& params,
+                        std::string* error,
+                        std::vector<std::string>* /*warnings*/)
+{
+    const auto fail = [&](const std::string& why) {
+        if (error) {
+            *error = why;
+        }
+
+        return false;
+    };
+
+    const GeoDetail input = builder.detail();
+
+    for (std::string_view term : geoSplitPattern(params.group)) {
+        while (!term.empty() && (term.front() == '!' || term.front() == '^')) {
+            term.remove_prefix(1);
+        }
+        if (!term.empty() && geoIsValidAttribName(term) && !input.findGroup(eGeoAttribClassPrimitive, term)) {
+            return fail("The geometry has no primitive group named '" + std::string(term) + "'.");
+        }
+    }
+    GeoElementMask mask;
+    if (!geoSelectElements(input, eGeoAttribClassPrimitive, params.group, &mask, error)) {
+        return false;
+    }
+    std::set<GeoEdge> splitEdges;
+    if (params.useSplitGroup && params.divideInto == eGeoExtrudeDivideConnectedComponents && !isBlank(params.splitGroup)) {
+        if (!geoSelectEdges(input, params.splitGroup, &splitEdges, error)) {
+            return false;
+        }
+    }
+
+    const std::pair<bool, const std::string*> outputGroups[] = {
+        { params.useFrontGroup, &params.frontGroup },
+        { params.useBackGroup, &params.backGroup },
+        { params.useSideGroup, &params.sideGroup },
+        { params.useFrontBoundaryGroup, &params.frontBoundaryGroup },
+        { params.useBackBoundaryGroup, &params.backBoundaryGroup },
+    };
+    for (const auto& [use, name] : outputGroups) {
+        if (use && !geoIsValidAttribName(*name)) {
+            return fail("'" + *name + "' is not a valid group name.");
+        }
+    }
+
+    const std::vector<GeoExtrudeFront> fronts = geoExtrudeFronts(input, mask, splitEdges, params.divideInto);
+    const int divisions = std::max(1, params.divisions);
+    const bool buildFront = params.outputFront || params.outputSide;
+    const GeoIndex rowsBetween = params.outputSide ? GeoIndex(divisions - 1) : 0;
+
+    std::vector<FrontPlan> plans(fronts.size());
+    for (std::size_t f = 0; f < fronts.size(); ++f) {
+        const GeoExtrudeFront& front = fronts[f];
+        FrontPlan& plan = plans[f];
+        for (std::size_t i = 0; i < front.points.size(); ++i) {
+            plan.slot.emplace(front.points[i], i);
+        }
+        plan.miter.assign(front.points.size(), Vec3 { 0., 0., 0. });
+        plan.onBoundary.assign(front.points.size(), 0);
+
+        std::vector<Vec3> inward(front.points.size(), Vec3 { 0., 0., 0. });
+        std::vector<Vec3> outward(front.points.size(), Vec3 { 0., 0., 0. });
+        std::vector<Vec3> planarEdges;
+        planarEdges.reserve(front.boundary.size());
+        for (const GeoExtrudeBoundaryEdge& be : front.boundary) {
+            const Vec3 e = sub(input.pointPosition(be.to), input.pointPosition(be.from));
+            const Vec3 planar = sub(e, mul(front.normal, dot(e, front.normal)));
+            planarEdges.push_back(planar);
+            const Vec3 m = normalized(cross(front.normal, planar));
+            const std::size_t a = plan.slot.at(be.from);
+            const std::size_t b = plan.slot.at(be.to);
+            outward[a] = add(outward[a], m);
+            inward[b] = add(inward[b], m);
+            plan.onBoundary[a] = 1;
+            plan.onBoundary[b] = 1;
+        }
+        for (std::size_t i = 0; i < front.points.size(); ++i) {
+            if (!plan.onBoundary[i]) {
+                continue;
+            }
+            Vec3 m1 = normalized(inward[i]);
+            Vec3 m2 = normalized(outward[i]);
+            if (dot(m1, m1) == 0.) {
+                m1 = m2;
+            }
+            if (dot(m2, m2) == 0.) {
+                m2 = m1;
+            }
+            plan.miter[i] = mul(add(m1, m2), 1. / std::max(1. + dot(m1, m2), kMinMiterDenominator));
+        }
+        for (std::size_t k = 0; k < front.boundary.size(); ++k) {
+            const GeoExtrudeBoundaryEdge& be = front.boundary[k];
+            const Vec3& e = planarEdges[k];
+            const double lengthSquared = dot(e, e);
+            const double shrink = dot(sub(plan.miter[plan.slot.at(be.to)], plan.miter[plan.slot.at(be.from)]), e);
+            if (lengthSquared <= 0. || std::abs(shrink) < 1e-12) {
+                continue;
+            }
+            const double collapse = -lengthSquared / shrink;
+            if (collapse * params.inset > 0. && std::abs(collapse) < std::abs(plan.insetLimit)) {
+                plan.insetLimit = collapse;
+            }
+        }
+    }
+
+    double commonLimit = std::numeric_limits<double>::infinity();
+    for (const FrontPlan& plan : plans) {
+        commonLimit = std::min(commonLimit, std::abs(plan.insetLimit));
+    }
+    for (FrontPlan& plan : plans) {
+        double magnitude = std::abs(params.inset);
+        if (params.limitInsetting) {
+            magnitude = std::min(magnitude, params.useCommonLimit ? commonLimit : std::abs(plan.insetLimit));
+        }
+        plan.inset = params.inset < 0. ? -magnitude : magnitude;
+    }
+
+    const double twistRadians = params.twist * M_PI / 180.;
+    const auto rowPosition = [&](std::size_t f, std::size_t i, int row) {
+        const GeoExtrudeFront& front = fronts[f];
+        const FrontPlan& plan = plans[f];
+        const double t = double(row) / double(divisions);
+        const Vec3 inset = add(input.pointPosition(front.points[i]), mul(plan.miter[i], t * plan.inset));
+        const Vec3 turned = add(front.centre, rotateAbout(sub(inset, front.centre), front.normal, twistRadians * t));
+
+        return add(turned, mul(front.normal, params.distance * t));
+    };
+
+    std::vector<GeoOffset> newPointSource;
+    std::vector<Vec3> newPointPosition;
+    GeoIndex newPointCount = 0;
+    if (buildFront) {
+        for (std::size_t f = 0; f < fronts.size(); ++f) {
+            newPointCount += GeoIndex(fronts[f].points.size());
+            for (const char boundary : plans[f].onBoundary) {
+                newPointCount += boundary ? rowsBetween : 0;
+            }
+        }
+    }
+    const GeoOffset firstNewPoint = builder.appendPoints(newPointCount);
+    if (buildFront) {
+        GeoOffset next = firstNewPoint;
+        for (std::size_t f = 0; f < fronts.size(); ++f) {
+            const GeoExtrudeFront& front = fronts[f];
+            FrontPlan& plan = plans[f];
+            plan.frontPoint.assign(front.points.size(), GeoIndexMap::kInvalidOffset);
+            plan.firstRowPoint.assign(front.points.size(), GeoIndexMap::kInvalidOffset);
+            for (std::size_t i = 0; i < front.points.size(); ++i) {
+                plan.frontPoint[i] = next++;
+                newPointSource.push_back(front.points[i]);
+                newPointPosition.push_back(rowPosition(f, i, divisions));
+            }
+            if (rowsBetween == 0) {
+                continue;
+            }
+            for (std::size_t i = 0; i < front.points.size(); ++i) {
+                if (!plan.onBoundary[i]) {
+                    continue;
+                }
+                plan.firstRowPoint[i] = next;
+                for (int row = 1; row < divisions; ++row) {
+                    ++next;
+                    newPointSource.push_back(front.points[i]);
+                    newPointPosition.push_back(rowPosition(f, i, row));
+                }
+            }
+        }
+    }
+    {
+        std::vector<GeoAttribute*> pointAttributes;
+        for (std::size_t a = 0; a < input.attributeCount(eGeoAttribClassPoint); ++a) {
+            const std::string& name = input.attribute(eGeoAttribClassPoint, a).name();
+            if (name != GeoDetail::kPositionName) {
+                pointAttributes.push_back(builder.attributeForWriting(eGeoAttribClassPoint, name));
+            }
+        }
+        for (std::size_t k = 0; k < newPointSource.size(); ++k) {
+            const GeoOffset q = firstNewPoint + GeoOffset(k);
+            for (GeoAttribute* attribute : pointAttributes) {
+                attribute->copyElement(std::size_t(q), std::size_t(newPointSource[k]));
+            }
+            builder.setPointPosition(q, newPointPosition[k][0], newPointPosition[k][1], newPointPosition[k][2]);
+        }
+    }
+
+    const auto rowPoint = [&](std::size_t f, GeoOffset point, int row) {
+        const FrontPlan& plan = plans[f];
+        const std::size_t i = plan.slot.at(point);
+        if (row == 0) {
+            return point;
+        }
+        if (row == divisions) {
+            return plan.frontPoint[i];
+        }
+
+        return plan.firstRowPoint[i] + GeoOffset(row - 1);
+    };
+
+    std::map<GeoEdge, std::vector<GeoOffset>> edgeFaces;
+    if (params.outputSide && input.attributeCount(eGeoAttribClassVertex) > 0) {
+        geoForEachEdge(input, [&](const GeoEdge& edge, GeoOffset prim) {
+            edgeFaces[edge].push_back(prim);
+        });
+    }
+    const auto baseVertex = [&](GeoOffset face, GeoOffset from, GeoOffset to, GeoOffset point, GeoOffset fallback) {
+        const auto it = edgeFaces.find(GeoEdge(from, to));
+        if (it == edgeFaces.end()) {
+            return fallback;
+        }
+        GeoOffset chosen = GeoIndexMap::kInvalidOffset;
+        for (const GeoOffset other : it->second) {
+            if (other == face) {
+                continue;
+            }
+            const bool unselected = std::size_t(other) >= mask.size() || !mask[std::size_t(other)];
+            if (chosen == GeoIndexMap::kInvalidOffset || unselected) {
+                chosen = other;
+            }
+            if (unselected) {
+                break;
+            }
+        }
+        if (chosen == GeoIndexMap::kInvalidOffset) {
+            return fallback;
+        }
+        const GeoOffset v = vertexOfPoint(input, chosen, point);
+
+        return v == GeoIndexMap::kInvalidOffset ? fallback : v;
+    };
+
+    std::vector<NewPrim> newPrims;
+    std::vector<std::int32_t> vertexCounts;
+    std::vector<GeoOffset> newPrimPoints;
+    std::vector<VertexSource> newVertexSources;
+    std::vector<GeoEdge> frontBoundaryEdges;
+    std::vector<GeoEdge> backBoundaryEdges;
+    for (std::size_t f = 0; f < fronts.size(); ++f) {
+        const GeoExtrudeFront& front = fronts[f];
+        if (params.outputBack) {
+            for (const GeoOffset prim : front.primitives) {
+                const GeoVertexRange range = input.primitiveVertices(prim);
+                newPrims.push_back({ eNewPrimBack, prim });
+                vertexCounts.push_back(std::int32_t(range.count));
+                for (GeoOffset j = range.count - 1; j >= 0; --j) {
+                    const GeoOffset v = range.start + j;
+                    newPrimPoints.push_back(input.vertexPoint(v));
+                    newVertexSources.push_back({ v, v, 0. });
+                }
+            }
+        }
+        for (const GeoExtrudeBoundaryEdge& be : front.boundary) {
+            if (buildFront) {
+                frontBoundaryEdges.emplace_back(rowPoint(f, be.from, divisions), rowPoint(f, be.to, divisions));
+            }
+            if (params.outputBack || params.outputSide) {
+                backBoundaryEdges.emplace_back(be.from, be.to);
+            }
+            if (!params.outputSide) {
+                continue;
+            }
+            const GeoOffset baseFrom = baseVertex(be.primitive, be.from, be.to, be.from, be.fromVertex);
+            const GeoOffset baseTo = baseVertex(be.primitive, be.from, be.to, be.to, be.toVertex);
+            for (int row = 0; row < divisions; ++row) {
+                const double t0 = double(row) / double(divisions);
+                const double t1 = double(row + 1) / double(divisions);
+                newPrims.push_back({ eNewPrimSide, be.primitive });
+                vertexCounts.push_back(4);
+                newPrimPoints.push_back(rowPoint(f, be.from, row));
+                newPrimPoints.push_back(rowPoint(f, be.to, row));
+                newPrimPoints.push_back(rowPoint(f, be.to, row + 1));
+                newPrimPoints.push_back(rowPoint(f, be.from, row + 1));
+                newVertexSources.push_back({ baseFrom, be.fromVertex, t0 });
+                newVertexSources.push_back({ baseTo, be.toVertex, t0 });
+                newVertexSources.push_back({ baseTo, be.toVertex, t1 });
+                newVertexSources.push_back({ baseFrom, be.fromVertex, t1 });
+            }
+        }
+    }
+
+    GeoOffset firstNewPrim = GeoIndexMap::kInvalidOffset;
+    if (!newPrims.empty()) {
+        firstNewPrim = builder.appendPrimitives(eGeoPrimitivePolygon, vertexCounts, newPrimPoints);
+        std::vector<GeoAttribute*> primAttributes;
+        for (std::size_t a = 0; a < input.attributeCount(eGeoAttribClassPrimitive); ++a) {
+            primAttributes.push_back(builder.attributeForWriting(eGeoAttribClassPrimitive, input.attribute(eGeoAttribClassPrimitive, a).name()));
+        }
+        std::vector<std::pair<const GeoAttribute*, GeoAttribute*>> vertexAttributes;
+        for (std::size_t a = 0; a < input.attributeCount(eGeoAttribClassVertex); ++a) {
+            const GeoAttribute& source = input.attribute(eGeoAttribClassVertex, a);
+            vertexAttributes.emplace_back(&source, builder.attributeForWriting(eGeoAttribClassVertex, source.name()));
+        }
+        std::size_t vertexIndex = 0;
+        for (std::size_t k = 0; k < newPrims.size(); ++k) {
+            const GeoOffset prim = firstNewPrim + GeoOffset(k);
+            for (GeoAttribute* attribute : primAttributes) {
+                attribute->copyElement(std::size_t(prim), std::size_t(newPrims[k].source));
+            }
+            const GeoVertexRange range = builder.detail().primitiveVertices(prim);
+            for (GeoOffset j = 0; j < range.count; ++j, ++vertexIndex) {
+                const VertexSource& vs = newVertexSources[vertexIndex];
+                const std::size_t v = std::size_t(range.start + j);
+                for (const auto& [source, destination] : vertexAttributes) {
+                    if (vs.from == vs.to || vs.t <= 0.) {
+                        geoCopyElement(*destination, v, *source, std::size_t(vs.from));
+                    } else if (vs.t >= 1.) {
+                        geoCopyElement(*destination, v, *source, std::size_t(vs.to));
+                    } else {
+                        const GeoOffset offsets[2] = { vs.from, vs.to };
+                        const double weights[2] = { 1. - vs.t, vs.t };
+                        geoBlendElement(*destination, v, *source, offsets, weights);
+                    }
+                }
+            }
+        }
+    }
+
+    if (params.outputFront) {
+        for (std::size_t f = 0; f < fronts.size(); ++f) {
+            for (const GeoOffset prim : fronts[f].primitives) {
+                const GeoVertexRange range = input.primitiveVertices(prim);
+                for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
+                    builder.setVertexPoint(v, rowPoint(f, input.vertexPoint(v), divisions));
+                }
+            }
+        }
+    }
+
+    if (params.copyPrimitiveGroups && !newPrims.empty()) {
+        for (const std::string& name : input.groupNames(eGeoAttribClassPrimitive)) {
+            const GeoElementGroup* group = input.findGroup(eGeoAttribClassPrimitive, name);
+            GeoElementGroup* destination = builder.groupForWriting(eGeoAttribClassPrimitive, name);
+            for (std::size_t k = 0; k < newPrims.size(); ++k) {
+                if (group->contains(newPrims[k].source)) {
+                    destination->add(firstNewPrim + GeoOffset(k));
+                }
+            }
+        }
+    }
+    if (params.copyPointGroups && !newPointSource.empty()) {
+        for (const std::string& name : input.groupNames(eGeoAttribClassPoint)) {
+            const GeoElementGroup* group = input.findGroup(eGeoAttribClassPoint, name);
+            GeoElementGroup* destination = builder.groupForWriting(eGeoAttribClassPoint, name);
+            for (std::size_t k = 0; k < newPointSource.size(); ++k) {
+                if (group->contains(newPointSource[k])) {
+                    destination->add(firstNewPoint + GeoOffset(k));
+                }
+            }
+        }
+    }
+    if (params.copyEdgeGroups && buildFront) {
+        for (const std::string& name : input.edgeGroupNames()) {
+            const GeoEdgeGroup* group = input.findEdgeGroup(name);
+            std::vector<GeoEdge> added;
+            for (std::size_t f = 0; f < fronts.size(); ++f) {
+                if (params.outputFront) {
+                    for (const GeoOffset prim : fronts[f].primitives) {
+                        geoForEachPrimitiveEdge(input, prim, [&](const GeoEdge& edge) {
+                            if (group->contains(edge.p0, edge.p1)) {
+                                added.emplace_back(rowPoint(f, edge.p0, divisions), rowPoint(f, edge.p1, divisions));
+                            }
+                        });
+                    }
+                }
+                if (params.outputSide) {
+                    for (const GeoExtrudeBoundaryEdge& be : fronts[f].boundary) {
+                        if (group->contains(be.from, be.to)) {
+                            for (int row = 1; row <= divisions; ++row) {
+                                added.emplace_back(rowPoint(f, be.from, row), rowPoint(f, be.to, row));
+                            }
+                        }
+                    }
+                }
+            }
+            if (!added.empty()) {
+                std::sort(added.begin(), added.end());
+                added.erase(std::unique(added.begin(), added.end()), added.end());
+                builder.edgeGroupForWriting(name)->add(added);
+            }
+        }
+    }
+
+    const auto elementGroup = [&](bool use, const std::string& name, GeoAttribClassEnum cls) -> GeoElementGroup* {
+        if (!use) {
+            return nullptr;
+        }
+        GeoElementGroup& group = builder.addGroup(cls, name);
+        if (!params.preserveGroups) {
+            group.clear();
+        }
+
+        return &group;
+    };
+    const auto edgeGroup = [&](bool use, const std::string& name, std::vector<GeoEdge>& edges) {
+        if (!use) {
+            return;
+        }
+        GeoEdgeGroup& group = builder.addEdgeGroup(name);
+        if (!params.preserveGroups) {
+            group.clear();
+        }
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+        group.add(edges);
+    };
+    if (GeoElementGroup* group = elementGroup(params.useFrontGroup, params.frontGroup, eGeoAttribClassPrimitive)) {
+        if (params.outputFront) {
+            for (const GeoExtrudeFront& front : fronts) {
+                group->add(front.primitives);
+            }
+        }
+    }
+    GeoElementGroup* backGroup = elementGroup(params.useBackGroup, params.backGroup, eGeoAttribClassPrimitive);
+    GeoElementGroup* sideGroup = elementGroup(params.useSideGroup, params.sideGroup, eGeoAttribClassPrimitive);
+    for (std::size_t k = 0; k < newPrims.size(); ++k) {
+        GeoElementGroup* group = newPrims[k].kind == eNewPrimBack ? backGroup : sideGroup;
+        if (group) {
+            group->add(firstNewPrim + GeoOffset(k));
+        }
+    }
+    edgeGroup(params.useFrontBoundaryGroup, params.frontBoundaryGroup, frontBoundaryEdges);
+    edgeGroup(params.useBackBoundaryGroup, params.backBoundaryGroup, backBoundaryEdges);
+
+    std::vector<GeoOffset> unusedCandidates;
+    for (const GeoExtrudeFront& front : fronts) {
+        unusedCandidates.insert(unusedCandidates.end(), front.points.begin(), front.points.end());
+    }
+    for (GeoIndex k = 0; k < newPointCount; ++k) {
+        unusedCandidates.push_back(firstNewPoint + GeoOffset(k));
+    }
+    if (!params.outputFront) {
+        std::vector<GeoOffset> frontPrims;
+        for (const GeoExtrudeFront& front : fronts) {
+            frontPrims.insert(frontPrims.end(), front.primitives.begin(), front.primitives.end());
+        }
+        builder.deletePrimitives(frontPrims);
+    }
+    builder.deletePoints(unusedCandidates, eGeoPointDeleteKeepReferenced);
+
+    return true;
+}
+
+GeoPolyExtrude::GeoPolyExtrude(NodePtr node)
+    : NativeEffectBase(node)
+{
+}
+
+GeoPolyExtrude::~GeoPolyExtrude()
+{
+}
+
+const NodeSpec*
+GeoPolyExtrude::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+namespace {
+
+ChoiceOption
+option(const char* id,
+       const QString& label,
+       const QString& hint = QString())
+{
+    return ChoiceOption(id, label.toStdString(), hint.toStdString());
+}
+
+std::vector<ChoiceOption>
+transformOrderOptions()
+{
+    return {
+        ChoiceOption("srt", "Scale Rot Trans", ""),
+        ChoiceOption("str", "Scale Trans Rot", ""),
+        ChoiceOption("rst", "Rot Scale Trans", ""),
+        ChoiceOption("rts", "Rot Trans Scale", ""),
+        ChoiceOption("tsr", "Trans Scale Rot", ""),
+        ChoiceOption("trs", "Trans Rot Scale", ""),
+    };
+}
+
+std::vector<ChoiceOption>
+rotateOrderOptions()
+{
+    return {
+        ChoiceOption("xyz", "Rx Ry Rz", ""),
+        ChoiceOption("xzy", "Rx Rz Ry", ""),
+        ChoiceOption("yxz", "Ry Rx Rz", ""),
+        ChoiceOption("yzx", "Ry Rz Rx", ""),
+        ChoiceOption("zxy", "Rz Rx Ry", ""),
+        ChoiceOption("zyx", "Rz Ry Rx", ""),
+    };
+}
+
+template <typename T>
+T
+valueAt(const std::weak_ptr<Knob<T>>& knob,
+        T fallback,
+        double time,
+        ViewSpec view,
+        int dimension = 0)
+{
+    if (const std::shared_ptr<Knob<T>> locked = knob.lock()) {
+        return locked->getValueAtTime(time, dimension, view);
+    }
+
+    return fallback;
+}
+
+std::array<double, 3>
+vectorAt(const KnobDoubleWPtr& knob,
+         const std::array<double, 3>& fallback,
+         double time,
+         ViewSpec view)
+{
+    std::array<double, 3> v = fallback;
+    if (const KnobDoublePtr locked = knob.lock()) {
+        for (int d = 0; d < 3; ++d) {
+            v[d] = locked->getValueAtTime(time, d, view);
+        }
+    }
+
+    return v;
+}
+
+template <typename E>
+E
+choiceAt(const KnobChoiceWPtr& knob,
+         E fallback,
+         E last,
+         double time,
+         ViewSpec view)
+{
+    return (E)std::clamp(valueAt<int>(knob, (int)fallback, time, view), 0, (int)last);
+}
+} // anonymous namespace
+
+void
+GeoPolyExtrude::initializeKnobs()
+{
+    KnobPagePtr page;
+
+    const auto addString = [&](const QString& label, const char* name, const QString& hint, const char* def) {
+        KnobStringPtr k = createKnob<KnobString>(label.toStdString());
+        k->setName(name);
+        k->setHintToolTip(hint.toStdString());
+        if (def && *def) {
+            k->setDefaultValue(def);
+        }
+        k->setAnimationEnabled(false);
+        page->addKnob(k);
+
+        return k;
+    };
+    const auto addBool = [&](const QString& label, const char* name, const QString& hint, bool def) {
+        KnobBoolPtr k = createKnob<KnobBool>(label.toStdString());
+        k->setName(name);
+        k->setHintToolTip(hint.toStdString());
+        k->setDefaultValue(def);
+        k->setAnimationEnabled(false);
+        page->addKnob(k);
+
+        return k;
+    };
+    const auto addChoice = [&](const QString& label, const char* name, const QString& hint, const std::vector<ChoiceOption>& options) {
+        KnobChoicePtr k = createKnob<KnobChoice>(label.toStdString());
+        k->setName(name);
+        k->setHintToolTip(hint.toStdString());
+        k->populateChoices(options);
+        k->setDefaultValue(0);
+        k->setAnimationEnabled(false);
+        page->addKnob(k);
+
+        return k;
+    };
+    const auto addDouble = [&](const QString& label, const char* name, const QString& hint, int dimension, double def) {
+        KnobDoublePtr k = createKnob<KnobDouble>(label.toStdString(), dimension);
+        k->setName(name);
+        k->setHintToolTip(hint.toStdString());
+        for (int d = 0; d < dimension; ++d) {
+            k->setDefaultValue(def, d);
+        }
+        page->addKnob(k);
+
+        return k;
+    };
+    const auto addRamp = [&](const QString& label, const char* name, const QString& hint) {
+        KnobParametricPtr k = createKnob<KnobParametric>(label.toStdString(), 1);
+        k->setName(name);
+        k->setHintToolTip(hint.toStdString());
+        k->setParametricRange(0., 1.);
+        k->setDisplayMinimumsAndMaximums(std::vector<double>(1, 0.), std::vector<double>(1, 1.));
+        for (const double key : { 0., 1. }) {
+            StatusEnum stat = k->addControlPoint(eValueChangedReasonPluginEdited, 0, key, 0.5, eKeyframeTypeLinear);
+            Q_UNUSED(stat);
+        }
+        k->setDefaultCurvesFromCurves();
+        page->addKnob(k);
+
+        return k;
+    };
+
+    page = createKnob<KnobPage>(tr("Extrusion").toStdString());
+    _group = addString(tr("Group"), kGeoPolyExtrudeParamGroup,
+                       tr("The polygons to extrude, as a primitive group pattern: numbers and ranges (0-10, 0-20:2), group names, "
+                          "@attribute comparisons, ^ to remove from the selection and ! to invert a term. Empty for every polygon. "
+                          "A group name that does not exist is an error."),
+                       "");
+    _divideInto = addChoice(tr("Divide Into"), kGeoPolyExtrudeParamDivideInto, tr("How the selected polygons gather into fronts that extrude together."),
+                            { option("connectedComponents", tr("Connected Components"), tr("Polygons sharing an edge extrude as one front.")),
+                              option("individualElements", tr("Individual Elements"), tr("Every polygon extrudes on its own.")) });
+    _useSplitGroup = addBool(tr("Split Group"), kGeoPolyExtrudeParamUseSplitGroup,
+                             tr("Splits connected polygons into separate fronts along the edges of Split Group Name."), false);
+    _splitGroup = addString(tr("Split Group Name"), kGeoPolyExtrudeParamSplitGroup,
+                            tr("The edges fronts are split along, as an edge group pattern: point paths (p3-4-5), edge group names and "
+                               "@attribute comparisons. Empty splits nothing."),
+                            "");
+    _extrusionMode = addChoice(tr("Extrusion Mode"), kGeoPolyExtrudeParamExtrusionMode, tr("Which normals the polygons move along."),
+                               { option("primitiveNormal", tr("Primitive/Edge Normal"), tr("Each front moves along the average of its polygons' normals.")),
+                                 option("pointNormal", tr("Point Normal"), tr("Each point moves along its own normal.")) });
+    KnobDoublePtr distance = addDouble(tr("Distance"), kGeoPolyExtrudeParamDistance,
+                                       tr("How far the front moves along its normal; negative moves it the other way."), 1, 0.);
+    distance->setDisplayMinimum(-1.);
+    distance->setDisplayMaximum(1.);
+    _distance = distance;
+    KnobDoublePtr inset = addDouble(tr("Inset"), kGeoPolyExtrudeParamInset,
+                                    tr("How far the boundary of the front moves inward, keeping each boundary edge parallel to the original; "
+                                       "negative moves it outward."),
+                                    1, 0.);
+    inset->setDisplayMinimum(-1.);
+    inset->setDisplayMaximum(1.);
+    _inset = inset;
+    KnobDoublePtr twist = addDouble(tr("Twist"), kGeoPolyExtrudeParamTwist,
+                                    tr("Turns the front about its normal through its centre, in degrees."), 1, 0.);
+    twist->setDisplayMinimum(-180.);
+    twist->setDisplayMaximum(180.);
+    _twist = twist;
+    KnobIntPtr divisions = createKnob<KnobInt>(tr("Divisions").toStdString());
+    divisions->setName(kGeoPolyExtrudeParamDivisions);
+    divisions->setHintToolTip(tr("The number of rows of side polygons between the back and the front.").toStdString());
+    divisions->setDefaultValue(1);
+    divisions->setMinimum(1);
+    divisions->setDisplayMinimum(1);
+    divisions->setDisplayMaximum(20);
+    page->addKnob(divisions);
+    _divisions = divisions;
+    _spineShape = addChoice(tr("Spine Shape"), kGeoPolyExtrudeParamSpineShape, tr("The path from the back to the front."),
+                            { option("straight", tr("Straight"), tr("A straight line along the normal.")),
+                              option("curved", tr("Curved"), tr("A curve leaving the back and arriving at the front along their normals.")),
+                              option("curveFromSecondInput", tr("Curve From Second Input"), tr("The curve connected to the Spine input.")) });
+
+    page = createKnob<KnobPage>(tr("Transform").toStdString());
+    _transformExtrudedFront = addBool(tr("Transform Extruded Front"), kGeoPolyExtrudeParamTransformExtrudedFront,
+                                      tr("Moves, turns and scales the front on top of Distance and Twist."), false);
+    _transformSpace = addChoice(tr("Transform Space"), kGeoPolyExtrudeParamTransformSpace, tr("The frame the front transform is in."),
+                                { option("local", tr("Local"), tr("Each front's own frame: Z along its normal, centred on the front.")),
+                                  option("global", tr("Global"), tr("The world axes.")) });
+    _transformOrder = addChoice(tr("Transform Order"), kGeoPolyExtrudeParamTransformOrder, tr("The order scale, rotate and translate apply in."),
+                                transformOrderOptions());
+    _rotateOrder = addChoice(tr("Rotate Order"), kGeoPolyExtrudeParamRotateOrder, tr("The order the three rotations apply in."), rotateOrderOptions());
+    _translate = addDouble(tr("Translate"), kGeoPolyExtrudeParamTranslate, tr("The move along X, Y and Z."), 3, 0.);
+    _rotate = addDouble(tr("Rotate"), kGeoPolyExtrudeParamRotate, tr("Rotations about X, Y and Z, in degrees."), 3, 0.);
+    _scale = addDouble(tr("Scale"), kGeoPolyExtrudeParamScale, tr("Scale along X, Y and Z."), 3, 1.);
+    _shear = addDouble(tr("Shear"), kGeoPolyExtrudeParamShear, tr("Shear of X by Y, X by Z and Y by Z."), 3, 0.);
+    _pivotTranslate = addDouble(tr("Pivot Translate"), kGeoPolyExtrudeParamPivotTranslate, tr("The point the rotation and scale are about."), 3, 0.);
+    _pivotRotation = addDouble(tr("Pivot Rotation"), kGeoPolyExtrudeParamPivotRotation, tr("The orientation of the axes the scale is along, in degrees."), 3, 0.);
+    _preTransformOrder = addChoice(tr("Pre-Transform Order"), kGeoPolyExtrudeParamPreTransformOrder,
+                                   tr("The order the pre-transform's scale, rotate and translate apply in. The pre-transform applies before the transform."),
+                                   transformOrderOptions());
+    _preRotateOrder = addChoice(tr("Pre-Rotate Order"), kGeoPolyExtrudeParamPreRotateOrder, tr("The order the pre-transform's rotations apply in."),
+                                rotateOrderOptions());
+    _preTranslate = addDouble(tr("Pre-Translate"), kGeoPolyExtrudeParamPreTranslate, tr("The pre-transform's move along X, Y and Z."), 3, 0.);
+    _preRotate = addDouble(tr("Pre-Rotate"), kGeoPolyExtrudeParamPreRotate, tr("The pre-transform's rotations about X, Y and Z, in degrees."), 3, 0.);
+    _preScale = addDouble(tr("Pre-Scale"), kGeoPolyExtrudeParamPreScale, tr("The pre-transform's scale along X, Y and Z."), 3, 1.);
+    _preShear = addDouble(tr("Pre-Shear"), kGeoPolyExtrudeParamPreShear, tr("The pre-transform's shear of X by Y, X by Z and Y by Z."), 3, 0.);
+
+    page = createKnob<KnobPage>(tr("Output").toStdString());
+    _outputFront = addBool(tr("Output Front"), kGeoPolyExtrudeParamOutputFront, tr("Keeps the moved polygons."), true);
+    _useFrontGroup = addBool(tr("Front Group"), kGeoPolyExtrudeParamUseFrontGroup, tr("Puts the front polygons in a primitive group."), false);
+    _frontGroup = addString(tr("Front Group Name"), kGeoPolyExtrudeParamFrontGroup, tr("The front polygons' group."), "extrudeFront");
+    _outputBack = addBool(tr("Output Back"), kGeoPolyExtrudeParamOutputBack,
+                          tr("Keeps a reversed copy of the original polygons where they were, closing the extrusion."), false);
+    _useBackGroup = addBool(tr("Back Group"), kGeoPolyExtrudeParamUseBackGroup, tr("Puts the back polygons in a primitive group."), false);
+    _backGroup = addString(tr("Back Group Name"), kGeoPolyExtrudeParamBackGroup, tr("The back polygons' group."), "extrudeBack");
+    _outputSide = addBool(tr("Output Side"), kGeoPolyExtrudeParamOutputSide, tr("Joins the boundary of each front to where it came from with side polygons."), true);
+    _useSideGroup = addBool(tr("Side Group"), kGeoPolyExtrudeParamUseSideGroup, tr("Puts the side polygons in a primitive group."), false);
+    _sideGroup = addString(tr("Side Group Name"), kGeoPolyExtrudeParamSideGroup, tr("The side polygons' group."), "extrudeSide");
+    _useFrontBoundaryGroup = addBool(tr("Front Boundary Group"), kGeoPolyExtrudeParamUseFrontBoundaryGroup,
+                                     tr("Puts the edges between the front and the sides in an edge group. Empty when neither the front nor the sides are output."),
+                                     false);
+    _frontBoundaryGroup = addString(tr("Front Boundary Group Name"), kGeoPolyExtrudeParamFrontBoundaryGroup, tr("The front boundary edges' group."), "extrudeFrontSeam");
+    _useBackBoundaryGroup = addBool(tr("Back Boundary Group"), kGeoPolyExtrudeParamUseBackBoundaryGroup,
+                                    tr("Puts the edges where the sides meet the original geometry in an edge group."), false);
+    _backBoundaryGroup = addString(tr("Back Boundary Group Name"), kGeoPolyExtrudeParamBackBoundaryGroup, tr("The back boundary edges' group."), "extrudeBackSeam");
+    _preserveGroups = addBool(tr("Preserve Groups"), kGeoPolyExtrudeParamPreserveGroups,
+                              tr("Adds to output groups that already exist instead of emptying them first."), true);
+    _copyEdgeGroups = addBool(tr("Copy Edge Groups"), kGeoPolyExtrudeParamCopyEdgeGroups,
+                              tr("Adds the new edges of the front and the side rows to the edge groups of the edges they are copies of."), false);
+    _copyPointGroups = addBool(tr("Copy Point Groups"), kGeoPolyExtrudeParamCopyPointGroups,
+                               tr("Adds the new points to the point groups of the points they are copies of."), false);
+    _copyPrimitiveGroups = addBool(tr("Copy Primitive Groups"), kGeoPolyExtrudeParamCopyPrimitiveGroups,
+                                   tr("Adds the new back and side polygons to the primitive groups of the polygon they come from. "
+                                      "The front polygons are the original polygons and keep their groups."),
+                                   false);
+    _limitInsetting = addBool(tr("Limit Insetting"), kGeoPolyExtrudeParamLimitInsetting,
+                              tr("Stops Inset where a boundary edge of the front would shrink to nothing, so the front never turns inside out."), true);
+    _useCommonLimit = addBool(tr("Use Common Limit"), kGeoPolyExtrudeParamUseCommonLimit,
+                              tr("Stops every front at the smallest front's limit, so all fronts inset by the same amount."), true);
+    _addVertexNormals = addBool(tr("Add Vertex Normals"), kGeoPolyExtrudeParamAddVertexNormals,
+                                tr("Gives the extruded polygons vertex normals, cusped at sharp edges."), false);
+    KnobDoublePtr cuspAngle = addDouble(tr("Cusp Angle"), kGeoPolyExtrudeParamCuspAngle,
+                                        tr("Edges whose polygons meet at more than this angle, in degrees, get separate normals on each side."), 1, 60.);
+    cuspAngle->setMinimum(0.);
+    cuspAngle->setMaximum(180.);
+    _cuspAngle = cuspAngle;
+    _cuspFrontBoundary = addBool(tr("Cusp All Front Boundary Edges"), kGeoPolyExtrudeParamCuspFrontBoundary,
+                                 tr("Always gives the edges between the front and the sides separate normals."), true);
+    _cuspBackBoundary = addBool(tr("Cusp All Back Boundary Edges"), kGeoPolyExtrudeParamCuspBackBoundary,
+                                tr("Always gives the edges between the back and the sides separate normals."), true);
+    _generateSideUVs = addBool(tr("Generate Unwrapped Texture Coordinates for Sides"), kGeoPolyExtrudeParamGenerateSideUVs,
+                               tr("Gives the side polygons texture coordinates laid out flat."), true);
+    _uvStyle = addChoice(tr("Style"), kGeoPolyExtrudeParamUVStyle, tr("How the side texture coordinates are laid out."),
+                         { option("rectangular", tr("Rectangular"), tr("Each side column is a rectangle as wide as its edge.")),
+                           option("unitSquare", tr("Unit Square"), tr("Every side polygon spans the unit square.")),
+                           option("proportional", tr("Proportional"), tr("Widths follow the lengths of the edges along the whole extrusion.")) });
+    _uvScaling = addChoice(tr("Scaling"), kGeoPolyExtrudeParamUVScaling, tr("How the side texture coordinates are scaled."),
+                           { option("match3DScale", tr("Match 3D Scale"), tr("One unit of texture space per unit of length.")),
+                             option("fitUnitSquare", tr("Fit Unit Square"), tr("The sides of each front fill the unit square.")),
+                             option("matchIncidentUVScale", tr("Match Incident UV Scale"), tr("The scale of the texture coordinates of the polygons around them.")) });
+
+    page = createKnob<KnobPage>(tr("Spine").toStdString());
+    _frontMagnitude = addDouble(tr("Front Magnitude"), kGeoPolyExtrudeParamFrontMagnitude, tr("How far the curved spine follows the front's normal."), 1, 1.);
+    _backMagnitude = addDouble(tr("Back Magnitude"), kGeoPolyExtrudeParamBackMagnitude, tr("How far the curved spine follows the back's normal."), 1, 1.);
+    _frontStiffness = addDouble(tr("Front Stiffness"), kGeoPolyExtrudeParamFrontStiffness, tr("How straight the curved spine leaves the front."), 1, 0.);
+    _backStiffness = addDouble(tr("Back Stiffness"), kGeoPolyExtrudeParamBackStiffness, tr("How straight the curved spine leaves the back."), 1, 0.);
+    _spacing = addChoice(tr("Spacing"), kGeoPolyExtrudeParamSpacing, tr("How the divisions are spread along the spine."),
+                         { option("uniform", tr("Uniform"), tr("Equal steps along the spine.")),
+                           option("curvatureSensitive", tr("Curvature Sensitive"), tr("Closer steps where the spine bends more.")) });
+    _reverseDirection = addBool(tr("Reverse Direction"), kGeoPolyExtrudeParamReverseDirection, tr("Runs the spine curve from its end to its start."), false);
+    _axialRotation = addDouble(tr("Axial Rotation"), kGeoPolyExtrudeParamAxialRotation, tr("Turns the extrusion about the spine curve, in degrees."), 1, 0.);
+    _frontBlend = addDouble(tr("Front Blend"), kGeoPolyExtrudeParamFrontBlend, tr("How much of the spine curve, from the front, bends to meet the front."), 1, 0.1);
+    _backBlend = addDouble(tr("Back Blend"), kGeoPolyExtrudeParamBackBlend, tr("How much of the spine curve, from the back, bends to meet the back."), 1, 0.1);
+
+    page = createKnob<KnobPage>(tr("Local Control").toStdString());
+    _thicknessScale = addDouble(tr("Thickness Scale"), kGeoPolyExtrudeParamThicknessScale, tr("Multiplies the thickness of the extrusion along the spine."), 1, 1.);
+    _useThicknessAttribute = addBool(tr("Thickness Attribute"), kGeoPolyExtrudeParamUseThicknessAttribute,
+                                     tr("Reads the thickness from a point attribute of the spine curve."), true);
+    _thicknessAttribute = addString(tr("Thickness Attribute Name"), kGeoPolyExtrudeParamThicknessAttribute, tr("The spine's thickness attribute."), "thickness");
+    _useThicknessRamp = addBool(tr("Thickness Ramp"), kGeoPolyExtrudeParamUseThicknessRamp, tr("Shapes the thickness along the extrusion with Thickness Ramp Curve."), true);
+    _thicknessRamp = addRamp(tr("Thickness Ramp Curve"), kGeoPolyExtrudeParamThicknessRampCurve,
+                             tr("The thickness from the back (left) to the front (right); 0.5 keeps it unchanged."));
+    _rangeHalfWidth = addDouble(tr("Range Half-Width"), kGeoPolyExtrudeParamRangeHalfWidth,
+                                tr("The twist, in degrees, that the twist ramp's top and the twist attribute's 1 stand for."), 1, 180.);
+    _useTwistAttribute = addBool(tr("Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("Reads the twist from a point attribute of the spine curve."), true);
+    _twistAttribute = addString(tr("Twist Attribute Name"), kGeoPolyExtrudeParamTwistAttribute, tr("The spine's twist attribute."), "twist");
+    _useLocalTwistRamp = addBool(tr("Local Twist Ramp"), kGeoPolyExtrudeParamUseLocalTwistRamp, tr("Shapes the twist along the extrusion with Local Twist Ramp Curve."), true);
+    _localTwistRamp = addRamp(tr("Local Twist Ramp Curve"), kGeoPolyExtrudeParamLocalTwistRampCurve,
+                              tr("The twist from the back (left) to the front (right); 0.5 is none, below twists one way and above the other."));
+
+    _useDistanceScale = addBool(tr("Distance Scale"), kGeoPolyExtrudeParamUseDistanceScale, tr("Multiplies Distance by a primitive attribute."), false);
+    _distanceScale = addString(tr("Distance Scale Name"), kGeoPolyExtrudeParamDistanceScale, tr("The distance scale attribute."), "zscale");
+    _useInsetScale = addBool(tr("Inset Scale"), kGeoPolyExtrudeParamUseInsetScale, tr("Multiplies Inset by a primitive attribute."), false);
+    _insetScale = addString(tr("Inset Scale Name"), kGeoPolyExtrudeParamInsetScale, tr("The inset scale attribute."), "insetscale");
+    _useTwistScale = addBool(tr("Twist Scale"), kGeoPolyExtrudeParamUseTwistScale, tr("Multiplies Twist by a primitive attribute."), false);
+    _twistScale = addString(tr("Twist Scale Name"), kGeoPolyExtrudeParamTwistScale, tr("The twist scale attribute."), "twistscale");
+    _useDivisionsScale = addBool(tr("Divisions Scale"), kGeoPolyExtrudeParamUseDivisionsScale, tr("Multiplies Divisions by a primitive attribute."), false);
+    _divisionsScale = addString(tr("Divisions Scale Name"), kGeoPolyExtrudeParamDivisionsScale, tr("The divisions scale attribute."), "divsscale");
+    _useXDirection = addBool(tr("X Direction"), kGeoPolyExtrudeParamUseXDirection, tr("Reads each front's local X axis from a primitive attribute."), false);
+    _xDirection = addString(tr("X Direction Name"), kGeoPolyExtrudeParamXDirection, tr("The local X axis attribute."), "localx");
+    _useZDirection = addBool(tr("Z Direction"), kGeoPolyExtrudeParamUseZDirection, tr("Reads each front's local Z axis, the extrusion direction, from a primitive attribute."), false);
+    _zDirection = addString(tr("Z Direction Name"), kGeoPolyExtrudeParamZDirection, tr("The local Z axis attribute."), "localz");
+    _useCenter = addBool(tr("Center"), kGeoPolyExtrudeParamUseCenter, tr("Reads each front's centre from a primitive attribute."), false);
+    _center = addString(tr("Center Name"), kGeoPolyExtrudeParamCenter, tr("The centre attribute."), "localctr");
+
+    updateVisibility();
+}
+
+void
+GeoPolyExtrude::updateVisibility()
+{
+    const auto enable = [](const KnobIPtr& knob, bool enabled) {
+        if (knob) {
+            knob->setAllDimensionsEnabled(enabled);
+        }
+    };
+    const auto isOn = [](const KnobBoolWPtr& knob) {
+        const KnobBoolPtr locked = knob.lock();
+
+        return locked && locked->getValue();
+    };
+    const auto choice = [](const KnobChoiceWPtr& knob) {
+        const KnobChoicePtr locked = knob.lock();
+
+        return locked ? locked->getValue() : 0;
+    };
+
+    const bool connected = choice(_divideInto) == (int)eGeoExtrudeDivideConnectedComponents;
+    enable(_useSplitGroup.lock(), connected);
+    enable(_splitGroup.lock(), connected && isOn(_useSplitGroup));
+
+    const bool transform = isOn(_transformExtrudedFront);
+    const KnobIPtr transformKnobs[] = {
+        _transformSpace.lock(),
+        _transformOrder.lock(),
+        _rotateOrder.lock(),
+        _translate.lock(),
+        _rotate.lock(),
+        _scale.lock(),
+        _shear.lock(),
+        _pivotTranslate.lock(),
+        _pivotRotation.lock(),
+        _preTransformOrder.lock(),
+        _preRotateOrder.lock(),
+        _preTranslate.lock(),
+        _preRotate.lock(),
+        _preScale.lock(),
+        _preShear.lock(),
+    };
+    for (const KnobIPtr& k : transformKnobs) {
+        enable(k, transform);
+    }
+
+    const std::pair<KnobBoolWPtr, KnobStringWPtr> named[] = {
+        { _useFrontGroup, _frontGroup },
+        { _useBackGroup, _backGroup },
+        { _useSideGroup, _sideGroup },
+        { _useFrontBoundaryGroup, _frontBoundaryGroup },
+        { _useBackBoundaryGroup, _backBoundaryGroup },
+        { _useThicknessAttribute, _thicknessAttribute },
+        { _useTwistAttribute, _twistAttribute },
+        { _useDistanceScale, _distanceScale },
+        { _useInsetScale, _insetScale },
+        { _useTwistScale, _twistScale },
+        { _useDivisionsScale, _divisionsScale },
+        { _useXDirection, _xDirection },
+        { _useZDirection, _zDirection },
+        { _useCenter, _center },
+    };
+    for (const auto& [toggle, name] : named) {
+        enable(name.lock(), isOn(toggle));
+    }
+    enable(_thicknessRamp.lock(), isOn(_useThicknessRamp));
+    enable(_localTwistRamp.lock(), isOn(_useLocalTwistRamp));
+
+    enable(_useCommonLimit.lock(), isOn(_limitInsetting));
+    const bool normals = isOn(_addVertexNormals);
+    enable(_cuspAngle.lock(), normals);
+    enable(_cuspFrontBoundary.lock(), normals);
+    enable(_cuspBackBoundary.lock(), normals);
+    const bool uvs = isOn(_generateSideUVs);
+    enable(_uvStyle.lock(), uvs);
+    enable(_uvScaling.lock(), uvs);
+
+    const int spine = choice(_spineShape);
+    const bool curved = spine != (int)eGeoPolyExtrudeSpineStraight;
+    const bool external = spine == (int)eGeoPolyExtrudeSpineFromSecondInput;
+    for (const KnobIPtr& k : { KnobIPtr(_frontMagnitude.lock()), KnobIPtr(_backMagnitude.lock()), KnobIPtr(_frontStiffness.lock()),
+                               KnobIPtr(_backStiffness.lock()), KnobIPtr(_spacing.lock()) }) {
+        enable(k, curved);
+    }
+    for (const KnobIPtr& k : { KnobIPtr(_reverseDirection.lock()), KnobIPtr(_axialRotation.lock()), KnobIPtr(_frontBlend.lock()),
+                               KnobIPtr(_backBlend.lock()) }) {
+        enable(k, external);
+    }
+}
+
+void
+GeoPolyExtrude::onKnobsLoaded()
+{
+    updateVisibility();
+}
+
+bool
+GeoPolyExtrude::knobChanged(KnobI* k,
+                            ValueChangedReasonEnum /*reason*/,
+                            ViewSpec /*view*/,
+                            double /*time*/,
+                            bool /*originatedFromMainThread*/)
+{
+    const KnobI* watched[] = {
+        _divideInto.lock().get(),
+        _useSplitGroup.lock().get(),
+        _spineShape.lock().get(),
+        _transformExtrudedFront.lock().get(),
+        _useFrontGroup.lock().get(),
+        _useBackGroup.lock().get(),
+        _useSideGroup.lock().get(),
+        _useFrontBoundaryGroup.lock().get(),
+        _useBackBoundaryGroup.lock().get(),
+        _limitInsetting.lock().get(),
+        _addVertexNormals.lock().get(),
+        _generateSideUVs.lock().get(),
+        _useThicknessAttribute.lock().get(),
+        _useThicknessRamp.lock().get(),
+        _useTwistAttribute.lock().get(),
+        _useLocalTwistRamp.lock().get(),
+        _useDistanceScale.lock().get(),
+        _useInsetScale.lock().get(),
+        _useTwistScale.lock().get(),
+        _useDivisionsScale.lock().get(),
+        _useXDirection.lock().get(),
+        _useZDirection.lock().get(),
+        _useCenter.lock().get(),
+    };
+    for (const KnobI* w : watched) {
+        if (w && k == w) {
+            updateVisibility();
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+GeoPolyExtrudeParams
+GeoPolyExtrude::readParams(double time,
+                           ViewSpec view) const
+{
+    GeoPolyExtrudeParams p;
+    p.group = valueAt<std::string>(_group, p.group, time, view);
+    p.divideInto = choiceAt(_divideInto, p.divideInto, eGeoExtrudeDivideIndividualElements, time, view);
+    p.useSplitGroup = valueAt<bool>(_useSplitGroup, p.useSplitGroup, time, view);
+    p.splitGroup = valueAt<std::string>(_splitGroup, p.splitGroup, time, view);
+    p.extrusionMode = choiceAt(_extrusionMode, p.extrusionMode, eGeoPolyExtrudeModePointNormal, time, view);
+    p.distance = valueAt<double>(_distance, p.distance, time, view);
+    p.inset = valueAt<double>(_inset, p.inset, time, view);
+    p.twist = valueAt<double>(_twist, p.twist, time, view);
+    p.divisions = valueAt<int>(_divisions, p.divisions, time, view);
+    p.spineShape = choiceAt(_spineShape, p.spineShape, eGeoPolyExtrudeSpineFromSecondInput, time, view);
+
+    p.transformExtrudedFront = valueAt<bool>(_transformExtrudedFront, p.transformExtrudedFront, time, view);
+    p.transformSpace = choiceAt(_transformSpace, p.transformSpace, eGeoPolyExtrudeTransformSpaceGlobal, time, view);
+    p.transformOrder = choiceAt(_transformOrder, p.transformOrder, eGeoPolyExtrudeTransformOrderTRS, time, view);
+    p.rotateOrder = choiceAt(_rotateOrder, p.rotateOrder, eGeoRotateOrderZYX, time, view);
+    p.translate = vectorAt(_translate, p.translate, time, view);
+    p.rotate = vectorAt(_rotate, p.rotate, time, view);
+    p.scale = vectorAt(_scale, p.scale, time, view);
+    p.shear = vectorAt(_shear, p.shear, time, view);
+    p.pivotTranslate = vectorAt(_pivotTranslate, p.pivotTranslate, time, view);
+    p.pivotRotation = vectorAt(_pivotRotation, p.pivotRotation, time, view);
+    p.preTransformOrder = choiceAt(_preTransformOrder, p.preTransformOrder, eGeoPolyExtrudeTransformOrderTRS, time, view);
+    p.preRotateOrder = choiceAt(_preRotateOrder, p.preRotateOrder, eGeoRotateOrderZYX, time, view);
+    p.preTranslate = vectorAt(_preTranslate, p.preTranslate, time, view);
+    p.preRotate = vectorAt(_preRotate, p.preRotate, time, view);
+    p.preScale = vectorAt(_preScale, p.preScale, time, view);
+    p.preShear = vectorAt(_preShear, p.preShear, time, view);
+
+    p.outputFront = valueAt<bool>(_outputFront, p.outputFront, time, view);
+    p.useFrontGroup = valueAt<bool>(_useFrontGroup, p.useFrontGroup, time, view);
+    p.frontGroup = valueAt<std::string>(_frontGroup, p.frontGroup, time, view);
+    p.outputBack = valueAt<bool>(_outputBack, p.outputBack, time, view);
+    p.useBackGroup = valueAt<bool>(_useBackGroup, p.useBackGroup, time, view);
+    p.backGroup = valueAt<std::string>(_backGroup, p.backGroup, time, view);
+    p.outputSide = valueAt<bool>(_outputSide, p.outputSide, time, view);
+    p.useSideGroup = valueAt<bool>(_useSideGroup, p.useSideGroup, time, view);
+    p.sideGroup = valueAt<std::string>(_sideGroup, p.sideGroup, time, view);
+    p.useFrontBoundaryGroup = valueAt<bool>(_useFrontBoundaryGroup, p.useFrontBoundaryGroup, time, view);
+    p.frontBoundaryGroup = valueAt<std::string>(_frontBoundaryGroup, p.frontBoundaryGroup, time, view);
+    p.useBackBoundaryGroup = valueAt<bool>(_useBackBoundaryGroup, p.useBackBoundaryGroup, time, view);
+    p.backBoundaryGroup = valueAt<std::string>(_backBoundaryGroup, p.backBoundaryGroup, time, view);
+    p.preserveGroups = valueAt<bool>(_preserveGroups, p.preserveGroups, time, view);
+    p.copyEdgeGroups = valueAt<bool>(_copyEdgeGroups, p.copyEdgeGroups, time, view);
+    p.copyPointGroups = valueAt<bool>(_copyPointGroups, p.copyPointGroups, time, view);
+    p.copyPrimitiveGroups = valueAt<bool>(_copyPrimitiveGroups, p.copyPrimitiveGroups, time, view);
+
+    p.limitInsetting = valueAt<bool>(_limitInsetting, p.limitInsetting, time, view);
+    p.useCommonLimit = valueAt<bool>(_useCommonLimit, p.useCommonLimit, time, view);
+    p.addVertexNormals = valueAt<bool>(_addVertexNormals, p.addVertexNormals, time, view);
+    p.cuspAngle = valueAt<double>(_cuspAngle, p.cuspAngle, time, view);
+    p.cuspAllFrontBoundaryEdges = valueAt<bool>(_cuspFrontBoundary, p.cuspAllFrontBoundaryEdges, time, view);
+    p.cuspAllBackBoundaryEdges = valueAt<bool>(_cuspBackBoundary, p.cuspAllBackBoundaryEdges, time, view);
+    p.generateSideUVs = valueAt<bool>(_generateSideUVs, p.generateSideUVs, time, view);
+    p.uvStyle = choiceAt(_uvStyle, p.uvStyle, eGeoPolyExtrudeUVStyleProportional, time, view);
+    p.uvScaling = choiceAt(_uvScaling, p.uvScaling, eGeoPolyExtrudeUVScalingMatchIncident, time, view);
+
+    p.frontMagnitude = valueAt<double>(_frontMagnitude, p.frontMagnitude, time, view);
+    p.backMagnitude = valueAt<double>(_backMagnitude, p.backMagnitude, time, view);
+    p.frontStiffness = valueAt<double>(_frontStiffness, p.frontStiffness, time, view);
+    p.backStiffness = valueAt<double>(_backStiffness, p.backStiffness, time, view);
+    p.spacing = choiceAt(_spacing, p.spacing, eGeoPolyExtrudeSpacingCurvatureSensitive, time, view);
+    p.reverseDirection = valueAt<bool>(_reverseDirection, p.reverseDirection, time, view);
+    p.axialRotation = valueAt<double>(_axialRotation, p.axialRotation, time, view);
+    p.frontBlend = valueAt<double>(_frontBlend, p.frontBlend, time, view);
+    p.backBlend = valueAt<double>(_backBlend, p.backBlend, time, view);
+
+    p.thicknessScale = valueAt<double>(_thicknessScale, p.thicknessScale, time, view);
+    p.useThicknessAttribute = valueAt<bool>(_useThicknessAttribute, p.useThicknessAttribute, time, view);
+    p.thicknessAttribute = valueAt<std::string>(_thicknessAttribute, p.thicknessAttribute, time, view);
+    p.useThicknessRamp = valueAt<bool>(_useThicknessRamp, p.useThicknessRamp, time, view);
+    p.rangeHalfWidth = valueAt<double>(_rangeHalfWidth, p.rangeHalfWidth, time, view);
+    p.useTwistAttribute = valueAt<bool>(_useTwistAttribute, p.useTwistAttribute, time, view);
+    p.twistAttribute = valueAt<std::string>(_twistAttribute, p.twistAttribute, time, view);
+    p.useLocalTwistRamp = valueAt<bool>(_useLocalTwistRamp, p.useLocalTwistRamp, time, view);
+
+    p.useDistanceScale = valueAt<bool>(_useDistanceScale, p.useDistanceScale, time, view);
+    p.distanceScale = valueAt<std::string>(_distanceScale, p.distanceScale, time, view);
+    p.useInsetScale = valueAt<bool>(_useInsetScale, p.useInsetScale, time, view);
+    p.insetScale = valueAt<std::string>(_insetScale, p.insetScale, time, view);
+    p.useTwistScale = valueAt<bool>(_useTwistScale, p.useTwistScale, time, view);
+    p.twistScale = valueAt<std::string>(_twistScale, p.twistScale, time, view);
+    p.useDivisionsScale = valueAt<bool>(_useDivisionsScale, p.useDivisionsScale, time, view);
+    p.divisionsScale = valueAt<std::string>(_divisionsScale, p.divisionsScale, time, view);
+    p.useXDirection = valueAt<bool>(_useXDirection, p.useXDirection, time, view);
+    p.xDirection = valueAt<std::string>(_xDirection, p.xDirection, time, view);
+    p.useZDirection = valueAt<bool>(_useZDirection, p.useZDirection, time, view);
+    p.zDirection = valueAt<std::string>(_zDirection, p.zDirection, time, view);
+    p.useCenter = valueAt<bool>(_useCenter, p.useCenter, time, view);
+    p.center = valueAt<std::string>(_center, p.center, time, view);
+
+    return p;
+}
+
+StatusEnum
+GeoPolyExtrude::renderGeometry(const GeoRenderActionArgs& args,
+                               GeoDetailConstPtr* outputDetail,
+                               std::string* errorMessage)
+{
+    const GeoPolyExtrudeParams p = readParams(args.time, args.view);
+    const GeoDetailConstPtr spine = args.getInputDetail(1);
+
+    std::vector<std::string> warnings;
+    const StatusEnum status = renderGeometryFromInput(args, 0, [&p, &spine, &warnings](GeoDetailBuilder& detail, std::string* error) {
+        try {
+            return extrude(detail, spine.get(), p, error, &warnings) ? eStatusOK : eStatusFailed;
+        } catch (const std::exception& e) {
+            if (error) {
+                *error = e.what();
+            }
+
+            return eStatusFailed;
+        } }, outputDetail, errorMessage);
+    if (status == eStatusOK) {
+        if (warnings.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            std::string text;
+            for (const std::string& w : warnings) {
+                text += (text.empty() ? "" : "\n") + w;
+            }
+            setPersistentMessage(eMessageTypeWarning, text);
+        }
+    }
+
+    return status;
+}
+
+NATRON_NAMESPACE_EXIT

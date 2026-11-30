@@ -161,7 +161,7 @@ Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
   - verify: a second render of the same frame builds no traced kernels (counter); concurrent tiles build each kernel once; the halo covers every traced run (test asserts run extent ≤ halo for the Classic Designs sweep entries); output is bit-identical whether the table was cached when tiles were planned or not.
   - size: L
 
-- [ ] M292.P3.T6 — Cheap far cells in traced-kernel splats
+- [x] M292.P3.T6 — Cheap far cells in traced-kernel splats
   - files: `Engine/Nodes/Filter/BokehKernel.cpp` (meshWeights ~:781, fromTraced), `Tests/Native/BokehKernel_Test.cpp`, `Tests/Native/LensTrace_Test.cpp`
   - approach: meshWeights samples every mesh cell finely even where it falls outside the cropped window; skip or coarsely bound cells wholly outside the window (and sub-sample by projected cell size), so wide lenses (wide22/fisheye10, reach up to ~41×) stop paying for light that's cropped anyway. Output inside the window must be unchanged (bit-identical, or within 1e-6 with goldens re-recorded per the ulp rule).
   - verify: BokehKernel goldens/sweep unchanged within tolerance; LensTraceReachWideOpen CPU time drops substantially (record before/after); a ZDefocus render with wide22 gets faster.

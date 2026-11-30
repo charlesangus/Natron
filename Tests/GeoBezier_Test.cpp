@@ -115,7 +115,8 @@ TEST(GeoBezier, QuarterCircleTangentAndLength)
     const GeoBezierCurve curve(d, 0);
     const GeoBezierPoint t0 = curve.tangent(0.);
     EXPECT_NEAR(0., t0[0], 1e-12);
-    EXPECT_NEAR(3. * kQuarterCircleK, t0[1], 1e-12);
+    // Point positions are stored as float32, so the control point carries the rounded constant.
+    EXPECT_NEAR(3. * static_cast<double>(static_cast<float>(kQuarterCircleK)), t0[1], 1e-12);
     EXPECT_NEAR(kPi / 2., curve.length(), 5e-4);
     EXPECT_NEAR(curve.length(), curve.spanLength(0), 1e-12);
     EXPECT_NEAR(curve.length() / 2., curve.lengthTo(0.5), 1e-4);

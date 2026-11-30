@@ -213,6 +213,59 @@ std::string geoEncodeEdgePattern(const GeoDetail& detail,
                                  std::span<const GeoEdge> edges,
                                  bool emptyMeansEverything = false);
 
+inline constexpr std::int32_t kGeoDefaultCurveLod = 10;
+
+enum GeoCurveSamplingEnum {
+    eGeoCurveSamplingSegmentsPerSpan = 0,
+    eGeoCurveSamplingSegmentLength,
+};
+
+/** @brief How a Bezier curve is cut into polyline segments. */
+struct GeoCurveSampling {
+    GeoCurveSamplingEnum mode = eGeoCurveSamplingSegmentsPerSpan;
+    // Segments in every span of a curve (mode eGeoCurveSamplingSegmentsPerSpan); at least 1.
+    std::int32_t segmentsPerSpan = kGeoDefaultCurveLod;
+    // Target segment length, in the length unit of P (mode eGeoCurveSamplingSegmentLength); a span gets
+    // as many equal steps in its parameter as fit its length, at least one.
+    double segmentLength = 0.1;
+};
+
+/**
+ * @brief Replaces the Bezier curve primitives selected in @p selected (every one when null,
+ * indexed by primitive offset) with polylines of new points on the curves. Points and vertices
+ * take the attribute values interpolated linearly between the control points that bound the
+ * span (integer, string and array attributes take the nearer control point's); primitives keep
+ * their attributes. A closed curve becomes a polyline whose last vertex reuses its first
+ * point. Control points no other primitive uses are deleted. Throws std::invalid_argument for
+ * a sampling that is not positive. Returns how many curves were converted.
+ **/
+std::size_t geoBezierToPolylines(GeoDetailBuilder& builder,
+                                 const GeoElementMask* selected,
+                                 const GeoCurveSampling& sampling);
+
+/**
+ * @brief Replaces the selected polylines of two or more vertices (every polyline when
+ * @p selected is null) with open cubic Bezier curves through their points, with Catmull-Rom
+ * tangents. The curve keeps the original points as its anchors and adds two handle points per
+ * segment, whose attributes are interpolated a third and two thirds of the way along it.
+ * Primitives keep their attributes. Returns how many polylines were converted.
+ **/
+std::size_t geoPolylinesToBezier(GeoDetailBuilder& builder,
+                                 const GeoElementMask* selected);
+
+/**
+ * @brief For operators that read curves as polylines: when @p detail holds Bezier curves,
+ * replaces it with a copy where they are polylines at kGeoDefaultCurveLod segments per span and
+ * returns true, setting @p infoMessage (when not null) to say so. Otherwise leaves @p detail
+ * alone and returns false.
+ **/
+bool geoEnsurePolylines(GeoDetailConstPtr* detail,
+                        std::string* infoMessage);
+
+/** @brief The same conversion applied in place to @p builder. */
+bool geoEnsurePolylines(GeoDetailBuilder& builder,
+                        std::string* infoMessage);
+
 /** @brief Calls f(edge) for each edge of @p prim when it is a polygon or polyline. */
 template <typename F>
 void

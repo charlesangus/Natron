@@ -62,8 +62,10 @@
 #define emit
 #endif
 
+#include "Engine/Geo/GeoBezier.h"
 #include "Engine/Geo/GeoDict.h"
 #include "Engine/Geo/GeoDictJson.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Hash64.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -256,6 +258,19 @@ isPackedIntrinsic(const std::string& name)
     return name == kGeoPackedXformAttr || name == kGeoPackedBoundsAttr || name == kGeoPackedDetailAttr || name == kGeoPackedUSDPathAttr || name == kGeoPackedUSDParentXformAttr;
 }
 
+bool
+isCurveKind(GeoUsdPrimKindEnum kind)
+{
+    return kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimBezierCurves || kind == eGeoUsdPrimBezierCurvesClosed;
+}
+
+// USD holds the wrap of a curves prim once, so open and closed Bezier curves are separate prims.
+bool
+isBezierKind(GeoUsdPrimKindEnum kind)
+{
+    return kind == eGeoUsdPrimBezierCurves || kind == eGeoUsdPrimBezierCurvesClosed;
+}
+
 std::string
 kindName(GeoUsdPrimKindEnum kind)
 {
@@ -264,6 +279,9 @@ kindName(GeoUsdPrimKindEnum kind)
         return "mesh";
     case eGeoUsdPrimCurves:
         return "curves";
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
+        return "bezier";
     case eGeoUsdPrimPoints:
         return "points";
     case eGeoUsdPrimInstancer:
@@ -285,6 +303,8 @@ kindTypeName(GeoUsdPrimKindEnum kind)
     case eGeoUsdPrimMesh:
         return tk.mesh;
     case eGeoUsdPrimCurves:
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
         return tk.basisCurves;
     case eGeoUsdPrimPoints:
         return tk.points;
@@ -941,6 +961,25 @@ GeoUsdConvert::build(bool nested)
             _detail = std::make_shared<const GeoDetail>(geoUnpackPackedGeometry(source, &_warnings));
         }
     }
+    {
+        // USD has only cubic Bezier curves; other orders go out as polylines.
+        const GeoDetail& source = *_detail;
+        GeoElementMask other(source.elementOffsetSize(eGeoAttribClassPrimitive), 0);
+        bool anyOther = false;
+        forEachLive(source.primitiveMap(), [&](GeoOffset off) {
+            if (source.primitiveType(off) == eGeoPrimitiveBezierCurve && GeoBezierCurve(source, off).order() != 4) {
+                other[std::size_t(off)] = 1;
+                anyOther = true;
+            }
+        });
+        if (anyOther) {
+            GeoDetailBuilder builder(source);
+            const std::size_t converted = geoBezierToPolylines(builder, &other, GeoCurveSampling());
+            _detail = std::make_shared<const GeoDetail>(builder.finish());
+            _warnings.push_back("Info: " + std::to_string(converted) + " Bezier curve(s) of an order other than 4 were written as linear curves at "
+                                + std::to_string(kGeoDefaultCurveLod) + " segments per span");
+        }
+    }
     const GeoDetail& d = *_detail;
 
     if (nested) {
@@ -1019,6 +1058,8 @@ GeoUsdConvert::build(bool nested)
         GeoUsdPrimKindEnum kind = eGeoUsdPrimMesh;
         if (type == eGeoPrimitivePolyline) {
             kind = eGeoUsdPrimCurves;
+        } else if (type == eGeoPrimitiveBezierCurve) {
+            kind = GeoBezierCurve(d, off).closed() ? eGeoUsdPrimBezierCurvesClosed : eGeoUsdPrimBezierCurves;
         } else if (type == eGeoPrimitivePackedGeometry) {
             kind = _options.packedMode == eGeoUsdPackedNativeInstances ? eGeoUsdPrimNativeInstances : eGeoUsdPrimInstancer;
         }
@@ -1334,11 +1375,18 @@ GeoUsdConvert::planProperties(Partition& p)
                     { eGeoAttribClassVertex, UsdGeomTokens->faceVarying } };
         break;
     case eGeoUsdPrimCurves:
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
         builtin(UsdGeomTokens->points, n->Point3fArray);
         builtin(UsdGeomTokens->curveVertexCounts, n->IntArray);
         builtin(UsdGeomTokens->extent, n->Float3Array);
-        uniformToken(UsdGeomTokens->type, UsdGeomTokens->linear);
-        uniformToken(UsdGeomTokens->wrap, UsdGeomTokens->nonperiodic);
+        if (isBezierKind(p.kind)) {
+            uniformToken(UsdGeomTokens->type, UsdGeomTokens->cubic);
+            uniformToken(UsdGeomTokens->basis, UsdGeomTokens->bezier);
+        } else {
+            uniformToken(UsdGeomTokens->type, UsdGeomTokens->linear);
+        }
+        uniformToken(UsdGeomTokens->wrap, p.kind == eGeoUsdPrimBezierCurvesClosed ? UsdGeomTokens->periodic : UsdGeomTokens->nonperiodic);
         classes = { { eGeoAttribClassDetail, UsdGeomTokens->constant },
                     { eGeoAttribClassPrimitive, UsdGeomTokens->uniform },
                     { eGeoAttribClassPoint, UsdGeomTokens->vertex },
@@ -1387,7 +1435,7 @@ GeoUsdConvert::planProperties(Partition& p)
     }
     }
 
-    const bool widthsAllowed = p.kind == eGeoUsdPrimCurves || p.kind == eGeoUsdPrimPoints;
+    const bool widthsAllowed = isCurveKind(p.kind) || p.kind == eGeoUsdPrimPoints;
     for (const auto& [cls, interpolation] : classes) {
         for (std::size_t i = 0; i < d.attributeCount(cls); ++i) {
             const GeoAttribute& a = d.attribute(cls, i);
@@ -1395,7 +1443,7 @@ GeoUsdConvert::planProperties(Partition& p)
             if (cls == eGeoAttribClassPoint && name == GeoDetail::kPositionName) {
                 continue;
             }
-            if (cls == eGeoAttribClassPrimitive && (name == "path" || name == "name" || isPackedIntrinsic(name))) {
+            if (cls == eGeoAttribClassPrimitive && (name == "path" || name == "name" || isPackedIntrinsic(name) || (isBezierKind(p.kind) && (name == kGeoBezierOrderAttr || name == kGeoBezierClosedAttr)))) {
                 continue;
             }
             if ((cls == eGeoAttribClassPoint && name == "path") || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && name == kGeoUsdSourceAttr)) {
@@ -1520,7 +1568,7 @@ GeoUsdConvert::planProperties(Partition& p)
         }
     };
     groupPlans(eGeoAttribClassPoint, UsdGeomTokens->vertex);
-    if (p.kind == eGeoUsdPrimCurves) {
+    if (isCurveKind(p.kind)) {
         groupPlans(eGeoAttribClassPrimitive, UsdGeomTokens->uniform);
     } else if (p.kind == eGeoUsdPrimMesh) {
         for (const std::string& g : d.groupNames(eGeoAttribClassPrimitive)) {
@@ -1542,7 +1590,7 @@ GeoUsdConvert::planProperties(Partition& p)
 void
 GeoUsdConvert::trimInputOverrides(Partition& p)
 {
-    if (!p.sameTypeOnInput || (p.kind != eGeoUsdPrimMesh && p.kind != eGeoUsdPrimCurves && p.kind != eGeoUsdPrimPoints)) {
+    if (!p.sameTypeOnInput || (p.kind != eGeoUsdPrimMesh && !isCurveKind(p.kind) && p.kind != eGeoUsdPrimPoints)) {
         return;
     }
     const GeoUsdInputPrim& input = *inputPrim(p.path);
@@ -1650,6 +1698,8 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         typeName = tk.mesh;
         break;
     case eGeoUsdPrimCurves:
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
         typeName = tk.basisCurves;
         break;
     case eGeoUsdPrimPoints:
@@ -2012,7 +2062,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     std::vector<std::size_t> pointElems;
     if (p.kind == eGeoUsdPrimPoints) {
         pointElems = p.points;
-    } else if (p.kind == eGeoUsdPrimCurves) {
+    } else if (isCurveKind(p.kind)) {
         pointElems.reserve(vertices.size());
         for (std::size_t v : vertices) {
             pointElems.push_back(std::size_t(d.vertexPoint(GeoOffset(v))));
@@ -2044,7 +2094,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extentOf(points));
     if (p.kind == eGeoUsdPrimMesh) {
         values[p.path.AppendProperty(UsdGeomTokens->faceVertexCounts)] = VtValue(counts);
-    } else if (p.kind == eGeoUsdPrimCurves) {
+    } else if (isCurveKind(p.kind)) {
         values[p.path.AppendProperty(UsdGeomTokens->curveVertexCounts)] = VtValue(counts);
     }
 
@@ -2941,6 +2991,8 @@ geoUsdReadPrim(const UsdPrim& prim,
     pointBased.GetPointsAttr().Get(&points, time);
     VtIntArray counts;
     VtIntArray indices;
+    bool asBezier = false;
+    bool bezierClosed = false;
     if (isMesh) {
         const UsdGeomMesh mesh(prim);
         mesh.GetFaceVertexCountsAttr().Get(&counts, time);
@@ -2975,7 +3027,18 @@ geoUsdReadPrim(const UsdPrim& prim,
         }
         TfToken curveType;
         curves.GetTypeAttr().Get(&curveType, time);
-        if (curveType != UsdGeomTokens->linear) {
+        TfToken basis(UsdGeomTokens->bezier);
+        curves.GetBasisAttr().Get(&basis, time);
+        TfToken wrap(UsdGeomTokens->nonperiodic);
+        curves.GetWrapAttr().Get(&wrap, time);
+        if (curveType == UsdGeomTokens->cubic && basis == UsdGeomTokens->bezier) {
+            bezierClosed = wrap == UsdGeomTokens->periodic;
+            asBezier = true;
+            for (int c : counts) {
+                asBezier = asBezier && geoBezierVertexCountValid(kGeoBezierDefaultOrder, bezierClosed, c);
+            }
+        }
+        if (curveType != UsdGeomTokens->linear && !asBezier) {
             if (warnings) {
                 warnings->push_back(prim.GetPath().GetString() + ": cubic curves are read as polylines through their control points");
             }
@@ -3011,7 +3074,9 @@ geoUsdReadPrim(const UsdPrim& prim,
             corners[i] = firstPoint + GeoOffset(indices[i]);
         }
         const std::vector<std::int32_t> vertexCounts(counts.begin(), counts.end());
-        const GeoOffset firstPrim = builder.appendPrimitives(isMesh ? eGeoPrimitivePolygon : eGeoPrimitivePolyline, vertexCounts, corners);
+        const GeoOffset firstPrim = asBezier
+            ? builder.appendBezierCurves(kGeoBezierDefaultOrder, bezierClosed, vertexCounts, corners)
+            : builder.appendPrimitives(isMesh ? eGeoPrimitivePolygon : eGeoPrimitivePolyline, vertexCounts, corners);
         primOffsets.resize(counts.size());
         for (std::size_t i = 0; i < counts.size(); ++i) {
             primOffsets[i] = std::size_t(firstPrim + GeoOffset(i));

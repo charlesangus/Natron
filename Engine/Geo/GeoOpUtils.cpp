@@ -26,15 +26,21 @@
 #include "GeoOpUtils.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <memory>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
+
+#include "Engine/Geo/GeoBezier.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -1784,6 +1790,386 @@ geoDecodeAttribName(std::string_view name)
     }
 
     return out;
+}
+
+namespace {
+
+struct GeoBlendList {
+    std::vector<std::size_t> dst;
+    std::vector<std::size_t> a;
+    std::vector<std::size_t> b;
+    std::vector<double> t;
+
+    void add(std::size_t d,
+             std::size_t from,
+             std::size_t to,
+             double weight)
+    {
+        dst.push_back(d);
+        a.push_back(from);
+        b.push_back(to);
+        t.push_back(weight);
+    }
+};
+
+template <typename T>
+void
+lerpElements(const GeoAttribute& src,
+             GeoAttribute& dst,
+             const GeoBlendList& blends)
+{
+    const std::size_t n = std::size_t(src.tupleSize());
+    std::array<T, GeoAttribute::kMaxTupleSize> va;
+    std::array<T, GeoAttribute::kMaxTupleSize> vb;
+    std::array<T, GeoAttribute::kMaxTupleSize> out;
+    for (std::size_t i = 0; i < blends.dst.size(); ++i) {
+        src.getTuple<T>(blends.a[i], std::span<T>(va.data(), n));
+        src.getTuple<T>(blends.b[i], std::span<T>(vb.data(), n));
+        for (std::size_t c = 0; c < n; ++c) {
+            out[c] = T(double(va[c]) * (1. - blends.t[i]) + double(vb[c]) * blends.t[i]);
+        }
+        dst.setTuple<T>(blends.dst[i], std::span<const T>(out.data(), n));
+    }
+}
+
+bool
+isCurveIntrinsic(GeoAttribClassEnum cls,
+                 const std::string& name)
+{
+    return cls == eGeoAttribClassPrimitive && (name == kGeoBezierOrderAttr || name == kGeoBezierClosedAttr);
+}
+
+void
+applyBlends(const GeoDetail& source,
+            GeoDetailBuilder& builder,
+            GeoAttribClassEnum cls,
+            const GeoBlendList& blends)
+{
+    if (blends.dst.empty()) {
+        return;
+    }
+    for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
+        const GeoAttribute& src = source.attribute(cls, i);
+        if ((cls == eGeoAttribClassPoint && src.name() == GeoDetail::kPositionName) || isCurveIntrinsic(cls, src.name())) {
+            continue;
+        }
+        GeoAttribute* dst = builder.attributeForWriting(cls, src.name());
+        if (!dst) {
+            continue;
+        }
+        if (!src.isArray() && src.storage() == eGeoStorageFloat32) {
+            lerpElements<float>(src, *dst, blends);
+        } else if (!src.isArray() && src.storage() == eGeoStorageFloat64) {
+            lerpElements<double>(src, *dst, blends);
+        } else {
+            std::vector<std::size_t> nearest(blends.dst.size());
+            for (std::size_t k = 0; k < nearest.size(); ++k) {
+                nearest[k] = blends.t[k] < 0.5 ? blends.a[k] : blends.b[k];
+            }
+            geoCopyAttributeElements(src, nearest, *dst, blends.dst);
+        }
+    }
+}
+
+bool
+isSelectedPrimitive(const GeoElementMask* selected,
+                    GeoOffset prim)
+{
+    return !selected || (std::size_t(prim) < selected->size() && (*selected)[std::size_t(prim)]);
+}
+
+std::vector<GeoOffset>
+selectedPrimitivesOfType(const GeoDetail& detail,
+                         GeoPrimitiveTypeEnum type,
+                         const GeoElementMask* selected,
+                         GeoOffset minVertices)
+{
+    std::vector<GeoOffset> out;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (detail.primitiveType(prim) == type && isSelectedPrimitive(selected, prim) && detail.primitiveVertices(prim).count >= minVertices) {
+            out.push_back(prim);
+        }
+    });
+
+    return out;
+}
+
+void
+dropCurveIntrinsicsIfUnused(GeoDetailBuilder& builder)
+{
+    bool any = false;
+    const GeoDetail& detail = builder.detail();
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        any = any || detail.primitiveType(prim) == eGeoPrimitiveBezierCurve;
+    });
+    if (!any) {
+        builder.removeAttribute(eGeoAttribClassPrimitive, kGeoBezierOrderAttr);
+        builder.removeAttribute(eGeoAttribClassPrimitive, kGeoBezierClosedAttr);
+    }
+}
+
+struct CurveSample {
+    std::array<double, 3> position;
+    std::size_t controlA;
+    std::size_t controlB;
+    double t;
+};
+
+std::int32_t
+segmentsForSpan(const GeoBezierCurve& curve,
+                std::int32_t span,
+                const GeoCurveSampling& sampling)
+{
+    if (sampling.mode == eGeoCurveSamplingSegmentsPerSpan) {
+        return sampling.segmentsPerSpan;
+    }
+    const double steps = std::ceil(curve.spanLength(span) / sampling.segmentLength);
+    if (steps > double(1 << 28)) {
+        throw std::invalid_argument("The segment length is too small for the curve");
+    }
+
+    return std::max<std::int32_t>(1, std::int32_t(steps));
+}
+} // anonymous namespace
+
+std::size_t
+geoBezierToPolylines(GeoDetailBuilder& builder,
+                     const GeoElementMask* selected,
+                     const GeoCurveSampling& sampling)
+{
+    if (sampling.mode == eGeoCurveSamplingSegmentsPerSpan ? sampling.segmentsPerSpan < 1 : !(sampling.segmentLength > 0.)) {
+        throw std::invalid_argument("The curve sampling must be positive");
+    }
+    const GeoDetail source = builder.detail();
+    const std::vector<GeoOffset> curves = selectedPrimitivesOfType(source, eGeoPrimitiveBezierCurve, selected, 0);
+    if (curves.empty()) {
+        return 0;
+    }
+
+    std::vector<std::vector<CurveSample>> samples(curves.size());
+    std::vector<std::int32_t> counts(curves.size());
+    std::size_t newPoints = 0;
+    for (std::size_t c = 0; c < curves.size(); ++c) {
+        const GeoBezierCurve curve(source, curves[c]);
+        const std::size_t controls = curve.controlPoints().size();
+        const std::size_t step = std::size_t(curve.order() - 1);
+        const auto controlB = [&](std::int32_t span) {
+            return curve.closed() ? (std::size_t(span) + 1) * step % controls : (std::size_t(span) + 1) * step;
+        };
+        for (std::int32_t span = 0; span < curve.spanCount(); ++span) {
+            const std::int32_t segments = segmentsForSpan(curve, span, sampling);
+            for (std::int32_t k = 0; k < segments; ++k) {
+                const double t = double(k) / double(segments);
+                samples[c].push_back({ curve.position(double(span) + t), std::size_t(span) * step, controlB(span), t });
+            }
+        }
+        const std::int32_t last = curve.spanCount() - 1;
+        samples[c].push_back({ curve.position(double(curve.spanCount())), std::size_t(last) * step, controlB(last), 1. });
+        counts[c] = std::int32_t(samples[c].size());
+        newPoints += samples[c].size() - (curve.closed() ? 1 : 0);
+    }
+
+    const GeoOffset firstPoint = builder.appendPoints(GeoIndex(newPoints));
+    std::vector<GeoOffset> primitivePoints;
+    GeoBlendList pointBlends;
+    GeoOffset nextPoint = firstPoint;
+    for (std::size_t c = 0; c < curves.size(); ++c) {
+        const GeoVertexRange range = source.primitiveVertices(curves[c]);
+        const GeoBezierCurve curve(source, curves[c]);
+        const GeoOffset curveFirst = nextPoint;
+        for (std::size_t j = 0; j < samples[c].size(); ++j) {
+            const CurveSample& s = samples[c][j];
+            if (curve.closed() && j + 1 == samples[c].size()) {
+                primitivePoints.push_back(curveFirst);
+                break;
+            }
+            builder.setPointPosition(nextPoint, s.position[0], s.position[1], s.position[2]);
+            pointBlends.add(std::size_t(nextPoint),
+                            std::size_t(source.vertexPoint(range.start + GeoOffset(s.controlA))),
+                            std::size_t(source.vertexPoint(range.start + GeoOffset(s.controlB))), s.t);
+            primitivePoints.push_back(nextPoint++);
+        }
+    }
+    const GeoOffset firstPrim = builder.appendPrimitives(eGeoPrimitivePolyline, counts, primitivePoints);
+
+    GeoBlendList vertexBlends;
+    GeoBlendList primitiveBlends;
+    for (std::size_t c = 0; c < curves.size(); ++c) {
+        const GeoVertexRange range = source.primitiveVertices(curves[c]);
+        const GeoVertexRange fresh = builder.detail().primitiveVertices(firstPrim + GeoOffset(c));
+        for (std::size_t j = 0; j < samples[c].size(); ++j) {
+            const CurveSample& s = samples[c][j];
+            vertexBlends.add(std::size_t(fresh.start) + j, std::size_t(range.start) + s.controlA, std::size_t(range.start) + s.controlB, s.t);
+        }
+        primitiveBlends.add(std::size_t(firstPrim) + c, std::size_t(curves[c]), std::size_t(curves[c]), 0.);
+    }
+    applyBlends(source, builder, eGeoAttribClassPoint, pointBlends);
+    applyBlends(source, builder, eGeoAttribClassVertex, vertexBlends);
+    applyBlends(source, builder, eGeoAttribClassPrimitive, primitiveBlends);
+
+    std::vector<GeoOffset> oldPoints;
+    for (GeoOffset prim : curves) {
+        const GeoVertexRange range = source.primitiveVertices(prim);
+        for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
+            oldPoints.push_back(source.vertexPoint(v));
+        }
+    }
+    builder.deletePrimitives(curves);
+    builder.deletePoints(oldPoints, eGeoPointDeleteKeepReferenced);
+    dropCurveIntrinsicsIfUnused(builder);
+
+    return curves.size();
+}
+
+std::size_t
+geoPolylinesToBezier(GeoDetailBuilder& builder,
+                     const GeoElementMask* selected)
+{
+    const GeoDetail source = builder.detail();
+    const std::vector<GeoOffset> lines = selectedPrimitivesOfType(source, eGeoPrimitivePolyline, selected, 2);
+    if (lines.empty()) {
+        return 0;
+    }
+
+    // A polyline whose last vertex reuses its first point is a closed loop; its repeated end is
+    // dropped and the closing span wraps back to the first anchor.
+    std::vector<GeoOffset> openLines;
+    std::vector<GeoOffset> closedLines;
+    for (GeoOffset line : lines) {
+        const GeoVertexRange range = source.primitiveVertices(line);
+        const bool loop = range.count >= 4 && source.vertexPoint(range.start) == source.vertexPoint(range.start + range.count - 1);
+        (loop ? closedLines : openLines).push_back(line);
+    }
+
+    const auto convertBatch = [&](const std::vector<GeoOffset>& batch, bool closed) {
+        if (batch.empty()) {
+            return;
+        }
+        std::size_t handleCount = 0;
+        std::vector<std::int32_t> counts(batch.size());
+        for (std::size_t l = 0; l < batch.size(); ++l) {
+            const GeoOffset n = source.primitiveVertices(batch[l]).count - (closed ? 1 : 0);
+            const GeoOffset spans = closed ? n : n - 1;
+            counts[l] = std::int32_t(closed ? 3 * n : 3 * spans + 1);
+            handleCount += std::size_t(2 * spans);
+        }
+        const GeoOffset firstHandle = builder.appendPoints(GeoIndex(handleCount));
+
+        std::vector<GeoOffset> controlPoints;
+        GeoBlendList pointBlends;
+        GeoBlendList vertexBlends;
+        GeoOffset nextHandle = firstHandle;
+        for (std::size_t l = 0; l < batch.size(); ++l) {
+            const GeoVertexRange range = source.primitiveVertices(batch[l]);
+            const std::size_t n = std::size_t(range.count) - (closed ? 1 : 0);
+            std::vector<std::array<double, 3>> p(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                p[i] = source.pointPosition(source.vertexPoint(range.start + GeoOffset(i)));
+            }
+            const auto tangent = [&](std::size_t i) {
+                std::size_t lo;
+                std::size_t hi;
+                double scale = 0.5;
+                if (closed) {
+                    lo = (i + n - 1) % n;
+                    hi = (i + 1) % n;
+                } else {
+                    lo = i == 0 ? 0 : i - 1;
+                    hi = i + 1 == n ? n - 1 : i + 1;
+                    scale = (i == 0 || i + 1 == n) ? 1. : 0.5;
+                }
+                std::array<double, 3> m;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    m[k] = (p[hi][k] - p[lo][k]) * scale;
+                }
+
+                return m;
+            };
+            const std::size_t spans = closed ? n : n - 1;
+            for (std::size_t i = 0; i < spans; ++i) {
+                const std::size_t j = (i + 1) % n;
+                controlPoints.push_back(source.vertexPoint(range.start + GeoOffset(i)));
+                vertexBlends.add(0, std::size_t(range.start) + i, std::size_t(range.start) + i, 0.);
+                const std::array<double, 3> m0 = tangent(i);
+                const std::array<double, 3> m1 = tangent(j);
+                std::array<double, 3> h0;
+                std::array<double, 3> h1;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    h0[k] = p[i][k] + m0[k] / 3.;
+                    h1[k] = p[j][k] - m1[k] / 3.;
+                }
+                const std::size_t pa = std::size_t(source.vertexPoint(range.start + GeoOffset(i)));
+                const std::size_t pb = std::size_t(source.vertexPoint(range.start + GeoOffset(j)));
+                for (int h = 0; h < 2; ++h) {
+                    const double t = h == 0 ? 1. / 3. : 2. / 3.;
+                    const std::array<double, 3>& pos = h == 0 ? h0 : h1;
+                    builder.setPointPosition(nextHandle, pos[0], pos[1], pos[2]);
+                    pointBlends.add(std::size_t(nextHandle), pa, pb, t);
+                    vertexBlends.add(0, std::size_t(range.start) + i, std::size_t(range.start) + j, t);
+                    controlPoints.push_back(nextHandle++);
+                }
+            }
+            if (!closed) {
+                controlPoints.push_back(source.vertexPoint(range.start + GeoOffset(n - 1)));
+                vertexBlends.add(0, std::size_t(range.start) + n - 1, std::size_t(range.start) + n - 1, 0.);
+            }
+        }
+        const GeoOffset firstPrim = builder.appendBezierCurves(4, closed, counts, controlPoints);
+
+        std::size_t next = 0;
+        GeoBlendList primitiveBlends;
+        for (std::size_t l = 0; l < batch.size(); ++l) {
+            const GeoVertexRange fresh = builder.detail().primitiveVertices(firstPrim + GeoOffset(l));
+            for (GeoOffset j = 0; j < fresh.count; ++j) {
+                vertexBlends.dst[next++] = std::size_t(fresh.start + j);
+            }
+            primitiveBlends.add(std::size_t(firstPrim) + l, std::size_t(batch[l]), std::size_t(batch[l]), 0.);
+        }
+        applyBlends(source, builder, eGeoAttribClassPoint, pointBlends);
+        applyBlends(source, builder, eGeoAttribClassVertex, vertexBlends);
+        applyBlends(source, builder, eGeoAttribClassPrimitive, primitiveBlends);
+    };
+    convertBatch(openLines, false);
+    convertBatch(closedLines, true);
+    builder.deletePrimitives(lines);
+
+    return lines.size();
+}
+
+bool
+geoEnsurePolylines(GeoDetailBuilder& builder,
+                   std::string* infoMessage)
+{
+    bool any = false;
+    builder.detail().primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        any = any || builder.detail().primitiveType(prim) == eGeoPrimitiveBezierCurve;
+    });
+    if (!any) {
+        return false;
+    }
+    const std::size_t converted = geoBezierToPolylines(builder, nullptr, GeoCurveSampling());
+    if (infoMessage) {
+        *infoMessage = "Converted " + std::to_string(converted) + " Bezier curve(s) to polylines at "
+            + std::to_string(kGeoDefaultCurveLod) + " segments per span";
+    }
+
+    return true;
+}
+
+bool
+geoEnsurePolylines(GeoDetailConstPtr* detail,
+                   std::string* infoMessage)
+{
+    if (!detail || !*detail) {
+        return false;
+    }
+    GeoDetailBuilder builder(**detail);
+    if (!geoEnsurePolylines(builder, infoMessage)) {
+        return false;
+    }
+    *detail = std::make_shared<const GeoDetail>(builder.finish());
+
+    return true;
 }
 
 NATRON_NAMESPACE_EXIT

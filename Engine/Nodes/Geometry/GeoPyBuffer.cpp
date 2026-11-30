@@ -1570,6 +1570,8 @@ primitiveTypeName(GeoPrimitiveTypeEnum type)
         return "packed_geometry";
     case eGeoPrimitivePackedUSD:
         return "packed_usd";
+    case eGeoPrimitiveBezierCurve:
+        return "bezier_curve";
     }
 
     return "unknown";

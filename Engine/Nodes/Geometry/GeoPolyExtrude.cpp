@@ -45,6 +45,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoExtrudeSpine.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
@@ -1901,7 +1902,8 @@ GeoPolyExtrude::renderGeometry(const GeoRenderActionArgs& args,
                                std::string* errorMessage)
 {
     const GeoPolyExtrudeParams p = readParams(args.time, args.view);
-    const GeoDetailConstPtr spine = args.getInputDetail(1);
+    GeoDetailConstPtr spine = args.getInputDetail(1);
+    geoEnsurePolylines(&spine, nullptr);
 
     std::vector<std::string> warnings;
     const StatusEnum status = renderGeometryFromInput(args, 0, [&p, &spine, &warnings](GeoDetailBuilder& detail, std::string* error) {

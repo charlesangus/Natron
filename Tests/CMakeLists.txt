@@ -70,8 +70,10 @@ set(Tests_SOURCES
     GeoAttribCreate_Test.cpp
     GeoAttribPromote_Test.cpp
     GeoAttribute_Test.cpp
+    GeoBezier_Test.cpp
     GeoBench_Test.cpp
     GeoBoolean_Test.cpp
+    GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
@@ -185,6 +187,7 @@ set(Tests_SOURCES
     MemoryInfo_Test.cpp
     Metadata_Test.cpp
     NativeParity.cpp
+    Native/ColorWarpCompare.cpp
     Native/NativeGolden.cpp
     Native/NativeGpuParity.cpp
     Gpu/RawRegionGpu_Test.cpp

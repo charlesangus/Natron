@@ -206,12 +206,12 @@ Acceptance sketch:
 
 ## Phase 429.4: Docs and audit
 
-- [ ] M429.P4.T1 — Document `GeoAttribPaint`
+- [x] M429.P4.T1 — Document `GeoAttribPaint`
   - files: `Engine/Nodes/Geometry/docs/GeoAttribPaint.md` (new)
   - approach: follow `docs/GeoEdit.md`. Cover what it paints (point attributes only), mouse and modifier operations, brush resize, every knob by page, how stored strokes and the point cache work, the four recache methods, files, and the visualization. Name no other applications.
   - verify: the docs lint target passes, and a review checks the knob names and labels against the code.
   - size: M
-- [ ] M429.P4.T2 — Params→knob audit
+- [x] M429.P4.T2 — Params→knob audit
   - files: `Engine/Nodes/Geometry/GeoAttribPaint.cpp` (fixes only), `Tests/Scene/GeoAttribPaint_Test.cpp`
   - approach: walk every parameter of `.local/docs/houdini/nodes/sop/attribpaint.md` (Parameters, Brush, Attributes, Symmetry, Recache, Snapshot) against the node.
     - For each one, check that the knob exists, its script name and label match Scope, its default matches Scope and its behaviour is implemented. Check every option of the menus.

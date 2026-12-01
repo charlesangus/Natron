@@ -681,9 +681,9 @@ expectTheRateScalesTheVelocity(const std::string& renderer)
     const float darkened24 = stillTrail - meanOf(at24, kTrailX0, kTrailX1);
     const float darkened48Same = stillTrail - meanOf(at48SameSeconds, kTrailX0, kTrailX1);
     const float darkened48Half = stillTrail - meanOf(at48HalfSeconds, kTrailX0, kTrailX1);
-    ASSERT_GT(darkened24, 0.05f * stillTrail) << renderer << ": the 24 a second shutter does not blur, still " << stillTrail;
-    EXPECT_NEAR(darkened48Same, darkened24, 0.3f * darkened24) << renderer << ": the same seconds at 48 a second blur otherwise";
-    EXPECT_LT(darkened48Half, 0.8f * darkened24) << renderer << ": half the seconds at 48 a second blur as far as at 24";
+    ASSERT_GT(darkened24, 0.05f * stillTrail) << renderer << ": the 24 a second shutter does not blur, still " << stillTrail << traceOf(at24) << at24.errors << at24.codingErrors;
+    EXPECT_NEAR(darkened48Same, darkened24, 0.3f * darkened24) << renderer << ": the same seconds at 48 a second blur otherwise" << traceOf(at48SameSeconds) << at48SameSeconds.errors << at48SameSeconds.codingErrors << "; at 24" << traceOf(at24);
+    EXPECT_LT(darkened48Half, 0.8f * darkened24) << renderer << ": half the seconds at 48 a second blur as far as at 24" << traceOf(at48HalfSeconds);
 }
 } // anon namespace
 

@@ -131,6 +131,7 @@ public static const uint kMaterialDiffuseFromDisplayColor = 1;
 public static const uint kMaterialOpacityFromDisplayOpacity = 2;
 public static const uint kMaterialEmissiveFromDisplayColor = 4;
 public static const uint kMaterialOpacityPresence = 8;
+public static const uint kMaterialPlateTranslucent = 16;
 
 // The texture slots of a material, UtilityMaterialDesc::Slot.
 public static const uint kSlotDiffuseColor = 0;

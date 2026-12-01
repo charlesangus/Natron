@@ -105,6 +105,7 @@ public:
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,

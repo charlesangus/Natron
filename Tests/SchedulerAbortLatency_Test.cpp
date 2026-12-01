@@ -458,6 +458,9 @@ protected:
     {
         CountingTestRegistry::reset();
         if (_viewer) {
+            // A test that failed with a playback still running would otherwise leave its render threads reading the UI
+            // context after it is gone.
+            _viewerNode->quitAnyProcessing_blocking(false);
             _viewer->invalidateUiContext();
         }
         _viewer = 0;

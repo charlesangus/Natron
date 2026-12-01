@@ -76,3 +76,7 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 ### 2026-12-01T13:41:35Z — change-request
 - refs: M314
 - Follow-up from M314 - Paint-Through Inputs gate: Tests/gui/m314_paint_through.py waits for a Camera-mode sweep to land by watching bakeGeneration stay unchanged for 5 s (a heuristic; queued strokes replay over many bakes). Expose a deterministic paint-idle signal from USDTexturePaint (e.g. a viewport/Python property "no strokes pending, no bake in flight") and switch the GUI scripts (m314, m53, m315) to wait on it. Small, under F11 - Texture Painting.
+
+### 2026-12-01T14:06:19Z — change-request
+- refs: M314
+- Follow-up from M314 - Paint-Through Inputs: in USDTexturePaint::enqueueDirectPaint a failed or cancelled Direct paint (ok == false) does not reschedule the catch-up, so strokes replayed during it wait for the next significant evaluate. Reschedule the catch-up on failure/cancel, with a test. Small, under F11 - Texture Painting.

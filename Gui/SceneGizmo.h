@@ -192,6 +192,27 @@ int hitTest(const View& view, const std::vector<HandleShape>& shapes, const PXR_
  **/
 bool getHandlePixel(const View& view, const Frame& frame, int handle, PXR_NS::GfVec2d* pixel, LayoutEnum layout = eLayoutSingle, double scale = 1.);
 
+enum SnapModeEnum {
+    eSnapModeNone = 0,
+    // Translate lands the frame's origin on the world grid; rotate and scale are free.
+    eSnapModeGrid,
+    // Every kind of change goes in whole steps.
+    eSnapModeIncrements
+};
+
+/**
+ * @brief How a drag's change is rounded. gridSpacing is in world units; translateStep is in
+ * translate units along an axis, rotateStep in degrees, scaleStep a step of the scale factor. A
+ * spacing or step that is not positive leaves its kind of change free.
+ **/
+struct SnapSettings {
+    SnapModeEnum mode = eSnapModeNone;
+    double gridSpacing = 0.;
+    double translateStep = 0.;
+    double rotateStep = 0.;
+    double scaleStep = 0.;
+};
+
 /**
  * @brief The knob change dragging handle from pressPixel to pixel makes, for the frame the op had
  * at the press: for an arrow, the amount added to translate along its axis; for a ring, the
@@ -200,6 +221,11 @@ bool getHandlePixel(const View& view, const Frame& frame, int handle, PXR_NS::Gf
  * the other two axes, in *change and *second; for the centre box, the factor every axis is
  * multiplied by, growing as the drag goes right or up. False if the drag says nothing, such as a
  * ring seen edge-on, or if a plane is dragged without second.
+ *
+ * snap rounds the change. Grid snapping moves the world point the origin is dragged to onto the
+ * nearest grid point, then back onto the line or plane the handle moves in, so a tilted axis
+ * stops where it passes closest to the grid. Increments round the change itself, a scale factor
+ * to at least one step.
  **/
 bool computeDragChange(const View& view,
                        const Frame& frame,
@@ -207,7 +233,8 @@ bool computeDragChange(const View& view,
                        const PXR_NS::GfVec2d& pressPixel,
                        const PXR_NS::GfVec2d& pixel,
                        double* change,
-                       double* second = nullptr);
+                       double* second = nullptr,
+                       const SnapSettings& snap = SnapSettings());
 
 // The axes the plane handle across axis moves along: the one after it, then the one after that.
 inline int

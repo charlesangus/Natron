@@ -1347,6 +1347,8 @@ struct SceneViewportRenderer::Implementation {
     int dragHandle = SceneGizmo::kNoHandle;
     SceneGizmo::Frame dragFrame;
     GfVec2d dragPressPixel;
+    // The grid's spacing as drawn at the press, which grid snapping rounds to for the whole drag.
+    double dragGridSpacing = 0.;
     // A drag of the selection's widget moves the prims as they were at the press; a drag of an
     // op's handles changes the op's values, the op's result placed by dragOpSpace and each other
     // target's by its own space.
@@ -1834,6 +1836,19 @@ struct SceneViewportRenderer::Implementation {
             *up = front;
             break;
         }
+    }
+
+    /**
+     * @brief The grid's line spacing in scene units: a power of ten metres, about a tenth to half
+     * the eye's distance from the origin or the free camera's from its pivot, whichever is more.
+     **/
+    double computeGridSpacing(const GfVec3d& eye) const
+    {
+        const double mpu = (metersPerUnit.load() > 0.) ? metersPerUnit.load() : 0.01;
+        const double distance = std::max(eye.GetLength(), freeCamera.distance);
+        const double distanceMeters = std::max(distance * mpu, 1e-6);
+
+        return std::pow(10., std::floor(std::log10(distanceMeters * 0.5))) / mpu;
     }
 
     // The free camera's eye, before an orthographic view backs it off.
@@ -3569,12 +3584,8 @@ struct SceneViewportRenderer::Implementation {
     void drawGrid(const GfFrustum& frustum,
                   bool throughCamera) const
     {
-        const double mpu = (metersPerUnit.load() > 0.) ? metersPerUnit.load() : 0.01;
         // An orthographic view's eye is backed far off: measure from where it would be.
-        const GfVec3d eye = throughCamera ? frustum.GetPosition() : freeEye();
-        const double distance = std::max(eye.GetLength(), freeCamera.distance);
-        const double distanceMeters = std::max(distance * mpu, 1e-6);
-        const double spacing = std::pow(10., std::floor(std::log10(distanceMeters * 0.5))) / mpu;
+        const double spacing = computeGridSpacing(throughCamera ? frustum.GetPosition() : freeEye());
         const int numLines = 25;
         const double halfExtent = spacing * numLines;
 
@@ -6307,8 +6318,8 @@ bool
 SceneViewportRenderer::beginTransformDrag(int handle,
                                           double x,
                                           double y,
-                                          int /*width*/,
-                                          int /*height*/,
+                                          int width,
+                                          int height,
                                           bool* busy)
 {
     SceneGizmo::Frame frame;
@@ -6370,6 +6381,8 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragSelection = selection;
     _imp->dragFrame = frame;
     _imp->dragPressPixel = GfVec2d(x, y);
+    // As drawGrid() measures it.
+    _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->lookThroughCamera() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
     _imp->dragChange = 0.;
     _imp->dragSecond = 0.;
     _imp->dragChanged = false;
@@ -6383,13 +6396,20 @@ SceneViewportRenderer::isSelectionTransformDrag() const
     return (_imp->dragHandle != SceneGizmo::kNoHandle) && _imp->dragSelection;
 }
 
+double
+SceneViewportRenderer::getDragGridSpacing() const
+{
+    return (_imp->dragHandle != SceneGizmo::kNoHandle) ? _imp->dragGridSpacing : 0.;
+}
+
 bool
 SceneViewportRenderer::getTransformDragChange(double x,
                                               double y,
                                               int width,
                                               int height,
                                               SceneTransform::Change* change,
-                                              bool* busy) const
+                                              bool* busy,
+                                              const TransformSnap& snap) const
 {
     if ((_imp->dragHandle == SceneGizmo::kNoHandle) || (width <= 0) || (height <= 0)) {
         return false;
@@ -6403,7 +6423,14 @@ SceneViewportRenderer::getTransformDragChange(double x,
         return false;
     }
 
-    return SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, _imp->dragHandle, _imp->dragPressPixel, GfVec2d(x, y), &change->value, &change->second);
+    SceneGizmo::SnapSettings settings;
+    settings.mode = (SceneGizmo::SnapModeEnum)snap.mode;
+    settings.gridSpacing = _imp->dragGridSpacing;
+    settings.translateStep = snap.translateStep;
+    settings.rotateStep = snap.rotateStep;
+    settings.scaleStep = snap.scaleStep;
+
+    return SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, _imp->dragHandle, _imp->dragPressPixel, GfVec2d(x, y), &change->value, &change->second, settings);
 }
 
 bool
@@ -7733,6 +7760,17 @@ matchesHandleSizeKey(const char* actionID,
     return matchesKeyBinding(actionID, modifiers, key) || matchesKeyBinding(actionID, modifiers & ~Qt::ShiftModifier, key);
 }
 
+// While a drag is under way or the key is held, the snap hold key ignores Ctrl and Shift, which
+// the drag may be holding as the key goes down or up; otherwise Ctrl+V and the like stay free.
+bool
+matchesSnapHoldKey(Qt::KeyboardModifiers modifiers,
+                   int key,
+                   bool lenient)
+{
+    return matchesKeyBinding(kShortcutIDActionViewer3DSnapHold, modifiers, key)
+        || (lenient && matchesKeyBinding(kShortcutIDActionViewer3DSnapHold, modifiers & ~(Qt::ControlModifier | Qt::ShiftModifier), key));
+}
+
 // The transform widget's tools, their key actions, script names and menu labels.
 struct TransformToolEntry {
     SceneTransform::ToolEnum tool;
@@ -8910,6 +8948,37 @@ struct SceneViewport::Implementation {
     // Space is down, while a binding of the 3D viewer uses it as a modifier.
     bool spaceHeld = false;
 
+    // The snap hold key is down, turning the Viewer 3D Snap preference the other way.
+    bool snapHeld = false;
+    // A handle drag ran while the snap hold key was down, so its release is no tap.
+    bool snapHoldUsed = false;
+    // The view mode the snap hold key's press also matched, set at its release if it was a tap.
+    int snapTapViewMode = -1;
+    // The modifiers of the handle drag's latest move, and where it was.
+    Qt::KeyboardModifiers dragModifiers = Qt::NoModifier;
+    QPoint handleLastPos;
+
+    // Ctrl asks for increments; otherwise snapping is as the preference says, turned the other way
+    // while the hold key is down.
+    SceneViewportRenderer::TransformSnap currentSnap() const
+    {
+        SceneViewportRenderer::TransformSnap snap;
+        SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+        if (!settings) {
+            return snap;
+        }
+        snap.translateStep = settings->getViewer3DSnapTranslateStep();
+        snap.rotateStep = settings->getViewer3DSnapRotateStep();
+        snap.scaleStep = settings->getViewer3DSnapScaleStep();
+        if (dragModifiers & Qt::ControlModifier) {
+            snap.mode = SceneGizmo::eSnapModeIncrements;
+        } else if (settings->getViewer3DSnap() != snapHeld) {
+            snap.mode = (settings->getViewer3DSnapMode() == Settings::eViewer3DSnapModeIncrements) ? SceneGizmo::eSnapModeIncrements : SceneGizmo::eSnapModeGrid;
+        }
+
+        return snap;
+    }
+
     // The project frame shown, and its rate once a scene or frame was set.
     double frame = 0.;
     double framesPerSecond = 0.;
@@ -9362,6 +9431,8 @@ struct SceneViewport::Implementation {
     QList<QAction*> purposeActions;
     QList<QAction*> lightingActions;
     QAction* showGridAction = nullptr;
+    // Snapping, then its Grid and Increments modes.
+    QList<QAction*> snapActions;
     // The display state displayStateChanged() last announced.
     QString displaySnapshot;
     std::function<void(QMenu*)> contextMenuExtender;
@@ -10260,6 +10331,8 @@ SceneViewport::SceneViewport(QWidget* parent)
                 // Another mode may start a frame, and a frame held back is asked for by a paint.
                 update();
             }
+            publishSnapState();
+            syncDisplayActions();
             const double handleSize = current ? current->getViewer3DHandleSize() : _imp->renderer.getTransformHandleScale();
             if (handleSize != _imp->renderer.getTransformHandleScale()) {
                 _imp->renderer.setTransformHandleScale(handleSize);
@@ -12099,6 +12172,7 @@ SceneViewport::publishState()
     setProperty("natronSceneTransformHandleScale", _imp->renderer.getTransformHandleScale());
     setProperty("natronSceneTransformPersistent", _imp->renderer.isTransformPersistent());
     setProperty("natronSceneTransformDetached", _imp->renderer.isTransformDetached());
+    publishSnapState();
     publishRefineState();
     syncDisplayActions();
 }
@@ -14352,6 +14426,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     const QPoint pos = e->position().toPoint();
 
     if (_imp->handle != SceneGizmo::kNoHandle) {
+        _imp->dragModifiers = e->modifiers();
         if (!_imp->handleEndOwed) {
             dragHandle(pos);
         }
@@ -14552,6 +14627,12 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     _imp->handleNode = node;
     _imp->handleChange = SceneTransform::Change();
     _imp->handleChanged = false;
+    _imp->dragModifiers = Qt::NoModifier;
+    _imp->handleLastPos = pos;
+    if (_imp->snapHeld) {
+        _imp->snapHoldUsed = true;
+    }
+    setProperty("natronSceneSnapGridSpacing", _imp->renderer.getDragGridSpacing());
     update();
 
     return true;
@@ -14567,7 +14648,8 @@ SceneViewport::dragHandle(const QPoint& pos)
 
     _imp->handleMoveOwed = false;
     _imp->handleChangeStale = false;
-    if ((_imp->handle == SceneGizmo::kNoHandle) || !_imp->renderer.getTransformDragChange(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &change, &busy)) {
+    _imp->handleLastPos = pos;
+    if ((_imp->handle == SceneGizmo::kNoHandle) || !_imp->renderer.getTransformDragChange(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &change, &busy, _imp->currentSnap())) {
         if (busy) {
             _imp->handleMoveOwed = true;
             _imp->handleChangeStale = true;
@@ -14818,7 +14900,8 @@ SceneViewport::event(QEvent* e)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && (_imp->handle != SceneGizmo::kNoHandle)) || ((k->key() == Qt::Key_Space) && bindingsUseSpace())) {
+            || ((k->key() == Qt::Key_Escape) && (_imp->handle != SceneGizmo::kNoHandle)) || ((k->key() == Qt::Key_Space) && bindingsUseSpace())
+            || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle))) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
             e->accept();
 
             return true;
@@ -14863,6 +14946,24 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     }
     if ((e->key() == Qt::Key_Space) && bindingsUseSpace()) {
         _imp->spaceHeld = true;
+        e->accept();
+
+        return;
+    }
+    if (matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle)))) {
+        if (!e->isAutoRepeat()) {
+            _imp->snapTapViewMode = viewModeForKey(e->modifiers(), e->key());
+            _imp->snapHoldUsed = (_imp->handle != SceneGizmo::kNoHandle);
+            setSnapHeld(true);
+        }
+        e->accept();
+
+        return;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, e->modifiers(), e->key())) {
+        if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+            setSnap(!settings->getViewer3DSnap());
+        }
         e->accept();
 
         return;
@@ -15052,6 +15153,17 @@ SceneViewport::keyReleaseEvent(QKeyEvent* e)
 
         return;
     }
+    if (_imp->snapHeld && matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle)))) {
+        if (!e->isAutoRepeat()) {
+            setSnapHeld(false);
+            if (!_imp->snapHoldUsed && (_imp->snapTapViewMode >= 0)) {
+                setViewMode((SceneViewportRenderer::ViewModeEnum)_imp->snapTapViewMode);
+            }
+        }
+        e->accept();
+
+        return;
+    }
     e->ignore();
 }
 
@@ -15069,6 +15181,7 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
         clearGesture();
     }
     _imp->spaceHeld = false;
+    setSnapHeld(false);
     QOpenGLWidget::focusOutEvent(e);
 }
 
@@ -15216,6 +15329,38 @@ SceneViewport::createDisplayActions()
         setShowGrid(show);
         syncDisplayActions();
     });
+
+    QAction* snap = new QAction(tr("Snapping"), this);
+    snap->setObjectName(QString::fromUtf8("snap"));
+    snap->setCheckable(true);
+    snap->setShortcutContext(Qt::WidgetShortcut);
+    QObject::connect(snap, &QAction::triggered, this, [this](bool on) {
+        setSnap(on);
+        syncDisplayActions();
+    });
+    _imp->snapActions.push_back(snap);
+    QActionGroup* snapModes = new QActionGroup(this);
+    const struct
+    {
+        Settings::Viewer3DSnapModeEnum mode;
+        const char* name;
+        QString label;
+    } snapModeItems[] = {
+        { Settings::eViewer3DSnapModeGrid, "snapGrid", tr("Grid") },
+        { Settings::eViewer3DSnapModeIncrements, "snapIncrements", tr("Increments") },
+    };
+    for (const auto& item : snapModeItems) {
+        QAction* action = new QAction(item.label, this);
+        action->setObjectName(QString::fromUtf8(item.name));
+        action->setCheckable(true);
+        action->setActionGroup(snapModes);
+        const Settings::Viewer3DSnapModeEnum mode = item.mode;
+        QObject::connect(action, &QAction::triggered, this, [this, mode]() {
+            setSnapMode((int)mode);
+            syncDisplayActions();
+        });
+        _imp->snapActions.push_back(action);
+    }
     refreshActionShortcuts();
 } // createDisplayActions
 
@@ -15233,6 +15378,9 @@ SceneViewport::refreshActionShortcuts()
     }
     if (_imp->showGridAction) {
         _imp->showGridAction->setShortcut(keySequenceOf(kShortcutIDActionViewer3DShowGrid));
+    }
+    if (!_imp->snapActions.isEmpty()) {
+        _imp->snapActions[0]->setShortcut(keySequenceOf(kShortcutIDActionViewer3DToggleSnap));
     }
 }
 
@@ -15281,6 +15429,14 @@ SceneViewport::syncDisplayActions()
         check(_imp->lightingActions[i], renderer.getLightingMode() == kLightingModes[i].mode);
     }
     check(_imp->showGridAction, renderer.getShowGrid());
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+    const bool snapOn = settings && settings->getViewer3DSnap();
+    const int snapMode = settings ? (int)settings->getViewer3DSnapMode() : 0;
+    if (_imp->snapActions.size() == 3) {
+        check(_imp->snapActions[0], snapOn);
+        check(_imp->snapActions[1], snapMode == (int)Settings::eViewer3DSnapModeGrid);
+        check(_imp->snapActions[2], snapMode == (int)Settings::eViewer3DSnapModeIncrements);
+    }
 
     const QString snapshot = QStringList {
         QString::number(renderer.getDrawMode()),
@@ -15302,6 +15458,8 @@ SceneViewport::syncDisplayActions()
         QString::number(_imp->lockView),
         QString::number(renderer.getClipPlanes().automatic),
         QString::number(quintptr(handleNode.get())),
+        QString::number(snapOn),
+        QString::number(snapMode),
     }
                                  .join(QLatin1Char('\n'));
     if (snapshot == _imp->displaySnapshot) {
@@ -15333,6 +15491,73 @@ const QList<QAction*>&
 SceneViewport::getTransformOptionActions() const
 {
     return _imp->transformOptionActions;
+}
+
+const QList<QAction*>&
+SceneViewport::getSnapActions() const
+{
+    return _imp->snapActions;
+}
+
+void
+SceneViewport::setSnap(bool snap)
+{
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        if (settings->getViewer3DSnap() != snap) {
+            settings->setViewer3DSnap(snap);
+        }
+    }
+    publishSnapState();
+    syncDisplayActions();
+}
+
+void
+SceneViewport::setSnapMode(int mode)
+{
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        const Settings::Viewer3DSnapModeEnum snapMode = (mode == (int)Settings::eViewer3DSnapModeIncrements) ? Settings::eViewer3DSnapModeIncrements : Settings::eViewer3DSnapModeGrid;
+        if (settings->getViewer3DSnapMode() != snapMode) {
+            settings->setViewer3DSnapMode(snapMode);
+        }
+    }
+    publishSnapState();
+    syncDisplayActions();
+}
+
+bool
+SceneViewport::isSnapping() const
+{
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
+    return settings && (settings->getViewer3DSnap() != _imp->snapHeld);
+}
+
+void
+SceneViewport::setSnapHeld(bool held)
+{
+    if (_imp->snapHeld == held) {
+        return;
+    }
+    _imp->snapHeld = held;
+    // The drag under way snaps the other way at once, not at the next move.
+    if (_imp->handle != SceneGizmo::kNoHandle) {
+        _imp->snapHoldUsed = true;
+        if (!_imp->handleEndOwed) {
+            dragHandle(_imp->handleLastPos);
+        }
+    }
+    publishSnapState();
+}
+
+void
+SceneViewport::publishSnapState()
+{
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+    const bool increments = settings && (settings->getViewer3DSnapMode() == Settings::eViewer3DSnapModeIncrements);
+
+    setProperty("natronSceneSnap", isSnapping());
+    setProperty("natronSceneSnapHeld", _imp->snapHeld);
+    setProperty("natronSceneSnapMode", QString::fromUtf8(increments ? "increments" : "grid"));
 }
 
 const QList<QAction*>&
@@ -15615,6 +15840,10 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     transform->addActions(_imp->transformPivotActions);
     transform->addSeparator();
     transform->addActions(_imp->transformOptionActions);
+    QMenu* snapping = menu.addMenu(tr("Snapping"));
+    snapping->addActions(_imp->snapActions.mid(0, 1));
+    snapping->addSeparator();
+    snapping->addActions(_imp->snapActions.mid(1));
 
     // The purposes and lights Storm draws with, and the overlays drawn over it.
     QMenu* display = menu.addMenu(tr("Display"));

@@ -368,6 +368,87 @@ TEST(SceneGizmo, CombinedPartsDragAsTheirSingleModeTools)
     EXPECT_DOUBLE_EQ(0.001, change);
 }
 
+TEST(SceneGizmo, SnapRoundsDragsToTheGridOrToIncrements)
+{
+    const View view = frontView();
+    const Frame frame = identityFrame();
+    const int arrowX = makeHandle(eHandleKindTranslate, 0);
+    const int ringZ = makeHandle(eHandleKindRotate, 2);
+    const int boxX = makeHandle(eHandleKindScale, 0);
+    const int plane = makeHandle(eHandleKindPlane, 2);
+    const PXR_NS::GfVec3d unitX(1., 0., 0.);
+    const PXR_NS::GfVec3d at22(std::cos(22. * M_PI / 180.), std::sin(22. * M_PI / 180.), 0.);
+    double change = 0.;
+    double second = 0.;
+
+    SnapSettings grid;
+    grid.mode = eSnapModeGrid;
+    grid.gridSpacing = 0.25;
+    grid.translateStep = 1.;
+    grid.rotateStep = 15.;
+    grid.scaleStep = 0.1;
+    SnapSettings increments = grid;
+    increments.mode = eSnapModeIncrements;
+    increments.translateStep = 0.25;
+    SnapSettings none = grid;
+    none.mode = eSnapModeNone;
+
+    ASSERT_TRUE(computeDragChange(view, frame, arrowX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.37, 0., 0.)), &change, nullptr, none));
+    EXPECT_NEAR(0.37, change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, arrowX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.37, 0., 0.)), &change, nullptr, grid));
+    EXPECT_NEAR(0.25, change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, arrowX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.37, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(0.25, change, 1e-9);
+
+    // The grid holds the world position, not the offset: from 0.1, a 0.37 drag reaches 0.5.
+    const Frame moved = computeFrame(PXR_NS::GfMatrix4d(1.), PXR_NS::GfVec3d(0.1, 0., 0.), PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), eSceneRotateOrderXYZ);
+    ASSERT_TRUE(computeDragChange(view, moved, arrowX, pixelOf(view, PXR_NS::GfVec3d(1.1, 0., 0.)), pixelOf(view, PXR_NS::GfVec3d(1.47, 0., 0.)), &change, nullptr, grid));
+    EXPECT_NEAR(0.4, change, 1e-9);
+    // Increments step the offset instead.
+    ASSERT_TRUE(computeDragChange(view, moved, arrowX, pixelOf(view, PXR_NS::GfVec3d(1.1, 0., 0.)), pixelOf(view, PXR_NS::GfVec3d(1.47, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(0.25, change, 1e-9);
+
+    // A Local axis at 45 degrees stops where it passes closest to the grid point nearest the drag:
+    // the origin is dragged to (0.92, 0.92), so it stops at (1, 1).
+    SnapSettings unitGrid = grid;
+    unitGrid.gridSpacing = 1.;
+    PXR_NS::GfMatrix4d turning;
+    turning.SetRotate(PXR_NS::GfRotation(PXR_NS::GfVec3d(0., 0., 1.), 45.));
+    const Frame turned = computeFrame(turning, PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), eSceneRotateOrderXYZ);
+    ASSERT_NEAR(1., turned.axes[0].GetLength(), 1e-9);
+    const PXR_NS::GfVec3d diagonal = PXR_NS::GfVec3d(1., 1., 0.).GetNormalized();
+    ASSERT_TRUE(computeDragChange(view, turned, arrowX, pixelOf(view, diagonal), pixelOf(view, diagonal * 2.3), &change, nullptr, unitGrid));
+    EXPECT_NEAR(std::sqrt(2.), change, 1e-9);
+
+    // The plane across Z lands both of its axes on the grid, or steps both.
+    SnapSettings halfGrid = grid;
+    halfGrid.gridSpacing = 0.5;
+    ASSERT_TRUE(computeDragChange(view, frame, plane, pixelOf(view, PXR_NS::GfVec3d(1., 1., 0.)), pixelOf(view, PXR_NS::GfVec3d(2.4, 0.3, 0.)), &change, &second, halfGrid));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    EXPECT_NEAR(-0.5, second, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, plane, pixelOf(view, PXR_NS::GfVec3d(1., 1., 0.)), pixelOf(view, PXR_NS::GfVec3d(2.4, 0.3, 0.)), &change, &second, increments));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    EXPECT_NEAR(-0.75, second, 1e-9);
+
+    // Rotate and scale step only with increments.
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at22), &change, nullptr, grid));
+    EXPECT_NEAR(22., change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at22), &change, nullptr, increments));
+    EXPECT_NEAR(15., change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.23, 0., 0.)), &change, nullptr, grid));
+    EXPECT_NEAR(1.23, change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.23, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(1.2, change, 1e-9);
+    // A factor never steps down to nothing.
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(0.02, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(0.1, change, 1e-9);
+    const PXR_NS::GfVec2d press(128., 128.);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(45., 0.), &change, nullptr, increments));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(40., 0.), &change, nullptr, increments));
+    EXPECT_NEAR(1.4, change, 1e-9);
+}
+
 TEST(SceneGizmo, TheWidgetsDeltasMoveInPlanesAndScaleFromTheOrigin)
 {
     Frame frame = identityFrame();

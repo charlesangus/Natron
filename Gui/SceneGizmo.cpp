@@ -668,69 +668,15 @@ getHandlePixel(const View& view,
     return project(view, point, pixel);
 }
 
-bool
-computeDragChange(const View& view,
-                  const Frame& frame,
-                  int handle,
-                  const GfVec2d& pressPixel,
-                  const GfVec2d& pixel,
-                  double* change,
-                  double* second)
-{
-    if (!isHandle(handle)) {
-        return false;
-    }
-    const int axis = getHandleAxis(handle);
-    switch (getHandleKind(handle)) {
-    case eHandleKindTranslate: {
-        // The line is parametrised by translate units along the axis.
-        double s0, s1;
-        if (!closestLineParameter(view, frame.origin, frame.axes[axis], pressPixel, &s0) || !closestLineParameter(view, frame.origin, frame.axes[axis], pixel, &s1)) {
-            return false;
-        }
-        *change = s1 - s0;
-
-        return true;
-    }
-    case eHandleKindRotate: {
-        const GfVec3d n = frame.rotateAxes[axis].GetNormalized();
-        GfVec3d p0, p1;
-        if (!intersectPlane(view, frame.origin, n, pressPixel, &p0) || !intersectPlane(view, frame.origin, n, pixel, &p1)) {
-            return false;
-        }
-        const GfVec3d v0 = p0 - frame.origin;
-        const GfVec3d v1 = p1 - frame.origin;
-        if ((v0.GetLength() <= 0.) || (v1.GetLength() <= 0.)) {
-            return false;
-        }
-        // Positive turns are counter-clockwise seen from the axis's tip, as GfRotation's.
-        *change = std::atan2(GfDot(n, GfCross(v0, v1)), GfDot(v0, v1)) * 180. / M_PI;
-
-        return true;
-    }
-    case eHandleKindScale: {
-        const GfVec3d direction = frame.scaleAxes[axis].GetNormalized();
-        double s0, s1;
-        if (!closestLineParameter(view, frame.origin, direction, pressPixel, &s0) || !closestLineParameter(view, frame.origin, direction, pixel, &s1) || (std::abs(s0) < 1e-12)) {
-            return false;
-        }
-        *change = std::max(s1 / s0, 0.001);
-
-        return true;
-    }
-    case eHandleKindPlane: {
-        // Least squares in the two translate axes, which a non-orthogonal op frame may skew.
-        const GfVec3d a = frame.axes[getPlaneFirstAxis(axis)];
-        const GfVec3d b = frame.axes[getPlaneSecondAxis(axis)];
-        const GfVec3d n = GfCross(a, b);
-        if (!second || (n.GetLength() <= 0.)) {
-            return false;
-        }
-        GfVec3d p0, p1;
-        if (!intersectPlane(view, frame.origin, n.GetNormalized(), pressPixel, &p0) || !intersectPlane(view, frame.origin, n.GetNormalized(), pixel, &p1)) {
-            return false;
-        }
-        const GfVec3d d = p1 - p0;
+namespace {
+    // The amounts (u, v) of a and b that sum closest to d. False if a and b are about parallel.
+    bool
+    solveInPlane(const GfVec3d& a,
+                 const GfVec3d& b,
+                 const GfVec3d& d,
+                 double* u,
+                 double* v)
+    {
         const double aa = GfDot(a, a);
         const double ab = GfDot(a, b);
         const double bb = GfDot(b, b);
@@ -740,20 +686,165 @@ computeDragChange(const View& view,
         }
         const double da = GfDot(d, a);
         const double db = GfDot(d, b);
-        *change = (da * bb - db * ab) / determinant;
-        *second = (db * aa - da * ab) / determinant;
+        *u = (da * bb - db * ab) / determinant;
+        *v = (db * aa - da * ab) / determinant;
 
         return true;
     }
-    case eHandleKindUniformScale: {
-        const GfVec2d moved = pixel - pressPixel;
-        *change = std::max(1. + (moved[0] - moved[1]) / kHandleLengthPixels, 0.001);
 
+    double
+    roundToStep(double value,
+                double step)
+    {
+        return (step > 0.) ? std::round(value / step) * step : value;
+    }
+
+    GfVec3d
+    roundToGrid(const GfVec3d& point,
+                double spacing)
+    {
+        return GfVec3d(roundToStep(point[0], spacing), roundToStep(point[1], spacing), roundToStep(point[2], spacing));
+    }
+
+    bool
+    computeRawDragChange(const View& view,
+                         const Frame& frame,
+                         int handle,
+                         const GfVec2d& pressPixel,
+                         const GfVec2d& pixel,
+                         double* change,
+                         double* second)
+    {
+        if (!isHandle(handle)) {
+            return false;
+        }
+        const int axis = getHandleAxis(handle);
+        switch (getHandleKind(handle)) {
+        case eHandleKindTranslate: {
+            // The line is parametrised by translate units along the axis.
+            double s0, s1;
+            if (!closestLineParameter(view, frame.origin, frame.axes[axis], pressPixel, &s0) || !closestLineParameter(view, frame.origin, frame.axes[axis], pixel, &s1)) {
+                return false;
+            }
+            *change = s1 - s0;
+
+            return true;
+        }
+        case eHandleKindRotate: {
+            const GfVec3d n = frame.rotateAxes[axis].GetNormalized();
+            GfVec3d p0, p1;
+            if (!intersectPlane(view, frame.origin, n, pressPixel, &p0) || !intersectPlane(view, frame.origin, n, pixel, &p1)) {
+                return false;
+            }
+            const GfVec3d v0 = p0 - frame.origin;
+            const GfVec3d v1 = p1 - frame.origin;
+            if ((v0.GetLength() <= 0.) || (v1.GetLength() <= 0.)) {
+                return false;
+            }
+            // Positive turns are counter-clockwise seen from the axis's tip, as GfRotation's.
+            *change = std::atan2(GfDot(n, GfCross(v0, v1)), GfDot(v0, v1)) * 180. / M_PI;
+
+            return true;
+        }
+        case eHandleKindScale: {
+            const GfVec3d direction = frame.scaleAxes[axis].GetNormalized();
+            double s0, s1;
+            if (!closestLineParameter(view, frame.origin, direction, pressPixel, &s0) || !closestLineParameter(view, frame.origin, direction, pixel, &s1) || (std::abs(s0) < 1e-12)) {
+                return false;
+            }
+            *change = std::max(s1 / s0, 0.001);
+
+            return true;
+        }
+        case eHandleKindPlane: {
+            // Least squares in the two translate axes, which a non-orthogonal op frame may skew.
+            const GfVec3d a = frame.axes[getPlaneFirstAxis(axis)];
+            const GfVec3d b = frame.axes[getPlaneSecondAxis(axis)];
+            const GfVec3d n = GfCross(a, b);
+            if (!second || (n.GetLength() <= 0.)) {
+                return false;
+            }
+            GfVec3d p0, p1;
+            if (!intersectPlane(view, frame.origin, n.GetNormalized(), pressPixel, &p0) || !intersectPlane(view, frame.origin, n.GetNormalized(), pixel, &p1)) {
+                return false;
+            }
+
+            return solveInPlane(a, b, p1 - p0, change, second);
+        }
+        case eHandleKindUniformScale: {
+            const GfVec2d moved = pixel - pressPixel;
+            *change = std::max(1. + (moved[0] - moved[1]) / kHandleLengthPixels, 0.001);
+
+            return true;
+        }
+        }
+
+        return false;
+    } // computeRawDragChange
+} // anonymous namespace
+
+bool
+computeDragChange(const View& view,
+                  const Frame& frame,
+                  int handle,
+                  const GfVec2d& pressPixel,
+                  const GfVec2d& pixel,
+                  double* change,
+                  double* second,
+                  const SnapSettings& snap)
+{
+    if (!computeRawDragChange(view, frame, handle, pressPixel, pixel, change, second)) {
+        return false;
+    }
+    if (snap.mode == eSnapModeNone) {
         return true;
     }
+    const int axis = getHandleAxis(handle);
+    const bool increments = (snap.mode == eSnapModeIncrements);
+    switch (getHandleKind(handle)) {
+    case eHandleKindTranslate: {
+        if (increments) {
+            *change = roundToStep(*change, snap.translateStep);
+        } else if (snap.gridSpacing > 0.) {
+            const GfVec3d& direction = frame.axes[axis];
+            const double length2 = GfDot(direction, direction);
+            if (length2 > 0.) {
+                const GfVec3d target = roundToGrid(frame.origin + direction * *change, snap.gridSpacing);
+                *change = GfDot(target - frame.origin, direction) / length2;
+            }
+        }
+        break;
+    }
+    case eHandleKindPlane: {
+        if (increments) {
+            *change = roundToStep(*change, snap.translateStep);
+            *second = roundToStep(*second, snap.translateStep);
+        } else if (snap.gridSpacing > 0.) {
+            const GfVec3d& a = frame.axes[getPlaneFirstAxis(axis)];
+            const GfVec3d& b = frame.axes[getPlaneSecondAxis(axis)];
+            const GfVec3d target = roundToGrid(frame.origin + a * *change + b * *second, snap.gridSpacing);
+            double u, v;
+            if (solveInPlane(a, b, target - frame.origin, &u, &v)) {
+                *change = u;
+                *second = v;
+            }
+        }
+        break;
+    }
+    case eHandleKindRotate:
+        if (increments) {
+            *change = roundToStep(*change, snap.rotateStep);
+        }
+        break;
+    case eHandleKindScale:
+    case eHandleKindUniformScale:
+        if (increments && (snap.scaleStep > 0.)) {
+            *change = std::max(roundToStep(*change, snap.scaleStep), snap.scaleStep);
+        }
+        break;
     }
 
-    return false;
+    return true;
 } // computeDragChange
 } // namespace SceneGizmo
 

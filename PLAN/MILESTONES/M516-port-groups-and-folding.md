@@ -72,3 +72,4 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
 
 - 2026-11-22 — **Split out of M351 - Shader Graph Presentation (user, via M349 - Shader Node Spike):** groups, folding and search-to-connect come after the port-node presentation; default fold and look as the user approved on 2026-11-22. Kept in F2 - Native Shader Networks (user).
 - 2026-11-30 (PM) — P2.T2 reuses M351's Show/Hide Port as the hidden set; no second set. Fold test uses DwaMixMaterial for the connected-only default (DwaBaseMaterial has 19 ports, under the >20 rule). Rows follow knob page order, so Principled BSDF draws coat before sheen.
+- 2026-12-01 (PM) — P3.T2 is covered by M351's Shift-drop (user decision 2026-11-22: a plain empty drop disconnects, Shift-drop opens the target- and type-filtered Tab menu); `port_graph_empty_drop.py` tests it as a Shift-drop. P3.T1: a body drop that is closed without picking keeps a lifted connection.

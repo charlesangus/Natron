@@ -28,28 +28,36 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <functional>
 
 #include <QList>
 #include <QPointer>
 #include <QWidget>
 
+#include "Engine/ViewerMarkers.h"
+#include "Gui/GeoDisplay.h"
+
 class QAction;
+class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QLineEdit;
 class QMenu;
+class QSpinBox;
 class QToolButton;
 
 NATRON_NAMESPACE_ENTER
 
 class SceneViewport;
-struct GeoDisplayOptions;
 
 /**
- * @brief The 3D view's right bar: draw mode, purposes, lighting and grid, then the geometry
- * display toggles and a popup for the geometry display options. Each geometry control is named
- * after the viewer knob it shows. The view's display actions and the bar's geometry toggle
- * actions are the ones the view's context menu holds, so both always agree.
+ * @brief The 3D view's right bar: draw mode, purposes, lighting and grid, then a toggle per
+ * geometry marker and a popup for the marker sizes, visibility modes and category. Each geometry
+ * control is named after the Displayed category's viewer knob it shows. The markers shown are the
+ * edited category's, and editing a category that takes the Displayed settings first gives it a
+ * copy of them. The view's display actions and the bar's geometry toggle actions are the ones the
+ * view's context menu holds, so both always agree.
  **/
 class SceneDisplayBar
     : public QWidget {
@@ -65,18 +73,21 @@ public:
      **/
     void setActive(bool shown, bool geometry);
 
-    // Shows @p options without calling the edit callback.
-    void setOptions(const GeoDisplayOptions& options);
+    // Shows @p options, editing @p category, without calling the edit callback.
+    void setOptions(const GeoDisplayOptions& options,
+                    ViewerMarkerCategoryEnum category);
 
-    // Called with the options the controls show after the user changes one.
-    void setEditCallback(const std::function<void(const GeoDisplayOptions&)>& callback);
+    // Called with every option and the category edited after the user changes one.
+    void setEditCallback(const std::function<void(const GeoDisplayOptions&, ViewerMarkerCategoryEnum)>& callback);
 
-    // The checkable point marker, point number, primitive number and normal toggles, in that order.
+    // The checkable marker toggles, in ViewerMarkerEnum order.
     const QList<QAction*>& getGeometryToggleActions() const;
 
 private:
     void refreshDisplay();
-    GeoDisplayOptions currentOptions() const;
+    void showOptions();
+    // Applies @p edit to the edited category's own settings, then calls the edit callback.
+    void editSettings(const std::function<void(ViewerMarkerSettings&)>& edit);
     void edited();
 
     QPointer<SceneViewport> _viewport;
@@ -89,9 +100,15 @@ private:
     QMenu* _lightingMenu;
     QList<QAction*> _geometryToggles;
     QToolButton* _displayOptions;
-    QDoubleSpinBox* _normalScale;
+    QComboBox* _category;
+    QCheckBox* _useDisplayed;
+    std::array<QDoubleSpinBox*, eViewerMarkerSizeLabel> _sizes;
+    QSpinBox* _labelSize;
+    std::array<QComboBox*, eViewerMarkerCount> _visibilities;
     QLineEdit* _highlightGroup;
-    std::function<void(const GeoDisplayOptions&)> _callback;
+    GeoDisplayOptions _options;
+    ViewerMarkerCategoryEnum _editedCategory;
+    std::function<void(const GeoDisplayOptions&, ViewerMarkerCategoryEnum)> _callback;
 };
 
 NATRON_NAMESPACE_EXIT

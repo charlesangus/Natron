@@ -26,11 +26,17 @@
 #include "SceneDisplayBar.h"
 
 #include <QAction>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -143,6 +149,7 @@ fillMenu(QMenu* menu,
 
 SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     : QWidget(parent)
+    , _editedCategory(eViewerMarkerCategoryDisplayed)
 {
     setObjectName(QString::fromUtf8("sceneDisplayBar"));
     setFixedWidth(TO_DPIX(SceneBar::kBarSize));
@@ -188,55 +195,131 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     // Without shortcuts, the buttons take the actions' text, tooltip and checked state directly.
     const struct
     {
-        const char* name;
         const char* icon;
         QString text;
         QString tip;
-    } toggles[] = {
-        { kViewerParamPointMarkers, "natron/point-markers.svg", tr("Point Markers"), tr("Point Markers: marks every point.") },
-        { kViewerParamPointNumbers, "natron/point-numbers.svg", tr("Point Numbers"),
-          tr("Point Numbers: numbers the points in view, up to a limit per frame.") },
-        { kViewerParamPrimitiveNumbers, "natron/primitive-numbers.svg", tr("Primitive Numbers"),
+    } toggles[eViewerMarkerCount] = {
+        { "natron/point-markers.svg", tr("Point Markers"), tr("Point Markers: marks every point.") },
+        { "natron/point-numbers.svg", tr("Point Numbers"), tr("Point Numbers: numbers the points in view, up to a limit per frame.") },
+        { "natron/normals.svg", tr("Normals"), tr("Normals: draws the N attribute as a line from each point, else from each vertex.") },
+        { "natron/point-uvs.svg", tr("Point UVs"), tr("Point UVs: writes the uv attribute beside each point, else each vertex, up to a limit per frame.") },
+        { "natron/point-positions.svg", tr("Point Positions"), tr("Point Positions: writes the position of each point in view, up to a limit per frame.") },
+        { "natron/vertex-markers.svg", tr("Vertex Markers"), tr("Vertex Markers: marks every vertex, moved a little towards its primitive's centre.") },
+        { "natron/vertex-numbers.svg", tr("Vertex Numbers"), tr("Vertex Numbers: numbers the vertices of each primitive, up to a limit per frame.") },
+        { "natron/primitive-numbers.svg", tr("Primitive Numbers"),
           tr("Primitive Numbers: numbers the primitives in view at their centres, up to a limit per frame.") },
-        { kViewerParamNormals, "natron/normals.svg", tr("Normals"), tr("Normals: draws the N point attribute as a line from each point.") },
+        { "natron/primitive-normals.svg", tr("Primitive Normals"), tr("Primitive Normals: draws each primitive's normal as a line from its centre.") },
+        { "natron/hulls.svg", tr("Hulls"), tr("Hulls: outlines every polygon and draws the line through every curve's points.") },
+        { "natron/tint-backfaces.svg", tr("Tint Backfaces"), tr("Tint Backfaces: tints the back faces of polygons.") },
     };
-    for (const auto& toggle : toggles) {
-        QToolButton* button = SceneBar::makeIconButton(this, toggle.name, toggle.icon, true);
-        QAction* action = new QAction(button->icon(), toggle.text, this);
-        action->setObjectName(QString::fromUtf8(toggle.name));
+    for (int m = 0; m < eViewerMarkerCount; ++m) {
+        const char* name = viewerMarkerName(ViewerMarkerEnum(m));
+        QToolButton* button = SceneBar::makeIconButton(this, name, toggles[m].icon, true);
+        QAction* action = new QAction(button->icon(), toggles[m].text, this);
+        action->setObjectName(QString::fromUtf8(name));
         action->setCheckable(true);
-        action->setToolTip(toggle.tip);
+        action->setToolTip(toggles[m].tip);
         button->setDefaultAction(action);
-        QObject::connect(action, &QAction::triggered, this, [this]() { edited(); });
+        QObject::connect(action, &QAction::triggered, this, [this, m](bool checked) {
+            editSettings([m, checked](ViewerMarkerSettings& settings) { settings.shown[m] = checked; });
+        });
         _geometryToggles.push_back(action);
         layout->addWidget(button, 0, Qt::AlignHCenter);
     }
 
     _displayOptions = SceneBar::makeIconButton(this, "sceneDisplayOptions", "lucide/settings.svg", false);
-    _displayOptions->setToolTip(tr("Display Options: the normal scale and the group to highlight."));
+    _displayOptions->setToolTip(tr("Display Options: the category of geometry the markers are set for, the marker sizes, "
+                                   "where each marker is drawn and the group to highlight."));
     _displayOptions->setPopupMode(QToolButton::InstantPopup);
     QMenu* optionsMenu = new QMenu(_displayOptions);
     optionsMenu->setObjectName(QString::fromUtf8("sceneDisplayOptionsMenu"));
     QWidget* options = new QWidget(optionsMenu);
-    QFormLayout* form = new QFormLayout(options);
-    form->setContentsMargins(TO_DPIX(6), TO_DPIY(6), TO_DPIX(6), TO_DPIY(6));
+    QHBoxLayout* columns = new QHBoxLayout(options);
+    columns->setContentsMargins(TO_DPIX(6), TO_DPIY(6), TO_DPIX(6), TO_DPIY(6));
+    columns->setSpacing(TO_DPIX(12));
+    QFormLayout* form = new QFormLayout;
+    QGridLayout* visibilities = new QGridLayout;
+    columns->addLayout(form);
+    columns->addLayout(visibilities);
 
-    _normalScale = new QDoubleSpinBox(options);
-    _normalScale->setObjectName(QString::fromUtf8(kViewerParamNormalScale));
-    _normalScale->setDecimals(4);
-    _normalScale->setRange(0., 1e6);
-    _normalScale->setSingleStep(0.01);
-    _normalScale->setValue(0.1);
-    _normalScale->setKeyboardTracking(false);
-    _normalScale->setToolTip(tr("The length, in scene units, a normal of length 1 is drawn at."));
-    _normalScale->setMaximumWidth(TO_DPIX(160));
-    form->addRow(tr("Normal Scale"), _normalScale);
+    _category = new QComboBox(options);
+    _category->setObjectName(QString::fromUtf8(kViewerParamMarkerCategory));
+    _category->addItems({ tr("Displayed"), tr("Selected"), tr("Template"), tr("Ghost") });
+    _category->setToolTip(tr("The category of geometry whose markers the bar and these options set: the geometry viewed, its "
+                             "selected components, or template and ghost geometry shown beside it."));
+    form->addRow(tr("Marker Category"), _category);
+
+    _useDisplayed = new QCheckBox(tr("Use Displayed Settings"), options);
+    _useDisplayed->setObjectName(QString::fromUtf8("useDisplayedSettings"));
+    _useDisplayed->setToolTip(tr("Takes every marker setting from the Displayed category. Changing a marker setting of the "
+                                 "category turns it off, starting from a copy of the Displayed settings."));
+    form->addRow(QString(), _useDisplayed);
+
+    const struct
+    {
+        QString label;
+        QString tip;
+        double step;
+    } sizes[eViewerMarkerSizeLabel] = {
+        { tr("Point Size"), tr("Multiplies the size point and vertex markers are drawn at, which follows the size of the geometry."), 0.25 },
+        { tr("Line Size"), tr("Multiplies the width normals, hulls and other guide lines are drawn at, which follows the size of the geometry."), 0.25 },
+        { tr("Normal Scale"), tr("The length, in scene units, a normal of length 1 is drawn at."), 0.01 },
+        { tr("Vector Scale"), tr("Multiplies the length vector attributes are drawn at."), 0.25 },
+    };
+    for (int i = 0; i < eViewerMarkerSizeLabel; ++i) {
+        QDoubleSpinBox* box = new QDoubleSpinBox(options);
+        box->setObjectName(QString::fromUtf8(viewerMarkerSizeName(ViewerMarkerSizeEnum(i))));
+        box->setDecimals(4);
+        box->setRange(0., 1e6);
+        box->setSingleStep(sizes[i].step);
+        box->setKeyboardTracking(false);
+        box->setToolTip(sizes[i].tip);
+        box->setMaximumWidth(TO_DPIX(160));
+        form->addRow(sizes[i].label, box);
+        _sizes[i] = box;
+        QObject::connect(box, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, i](double value) {
+            editSettings([i, value](ViewerMarkerSettings& settings) {
+                double* const fields[eViewerMarkerSizeLabel] = { &settings.pointSize, &settings.lineSize, &settings.normalScale, &settings.vectorScale };
+                *fields[i] = value;
+            });
+        });
+    }
+    _labelSize = new QSpinBox(options);
+    _labelSize->setObjectName(QString::fromUtf8(viewerMarkerSizeName(eViewerMarkerSizeLabel)));
+    _labelSize->setRange(4, 1000);
+    _labelSize->setSuffix(tr(" px"));
+    _labelSize->setKeyboardTracking(false);
+    _labelSize->setToolTip(tr("The height, in pixels, of the numbers and coordinates written over the geometry."));
+    _labelSize->setMaximumWidth(TO_DPIX(160));
+    form->addRow(tr("Label Size"), _labelSize);
+    QObject::connect(_labelSize, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+        editSettings([value](ViewerMarkerSettings& settings) { settings.labelSize = value; });
+    });
 
     _highlightGroup = new QLineEdit(options);
     _highlightGroup->setObjectName(QString::fromUtf8(kViewerParamHighlightGroup));
     _highlightGroup->setToolTip(tr("The point group, else the primitive group, to highlight. Empty highlights nothing."));
     _highlightGroup->setMaximumWidth(TO_DPIX(160));
     form->addRow(tr("Highlight Group"), _highlightGroup);
+
+    QLabel* visibilityTitle = new QLabel(tr("Visibility"), options);
+    visibilityTitle->setToolTip(tr("Which components each marker is drawn on: all of them, the selected ones, or those near the pointer."));
+    visibilities->addWidget(visibilityTitle, 0, 0, 1, 2);
+    for (int m = 0; m < eViewerMarkerCount; ++m) {
+        QComboBox* box = new QComboBox(options);
+        box->setObjectName(QString::fromUtf8(viewerMarkerVisibilityKnobName(ViewerMarkerEnum(m), eViewerMarkerCategoryDisplayed).c_str()));
+        box->addItems({ tr("Always"), tr("Selected Only"), tr("Near Pointer") });
+        box->setToolTip(tr("Which components %1 are drawn on: all of them, the selected ones, or those within about %2 pixels of the pointer.")
+                            .arg(toggles[m].text)
+                            .arg(int(kViewerMarkerNearPointerRadius)));
+        visibilities->addWidget(new QLabel(toggles[m].text, options), m + 1, 0);
+        visibilities->addWidget(box, m + 1, 1);
+        _visibilities[m] = box;
+        QObject::connect(box, qOverload<int>(&QComboBox::activated), this, [this, m](int index) {
+            editSettings([m, index](ViewerMarkerSettings& settings) { settings.visibility[m] = ViewerMarkerVisibilityEnum(index); });
+        });
+    }
+    visibilities->setRowStretch(eViewerMarkerCount + 1, 1);
 
     QWidgetAction* optionsAction = new QWidgetAction(optionsMenu);
     optionsAction->setDefaultWidget(options);
@@ -245,8 +328,29 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     layout->addWidget(_displayOptions, 0, Qt::AlignHCenter);
     layout->addStretch();
 
-    QObject::connect(_normalScale, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this]() { edited(); });
-    QObject::connect(_highlightGroup, &QLineEdit::editingFinished, this, [this]() { edited(); });
+    QObject::connect(_category, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+        _editedCategory = ViewerMarkerCategoryEnum(index);
+        showOptions();
+        edited();
+    });
+    QObject::connect(_useDisplayed, &QCheckBox::toggled, this, [this](bool checked) {
+        if (_editedCategory == eViewerMarkerCategoryDisplayed) {
+            return;
+        }
+        if (!checked && _options.markers.useDisplayed[_editedCategory]) {
+            _options.markers.categories[_editedCategory] = _options.markers.categories[eViewerMarkerCategoryDisplayed];
+        }
+        _options.markers.useDisplayed[_editedCategory] = checked;
+        showOptions();
+        edited();
+    });
+    QObject::connect(_highlightGroup, &QLineEdit::editingFinished, this, [this]() {
+        const std::string group = _highlightGroup->text().trimmed().toStdString();
+        if (group != _options.highlightGroup) {
+            _options.highlightGroup = group;
+            edited();
+        }
+    });
 
     setActive(false, false);
 }
@@ -284,25 +388,16 @@ SceneDisplayBar::setActive(bool shown,
 }
 
 void
-SceneDisplayBar::setOptions(const GeoDisplayOptions& options)
+SceneDisplayBar::setOptions(const GeoDisplayOptions& options,
+                            ViewerMarkerCategoryEnum category)
 {
-    const bool checked[] = { options.pointMarkers, options.pointNumbers, options.primitiveNumbers, options.normals };
-    for (int i = 0; i < _geometryToggles.size(); ++i) {
-        const QSignalBlocker blocker(_geometryToggles[i]);
-        _geometryToggles[i]->setChecked(checked[i]);
-    }
-    const QSignalBlocker b0(_normalScale), b1(_highlightGroup);
-    if (_normalScale->value() != options.normalScale) {
-        _normalScale->setValue(options.normalScale);
-    }
-    const QString group = QString::fromStdString(options.highlightGroup);
-    if (_highlightGroup->text() != group) {
-        _highlightGroup->setText(group);
-    }
+    _options = options;
+    _editedCategory = category;
+    showOptions();
 }
 
 void
-SceneDisplayBar::setEditCallback(const std::function<void(const GeoDisplayOptions&)>& callback)
+SceneDisplayBar::setEditCallback(const std::function<void(const GeoDisplayOptions&, ViewerMarkerCategoryEnum)>& callback)
 {
     _callback = callback;
 }
@@ -322,26 +417,58 @@ SceneDisplayBar::refreshDisplay()
     showCheckedIcon(_lighting, _viewport ? _viewport->getLightingActions() : QList<QAction*>(), kLightingIcons, "natron/lighting-scene.svg");
 }
 
-GeoDisplayOptions
-SceneDisplayBar::currentOptions() const
+void
+SceneDisplayBar::showOptions()
 {
-    GeoDisplayOptions options;
+    const ViewerMarkerSettings& settings = _options.markers.resolved(_editedCategory);
+    for (int m = 0; m < _geometryToggles.size(); ++m) {
+        const QSignalBlocker blocker(_geometryToggles[m]);
+        _geometryToggles[m]->setChecked(settings.shown[m]);
+    }
+    const double sizes[eViewerMarkerSizeLabel] = { settings.pointSize, settings.lineSize, settings.normalScale, settings.vectorScale };
+    for (int i = 0; i < eViewerMarkerSizeLabel; ++i) {
+        const QSignalBlocker blocker(_sizes[i]);
+        if (_sizes[i]->value() != sizes[i]) {
+            _sizes[i]->setValue(sizes[i]);
+        }
+    }
+    {
+        const QSignalBlocker blocker(_labelSize);
+        _labelSize->setValue(settings.labelSize);
+    }
+    for (int m = 0; m < eViewerMarkerCount; ++m) {
+        const QSignalBlocker blocker(_visibilities[m]);
+        _visibilities[m]->setCurrentIndex(int(settings.visibility[m]));
+    }
+    const QSignalBlocker b0(_category), b1(_useDisplayed), b2(_highlightGroup);
+    _category->setCurrentIndex(int(_editedCategory));
+    const bool displayed = (_editedCategory == eViewerMarkerCategoryDisplayed);
+    _useDisplayed->setEnabled(!displayed);
+    _useDisplayed->setChecked(displayed || _options.markers.useDisplayed[_editedCategory]);
+    const QString group = QString::fromStdString(_options.highlightGroup);
+    if (_highlightGroup->text() != group) {
+        _highlightGroup->setText(group);
+    }
+}
 
-    options.pointMarkers = _geometryToggles[0]->isChecked();
-    options.pointNumbers = _geometryToggles[1]->isChecked();
-    options.primitiveNumbers = _geometryToggles[2]->isChecked();
-    options.normals = _geometryToggles[3]->isChecked();
-    options.normalScale = _normalScale->value();
-    options.highlightGroup = _highlightGroup->text().trimmed().toStdString();
-
-    return options;
+void
+SceneDisplayBar::editSettings(const std::function<void(ViewerMarkerSettings&)>& edit)
+{
+    ViewerMarkerOptions& markers = _options.markers;
+    if ((_editedCategory != eViewerMarkerCategoryDisplayed) && markers.useDisplayed[_editedCategory]) {
+        markers.categories[_editedCategory] = markers.categories[eViewerMarkerCategoryDisplayed];
+        markers.useDisplayed[_editedCategory] = false;
+    }
+    edit(markers.categories[_editedCategory]);
+    showOptions();
+    edited();
 }
 
 void
 SceneDisplayBar::edited()
 {
     if (_callback) {
-        _callback(currentOptions());
+        _callback(_options, _editedCategory);
     }
 }
 

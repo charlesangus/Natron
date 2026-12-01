@@ -126,6 +126,7 @@ natron/ellipse-handles.svg | Natron custom ("ellipse-handles", circle with four 
 natron/filter.svg | Natron custom ("Filter v2", droplet with fins, after Phosphor drop-half) | GPL-2.0-or-later
 natron/gamma.svg | Natron custom ("gamma", Greek letter gamma as a single open stroke) | GPL-2.0-or-later
 natron/handle-transform.svg | Natron custom ("handle-transform", ring with up and right arrows and a solid scale box on a diagonal arm) | GPL-2.0-or-later
+natron/hulls.svg | Natron custom ("hulls", dashed polygon outline around a curve) | GPL-2.0-or-later
 natron/in-point.svg | Natron custom ("in-point", L with a filled corner triangle) | GPL-2.0-or-later
 natron/incr-next.svg | Natron custom ("incr-next", bounded jump bars with a right arrow) | GPL-2.0-or-later
 natron/incr-prev.svg | Natron custom ("incr-prev", bounded jump bars with a left arrow) | GPL-2.0-or-later
@@ -167,7 +168,10 @@ natron/pick-primitives.svg | Natron custom ("pick-primitives", filled triangle) 
 natron/play-reverse.svg | Natron custom ("play-reverse", Lucide play mirrored horizontally) | GPL-2.0-or-later
 natron/point-markers.svg | Natron custom ("point-markers", polyline with filled square points) | GPL-2.0-or-later
 natron/point-numbers.svg | Natron custom ("point-numbers", filled dot with a number sign) | GPL-2.0-or-later
+natron/point-positions.svg | Natron custom ("point-positions", axes with a point and dashed lines to them) | GPL-2.0-or-later
+natron/point-uvs.svg | Natron custom ("point-uvs", square with the letters u and v) | GPL-2.0-or-later
 natron/pressure.svg | Natron custom ("pressure", tapered S-squiggle) | GPL-2.0-or-later
+natron/primitive-normals.svg | Natron custom ("primitive-normals", face with an arrow standing off its centre) | GPL-2.0-or-later
 natron/primitive-numbers.svg | Natron custom ("primitive-numbers", triangle with a number sign) | GPL-2.0-or-later
 natron/purpose-default.svg | Natron custom ("purpose-default", rounded tile with the letter D) | GPL-2.0-or-later
 natron/purpose-guide.svg | Natron custom ("purpose-guide", rounded tile with the letter G) | GPL-2.0-or-later
@@ -186,10 +190,13 @@ natron/select-feather.svg | Natron custom ("select-feather", pointer arrow with 
 natron/select-points.svg | Natron custom ("select-points", pointer arrow with a solid control point) | GPL-2.0-or-later
 natron/show-grid.svg | Natron custom ("show-grid", ground grid in perspective with heavy X, Y and Z axes from its centre) | GPL-2.0-or-later
 natron/smooth-s.svg | Natron custom ("smooth-s", a stroked letter S) | GPL-2.0-or-later
+natron/tint-backfaces.svg | Natron custom ("tint-backfaces", tinted face seen from behind) | GPL-2.0-or-later
 natron/track-all-keys.svg | Natron custom ("track-all-keys", two keyframe diamonds in front of play triangles) | GPL-2.0-or-later
 natron/track-current-key.svg | Natron custom ("track-current-key", one keyframe diamond in front of play triangles) | GPL-2.0-or-later
 natron/track-range.svg | Natron custom ("track-range", play triangle with a closing bracket) | GPL-2.0-or-later
 natron/transform-combined.svg | Natron custom ("transform-combined", ring around a solid centre box with up and right arrows and a scale box on a diagonal arm) | GPL-2.0-or-later
 natron/transform-space.svg | Natron custom ("transform-space", three axis arrows from one corner) | GPL-2.0-or-later
+natron/vertex-markers.svg | Natron custom ("vertex-markers", triangle with dots inset at its corners) | GPL-2.0-or-later
+natron/vertex-numbers.svg | Natron custom ("vertex-numbers", triangle with numbers at its corners) | GPL-2.0-or-later
 natron/view-orthographic.svg | Natron custom ("view-orthographic", movie camera with three parallel lines ahead of its lens) | GPL-2.0-or-later
 natron/view-perspective.svg | Natron custom ("view-perspective", movie camera with a widening frustum ahead of its lens) | GPL-2.0-or-later

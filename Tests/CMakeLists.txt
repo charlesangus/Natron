@@ -439,6 +439,7 @@ set(GuiTests_SOURCES
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
+    PaintThroughHandles_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
     ScenePresentPacer_Test.cpp

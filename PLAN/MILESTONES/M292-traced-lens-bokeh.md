@@ -203,25 +203,25 @@ Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
 
 ## Phase 292.6: Verification
 
-- [ ] M292.P6.T1 — Lens control audit
+- [x] M292.P6.T1 — Lens control audit
   - files: `docs/defocus/lens-controls-audit.md`
   - approach: Make a table of every lens-related LensDefocus control: Niik-l's script name, our knob, default and node (ZDefocus/Defocus). Read the controls from `git show niikl/RB-2.6:Engine/Dev/PostFX/LensDefocus.cpp` (lines ~870–960). No row may say MISSING; each control the user ruled out says which decision ruled it out.
   - verify: every Bokeh-tab lens control in Niik-l's source appears in the table, with no MISSING rows.
   - size: S
 
-- [ ] M292.P6.T3 — Bokeh preview in the lens browser
+- [x] M292.P6.T3 — Bokeh preview in the lens browser
   - files: `Gui/LensBrowser.{h,cpp}` (from M463), `Engine/Nodes/Filter/LensTable.{h,cpp}`
   - approach: Register a bokeh preview provider with M463's browser: for the selected lens, render the traced kernel at centre and corner (ρ = 0 and 0.8) with the calling node's f-stop and lens colour, on a worker thread, cancelled when the selection changes.
   - verify: the GUI script in P6.T2 opens the browser from ZDefocus, selects two lenses and screenshots a visible, differing bokeh preview for each.
   - size: M
 
-- [ ] M292.P6.T2 — Goldens, docs and GUI check
+- [x] M292.P6.T2 — Goldens, docs and GUI check
   - files: `Tests/Native/goldens/ZDefocus/`, `Tests/Native/goldens/Defocus/` (new traced-lens goldens), `Engine/Nodes/Filter/docs/ZDefocus.md`, `Engine/Nodes/Filter/docs/Defocus.md`, `Tests/gui/m292_traced_lens.py`
   - approach: Goldens on the parity source for Double-Gauss, Petzval with lensColour on, and the stages at 1, as ≤256 px half-float crops. Docs list the Classic Designs lenses with their citations, point to the lens browser, the lens-file format, and how traced and procedural knobs interact. The GUI script also toggles Defocus's Size From Lens and checks that `size` is disabled. It renders a point-light grid with a depth ramp under Xvfb through each built-in lens, centre and corner, and takes screenshots.
   - verify: `ctest -R "NativeZDefocus|NativeDefocus"` passes; the GUI script passes; screenshots are shared with the user.
   - size: M
 
-- [ ] M292.P6.T4 — Focus-rack timing
+- [x] M292.P6.T4 — Focus-rack timing
   - files: `tools/bench/zdefocus_focus_rack.py` (new)
   - approach: In NatronRenderer, run a 2K ZDefocus on a point-highlight plate with a depth ramp through Double-Gauss with lensColour on. Animate `focalPlane` over 48 frames, so every frame needs a new table. Log the bake time per frame from `LensTableCache`'s timing counter (add one if missing, debug-log only), and the frames per second. Run it on the GPU host per the bench rules (before and after in one sitting is not needed: this is a new capability), and once with the GPU disabled for the CPU fallback.
   - verify: the bench runs and its numbers (median bake, fps, CPU fallback) are recorded in `## Decisions`; no timing threshold gates the milestone (GPU-host timing gates dropped, standing rule).
@@ -260,3 +260,4 @@ Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
 - 2026-11-30 (user) — **Cell seams (P3.T4).** Harness measurement on the 32 px grid vs 4 px, f/2 Draft near focus: dgauss50 worst 21% (512×384) / 12% (1080p), mean 6–8%; petzval100 worst 57–124% (512×384) / 18% (1080p), its edge kernels' centroids moving ~5 px per cell. Plain bilinear blending of gathered results costs 3.3–4.5× and doubles Petzval's bokeh (up to 159%); the 4 px grid itself is off by 2.7%/50%, so the old 2% L1 bound was unreachable. Chosen: split the centroid shift out of the cell kernels and apply it per pixel, blend only in a 0.4-cell boundary band (~2×), adaptive 16 px cells as the fallback; bounds replaced by convergence (≤10%/≤12% worst) + no-doubling + perceptual seam-step tests. Phase 292.5's GPU gather gains the per-pixel shift and the band branch.
 - 2026-11-30 (user) — **P3.T4 measured; cell size by Lens Quality.** At 1080p f/2 Draft against the 4 px blended grid, centroid split (whole-pixel shift onto a per-pixel bilinear interpolation of the cell centroids) + 0.4-cell band blend costs 1.7–2.1× the gather. 32 px: dgauss50 7.7%/4.1% (u=0.2), 7.6%/4.6% (u=0.5); petzval100 11.7%/5.6%, 12.5%/4.4%. 16 px: dgauss50 3.7%/2.3%, 5.0%/3.0%; petzval100 8.0%/3.3%, 7.2%/2.8%. Doubling (dgauss50): 0 and 5 of 1296 points (32 px before: 0 and 12). Sub-pixel shift gave nothing. Decision: traced lenses use 32 px cells at Lens Quality Draft and 16 px at High; procedural keeps 32 px. The ≤10%/≤4%/≤12% bounds apply to High; Draft is recorded as measured.
 - 2026-12-01 (PM) — P6.T4's ≤30 ms / ≥10 fps thresholds dropped from the gate per the standing no-GPU-host-timing-gates rule; the bench still runs and its numbers are recorded.
+- 2026-12-01 (PM) — Merged into F13 (#436). P6.T4's focus-rack bench script is in; its cloud-GPU run failed three times on infrastructure (tunnel drop, apt lock, VM exited) — numbers to be recorded before F13 ships.

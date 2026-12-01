@@ -40,6 +40,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
@@ -47,7 +49,9 @@
 #include "Engine/Settings.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphUndoRedo.h"
+#include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneTransformWidget.h"
+#include "Gui/SceneViewport.h"
 #include "Gui/UndoHistory.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -638,6 +642,14 @@ applySceneKnobEdits(const NodePtr& node,
 }
 
 void
+restoreSceneKnobEdits(const NodePtr& node,
+                      double frame,
+                      const std::vector<SceneKnobEdit>& edits)
+{
+    SceneKnobEditCommand::write(node, frame, edits, std::vector<SceneStringEdit>(), true);
+}
+
+void
 applySceneStringEdit(const NodePtr& node,
                      const KnobStringPtr& knob,
                      const std::string& oldValue,
@@ -663,6 +675,126 @@ findSceneTransformOwner(const NodePtr& viewed,
     std::set<Node*> visited;
 
     return findOwner(viewed, primPath, context, &visited);
+}
+
+bool
+geoTransformGroupMatches(const NodePtr& node,
+                         const GeoDetail* detail,
+                         const GeoComponentSelection& selection)
+{
+    KnobStringPtr groupKnob = node ? std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kGeoTransformParamGroup)) : KnobStringPtr();
+    KnobChoicePtr typeKnob = node ? std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoTransformParamGroupType)) : KnobChoicePtr();
+    if (!groupKnob || !typeKnob) {
+        return false;
+    }
+    const QString group = QString::fromStdString(groupKnob->getValue()).trimmed();
+    if (group.isEmpty()) {
+        return true;
+    }
+    std::string pattern, typeId;
+    if (!detail || !SceneSelectionActions::groupFromComponents(GeoTransform::kNodeSpec, *detail, selection, &pattern, &typeId)) {
+        return false;
+    }
+    GeoComponentEnum type = eGeoComponentPoints;
+    if (typeId == "edges") {
+        type = eGeoComponentEdges;
+    } else if (typeId == "primitives") {
+        type = eGeoComponentPrimitives;
+    }
+    switch ((GeoGroupTypeEnum)typeKnob->getValue()) {
+    case eGeoGroupTypePoints:
+        type = eGeoComponentPoints;
+        break;
+    case eGeoGroupTypePrimitives:
+        type = eGeoComponentPrimitives;
+        break;
+    case eGeoGroupTypeEdges:
+        type = eGeoComponentEdges;
+        break;
+    case eGeoGroupTypeGuess:
+        break;
+    }
+    GeoComponentSelection grouped;
+    std::string error;
+    if (!SceneViewport::componentSelectionFromPattern(*detail, type, group.toStdString(), &grouped, &error)) {
+        return false;
+    }
+    GeoComponentSelection carried = SceneViewport::convertedComponentSelection(*detail, selection, type);
+    grouped.normalize();
+    carried.normalize();
+
+    return !carried.empty() && (grouped == carried);
+}
+
+NodePtr
+findGeoHandleOwner(const NodePtr& viewed,
+                   const GeoDetail* detail,
+                   const GeoComponentSelection& selection)
+{
+    // Only the chain that leads straight to the viewed node is searched. Past a node with two or
+    // more geometry inputs the picked indices could come from any of them, so the search stops
+    // there rather than move another branch's geometry.
+    std::set<Node*> visited;
+    NodePtr node = viewed;
+    while (node && visited.insert(node.get()).second) {
+        if ((node->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && !node->isNodeDisabled() && geoTransformGroupMatches(node, detail, selection)) {
+            return node;
+        }
+        NodePtr next;
+        const int inputs = node->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            NodePtr input = node->getInput(i);
+            EffectInstancePtr effect = input ? input->getEffectInstance() : EffectInstancePtr();
+            if (!effect || !effect->producesGeometryData()) {
+                continue;
+            }
+            if (next) {
+                return NodePtr();
+            }
+            next = input;
+        }
+        node = next;
+    }
+
+    return NodePtr();
+}
+
+NodePtr
+createGeoTransformAfter(const NodePtr& viewed,
+                        const GeoDetail* detail,
+                        const GeoComponentSelection& selection,
+                        const std::array<double, 3>& pivot)
+{
+    AppInstancePtr app = viewed ? viewed->getApp() : AppInstancePtr();
+    if (!app) {
+        return NodePtr();
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_GEOTRANSFORM, viewed->getGroup());
+    double x = 0., y = 0.;
+    viewed->getPosition(&x, &y);
+    args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, x, 0);
+    args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, y + 100., 1);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    std::string pattern, typeId;
+    if (detail && SceneSelectionActions::groupFromComponents(GeoTransform::kNodeSpec, *detail, selection, &pattern, &typeId)) {
+        int type = (int)eGeoGroupTypePoints;
+        if (typeId == "primitives") {
+            type = (int)eGeoGroupTypePrimitives;
+        } else if (typeId == "edges") {
+            type = (int)eGeoGroupTypeEdges;
+        }
+        args.addParamDefaultValue<std::string>(kGeoTransformParamGroup, pattern);
+        args.addParamDefaultValue<int>(kGeoTransformParamGroupType, type);
+    }
+    args.addParamDefaultValueN<double>(kGeoTransformParamPivot, std::vector<double> { pivot[0], pivot[1], pivot[2] });
+    NodePtr node = app->createNode(args);
+    if (!node) {
+        return NodePtr();
+    }
+    SceneSelectionActions::insertNodeAfter(viewed, node, eDataKindGeometry, true);
+
+    return node;
 }
 
 SceneTransformPolicyTarget::SceneTransformPolicyTarget(const Context& context)

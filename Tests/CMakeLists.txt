@@ -61,6 +61,7 @@ set(Tests_SOURCES
     DeepPixelOps_Test.cpp
     DeepReadWrite_Test.cpp
     DeepRenderPipeline_Test.cpp
+    DeepTransform_Test.cpp
     DefaultChannelSet_Test.cpp
     ExpressionFrameVarying_Test.cpp
     FileSystemModel_Test.cpp

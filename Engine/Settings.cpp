@@ -1603,24 +1603,6 @@ Settings::initializeKnobsNodeGraph()
                                     "node; the nub also adds a connection to a node that already feeds others."));
     _nodegraphTab->addKnob(_outputStyle);
 
-    _dotOutputHandle = AppManager::createKnob<KnobChoice>(this, tr("Dot Output Handle"));
-    _dotOutputHandle->setName("dotOutputHandle");
-    {
-        std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("ring", "Ring", tr("A ring just outside the Dot's disk, shown while the pointer is on "
-                                                          "it. It is open on the side the Dot's input pipe arrives from, "
-                                                          "where a press picks up the input pipe.")
-                                                           .toStdString()));
-        entries.push_back(ChoiceOption("danglingArrow", "Dangling Arrow", tr("An arrow hanging Output Stub Length below the "
-                                                                             "Dot, always shown.")
-                                                                              .toStdString()));
-        _dotOutputHandle->populateChoices(entries);
-    }
-    _dotOutputHandle->setHintToolTip(tr("What a Dot shows in the Nub output style to drag a new connection from. A drag from "
-                                        "the Dot's disk moves the Dot. In the Arrow output style a Dot has an output stub "
-                                        "like any other node."));
-    _nodegraphTab->addKnob(_dotOutputHandle);
-
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>( this, tr("Merge node connect to A input") );
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
     _useInputAForMergeAutoConnect->setHintToolTip( tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
@@ -2088,7 +2070,6 @@ Settings::setDefaultValues()
     _disconnectedArrowLength->setDefaultValue(35);
     _outputStubLength->setDefaultValue(20);
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
-    _dotOutputHandle->setDefaultValue((int)eDotOutputHandleRing);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -3897,12 +3878,6 @@ Settings::OutputStyleEnum
 Settings::getOutputStyle() const
 {
     return (OutputStyleEnum)_outputStyle->getValue();
-}
-
-Settings::DotOutputHandleEnum
-Settings::getDotOutputHandle() const
-{
-    return (DotOutputHandleEnum)_dotOutputHandle->getValue();
 }
 
 std::string

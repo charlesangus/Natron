@@ -617,7 +617,7 @@ Edge::initLineNow()
 
     const bool nubStyle = appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub;
     const bool sourceIsDot = dynamic_cast<DotGui*>(source.get()) != 0;
-    const bool dotRing = nubStyle && sourceIsDot && (appPTR->getCurrentSettings()->getDotOutputHandle() == Settings::eDotOutputHandleRing);
+    const bool dotRing = nubStyle && sourceIsDot;
     // In the Nub style a node's pipes all leave from the nub's centre, the middle of its bottom
     // edge. A Dot's pipes leave from its centre in any direction, as in the other styles.
     const bool fromNub = source && nubStyle && !sourceIsDot;
@@ -642,10 +642,12 @@ Edge::initLineNow()
             const double ringRadius = ringHit.innerRadius + TO_DPIX(DOT_RING_GAP) * sc * perPixel + ringStrokeWidth / 2.;
             const double grabRadius = std::max(grabRadiusPixels(false) / ((zoom > 0.) ? zoom : 1.), arrowheadWidthPixels() / 2.);
             ringHit.outerRadius = ringRadius + ringStrokeWidth / 2. + grabRadius;
-            // The Dot's input pipe re-lays this ring whenever it is laid out itself (see the end
-            // of this function), so the gap follows the input as it moves.
+            // The gap faces the far end of the Dot's input pipe as drawn: the node it comes from,
+            // or the tip of the arrow dangling from the Dot while it has none. The input pipe
+            // re-lays this ring whenever it is laid out itself (see the end of this function), so
+            // the gap follows the input as it moves.
             Edge* input = source->getInputArrow(0);
-            if (input && (input != this) && input->hasSource()) {
+            if (input && (input != this) && !input->line().isNull()) {
                 ringHit.hasGap = dotRingGapAngle(centre, mapFromItem(input, input->line().p2()), &ringHit.gapAngle);
             }
             ringRect = QRectF(centre.x() - ringRadius, centre.y() - ringRadius, 2. * ringRadius, 2. * ringRadius);

@@ -119,12 +119,6 @@ public:
         eOutputStyleNub
     };
 
-    // What a Dot shows, in the Nub output style, to pull a new pipe from.
-    enum DotOutputHandleEnum {
-        eDotOutputHandleRing = 0,
-        eDotOutputHandleDanglingArrow
-    };
-
     // When the 3D viewer draws boxes in place of the scene.
     enum SceneStandInModeEnum {
         eSceneStandInModeOff = 0,
@@ -297,8 +291,6 @@ public:
     int getOutputStubLength() const;
 
     OutputStyleEnum getOutputStyle() const;
-
-    DotOutputHandleEnum getDotOutputHandle() const;
 
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
@@ -787,7 +779,6 @@ private:
     KnobIntPtr _disconnectedArrowLength;
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
-    KnobChoicePtr _dotOutputHandle;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;

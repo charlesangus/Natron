@@ -6015,7 +6015,9 @@ void
 SceneViewportRenderer::clearTransformHandles()
 {
     _imp->hasHandles = false;
-    if (!_imp->dragSelection) {
+    // Only an op's drag goes with its handles: every paint clears them while a GeoEdit is shown,
+    // and a selection or component drag has to outlive that.
+    if (!_imp->dragSelection && !_imp->dragComponents) {
         _imp->highlightedHandle = SceneGizmo::kNoHandle;
         _imp->dragHandle = SceneGizmo::kNoHandle;
     }

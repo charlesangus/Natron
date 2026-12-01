@@ -307,6 +307,7 @@ try:
         check(ok, "a tap of the key without a drag picks the perspective view (%r)" % (prop("natronSceneViewMode"),))
 
         section("Grid snapping of a GeoEdit point drag")
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, geo_edit), "connect the Viewer to Edit")
         yield from wait_scene("showing the cube")
         v = view()

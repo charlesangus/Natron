@@ -158,6 +158,10 @@ public:
                                ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual bool getSceneDisplaySource(double time,
+                                       ViewIdx view,
+                                       SceneDisplaySource* source) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     // Drops the stage and Storm engine the node keeps between renders.
     virtual void purgeCaches() OVERRIDE FINAL;
 
@@ -331,10 +335,13 @@ private:
         // Natron Utility's overscan in pixels, 0 for another renderer, and its device setting.
         int overscan = 0;
         std::string utilityDevice;
+        // The camera the render looks through: the settings prim's, else the scene's first. Empty
+        // for none.
+        std::string cameraPath;
 
         bool operator==(const SettingsSummary& other) const
         {
-            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice);
+            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice) && (cameraPath == other.cameraPath);
         }
     };
 

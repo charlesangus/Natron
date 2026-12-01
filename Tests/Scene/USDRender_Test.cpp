@@ -735,6 +735,68 @@ TEST_F(USDRenderNodeTest, ThePrimsResolutionIsTheFormat)
 }
 
 namespace {
+struct DisplaySourceAnswer {
+    bool offered = false;
+    int sceneInput = -1;
+    std::string cameraPath;
+    bool bound = false;
+};
+
+// What the node's display hook says at frame 1, asked off the main thread, which is given a
+// provisional summary until a worker read the settings.
+DisplaySourceAnswer
+displaySourceOffTheMainThread(const EffectInstance* effect)
+{
+    return std::async(std::launch::async, [effect]() {
+        DisplaySourceAnswer answer;
+        SceneDisplaySource source;
+        source.sceneInput = -1;
+        answer.offered = effect->getSceneDisplaySource(1., ViewIdx(0), &source);
+        answer.sceneInput = source.sceneInput;
+        answer.cameraPath = source.cameraPath;
+        answer.bound = source.bindOutput.has_value();
+
+        return answer; }).get();
+}
+} // anonymous namespace
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceIsTheSettingsPrimsCamera)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam2", kWidth, kHeight));
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_EQ(std::string("/World/Cam2"), answer.cameraPath);
+    EXPECT_FALSE(answer.bound);
+}
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceWithoutASettingsPrimIsTheFirstCamera)
+{
+    NodePtr reader = createReader(kFixture);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    connectNodes(reader, node, 0, true);
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_EQ(std::string("/World/Cam"), answer.cameraPath);
+}
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceWithoutASceneHasNoCamera)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(node != nullptr);
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_TRUE(answer.cameraPath.empty());
+}
+
+namespace {
 // The output metadata as a reader off the main thread derives it: the main thread is only served
 // the primId table a render or such a reader stored.
 ImageMetadata

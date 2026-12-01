@@ -169,6 +169,14 @@ EffectInstance::producesSceneData() const
     return node->getEffectiveOutputDataKind(&isAmbiguous) == eDataKindScene && !isAmbiguous;
 }
 
+bool
+EffectInstance::getSceneDisplaySource(double /*time*/,
+                                      ViewIdx /*view*/,
+                                      SceneDisplaySource* /*source*/) const
+{
+    return false;
+}
+
 EffectInstance::RenderRoIRetCode
 EffectInstance::evaluateScene(const EvaluateSceneArgs& args,
                               ScenePayload* outputScene,

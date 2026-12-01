@@ -45,6 +45,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -52,6 +53,7 @@
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/SceneDisplaySource.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -365,4 +367,21 @@ TEST_F(ViewerSceneTest, APausedViewerRendersNoLiveStroke)
     EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, ret);
     EXPECT_FALSE(argsA && argsA->params);
     EXPECT_FALSE(argsB && argsB->params);
+}
+
+class SceneDisplaySourceTest
+    : public BaseTest {
+};
+
+TEST_F(SceneDisplaySourceTest, PlainImageNodeHasNone)
+{
+    NodePtr blur = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR));
+    ASSERT_TRUE(bool(blur));
+    SceneDisplaySource source;
+    source.sceneInput = 7;
+    source.cameraPath = "/World/Cam";
+    EXPECT_FALSE(blur->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &source));
+    EXPECT_EQ(7, source.sceneInput);
+    EXPECT_EQ(std::string("/World/Cam"), source.cameraPath);
+    EXPECT_FALSE(source.bindOutput.has_value());
 }

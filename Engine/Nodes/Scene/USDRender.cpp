@@ -549,6 +549,14 @@ USDRender::summarizeSettings(double time,
         summary.error.clear();
         summary.renderer = active.renderer;
         summary.hasPrim = bool(active.prim);
+        PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
+        if (cameraPath.IsEmpty() && active.stage) {
+            const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(active.stage);
+            if (!cameras.empty()) {
+                cameraPath = cameras.front();
+            }
+        }
+        summary.cameraPath = cameraPath.GetString();
         if (summary.hasPrim) {
             summary.width = active.standard.resolution[0];
             summary.height = active.standard.resolution[1];
@@ -620,6 +628,18 @@ USDRender::getSettingsSummary(double time,
 
     return provisional;
 } // USDRender::getSettingsSummary
+
+bool
+USDRender::getSceneDisplaySource(double time,
+                                 ViewIdx view,
+                                 SceneDisplaySource* source) const
+{
+    source->sceneInput = 0;
+    source->cameraPath = getSettingsSummary(time, view).cameraPath;
+    source->bindOutput.reset();
+
+    return true;
+}
 
 void
 USDRender::postSettingsRead(U64 hash) const

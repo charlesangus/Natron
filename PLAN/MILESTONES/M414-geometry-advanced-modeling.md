@@ -36,7 +36,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 414.2: Operators
 
-- [ ] M414.P2.T1 — `GeoPolyReduce`
+- [x] M414.P2.T1 — `GeoPolyReduce`
   - files: `Engine/Nodes/Geometry/GeoPolyReduce.{h,cpp,reg.inc}`, `Engine/Geo/GeoQuadric.{h,cpp}`, `Tests/GeoPolyReduce_Test.cpp`
   - approach: Garland–Heckbert quadrics with attribute extension, edge-collapse priority queue, link-condition checks, boundary/group locks, then optional quad re-pairing. Attributes interpolated at the collapse position.
   - verify: `GeoPolyReduce_Test`: a 20k-face sphere reduced to 10 % stays within 1 % of the radius; `uv` seams survive; locked groups keep their points.
@@ -52,6 +52,12 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - verify: `GeoRemesh_Test`: a stretched-triangle plane remeshed to length L has mean edge length within 10 % of L and minimum angle above 30°; a cube with hard edges keeps its corners.
   - size: L
 
+- [ ] M414.P2.T4 — PolyReduce rest and view geometry inputs
+  - files: `Engine/Nodes/Geometry/GeoPolyReduce.{h,cpp}`, `Engine/Geo/GeoQuadric.{h,cpp}`, `Tests/GeoPolyReduce_Test.cpp`, `Engine/Nodes/Geometry/docs/GeoPolyReduce.md`
+  - approach: Port the reference node's rest-geometry input (error measured on matching rest positions) and view-geometry input with its silhouette and front-facing weights, so every reference control exists.
+  - verify: `GeoPolyReduce_Test`: with a rest input, reduction follows the rest shape's error; a high silhouette weight keeps more points on the silhouette seen from the view input than without it.
+  - size: L
+
 ## Phase 414.3: Proof
 
 - [ ] M414.P3.T1 — GUI check and docs
@@ -64,6 +70,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Decisions
 
+- 2026-11-30 — PolyReduce (implementer, M414.P2.T1): without Keep Quads the target counts output triangles; Lock Group became Lock Points / Lock Edges plus Soft Points / Soft Edges with weights; Preserve Quads is Keep Quads; non-manifold edges and touching-corner points are locked, as are points shared with polygons outside Group. Rest and view geometry inputs were missing, added as M414.P2.T4 (every-control rule).
 - 2026-11-12 — **In-house on `GeoDetail` (user, /cat-plan grill),** not meshoptimizer/CGAL/geogram: attributes and groups survive without conversion.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

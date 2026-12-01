@@ -136,6 +136,13 @@ if(NOT "USDVolumeMaterialStorm" IN_LIST NATRON_GTEST_SUITE_TESTS)
 endif()
 set_tests_properties(USDVolumeMaterialStorm PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
+# The Storm comparison needs a context from the Hydra render thread; skipping would hide it.
+if(NOT "USDRenderStormPreviewRefractionTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDRenderStormPreviewRefractionTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDRenderStormPreviewRefractionTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
 # One MSAA sample puts Storm's depth at the pixel's centre for this suite's comparison with a ray. The
 # setting is read once per process and would change the bits of every other Storm render in it.
 if(NOT "USDRenderSingleSampleTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
@@ -147,7 +154,8 @@ set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
-    foreach(_suite MoonRayDelegate MoonRayCamera VolumeRenderMoonRay USDVolumeMaterialMoonRay)
+    foreach(_suite MoonRayDelegate MoonRayCamera VolumeRenderMoonRay USDVolumeMaterialMoonRay
+            USDRenderMoonRayPreviewRefractionTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")
@@ -161,7 +169,7 @@ endif()
 if(NATRON_CYCLES_BUNDLED)
     foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest USDRenderCyclesTest
             USDRenderCyclesSubdivisionTest USDRenderCyclesLiveTextureTest USDRenderCyclesProjectionTest
-            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles)
+            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")

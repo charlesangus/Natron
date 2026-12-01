@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -38,6 +39,7 @@
 
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
@@ -578,4 +580,153 @@ TEST(SceneGuides, VolumeFileBoundsReadsEachTimeOffTheCallingThread)
     files.waitIdle();
     EXPECT_GT(reads.load(), readsBefore);
     EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(1.)), frame1);
+}
+
+namespace {
+std::vector<std::string>
+describe(const SceneGuides::GuideScan& scan)
+{
+    std::vector<std::string> lines;
+
+    for (const SceneGuides::GuidePrim& prim : scan.guidePrims) {
+        lines.push_back(prim.path.GetString() + " " + SceneGuides::getGuideKindName(prim.kind));
+    }
+    for (const PXR_NS::SdfPath& light : scan.lights) {
+        lines.push_back(light.GetString() + " light");
+    }
+
+    return lines;
+}
+
+// /World/Top, a camera, then three payloads of a camera and a disk light each, the last instanced.
+struct PayloadStage {
+    // The payloads name the asset by its anonymous identifier, which resolves only while the layer
+    // lives, so the asset is held for as long as the stage may load it.
+    PXR_NS::SdfLayerRefPtr asset;
+    PXR_NS::UsdStageRefPtr stage;
+};
+
+PayloadStage
+openPayloadStage()
+{
+    PayloadStage opened;
+    PXR_NS::SdfLayerRefPtr asset = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    if (!asset->ImportFromString(R"(#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+def Xform "Asset"
+{
+    def Camera "Cam"
+    {
+    }
+    def DiskLight "Light"
+    {
+    }
+}
+)")) {
+        return opened;
+    }
+    const std::string payload = "@" + asset->GetIdentifier() + "@";
+    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    const std::string text = std::string("#usda 1.0\n") + "def Xform \"World\"\n{\n"
+        + "    def Camera \"Top\"\n    {\n    }\n"
+        + "    def Xform \"A\" (\n        payload = " + payload + "\n    )\n    {\n    }\n"
+        + "    def Xform \"B\" (\n        payload = " + payload + "\n    )\n    {\n    }\n"
+        + "    def Xform \"C\" (\n        instanceable = true\n        payload = " + payload + "\n    )\n    {\n    }\n"
+        + "}\n";
+    if (!root->ImportFromString(text)) {
+        return opened;
+    }
+    opened.asset = asset;
+    opened.stage = PXR_NS::UsdStage::Open(root, PXR_NS::UsdStage::LoadNone);
+
+    return opened;
+}
+
+void
+loadAndUpdate(const PXR_NS::UsdStageRefPtr& stage,
+              const PXR_NS::SdfPath& path,
+              bool load,
+              SceneGuides::GuideScan* scan)
+{
+    if (load) {
+        stage->Load(path);
+    } else {
+        stage->Unload(path);
+    }
+    SceneGuides::replaceGuidesUnder(path, SceneGuides::scanGuidesUnder(stage->GetPrimAtPath(path)), scan);
+}
+} // anonymous namespace
+
+TEST(SceneGuides, AScanKeptByLoadsAndUnloadsMatchesAScanOfTheWholeStage)
+{
+    const PayloadStage opened = openPayloadStage();
+    const PXR_NS::UsdStageRefPtr& stage = opened.stage;
+    ASSERT_TRUE(stage);
+    SceneGuides::GuideScan scan = SceneGuides::scanGuidesUnder(stage->GetPseudoRoot());
+    EXPECT_EQ(describe(scan), std::vector<std::string>({ "/World/Top camera" }));
+
+    loadAndUpdate(stage, PXR_NS::SdfPath("/World/B"), true, &scan);
+    EXPECT_EQ(describe(scan), describe(SceneGuides::scanGuidesUnder(stage->GetPseudoRoot())));
+    EXPECT_EQ(scan.guidePrims.size(), std::size_t(3));
+    loadAndUpdate(stage, PXR_NS::SdfPath("/World/C"), true, &scan);
+    loadAndUpdate(stage, PXR_NS::SdfPath("/World/A"), true, &scan);
+    EXPECT_EQ(describe(scan), describe(SceneGuides::scanGuidesUnder(stage->GetPseudoRoot())));
+    EXPECT_EQ(scan.guidePrims.size(), std::size_t(7)) << "the instance's camera and light are inside instance proxies";
+    EXPECT_EQ(scan.lights.size(), std::size_t(3));
+    loadAndUpdate(stage, PXR_NS::SdfPath("/World/B"), false, &scan);
+    EXPECT_EQ(describe(scan), describe(SceneGuides::scanGuidesUnder(stage->GetPseudoRoot())));
+    EXPECT_EQ(scan.guidePrims.size(), std::size_t(5));
+
+    std::vector<std::string> found;
+    bool hasLights = false;
+    for (const SceneGuides::GuidePrim& prim : SceneGuides::findGuidePrims(stage, &hasLights)) {
+        found.push_back(prim.path.GetString() + " " + SceneGuides::getGuideKindName(prim.kind));
+    }
+    std::sort(found.begin(), found.end());
+    std::vector<std::string> kept = describe(scan);
+    kept.resize(scan.guidePrims.size());
+    EXPECT_EQ(kept, found) << "the scan finds what findGuidePrims() finds";
+    EXPECT_EQ(!scan.lights.empty(), hasLights);
+}
+
+TEST(SceneGuides, AScanOfAPrimTheTraversalDoesNotReachFindsNothing)
+{
+    const PayloadStage opened = openPayloadStage();
+    const PXR_NS::UsdStageRefPtr& stage = opened.stage;
+    ASSERT_TRUE(stage);
+    EXPECT_TRUE(SceneGuides::scanGuidesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A"))).guidePrims.empty()) << "unloaded";
+    stage->Load(PXR_NS::SdfPath("/World/A"));
+    EXPECT_EQ(SceneGuides::scanGuidesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A"))).guidePrims.size(), std::size_t(2));
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).SetActive(false);
+    EXPECT_TRUE(SceneGuides::scanGuidesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A"))).guidePrims.empty()) << "under an inactive prim";
+    EXPECT_TRUE(SceneGuides::scanGuidesUnder(PXR_NS::UsdPrim()).guidePrims.empty());
+}
+
+TEST(SceneGuides, PathsSortInTheOrderATraversalMeetsThem)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    defineCamera(stage, "/World/Zeta/Cam", false);
+    defineCamera(stage, "/World/Alpha/Cam", false);
+    defineCamera(stage, "/World/Alpha/Inner/Cam", false);
+    defineCamera(stage, "/Next", false);
+
+    const std::vector<PXR_NS::SdfPath> sorted = SceneGuides::sortInTraversalOrder(stage,
+                                                                                  { PXR_NS::SdfPath("/Next"), PXR_NS::SdfPath("/Missing"),
+                                                                                    PXR_NS::SdfPath("/World/Alpha/Cam"), PXR_NS::SdfPath("/World/Alpha/Inner/Cam"),
+                                                                                    PXR_NS::SdfPath("/World/Zeta/Cam") });
+    std::vector<std::string> paths;
+    for (const PXR_NS::SdfPath& path : sorted) {
+        paths.push_back(path.GetString());
+    }
+    std::vector<std::string> traversed;
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        if (prim.IsA<PXR_NS::UsdGeomCamera>()) {
+            traversed.push_back(prim.GetPath().GetString());
+        }
+    }
+    traversed.push_back("/Missing");
+    EXPECT_EQ(paths, traversed);
+    EXPECT_EQ(paths.front(), "/World/Zeta/Cam") << "sibling order, not path order";
 }

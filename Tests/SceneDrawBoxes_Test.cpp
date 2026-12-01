@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/xformable.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -109,10 +111,13 @@ openScene()
 
 std::unique_ptr<SceneDrawBoxes>
 boxesOver(const UsdStageRefPtr& stage,
-          const std::atomic<U64>* version = nullptr)
+          const std::atomic<U64>* version = nullptr,
+          const std::atomic<U64>* loadVersion = nullptr)
 {
     return std::unique_ptr<SceneDrawBoxes>(new SceneDrawBoxes(
-        [stage, version](const SceneDrawBoxes::StageRead& read) { read(stage, version ? version->load() : 0); },
+        [stage, version, loadVersion](const SceneDrawBoxes::StageRead& read) {
+            read(stage, version ? version->load() : 0, loadVersion ? loadVersion->load() : 0);
+        },
         std::function<bool()>(),
         std::function<void()>()));
 }
@@ -338,7 +343,7 @@ TEST(SceneDrawBoxes, AListFromRulesThatChangedDuringItsPassIsDropped)
                 changed.notify_all();
                 changed.wait(lock, [&]() { return released; });
             }
-            read(stage, 0);
+            read(stage, 0, 0);
         },
         std::function<bool()>(),
         [&]() {
@@ -388,7 +393,7 @@ TEST(SceneDrawBoxes, AWaitingWriterEndsTheHoldAfterEachRowAndTheRowsToComeShowAs
         [&](const SceneDrawBoxes::StageRead& read) {
             ++reads;
             writerWaiting = true;
-            read(stage, 0);
+            read(stage, 0, 0);
         },
         [&]() { return writerWaiting.exchange(false); },
         [&]() {
@@ -457,6 +462,725 @@ def Xform "Asset"
     expectBox(list, "/City/Hinted", GfVec3f(0, 0, 0), GfVec3f(2, 2, 2), SceneDrawBoxes::eKindUnloaded);
     expectBox(list, "/City/Plain", GfVec3f(5, 0, 0), GfVec3f(5, 0, 0), SceneDrawBoxes::eKindMarker);
     EXPECT_FALSE(stage->GetPrimAtPath(SdfPath("/City/Hinted")).IsLoaded());
+}
+
+namespace {
+// /World/Cube is a six-face mesh, /World/Lines two linear curves of 3 and 4 vertices, /World/Bezier
+// one cubic Bezier curve of 7, /World/Cloud three points, and /World/Instancer three instances of a
+// six-face prototype along X.
+const char* const kCountScene = R"(#usda 1.0
+def Xform "World"
+{
+    def Mesh "Cube"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+        point3f[] points = [(-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1), (-1, 1, -1), (1, 1, -1), (-1, -1, -1), (1, -1, -1)]
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+    }
+    def BasisCurves "Lines"
+    {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [3, 4]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (1, 1, 0), (2, 1, 0), (3, 1, 0)]
+        float3[] extent = [(0, 0, 0), (3, 1, 0)]
+    }
+    def BasisCurves "Bezier"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "bezier"
+        int[] curveVertexCounts = [7]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 0), (5, 0, 0), (6, 0, 0)]
+        float3[] extent = [(0, 0, 0), (6, 0, 0)]
+    }
+    def Points "Cloud"
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+        float3[] extent = [(0, 0, 0), (2, 0, 0)]
+    }
+    def PointInstancer "Instancer"
+    {
+        rel prototypes = [</World/Instancer/Prototypes/Box>]
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(0, 0, 0), (10, 0, 0), (20, 0, 0)]
+        def Scope "Prototypes"
+        {
+            def Mesh "Box"
+            {
+                int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+                int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+                point3f[] points = [(-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1), (-1, 1, -1), (1, 1, -1), (-1, -1, -1), (1, -1, -1)]
+                float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+            }
+        }
+    }
+}
+)";
+
+UsdStageRefPtr
+openCountScene()
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
+
+    EXPECT_TRUE(layer->ImportFromString(kCountScene));
+
+    return UsdStage::Open(layer);
+}
+
+SceneDrawBoxes::UnitsPtr
+latestUnits(const SceneDrawBoxes& boxes)
+{
+    EXPECT_TRUE(boxes.waitForUnits(boxes.getGeneration(), kWait));
+
+    return boxes.getUnits();
+}
+
+const SceneDrawBoxes::Unit*
+unitOf(const SceneDrawBoxes::UnitsPtr& units,
+       const std::string& path)
+{
+    if (!units) {
+        return nullptr;
+    }
+    for (const SceneDrawBoxes::Unit& unit : units->units) {
+        if (unit.path == SdfPath(path)) {
+            return &unit;
+        }
+    }
+
+    return nullptr;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, NoUnitsAreCountedUntilCountingIsOn)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setTime(1.);
+    ASSERT_NE(latest(*boxes), nullptr);
+    EXPECT_EQ(boxes->getUnits(), nullptr);
+
+    boxes->setCounting(true);
+    EXPECT_NE(latestUnits(*boxes), nullptr);
+    boxes->setCounting(false);
+    EXPECT_EQ(boxes->getUnits(), nullptr);
+}
+
+TEST(SceneDrawBoxes, MeshesCountFacesCurvesSegmentsAndPointsPoints)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+
+    const SceneDrawBoxes::Unit* cube = unitOf(units, "/World/Cube");
+    ASSERT_NE(cube, nullptr);
+    EXPECT_EQ(cube->faces, 6u);
+    EXPECT_TRUE(cube->bounded);
+    EXPECT_EQ(cube->state, SceneViewBudget::eStateDrawn);
+    EXPECT_TRUE(cube->mesh);
+    EXPECT_EQ(cube->min, GfVec3f(-1, -1, -1));
+    EXPECT_EQ(cube->max, GfVec3f(1, 1, 1));
+    EXPECT_EQ(cube->instances, nullptr);
+
+    const SceneDrawBoxes::Unit* lines = unitOf(units, "/World/Lines");
+    ASSERT_NE(lines, nullptr);
+    EXPECT_EQ(lines->faces, 5u);
+    EXPECT_FALSE(lines->mesh);
+    const SceneDrawBoxes::Unit* bezier = unitOf(units, "/World/Bezier");
+    ASSERT_NE(bezier, nullptr);
+    EXPECT_EQ(bezier->faces, 2u);
+    const SceneDrawBoxes::Unit* cloud = unitOf(units, "/World/Cloud");
+    ASSERT_NE(cloud, nullptr);
+    EXPECT_EQ(cloud->faces, 3u);
+    EXPECT_EQ(unitOf(units, "/World"), nullptr);
+}
+
+TEST(SceneDrawBoxes, AnInstancerIsOneUnitWithItsPrototypesAndInstanceArrays)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    const SceneDrawBoxes::Unit* instancer = unitOf(units, "/World/Instancer");
+    ASSERT_NE(instancer, nullptr);
+    EXPECT_EQ(instancer->faces, 18u);
+    EXPECT_EQ(instancer->min, GfVec3f(-1, -1, -1));
+    EXPECT_EQ(instancer->max, GfVec3f(21, 1, 1));
+    ASSERT_NE(instancer->instances, nullptr);
+    const SceneDrawBoxes::Instances& instances = *instancer->instances;
+    ASSERT_EQ(instances.size(), 3u);
+    ASSERT_EQ(instances.prototypes.size(), 1u);
+    EXPECT_EQ(instances.prototypes[0].path, SdfPath("/World/Instancer/Prototypes/Box"));
+    EXPECT_EQ(instances.prototypes[0].faces, 6u);
+    EXPECT_TRUE(instances.prototypes[0].bounded);
+    EXPECT_EQ(instances.prototypes[0].min, GfVec3f(-1, -1, -1));
+    EXPECT_EQ(instances.prototypes[0].max, GfVec3f(1, 1, 1));
+    EXPECT_TRUE(instances.draws(2));
+    EXPECT_EQ(instances.instanceTransform(1).ExtractTranslation(), GfVec3d(10, 0, 0));
+    // The prototype draws through its instancer alone.
+    EXPECT_EQ(unitOf(units, "/World/Instancer/Prototypes/Box"), nullptr);
+}
+
+TEST(SceneDrawBoxes, AnInstanceTheInstancerTurnsOffCountsNoFaces)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    UsdGeomPointInstancer(stage->GetPrimAtPath(SdfPath("/World/Instancer"))).CreateInvisibleIdsAttr().Set(VtInt64Array { 2 });
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::Unit* instancer = unitOf(latestUnits(*boxes), "/World/Instancer");
+    ASSERT_NE(instancer, nullptr);
+    EXPECT_EQ(instancer->faces, 12u);
+    ASSERT_NE(instancer->instances, nullptr);
+    EXPECT_TRUE(instancer->instances->draws(1));
+    EXPECT_FALSE(instancer->instances->draws(2));
+}
+
+// Each of the outer instancer's two instances is an inner instancer's three six-face boxes and a
+// one-face ground, 19 faces.
+TEST(SceneDrawBoxes, NestedInstancersCountEachInstanceOfEachLevelOnce)
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(R"(#usda 1.0
+def Xform "World"
+{
+    def PointInstancer "Outer"
+    {
+        rel prototypes = [</World/Outer/Prototypes/Patch>]
+        int[] protoIndices = [0, 0]
+        point3f[] positions = [(0, 0, 0), (100, 0, 0)]
+        def Scope "Prototypes"
+        {
+            def Xform "Patch"
+            {
+                def Mesh "Ground"
+                {
+                    int[] faceVertexCounts = [4]
+                    int[] faceVertexIndices = [0, 1, 2, 3]
+                    point3f[] points = [(-5, 0, -5), (5, 0, -5), (5, 0, 5), (-5, 0, 5)]
+                    float3[] extent = [(-5, 0, -5), (5, 0, 5)]
+                }
+                def PointInstancer "Inner"
+                {
+                    rel prototypes = [</World/Outer/Prototypes/Patch/Inner/Prototypes/Box>]
+                    int[] protoIndices = [0, 0, 0]
+                    point3f[] positions = [(-3, 1, 0), (0, 1, 0), (3, 1, 0)]
+                    def Scope "Prototypes"
+                    {
+                        def Mesh "Box"
+                        {
+                            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+                            int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+                            point3f[] points = [(-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1), (-1, 1, -1), (1, 1, -1), (-1, -1, -1), (1, -1, -1)]
+                            float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+)"));
+    const UsdStageRefPtr stage = UsdStage::Open(layer);
+    ASSERT_TRUE(stage);
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    const SceneDrawBoxes::Unit* outer = unitOf(units, "/World/Outer");
+    ASSERT_NE(outer, nullptr);
+    ASSERT_NE(outer->instances, nullptr);
+    ASSERT_EQ(outer->instances->prototypes.size(), 1u);
+    EXPECT_EQ(outer->instances->prototypes[0].faces, 19u);
+    EXPECT_EQ(outer->faces, 38u);
+    // What lies under an instancer draws through it alone.
+    EXPECT_EQ(unitOf(units, "/World/Outer/Prototypes/Patch/Inner"), nullptr);
+    EXPECT_EQ(unitOf(units, "/World/Outer/Prototypes/Patch/Ground"), nullptr);
+    U64 total = 0;
+    for (const SceneDrawBoxes::Unit& unit : units->units) {
+        total += unit.faces;
+    }
+    EXPECT_EQ(total, 38u);
+
+    SceneViewBudget::Camera camera;
+    camera.eye = GfVec3d(50, 50, 200);
+    camera.valid = true;
+    SceneViewBudget::Settings settings;
+    settings.countWholeScene = true;
+    settings.limit = 1000;
+    const SceneViewBudget::Result result = SceneViewBudget::solve(units->units, camera, settings, SceneViewBudget::Result());
+    EXPECT_EQ(result.counted, 38u);
+    EXPECT_EQ(result.drawn, 38u);
+    EXPECT_EQ(result.demotedCount, 0u);
+}
+
+TEST(SceneDrawBoxes, OnlyWhatTheRulesDrawIsAUnit)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    boxes->setRules(rules({ { "/World/Cube", SceneDrawFilter::eRuleHide }, { "/World/Lines", SceneDrawFilter::eRuleHidden } }));
+    SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_EQ(unitOf(units, "/World/Cube"), nullptr);
+    EXPECT_EQ(unitOf(units, "/World/Lines"), nullptr);
+    EXPECT_NE(unitOf(units, "/World/Bezier"), nullptr);
+
+    boxes->setRules(rules({ { "/World", SceneDrawFilter::eRulePassThrough }, { "/World/Cube", SceneDrawFilter::eRuleShow } }));
+    units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    ASSERT_EQ(units->units.size(), 1u);
+    EXPECT_EQ(units->units[0].path, SdfPath("/World/Cube"));
+}
+
+TEST(SceneDrawBoxes, UnitsTheRulesTookAwayComeBackWithoutBeingReadAgain)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    const std::size_t all = units->units.size();
+    ASSERT_GT(all, 1u);
+    const U64 computed = boxes->getUnitsComputed();
+    EXPECT_GE(computed, all);
+
+    boxes->setRules(rules({ { "/World", SceneDrawFilter::eRulePassThrough } }));
+    units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_LT(units->units.size(), all);
+
+    boxes->setRules(SceneDrawFilter::Rules());
+    units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_EQ(units->units.size(), all);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed);
+}
+
+TEST(SceneDrawBoxes, AnUnloadedPayloadCountsNoFacesUntilItLoads)
+{
+    SdfLayerRefPtr asset = SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(asset->ImportFromString(R"(#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+def Xform "Asset"
+{
+    def Cube "Cube"
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+    }
+}
+)"));
+    SdfLayerRefPtr root = SdfLayer::CreateAnonymous(".usda");
+    const std::string payload = "@" + asset->GetIdentifier() + "@";
+    ASSERT_TRUE(root->ImportFromString(std::string("#usda 1.0\n") + "def Xform \"City\" (\n    kind = \"group\"\n)\n{\n"
+                                                                    "    def Xform \"Hinted\" (\n        kind = \"component\"\n        payload = "
+                                       + payload + "\n    )\n    {\n"
+                                                   "        float3[] extentsHint = [(0, 0, 0), (2, 2, 2)]\n    }\n"
+                                                   "}\n"));
+    const UsdStageRefPtr stage = UsdStage::Open(root, UsdStage::LoadNone);
+    ASSERT_TRUE(stage);
+    std::atomic<U64> version { 0 };
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage, &version);
+
+    boxes->setCounting(true);
+    SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    const SceneDrawBoxes::Unit* hinted = unitOf(units, "/City/Hinted");
+    ASSERT_NE(hinted, nullptr);
+    EXPECT_EQ(hinted->state, SceneViewBudget::eStateUnloaded);
+    EXPECT_TRUE(hinted->bounded);
+    EXPECT_EQ(hinted->faces, 0u);
+    EXPECT_EQ(hinted->min, GfVec3f(0, 0, 0));
+    EXPECT_EQ(hinted->max, GfVec3f(2, 2, 2));
+    EXPECT_EQ(unitOf(units, "/City/Hinted/Cube"), nullptr);
+
+    stage->Load(SdfPath("/City/Hinted"));
+    version = 1;
+    boxes->setStageVersion(1);
+    units = latestUnits(*boxes);
+    EXPECT_EQ(unitOf(units, "/City/Hinted"), nullptr);
+    const SceneDrawBoxes::Unit* cube = unitOf(units, "/City/Hinted/Cube");
+    ASSERT_NE(cube, nullptr);
+    EXPECT_EQ(cube->faces, 6u);
+}
+
+// A budget solved before a load stands for what is drawn while the load is held back, so its boxes
+// stay through every chunk: only a change of anything else makes it another scene's.
+TEST(SceneDrawBoxes, ALoadAloneKeepsTheDrawnGenerationAndAnyOtherChangeMovesIt)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    std::atomic<U64> version { 0 };
+    std::atomic<U64> loadVersion { 0 };
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage, &version, &loadVersion);
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr first = latestUnits(*boxes);
+    ASSERT_NE(first, nullptr);
+    const U64 drawn = boxes->getDrawnGeneration();
+    EXPECT_EQ(first->drawnGeneration, drawn);
+
+    for (U64 load = 1; load <= 4; ++load) {
+        loadVersion = load;
+        boxes->setStageVersion(0, load);
+        const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+        ASSERT_NE(units, nullptr);
+        EXPECT_GT(units->generation, first->generation);
+        EXPECT_GT(units->contentGeneration, first->contentGeneration);
+        EXPECT_EQ(units->drawnGeneration, drawn);
+        EXPECT_EQ(boxes->getDrawnGeneration(), drawn);
+    }
+
+    // The same versions again ask for nothing.
+    const U64 generation = boxes->getGeneration();
+    boxes->setStageVersion(0, 4);
+    EXPECT_EQ(boxes->getGeneration(), generation);
+
+    version = 1;
+    boxes->setStageVersion(1, 4);
+    const U64 edited = boxes->getDrawnGeneration();
+    EXPECT_GT(edited, drawn);
+    EXPECT_EQ(latestUnits(*boxes)->drawnGeneration, edited);
+
+    boxes->setRules(rules({ { "/World/A", SceneDrawFilter::eRuleHide } }));
+    const U64 ruled = boxes->getDrawnGeneration();
+    EXPECT_GT(ruled, edited);
+
+    boxes->setTime(3.);
+    EXPECT_GT(boxes->getDrawnGeneration(), ruled);
+}
+
+// n chunks of a load wait for about log2(n) budgets, the first chunk after the first among them.
+TEST(SceneDrawBoxes, ALoadsChunksWaitForABudgetALogarithmicNumberOfTimes)
+{
+    EXPECT_FALSE(SceneViewBudget::loadChunkWaits(0));
+    std::vector<U64> waits;
+    for (U64 followUp = 1; followUp <= 1000; ++followUp) {
+        if (SceneViewBudget::loadChunkWaits(followUp)) {
+            waits.push_back(followUp);
+        }
+    }
+    EXPECT_EQ(waits, (std::vector<U64> { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 }));
+}
+
+TEST(SceneDrawBoxes, TheCameraIsKeptWithoutStartingAPass)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    const U64 generation = boxes->getGeneration();
+    SceneDrawBoxes::Camera camera;
+    camera.eye = GfVec3d(0, 0, 10);
+    camera.viewProjection = viewProjection();
+    camera.valid = true;
+    boxes->setCamera(camera);
+    EXPECT_TRUE(boxes->getCamera() == camera);
+    EXPECT_EQ(boxes->getGeneration(), generation);
+}
+
+TEST(SceneDrawBoxes, AHugeInstancersBoundAndFacesComeFromEveryChunkOfItsInstances)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath("/World/Instancer")));
+    ASSERT_TRUE(bool(instancer));
+    const int count = 200000;
+    VtIntArray protoIndices(count, 0);
+    VtVec3fArray positions(count);
+    for (int index = 0; index < count; ++index) {
+        positions[index] = GfVec3f(float(index), 0.f, 0.f);
+    }
+    instancer.GetProtoIndicesAttr().Set(protoIndices);
+    instancer.GetPositionsAttr().Set(positions);
+    instancer.CreateInvisibleIdsAttr().Set(VtInt64Array { 7, count - 1 });
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    const SceneDrawBoxes::Unit* unit = unitOf(units, "/World/Instancer");
+    ASSERT_NE(unit, nullptr);
+    EXPECT_EQ(unit->faces, 6u * U64(count - 2));
+    EXPECT_TRUE(unit->bounded);
+    EXPECT_EQ(unit->min, GfVec3f(-1, -1, -1));
+    EXPECT_EQ(unit->max, GfVec3f(float(count - 2) + 1.f, 1, 1));
+}
+
+namespace {
+SceneDrawBoxes::Camera
+budgetCamera()
+{
+    SceneDrawBoxes::Camera camera;
+    camera.eye = GfVec3d(0, 0, 10);
+    camera.viewProjection = viewProjection();
+    camera.valid = true;
+
+    return camera;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, ARequestedBudgetIsSolvedOnTheWorkerAgainstTheUnitsAndStoppingDropsIt)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+    SceneViewBudget::Settings settings;
+    settings.limit = 10;
+    settings.countWholeScene = true;
+
+    const U64 serial = boxes->requestBudget(budgetCamera(), settings);
+
+    ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
+    const SceneDrawBoxes::BudgetPtr budget = boxes->getBudget();
+    ASSERT_NE(budget, nullptr);
+    EXPECT_GE(budget->serial, serial);
+    EXPECT_TRUE(budget->result.valid);
+    EXPECT_EQ(budget->result.limit, 10u);
+    EXPECT_GT(budget->result.counted, 10u);
+    EXPECT_GT(budget->result.demotedCount, 0u);
+    EXPECT_FALSE(budget->filter.empty());
+    ASSERT_NE(budget->units, nullptr);
+    EXPECT_NE(unitOf(budget->units, "/World/Cube"), nullptr);
+
+    boxes->stopBudget();
+
+    EXPECT_EQ(boxes->getBudget(), nullptr);
+}
+
+TEST(SceneDrawBoxes, ALiveBudgetIsSolvedAgainWhenTheUnitsChangeAndACancelledOneIsNot)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+    SceneViewBudget::Settings settings;
+    settings.countWholeScene = true;
+
+    const U64 serial = boxes->requestBudget(budgetCamera(), settings);
+    ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
+    const SceneDrawBoxes::BudgetPtr first = boxes->getBudget();
+    EXPECT_EQ(first->result.demotedCount, 0u);
+
+    boxes->setRules(rules({ { "/World/Cube", SceneDrawFilter::eRuleHide } }));
+    ASSERT_TRUE(boxes->waitForBudget(first->serial + 1, kWait));
+    const SceneDrawBoxes::BudgetPtr again = boxes->getBudget();
+    EXPECT_EQ(unitOf(again->units, "/World/Cube"), nullptr);
+
+    boxes->cancelBudget();
+    boxes->setRules(SceneDrawFilter::Rules());
+    latestUnits(*boxes);
+
+    EXPECT_FALSE(boxes->waitForBudget(again->serial + 1, std::chrono::milliseconds(200)));
+    EXPECT_EQ(boxes->getBudget(), again);
+}
+
+namespace {
+// A Cube beside a payload holding another, unloaded.
+struct PayloadScene {
+    SdfLayerRefPtr asset;
+    UsdStageRefPtr stage;
+};
+
+PayloadScene
+openPayloadScene()
+{
+    PayloadScene scene;
+    scene.asset = SdfLayer::CreateAnonymous(".usda");
+    EXPECT_TRUE(scene.asset->ImportFromString(R"(#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+def Xform "Asset"
+{
+    def Cube "Cube"
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+    }
+}
+)"));
+    SdfLayerRefPtr root = SdfLayer::CreateAnonymous(".usda");
+    const std::string payload = "@" + scene.asset->GetIdentifier() + "@";
+    EXPECT_TRUE(root->ImportFromString(std::string("#usda 1.0\n") + "def Xform \"City\" (\n    kind = \"group\"\n)\n{\n"
+                                                                    "    def Cube \"Other\"\n    {\n"
+                                                                    "        float3[] extent = [(-1, -1, -1), (1, 1, 1)]\n    }\n"
+                                                                    "    def Xform \"Hinted\" (\n        kind = \"component\"\n        payload = "
+                                       + payload + "\n    )\n    {\n"
+                                                   "        float3[] extentsHint = [(0, 0, 0), (2, 2, 2)]\n    }\n"
+                                                   "}\n"));
+    scene.stage = UsdStage::Open(root, UsdStage::LoadNone);
+
+    return scene;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, ALoadReadsOnlyTheUnitsItChangedAndDropsNoCount)
+{
+    const PayloadScene scene = openPayloadScene();
+    ASSERT_TRUE(scene.stage);
+    std::atomic<U64> version { 0 };
+    std::atomic<U64> loadVersion { 0 };
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(scene.stage, &version, &loadVersion);
+
+    boxes->setCounting(true);
+    SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(unitOf(units, "/City/Other"), nullptr);
+    ASSERT_NE(unitOf(units, "/City/Hinted"), nullptr);
+    const U64 computed = boxes->getUnitsComputed();
+    const U64 discarded = boxes->getCountsDiscarded();
+
+    scene.stage->Load(SdfPath("/City/Hinted"));
+    loadVersion = 1;
+    boxes->setStageVersion(0, 1);
+    units = latestUnits(*boxes);
+    const SceneDrawBoxes::Unit* cube = unitOf(units, "/City/Hinted/Cube");
+    ASSERT_NE(cube, nullptr);
+    EXPECT_EQ(cube->faces, 6u);
+    EXPECT_NE(unitOf(units, "/City/Other"), nullptr);
+    EXPECT_EQ(unitOf(units, "/City/Hinted"), nullptr);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed + 1);
+    EXPECT_EQ(boxes->getCountsDiscarded(), discarded);
+    EXPECT_EQ(units->contentGeneration, boxes->getContentGeneration());
+
+    // Unloaded again, the payload is the unit it was before the load.
+    scene.stage->Unload(SdfPath("/City/Hinted"));
+    loadVersion = 2;
+    boxes->setStageVersion(0, 2);
+    units = latestUnits(*boxes);
+    const SceneDrawBoxes::Unit* hinted = unitOf(units, "/City/Hinted");
+    ASSERT_NE(hinted, nullptr);
+    EXPECT_EQ(hinted->state, SceneViewBudget::eStateUnloaded);
+    EXPECT_EQ(hinted->faces, 0u);
+    EXPECT_EQ(unitOf(units, "/City/Hinted/Cube"), nullptr);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed + 1);
+
+    // An edit reads everything again.
+    version = 1;
+    boxes->setStageVersion(1, 2);
+    units = latestUnits(*boxes);
+    EXPECT_NE(unitOf(units, "/City/Other"), nullptr);
+    EXPECT_EQ(boxes->getUnitsComputed(), computed + 3);
+}
+
+// While a pass counts what a load brought, a budget asked for is solved at once against the units
+// from before the load, and again with the load's units once the pass publishes them; loads during
+// the pass make it walk again rather than drop it.
+TEST(SceneDrawBoxes, ABudgetIsSolvedDuringAPassThatFollowsALoad)
+{
+    const PayloadScene scene = openPayloadScene();
+    ASSERT_TRUE(scene.stage);
+    std::atomic<U64> loadVersion { 0 };
+    std::atomic<bool> stall { false };
+    std::atomic<U64> stalledReads { 0 };
+    const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
+        [&](const SceneDrawBoxes::StageRead& read) {
+            if (stall) {
+                ++stalledReads;
+            }
+            read(scene.stage, 0, loadVersion.load());
+        },
+        [&]() { return stall.load(); },
+        std::function<void()>()));
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr before = latestUnits(*boxes);
+    ASSERT_NE(before, nullptr);
+    const U64 discarded = boxes->getCountsDiscarded();
+
+    stall = true;
+    scene.stage->Load(SdfPath("/City/Hinted"));
+    loadVersion = 1;
+    boxes->setStageVersion(0, 1);
+    const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
+    while ((stalledReads == 0) && (std::chrono::steady_clock::now() - waitStart < kWait)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GT(stalledReads.load(), 0u);
+
+    SceneViewBudget::Settings settings;
+    settings.countWholeScene = true;
+    const U64 serial = boxes->requestBudget(budgetCamera(), settings);
+    ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
+    const SceneDrawBoxes::BudgetPtr first = boxes->getBudget();
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->units, before);
+    EXPECT_EQ(boxes->getUnits(), before);
+    EXPECT_TRUE(first->requestedAt <= first->solveStartedAt);
+
+    // Another load before the pass ends.
+    loadVersion = 2;
+    boxes->setStageVersion(0, 2);
+    stall = false;
+
+    ASSERT_TRUE(boxes->waitForBudget(first->serial + 1, kWait));
+    const SceneDrawBoxes::BudgetPtr again = boxes->getBudget();
+    ASSERT_NE(again, nullptr);
+    ASSERT_NE(again->units, nullptr);
+    EXPECT_NE(unitOf(again->units, "/City/Hinted/Cube"), nullptr);
+    EXPECT_EQ(boxes->getCountsDiscarded(), discarded);
+    EXPECT_TRUE(boxes->waitForUnits(boxes->getGeneration(), kWait));
+    EXPECT_EQ(boxes->getUnits()->contentGeneration, boxes->getContentGeneration());
+}
+
+TEST(SceneDrawBoxes, DemotedInstancesTooSmallToSeeApartShareABudgetBox)
+{
+    std::shared_ptr<SceneDrawBoxes::Instances> instances = std::make_shared<SceneDrawBoxes::Instances>();
+    SceneDrawBoxes::Prototype prototype;
+    prototype.path = SdfPath("/World/Instancer/Prototypes/Box");
+    prototype.min = GfVec3f(-1, -1, -1);
+    prototype.max = GfVec3f(1, 1, 1);
+    prototype.bounded = true;
+    prototype.faces = 6;
+    instances->prototypes.push_back(prototype);
+    // One in front of the eye, then a hundred three thousand units away within a unit of each other.
+    instances->protoIndices.push_back(0);
+    instances->positions.push_back(GfVec3f(0, 0, 0));
+    for (int i = 0; i < 100; ++i) {
+        instances->protoIndices.push_back(0);
+        instances->positions.push_back(GfVec3f(0.01f * float(i), 0, -3000));
+    }
+    SceneDrawBoxes::Unit unit;
+    unit.path = SdfPath("/World/Instancer");
+    unit.bounded = true;
+    unit.faces = 6 * 101;
+    unit.instances = instances;
+    const std::vector<SceneDrawBoxes::Unit> units { unit };
+    SceneViewBudget::Result result;
+    result.valid = true;
+    SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
+    record.demoted.assign(101, true);
+    record.demotedCount = 101;
+
+    SceneDrawBoxes::BudgetBoxSet set;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), []() { return false; }, &set));
+    EXPECT_EQ(set.instanceCount, 101u);
+    ASSERT_EQ(set.groups.size(), 1u);
+    ASSERT_EQ(set.groups[0].indices.size(), 1u);
+    EXPECT_EQ(set.groups[0].indices[0], 0u);
+    ASSERT_FALSE(set.clusters.empty());
+    EXPECT_LE(set.clusters.size(), 2u);
+    std::size_t clustered = 0;
+    for (const SceneDrawBoxes::BudgetBoxCluster& cluster : set.clusters) {
+        clustered += cluster.count;
+        EXPECT_EQ(cluster.instancer, unit.path);
+        EXPECT_EQ(cluster.prototype, prototype.path);
+    }
+    EXPECT_EQ(clustered, 100u);
+    EXPECT_EQ(set.rows.size(), 12u * (set.clusters.size() + 1u));
+    std::size_t drawn = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+        drawn += range.count;
+    }
+    EXPECT_EQ(drawn, set.clusters.size() + 1u);
+
+    // A click on the near instance's box picks it.
+    SceneDrawBoxes::BudgetBoxHit hit;
+    ASSERT_TRUE(SceneDrawBoxes::pickBudgetBox(set, viewProjection(), 100, 100, GfVec2d(50, 50), 4., false, &hit));
+    EXPECT_TRUE(hit.isInstance);
+    EXPECT_EQ(hit.instancer, unit.path);
+    EXPECT_EQ(hit.instance, 0u);
 }
 
 TEST(SceneDrawBoxes, TheOrderPutsWhatCoversMoreOfTheViewFirstAndTheNearerOfTwoThatCoverNothing)

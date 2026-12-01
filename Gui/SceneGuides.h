@@ -149,6 +149,25 @@ void buildBoxLines(const PXR_NS::GfRange3d& box,
                    const PXR_NS::GfMatrix4d& localToWorld,
                    std::vector<PXR_NS::GfVec3d>* segments);
 
+// What findGuidePrims() finds, kept by path so that a load or an unload changes only the part of it
+// at or below the paths it loaded or unloaded: the prims that get a guide, and every prim with the
+// light API, each sorted by path.
+struct GuideScan {
+    std::vector<GuidePrim> guidePrims;
+    std::vector<PXR_NS::SdfPath> lights;
+};
+
+// What a traversal of the stage, instance proxies included, meets at root and below it; nothing
+// when the traversal does not reach root. The pseudo-root scans the whole stage.
+GuideScan scanGuidesUnder(const PXR_NS::UsdPrim& root);
+
+// Takes what scan holds at or below path away and puts found, a scanGuidesUnder() of path, in its
+// place.
+void replaceGuidesUnder(const PXR_NS::SdfPath& path, const GuideScan& found, GuideScan* scan);
+
+// paths, in the order a traversal of stage meets them; those it does not reach go last, by path.
+std::vector<PXR_NS::SdfPath> sortInTraversalOrder(const PXR_NS::UsdStageRefPtr& stage, std::vector<PXR_NS::SdfPath> paths);
+
 // A camera's frustum from its apex out to length (a box from its plane out to length when it is
 // orthographic), with the film-back rectangle at the far end and a triangle above it marking up.
 void buildCameraLines(const PXR_NS::GfCamera& camera, double length, std::vector<PXR_NS::GfVec3d>* segments);

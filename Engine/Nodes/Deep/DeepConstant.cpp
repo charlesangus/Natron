@@ -54,12 +54,12 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 KnobColorPtr
-createColorKnob(EffectInstance* effect,
-                const KnobPagePtr& page,
-                const QString& label,
-                const char* name,
-                const QString& hint,
-                double defaultValue)
+makeColorKnob(EffectInstance* effect,
+              const KnobPagePtr& page,
+              const QString& label,
+              const char* name,
+              const QString& hint,
+              double defaultValue)
 {
     KnobColorPtr knob = AppManager::createKnob<KnobColor>(effect, label.toStdString(), 4);
 
@@ -78,12 +78,12 @@ createColorKnob(EffectInstance* effect,
 }
 
 KnobDoublePtr
-createDepthKnob(EffectInstance* effect,
-                const KnobPagePtr& page,
-                const QString& label,
-                const char* name,
-                const QString& hint,
-                double defaultValue)
+makeDepthKnob(EffectInstance* effect,
+              const KnobPagePtr& page,
+              const QString& label,
+              const char* name,
+              const QString& hint,
+              double defaultValue)
 {
     KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(effect, label.toStdString(), 1);
 
@@ -140,14 +140,14 @@ DeepConstant::initializeKnobs()
     page->addKnob(channels);
     _channels = channels;
 
-    _colorFront = createColorKnob(this, page, tr("Color Front"), kDeepConstantParamColorFront,
-                                  tr("The colour of the front sample. The samples behind it are coloured linearly "
-                                     "towards Color Back."),
-                                  0.2);
-    _colorBack = createColorKnob(this, page, tr("Color Back"), kDeepConstantParamColorBack,
-                                 tr("The colour of the back sample. The samples in front of it are coloured linearly "
-                                    "towards Color Front."),
-                                 0.5);
+    _colorFront = makeColorKnob(this, page, tr("Color Front"), kDeepConstantParamColorFront,
+                                tr("The colour of the front sample. The samples behind it are coloured linearly "
+                                   "towards Color Back."),
+                                0.2);
+    _colorBack = makeColorKnob(this, page, tr("Color Back"), kDeepConstantParamColorBack,
+                               tr("The colour of the back sample. The samples in front of it are coloured linearly "
+                                  "towards Color Front."),
+                               0.5);
 
     const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
     _formatSize = formatKnobs.size;
@@ -176,10 +176,10 @@ DeepConstant::initializeKnobs()
     page->addKnob(splitAlphaMode);
     _splitAlphaMode = splitAlphaMode;
 
-    _front = createDepthKnob(this, page, tr("Front"), kDeepConstantParamFront,
-                             tr("The depth the front sample starts at."), 0.);
-    _back = createDepthKnob(this, page, tr("Back"), kDeepConstantParamBack,
-                            tr("The depth the back sample ends at."), 10.);
+    _front = makeDepthKnob(this, page, tr("Front"), kDeepConstantParamFront,
+                           tr("The depth the front sample starts at."), 0.);
+    _back = makeDepthKnob(this, page, tr("Back"), kDeepConstantParamBack,
+                          tr("The depth the back sample ends at."), 10.);
 
     KnobIntPtr samples = createKnob<KnobInt>(tr("Samples"));
     samples->setName(kDeepConstantParamSamples);

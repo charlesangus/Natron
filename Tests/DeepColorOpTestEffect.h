@@ -60,11 +60,6 @@ public:
     {
     }
 
-    virtual bool getMakeSettingsPanel() const OVERRIDE FINAL
-    {
-        return false;
-    }
-
 protected:
     virtual void initializeColorOpKnobs(const KnobPagePtr& /*page*/) OVERRIDE FINAL
     {

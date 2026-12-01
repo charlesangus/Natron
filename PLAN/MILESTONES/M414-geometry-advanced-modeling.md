@@ -75,3 +75,4 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-11-12 — **In-house on `GeoDetail` (user, /cat-plan grill),** not meshoptimizer/CGAL/geogram: attributes and groups survive without conversion.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.
+- 2026-12-01 (PM) — Merged into feature/f21-geometry-operators as 8b1cb172e1 (PR #434). PR CI green on the re-run; the first run's only failure was the unrelated NatronUtilityRaster batching flake, now M697.

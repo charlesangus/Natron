@@ -91,3 +91,4 @@ Registered in the `PLUGIN_GROUP_USD_*` Edit submenu (PLAN.md context, M520 - USD
   - Unsigned 32-bit Attributes, Unsigned 64-bit Attributes — Out: geometry attributes store only signed integers, floats and strings, so there is nothing to tag as unsigned.
   - Agents, NURBS Curves, NURBS Surfaces, Import HeightFields as Mesh, Capture Weights — Out, as in M609: Natron geometry has no such primitives and no skinning.
   - The per-control Enable toggles — Out, as in M609: knobs can be expression-driven.
+- 2026-12-01 — T3 design (user): while inside, the edited geometry replaces the stage prims it came from in place — the viewer stacks the group's input stage under the geometry converted exactly as the inner Output does (overlay, adjust transforms, input stage as input scene), not under a prefix or as a second stage. Evaluated in `ViewerInstance::evaluateGeometryInput`; context prims are unpickable.

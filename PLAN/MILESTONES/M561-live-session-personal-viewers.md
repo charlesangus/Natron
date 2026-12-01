@@ -104,7 +104,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: passes under the remote `--gui` run at P2.T4.
   - size: M
 
-- [ ] M561.P2.T4 — Phase 561.2 build, full ctest, smoke and GUI test
+- [x] M561.P2.T4 — Phase 561.2 build, full ctest, smoke and GUI test
   - files: none
   - approach: remote build `--tests --gui "Tests/gui/m561_personal_viewers.py Tests/gui/m99_presence_follow.py Tests/gui/m98_live_session.py"`.
   - verify: everything green; screenshots shared with the user and approved.

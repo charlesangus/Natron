@@ -183,19 +183,19 @@ Runs between Phase 292.2 and Phase 292.3 (IDs are never renumbered).
 
 ## Phase 292.5: GPU
 
-- [ ] M292.P5.T1 — Traced kernels on the GPU
+- [x] M292.P5.T1 — Traced kernels on the GPU
   - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Engine/Gpu/Kernels/zdefocus.slang`, `Engine/Gpu/Kernels/defocus.slang`
   - approach: Traced kernels are ordinary `BokehKernel` runs, so feed them through M133's per-cell, per-channel run tables in storage buffers. Kernels stay on the GPU under the same size and scratch limits as M133, with CPU fallback over them. No shader logic is needed beyond what M133 has unless the parity tests show otherwise.
   - verify: `Tests/Native/NativeZDefocusGpu_Test.cpp` and `NativeDefocusGpu_Test.cpp` parity cases with a Double-Gauss lens, lensColour on, pass on RADV at the phase build.
   - size: M
 
-- [ ] M292.P5.T2 — Image stages on the GPU
+- [x] M292.P5.T2 — Image stages on the GPU
   - files: `Engine/Gpu/Kernels/lensstages.slang`, `Engine/Gpu/Kernels/lensstages.cmake`, `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`
   - approach: One compute pass reads per-channel radial maps (a 1D lookup per channel in a storage buffer) and the illumination curve, then resamples bilinear or with the node's filter as the CPU does. Follow the `defocus.cmake` registration pattern. Chain it after the defocus pass with no CPU round-trip.
   - verify: GPU parity cases for each stage at 1, within the existing parity tolerance, on RADV at the phase build.
   - size: M
 
-- [ ] M292.P5.T3 — GPU table bake
+- [x] M292.P5.T3 — GPU table bake
   - files: `Engine/Gpu/Kernels/opticsTrace.slang` (new, a reusable sequential tracer include), `Engine/Gpu/Kernels/lenstable.slang` (new), `Engine/Gpu/Kernels/lenstable.cmake` (new), `Engine/Gpu/GpuLensTable.{h,cpp}` (new), `Engine/Nodes/Filter/LensTableCache.{h,cpp}`, `Tests/Native/LensTableGpu_Test.cpp` (new)
   - approach: Port the sequential trace that `LensTable::build` runs (sphere, plane and asphere intersection, refraction with M462's per-surface, per-wavelength IORs uploaded as a buffer) into `opticsTrace.slang`, written as an include that M467 - LensFlare GPU Ghosts can reuse. `lenstable.slang` runs one thread per (u, ρ, channel, ray) and reduces to LensTable's kernel fields on the GPU. The 2×2 map, clip discs, coma shift and ring profile come back as a small buffer that `LensTableCache` stores. Use the GPU bake when a device is present, else the CPU. Register the pass following `defocus.cmake`.
   - verify: `LensTableGpu_Test` compares GPU and CPU tables for every Classic Designs lens: outline IoU > 0.98 at ρ = 0, 0.5 and 0.9, ring profiles within 1e-3, coma shift within 0.01 of the kernel radius. It skips without a device (`reportNoGpu`). Runs on RADV at the phase build.

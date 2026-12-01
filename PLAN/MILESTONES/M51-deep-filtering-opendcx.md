@@ -36,7 +36,7 @@ and efficient deep-data transformations.
     smooth inter-sample blurring and maintains coverage correctness. Compare
     against OpenDCX reference behavior where applicable.
   - size: L
-- [ ] M51.P1.T3 — Register DeepBlur as a native node
+- [x] M51.P1.T3 — Register DeepBlur as a native node
   - files: `Engine/Nodes/Deep/DeepBlur.reg.inc`, `Tests/Native/NativePluginList_Test.cpp`
   - approach: add `NATRON_NATIVE_NODE(DeepBlur, "DeepBlur.h")` in a `.reg.inc` beside the node, as `DeepCrop.reg.inc` does; `Engine/CMakeLists.txt` globs `Nodes/*.reg.inc`, so no CMake or loader edit. Add it to the native plugin list test. It lands in the Deep menu category like the other deep nodes.
   - verify: DeepBlur appears in the Create Node menu under Deep category.

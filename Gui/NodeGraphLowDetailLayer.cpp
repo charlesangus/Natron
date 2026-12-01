@@ -646,12 +646,23 @@ NodeGraphLowDetailLayer::paintEdges(QPainter* painter,
 
     std::vector<std::pair<QPen, QVector<QLineF>>> groups;
     std::unordered_multimap<std::uint64_t, std::size_t> groupIndex;
+    std::vector<std::pair<QPen, QPainterPath>> rings;
     for (std::vector<NodeGraphPrivate::GridItem>::const_iterator it = found.begin(); it != found.end(); ++it) {
         const Edge* edge = static_cast<const Edge*>(it->item);
-        if (!edge->isVisible() || !isFaded(edge)) {
+        if (!edge->isVisible() || !isFaded(edge) || edge->isHiddenByPreview()) {
             continue;
         }
         const QTransform toRoot = transformToParent(edge);
+        QPainterPath ringLine;
+        double ringStroke = 0.;
+        if (edge->getDotRingStroke(&ringLine, &ringStroke)) {
+            // As in Edge::paint(): a ring shows only while a press there would pull a pipe.
+            if (edge->isHoverHighlighted()) {
+                QPen ringPen(edge->getDrawnPen().color(), ringStroke, Qt::SolidLine, Qt::FlatCap);
+                rings.push_back(std::make_pair(penInRoot(ringPen, toRoot), toRoot.map(ringLine)));
+            }
+            continue;
+        }
         const QLineF line = (toRoot.type() == QTransform::TxNone) ? edge->line() : toRoot.map(edge->line());
         const QPen pen = penInRoot(edge->getDrawnPen(), toRoot);
         const std::uint64_t h = styleHash(pen, QBrush(), 1.);
@@ -673,6 +684,11 @@ NodeGraphLowDetailLayer::paintEdges(QPainter* painter,
     for (std::vector<std::pair<QPen, QVector<QLineF>>>::const_iterator it = groups.begin(); it != groups.end(); ++it) {
         painter->setPen(it->first);
         painter->drawLines(it->second);
+    }
+    painter->setBrush(Qt::NoBrush);
+    for (std::vector<std::pair<QPen, QPainterPath>>::const_iterator it = rings.begin(); it != rings.end(); ++it) {
+        painter->setPen(it->first);
+        painter->drawPath(it->second);
     }
 } // NodeGraphLowDetailLayer::paintEdges
 

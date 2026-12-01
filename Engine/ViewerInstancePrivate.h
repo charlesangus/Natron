@@ -623,6 +623,16 @@ public:
         KnobBoolWPtr renderEverything;
         KnobIntWPtr maxSamples; // 0: the render delegate's own count
         KnobBoolWPtr refinementPaused;
+        KnobBoolWPtr polygonBudget;
+        KnobDoubleWPtr polygonLimit;
+        KnobBoolWPtr loadBudget;
+        KnobDoubleWPtr loadLimit;
+        KnobBoolWPtr countWholeScene;
+        KnobDoubleWPtr cullDistance; // 0: off
+        KnobDoubleWPtr fractionDistance; // 0: off
+        KnobDoubleWPtr fractionPercent;
+        KnobChoiceWPtr budgetBoxes;
+        KnobBoolWPtr applyCameraExposure;
     };
     Knobs knobs;
 

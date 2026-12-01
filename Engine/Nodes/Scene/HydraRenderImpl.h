@@ -34,6 +34,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +45,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/ScenePayload.h"
 #include <pxr/base/gf/vec2d.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 
@@ -135,6 +138,26 @@ std::uint32_t primPathHash(const std::string& path) WARN_UNUSED_RETURN;
 // The hash's bits as a float, the value primId.id holds.
 float hashToFloat(std::uint32_t hash) WARN_UNUSED_RETURN;
 
+// An AOV asked of the delegate on top of the ones every render has.
+struct Aov {
+    PXR_NS::TfToken name;
+    // The descriptor's aovSettings the delegate gets for it (HdAovDescriptor::aovSettings).
+    PXR_NS::VtDictionary settings;
+
+    bool operator==(const Aov& other) const
+    {
+        return (name == other.name) && (settings == other.settings);
+    }
+};
+
+// An AOV's pixels, as many floats per pixel as its HdFormat has components.
+struct AovPlane {
+    PXR_NS::TfToken name;
+    int channels = 0;
+    // Empty when the request's aovPixels leaves the AOV out.
+    std::vector<float> pixels;
+};
+
 struct Request {
     // Whose stage and engine render it. A request of the owner's last render with the same stack,
     // time, camera, size, headlight and purposes, and no barrier write since, reuses that render, so the
@@ -171,6 +194,16 @@ struct Request {
     // defaults. The owner's engine is made again when they change: Cycles restarts a converged
     // render only for some of its settings.
     std::map<std::string, PXR_NS::VtValue> settings;
+    // The AOVs to render besides color, depth, primId, instanceId and the normal. A change of them
+    // makes the owner's engine again.
+    std::vector<Aov> aovs;
+    // The AOVs every render has that RenderVars name, by the delegate's name of each, with the
+    // settings those give them, if any. A change of them makes the owner's engine again.
+    std::vector<Aov> builtInAovs;
+    // The aovs whose pixels the result carries, every one's when unset. The others come back with
+    // their channel count and no pixels: converting each pass of a large frame costs time and memory
+    // a render asked for a few of its layers does not need.
+    std::optional<std::set<PXR_NS::TfToken>> aovPixels;
     // The camera's shutter:open and shutter:close, in frames relative to time.
     double shutterOpen = 0.;
     double shutterClose = 0.;
@@ -214,6 +247,12 @@ struct Result {
     std::string warning;
     // The errors the delegate logged that name no prim of the scene, one per line; empty if none.
     std::string errors;
+    // The request's aovs the delegate rendered, in the request's order.
+    std::vector<AovPlane> aovs;
+    // The request's aovs it gave no buffer for.
+    std::vector<PXR_NS::TfToken> rejectedAovs;
+    // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
+    std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.
     std::string device;
 };
@@ -369,6 +408,18 @@ bool engineSetting(const void* owner,
                    const std::string& key,
                    PXR_NS::VtValue* value) WARN_UNUSED_RETURN;
 
+/**
+ * @brief The aovSettings of owner's engine's descriptor for aov, as its task controller holds
+ * them, waiting for the engine's thread. False if owner has no engine.
+ **/
+bool engineAovSettings(const void* owner,
+                       const std::string& aov,
+                       PXR_NS::VtDictionary* settings) WARN_UNUSED_RETURN;
+
+// Render stats laid over those of every engine of renderer when a render reads them; for tests. Empty clears them.
+void setRenderStatsForTests(const std::string& renderer,
+                            const PXR_NS::VtDictionary& stats);
+
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);
 
@@ -414,6 +465,12 @@ std::uint64_t getEngineRenderCount();
 std::uint64_t getMoonRayProgressReads();
 
 /**
+ * @brief Converts count floats to halves. A finite value past the largest half saturates to it, so
+ * a later scale such as the viewer's exposure can still bring it down; NaN stays NaN.
+ **/
+void toSaturatedHalves(const float* from, PXR_NS::GfHalf* to, std::size_t count);
+
+/**
  * @brief Whether Storm renders write the ids of translucent prims into their primId plane, as
  * they do unless turned off; for tests, to compare against Storm's own ids. Read when a render's
  * ids are first decoded.
@@ -440,9 +497,9 @@ std::string contextDescription(std::string* error);
  * A worker thread owns the engine (made without the GPU, as the CPU delegates' render thread
  * makes its own) and polls it: a path tracer renders on threads of its own between Render() calls,
  * each of which syncs the stage's changes into it. After each poll whose sample count moved it
- * publishes the colour, over a background and encoded to sRGB, and the depth, as the window depth
- * of the frame's projection, and calls the listener on the worker. Natron Utility, which has no
- * samples to refine, publishes only its finished frames.
+ * publishes the colour, scene-linear and premultiplied as the delegate rendered it, and the depth,
+ * as the window depth of the frame's projection, and calls the listener on the worker. Natron
+ * Utility, which has no samples to refine, publishes only its finished frames.
  *
  * Edits coalesce: a restart waits until no edit has come for a short quiet time, or until the first
  * waiting one is a bounded time old, so that a burst of edits restarts once and a camera dragged
@@ -491,7 +548,8 @@ public:
         bool showRender = false;
         bool showProxy = true;
         bool showGuides = false;
-        // Lit by a light at the camera instead of the stage's lights.
+        // Lit by a light at the camera instead of the stage's lights. A delegate with no distant
+        // light renders the stage's lights, with a warning once.
         bool headlight = false;
 
         bool operator==(const View& other) const;
@@ -504,8 +562,9 @@ public:
     struct Frame {
         int width = 0;
         int height = 0;
-        // 4 bytes per pixel, the bottom row first: the colour over the background, sRGB encoded.
-        std::vector<unsigned char> rgba;
+        // 4 per pixel, the bottom row first: the colour AOV, scene-linear and premultiplied, with
+        // its alpha, 0 where nothing was hit. Nothing is composited under it and nothing clamped.
+        std::vector<PXR_NS::GfHalf> rgba;
         // 1 per pixel: the window depth in the view's projection, 1 where nothing was hit.
         std::vector<float> depth;
         // The delegate's sample count when the frame was read, -1 if it reports none.
@@ -548,6 +607,10 @@ public:
         // Of those, the ones made again because a MoonRay session's progress held still.
         std::uint64_t stallRemakes = 0;
         std::uint64_t frames = 0;
+        // Whether the view of the last pass asked for a light at the camera (View::headlight), and
+        // whether the engine has one: MoonRay without a distant light renders the stage's lights instead.
+        bool headlightAsked = false;
+        bool headlight = false;
         // Why the delegate cannot render, empty if it can.
         std::string error;
     };
@@ -576,19 +639,16 @@ public:
      * The caller calls invalidate() for an edit of its stage before it lets go of *stageLock, so
      * that a snapshot and the edit count read with it agree; the other setters need no lock.
      * They may be called with *stageLock held. listener is called on the
-     * worker after each frame is published and when the delegate fails. background is the linear
-     * grey the colour is composited over. None of snapshot, listener, setThreads()' function or
-     * *stageLock is used once the destructor returns.
+     * worker after each frame is published and when the delegate fails. None of snapshot,
+     * listener, setThreads()' function or *stageLock is used once the destructor returns.
      **/
     ProgressiveRender(std::mutex* stageLock,
                       const std::function<bool(SceneStageSnapshot*)>& snapshot,
-                      const std::function<void()>& listener,
-                      float background);
+                      const std::function<void()>& listener);
 
     ProgressiveRender(const StageLock& stageLock,
                       const std::function<bool(SceneStageSnapshot*)>& snapshot,
-                      const std::function<void()>& listener,
-                      float background);
+                      const std::function<void()>& listener);
 
     /**
      * @brief Tells the worker to end and returns without waiting for it: the worker finishes the
@@ -625,7 +685,10 @@ public:
      **/
     void setSettings(const std::map<std::string, PXR_NS::VtValue>& settings);
 
-    // The sample cap; <= 0 for the delegate's default, the prim's samples if it sets them. A change restarts.
+    // The sample cap in samples per pixel on every delegate; <= 0 for the delegate's default, the
+    // prim's samples if it sets them. MoonRay takes it as the pixel samples whose square reaches it
+    // (MoonRaySettings::pixelSamplesFor), so it may render more than the cap while counting up to it.
+    // A change restarts.
     void setMaxSamples(int samples);
 
     // The cap in force: the one set, or the delegate's default once its engine is made, else 0.
@@ -671,7 +734,7 @@ public:
      * with *error set when frame has no deviceColor or the device cannot read it back.
      **/
     bool hostColor(const Frame& frame,
-                   std::vector<unsigned char>* rgba,
+                   std::vector<PXR_NS::GfHalf>* rgba,
                    std::string* error) const;
 
     /**
@@ -719,6 +782,13 @@ public:
      * (never the stage lock). Empty for none.
      **/
     static void setPassHook(const std::function<void()>& hook);
+
+    /**
+     * @brief For tests: hook is called on every worker in each pass, after the checks that make
+     * its engine again and before it takes the pass's snapshot, without any of its locks. Empty
+     * for none.
+     **/
+    static void setSnapshotHook(const std::function<void()>& hook);
 
     struct Implementation;
 

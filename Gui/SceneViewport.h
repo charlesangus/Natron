@@ -30,6 +30,7 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -57,6 +58,7 @@
 
 class QContextMenuEvent;
 class QKeyEvent;
+class QMenu;
 class QMouseEvent;
 class QOpenGLContextGroup;
 class QPainter;
@@ -84,7 +86,9 @@ struct SceneTransformDrag;
  * Another delegate, such as a path tracer, renders progressively in the background
  * (HydraRender::ProgressiveRender): each edit of the stage, the view or Max Samples restarts it, it
  * refines until it converges, reaches Max Samples or is paused, and render() draws its latest
- * frame, uploaded to a texture, under the grid and handles.
+ * frame, uploaded to a half-float texture and graded by the display transform as Storm's colour
+ * is, under the grid and handles. Its lights follow the lighting mode, and a change of the mode
+ * restarts it, while a change of the display transform only redraws its last frame.
  *
  * Owns one long-lived stage (SceneStage) for its whole life and syncs each new scene into it, so
  * an edit upstream reaches the engine as the stage's change notices, which it applies to the
@@ -194,6 +198,10 @@ public:
         U64 frames = 0;
         // The samples per pixel of the frame drawn last, -1 if unknown or none was.
         int drawnSamples = -1;
+        // Whether the lighting mode asked the delegate for the headlight, and whether it lights
+        // with one: a delegate that cannot renders the stage's lights instead.
+        bool headlightAsked = false;
+        bool headlight = false;
     };
 
     /**
@@ -283,6 +291,8 @@ public:
      * against is the same either way. Main thread.
      **/
     bool needsStageFrame() const;
+    // Whether drawOverlays() is still copying a budget's boxes over several frames, each owing the next.
+    bool isUploadingBudgetBoxes() const;
 
     /**
      * @brief Queues a draw state change for this renderer's engine; needsBackgroundFrame() holds
@@ -370,6 +380,7 @@ public:
         long long lastInputAddedEpochMs = 0;
         unsigned long long stageEdits = 0;
         unsigned long long stageLoadEdits = 0;
+        unsigned long long absorbedLoadEdits = 0;
         unsigned long long stageNotices = 0;
         unsigned long long resyncedPaths = 0;
         unsigned long long infoOnlyPaths = 0;
@@ -491,12 +502,48 @@ public:
 
     void requestStageUnload(const std::vector<std::string>& paths);
 
+    /**
+     * @brief SceneStage::requestLoadToKind() or requestUnloadBelowKind() on the stage. False, asking
+     * nothing, before the first sync has made the stage: a walk to a kind needs one to walk.
+     **/
+    bool requestStageLoadToKind(const std::vector<std::string>& roots, const std::string& kind);
+
+    bool requestStageUnloadBelowKind(const std::vector<std::string>& roots, const std::string& kind);
+
     void cancelStageLoads();
 
     // Drops the load requests at paths that no batch has taken yet.
     void cancelStageLoads(const std::vector<std::string>& paths);
 
     bool hasPendingStageLoads() const;
+
+    enum LoadHoldEnum {
+        eLoadHoldNone,
+        eLoadHoldBudget,
+        eLoadHoldMemory
+    };
+
+    /**
+     * @brief The faces loaded past which the stage holds the chunks a load with descendants still
+     * asks for, 0 for no limit. A new limit makes the held chunks pending again. Returns whether
+     * the limit is new. Any thread.
+     **/
+    bool setLoadFaceLimit(U64 faces);
+
+    // Ends a load chunk's wait for the budget, for good, as the view closes. Any thread.
+    void stopLoadPacing();
+
+    // Why chunks are held, eLoadHoldNone while none is. Any thread.
+    LoadHoldEnum getStageLoadHold() const;
+
+    // The faces the committed loads brought in, as countCommittedStageLoads() last counted them.
+    U64 getLoadedFaces() const;
+
+    /**
+     * @brief Counts the faces the loads committed since the last call brought in, one load at a
+     * time under the lock shared, and forgets those of the unloaded. The load thread.
+     **/
+    void countCommittedStageLoads(const std::function<bool()>& cancelled);
 
     // Whether a load request waits, before the stage exists too, or a batch is being serviced.
     bool hasOutstandingStageLoads() const;
@@ -590,6 +637,8 @@ public:
         std::string look;
         double gain = 1.;
         double gamma = 1.;
+        // Multiplies the exposure of the camera looked through in with the gain.
+        bool applyCameraExposure = true;
     };
 
     /**
@@ -737,6 +786,24 @@ public:
 
     // Whether the camera looked through is drawn from setLookThroughTransform().
     bool hasLookThroughTransform() const;
+
+    // The exposure of the camera looked through at the shown time, as the last render read it.
+    struct CameraExposure {
+        // The camera authors an exposure attribute: exposure, or one of the exposure:* terms.
+        bool authored = false;
+        // log2 of scale.
+        double stops = 0.;
+        // The camera's linear exposure scale as USD computes it, 1 when nothing is authored.
+        double scale = 1.;
+
+        bool operator==(const CameraExposure& other) const
+        {
+            return (authored == other.authored) && (stops == other.stops) && (scale == other.scale);
+        }
+    };
+
+    // The free camera has none.
+    CameraExposure getCameraExposure() const;
 
     // The highlighted prims, in selection order: the last is the current one.
     void setSelectedPrims(const std::vector<std::string>& paths);
@@ -1029,6 +1096,124 @@ public:
      **/
     void setRenderEverything(bool on);
 
+    // As SceneViewBudget::Settings has them.
+    struct BudgetSettings {
+        unsigned long long limit = 20000000;
+        bool countWholeScene = false;
+        double cullDistance = 0.;
+        double fractionDistance = 0.;
+        double fractionPercent = 25.;
+    };
+
+    // Of ViewerInstance::BudgetBoxesEnum.
+    enum BudgetBoxesEnum {
+        eBudgetBoxesBoxWire,
+        eBudgetBoxesBoxShaded,
+        eBudgetBoxesMarker,
+        eBudgetBoxesOff
+    };
+
+    /**
+     * @brief Asks the box worker for a polygon budget against the camera of the last frame rendered,
+     * which Storm's filter then applies. False when no frame has rendered yet. The budget holds
+     * while a frame's camera differs from the last one, until the next request.
+     **/
+    bool requestBudget(const BudgetSettings& settings);
+    // Storm's filter has a request with no budget applied for it yet, or holds back prims a load
+    // brought in until one is. Any thread.
+    bool isBudgetOutstanding() const;
+    // Everything the budget took out draws again.
+    void stopBudget();
+    // Changes whenever a frame renders from another camera than the frame before it.
+    unsigned long long getFrameCameraSerial() const;
+    void setBudgetBoxes(BudgetBoxesEnum budgetBoxes);
+
+    struct BudgetStats {
+        // Whether the engine's filter applies a budget: Storm's alone does.
+        bool bound = false;
+        // Of the request the applied budget answers, 0 for none.
+        unsigned long long serial = 0;
+        unsigned long long requested = 0;
+        // Of the latest budget the worker solved, applied or not, 0 for none.
+        unsigned long long solved = 0;
+        // The unit counts the worker dropped as stale before they published.
+        unsigned long long countsDiscarded = 0;
+        unsigned long long counted = 0;
+        unsigned long long drawn = 0;
+        unsigned long long limit = 0;
+        unsigned long long demoted = 0;
+        unsigned long long culled = 0;
+        // The unit too heavy to draw within the limit on its own, empty for none.
+        std::string aloneOverLimit;
+        long long aloneOverLimitInstance = -1;
+        // Of the filter.
+        unsigned long long hidden = 0;
+        unsigned long long masked = 0;
+        // Gprims a load brought in, held until a budget knows them.
+        unsigned long long held = 0;
+        unsigned long long facedMeshes = 0;
+        // What the last frame drew in place of what the budget took out.
+        unsigned long long budgetBoxCount = 0;
+        unsigned long long budgetBoxInstances = 0;
+        unsigned long long budgetBoxMarkers = 0;
+        // What the last frame drew for prims a load brought in while they are held.
+        unsigned long long heldBoxCount = 0;
+        // The budgets applied, the frames that drew budget boxes, and those that drew none right
+        // after one that drew some.
+        unsigned long long applies = 0;
+        unsigned long long budgetBoxFrames = 0;
+        unsigned long long budgetBoxDrops = 0;
+        // The frames drawn while a load's prims were held: those that drew their boxes, and those
+        // that drew none of them.
+        unsigned long long heldBoxFrames = 0;
+        unsigned long long heldBareFrames = 0;
+        // The camera the budget was solved for, and the distance demotion starts from (infinite
+        // for none).
+        double eye[3] = { 0., 0., 0. };
+        double demoteDistance = 0.;
+        // Only while setRecordBudget() is on: the demoted, culled and fractioned units, an
+        // instance as "instancer[index]".
+        std::vector<std::string> demotedPaths;
+        std::vector<std::string> culledPaths;
+        std::vector<std::string> fractionedPaths;
+        // Of the box worker's latest units: the time from the start of their pass to their
+        // publication, and of that the time it read the stage; and the units it read rather than
+        // kept from an earlier pass, since it started.
+        double countMs = 0.;
+        double countReadMs = 0.;
+        unsigned long long unitsComputed = 0;
+        // Of the latest budget the worker solved: its solve, and the building of its boxes.
+        double solveMs = 0.;
+        double boxesMs = 0.;
+        // The solves the worker dropped once started, as the camera moved again, and the budgets it
+        // published that the render thread would not apply, their units counted before a later draw
+        // state, time or edit.
+        unsigned long long solvesDiscarded = 0;
+        unsigned long long solvesRefused = 0;
+        // Of the latest budget applied, in ms, -1 for unknown: from the camera's last move to the
+        // start of the solve, and from the request to it; from the start of the solve to the end of
+        // the apply, and the apply alone; from the apply, and from the camera's last move, to the end
+        // of the first frame rendered with it, and the frames rendered from the move to that one.
+        double stopToSolveMs = -1.;
+        double requestToSolveMs = -1.;
+        double solveToApplyMs = -1.;
+        double applyMs = -1.;
+        double firstFrameMs = -1.;
+        double stopToFrameMs = -1.;
+        unsigned long long stopToFrameFrames = 0;
+        // Only while NATRON_DRAW_STATE_TIMING is 1: by name, the render thread's work on draw
+        // states and the budget, as SceneDrawTiming records it.
+        struct Span {
+            double lastMs = 0.;
+            double maxMs = 0.;
+            double totalMs = 0.;
+            unsigned long long count = 0;
+        };
+        std::map<std::string, Span> spans;
+    };
+    BudgetStats getBudgetStats() const;
+    void setRecordBudget(bool record);
+
     // Pausing keeps a progressive render's samples; unpausing continues from them.
     void setRefinementPaused(bool paused);
 
@@ -1149,13 +1334,16 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
-    // The 2D viewer's stale cue, drawn over the view the same way.
+    // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
+    // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
+    // work's name, empty once current) and natronSceneStaleCueText (the line shown).
     void setStaleCue(StaleCueStyleEnum style, bool visible);
 
     bool isStaleCueVisible() const;
 
-    // Whether what is drawn is behind the latest scene asked for: a sync, its take-in or the frame
-    // after an edit is still to come. Navigation alone never makes the view out of date.
+    // Whether what is drawn is behind the latest scene asked for: payload loads, a polygon budget
+    // after the camera's rest, a draw state change, a sync, its take-in or the frame after an edit
+    // is still to come. Navigation alone never makes the view out of date.
     bool isOutOfDate() const;
 
     void clearScene();
@@ -1375,6 +1563,16 @@ public:
     void setViewedNodeProvider(const std::function<NodePtr()>& provider);
 
     /**
+     * @brief The Viewer node whose polygon budget knobs the view reads, and what runs an edit of
+     * them from the view's menu as one undoable entry. Without a node there is no budget.
+     **/
+    void setPolygonBudgetKnobs(const std::function<NodePtr()>& viewerNode,
+                               const std::function<void(const QString& text, const std::function<void()>& apply)>& edit);
+
+    // Reads the polygon budget knobs again after one changed.
+    void refreshPolygonBudget();
+
+    /**
      * @brief What the selection is used for. setOnNodeBlocker says why setOnNode can't take the
      * paths now, or nothing when it can. In the geometry context, creating from the selection
      * calls createFromComponents with the geometry shown, null for none, and the component
@@ -1498,6 +1696,9 @@ public:
      **/
     bool isDrawPolicyPending() const;
 
+    // unloadRows(), with *queued set to whether it asked for an unload.
+    QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
+
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
@@ -1511,8 +1712,8 @@ public Q_SLOTS:
     void cancelPendingLoads();
 
     /**
-     * @brief This viewer's draw state on a prim path, by script name: bbox, children, full, loadAll
-     * or hidden. False if the path or the name is not one. Never edits a stage or waits on Hydra.
+     * @brief This viewer's draw state on a prim path, by script name: bbox, expand, geometry, loadAndDraw
+     * or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
      **/
     bool setDrawState(const QString& path, const QString& state);
     void clearDrawState(const QString& path);
@@ -1528,6 +1729,38 @@ public Q_SLOTS:
     bool setDrawStateOnRows(const QStringList& paths, const QString& state);
     void clearDrawStatesBelowRows(const QStringList& paths);
     void resetDrawStatesToGraphOnRows(const QStringList& paths);
+    /**
+     * @brief Scoped load, unload and draw state edits on rows, for the scene graph's bulk commands.
+     * scope is "selected", the rows themselves; "below", the rows and everything below them; or a
+     * kind token (assembly, component, subcomponent or a registered custom kind), the prims of that
+     * kind under the rows as walkToKind() finds them: a row of that kind stands for the nearest
+     * prims of the kind strictly below it, except for unloadRows(). Each returns what it did as one line for a
+     * status line, or an empty string, having done nothing, if a path, the scope or the state is
+     * not one, or the scope does not apply.
+     *
+     * loadRows() with a kind loads down to and including that kind, level by level, and unloadRows()
+     * with one unloads the payloads below each prim of that kind; "below" does not apply to
+     * unloadRows(), which unloads everything below already. setDrawStateOnRowsScoped() takes a
+     * draw state's script name, or "clearBelow" to clear the states below; "below" sets the state on
+     * the rows and clears every state below them, in one edit, and does not apply to clearBelow. A
+     * kind scope edits the loaded prims of that kind only, and the line counts the unloaded
+     * payloads the walk could not look inside.
+     *
+     * With a kind scope, setDrawStateOnRowsScoped() walks the stage a slice at a time on the main
+     * thread, each slice bounded by a time budget and letting go of the stage after it, and makes
+     * its edits, as one, once the walk is done. The first slice runs at once: a walk it finishes
+     * returns what it did, a longer one what it has found so far, and scopedDrawProgress() reports
+     * it from then on. A new call, cancelScopedDraw(), another stage or an edit to the stage stops the
+     * walk, which then has changed nothing. Loads between slices do not stop it.
+     **/
+    QString loadRows(const QStringList& paths, const QString& scope);
+    QString unloadRows(const QStringList& paths, const QString& scope);
+    QString setDrawStateOnRowsScoped(const QStringList& paths, const QString& state, const QString& scope);
+    // Stops the walk of a kind-scoped draw state edit under way, if any; nothing is changed.
+    void cancelScopedDraw();
+    bool isScopedDrawRunning() const;
+    // How long one slice of that walk may run for, in milliseconds; 0 walks one prim per slice.
+    void setScopedDrawSliceMs(int ms);
     void clearDrawStates();
     // The state a path resolves to, effective or inherited. Waits for an edit under way.
     QString resolvedDrawState(const QString& path) const;
@@ -1563,6 +1796,10 @@ Q_SIGNALS:
     // Whenever the natronSceneSamples family of properties is published.
     void refineStateChanged();
 
+    // The exposure of the camera looked through changed (getRenderer().getCameraExposure()), or
+    // the camera did. Queued after the paint that read it.
+    void cameraExposureChanged();
+
     // The renderer's stage holds the latest requested scene, or none (main thread).
     void sceneSynced();
 
@@ -1583,6 +1820,10 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // What a kind-scoped draw state edit's walk has done, after each slice and when it ends or
+    // stops (main thread).
+    void scopedDrawProgress(const QString& text, bool running);
+
 protected:
     void initializeGL() override;
     void resizeGL(int w, int h) override;
@@ -1601,6 +1842,9 @@ protected:
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:
+    // Walks on with the kind-scoped draw state edit under way; returns its status line.
+    QString stepScopedDraw();
+
     // Mirrors the error, whether a scene is shown, whether every request is synced, how many
     // engines the renderer made, whether it holds one, its delegate and that delegate's error into
     // the natronSceneError, natronSceneShown, natronSceneSynced, natronSceneEngineCount,
@@ -1608,11 +1852,14 @@ private:
     // properties, the display settings into natronSceneDrawMode, natronSceneShowGrid,
     // natronSceneShowGuides, natronScenePurposes and natronSceneLighting, and the progressive
     // render's state into natronSceneSamples, natronSceneMaxSamples, natronSceneRefining,
-    // natronSceneRefinementStopped, natronSceneRefineConverged, natronSceneRestartCount and
-    // natronSceneUploadMs, and the main thread's blocking waits (see
-    // SceneViewportRenderer::getMainThreadWaitMs()) into natronSceneMainWaitMs and
+    // natronSceneRefinementStopped, natronSceneRefineConverged, natronSceneRestartCount,
+    // natronSceneUploadMs and natronSceneLightingEffective, and the main thread's blocking waits
+    // (see SceneViewportRenderer::getMainThreadWaitMs()) into natronSceneMainWaitMs and
     // natronSceneMainWaitMaxMs.
     void publishState();
+
+    // Each gate that keeps a new frame from starting now, into natronSceneFrameHolds.
+    void publishFrameHolds();
 
     void publishRefineState();
 
@@ -1752,6 +1999,10 @@ private:
     // A restore's load set stops standing in for loads the stage has yet to take.
     void forgetRestoredLoads();
     void publishDrawStats();
+    void publishBudget();
+    void onCameraIdle();
+    void editPolygonBudgetKnob(const char* name, const QString& text, double value);
+    void addPolygonBudgetMenu(QMenu* menu);
 
     void onBackgroundFrameDone();
 
@@ -1781,6 +2032,13 @@ private:
     // Main thread: the render thread took in draw changes posted to it.
     void onDrawChangesTakenIn();
 
+    /**
+     * @brief Main thread: something that kept a frame from starting has let go. Every such end comes
+     * here, so that once the last one goes a frame starts, or the paint asked for owes one: nothing
+     * else asks again, and the view would keep what it last showed, the background included.
+     **/
+    void onFrameHoldCleared();
+
     // Main thread: asks for the paint that shows the frame on the GPU once the render thread has
     // found it finished. Makes no context current.
     void pollPresent();
@@ -1802,8 +2060,25 @@ private:
 
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
+    void noteBlankPaint();
 
-    void paintStaleCue(QPainter& painter);
+    // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
+    enum StaleWorkEnum {
+        eStaleWorkNone,
+        eStaleWorkLoading,
+        eStaleWorkBudget,
+        eStaleWorkDrawStates,
+        eStaleWorkScene,
+        eStaleWorkRendering
+    };
+
+    StaleWorkEnum staleWork() const;
+
+    // The stale cue's line for work, empty for eStaleWorkNone.
+    QString staleWorkText(StaleWorkEnum work) const;
+
+    // Puts the stale cue's widgets over the view, and hands them the cue to draw.
+    void placeStaleCue();
 
     void publishGeoBounds();
 

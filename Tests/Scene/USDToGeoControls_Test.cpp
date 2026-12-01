@@ -272,6 +272,122 @@ const char* const kDataScene = "#usda 1.0\n"
                                "    }\n"
                                "}\n";
 
+// Two quads under /Geo sharing the constant primvar same and differing in diff.
+const char* const kConstantsScene = "#usda 1.0\n"
+                                    "(\n"
+                                    "    metersPerUnit = 0.01\n"
+                                    "    upAxis = \"Y\"\n"
+                                    ")\n"
+                                    "\n"
+                                    "def Xform \"Geo\"\n"
+                                    "{\n"
+                                    "    def Mesh \"A\"\n"
+                                    "    {\n"
+                                    "        int[] faceVertexCounts = [4]\n"
+                                    "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                    "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                    "        float primvars:same = 3\n"
+                                    "        float primvars:diff = 1\n"
+                                    "    }\n"
+                                    "\n"
+                                    "    def Mesh \"B\"\n"
+                                    "    {\n"
+                                    "        int[] faceVertexCounts = [4]\n"
+                                    "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                    "        point3f[] points = [(2, 0, 0), (3, 0, 0), (3, 1, 0), (2, 1, 0)]\n"
+                                    "        float primvars:same = 3\n"
+                                    "        float primvars:diff = 2\n"
+                                    "    }\n"
+                                    "}\n";
+
+// Two instancers of two instances each, sharing the constant primvar same and differing in
+// diff, and a quad carrying the first instancer's constants.
+const char* const kInstancerConstantsScene = "#usda 1.0\n"
+                                             "(\n"
+                                             "    metersPerUnit = 0.01\n"
+                                             "    upAxis = \"Y\"\n"
+                                             ")\n"
+                                             "\n"
+                                             "def Xform \"Instancers\"\n"
+                                             "{\n"
+                                             "    def PointInstancer \"First\"\n"
+                                             "    {\n"
+                                             "        rel prototypes = [</Protos/Ball>]\n"
+                                             "        int[] protoIndices = [0, 0]\n"
+                                             "        point3f[] positions = [(0, 0, 0), (5, 0, 0)]\n"
+                                             "        float primvars:same = 3\n"
+                                             "        float primvars:diff = 1\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def PointInstancer \"Second\"\n"
+                                             "    {\n"
+                                             "        rel prototypes = [</Protos/Ball>]\n"
+                                             "        int[] protoIndices = [0, 0]\n"
+                                             "        point3f[] positions = [(0, 5, 0), (5, 5, 0)]\n"
+                                             "        float primvars:same = 3\n"
+                                             "        float primvars:diff = 2\n"
+                                             "    }\n"
+                                             "}\n"
+                                             "\n"
+                                             "def Scope \"Protos\"\n"
+                                             "{\n"
+                                             "    def Sphere \"Ball\"\n"
+                                             "    {\n"
+                                             "        double radius = 1\n"
+                                             "    }\n"
+                                             "}\n"
+                                             "\n"
+                                             "def Mesh \"Quad\"\n"
+                                             "{\n"
+                                             "    int[] faceVertexCounts = [4]\n"
+                                             "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                             "    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                             "    float primvars:same = 3\n"
+                                             "    float primvars:diff = 1\n"
+                                             "}\n";
+
+// The class holding the attribute @p name, or -1 when none or more than one does.
+int
+classOf(const GeoDetail& detail,
+        const char* name)
+{
+    int found = -1;
+    for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive, eGeoAttribClassDetail }) {
+        if (detail.findAttribute(cls, name)) {
+            if (found != -1) {
+                return -1;
+            }
+            found = (int)cls;
+        }
+    }
+
+    return found;
+}
+
+// The float attribute's value on each live element of its class, in index order.
+std::vector<float>
+floatsOf(const GeoDetail& detail,
+         GeoAttribClassEnum cls,
+         const char* name)
+{
+    std::vector<float> out;
+    const GeoAttribute* attribute = detail.findAttribute(cls, name);
+    if (!attribute) {
+        return out;
+    }
+    if (cls == eGeoAttribClassDetail) {
+        out.push_back(attribute->get<float>(0));
+
+        return out;
+    }
+    const GeoIndexMap& map = cls == eGeoAttribClassPoint ? detail.pointMap() : (cls == eGeoAttribClassVertex ? detail.vertexMap() : detail.primitiveMap());
+    for (GeoIndex i = 0; i < map.size(); ++i) {
+        out.push_back(attribute->get<float>(std::size_t(map.offsetFromIndex(i))));
+    }
+
+    return out;
+}
+
 std::string
 stringAt(const GeoDetail& detail,
          GeoAttribClassEnum cls,
@@ -825,4 +941,149 @@ TEST_F(USDToGeoControlsTest, ApplyingTheInverseUsdTransformLeavesThePointsLocal)
     expectNear({ 0., 0., 0. }, local->pointPosition(local->pointMap().offsetFromIndex(0)));
     expectNear({ 2., 1., 0. }, local->pointPosition(local->pointMap().offsetFromIndex(5)));
     EXPECT_TRUE(local->findAttribute(eGeoAttribClassDetail, kGeoUsdWorldSpaceAttr) == nullptr);
+}
+
+TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentKeepsSharedValuesOnTheDetail)
+{
+    const NodePtr toGeo = chain(kConstantsScene, "/Geo");
+    ASSERT_TRUE(toGeo != nullptr);
+    setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
+    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    ASSERT_EQ(paths(*detail), (std::vector<std::string> { "/Geo/A", "/Geo/B" }));
+
+    EXPECT_EQ(classOf(*detail, "same"), (int)eGeoAttribClassDetail);
+    EXPECT_EQ(floatsOf(*detail, eGeoAttribClassDetail, "same"), (std::vector<float> { 3.f }));
+    EXPECT_EQ(classOf(*detail, "diff"), (int)eGeoAttribClassPrimitive);
+    EXPECT_EQ(floatsOf(*detail, eGeoAttribClassPrimitive, "diff"), (std::vector<float> { 1.f, 2.f }));
+}
+
+TEST_F(USDToGeoControlsTest, PromoteConstantsCopiesEachPrimsValueOntoTheChosenClass)
+{
+    const NodePtr toGeo = chain(kConstantsScene, "/Geo");
+    ASSERT_TRUE(toGeo != nullptr);
+    setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
+    setBool(toGeo, kUSDToGeoParamUnpack, true);
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsPrimitive);
+    const GeoDetailConstPtr primitive = evaluate(toGeo);
+    ASSERT_TRUE(primitive != nullptr);
+    EXPECT_EQ(classOf(*primitive, "same"), (int)eGeoAttribClassPrimitive);
+    EXPECT_EQ(floatsOf(*primitive, eGeoAttribClassPrimitive, "same"), (std::vector<float> { 3.f, 3.f }));
+    EXPECT_EQ(classOf(*primitive, "diff"), (int)eGeoAttribClassPrimitive);
+    EXPECT_EQ(floatsOf(*primitive, eGeoAttribClassPrimitive, "diff"), (std::vector<float> { 1.f, 2.f }));
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsPoint);
+    const GeoDetailConstPtr point = evaluate(toGeo);
+    ASSERT_TRUE(point != nullptr);
+    EXPECT_EQ(classOf(*point, "same"), (int)eGeoAttribClassPoint);
+    EXPECT_EQ(floatsOf(*point, eGeoAttribClassPoint, "same"), (std::vector<float>(8, 3.f)));
+    EXPECT_EQ(classOf(*point, "diff"), (int)eGeoAttribClassPoint);
+    EXPECT_EQ(floatsOf(*point, eGeoAttribClassPoint, "diff"), (std::vector<float> { 1.f, 1.f, 1.f, 1.f, 2.f, 2.f, 2.f, 2.f }));
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsVertex);
+    const GeoDetailConstPtr vertex = evaluate(toGeo);
+    ASSERT_TRUE(vertex != nullptr);
+    EXPECT_EQ(classOf(*vertex, "same"), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(floatsOf(*vertex, eGeoAttribClassVertex, "same"), (std::vector<float>(8, 3.f)));
+    EXPECT_EQ(classOf(*vertex, "diff"), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(floatsOf(*vertex, eGeoAttribClassVertex, "diff"), (std::vector<float> { 1.f, 1.f, 1.f, 1.f, 2.f, 2.f, 2.f, 2.f }));
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsDetail);
+    const GeoDetailConstPtr onDetail = evaluate(toGeo);
+    ASSERT_TRUE(onDetail != nullptr);
+    EXPECT_EQ(classOf(*onDetail, "same"), (int)eGeoAttribClassDetail);
+    EXPECT_EQ(floatsOf(*onDetail, eGeoAttribClassDetail, "same"), (std::vector<float> { 3.f }));
+    // The last prim read wins.
+    EXPECT_EQ(classOf(*onDetail, "diff"), (int)eGeoAttribClassDetail);
+    EXPECT_EQ(floatsOf(*onDetail, eGeoAttribClassDetail, "diff"), (std::vector<float> { 2.f }));
+}
+
+TEST_F(USDToGeoControlsTest, PromoteConstantsPutsAnInstancersConstantsOnEveryInstance)
+{
+    const NodePtr toGeo = chain(kInstancerConstantsScene, "/Instancers");
+    ASSERT_TRUE(toGeo != nullptr);
+    setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
+    setBool(toGeo, kUSDToGeoParamImportPointInstances, true);
+
+    const GeoDetailConstPtr ifDifferent = evaluate(toGeo);
+    ASSERT_TRUE(ifDifferent != nullptr);
+    ASSERT_EQ(ifDifferent->primitiveCount(), GeoIndex(4));
+    EXPECT_EQ(classOf(*ifDifferent, "same"), (int)eGeoAttribClassDetail);
+    EXPECT_EQ(floatsOf(*ifDifferent, eGeoAttribClassDetail, "same"), (std::vector<float> { 3.f }));
+    EXPECT_EQ(classOf(*ifDifferent, "diff"), (int)eGeoAttribClassPrimitive);
+    EXPECT_EQ(floatsOf(*ifDifferent, eGeoAttribClassPrimitive, "diff"), (std::vector<float> { 1.f, 1.f, 2.f, 2.f }));
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsPoint);
+    const GeoDetailConstPtr point = evaluate(toGeo);
+    ASSERT_TRUE(point != nullptr);
+    ASSERT_EQ(point->primitiveCount(), GeoIndex(4));
+    const GeoAttribute* diff = point->findAttribute(eGeoAttribClassPoint, "diff");
+    const GeoAttribute* same = point->findAttribute(eGeoAttribClassPoint, "same");
+    ASSERT_TRUE(diff != nullptr);
+    ASSERT_TRUE(same != nullptr);
+    const float expected[] = { 1.f, 1.f, 2.f, 2.f };
+    for (GeoIndex i = 0; i < 4; ++i) {
+        const GeoOffset primitive = point->primitiveMap().offsetFromIndex(i);
+        const std::size_t pivot = std::size_t(point->topology().vertexPoint(point->topology().primitiveVertices(primitive).start));
+        EXPECT_EQ(diff->get<float>(pivot), expected[i]) << "instance " << i;
+        EXPECT_EQ(same->get<float>(pivot), 3.f) << "instance " << i;
+    }
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsPrimitive);
+    const GeoDetailConstPtr primitive = evaluate(toGeo);
+    ASSERT_TRUE(primitive != nullptr);
+    EXPECT_EQ(classOf(*primitive, "same"), (int)eGeoAttribClassPrimitive);
+    EXPECT_EQ(floatsOf(*primitive, eGeoAttribClassPrimitive, "same"), (std::vector<float>(4, 3.f)));
+    EXPECT_EQ(floatsOf(*primitive, eGeoAttribClassPrimitive, "diff"), (std::vector<float> { 1.f, 1.f, 2.f, 2.f }));
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsVertex);
+    const GeoDetailConstPtr vertex = evaluate(toGeo);
+    ASSERT_TRUE(vertex != nullptr);
+    EXPECT_EQ(classOf(*vertex, "diff"), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(floatsOf(*vertex, eGeoAttribClassVertex, "diff"), (std::vector<float> { 1.f, 1.f, 2.f, 2.f }));
+
+    setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsDetail);
+    const GeoDetailConstPtr onDetail = evaluate(toGeo);
+    ASSERT_TRUE(onDetail != nullptr);
+    EXPECT_EQ(classOf(*onDetail, "same"), (int)eGeoAttribClassDetail);
+    EXPECT_EQ(classOf(*onDetail, "diff"), (int)eGeoAttribClassDetail);
+}
+
+TEST_F(USDToGeoControlsTest, InstancesAndUnpackedPrimsPromoteConstantsAlike)
+{
+    const NodePtr instances = chain(kInstancerConstantsScene, "/Instancers/First");
+    const NodePtr unpacked = chain(kInstancerConstantsScene, "/Quad");
+    ASSERT_TRUE(instances != nullptr);
+    ASSERT_TRUE(unpacked != nullptr);
+    setBool(instances, kUSDToGeoParamImportPointInstances, true);
+    setBool(unpacked, kUSDToGeoParamUnpack, true);
+    const USDToGeoPromoteConstantsEnum options[] = {
+        eUSDToGeoPromoteConstantsPrimitiveIfDifferent,
+        eUSDToGeoPromoteConstantsPrimitive,
+        eUSDToGeoPromoteConstantsPoint,
+        eUSDToGeoPromoteConstantsVertex,
+        eUSDToGeoPromoteConstantsDetail,
+    };
+    for (USDToGeoPromoteConstantsEnum option : options) {
+        setChoice(instances, kUSDToGeoParamPromoteConstants, (int)option);
+        setChoice(unpacked, kUSDToGeoParamPromoteConstants, (int)option);
+        const GeoDetailConstPtr fromInstances = evaluate(instances);
+        const GeoDetailConstPtr fromQuad = evaluate(unpacked);
+        ASSERT_TRUE(fromInstances != nullptr);
+        ASSERT_TRUE(fromQuad != nullptr);
+        for (const char* name : { "same", "diff" }) {
+            const int cls = classOf(*fromQuad, name);
+            EXPECT_NE(cls, -1) << name << ", option " << (int)option;
+            EXPECT_EQ(classOf(*fromInstances, name), cls) << name << ", option " << (int)option;
+            if (cls != -1) {
+                const std::vector<float> values = floatsOf(*fromInstances, (GeoAttribClassEnum)cls, name);
+                EXPECT_FALSE(values.empty()) << name << ", option " << (int)option;
+                for (float v : values) {
+                    EXPECT_EQ(v, floatsOf(*fromQuad, (GeoAttribClassEnum)cls, name).front()) << name << ", option " << (int)option;
+                }
+            }
+        }
+    }
 }

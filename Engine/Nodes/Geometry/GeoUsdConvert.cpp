@@ -3998,9 +3998,10 @@ scatterComponents(GeoAttribute& a,
     }
 }
 
-// Writes @p value, one element per offset (only the first for the detail class), into the
-// attribute @p name. uv widens texture coordinates to three components. A non-transforming
-// attribute drops its type info, which is what geometry transforms go by.
+// Writes @p value, one element per offset (only the first for the detail class, and with
+// @p broadcast, the first for every offset), into the attribute @p name. uv widens texture
+// coordinates to three components. A non-transforming attribute drops its type info, which is
+// what geometry transforms go by.
 void
 readValue(ReadTarget& t,
           GeoAttribClassEnum cls,
@@ -4009,10 +4010,12 @@ readValue(ReadTarget& t,
           int elementSize,
           const VtValue& value,
           const std::vector<std::size_t>& offsets,
-          bool nonTransforming = false)
+          bool nonTransforming = false,
+          bool broadcast = false)
 {
     const SdfValueTypeName scalar = typeName.GetScalarType();
     const std::size_t expected = offsets.size();
+    const bool oneValue = broadcast || cls == eGeoAttribClassDetail;
 
     if (scalar == SdfValueTypeNames->Bool) {
         VtBoolArray flags;
@@ -4021,14 +4024,14 @@ readValue(ReadTarget& t,
         } else if (value.IsHolding<bool>()) {
             flags = VtBoolArray(1, value.UncheckedGet<bool>());
         }
-        if (cls == eGeoAttribClassDetail || flags.size() != expected) {
+        if (cls == eGeoAttribClassDetail || (broadcast ? flags.empty() : flags.size() != expected)) {
             t.warn("the bool primvar " + name + " does not match its interpolation and is skipped");
 
             return;
         }
         GeoElementGroup& group = t.builder.addGroup(cls, name);
         for (std::size_t i = 0; i < expected; ++i) {
-            if (flags[i]) {
+            if (flags[broadcast ? 0 : i]) {
                 group.add(GeoOffset(offsets[i]));
             }
         }
@@ -4050,7 +4053,7 @@ readValue(ReadTarget& t,
         } else if (value.IsHolding<TfToken>()) {
             strings.push_back(value.UncheckedGet<TfToken>().GetString());
         }
-        if (strings.size() < expected || (cls != eGeoAttribClassDetail && strings.size() != expected)) {
+        if (oneValue ? strings.empty() : strings.size() != expected) {
             t.warn("the primvar " + name + " does not match its interpolation and is skipped");
 
             return;
@@ -4063,7 +4066,7 @@ readValue(ReadTarget& t,
             return;
         }
         for (std::size_t i = 0; i < expected; ++i) {
-            a->setString(offsets[i], strings[i]);
+            a->setString(offsets[i], strings[oneValue ? 0 : i]);
         }
 
         return;
@@ -4090,7 +4093,7 @@ readValue(ReadTarget& t,
         return;
     }
     const std::size_t elements = count / std::size_t(std::max(1, elementSize));
-    if (elements < expected || (cls != eGeoAttribClassDetail && elements != expected)) {
+    if (oneValue ? elements == 0 : elements != expected) {
         t.warn("the primvar " + name + " does not match its interpolation and is skipped");
 
         return;
@@ -4100,6 +4103,16 @@ readValue(ReadTarget& t,
         for (std::size_t i = 0; i < count; ++i) {
             transpose16(m + i * 16);
         }
+    }
+    if (broadcast && expected > 1) {
+        const bool wide = type->storage == eGeoStorageInt64 || type->storage == eGeoStorageFloat64;
+        const std::size_t elementBytes = std::size_t(tuple) * (wide ? 8 : 4);
+        std::vector<std::uint64_t> repeated((expected * elementBytes + 7) / 8, 0);
+        unsigned char* out = reinterpret_cast<unsigned char*>(repeated.data());
+        for (std::size_t i = 0; i < expected; ++i) {
+            std::memcpy(out + i * elementBytes, flat.data(), elementBytes);
+        }
+        flat.swap(repeated);
     }
     if (texCoord) {
         std::vector<std::uint64_t> widened((expected * 3 * 4 + 7) / 8, 0);
@@ -4191,6 +4204,63 @@ isCustomReadable(const UsdAttribute& attribute)
     return attribute.IsCustom() && !UsdGeomPrimvar::IsPrimvar(attribute) && !UsdGeomXformOp::IsXformOp(attribute);
 }
 
+struct ReadElementCounts {
+    std::size_t points = 0;
+    std::size_t vertices = 0;
+    std::size_t primitives = 0;
+};
+
+// The element counts geoUsdReadPrim() makes of the prim, without reading it.
+ReadElementCounts
+readElementCounts(const UsdPrim& prim,
+                  UsdTimeCode time)
+{
+    ReadElementCounts counts;
+    VtVec3fArray points;
+    UsdGeomPointBased(prim).GetPointsAttr().Get(&points, time);
+    counts.points = points.size();
+    VtIntArray perPrimitive;
+    if (prim.IsA<UsdGeomMesh>()) {
+        VtIntArray indices;
+        UsdGeomMesh(prim).GetFaceVertexCountsAttr().Get(&perPrimitive, time);
+        UsdGeomMesh(prim).GetFaceVertexIndicesAttr().Get(&indices, time);
+        counts.vertices = indices.size();
+        counts.primitives = perPrimitive.size();
+    } else if (prim.IsA<UsdGeomBasisCurves>()) {
+        UsdGeomBasisCurves(prim).GetCurveVertexCountsAttr().Get(&perPrimitive, time);
+        counts.vertices = points.size();
+        counts.primitives = perPrimitive.size();
+    }
+
+    return counts;
+}
+
+// A custom attribute has no interpolation, so its element count decides its class: points, then
+// vertices, then primitives, else the detail.
+GeoAttribClassEnum
+customAttributeClass(const VtValue& value,
+                     const ReadElementCounts& counts)
+{
+    if (!value.IsArrayValued()) {
+        return eGeoAttribClassDetail;
+    }
+    const std::size_t n = value.GetArraySize();
+    if (n == 0) {
+        return eGeoAttribClassDetail;
+    }
+    if (n == counts.points) {
+        return eGeoAttribClassPoint;
+    }
+    if (n == counts.vertices) {
+        return eGeoAttribClassVertex;
+    }
+    if (n == counts.primitives) {
+        return eGeoAttribClassPrimitive;
+    }
+
+    return eGeoAttribClassDetail;
+}
+
 } // namespace
 
 bool
@@ -4214,10 +4284,103 @@ geoUsdReadValue(GeoDetailBuilder& builder,
                 const std::vector<std::size_t>& offsets,
                 bool nonTransforming,
                 const std::string& context,
-                std::vector<std::string>* warnings)
+                std::vector<std::string>* warnings,
+                bool broadcast)
 {
     ReadTarget target { builder, warnings, context };
-    readValue(target, cls, name, typeName, elementSize, value, offsets, nonTransforming);
+    readValue(target, cls, name, typeName, elementSize, value, offsets, nonTransforming, broadcast);
+}
+
+std::string
+geoUsdPrimvarAttributeName(const std::string& usdName,
+                           const GeoUsdReadOptions& options)
+{
+    if (usdName == "st" && options.translateStToUv) {
+        return "uv";
+    }
+    if (usdName == "displayColor") {
+        return "Cd";
+    }
+
+    return usdName;
+}
+
+std::map<std::string, VtValue>
+geoUsdReadConstants(const UsdPrim& prim,
+                    UsdTimeCode time,
+                    const GeoUsdReadOptions& options)
+{
+    std::map<std::string, VtValue> constants;
+    const bool isMesh = prim.IsA<UsdGeomMesh>();
+    const bool isCurves = prim.IsA<UsdGeomBasisCurves>();
+    const bool isPoints = prim.IsA<UsdGeomPoints>();
+    if (!isMesh && !isCurves && !isPoints) {
+        return constants;
+    }
+    const UsdGeomPrimvarsAPI primvars(prim);
+    const std::vector<UsdGeomPrimvar> primvarList = options.importInheritedPrimvars ? primvars.FindPrimvarsWithInheritance() : primvars.GetPrimvarsWithValues();
+    for (const UsdGeomPrimvar& pv : primvarList) {
+        const std::string usdName = pv.GetPrimvarName().GetString();
+        if (pv.GetInterpolation() != UsdGeomTokens->constant || !pv.HasValue() || !geoNameMatchesPattern(options.importPrimvars, usdName)) {
+            continue;
+        }
+        VtValue value;
+        if (pv.ComputeFlattened(&value, time)) {
+            constants[geoUsdPrimvarAttributeName(usdName, options)] = value;
+        }
+    }
+    const UsdGeomPointBased pointBased(prim);
+    if (!options.importAttributes.empty()) {
+        const ReadElementCounts counts = readElementCounts(prim, time);
+        for (const UsdAttribute& attribute : prim.GetAuthoredAttributes()) {
+            const std::string name = attribute.GetName().GetString();
+            if (!isCustomReadable(attribute) || !geoNameMatchesPattern(options.importAttributes, name)) {
+                continue;
+            }
+            VtValue value;
+            if (attribute.Get(&value, time) && customAttributeClass(value, counts) == eGeoAttribClassDetail) {
+                constants[name] = value;
+            }
+        }
+    }
+    const UsdAttribute normals = pointBased.GetNormalsAttr();
+    if (normals.HasAuthoredValue() && pointBased.GetNormalsInterpolation() == UsdGeomTokens->constant) {
+        VtValue value;
+        if (normals.Get(&value, time)) {
+            constants["N"] = value;
+        }
+    }
+    if (isCurves || isPoints) {
+        const UsdAttribute widths = isCurves ? UsdGeomCurves(prim).GetWidthsAttr() : UsdGeomPoints(prim).GetWidthsAttr();
+        const TfToken interpolation = isCurves ? UsdGeomCurves(prim).GetWidthsInterpolation() : UsdGeomPoints(prim).GetWidthsInterpolation();
+        VtValue value;
+        if (widths.HasAuthoredValue() && interpolation == UsdGeomTokens->constant && widths.Get(&value, time)) {
+            constants["pscale"] = value;
+        }
+    }
+
+    return constants;
+}
+
+std::set<std::string>
+geoUsdSharedConstants(const std::vector<std::map<std::string, VtValue>>& perPrim)
+{
+    std::set<std::string> shared;
+    if (perPrim.empty()) {
+        return shared;
+    }
+    for (const auto& [name, value] : perPrim.front()) {
+        bool same = true;
+        for (std::size_t i = 1; same && i < perPrim.size(); ++i) {
+            const auto found = perPrim[i].find(name);
+            same = found != perPrim[i].end() && found->second == value;
+        }
+        if (same) {
+            shared.insert(name);
+        }
+    }
+
+    return shared;
 }
 
 bool
@@ -4383,13 +4546,42 @@ geoUsdReadPrim(const UsdPrim& prim,
         }
     }
     const std::vector<std::size_t> detailOffsets { 0 };
+    std::vector<std::string> detailNames;
 
-    auto classFor = [&](const TfToken& interpolation, GeoAttribClassEnum* cls) -> const std::vector<std::size_t>* {
-        if (interpolation == UsdGeomTokens->constant) {
+    auto constantFor = [&](const std::string& name, GeoAttribClassEnum* cls) -> const std::vector<std::size_t>* {
+        *cls = options.constantClass;
+        if (options.detailConstants && options.detailConstants->count(name)) {
+            *cls = eGeoAttribClassDetail;
+        } else if (isPoints && *cls != eGeoAttribClassDetail) {
+            *cls = eGeoAttribClassPoint;
+        }
+        switch (*cls) {
+        case eGeoAttribClassPoint:
+            return &pointOffsets;
+        case eGeoAttribClassVertex:
+            return &vertexOffsets;
+        case eGeoAttribClassPrimitive:
+            return &primOffsets;
+        default:
             *cls = eGeoAttribClassDetail;
 
             return &detailOffsets;
         }
+    };
+    // A promoted constant has a copy on each element; a constant read into the detail keeps one.
+    auto readConstant = [&](const std::string& name, const SdfValueTypeName& typeName, int elementSize, const VtValue& value, bool nonTransforming) {
+        GeoAttribClassEnum cls = eGeoAttribClassDetail;
+        const std::vector<std::size_t>* offsets = constantFor(name, &cls);
+        if (offsets->empty()) {
+            return;
+        }
+        readValue(target, cls, name, typeName, elementSize, value, *offsets, nonTransforming, cls != eGeoAttribClassDetail);
+        if (cls == eGeoAttribClassDetail) {
+            detailNames.push_back(name);
+        }
+    };
+
+    auto classFor = [&](const TfToken& interpolation, GeoAttribClassEnum* cls) -> const std::vector<std::size_t>* {
         if (interpolation == UsdGeomTokens->uniform && !isPoints) {
             *cls = eGeoAttribClassPrimitive;
 
@@ -4410,7 +4602,6 @@ geoUsdReadPrim(const UsdPrim& prim,
     };
 
     const UsdGeomPrimvarsAPI primvars(prim);
-    std::vector<std::string> detailNames;
     // Inherited primvars come with the prim's own, which override an ancestor's of the same name.
     const std::vector<UsdGeomPrimvar> primvarList = options.importInheritedPrimvars ? primvars.FindPrimvarsWithInheritance() : primvars.GetPrimvarsWithValues();
     for (const UsdGeomPrimvar& pv : primvarList) {
@@ -4422,11 +4613,11 @@ geoUsdReadPrim(const UsdPrim& prim,
         if (!pv.ComputeFlattened(&value, time)) {
             continue;
         }
-        std::string name = usdName;
-        if (name == "st" && options.translateStToUv) {
-            name = "uv";
-        } else if (name == "displayColor") {
-            name = "Cd";
+        const std::string name = geoUsdPrimvarAttributeName(usdName, options);
+        const bool nonTransforming = geoNameMatchesPattern(options.nonTransformingPrimvars, usdName);
+        if (pv.GetInterpolation() == UsdGeomTokens->constant) {
+            readConstant(name, pv.GetTypeName(), pv.GetElementSize(), value, nonTransforming);
+            continue;
         }
         GeoAttribClassEnum cls = eGeoAttribClassDetail;
         const std::vector<std::size_t>* offsets = classFor(pv.GetInterpolation(), &cls);
@@ -4434,12 +4625,10 @@ geoUsdReadPrim(const UsdPrim& prim,
             target.warn("the primvar " + name + " has an interpolation geometry cannot hold and is skipped");
             continue;
         }
-        readValue(target, cls, name, pv.GetTypeName(), pv.GetElementSize(), value, *offsets, geoNameMatchesPattern(options.nonTransformingPrimvars, usdName));
-        if (cls == eGeoAttribClassDetail) {
-            detailNames.push_back(name);
-        }
+        readValue(target, cls, name, pv.GetTypeName(), pv.GetElementSize(), value, *offsets, nonTransforming);
     }
     if (!options.importAttributes.empty()) {
+        const ReadElementCounts counts { pointOffsets.size(), vertexOffsets.size(), primOffsets.size() };
         for (const UsdAttribute& attribute : prim.GetAuthoredAttributes()) {
             const std::string name = attribute.GetName().GetString();
             if (!isCustomReadable(attribute) || !geoNameMatchesPattern(options.importAttributes, name)) {
@@ -4449,26 +4638,13 @@ geoUsdReadPrim(const UsdPrim& prim,
             if (!attribute.Get(&value, time)) {
                 continue;
             }
-            // A custom attribute has no interpolation, so its element count decides its class.
-            GeoAttribClassEnum cls = eGeoAttribClassDetail;
-            const std::vector<std::size_t>* offsets = &detailOffsets;
-            if (value.IsArrayValued()) {
-                const std::size_t n = value.GetArraySize();
-                if (n == pointOffsets.size() && n > 0) {
-                    cls = eGeoAttribClassPoint;
-                    offsets = &pointOffsets;
-                } else if (n == vertexOffsets.size() && n > 0) {
-                    cls = eGeoAttribClassVertex;
-                    offsets = &vertexOffsets;
-                } else if (n == primOffsets.size() && n > 0) {
-                    cls = eGeoAttribClassPrimitive;
-                    offsets = &primOffsets;
-                }
-            }
-            readValue(target, cls, name, attribute.GetTypeName(), 1, value, *offsets);
+            const GeoAttribClassEnum cls = customAttributeClass(value, counts);
             if (cls == eGeoAttribClassDetail) {
-                detailNames.push_back(name);
+                readConstant(name, attribute.GetTypeName(), 1, value, false);
+                continue;
             }
+            const std::vector<std::size_t>& offsets = cls == eGeoAttribClassPoint ? pointOffsets : (cls == eGeoAttribClassVertex ? vertexOffsets : primOffsets);
+            readValue(target, cls, name, attribute.GetTypeName(), 1, value, offsets);
         }
     }
 
@@ -4477,11 +4653,10 @@ geoUsdReadPrim(const UsdPrim& prim,
         VtValue value;
         normals.Get(&value, time);
         GeoAttribClassEnum cls = eGeoAttribClassPoint;
-        if (const std::vector<std::size_t>* offsets = classFor(pointBased.GetNormalsInterpolation(), &cls)) {
+        if (pointBased.GetNormalsInterpolation() == UsdGeomTokens->constant) {
+            readConstant("N", normals.GetTypeName(), 1, value, false);
+        } else if (const std::vector<std::size_t>* offsets = classFor(pointBased.GetNormalsInterpolation(), &cls)) {
             readValue(target, cls, "N", normals.GetTypeName(), 1, value, *offsets);
-            if (cls == eGeoAttribClassDetail) {
-                detailNames.push_back("N");
-            }
         }
     }
     if (worldTransform) {
@@ -4533,7 +4708,9 @@ geoUsdReadPrim(const UsdPrim& prim,
             VtValue value;
             widths.Get(&value, time);
             GeoAttribClassEnum cls = eGeoAttribClassPoint;
-            if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
+            if (interpolation == UsdGeomTokens->constant) {
+                readConstant("pscale", widths.GetTypeName(), 1, value, false);
+            } else if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
                 readValue(target, cls, "pscale", widths.GetTypeName(), 1, value, *offsets);
             }
         }

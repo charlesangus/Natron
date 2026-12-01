@@ -46,6 +46,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Deep/DeepContribution.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 
@@ -54,15 +55,11 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const int kNoPixel = -1;
 
-// A working sample is stride floats: its depths, the alpha the sample had in its own pixel (which
-// sets how a cut shares out a volumetric sample's contribution), then one contribution per value
-// channel.
-enum {
-    kRecZ = 0,
-    kRecZBack,
-    kRecDensity,
-    kRecValues
-};
+using DeepContribution::clampAlpha;
+using DeepContribution::kRecDensity;
+using DeepContribution::kRecValues;
+using DeepContribution::kRecZ;
+using DeepContribution::kRecZBack;
 
 int
 mapCoordinate(int v,
@@ -97,47 +94,6 @@ mapCoordinate(int v,
     return std::numeric_limits<int>::min();
 }
 
-double
-clampAlpha(double a)
-{
-    return (a < 0.) ? 0. : ((a > 1.) ? 1. : a);
-}
-
-// The share of a homogeneous volumetric sample's contribution lying between the fractions f0 and
-// f1 of its depth range: (1 - a)^f0 - (1 - a)^f1 over a, tending to f1 - f0 as a tends to 0. An
-// opaque sample's whole contribution is in its front piece, since nothing behind it shows.
-double
-volumeShare(double a,
-            double f0,
-            double f1)
-{
-    if (a <= 0.) {
-        return f1 - f0;
-    }
-    if (a >= 1.) {
-        return (f0 <= 0.) ? 1. : 0.;
-    }
-    const double l = std::log1p(-a);
-
-    return (std::exp(f0 * l) - std::exp(f1 * l)) / a;
-}
-
-// The alpha of the part of a homogeneous volumetric sample of alpha a spanning the fraction f of
-// its depth range.
-float
-pieceDensity(double a,
-             double f)
-{
-    if (a <= 0.) {
-        return 0.f;
-    }
-    if (a >= 1.) {
-        return 1.f;
-    }
-
-    return (float)-std::expm1(f * std::log1p(-a));
-}
-
 struct SampleRows {
     std::vector<U32> counts;
     std::vector<std::size_t> offsets;
@@ -162,9 +118,7 @@ struct MergeParams {
 
 struct MergeScratch {
     std::vector<float> gather;
-    std::vector<float> fragments;
-    std::vector<float> boundaries;
-    std::vector<int> order;
+    DeepContribution::Scratch cut;
     std::vector<float> coincident;
 };
 
@@ -184,19 +138,6 @@ colorsClose(const float* a,
     for (int i = 0; i < p.numColors; ++i) {
         const int c = kRecValues + p.colorIndex[i];
         if (std::fabs((a[c] / alphaA) - (b[c] / alphaB)) > p.colorTolerance) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-bool
-allValuesZero(const float* rec,
-              int numValues)
-{
-    for (int v = 0; v < numValues; ++v) {
-        if (rec[kRecValues + v] != 0.f) {
             return false;
         }
     }
@@ -251,122 +192,9 @@ mergeContributions(MergeScratch& s,
                    std::vector<float>* out)
 {
     const int stride = kRecValues + p.numValues;
-    const std::size_t n = s.gather.size() / stride;
 
-    if (n == 0) {
+    if (DeepContribution::mergeCoincident(s.gather, p.numValues, p.alphaIndex, s.cut, &s.coincident) == 0) {
         return 0;
-    }
-
-    const float* src = s.gather.data();
-    bool anyVolume = false;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (src[(i * stride) + kRecZBack] > src[(i * stride) + kRecZ]) {
-            anyVolume = true;
-            break;
-        }
-    }
-
-    const float* frag = src;
-    std::size_t numFrag = n;
-    if (anyVolume) {
-        s.boundaries.clear();
-        for (std::size_t i = 0; i < n; ++i) {
-            s.boundaries.push_back(src[(i * stride) + kRecZ]);
-            s.boundaries.push_back(src[(i * stride) + kRecZBack]);
-        }
-        std::sort(s.boundaries.begin(), s.boundaries.end());
-        s.boundaries.erase(std::unique(s.boundaries.begin(), s.boundaries.end()), s.boundaries.end());
-
-        s.fragments.clear();
-        for (std::size_t i = 0; i < n; ++i) {
-            const float* rec = src + (i * stride);
-            const float z = rec[kRecZ];
-            const float zback = rec[kRecZBack];
-            if (zback <= z) {
-                const std::size_t at = s.fragments.size();
-                s.fragments.insert(s.fragments.end(), rec, rec + stride);
-                s.fragments[at + kRecZBack] = z;
-                continue;
-            }
-            const double a = clampAlpha(rec[kRecDensity]);
-            const double extent = (double)zback - (double)z;
-            std::vector<float>::const_iterator cut = std::upper_bound(s.boundaries.begin(), s.boundaries.end(), z);
-            float front = z;
-            for (;;) {
-                const float back = ((cut != s.boundaries.end()) && (*cut < zback)) ? *cut : zback;
-                const double f0 = ((double)front - z) / extent;
-                const double f1 = ((double)back - z) / extent;
-                const float share = (float)volumeShare(a, f0, f1);
-                const std::size_t at = s.fragments.size();
-                s.fragments.resize(at + stride);
-                float* piece = s.fragments.data() + at;
-                piece[kRecZ] = front;
-                piece[kRecZBack] = back;
-                piece[kRecDensity] = pieceDensity(a, f1 - f0);
-                for (int v = 0; v < p.numValues; ++v) {
-                    piece[kRecValues + v] = rec[kRecValues + v] * share;
-                }
-                if (back >= zback) {
-                    break;
-                }
-                front = back;
-                ++cut;
-            }
-        }
-        frag = s.fragments.data();
-        numFrag = s.fragments.size() / stride;
-    } else if (n > 1) {
-        s.fragments.assign(src, src + (n * stride));
-        for (std::size_t i = 0; i < n; ++i) {
-            s.fragments[(i * stride) + kRecZBack] = s.fragments[(i * stride) + kRecZ];
-        }
-        frag = s.fragments.data();
-    }
-
-    s.order.resize(numFrag);
-    for (std::size_t i = 0; i < numFrag; ++i) {
-        s.order[i] = (int)i;
-    }
-    std::sort(s.order.begin(), s.order.end(), [frag, stride](int a, int b) {
-        const float* ra = frag + ((std::size_t)a * stride);
-        const float* rb = frag + ((std::size_t)b * stride);
-        if (ra[kRecZ] != rb[kRecZ]) {
-            return ra[kRecZ] < rb[kRecZ];
-        }
-
-        return ra[kRecZBack] < rb[kRecZBack];
-    });
-
-    s.coincident.clear();
-    for (std::size_t i = 0; i < numFrag;) {
-        const float* first = frag + ((std::size_t)s.order[i] * stride);
-        const std::size_t at = s.coincident.size();
-        s.coincident.insert(s.coincident.end(), first, first + stride);
-        float* dst = s.coincident.data() + at;
-        if (dst[kRecZBack] < dst[kRecZ]) {
-            dst[kRecZBack] = dst[kRecZ];
-        }
-        double densityWeighted = (double)first[kRecDensity] * first[kRecValues + p.alphaIndex];
-        double alphaSum = first[kRecValues + p.alphaIndex];
-        float densityMax = first[kRecDensity];
-        std::size_t j = i + 1;
-        for (; j < numFrag; ++j) {
-            const float* rec = frag + ((std::size_t)s.order[j] * stride);
-            if ((rec[kRecZ] != first[kRecZ]) || (rec[kRecZBack] != first[kRecZBack])) {
-                break;
-            }
-            for (int v = 0; v < p.numValues; ++v) {
-                dst[kRecValues + v] += rec[kRecValues + v];
-            }
-            densityWeighted += (double)rec[kRecDensity] * rec[kRecValues + p.alphaIndex];
-            alphaSum += rec[kRecValues + p.alphaIndex];
-            densityMax = std::max(densityMax, rec[kRecDensity]);
-        }
-        dst[kRecDensity] = (alphaSum > 0.) ? (float)(densityWeighted / alphaSum) : densityMax;
-        if (allValuesZero(dst, p.numValues)) {
-            s.coincident.resize(at);
-        }
-        i = j;
     }
 
     const float* merged = s.coincident.data();

@@ -261,7 +261,6 @@ target_link_libraries(NatronEngine
         $<$<BOOL:${NATRON_GPU}>:NatronGpu>
         onnxruntime::headers
         CDT
-        OpenDCX::OpenDCX
     PRIVATE
         ${SHIBOKEN_LIB}
         ${PYSIDE_LIB}

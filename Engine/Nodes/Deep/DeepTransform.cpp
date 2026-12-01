@@ -44,6 +44,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Deep/DeepContribution.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/TimeLine.h"
@@ -54,54 +55,11 @@ using TransformMath::Mat3;
 using TransformMath::Point3;
 
 namespace {
-// A working sample is stride floats: its depths, the alpha the sample had in its own pixel (which
-// sets how a cut shares out a volumetric sample's contribution), then one contribution per value
-// channel.
-enum {
-    kRecZ = 0,
-    kRecZBack,
-    kRecDensity,
-    kRecValues
-};
-
-double
-clampAlpha(double a)
-{
-    return (a < 0.) ? 0. : ((a > 1.) ? 1. : a);
-}
-
-// The share of a homogeneous volumetric sample's contribution lying between the fractions f0 and
-// f1 of its depth range: (1 - a)^f0 - (1 - a)^f1 over a, tending to f1 - f0 as a tends to 0. An
-// opaque sample's whole contribution is in its front piece, since nothing behind it shows.
-double
-volumeShare(double a,
-            double f0,
-            double f1)
-{
-    if (a <= 0.) {
-        return f1 - f0;
-    }
-    if (a >= 1.) {
-        return (f0 <= 0.) ? 1. : 0.;
-    }
-    const double l = std::log1p(-a);
-
-    return (std::exp(f0 * l) - std::exp(f1 * l)) / a;
-}
-
-float
-pieceDensity(double a,
-             double f)
-{
-    if (a <= 0.) {
-        return 0.f;
-    }
-    if (a >= 1.) {
-        return 1.f;
-    }
-
-    return (float)-std::expm1(f * std::log1p(-a));
-}
+using DeepContribution::clampAlpha;
+using DeepContribution::kRecDensity;
+using DeepContribution::kRecValues;
+using DeepContribution::kRecZ;
+using DeepContribution::kRecZBack;
 
 double
 snapToInteger(double v)
@@ -119,9 +77,7 @@ struct PixelWeight {
 struct Scratch {
     std::vector<PixelWeight> weights;
     std::vector<float> gather;
-    std::vector<float> boundaries;
-    std::vector<float> fragments;
-    std::vector<int> order;
+    DeepContribution::Scratch cut;
     std::vector<float> merged;
     std::vector<const float*> channels;
     DeepPixelScratch tidy;
@@ -344,127 +300,6 @@ public:
         return (U32)view.numSamples;
     }
 
-    /**
-     * Sorts the contribution samples in s.gather into s.merged, front to back, returning how many
-     * there are: volumetric samples are cut at every depth where another sample starts or ends,
-     * samples with the same depth range are summed, and samples contributing nothing are dropped.
-     * None of these changes the sum of the contributions.
-     **/
-    std::size_t mergeContributions(Scratch& s) const
-    {
-        const int stride = recordStride();
-        const std::size_t n = s.gather.size() / stride;
-
-        s.merged.clear();
-        if (n == 0) {
-            return 0;
-        }
-
-        const float* src = s.gather.data();
-        s.boundaries.clear();
-        for (std::size_t i = 0; i < n; ++i) {
-            if (src[(i * stride) + kRecZBack] > src[(i * stride) + kRecZ]) {
-                s.boundaries.push_back(src[(i * stride) + kRecZ]);
-                s.boundaries.push_back(src[(i * stride) + kRecZBack]);
-            }
-        }
-
-        const float* frag = src;
-        std::size_t numFrag = n;
-        if (!s.boundaries.empty()) {
-            for (std::size_t i = 0; i < n; ++i) {
-                if (src[(i * stride) + kRecZBack] <= src[(i * stride) + kRecZ]) {
-                    s.boundaries.push_back(src[(i * stride) + kRecZ]);
-                }
-            }
-            std::sort(s.boundaries.begin(), s.boundaries.end());
-            s.boundaries.erase(std::unique(s.boundaries.begin(), s.boundaries.end()), s.boundaries.end());
-
-            s.fragments.clear();
-            for (std::size_t i = 0; i < n; ++i) {
-                const float* rec = src + (i * stride);
-                const float z = rec[kRecZ];
-                const float zback = rec[kRecZBack];
-                if (zback <= z) {
-                    const std::size_t at = s.fragments.size();
-                    s.fragments.insert(s.fragments.end(), rec, rec + stride);
-                    s.fragments[at + kRecZBack] = z;
-                    continue;
-                }
-                const double a = clampAlpha(rec[kRecDensity]);
-                const double extent = (double)zback - (double)z;
-                std::vector<float>::const_iterator cut = std::upper_bound(s.boundaries.begin(), s.boundaries.end(), z);
-                float front = z;
-                for (;;) {
-                    const float back = ((cut != s.boundaries.end()) && (*cut < zback)) ? *cut : zback;
-                    const double f0 = ((double)front - z) / extent;
-                    const double f1 = ((double)back - z) / extent;
-                    const float share = (float)volumeShare(a, f0, f1);
-                    const std::size_t at = s.fragments.size();
-                    s.fragments.resize(at + stride);
-                    float* piece = s.fragments.data() + at;
-                    piece[kRecZ] = front;
-                    piece[kRecZBack] = back;
-                    piece[kRecDensity] = pieceDensity(a, f1 - f0);
-                    for (int v = 0; v < numValues; ++v) {
-                        piece[kRecValues + v] = rec[kRecValues + v] * share;
-                    }
-                    if (back >= zback) {
-                        break;
-                    }
-                    front = back;
-                    ++cut;
-                }
-            }
-            frag = s.fragments.data();
-            numFrag = s.fragments.size() / stride;
-        }
-
-        s.order.resize(numFrag);
-        for (std::size_t i = 0; i < numFrag; ++i) {
-            s.order[i] = (int)i;
-        }
-        std::sort(s.order.begin(), s.order.end(), [frag, stride](int a, int b) {
-            const float* ra = frag + ((std::size_t)a * stride);
-            const float* rb = frag + ((std::size_t)b * stride);
-            if (ra[kRecZ] != rb[kRecZ]) {
-                return ra[kRecZ] < rb[kRecZ];
-            }
-
-            return ra[kRecZBack] < rb[kRecZBack];
-        });
-
-        std::size_t count = 0;
-        for (std::size_t i = 0; i < numFrag;) {
-            const float* first = frag + ((std::size_t)s.order[i] * stride);
-            const std::size_t at = s.merged.size();
-            s.merged.insert(s.merged.end(), first, first + stride);
-            float* dst = s.merged.data() + at;
-            std::size_t j = i + 1;
-            for (; j < numFrag; ++j) {
-                const float* rec = frag + ((std::size_t)s.order[j] * stride);
-                if ((rec[kRecZ] != first[kRecZ]) || (rec[kRecZBack] != first[kRecZBack])) {
-                    break;
-                }
-                for (int v = 0; v < numValues; ++v) {
-                    dst[kRecValues + v] += rec[kRecValues + v];
-                }
-            }
-            bool allZero = true;
-            for (int v = 0; (v < numValues) && allZero; ++v) {
-                allZero = (dst[kRecValues + v] == 0.f);
-            }
-            if (allZero) {
-                s.merged.resize(at);
-            } else {
-                ++count;
-            }
-            i = j;
-        }
-
-        return count;
-    } // mergeContributions
-
     U32 gatherPixel(double total,
                     Scratch& s,
                     std::vector<float>* out) const
@@ -495,7 +330,7 @@ public:
             }
         }
 
-        const std::size_t count = mergeContributions(s);
+        const std::size_t count = DeepContribution::mergeCoincident(s.gather, numValues, alphaIndex, s.cut, &s.merged);
         const int outStride = outputStride();
         double transmittance = 1.;
         U32 written = 0;

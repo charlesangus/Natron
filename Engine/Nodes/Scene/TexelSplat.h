@@ -122,6 +122,20 @@ struct Context {
     std::function<bool()> cancelled;
 };
 
+/**
+ * @brief Colour for a stroke to take from somewhere other than the base: an image placed on the
+ * paint, or one projected from a camera onto the world. Both return false where there is nothing,
+ * which leaves the texel as it was.
+ **/
+class ThroughSampler {
+public:
+    virtual ~ThroughSampler() { }
+
+    virtual bool sampleWorld(const double pos[3], float rgba[4]) const = 0;
+
+    virtual bool samplePaint(double x, double y, float rgba[4]) const = 0;
+};
+
 struct Stroke {
     RotoStrokeType type = eRotoStrokeTypeSolid;
     // In paint space (USDTexturePaintView::paintSpaceBounds() of the camera's aspect) at mipmap level 0.
@@ -141,6 +155,13 @@ struct Stroke {
     double sourceTransform[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
     // Clone copies the base rather than the paint under the stroke.
     bool cloneFromBase = false;
+    /**
+     * Reveal and Clone take their colour from this rather than the base. Reveal asks samplePaint
+     * for sourceTransform times the projected texel when throughScreen is set and sampleWorld for
+     * the texel's position when not; Clone always asks samplePaint, offset by sourceTransform.
+     **/
+    std::shared_ptr<const ThroughSampler> through;
+    bool throughScreen = true;
 };
 
 /**

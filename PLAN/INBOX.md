@@ -78,3 +78,7 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 - from: natron-executor-4 (user answer, 2026-12-01)
 
 Answers the `# Open questions` item on M21 - Deep Tier-2 Nodes. The user chose all four candidates — DeepGrade (DeepCGrade-alike), position and normal mattes, DeepSlice, and the DeepHoldout variants — and added "full DeepC parity": the node list is the whole DeepC set, not a subset. Amend `PLAN/DESIGN/2026-09-05-deep-and-3d-native-extensions.md` with that list, then elaborate M21 (full DeepC parity is likely more than one milestone; split into further F23 - Deep Nodes members as needed, with a params→knob audit per ported node).
+
+### 2026-12-01T13:41:35Z — change-request
+- refs: M314
+- Follow-up from M314 - Paint-Through Inputs gate: Tests/gui/m314_paint_through.py waits for a Camera-mode sweep to land by watching bakeGeneration stay unchanged for 5 s (a heuristic; queued strokes replay over many bakes). Expose a deterministic paint-idle signal from USDTexturePaint (e.g. a viewport/Python property "no strokes pending, no bake in flight") and switch the GUI scripts (m314, m53, m315) to wait on it. Small, under F11 - Texture Painting.

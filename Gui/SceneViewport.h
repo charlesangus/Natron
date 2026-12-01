@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -68,6 +69,7 @@ class QWheelEvent;
 NATRON_NAMESPACE_ENTER
 
 class SceneStage;
+struct GeoNodeHandle;
 struct SceneDrawDelta;
 struct SceneDrawChange;
 class SceneDrawStates;
@@ -796,6 +798,22 @@ public:
     bool isComponentTransformDrag() const;
 
     /**
+     * @brief Draws a geometry node's handle until clearGeoHandles(): the parts it offers at its
+     * frame, filtered by the tool and pivot-move mode, and its outline. Parts in @p readOnly
+     * (indexed by handle) are drawn grey and can't be picked. They take the place of the
+     * selection's and the op's handles, and a drag of them previews nothing on the stage: the
+     * caller writes the node's knobs instead.
+     **/
+    void setGeoHandles(const GeoNodeHandle& handle, const std::array<bool, 13>& readOnly);
+
+    void clearGeoHandles();
+
+    bool hasGeoHandles() const;
+
+    // Whether the drag under way is of a geometry node's handle.
+    bool isGeoTransformDrag() const;
+
+    /**
      * @brief The transform widget's tool, frame and origin (SceneTransform::ToolEnum, SpaceEnum
      * and PivotEnum): the handles of the tool on the selected prims.
      **/
@@ -1413,9 +1431,11 @@ public:
     /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
-     * with nothing to show, and hide a node it can draw.
+     * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
+     * only on a stage, a geometry node's only on geometry and only while it has one to offer (a
+     * camera projection GeoUVProject has none).
      **/
-    static bool drawsHandleOf(const NodePtr& node);
+    bool drawsHandleOf(const NodePtr& node) const;
 
     /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
@@ -1796,6 +1816,31 @@ private:
      * nothing), else without one, as a live preview. True if a commit wrote an edit.
      **/
     bool writeComponentDrag(const SceneTransform::Change& change, bool commit);
+
+    /**
+     * @brief The geometry node handle the tool and the Preferences' transform target pick: the
+     * open panel's node for the node handle tool; otherwise the Owner policy's GeoTransform, the
+     * open GeoTransform, or for Always Edit the viewed GeoTransform whose group is exactly the
+     * selection, else a handle at the selection's centre with @p creates set, for a GeoTransform
+     * made on release. False with @p problem set when the policy finds nothing to move.
+     **/
+    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates, QString* problem) const;
+
+    // Draws the handle resolveGeoHandle() finds, and none otherwise; a status message says why none.
+    // Picked GeoEdit components' own handles take precedence, with no message. The resolution is
+    // kept until the view, the selection, the tool, the policy, the frame or the nodes it read change.
+    void refreshGeoHandles();
+
+    // Remembers the handle and the knobs it binds as they are when its drag starts.
+    void beginGeoDrag();
+
+    /**
+     * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,
+     * auto-keying animated ones: with @p commit as one undo step, creating the GeoTransform first
+     * when the drag makes one, else without one, as a live preview. A change that moves nothing
+     * restores what the drag wrote. True if a commit wrote an edit.
+     **/
+    bool writeGeoDrag(const SceneTransform::Change& change, bool commit);
 
     /**
      * @brief Mirrors the handles drawn into natronSceneTransformHandles (handle, x, y in widget

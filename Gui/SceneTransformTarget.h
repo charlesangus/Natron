@@ -44,6 +44,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct GeoComponentSelection;
+
 namespace SceneTransform {
 enum ToolEnum {
     eToolSelect = 0,
@@ -208,6 +210,14 @@ void applySceneKnobEdits(const NodePtr& node,
                          const QString& text);
 
 /**
+ * @brief Puts edits, which belong to node and were written at frame without a history, back to
+ * their old values, removing keys they added.
+ **/
+void restoreSceneKnobEdits(const NodePtr& node,
+                           double frame,
+                           const std::vector<SceneKnobEdit>& edits);
+
+/**
  * @brief Writes newValue to knob, a knob of node, then records the change from oldValue in history
  * as one command labelled text. oldValue may differ from the knob's value before this call, so a
  * change already shown while it was being made undoes to where it started.
@@ -277,6 +287,34 @@ private:
  * pattern is matched on.
  **/
 NodePtr findSceneTransformOwner(const NodePtr& viewed, const std::string& primPath, const SceneEvaluationContext& context);
+
+/**
+ * @brief Whether the group of @p node, a GeoTransform, transforms exactly @p selection, picked on
+ * @p detail: an empty group transforms everything and always matches; otherwise the group must
+ * select, in @p detail, what the selection carried to the group's class does. Without a detail
+ * or a selection only an empty group matches.
+ **/
+bool geoTransformGroupMatches(const NodePtr& node, const GeoDetail* detail, const GeoComponentSelection& selection);
+
+/**
+ * @brief The nearest enabled GeoTransform at or upstream of viewed whose group matches
+ * @p selection (see geoTransformGroupMatches()), the node the Owner policy moves geometry with.
+ * Only the single chain of geometry inputs above viewed is searched: a node fed by two or more
+ * geometry inputs, such as a merge, ends the search, since the selection could have come from
+ * any of them. Null when there is none.
+ **/
+NodePtr findGeoHandleOwner(const NodePtr& viewed, const GeoDetail* detail, const GeoComponentSelection& selection);
+
+/**
+ * @brief Creates a GeoTransform with its pivot at @p pivot and inserts it after viewed, taking
+ * viewed's place in every input it fed, the viewer's included. Its group and group type select
+ * @p selection, picked on @p detail; an empty selection leaves the group empty, transforming
+ * everything. The connections are undoable; the caller wraps creation and edits in one step.
+ **/
+NodePtr createGeoTransformAfter(const NodePtr& viewed,
+                                const GeoDetail* detail,
+                                const GeoComponentSelection& selection,
+                                const std::array<double, 3>& pivot);
 
 NATRON_NAMESPACE_EXIT
 

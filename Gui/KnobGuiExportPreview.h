@@ -127,6 +127,9 @@ private:
     void startTreeBuild();
     void onTreeBuilt();
     void onFileFilterChosen(int index);
+    void onCellClicked(const QModelIndex& index);
+    void onRowsSelected();
+    void revealNode(const NodePtr& node);
     void refreshFileFilter();
     void refreshStatus();
     void stopListening();

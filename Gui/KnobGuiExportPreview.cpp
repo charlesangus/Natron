@@ -29,6 +29,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMenu>
 #include <QStandardItemModel>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -40,7 +41,12 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 
+#include "Gui/Gui.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/NodeGraph.h"
+#include "Gui/NodeGui.h"
+#include "Gui/SceneViewport.h"
+#include "Gui/ViewerTab.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -154,6 +160,12 @@ KnobGuiExportPreview::createWidget(QHBoxLayout* layout)
     _tree->header()->resizeSection(ExportPreviewModel::eColumnPrim, TO_DPIX(220));
     _tree->header()->resizeSection(ExportPreviewModel::eColumnSpec, TO_DPIX(50));
     _tree->header()->resizeSection(ExportPreviewModel::eColumnFiles, TO_DPIX(160));
+    QObject::connect(_tree, &QAbstractItemView::clicked, this, [this](const QModelIndex& index) {
+        onCellClicked(index);
+    });
+    QObject::connect(_tree->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]() {
+        onRowsSelected();
+    });
     column->addWidget(_tree, 1);
 
     _widget->installEventFilter(this);
@@ -315,6 +327,70 @@ KnobGuiExportPreview::onTreeBuilt()
         _model->setTree(tree);
     }
     refreshStatus();
+}
+
+void
+KnobGuiExportPreview::onCellClicked(const QModelIndex& index)
+{
+    if (!_model || !index.isValid() || (index.column() != ExportPreviewModel::eColumnNodes)) {
+        return;
+    }
+    const std::vector<NodeWPtr> nodes = _model->nodesAt(index);
+    const std::vector<std::string> names = _model->nodeNamesAt(index);
+    if (nodes.size() == 1) {
+        revealNode(nodes[0].lock());
+
+        return;
+    }
+    QMenu menu(_tree);
+    std::vector<NodeWPtr> live;
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].expired()) {
+            continue;
+        }
+        const QString label = (i < names.size()) ? QString::fromStdString(names[i]) : QString();
+        menu.addAction(label)->setData(int(live.size()));
+        live.push_back(nodes[i]);
+    }
+    if (live.empty()) {
+        return;
+    }
+    const QAction* chosen = menu.exec(QCursor::pos());
+    if (chosen) {
+        revealNode(live[chosen->data().toInt()].lock());
+    }
+}
+
+void
+KnobGuiExportPreview::revealNode(const NodePtr& node)
+{
+    const NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
+    NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;
+    if (!graph) {
+        return;
+    }
+    graph->selectNode(nodeGui, false);
+    nodeGui->centerGraphOnIt();
+}
+
+void
+KnobGuiExportPreview::onRowsSelected()
+{
+    Gui* gui = getGui();
+    ViewerTab* viewer = gui ? gui->getActiveViewer() : 0;
+    SceneViewport* viewport = (viewer && viewer->isShowingScene()) ? viewer->getSceneViewport() : 0;
+    if (!viewport || !_model || !_tree) {
+        return;
+    }
+    QStringList paths;
+    const QModelIndexList rows = _tree->selectionModel()->selectedRows(ExportPreviewModel::eColumnPrim);
+    for (const QModelIndex& row : rows) {
+        const QString path = _model->primPathOf(row);
+        if (!path.isEmpty() && !paths.contains(path)) {
+            paths.push_back(path);
+        }
+    }
+    viewport->setSelection(paths);
 }
 
 void

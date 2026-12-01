@@ -151,6 +151,8 @@ private:
     bool _stale;
     bool _running;
     bool _building;
+    // Set while the model is replaced, so that the selection the reset drops is not sent on to the viewer.
+    bool _resettingModel;
 };
 
 NATRON_NAMESPACE_EXIT

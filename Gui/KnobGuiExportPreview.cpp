@@ -72,6 +72,7 @@ KnobGuiExportPreview::KnobGuiExportPreview(KnobIPtr knob,
     , _stale(true)
     , _running(false)
     , _building(false)
+    , _resettingModel(false)
 {
     QObject::connect(_runWatcher, &QFutureWatcherBase::finished, this, [this]() {
         onRunFinished();
@@ -134,7 +135,9 @@ KnobGuiExportPreview::createWidget(QHBoxLayout* layout)
         onFileFilterChosen(index);
     });
     header->addWidget(_fileFilter);
+    _fileFilter->setObjectName(QString::fromUtf8("ExportPreviewFileFilter"));
     _status = new QLabel(_widget);
+    _status->setObjectName(QString::fromUtf8("ExportPreviewStatus"));
     _status->setWordWrap(true);
     header->addWidget(_status, 1);
     column->addLayout(header);
@@ -324,7 +327,9 @@ KnobGuiExportPreview::onTreeBuilt()
     }
     _building = false;
     if (_model) {
+        _resettingModel = true;
         _model->setTree(tree);
+        _resettingModel = false;
     }
     refreshStatus();
 }
@@ -379,7 +384,7 @@ KnobGuiExportPreview::onRowsSelected()
     Gui* gui = getGui();
     ViewerTab* viewer = gui ? gui->getActiveViewer() : 0;
     SceneViewport* viewport = (viewer && viewer->isShowingScene()) ? viewer->getSceneViewport() : 0;
-    if (!viewport || !_model || !_tree) {
+    if (_resettingModel || !viewport || !_model || !_tree) {
         return;
     }
     QStringList paths;

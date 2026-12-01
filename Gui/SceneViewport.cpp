@@ -164,6 +164,7 @@
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/xformCache.h>
+#include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_SCENEVIEWPORT_RESTORE_EMIT
@@ -1324,7 +1325,7 @@ struct SceneViewportRenderer::Implementation {
     SceneGizmo::Frame overlayHandleFrame;
     bool overlayHandleSelection = false;
     // Indices into guides, unselected cameras, unselected lights and selected ones, without the
-    // look-through camera's.
+    // look-through camera's or unselected volumes'.
     std::vector<int> guideBatches[3];
     // Cleared by the main thread when the selection changes, whichever thread holds the engine.
     std::atomic<bool> guideBatchesValid { false };
@@ -1641,6 +1642,21 @@ struct SceneViewportRenderer::Implementation {
         stageSummary = summary;
     }
 
+    // The box a volume's files record, as the last stage summary read it.
+    GfRange3d volumeFileBounds(const SdfPath& path) const
+    {
+        const std::shared_ptr<const StageSummary> summary = getStageSummary();
+        if (summary) {
+            for (const SceneGuides::GuidePrim& guidePrim : summary->guidePrims) {
+                if (guidePrim.path == path) {
+                    return guidePrim.fileBounds;
+                }
+            }
+        }
+
+        return GfRange3d();
+    }
+
     double guideLength() const
     {
         const double size = guideSize.load();
@@ -1700,8 +1716,12 @@ struct SceneViewportRenderer::Implementation {
                 if (guide.path == lookThrough) {
                     continue;
                 }
+                const bool selectedGuide = isSelected(guide.path);
+                if ((guide.kind == SceneGuides::eGuideKindVolume) && !selectedGuide) {
+                    continue;
+                }
                 const bool isCamera = (guide.kind == SceneGuides::eGuideKindCamera);
-                guideBatches[isSelected(guide.path) ? 2 : (isCamera ? 0 : 1)].push_back(i);
+                guideBatches[selectedGuide ? 2 : (isCamera ? 0 : 1)].push_back(i);
             }
             guideBatchesValid = true;
         }
@@ -3637,8 +3657,8 @@ struct SceneViewportRenderer::Implementation {
         }
     }
 
-    // The camera and light guides, but the camera looked through's, as one batch of lines per
-    // colour, depth-tested against Storm's presented depth; selected ones in the selection colour.
+    // The camera and light guides, but the camera looked through's, and the selected volumes' boxes,
+    // as one batch of lines per colour, depth-tested against Storm's presented depth; selected ones in the selection colour.
     // Builds them again for a changed stage only if stageReadable, which needs stageMutex.
     void drawGuides(const GfFrustum& frustum,
                     int width,
@@ -4284,6 +4304,25 @@ struct SceneViewportRenderer::Implementation {
         }
 
         return path;
+    }
+
+    // The visible volume whose box the ray through pixel (x, y) enters first, with the world points
+    // where it enters and leaves the box. Picks volumes for every renderer by their boxes, as a
+    // pick pass may draw no volume. Needs stageMutex.
+    std::string pickVolume(const GfFrustum& frustum,
+                           int width,
+                           int height,
+                           int x,
+                           int y,
+                           GfVec3d* enter,
+                           GfVec3d* exit)
+    {
+        // From the near plane, so a box the near plane cuts is entered where it is drawn.
+        const GfRay ray = frustum.ComputePickRay(GfVec2d(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height));
+        const std::vector<SceneGuides::Guide>& all = currentGuides();
+        const int hit = SceneGuides::hitVolume(ray, all, enter, exit);
+
+        return (hit < 0) ? std::string() : all[hit].path;
     }
 
     // Last, so that they go first: their workers read the members above.
@@ -5823,7 +5862,13 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
             if (!prim) {
                 continue;
             }
-            const GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            if (bound.IsEmpty() && prim.IsA<UsdVolVolume>()) {
+                // With no authored extent, the box the volume's guide draws, from its files.
+                bound = GfBBox3d(SceneGuides::computeVolumeLocalBounds(prim, time, _imp->volumeFileBounds(prim.GetPath())),
+                                 xforms.GetLocalToWorldTransform(prim))
+                            .ComputeAlignedRange();
+            }
             if (bound.IsEmpty()) {
                 // A camera, light or empty transform has no extent: frame where it is.
                 range.UnionWith(xforms.GetLocalToWorldTransform(prim).Transform(GfVec3d(0.)));
@@ -6917,6 +6962,17 @@ SceneViewportRenderer::pick(int x,
         const GfFrustum frustum = _imp->computeFrustum(width, height);
         const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
         const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
+        GfVec3d volumeEnter, volumeExit;
+        const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+        if (!volumePath.empty()) {
+            const GfMatrix4d viewProjection = viewMatrix * projection;
+            const auto windowDepth = [&viewProjection](const GfVec3d& point) { return (viewProjection.Transform(point)[2] + 1.) * 0.5; };
+            // A prim drawn in front of the volume's box, or inside it, wins.
+            if (path.empty() || (nearest > windowDepth(volumeExit))) {
+                path = volumePath;
+                nearest = windowDepth(volumeEnter);
+            }
+        }
         // A box wins a tie with a prim, and a guide a tie with either.
         GfVec3d boxPoint;
         const SdfPath boxPath = _imp->pickBox(frustum, width, height, x, y, &boxPoint);
@@ -6976,6 +7032,14 @@ SceneViewportRenderer::pick(int x,
         path = results.front().hitPrimPath.GetString();
         nearestPoint = results.front().hitPoint;
         nearest = viewMatrix.Transform(nearestPoint)[2];
+    }
+    GfVec3d volumeEnter, volumeExit;
+    const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+    // A prim drawn in front of the volume's box, or inside it, wins.
+    if (!volumePath.empty() && (path.empty() || (nearest < viewMatrix.Transform(volumeExit)[2]))) {
+        path = volumePath;
+        nearestPoint = volumeEnter;
+        nearest = viewMatrix.Transform(volumeEnter)[2];
     }
     GfVec3d boxPoint;
     const SdfPath boxPath = _imp->pickBox(frustum, width, height, x, y, &boxPoint);
@@ -7054,10 +7118,14 @@ SceneViewportRenderer::pickRect(int x0,
             paths.push_back(path);
         }
     }
-    if (_imp->showGuides) {
+    {
         const SceneGizmo::View view(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
         const std::vector<SceneGuides::Guide>& guides = _imp->currentGuides();
         for (int index : SceneGuides::guidesInRect(view, guides, GfVec2d(left, top), GfVec2d(right + 1., bottom + 1.), _imp->lookThrough)) {
+            // Volumes are picked by their boxes whether guides show or not.
+            if (!_imp->showGuides && (guides[index].kind != SceneGuides::eGuideKindVolume)) {
+                continue;
+            }
             if (std::find(paths.begin(), paths.end(), guides[index].path) == paths.end()) {
                 paths.push_back(guides[index].path);
             }

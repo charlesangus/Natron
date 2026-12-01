@@ -28,10 +28,13 @@
 #include <sys/stat.h>
 
 #include <exception>
+#include <map>
 #include <mutex>
 
 #include <openvdb/io/File.h>
 #include <openvdb/openvdb.h>
+
+#include "Engine/FileStampRegistry.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -78,8 +81,28 @@ namespace {
             }
         }
 
+        const openvdb::Int64Metadata::ConstPtr voxels = grid.getMetadata<openvdb::Int64Metadata>(openvdb::GridBase::META_FILE_VOXEL_COUNT);
+        if (voxels) {
+            described.activeVoxelCount = voxels->value();
+        }
+        const openvdb::Int64Metadata::ConstPtr bytes = grid.getMetadata<openvdb::Int64Metadata>(openvdb::GridBase::META_FILE_MEM_BYTES);
+        if (bytes) {
+            described.memoryBytes = bytes->value();
+        }
+
         return described;
     }
+
+    struct CachedRead {
+        FileIdentity identity;
+        bool ok = false;
+        std::vector<Grid> grids;
+        std::string error;
+    };
+
+    // Each entry is a few grids' names and numbers; the cap only bounds a session that scrubs
+    // through very long sequences.
+    const std::size_t kMaxCachedFiles = 4096;
 } // anon namespace
 
 bool
@@ -121,6 +144,63 @@ readGrids(const std::string& path,
     }
 
     return true;
+}
+
+bool
+readGridsCached(const std::string& path,
+                std::vector<Grid>* grids,
+                std::string* error)
+{
+    static std::mutex cacheMutex;
+    static std::map<std::string, CachedRead> cache;
+
+    const FileIdentity identity = FileStampRegistry::statNow(path);
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        const std::map<std::string, CachedRead>::const_iterator found = cache.find(path);
+        if ((found != cache.end()) && (found->second.identity == identity)) {
+            *grids = found->second.grids;
+            *error = found->second.error;
+
+            return found->second.ok;
+        }
+    }
+    CachedRead read;
+    read.identity = identity;
+    read.ok = readGrids(path, &read.grids, &read.error);
+    *grids = read.grids;
+    *error = read.error;
+    const bool ok = read.ok;
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    if (cache.size() >= kMaxCachedFiles) {
+        cache.clear();
+    }
+    cache[path] = std::move(read);
+
+    return ok;
+}
+
+std::vector<const Grid*>
+boundGrids(const std::vector<Grid>& grids,
+           const std::string& name,
+           int index)
+{
+    std::vector<const Grid*> bound;
+    int sameName = 0;
+
+    for (const Grid& grid : grids) {
+        if (name.empty()) {
+            bound.push_back(&grid);
+        } else if (grid.name == name) {
+            if ((index < 0) || (sameName == index)) {
+                bound.push_back(&grid);
+                break;
+            }
+            ++sameName;
+        }
+    }
+
+    return bound;
 }
 } // namespace VolumeFields
 

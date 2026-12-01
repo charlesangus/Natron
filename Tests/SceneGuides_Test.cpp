@@ -34,10 +34,13 @@
 #include "Gui/SceneGuides.h"
 
 #include <pxr/base/gf/vec2f.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
 
 NATRON_NAMESPACE_USING
 
@@ -88,6 +91,31 @@ guidesOf(const PXR_NS::UsdStageRefPtr& stage)
 {
     return SceneGuides::buildGuides(stage, SceneGuides::findGuidePrims(stage), PXR_NS::UsdTimeCode::Default(), kLength);
 }
+
+// A volume at path whose density field reads grid gridName of file, the index-th of that name
+// when index is not negative.
+PXR_NS::UsdVolVolume
+defineVolume(const PXR_NS::UsdStageRefPtr& stage,
+             const std::string& path,
+             const std::string& file,
+             const std::string& gridName,
+             int index = -1)
+{
+    PXR_NS::UsdVolVolume volume = PXR_NS::UsdVolVolume::Define(stage, PXR_NS::SdfPath(path));
+    const PXR_NS::SdfPath fieldPath = PXR_NS::SdfPath(path).AppendChild(PXR_NS::TfToken("density"));
+    PXR_NS::UsdVolOpenVDBAsset field = PXR_NS::UsdVolOpenVDBAsset::Define(stage, fieldPath);
+
+    field.CreateFilePathAttr().Set(PXR_NS::SdfAssetPath(file));
+    field.CreateFieldNameAttr().Set(PXR_NS::TfToken(gridName));
+    if (index >= 0) {
+        field.CreateFieldIndexAttr().Set(index);
+    }
+    volume.CreateFieldRelationship(PXR_NS::TfToken("density"), fieldPath);
+
+    return volume;
+}
+
+const char* const kGrids = NATRON_TESTS_FIXTURES_DIR "/volume-grids.vdb";
 } // anonymous namespace
 
 TEST(SceneGuides, PerspectiveCameraFrustumMatchesGfCamera)
@@ -329,4 +357,93 @@ TEST(SceneGuides, HitTestSkipsSegmentsBehindWhatWasDrawn)
     // One at z = -3 hides both.
     const double nearer = view.viewProjection.Transform(GfVec3d(0., 0., -3.))[2];
     EXPECT_EQ(SceneGuides::hitTest(view, guides, pixel, "", &world, nearer), -1);
+}
+
+TEST(SceneGuides, VolumeIsABoxOfItsExtentInWorldSpace)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::UsdVolVolume volume = PXR_NS::UsdVolVolume::Define(stage, PXR_NS::SdfPath("/Smoke"));
+    PXR_NS::VtVec3fArray extent(2);
+    extent[0] = PXR_NS::GfVec3f(-1.f, -2.f, -3.f);
+    extent[1] = PXR_NS::GfVec3f(1.f, 2.f, 3.f);
+    volume.CreateExtentAttr().Set(extent);
+    volume.AddTranslateOp().Set(GfVec3d(5., 0., 0.));
+
+    const std::vector<SceneGuides::Guide> guides = guidesOf(stage);
+    ASSERT_EQ(guides.size(), 1u);
+    EXPECT_EQ(guides[0].kind, SceneGuides::eGuideKindVolume);
+    EXPECT_STREQ(SceneGuides::getGuideKindName(guides[0].kind), "volume");
+    // Twelve edges.
+    EXPECT_EQ(guides[0].segments.size(), 24u);
+    EXPECT_TRUE(hasPoint(guides[0].segments, GfVec3d(4., -2., -3.)));
+    EXPECT_TRUE(hasPoint(guides[0].segments, GfVec3d(6., 2., 3.)));
+    EXPECT_TRUE(hasPoint(guides[0].segments, GfVec3d(4., 2., 3.)));
+    const PXR_NS::GfRange3d world = guides[0].bounds.ComputeAlignedRange();
+    EXPECT_LT((world.GetMin() - GfVec3d(4., -2., -3.)).GetLength(), 1e-6);
+    EXPECT_LT((world.GetMax() - GfVec3d(6., 2., 3.)).GetLength(), 1e-6);
+    // The file is never read when the extent is authored.
+    EXPECT_TRUE(SceneGuides::findGuidePrims(stage)[0].fileBounds.IsEmpty());
+}
+
+TEST(SceneGuides, VolumeWithoutExtentUsesItsFieldsFileBounds)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    defineVolume(stage, "/First", kGrids, "density");
+    // The second grid named density, at index (10, 0, 0).
+    defineVolume(stage, "/Second", kGrids, "density", 1);
+
+    const std::vector<SceneGuides::GuidePrim> prims = SceneGuides::findGuidePrims(stage);
+    ASSERT_EQ(prims.size(), 2u);
+    // A 2^3 block of 0.1 voxels from index 0: its voxels' extents span -0.05 to 0.15.
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(prims[0].fileBounds.GetMin()[i], -0.05, 1e-6) << i;
+        EXPECT_NEAR(prims[0].fileBounds.GetMax()[i], 0.15, 1e-6) << i;
+    }
+    EXPECT_NEAR(prims[1].fileBounds.GetMin()[0], 0.95, 1e-6);
+    EXPECT_NEAR(prims[1].fileBounds.GetMax()[0], 1.15, 1e-6);
+    EXPECT_NEAR(prims[1].fileBounds.GetMax()[1], 0.15, 1e-6);
+
+    const std::vector<SceneGuides::Guide> guides = SceneGuides::buildGuides(stage, prims, PXR_NS::UsdTimeCode::Default(), kLength);
+    ASSERT_EQ(guides.size(), 2u);
+    EXPECT_EQ(guides[0].segments.size(), 24u);
+    EXPECT_TRUE(hasPoint(guides[0].segments, GfVec3d(-0.05, -0.05, -0.05)));
+    EXPECT_TRUE(hasPoint(guides[0].segments, GfVec3d(0.15, 0.15, 0.15)));
+}
+
+TEST(SceneGuides, VolumeWithMissingFileHasNoGuide)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    defineVolume(stage, "/Missing", NATRON_TESTS_FIXTURES_DIR "/no-such-volume.vdb", "density");
+
+    const std::vector<SceneGuides::GuidePrim> prims = SceneGuides::findGuidePrims(stage);
+    ASSERT_EQ(prims.size(), 1u);
+    EXPECT_TRUE(prims[0].fileBounds.IsEmpty());
+    EXPECT_TRUE(SceneGuides::buildGuides(stage, prims, PXR_NS::UsdTimeCode::Default(), kLength).empty());
+}
+
+TEST(SceneGuides, HitVolumeTakesTheNearestBoxTheRayEnters)
+{
+    SceneGuides::Guide back;
+    back.path = "/Back";
+    back.kind = SceneGuides::eGuideKindVolume;
+    back.bounds = PXR_NS::GfBBox3d(PXR_NS::GfRange3d(GfVec3d(-1., -1., -12.), GfVec3d(1., 1., -8.)));
+    SceneGuides::Guide front = back;
+    front.path = "/Front";
+    front.bounds = PXR_NS::GfBBox3d(PXR_NS::GfRange3d(GfVec3d(-1., -1., -6.), GfVec3d(1., 1., -4.)));
+    // A line guide crossing the ray, which hitVolume ignores.
+    SceneGuides::Guide line;
+    line.path = "/Line";
+    line.segments = { GfVec3d(-1., 0., -2.), GfVec3d(1., 0., -2.) };
+    const std::vector<SceneGuides::Guide> guides = { back, line, front };
+
+    GfVec3d enter, exit;
+    EXPECT_EQ(SceneGuides::hitVolume(PXR_NS::GfRay(GfVec3d(0., 0., 0.), GfVec3d(0., 0., -1.)), guides, &enter, &exit), 2);
+    EXPECT_LT((enter - GfVec3d(0., 0., -4.)).GetLength(), 1e-6);
+    EXPECT_LT((exit - GfVec3d(0., 0., -6.)).GetLength(), 1e-6);
+    // From inside a box, it is entered where the ray starts.
+    EXPECT_EQ(SceneGuides::hitVolume(PXR_NS::GfRay(GfVec3d(0., 0., -9.), GfVec3d(0., 0., -1.)), guides, &enter, &exit), 0);
+    EXPECT_LT((enter - GfVec3d(0., 0., -9.)).GetLength(), 1e-6);
+    // Boxes behind the ray's start and off to the side are missed.
+    EXPECT_EQ(SceneGuides::hitVolume(PXR_NS::GfRay(GfVec3d(0., 0., -13.), GfVec3d(0., 0., -1.)), guides, &enter, &exit), -1);
+    EXPECT_EQ(SceneGuides::hitVolume(PXR_NS::GfRay(GfVec3d(5., 0., 0.), GfVec3d(0., 0., -1.)), guides, &enter, &exit), -1);
 }

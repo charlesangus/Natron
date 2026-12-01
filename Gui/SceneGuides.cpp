@@ -30,9 +30,14 @@
 #include <limits>
 
 #include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usdGeom/boundable.h>
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
+
+#include "Engine/Nodes/Scene/VolumeFields.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -200,6 +205,8 @@ getGuideKindName(GuideKindEnum kind)
         return "domeLight";
     case eGuideKindOtherLight:
         return "light";
+    case eGuideKindVolume:
+        return "volume";
     }
 
     return "";
@@ -211,6 +218,11 @@ getGuideKind(const UsdPrim& prim,
 {
     if (prim.IsA<UsdGeomCamera>()) {
         *kind = eGuideKindCamera;
+
+        return true;
+    }
+    if (prim.IsA<UsdVolVolume>()) {
+        *kind = eGuideKindVolume;
 
         return true;
     }
@@ -255,11 +267,99 @@ findGuidePrims(const UsdStageRefPtr& stage,
         GuidePrim guide;
         if (getGuideKind(prim, &guide.kind)) {
             guide.path = prim.GetPath();
+            if ((guide.kind == eGuideKindVolume) && !UsdGeomBoundable(prim).GetExtentAttr().HasAuthoredValue()) {
+                guide.fileBounds = computeVolumeFileBounds(prim);
+            }
             prims.push_back(guide);
         }
     }
 
     return prims;
+}
+
+GfRange3d
+computeVolumeFileBounds(const UsdPrim& volumePrim)
+{
+    GfRange3d bounds;
+    const UsdVolVolume volume(volumePrim);
+
+    if (!volume) {
+        return bounds;
+    }
+    const UsdStagePtr stage = volumePrim.GetStage();
+    const UsdTimeCode time = UsdTimeCode::EarliestTime();
+    for (const std::pair<const TfToken, SdfPath>& field : volume.GetFieldPaths()) {
+        const UsdVolOpenVDBAsset asset(stage->GetPrimAtPath(field.second));
+        if (!asset) {
+            continue;
+        }
+        SdfAssetPath filePath;
+        asset.GetFilePathAttr().Get(&filePath, time);
+        const std::string resolved = filePath.GetResolvedPath();
+        if (resolved.empty()) {
+            continue;
+        }
+        TfToken gridName;
+        asset.GetFieldNameAttr().Get(&gridName, time);
+        int gridIndex = -1;
+        const UsdAttribute indexAttr = asset.GetFieldIndexAttr();
+        if (!indexAttr.HasAuthoredValue() || !indexAttr.Get(&gridIndex, time)) {
+            gridIndex = -1;
+        }
+        std::vector<VolumeFields::Grid> grids;
+        std::string error;
+        if (!VolumeFields::readGridsCached(resolved, &grids, &error)) {
+            continue;
+        }
+        for (const VolumeFields::Grid* grid : VolumeFields::boundGrids(grids, gridName.GetString(), gridIndex)) {
+            if (grid->hasBounds) {
+                bounds.UnionWith(GfRange3d(GfVec3d(grid->boundsMin[0], grid->boundsMin[1], grid->boundsMin[2]),
+                                           GfVec3d(grid->boundsMax[0], grid->boundsMax[1], grid->boundsMax[2])));
+            }
+        }
+    }
+
+    return bounds;
+} // computeVolumeFileBounds
+
+GfRange3d
+computeVolumeLocalBounds(const UsdPrim& volume,
+                         UsdTimeCode time,
+                         const GfRange3d& fileBounds)
+{
+    VtVec3fArray extent;
+
+    if (UsdGeomBoundable(volume).GetExtentAttr().Get(&extent, time) && (extent.size() == 2)) {
+        const GfRange3d authored { GfVec3d(extent[0]), GfVec3d(extent[1]) };
+        if (!authored.IsEmpty()) {
+            return authored;
+        }
+    }
+
+    return fileBounds;
+}
+
+void
+buildBoxLines(const GfRange3d& box,
+              const GfMatrix4d& localToWorld,
+              std::vector<GfVec3d>* segments)
+{
+    if (box.IsEmpty()) {
+        return;
+    }
+    // Corner i has bit 0 for x, bit 1 for y and bit 2 for z at the box's max.
+    GfVec3d corners[8];
+    for (int i = 0; i < 8; ++i) {
+        corners[i] = localToWorld.Transform(box.GetCorner(i));
+    }
+    for (int i = 0; i < 8; ++i) {
+        for (int bit = 1; bit < 8; bit <<= 1) {
+            if (!(i & bit)) {
+                segments->push_back(corners[i]);
+                segments->push_back(corners[i | bit]);
+            }
+        }
+    }
 }
 
 void
@@ -427,7 +527,13 @@ buildGuides(const UsdStageRefPtr& stage,
         guide.path = source.path.GetString();
         guide.kind = source.kind;
         const GfMatrix4d localToWorld = xformCache.GetLocalToWorldTransform(prim);
-        if (source.kind == eGuideKindCamera) {
+        if (source.kind == eGuideKindVolume) {
+            const GfRange3d box = computeVolumeLocalBounds(prim, time, source.fileBounds);
+            buildBoxLines(box, localToWorld, &guide.segments);
+            if (!box.IsEmpty()) {
+                guide.bounds = GfBBox3d(box, localToWorld);
+            }
+        } else if (source.kind == eGuideKindCamera) {
             GfCamera camera = UsdGeomCamera(prim).GetCamera(time);
             camera.SetTransform(localToWorld);
             buildCameraLines(camera, length, &guide.segments);
@@ -455,7 +561,7 @@ hitTest(const SceneGizmo::View& view,
 
     for (std::size_t g = 0; g < guides.size(); ++g) {
         const Guide& guide = guides[g];
-        if (guide.path == skipPath) {
+        if ((guide.path == skipPath) || (guide.kind == eGuideKindVolume)) {
             continue;
         }
         for (std::size_t k = 0; k + 1 < guide.segments.size(); k += 2) {
@@ -514,6 +620,36 @@ guidesInRect(const SceneGizmo::View& view,
     }
 
     return hits;
+}
+
+int
+hitVolume(const GfRay& ray,
+          const std::vector<Guide>& guides,
+          GfVec3d* enter,
+          GfVec3d* exit)
+{
+    int best = -1;
+    double bestEnter = std::numeric_limits<double>::infinity();
+
+    for (std::size_t g = 0; g < guides.size(); ++g) {
+        const Guide& guide = guides[g];
+        if ((guide.kind != eGuideKindVolume) || guide.bounds.GetRange().IsEmpty()) {
+            continue;
+        }
+        double near = 0., far = 0.;
+        if (!ray.Intersect(guide.bounds, &near, &far) || (far < 0.)) {
+            continue;
+        }
+        near = std::max(near, 0.);
+        if (near < bestEnter) {
+            bestEnter = near;
+            best = (int)g;
+            *enter = ray.GetPoint(near);
+            *exit = ray.GetPoint(far);
+        }
+    }
+
+    return best;
 }
 } // namespace SceneGuides
 

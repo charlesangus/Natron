@@ -2007,6 +2007,7 @@ struct ReselectSession::Implementation {
         GeoComponentSelection selection;
         if (!input || !resolveReselectType(target, *input, &type, &error)
             || !SceneViewport::componentSelectionFromPattern(*input, type, target.group->getValue(0), &selection, &error)) {
+            view->setReselectLoading(false);
             showHint(gui, tr("Reselect: the group of %1 can't be read: %2").arg(QString::fromStdString(target.node->getLabel()), QString::fromStdString(error)));
             if (restoreViewer) {
                 restoreViewer();
@@ -2018,6 +2019,9 @@ struct ReselectSession::Implementation {
         node = target.node;
         detail = input;
         view->beginReselect(selection);
+        if (!view->applyQueuedPattern(*input, &error)) {
+            showHint(gui, tr("Reselect: the pattern can't be applied: %1").arg(QString::fromStdString(error)));
+        }
         showHint(gui, tr("Reselecting %1: Enter applies the selection, Escape cancels.").arg(QString::fromStdString(target.node->getLabel())));
     }
 
@@ -2039,6 +2043,7 @@ struct ReselectSession::Implementation {
         pending = true;
         // Entering the mode now routes Escape to cancel() while the input evaluates.
         view->beginReselect(GeoComponentSelection());
+        view->setReselectLoading(true);
         const U64 started = generation;
         const EffectInstancePtr effect = target.input->getEffectInstance();
         const double frame = tab->getTimeLine()->currentFrame();

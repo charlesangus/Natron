@@ -9373,6 +9373,10 @@ struct SceneViewport::Implementation {
     // Made the first time Shift+P opens it.
     QLineEdit* patternField = nullptr;
     GeoComponentSelection reselectSelection;
+    // The input's geometry is still being evaluated for reselecting; a pattern selected meanwhile waits in queuedPattern.
+    bool reselectLoading = false;
+    bool hasQueuedPattern = false;
+    std::string queuedPattern;
     // The geometry the engine's component highlight was mapped onto.
     std::shared_ptr<const GeoUsdConvert> highlightConvert;
     // natronGeoPick was published while no geometry was synced, as a selection made on the scene
@@ -12891,6 +12895,27 @@ SceneViewport::beginReselect(const GeoComponentSelection& selection)
 }
 
 void
+SceneViewport::setReselectLoading(bool loading)
+{
+    _imp->reselectLoading = loading;
+    if (!loading) {
+        _imp->hasQueuedPattern = false;
+        _imp->queuedPattern.clear();
+    }
+}
+
+bool
+SceneViewport::applyQueuedPattern(const GeoDetail& detail,
+                                  std::string* error)
+{
+    const bool queued = _imp->hasQueuedPattern;
+    const std::string pattern = _imp->queuedPattern;
+    setReselectLoading(false);
+
+    return !queued || applyPattern(detail, pattern, error);
+}
+
+void
 SceneViewport::endReselect()
 {
     if (!_imp->reselecting) {
@@ -12898,6 +12923,7 @@ SceneViewport::endReselect()
     }
     _imp->reselecting = false;
     setProperty("natronGeoReselecting", false);
+    setReselectLoading(false);
     const GeoComponentEnum previous = _imp->geoPickMode;
     _imp->geoPickMode = _imp->reselectPickMode;
     _imp->componentSelection = _imp->reselectSelection;
@@ -12958,6 +12984,10 @@ private:
             return;
         }
         QLineEdit::keyPressEvent(e);
+        // QLineEdit ignores Enter after returnPressed; passed on, it would also end a reselect in the view.
+        if ((e->key() == Qt::Key_Return) || (e->key() == Qt::Key_Enter)) {
+            e->accept();
+        }
     }
 };
 
@@ -12998,15 +13028,30 @@ bool
 SceneViewport::selectByPattern(const std::string& pattern,
                                std::string* error)
 {
+    if (_imp->reselectLoading) {
+        _imp->hasQueuedPattern = true;
+        _imp->queuedPattern = pattern;
+
+        return true;
+    }
     const GeoDetailConstPtr detail = shownDetail();
     if (!detail) {
         *error = tr("No geometry is shown.").toStdString();
 
         return false;
     }
+
+    return applyPattern(*detail, pattern, error);
+}
+
+bool
+SceneViewport::applyPattern(const GeoDetail& detail,
+                            const std::string& pattern,
+                            std::string* error)
+{
     const GeoComponentEnum type = (_imp->geoPickMode == eGeoComponentObjects) ? eGeoComponentPoints : _imp->geoPickMode;
     GeoComponentSelection selection;
-    if (!componentSelectionFromPattern(*detail, type, pattern, &selection, error)) {
+    if (!componentSelectionFromPattern(detail, type, pattern, &selection, error)) {
         return false;
     }
     if (type == _imp->geoPickMode) {

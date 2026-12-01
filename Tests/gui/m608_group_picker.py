@@ -265,10 +265,13 @@ try:
         require(ok, "Select in Viewer starts reselecting")
         check(input_name(viewer) == bottom.getScriptName(),
               "the Viewer shows the GeoTransform's input meanwhile (its input is %r)" % (input_name(viewer),))
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        # Typed before the input's geometry has been evaluated: the group's own selection loads after it and must not replace it.
         yield from select_by_pattern("0-2")
+        check(reselecting(), "Enter in the pattern field selects without ending reselecting")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        yield settle()
         ok = yield ("until", lambda: count() == 3, PICK_TIMEOUT_S)
-        check(ok, "three points are selected (%d, %r)" % (count(), selection()))
+        check(ok, "the pattern typed before the load lands selects three points (%d, %r)" % (count(), selection()))
         yield settle()
         shot("m608-reselect.png")
         key(view(), Qt.Key_Return)

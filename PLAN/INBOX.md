@@ -69,3 +69,7 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 - refs: M314
 - Follow-up from M314 - Paint-Through Inputs: in USDTexturePaint::enqueueDirectPaint a failed or cancelled Direct paint (ok == false) does not reschedule the catch-up, so strokes replayed during it wait for the next significant evaluate. Reschedule the catch-up on failure/cancel, with a test. Small, under F11 - Texture Painting.
 
+
+### 2026-12-01T16:05:29Z — change-request
+- refs: M430
+- Follow-up found in M430 - Viewer 2D/3D Switch: in a narrow 3D viewer pane (~200 px), the top-right "Updating scene" stale cue (SceneStaleCueOverlay, placed by SceneViewport::placeStaleCue) draws over the left-aligned HUD mode line. This predates M430; the cue came from M481 - Viewer Polygon Budgets. Fix: move the cue below the HUD block, or clip it to the free width. Small; no Feature.

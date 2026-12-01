@@ -164,6 +164,8 @@ public:
         std::size_t topologyBuilds = 0;
         std::size_t pointUpdates = 0;
         std::size_t colorUpdates = 0;
+        // The mesh syncs and the material syncs that pulled a network, whether or not anything changed.
+        std::size_t primSyncs = 0;
         std::size_t version = 0;
         // What the geometries' syncs could not do as asked, one line each.
         std::vector<std::string> warnings;
@@ -239,6 +241,9 @@ public:
     // The render tags whose geometries contribute instances to snapshots and stats, all of them when
     // empty as for Hydra. An excluded geometry stays in snapshots, so showing it again builds nothing.
     void setRenderTags(const PXR_NS::TfTokenVector& tags);
+
+    // Counts a mesh or material sync, for stats.
+    void countPrimSync();
 
     // Bumps on any change to the scene.
     std::uint64_t version() const;
@@ -330,6 +335,7 @@ private:
     std::size_t _topologyBuilds = 0;
     std::size_t _pointUpdates = 0;
     std::size_t _colorUpdates = 0;
+    std::atomic<std::size_t> _primSyncs { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

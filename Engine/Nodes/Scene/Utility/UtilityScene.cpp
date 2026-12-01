@@ -417,6 +417,12 @@ UtilityScene::isIncluded(const Record& record) const
     return _renderTags.empty() || std::find(_renderTags.begin(), _renderTags.end(), record.renderTag) != _renderTags.end();
 }
 
+void
+UtilityScene::countPrimSync()
+{
+    _primSyncs.fetch_add(1, std::memory_order_relaxed);
+}
+
 std::uint64_t
 UtilityScene::version() const
 {
@@ -449,6 +455,7 @@ UtilityScene::stats() const
     stats.topologyBuilds = _topologyBuilds;
     stats.pointUpdates = _pointUpdates;
     stats.colorUpdates = _colorUpdates;
+    stats.primSyncs = _primSyncs.load(std::memory_order_relaxed);
     stats.version = _version;
 
     return stats;

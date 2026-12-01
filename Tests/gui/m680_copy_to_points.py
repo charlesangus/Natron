@@ -8,8 +8,10 @@ Checks:
     points, apply method copy, under the headers Enabled, Attributes, Apply To and Apply Method;
   - a rule added through the knob API (pattern Cd, apply method multiply) shows in the table widget and reads back;
   - the Reset Attributes button puts the table, and the knob, back to the default row;
-  - Pack And Instance with each Display As, the Pivot choices and the piece attribute knobs cook without a
-    persistent error message and keep the scene drawn.
+  - Pack And Instance with each Display As and the Pivot choices cook without a persistent error message and keep
+    the scene drawn;
+  - Use Piece Attribute with a piece attribute the points lack shows an error, and cooks cleanly again once two
+    GeoAttribCreate nodes add that attribute to the target points and the source primitives.
 
 The screenshot m680-copy-to-points-table.png of the settings panel goes to $NATRON_GUI_TEST_OUT (default
 build/gui-test-out/). Run through Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.

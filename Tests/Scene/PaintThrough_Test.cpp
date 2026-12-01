@@ -38,12 +38,12 @@ NATRON_NAMESPACE_USING
 namespace {
 constexpr double kTolerance = 1e-6;
 
-struct Point {
+struct UvPoint {
     double x;
     double y;
 };
 
-Point
+UvPoint
 map(const PaintThrough::Placement& placement,
     double inputAspect,
     double sessionAspect,
@@ -51,7 +51,7 @@ map(const PaintThrough::Placement& placement,
     double v)
 {
     const PaintThrough::Matrix3 m = PaintThrough::placementToPaintSpace(placement, inputAspect, sessionAspect);
-    Point p;
+    UvPoint p;
     PaintThrough::applyMatrix(m, u, v, &p.x, &p.y);
 
     return p;
@@ -64,7 +64,7 @@ TEST(PaintThroughTest, IdentityMapsCentreToPaintSpaceCentre)
 {
     for (double aspect : kAspects) {
         const RectD bounds = USDTexturePaintView::paintSpaceBounds(aspect);
-        const Point p = map(PaintThrough::Placement(), 16. / 9., aspect, 0.5, 0.5);
+        const UvPoint p = map(PaintThrough::Placement(), 16. / 9., aspect, 0.5, 0.5);
         EXPECT_NEAR((bounds.x1 + bounds.x2) / 2., p.x, kTolerance);
         EXPECT_NEAR((bounds.y1 + bounds.y2) / 2., p.y, kTolerance);
     }
@@ -74,8 +74,8 @@ TEST(PaintThroughTest, IdentityFitsInputToViewHeight)
 {
     for (double aspect : kAspects) {
         const RectD bounds = USDTexturePaintView::paintSpaceBounds(aspect);
-        const Point low = map(PaintThrough::Placement(), 2., aspect, 0., 0.);
-        const Point high = map(PaintThrough::Placement(), 2., aspect, 1., 1.);
+        const UvPoint low = map(PaintThrough::Placement(), 2., aspect, 0., 0.);
+        const UvPoint high = map(PaintThrough::Placement(), 2., aspect, 1., 1.);
         EXPECT_NEAR(bounds.y1, low.y, kTolerance);
         EXPECT_NEAR(bounds.y2, high.y, kTolerance);
         EXPECT_NEAR(2. * bounds.height(), high.x - low.x, kTolerance);
@@ -92,7 +92,7 @@ TEST(PaintThroughTest, RotateNinetyDegreesTurnsCornersCounterClockwise)
         PaintThrough::Placement placement;
         placement.rotateDegrees = 90.;
         // The bottom-right corner, (+h, -h/2) from the centre, turns to (+h/2, +w/2).
-        const Point p = map(placement, 2., aspect, 1., 0.);
+        const UvPoint p = map(placement, 2., aspect, 1., 0.);
         EXPECT_NEAR(cx + h / 2., p.x, kTolerance);
         EXPECT_NEAR(cy + h, p.y, kTolerance);
     }
@@ -108,7 +108,7 @@ TEST(PaintThroughTest, ScaleByTwoDoublesDistanceFromCentre)
         PaintThrough::Placement placement;
         placement.scale[0] = 2.;
         placement.scale[1] = 2.;
-        const Point p = map(placement, 1., aspect, 1., 1.);
+        const UvPoint p = map(placement, 1., aspect, 1., 1.);
         EXPECT_NEAR(cx + h, p.x, kTolerance);
         EXPECT_NEAR(cy + h, p.y, kTolerance);
     }
@@ -121,7 +121,7 @@ TEST(PaintThroughTest, TranslateIsInViewHeights)
         PaintThrough::Placement placement;
         placement.translate[0] = 0.25;
         placement.translate[1] = -0.5;
-        const Point p = map(placement, 1., aspect, 0.5, 0.5);
+        const UvPoint p = map(placement, 1., aspect, 0.5, 0.5);
         EXPECT_NEAR((bounds.x1 + bounds.x2) / 2. + 0.25 * bounds.height(), p.x, kTolerance);
         EXPECT_NEAR((bounds.y1 + bounds.y2) / 2. - 0.5 * bounds.height(), p.y, kTolerance);
     }
@@ -138,7 +138,7 @@ TEST(PaintThroughTest, RotatedAndScaledPlacementAgreesAcrossAspects)
     for (double aspect : kAspects) {
         const RectD bounds = USDTexturePaintView::paintSpaceBounds(aspect);
         const double h = bounds.height();
-        const Point p = map(placement, 1., aspect, 1., 0.);
+        const UvPoint p = map(placement, 1., aspect, 1., 0.);
         // Relative to the view's centre and in view heights, the corner lands at the same place:
         // (+h/2, -h/2) scaled by 2 and turned 90 degrees is (+h, +h), then moved.
         EXPECT_NEAR(1. + 0.1, (p.x - (bounds.x1 + bounds.x2) / 2.) / h, 1e-3);

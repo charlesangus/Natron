@@ -72,3 +72,9 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 ### 2026-12-01T11:54:32Z — change-request
 - refs: M561
 - Deferred from M561 - Live Session Personal Viewers review (PR #439, round 1): two personal viewers can be placed on the same spot when two users join within one round trip, because each client computes placement from its own view of the graph. Finding: Engine/LiveSession/SessionPersonalViewer.cpp:170 — Personal-viewer placement is computed independently from each client's snapshot. Two clients joining before either creation reaches the other both place their viewers beside the same right-most viewer; the host accepts both recorded positions, leaving overlapping personal viewers.. Fix options: the host rewrites accepted CreateNode positions for personal viewers, or the host creates clients' viewers (contradicts the M561 decision that clients find or create their own). Small follow-up under F5 - Live Sessions V1.
+
+### 2026-12-01T12:30:00Z — answer — M21 - Deep Tier-2 Nodes node list
+- refs: M21
+- from: natron-executor-4 (user answer, 2026-12-01)
+
+Answers the `# Open questions` item on M21 - Deep Tier-2 Nodes. The user chose all four candidates — DeepGrade (DeepCGrade-alike), position and normal mattes, DeepSlice, and the DeepHoldout variants — and added "full DeepC parity": the node list is the whole DeepC set, not a subset. Amend `PLAN/DESIGN/2026-09-05-deep-and-3d-native-extensions.md` with that list, then elaborate M21 (full DeepC parity is likely more than one milestone; split into further F23 - Deep Nodes members as needed, with a params→knob audit per ported node).

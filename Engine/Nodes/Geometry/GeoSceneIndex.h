@@ -74,6 +74,17 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * referenced prototype's instanceIndices. The instance prims themselves are not served. Overrides
  * of packed USD serve no geometry.
  *
+ * An instance draws as its level of detail asks: the viewportlod string of its packed primitive,
+ * else primvars:viewportlod or model:drawMode on its instance prim, else on its prototype root.
+ * full (or nothing) draws the prototype; points, box and centroid draw a stand-in prototype the
+ * instancer lists after its real ones, a sibling of prototype proto_<k> named proto_<k>_points,
+ * proto_<k>_box or proto_<k>_centroid. The points stand-in is a points prim of the prototype's
+ * points, the box stand-in the linear curves a bounds draw mode outlines the prototype's bounds
+ * with, and the centroid stand-in one point at the centre of those bounds. A hidden instance is in
+ * no prototype's instance indices. A stand-in is served while an instance uses it. Instancers
+ * inside a prototype only see levels of detail authored on prims, since their packed primitives
+ * belong to the prototype's detail.
+ *
  * The data is already flattened, since renderer plugins see it after UsdImaging's flattening:
  * xform carries the world matrix with resetXformStack, and visibility and purpose the inherited
  * values. Primvar values are the convert's own arrays, shared rather than copied. A prim's data
@@ -118,8 +129,9 @@ public:
      * mesh/topology or basisCurves/topology for the topology, extent, geomSubset, and xform,
      * visibility or purpose when the flattened value moved. An instancer is dirtied at
      * primvars/hydra:instance* for moved instances, instancerTopology/instanceIndices for new
-     * protoIndices and instancerTopology for a new prototype list; its prototypes, when built
-     * from the same details, send nothing. An identical detail sends nothing.
+     * protoIndices or levels of detail, and instancerTopology for a new prototype list, stand-ins
+     * included; its prototypes and stand-ins, when built from the same details, send nothing, and a
+     * stand-in of a changed prototype is dirtied whole. An identical detail sends nothing.
      **/
     void update(std::shared_ptr<GeoUsdConvert> next);
 

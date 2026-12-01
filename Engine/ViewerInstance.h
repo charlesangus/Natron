@@ -47,6 +47,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewerMarkers.h"
 #include "Serialization/SerializationFwd.h"
 
 // Script names of the Viewer node's knobs.
@@ -88,11 +89,6 @@
 #define kViewerParamRenderEverything "renderEverything"
 #define kViewerParamRefinementPaused "refinementPaused"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
-#define kViewerParamPointMarkers "pointMarkers"
-#define kViewerParamPointNumbers "pointNumbers"
-#define kViewerParamPrimitiveNumbers "primitiveNumbers"
-#define kViewerParamNormals "normals"
-#define kViewerParamNormalScale "normalScale"
 #define kViewerParamHighlightGroup "highlightGroup"
 
 NATRON_NAMESPACE_ENTER
@@ -756,6 +752,15 @@ public:
      * entry, as a project load keeps it.
      **/
     static void selectDisplayTransformEntry(const KnobChoicePtr& knob, const std::string& name);
+
+    // The geometry marker settings of every category, as the marker knobs hold them.
+    ViewerMarkerOptions getMarkerOptions() const;
+
+    // Sets the marker knobs that differ from @p options.
+    void setMarkerOptions(const ViewerMarkerOptions& options);
+
+    // The category the display bar and its options popup edit.
+    ViewerMarkerCategoryEnum getMarkerCategory() const;
 
     /**
      * @brief The processor for getResolvedDisplayTransform(), from the project's working space.

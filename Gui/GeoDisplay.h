@@ -28,11 +28,15 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include <QString>
+
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/ViewerMarkers.h"
 #include "Gui/SceneStageEditor.h"
 
 class QPainter;
@@ -40,23 +44,49 @@ class QPainter;
 NATRON_NAMESPACE_ENTER
 
 struct GeoDisplayOptions {
-    bool pointMarkers = false;
-    bool pointNumbers = false;
-    bool primitiveNumbers = false;
-    bool normals = false;
-    // The length, in scene units, a normal of length 1 is drawn at.
-    double normalScale = 0.1;
+    ViewerMarkerOptions markers;
     // A point group, else a primitive group, of that name is highlighted. Empty for none.
     std::string highlightGroup;
 
     bool operator==(const GeoDisplayOptions&) const = default;
 };
 
+// What a paint of the labels drew, for scripts to check.
+struct GeoLabelPaint {
+    struct Label {
+        std::string kind;
+        QString text;
+        double x = 0.;
+        double y = 0.;
+    };
+
+    int painted = 0;
+    // How many labels of each kind were painted.
+    std::map<std::string, int> kinds;
+    // The tallest label's line height, in logical pixels.
+    int height = 0;
+    // Filled only when set beforehand, as the labels of a dense view are many.
+    bool keepLabels = false;
+    std::vector<Label> labels;
+};
+
+// A guide prim of the display layer as last authored.
+struct GeoGuideSummary {
+    int count = 0;
+    float width = 0.f;
+    // Bumped each time the guide's points are authored again, and not when its width alone changes.
+    U64 version = 0;
+};
+
 /**
- * @brief What a 3D view shows of the geometry it views besides the geometry: point markers,
- * normals, a highlighted group and the bounds of packed USD primitives, as guide-purpose prims of
- * a layer of its own stacked over the payload, and point and primitive numbers painted over the
- * frame.
+ * @brief What a 3D view shows of the geometry it views besides the geometry: point and vertex
+ * markers, point and primitive normals, hulls, tinted back faces, a highlighted group and the
+ * bounds of packed USD primitives, as guide-purpose prims of a layer of its own stacked over the
+ * payload, and numbers, uvs and positions painted over the frame.
+ *
+ * Each element takes the marker settings of its category: Selected for the selected components,
+ * Displayed for the rest. When the two differ, a guide is split into a prim for each, so that each
+ * is drawn at its own size.
  *
  * The stage editing runs in the view's syncs; the options, labels and picks are for the main
  * thread.
@@ -85,16 +115,36 @@ public:
     bool showsGuidePurpose() const override;
 
     /**
-     * @brief Paints the point and primitive numbers turned on that land in view, over a widget of
-     * @p width by @p height logical pixels drawn with @p viewProjection, a row-major matrix taking
-     * a world-space row vector to clip space. At most a fixed number of labels per paint, from
-     * the parts of the geometry in view, and a bounded number of anchors looked at to find them;
-     * nothing hides a label behind geometry. Returns how many it painted.
+     * @brief Paints the labels turned on that land in view, over a widget of @p width by @p height
+     * logical pixels drawn with @p viewProjection, a row-major matrix taking a world-space row
+     * vector to clip space. At most a fixed number of labels per paint, of every kind together,
+     * from the parts of the geometry in view, and a bounded number of anchors looked at to find
+     * them; nothing hides a label behind geometry. Returns how many it painted.
+     *
+     * The view is also what markers shown near the pointer are measured in.
      **/
     int paintLabels(QPainter& painter,
                     const double viewProjection[16],
                     int width,
-                    int height) const;
+                    int height,
+                    GeoLabelPaint* paint = nullptr) const;
+
+    /**
+     * @brief The pointer's position over the view in logical pixels, or that it left the view.
+     * True if a marker shown near the pointer is on, so the view needs painting.
+     **/
+    bool setPointer(bool inside,
+                    double x,
+                    double y);
+
+    /**
+     * @brief Whether the guides shown near the pointer are owed a rebuild for the pointer or view
+     * the last paint saw, which the view's next sync makes.
+     **/
+    bool nearPointerEditOwed() const;
+
+    // The guide prims last authored, by prim name.
+    std::map<std::string, GeoGuideSummary> getGuideSummary() const;
 
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;

@@ -74,6 +74,7 @@ class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
 struct GeoDisplayOptions;
+struct GeoLabelPaint;
 class UndoHistory;
 class SceneTransformTarget;
 struct SceneTransformDrag;
@@ -1750,6 +1751,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
+    void leaveEvent(QEvent* e) override;
     bool event(QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
@@ -1957,6 +1959,14 @@ private:
     void paintStaleCue(QPainter& painter);
 
     void publishGeoBounds();
+
+    /**
+     * @brief For scripts: the guide prims of the geometry display as natronGeoGuides (name to
+     * count, width and points version), the labels painted of each kind as natronGeoLabelKinds,
+     * their line height as natronGeoLabelHeight and, while natronGeoPublishLabels is set, each
+     * label's kind, text and position as natronGeoLabelList.
+     **/
+    void publishGeoMarkers(const GeoLabelPaint& paint);
 
     // Publishes natronGeoPick for the selected prims and the geometry synced last.
     void publishGeoPick();

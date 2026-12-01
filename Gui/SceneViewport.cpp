@@ -11372,6 +11372,30 @@ SceneViewport::publishOutOfDate()
 }
 
 void
+SceneViewport::publishGeoMarkers(const GeoLabelPaint& paint)
+{
+    QVariantMap guides;
+    for (const auto& entry : _imp->geoDisplay->getGuideSummary()) {
+        guides.insert(QString::fromStdString(entry.first),
+                      QVariantList { entry.second.count, double(entry.second.width), QVariant::fromValue<qulonglong>(entry.second.version) });
+    }
+    setProperty("natronGeoGuides", guides);
+    QVariantMap kinds;
+    for (const auto& entry : paint.kinds) {
+        kinds.insert(QString::fromStdString(entry.first), entry.second);
+    }
+    setProperty("natronGeoLabelKinds", kinds);
+    setProperty("natronGeoLabelHeight", paint.height);
+    if (paint.keepLabels) {
+        QVariantList labels;
+        for (const GeoLabelPaint::Label& label : paint.labels) {
+            labels.push_back(QVariantList { QString::fromStdString(label.kind), label.text, label.x, label.y });
+        }
+        setProperty("natronGeoLabelList", labels);
+    }
+}
+
+void
 SceneViewport::publishGeoBounds()
 {
     // Off unless a script sets natronGeoPublishBounds: the points of the geometry on screen, once
@@ -14249,12 +14273,22 @@ SceneViewport::paintGL()
     {
         // For scripts: the numbers painted, the in-place refreshes of the viewed geometry with the
         // resyncs they caused, and the frame the geometry shown was evaluated at.
-        int labels = 0;
+        GeoLabelPaint labelPaint;
+        labelPaint.keepLabels = property("natronGeoPublishLabels").toBool();
         double viewProjection[16];
         if (_imp->error.isEmpty() && rendererError.isEmpty() && !isComposing() && _imp->renderer.hasScene() && _imp->renderer.getDrawnView(viewProjection, nullptr, nullptr)) {
-            labels = _imp->geoDisplay->paintLabels(painter, viewProjection, width(), height());
+            _imp->geoDisplay->paintLabels(painter, viewProjection, width(), height(), &labelPaint);
         }
-        setProperty("natronGeoLabels", labels);
+        // Guides shown near the pointer follow it, rebuilt by at most one stage edit a frame.
+        if (_imp->geoDisplay->nearPointerEditOwed()) {
+            {
+                std::lock_guard<std::mutex> lock(_imp->queueMutex);
+                _imp->pendingStageEdit = true;
+            }
+            _imp->queueChanged.notify_one();
+        }
+        setProperty("natronGeoLabels", labelPaint.painted);
+        publishGeoMarkers(labelPaint);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
         setProperty("natronGeoRefreshResyncs", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshResyncCount()));
         int geoFrame = 0;
@@ -14432,6 +14466,10 @@ void
 SceneViewport::mouseMoveEvent(QMouseEvent* e)
 {
     const QPoint pos = e->position().toPoint();
+
+    if (_imp->geoDisplay->setPointer(true, e->position().x(), e->position().y())) {
+        update();
+    }
 
     if (_imp->handle != SceneGizmo::kNoHandle) {
         _imp->dragModifiers = e->modifiers();
@@ -14863,6 +14901,15 @@ SceneViewport::highlightHandleAt(const QPoint& pos)
         _imp->renderer.setHighlightedTransformHandle(handle);
         update();
     }
+}
+
+void
+SceneViewport::leaveEvent(QEvent* e)
+{
+    if (_imp->geoDisplay->setPointer(false, 0., 0.)) {
+        update();
+    }
+    QOpenGLWidget::leaveEvent(e);
 }
 
 void

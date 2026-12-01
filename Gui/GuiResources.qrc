@@ -204,6 +204,7 @@
         <file>Resources/Icons/natron/filter.svg</file>
         <file>Resources/Icons/natron/gamma.svg</file>
         <file>Resources/Icons/natron/handle-transform.svg</file>
+        <file>Resources/Icons/natron/hulls.svg</file>
         <file>Resources/Icons/natron/in-point.svg</file>
         <file>Resources/Icons/natron/incr-next.svg</file>
         <file>Resources/Icons/natron/incr-prev.svg</file>
@@ -245,7 +246,10 @@
         <file>Resources/Icons/natron/play-reverse.svg</file>
         <file>Resources/Icons/natron/point-markers.svg</file>
         <file>Resources/Icons/natron/point-numbers.svg</file>
+        <file>Resources/Icons/natron/point-positions.svg</file>
+        <file>Resources/Icons/natron/point-uvs.svg</file>
         <file>Resources/Icons/natron/pressure.svg</file>
+        <file>Resources/Icons/natron/primitive-normals.svg</file>
         <file>Resources/Icons/natron/primitive-numbers.svg</file>
         <file>Resources/Icons/natron/purpose-default.svg</file>
         <file>Resources/Icons/natron/purpose-guide.svg</file>
@@ -265,11 +269,14 @@
         <file>Resources/Icons/natron/show-grid.svg</file>
         <file>Resources/Icons/natron/smooth-s.svg</file>
         <file>Resources/Icons/natron/snap.svg</file>
+        <file>Resources/Icons/natron/tint-backfaces.svg</file>
         <file>Resources/Icons/natron/track-all-keys.svg</file>
         <file>Resources/Icons/natron/track-current-key.svg</file>
         <file>Resources/Icons/natron/track-range.svg</file>
         <file>Resources/Icons/natron/transform-combined.svg</file>
         <file>Resources/Icons/natron/transform-space.svg</file>
+        <file>Resources/Icons/natron/vertex-markers.svg</file>
+        <file>Resources/Icons/natron/vertex-numbers.svg</file>
         <file>Resources/Icons/natron/view-orthographic.svg</file>
         <file>Resources/Icons/natron/view-perspective.svg</file>
         <file>Resources/Images/backdrop_icon.png</file>

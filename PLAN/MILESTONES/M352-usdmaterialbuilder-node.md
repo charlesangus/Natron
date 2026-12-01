@@ -34,7 +34,7 @@ Make `USDMaterialBuilder` author real materials. In the main graph it is one ord
 
 ## Phase 352.1: Authoring
 
-- [ ] M352.P1.T1 — Add the Output node
+- [x] M352.P1.T1 — Add the Output node
   - files: `Engine/Nodes/Scene/Shaders/ShaderOutput.{h,cpp}`, `Engine/Nodes/Scene/USDMaterialBuilder.{h,cpp}`, `Tests/Scene/ShaderOutput_Test.cpp`
   - approach: terminals per renderer from the manifest plus preview, one per builder and undeletable. Terminal inputs accept only their renderer's matching shader kind. Renderer settings knobs come from the manifest's material-level entries.
   - verify: gtest — surface terminals accept their renderer's surface shader and refuse the other renderer's and a map; a second Output is refused; a save and load round trip keeps terminals and connections.
@@ -88,3 +88,5 @@ Make `USDMaterialBuilder` author real materials. In the main graph it is one ord
 - 2026-11-05 — **Starter is the active renderer's main surface shader (user):** common looks start one step from done. Storm being active picks Cycles (cat-plan).
 - 2026-11-15 — **Builder presets replace the starter rule (user, during F26 - MaterialX Rendering's planning):** a plain builder starts with the Output only; Cycles Principled BSDF and MoonRay DwaBaseMaterial presets here, MaterialX ones in M446 - MaterialX Builder Nodes.
 - 2026-11-30 — **Promoted knobs author as material interface inputs (user, via M621 - Shader Constant Nodes Decision):** one value drives every renderer's network through UsdShade's interface-input connections, matching the Shader Parameter Node follow-up.
+- 2026-11-30 — **Builders are not pass-throughs (user):** P1.T1 found that every NodeGroup is treated as a pass-through (input redirection through GroupOutput, FINAL identity, dirty walks, hashing), so nothing downstream reached the builder's authored layer. Groups gain a virtual `isPassThrough()`, false for `NetworkBuilder`, consulted at every redirection site; the builder authors and hashes its own scene layer like any scene node. Rejected: the inner Output node authoring behind a hidden GroupOutput (a network node with a Scene output, Material Path inside).
+- 2026-11-30 — P1.T1 departures: no preview terminal and no material-level renderer settings knobs (neither manifest has entries for them); Cycles surface and volume terminals are both "closure", so a BSDF can still go on volume.

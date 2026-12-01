@@ -26,7 +26,7 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
 
 ## Phase 516.1: Groups
 
-- [ ] M516.P1.T1 — Collapse port groups on the node
+- [x] M516.P1.T1 — Collapse port groups on the node
   - files: `Gui/PortNodeGui.cpp`, `Gui/PortListLayout.cpp`, `Engine/Nodes/Network/NetworkNode.{h,cpp}`, `Tests/gui/port_graph_groups.py`
   - approach: build group rows from the descriptors' pages, holding each page's visible ports. A collapsed row shrinks the node, and `PortListLayout` returns the row's position as the anchor of each port under it, so pipes land there. Expanded state is a hidden knob on the node, saved with it and undoable.
   - verify: an Xvfb script collapses a group holding a connected port, asserts the pipe end sits on the row, saves, reloads and asserts it is still collapsed and connected; undo expands it; a screenshot goes to the user.
@@ -34,7 +34,7 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
 
 ## Phase 516.2: Folding
 
-- [ ] M516.P2.T1 — Add the three fold states
+- [x] M516.P2.T1 — Add the three fold states
   - files: `Gui/PortNodeGui.cpp`, `Gui/PortListLayout.cpp`, `Engine/Nodes/Network/NetworkNode.{h,cpp}`, `Tests/gui/port_graph_fold.py`
   - approach: a fold state per node (all promoted, connected only, header only) in a hidden saved knob, cycled from a header button and the node's context menu, undoable. Set the default at creation: connected only above 20 ports, otherwise all promoted. In header only, pipes land on the header's sides.
   - verify: an Xvfb script creates `DwaBaseMaterial` (connected only by default) and a small Cycles node (all promoted), cycles a fold state, saves and reloads, and asserts the states and that every connection is still drawn; screenshots go to the user, one file each.
@@ -46,7 +46,7 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
   - verify: an Xvfb script hides an unconnected port, saves, reloads, asserts it is hidden, shows it again; trying to hide a connected port leaves it shown and sets the status-bar message.
   - size: M
 
-- [ ] M516.P2.T3 — Reveal compatible ports while dragging
+- [x] M516.P2.T3 — Reveal compatible ports while dragging
   - files: `Gui/PortNodeGui.cpp`, `Gui/NodeGraph10.cpp`, `Tests/gui/port_graph_reveal.py`
   - approach: while a pipe is dragged, a node under the cursor that is folded, collapsed or hiding ports temporarily lists its compatible ports, using `PortTypes`' check, and restores its look when the drag leaves or ends.
   - verify: an Xvfb script drags a closure output over a header-only `DwaBaseMaterial`, asserts its compatible ports appear, drops on one, and asserts the connection and that the node returns to header only; a screenshot goes to the user.
@@ -71,3 +71,4 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
 ## Decisions
 
 - 2026-11-22 — **Split out of M351 - Shader Graph Presentation (user, via M349 - Shader Node Spike):** groups, folding and search-to-connect come after the port-node presentation; default fold and look as the user approved on 2026-11-22. Kept in F2 - Native Shader Networks (user).
+- 2026-11-30 (PM) — P2.T2 reuses M351's Show/Hide Port as the hidden set; no second set. Fold test uses DwaMixMaterial for the connected-only default (DwaBaseMaterial has 19 ports, under the >20 rule). Rows follow knob page order, so Principled BSDF draws coat before sheen.

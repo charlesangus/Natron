@@ -2443,6 +2443,14 @@ public:
     void setLayerKnobInput(const KnobIPtr& knob, int inputNb);
 
     /**
+     * @brief Makes an already-declared input-bound layer/channel knob list layer after its
+     * input's layers, unless the input already has a layer of that ID: a layer the effect can
+     * read that the stream does not present as one, such as a deep stream's depths. No-op on a
+     * knob never declared.
+     **/
+    void addLayerKnobExtraLayer(const KnobIPtr& knob, const ImageLayerDesc& layer);
+
+    /**
      * @brief Marks an already-declared layer/channel knob as following a container node's
      * layer selection (as retargetLayerKnob() does for the layer knob), so
      * getReferencedLayerIDs() does not count it as a separate reference to the registry.

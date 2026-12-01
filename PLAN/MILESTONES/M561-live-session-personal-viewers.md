@@ -92,7 +92,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: compiled at P2.T4; covered by P2.T3, where the host's pane stays on Viewer1 when alice joins.
   - size: M
 
-- [ ] M561.P2.T2 — Show the personal viewer in the default viewer pane
+- [x] M561.P2.T2 — Show the personal viewer in the default viewer pane
   - files: `Gui/GuiAppInstance.h`, `Gui/GuiAppInstance.cpp`, `Gui/Gui.h`, `Gui/Gui05.cpp`
   - approach: on `liveSessionPersonalViewerChanged`, find the node's `ViewerTab` and make it current in its pane (the anchor pane unless the user moved it). Then call `Gui::setActiveViewer`. Follow is left untouched.
   - verify: compiled at P2.T4; covered by P2.T3.

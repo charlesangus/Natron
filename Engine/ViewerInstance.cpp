@@ -4338,7 +4338,10 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
+    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash);
+    *scene = ScenePayload().withGeometry(layer);
+
+    return true;
 } // ViewerInstance::evaluateGeometryInput
 
 bool
@@ -7367,7 +7370,7 @@ ViewerInstance::getShownGeometry(int textureIndex,
     std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
     const std::shared_ptr<GeoViewerLayer>& layer = _imp->geometryLayers[textureIndex];
     int served = 0;
-    if (!layer || !GeoViewerLayer::getServedFrame(layer->getIdentifier(), &served)) {
+    if (!layer || !layer->getServedFrame(&served)) {
         return false;
     }
     NodeWPtr source;

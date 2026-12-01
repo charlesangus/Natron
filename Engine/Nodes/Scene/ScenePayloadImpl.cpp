@@ -88,12 +88,14 @@ appendSceneDrawRules(const SceneDrawRules& rules,
 ScenePayload::ScenePayload()
     : _imp()
     , _drawRules()
+    , _geometry()
 {
 }
 
 ScenePayload::ScenePayload(const std::shared_ptr<const ScenePayloadImpl>& imp)
     : _imp(imp)
     , _drawRules()
+    , _geometry()
 {
 }
 
@@ -104,7 +106,7 @@ ScenePayload::~ScenePayload()
 bool
 ScenePayload::isEmpty() const
 {
-    return !_imp;
+    return !_imp && !_geometry;
 }
 
 std::size_t
@@ -130,6 +132,9 @@ ScenePayload::getMetadata() const
 bool
 ScenePayload::isSameStack(const ScenePayload& other) const
 {
+    if (_geometry != other._geometry) {
+        return false;
+    }
     const ScenePayloadImpl* a = _imp.get();
     const ScenePayloadImpl* b = other._imp.get();
 
@@ -159,9 +164,20 @@ ScenePayload::withDrawRules(const SceneDrawRules& rules) const
 {
     ScenePayload payload(_imp);
 
+    payload._geometry = _geometry;
     if (!rules.empty()) {
         payload._drawRules = std::make_shared<const SceneDrawRules>(rules);
     }
+
+    return payload;
+}
+
+ScenePayload
+ScenePayload::withGeometry(const std::shared_ptr<GeoViewerLayer>& geometry) const
+{
+    ScenePayload payload(*this);
+
+    payload._geometry = geometry;
 
     return payload;
 }

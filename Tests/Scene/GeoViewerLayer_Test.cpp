@@ -179,13 +179,13 @@ TEST(GeoViewerLayer, ServesOneStackWhateverTheDetail)
     GeoViewerLayer viewer("viewer-test-stack");
     ScenePayload first, second;
     std::string error;
-    ASSERT_TRUE(viewer.serve(makeDetail(0.), &first, &error)) << error;
-    ASSERT_TRUE(viewer.serve(makeDetail(1.), &second, &error)) << error;
+    viewer.serve(makeDetail(0.));
+    ASSERT_TRUE(viewer.openLayer(&first, &error)) << error;
+    viewer.serve(makeDetail(1.));
+    ASSERT_TRUE(viewer.openLayer(&second, &error)) << error;
 
-    const std::vector<std::string> layers = GeoViewerLayer::findLayers(first);
-    ASSERT_EQ(layers.size(), 1u);
-    EXPECT_EQ(layers[0], viewer.getIdentifier());
-    EXPECT_EQ(GeoViewerLayer::findLayers(second), layers);
+    ASSERT_EQ(first.getNumLayers(), 1u);
+    EXPECT_TRUE(first.isSameStack(second));
     EXPECT_TRUE(GeoLayers::isConsumerLayer(viewer.getIdentifier()));
 
     SceneStage stage;
@@ -193,12 +193,33 @@ TEST(GeoViewerLayer, ServesOneStackWhateverTheDetail)
     EXPECT_FALSE(stage.sync(second));
 }
 
+TEST(GeoViewerLayer, PayloadCarriesTheGeometryInsteadOfLayers)
+{
+    const std::shared_ptr<GeoViewerLayer> viewer = std::make_shared<GeoViewerLayer>("viewer-test-payload");
+    viewer->serve(makeDetail(0.));
+    const ScenePayload payload = ScenePayload().withGeometry(viewer);
+
+    EXPECT_FALSE(payload.isEmpty());
+    EXPECT_EQ(payload.getNumLayers(), 0u);
+    EXPECT_TRUE(payload.getGeometry() == viewer);
+    EXPECT_TRUE(payload.isSameStack(ScenePayload().withGeometry(viewer)));
+    EXPECT_FALSE(payload.isSameStack(ScenePayload()));
+    EXPECT_TRUE(viewer->layerConvert() == nullptr);
+
+    viewer->closeLayer();
+    bool edited = true;
+    std::string error;
+    ASSERT_TRUE(viewer->refreshLayer(&edited, &error)) << error;
+    EXPECT_FALSE(edited);
+}
+
 TEST(GeoViewerLayer, InPlaceRefreshChangesOnlyPointsWithoutResync)
 {
     GeoViewerLayer viewer("viewer-test-refresh");
     ScenePayload payload;
     std::string error;
-    ASSERT_TRUE(viewer.serve(makeDetail(0.), &payload, &error)) << error;
+    viewer.serve(makeDetail(0.));
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
     SceneStage stage;
     stage.sync(payload);
     const UsdStageRefPtr& usd = stage.getStage();
@@ -206,10 +227,11 @@ TEST(GeoViewerLayer, InPlaceRefreshChangesOnlyPointsWithoutResync)
     ASSERT_EQ(meshPoints(usd, "/geo/b").size(), 4u);
 
     NoticeLog log(usd);
-    ASSERT_TRUE(viewer.serve(makeDetail(2.), &payload, &error)) << error;
+    viewer.serve(makeDetail(2.));
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
     EXPECT_FALSE(stage.sync(payload));
     bool edited = false;
-    ASSERT_TRUE(GeoViewerLayer::refreshLayers(payload, &edited, &error)) << error;
+    ASSERT_TRUE(viewer.refreshLayer(&edited, &error)) << error;
 
     EXPECT_TRUE(edited);
     EXPECT_TRUE(log.resynced.empty());
@@ -223,7 +245,7 @@ TEST(GeoViewerLayer, InPlaceRefreshChangesOnlyPointsWithoutResync)
 
     // Serving the detail the layer already holds edits nothing.
     log.infoOnly.clear();
-    ASSERT_TRUE(GeoViewerLayer::refreshLayers(payload, &edited, &error)) << error;
+    ASSERT_TRUE(viewer.refreshLayer(&edited, &error)) << error;
     EXPECT_FALSE(edited);
     EXPECT_TRUE(log.infoOnly.empty());
 }
@@ -233,7 +255,8 @@ TEST(GeoViewerLayer, TimeVaryingUpstreamUpdatesTheCopyEachFrame)
     GeoViewerLayer viewer("viewer-test-frames");
     ScenePayload payload;
     std::string error;
-    ASSERT_TRUE(viewer.serve(makeDetail(0.), &payload, &error)) << error;
+    viewer.serve(makeDetail(0.));
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
     SceneStage stage;
     stage.sync(payload);
     const UsdStageRefPtr& usd = stage.getStage();
@@ -245,10 +268,11 @@ TEST(GeoViewerLayer, TimeVaryingUpstreamUpdatesTheCopyEachFrame)
     NoticeLog log(usd);
     for (int frame = 1; frame <= 5; ++frame) {
         // The upstream evaluated at this frame.
-        ASSERT_TRUE(viewer.serve(makeDetail(double(frame)), &payload, &error)) << error;
+        viewer.serve(makeDetail(double(frame)));
+        ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
         EXPECT_FALSE(stage.sync(payload)) << "frame " << frame;
         bool edited = false;
-        ASSERT_TRUE(GeoViewerLayer::refreshLayers(payload, &edited, &error)) << error;
+        ASSERT_TRUE(viewer.refreshLayer(&edited, &error)) << error;
         EXPECT_TRUE(edited) << "frame " << frame;
         EXPECT_EQ(meshPoints(usd, "/geo/a")[0], GfVec3f(0.f, 0.f, float(frame))) << "frame " << frame;
         EXPECT_EQ(get_pointer(SdfLayer::Find(identifier)), get_pointer(layer));
@@ -259,15 +283,15 @@ TEST(GeoViewerLayer, TimeVaryingUpstreamUpdatesTheCopyEachFrame)
 TEST(GeoViewerLayer, PlayedFramesWaitForTheTimeline)
 {
     GeoViewerLayer viewer("viewer-test-held");
-    const std::string identifier = viewer.getIdentifier();
     const GeoDetailConstPtr first = makeDetail(1.), second = makeDetail(2.), third = makeDetail(3.);
     ScenePayload payload;
     std::string error;
-    ASSERT_TRUE(viewer.serveFrame(first, 1, false, &payload, &error)) << error;
-    // The layer opens on the first detail served, before any frame is shown.
+    viewer.serveFrame(first, 1, false);
+    // The first detail held is served at once, before any frame is shown.
     EXPECT_EQ(viewer.getDetail(), first);
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
     int frame = 0;
-    EXPECT_FALSE(GeoViewerLayer::getServedFrame(identifier, &frame));
+    EXPECT_FALSE(viewer.getServedFrame(&frame));
     EXPECT_TRUE(viewer.showFrame(1));
     EXPECT_FALSE(viewer.showFrame(1));
 
@@ -277,40 +301,55 @@ TEST(GeoViewerLayer, PlayedFramesWaitForTheTimeline)
     NoticeLog log(usd);
 
     // Playback evaluates frames ahead: they change nothing until the timeline reaches them.
-    ASSERT_TRUE(viewer.serveFrame(second, 2, true, &payload, &error)) << error;
-    ASSERT_TRUE(viewer.serveFrame(third, 3, true, &payload, &error)) << error;
+    viewer.serveFrame(second, 2, true);
+    viewer.serveFrame(third, 3, true);
     EXPECT_EQ(viewer.getDetail(), first);
     EXPECT_FALSE(viewer.showFrame(4));
     EXPECT_TRUE(viewer.showFrame(2));
     EXPECT_EQ(viewer.getDetail(), second);
     bool edited = false;
-    ASSERT_TRUE(GeoViewerLayer::refreshLayers(payload, &edited, &error)) << error;
+    ASSERT_TRUE(viewer.refreshLayer(&edited, &error)) << error;
     EXPECT_TRUE(edited);
     EXPECT_EQ(meshPoints(usd, "/geo/a")[0], GfVec3f(0.f, 0.f, 2.f));
-    ASSERT_TRUE(GeoViewerLayer::getServedFrame(identifier, &frame));
+    ASSERT_TRUE(viewer.getServedFrame(&frame));
     EXPECT_EQ(frame, 2);
     EXPECT_TRUE(log.resynced.empty());
 
     // An evaluation outside playback drops the frames held before it.
-    ASSERT_TRUE(viewer.serveFrame(first, 5, false, &payload, &error)) << error;
+    viewer.serveFrame(first, 5, false);
     EXPECT_FALSE(viewer.showFrame(3));
     EXPECT_TRUE(viewer.showFrame(5));
     EXPECT_EQ(viewer.getDetail(), first);
+}
+
+TEST(GeoViewerLayer, ReadingTheDetailReportsItsFrame)
+{
+    GeoViewerLayer viewer("viewer-test-read");
+    const GeoDetailConstPtr first = makeDetail(1.), second = makeDetail(2.);
+    viewer.serveFrame(first, 1, false);
+    int frame = 0;
+    EXPECT_EQ(viewer.readDetail(), first);
+    EXPECT_FALSE(viewer.getServedFrame(&frame));
+
+    viewer.serveFrame(second, 2, true);
+    EXPECT_TRUE(viewer.showFrame(2));
+    EXPECT_FALSE(viewer.getServedFrame(&frame));
+    EXPECT_EQ(viewer.readDetail(), second);
+    ASSERT_TRUE(viewer.getServedFrame(&frame));
+    EXPECT_EQ(frame, 2);
 }
 
 TEST(GeoViewerLayer, LoopedPlaybackKeepsTheFramesPastTheWrap)
 {
     GeoViewerLayer viewer("viewer-test-wrap");
     const GeoDetailConstPtr d58 = makeDetail(58.), d59 = makeDetail(59.), d60 = makeDetail(60.), d1 = makeDetail(1.), d2 = makeDetail(2.);
-    ScenePayload payload;
-    std::string error;
-    ASSERT_TRUE(viewer.serveFrame(d58, 58, false, &payload, &error)) << error;
+    viewer.serveFrame(d58, 58, false);
     EXPECT_TRUE(viewer.showFrame(58));
-    ASSERT_TRUE(viewer.serveFrame(d59, 59, true, &payload, &error)) << error;
-    ASSERT_TRUE(viewer.serveFrame(d60, 60, true, &payload, &error)) << error;
-    ASSERT_TRUE(viewer.serveFrame(d1, 1, true, &payload, &error)) << error;
+    viewer.serveFrame(d59, 59, true);
+    viewer.serveFrame(d60, 60, true);
+    viewer.serveFrame(d1, 1, true);
     EXPECT_TRUE(viewer.showFrame(59));
-    ASSERT_TRUE(viewer.serveFrame(d2, 2, true, &payload, &error)) << error;
+    viewer.serveFrame(d2, 2, true);
     EXPECT_TRUE(viewer.showFrame(60));
     EXPECT_EQ(viewer.getDetail(), d60);
     EXPECT_TRUE(viewer.showFrame(1));
@@ -319,8 +358,8 @@ TEST(GeoViewerLayer, LoopedPlaybackKeepsTheFramesPastTheWrap)
     EXPECT_EQ(viewer.getDetail(), d2);
 
     // A frame passed before the wrap is let go of all the same.
-    ASSERT_TRUE(viewer.serveFrame(d58, 3, true, &payload, &error)) << error;
-    ASSERT_TRUE(viewer.serveFrame(d59, 4, true, &payload, &error)) << error;
+    viewer.serveFrame(d58, 3, true);
+    viewer.serveFrame(d59, 4, true);
     EXPECT_TRUE(viewer.showFrame(4));
     EXPECT_FALSE(viewer.showFrame(3));
 }
@@ -330,8 +369,9 @@ TEST(GeoViewerLayer, PicksMapPrimsToPrimitiveNumbers)
     GeoViewerLayer viewer("viewer-test-pick");
     ScenePayload payload;
     std::string error;
-    ASSERT_TRUE(viewer.serve(makeDetail(0.), &payload, &error)) << error;
-    const std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(viewer.getIdentifier());
+    viewer.serve(makeDetail(0.));
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
+    const std::shared_ptr<const GeoUsdConvert> convert = viewer.layerConvert();
     ASSERT_TRUE(convert != nullptr);
 
     GeoViewerLayer::Pick pick;

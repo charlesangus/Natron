@@ -40,6 +40,7 @@
 
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -576,17 +577,22 @@ struct GeoDisplay::Implementation {
     U64 componentVersion = 0;
     // The points the selected point guide was last authored with, in its order.
     std::vector<GeoIndex> selectedPoints;
+    GeoSceneIndex* sceneIndex = nullptr;
 
     std::atomic<bool> staged { false };
+    std::atomic<bool> layerStaged { false };
     std::atomic<U64> refreshes { 0 };
     std::atomic<U64> refreshResyncs { 0 };
     std::atomic<int> refreshFrame { 0 };
     std::atomic<bool> hasRefreshFrame { false };
+    std::atomic<long long> shownPoints { -1 };
 
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
     // equal to one of them is that detail.
     SdfLayerRefPtr guideLayer;
-    ScenePayload stagedSource;
+    std::shared_ptr<GeoViewerLayer> stagedGeometry;
+    // The scene index stagedPayload() left the geometry to, null when it stacked its layer.
+    GeoSceneIndex* stagedIndex = nullptr;
     bool authored = false;
     std::vector<const GeoDetail*> authoredDetails;
     GeoDisplayOptions authoredOptions;
@@ -596,6 +602,19 @@ struct GeoDisplay::Implementation {
     bool widthsValid = false;
     float markerWidth = 0.f;
     float lineWidth = 0.f;
+
+    GeoSceneIndex* targetIndex() const
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return sceneIndex;
+    }
+
+    // Whether the staged geometry is served from @p index, the scene index in force now.
+    bool servesFromIndex(GeoSceneIndex* index) const
+    {
+        return stagedGeometry && index && (index == stagedIndex);
+    }
 };
 
 GeoDisplay::GeoDisplay()
@@ -628,11 +647,18 @@ GeoDisplay::getOptions() const
 }
 
 ScenePayload
-GeoDisplay::stagedPayload(const ScenePayload& payload)
+GeoDisplay::stagedPayload(const ScenePayload& payload,
+                          std::string* error)
 {
-    if (GeoViewerLayer::findLayers(payload).empty()) {
+    const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
+    if (_imp->stagedGeometry && (_imp->stagedGeometry != geometry)) {
+        _imp->stagedGeometry->closeLayer();
+    }
+    if (!geometry) {
+        _imp->stagedGeometry.reset();
+        _imp->stagedIndex = nullptr;
+        _imp->layerStaged = false;
         if (_imp->staged.exchange(false)) {
-            _imp->stagedSource = ScenePayload();
             _imp->authored = false;
             _imp->authoredDetails.clear();
             _imp->widthsValid = false;
@@ -645,23 +671,47 @@ GeoDisplay::stagedPayload(const ScenePayload& payload)
 
         return payload;
     }
+    GeoSceneIndex* const index = _imp->targetIndex();
+    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>());
+    ScenePayload geometryLayer;
+    if (index) {
+        geometry->closeLayer();
+    } else if (!geometry->openLayer(&geometryLayer, error)) {
+        geometryLayer = ScenePayload();
+        if (error && error->empty()) {
+            *error = "The viewer could not open its geometry layer.";
+        }
+    }
+    for (const SceneLayerEntry& entry : SceneOps::getLayers(geometryLayer)) {
+        base = SceneOps::appendEntry(base, entry);
+    }
+    _imp->stagedGeometry = geometry;
+    _imp->stagedIndex = index;
+    _imp->layerStaged = !geometryLayer.isEmpty();
     if (!_imp->guideLayer) {
         _imp->guideLayer = SdfLayer::CreateAnonymous("natron-geometry-display");
     }
-    _imp->stagedSource = payload;
     _imp->staged = true;
 
-    return SceneOps::appendLayer(payload, _imp->guideLayer, kGuideLayerHash);
+    return SceneOps::appendLayer(base, _imp->guideLayer, kGuideLayerHash).withDrawRules(payload.getDrawRules());
+}
+
+void
+GeoDisplay::setGeometrySceneIndex(GeoSceneIndex* sceneIndex)
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    _imp->sceneIndex = sceneIndex;
 }
 
 namespace {
 
-// The detail the viewer geometry layer @p identifier would be refreshed to, and whether it differs
-// from the one its conversion holds, as GeoLayers::refresh() tells them apart.
+// Whether the open layer of @p geometry holds another detail than the one it would be refreshed
+// to, as GeoLayers::refresh() tells them apart.
 bool
-layerRefreshOwed(const std::string& identifier)
+layerRefreshOwed(const GeoViewerLayer& geometry)
 {
-    const std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(identifier);
+    const std::string& identifier = geometry.getIdentifier();
+    const std::shared_ptr<const GeoUsdConvert> convert = geometry.layerConvert();
     std::string layerPath;
     SdfLayer::FileFormatArguments args;
     std::string consumer;
@@ -689,7 +739,13 @@ layerRefreshOwed(const std::string& identifier)
 bool
 GeoDisplay::hasPendingEdits() const
 {
-    if (!_imp->staged || !_imp->guideLayer) {
+    GeoSceneIndex* const index = _imp->targetIndex();
+    const bool fromIndex = _imp->servesFromIndex(index);
+    if (index && !fromIndex && index->convert()) {
+        return true;
+    }
+    // A renderer switched since the staging restages the geometry at the sync it asks for.
+    if (!_imp->staged || !_imp->guideLayer || (index != _imp->stagedIndex)) {
         return false;
     }
     if (!_imp->authored) {
@@ -701,22 +757,23 @@ GeoDisplay::hasPendingEdits() const
             return true;
         }
     }
-    const std::vector<std::string> identifiers = GeoViewerLayer::findLayers(_imp->stagedSource);
-    std::size_t detail = 0;
-    for (const std::string& identifier : identifiers) {
-        if (layerRefreshOwed(identifier)) {
+    std::shared_ptr<const GeoUsdConvert> convert;
+    if (fromIndex) {
+        convert = index->convert();
+        if (!convert || (convert->detail() != _imp->stagedGeometry->getDetail())) {
             return true;
         }
-        const std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(identifier);
-        if (convert->detail()) {
-            if ((detail >= _imp->authoredDetails.size()) || (_imp->authoredDetails[detail] != convert->detail().get())) {
-                return true;
-            }
-            ++detail;
+    } else {
+        if (layerRefreshOwed(*_imp->stagedGeometry)) {
+            return true;
         }
+        convert = _imp->stagedGeometry->layerConvert();
+    }
+    if (convert && convert->detail()) {
+        return (_imp->authoredDetails.size() != 1) || (_imp->authoredDetails.front() != convert->detail().get());
     }
 
-    return detail != _imp->authoredDetails.size();
+    return !_imp->authoredDetails.empty();
 }
 
 bool
@@ -726,37 +783,61 @@ GeoDisplay::editStage(SceneStage& stage,
     if (renderChanged) {
         *renderChanged = false;
     }
-    if (!_imp->staged || !_imp->guideLayer) {
-        return false;
-    }
+    GeoSceneIndex* const index = _imp->targetIndex();
+    const bool fromIndex = _imp->servesFromIndex(index);
     bool edited = false;
-    {
+    if (index && !fromIndex && index->convert()) {
+        index->update(nullptr);
+        edited = true;
+    }
+    if (!_imp->staged || !_imp->guideLayer) {
+        if (renderChanged) {
+            *renderChanged = edited;
+        }
+
+        return edited;
+    }
+    std::shared_ptr<const GeoUsdConvert> convert;
+    if (fromIndex) {
+        const GeoDetailConstPtr detail = _imp->stagedGeometry->readDetail();
+        const std::shared_ptr<const GeoUsdConvert> served = index->convert();
+        if (!served || (served->detail() != detail)) {
+            index->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()));
+            edited = true;
+            // Showing the geometry at all is not an edit of it in place.
+            if (served) {
+                ++_imp->refreshes;
+            }
+        }
+        convert = index->convert();
+    } else if (index == _imp->stagedIndex) {
         ResyncCounter counter(stage.getStage());
+        bool layerEdited = false;
         std::string error;
-        GeoViewerLayer::refreshLayers(_imp->stagedSource, &edited, &error);
-        if (edited) {
+        _imp->stagedGeometry->refreshLayer(&layerEdited, &error);
+        if (layerEdited) {
+            edited = true;
             ++_imp->refreshes;
             _imp->refreshResyncs += counter.resyncs;
         }
+        convert = _imp->stagedGeometry->layerConvert();
     }
     if (renderChanged) {
         *renderChanged = edited;
     }
-    const std::vector<std::string> identifiers = GeoViewerLayer::findLayers(_imp->stagedSource);
     int frame = 0;
-    if (!identifiers.empty() && GeoViewerLayer::getServedFrame(identifiers.front(), &frame)) {
+    if (_imp->stagedGeometry->getServedFrame(&frame)) {
         _imp->refreshFrame = frame;
         _imp->hasRefreshFrame = true;
     }
 
+    _imp->shownPoints = (convert && convert->detail()) ? (long long)convert->detail()->pointCount() : -1LL;
+
     std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
     std::vector<const GeoDetail*> details;
-    for (const std::string& identifier : identifiers) {
-        std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(identifier);
-        if (convert && convert->detail()) {
-            details.push_back(convert->detail().get());
-            converts.push_back(convert);
-        }
+    if (convert && convert->detail()) {
+        details.push_back(convert->detail().get());
+        converts.push_back(convert);
     }
     GeoDisplayOptions options;
     GeoComponentEnum componentMode;
@@ -942,6 +1023,12 @@ GeoDisplay::showsGuidePurpose() const
     return _imp->staged;
 }
 
+bool
+GeoDisplay::stagesGeometryLayer() const
+{
+    return _imp->layerStaged;
+}
+
 U64
 GeoDisplay::getRefreshCount() const
 {
@@ -952,6 +1039,12 @@ U64
 GeoDisplay::getRefreshResyncCount() const
 {
     return _imp->refreshResyncs;
+}
+
+long long
+GeoDisplay::getShownPointCount() const
+{
+    return _imp->shownPoints;
 }
 
 bool

@@ -93,6 +93,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -887,6 +888,8 @@ struct SceneViewportRenderer::Implementation {
 
     mutable std::mutex stageEditorMutex;
     std::shared_ptr<SceneStageEditor> stageEditor;
+    // The Storm engine merges it in at the root, where the stage's prims are.
+    const GeoSceneIndexRefPtr geoSceneIndex = GeoSceneIndex::New();
     // Held through each sync and stage edit: the editor's staging state is the syncing thread's,
     // and stagedPayload() runs before the viewer lock.
     std::mutex syncMutex;
@@ -902,6 +905,22 @@ struct SceneViewportRenderer::Implementation {
         std::lock_guard<std::mutex> lock(stageEditorMutex);
 
         return stageEditor;
+    }
+
+    /**
+     * @brief Hands the editor the scene index to serve native geometry from while Storm renders.
+     * The other delegates render on engines of their own, which compose it as a layer instead, so
+     * the index is emptied for the Storm engine kept meanwhile. Needs stageMutex, exclusive.
+     **/
+    void targetGeometry()
+    {
+        const bool storm = RenderDelegates::isStorm(rendererId);
+        if (!storm) {
+            geoSceneIndex->update(nullptr);
+        }
+        if (const std::shared_ptr<SceneStageEditor> editor = getStageEditor()) {
+            editor->setGeometrySceneIndex(storm ? get_pointer(geoSceneIndex) : nullptr);
+        }
     }
 
     void noteDrawnView(const GfFrustum& frustum,
@@ -1852,6 +1871,7 @@ struct SceneViewportRenderer::Implementation {
         }
         setRendererErrorCopy(std::string());
         setRefineErrorCopy(std::string());
+        targetGeometry();
         uploadedFrame.reset();
         // A return to Storm renders afresh rather than showing the image from before the switch.
         backgroundFrame.imageKept = false;
@@ -2533,6 +2553,7 @@ struct SceneViewportRenderer::Implementation {
             LiveTextureSceneIndex::registerSceneIndices();
             {
                 TfErrorMark mark;
+                const GeoSceneIndex::Arming arming(RenderDelegates::isStorm(rendererId) ? geoSceneIndex : GeoSceneIndexRefPtr());
                 const SceneDrawFilter::EngineScope scope;
                 engine.reset(new SelectionEngine(parameters));
                 filterInstanceId = scope.getInstanceId();
@@ -5544,7 +5565,16 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
     const std::lock_guard<std::mutex> syncLock(_imp->syncMutex);
     // The stage composes what the editor stacks over the payload, so that is what it is synced to.
     const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
-    const ScenePayload staged = editor ? editor->stagedPayload(payload) : payload;
+    std::string stagedError;
+    const ScenePayload staged = editor ? editor->stagedPayload(payload, &stagedError) : payload;
+    if (!stagedError.empty()) {
+        _imp->shown = false;
+        if (error) {
+            *error = stagedError;
+        }
+
+        return false;
+    }
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
     bool restart = false;
@@ -8691,6 +8721,18 @@ SceneViewportRenderer::getRendererId() const
     return _imp->rendererChoice;
 }
 
+void
+SceneViewportRenderer::getGeometryNoticeCounts(U64* removed,
+                                               U64* added) const
+{
+    if (removed) {
+        *removed = _imp->geoSceneIndex->removedNoticeCount();
+    }
+    if (added) {
+        *added = _imp->geoSceneIndex->addedNoticeCount();
+    }
+}
+
 std::string
 SceneViewportRenderer::getActiveRendererId() const
 {
@@ -8844,8 +8886,17 @@ SceneViewportRenderer::getHandoffError() const
 void
 SceneViewportRenderer::setStageEditor(const std::shared_ptr<SceneStageEditor>& editor)
 {
-    std::lock_guard<std::mutex> lock(_imp->stageEditorMutex);
-    _imp->stageEditor = editor;
+    const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
+    std::shared_ptr<SceneStageEditor> previous;
+    {
+        std::lock_guard<std::mutex> editorLock(_imp->stageEditorMutex);
+        previous = _imp->stageEditor;
+        _imp->stageEditor = editor;
+    }
+    if (previous && (previous != editor)) {
+        previous->setGeometrySceneIndex(nullptr);
+    }
+    _imp->targetGeometry();
 }
 
 bool
@@ -10423,6 +10474,8 @@ struct SceneViewport::Implementation {
     U64 paintHeldUntilSerial = 0;
     QString requestedError;
     ScenePayload requestedPayload;
+    // Main thread: whether the payload's native geometry was last synced for Storm to draw.
+    bool geometrySyncedForStorm = true;
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
     GeoComponentEnum geoPickMode = eGeoComponentObjects;
@@ -12152,6 +12205,7 @@ SceneViewport::serviceOwedEngineWork()
         }
         const QString id = _imp->rendererIdOwedName;
         _imp->rendererIdOwed.reset();
+        restageGeometry();
         publishState();
         _imp->announcedRenderer = _imp->renderer.getActiveRendererId();
         const QSize before = size();
@@ -13699,6 +13753,7 @@ SceneViewport::onRendererSwitched(const QString& id,
     if (!_imp->backgroundFrameRunning) {
         _imp->composingTimer->stop();
     }
+    restageGeometry();
     _imp->announcedRenderer = _imp->renderer.getActiveRendererId();
     const QSize before = size();
     Q_EMIT rendererChanged(id);
@@ -13717,8 +13772,22 @@ SceneViewport::onRendererSwitched(const QString& id,
 }
 
 void
+SceneViewport::restageGeometry()
+{
+    const bool storm = RenderDelegates::isStorm(_imp->renderer.getActiveRendererId());
+    if (storm == _imp->geometrySyncedForStorm) {
+        return;
+    }
+    _imp->geometrySyncedForStorm = storm;
+    if (_imp->requestedPayload.getGeometry()) {
+        requestSync(_imp->requestedPayload, _imp->requestedError);
+    }
+}
+
+void
 SceneViewport::publishActiveRenderer()
 {
+    restageGeometry();
     // Under Scene Default the delegate follows the stage's prim: the render row follows it.
     const std::string& active = _imp->renderer.getActiveRendererId();
 
@@ -15891,7 +15960,8 @@ SceneViewport::paintGL()
     painter.setRenderHint(QPainter::TextAntialiasing);
     {
         // For scripts: the numbers painted, the in-place refreshes of the viewed geometry with the
-        // resyncs they caused, and the frame the geometry shown was evaluated at.
+        // resyncs they caused, whether it is staged as a layer, the points it shows, the prims its
+        // scene index removed and added, and the frame it was evaluated at.
         int labels = 0;
         double viewProjection[16];
         if (_imp->error.isEmpty() && rendererError.isEmpty() && !isComposing() && _imp->renderer.hasScene() && _imp->renderer.getDrawnView(viewProjection, nullptr, nullptr)) {
@@ -15900,6 +15970,13 @@ SceneViewport::paintGL()
         setProperty("natronGeoLabels", labels);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
         setProperty("natronGeoRefreshResyncs", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshResyncCount()));
+        setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
+        setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
+        U64 indexRemoved = 0;
+        U64 indexAdded = 0;
+        _imp->renderer.getGeometryNoticeCounts(&indexRemoved, &indexAdded);
+        setProperty("natronGeoIndexRemoved", QVariant::fromValue<qulonglong>(indexRemoved));
+        setProperty("natronGeoIndexAdded", QVariant::fromValue<qulonglong>(indexAdded));
         int geoFrame = 0;
         setProperty("natronGeoFrame", _imp->geoDisplay->getRefreshFrame(&geoFrame) ? QVariant(geoFrame) : QVariant());
         if (property("natronGeoPublishBounds").toBool()) {

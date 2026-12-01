@@ -58,6 +58,9 @@ struct GeoDisplayOptions {
  * a layer of its own stacked over the payload, and point and primitive numbers painted over the
  * frame.
  *
+ * The geometry itself it serves from the scene index the view hands it, or, with none, from the
+ * viewer's natrongeo layer stacked under the guides.
+ *
  * The stage editing runs in the view's syncs; the options, labels and picks are for the main
  * thread.
  **/
@@ -75,7 +78,8 @@ public:
 
     GeoDisplayOptions getOptions() const;
 
-    ScenePayload stagedPayload(const ScenePayload& payload) override;
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* error) override;
 
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
@@ -83,6 +87,8 @@ public:
     bool hasPendingEdits() const override;
 
     bool showsGuidePurpose() const override;
+
+    void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) override;
 
     /**
      * @brief Paints the point and primitive numbers turned on that land in view, over a widget of
@@ -102,11 +108,18 @@ public:
     // The prims those in-place edits resynced in the stage, which a point edit never does.
     U64 getRefreshResyncCount() const;
 
+    // The point count of the detail the last sync showed, from either path; -1 for none.
+    long long getShownPointCount() const;
+
     // The frame the viewed geometry last synced was evaluated at; false before any.
     bool getRefreshFrame(int* frame) const;
 
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;
+
+    // Whether the last sync stacked the viewer's natrongeo layer rather than leaving the geometry to
+    // the scene index. Any thread.
+    bool stagesGeometryLayer() const;
 
     // The primitives the prim at @p primPath of the geometry last synced was made from.
     bool pickPrimitives(const std::string& primPath,

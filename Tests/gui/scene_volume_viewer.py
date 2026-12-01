@@ -294,6 +294,17 @@ try:
     def top_paths():
         return [path_of(i) for i in rows()]
 
+    def opened(*paths):
+        """A poll that expands each of paths once the model has read its row, true when all are listed."""
+        def step():
+            for path in paths:
+                index = find(path)
+                if not index.isValid():
+                    return False
+                tree().expand(index)
+            return True
+        return step
+
     def select(path):
         index = find(path)
         require(index.isValid(), "the tree lists %s" % path)
@@ -398,6 +409,8 @@ try:
         ok = yield ("until", lambda: panel().isVisible() and ROOT in top_paths(), LOAD_TIMEOUT_S)
         require(ok, "the docked panel lists the scene (got %r)" % (top_paths(),))
         require(inspector() is not None, "the panel has its inspector")
+        ok = yield ("until", opened(ROOT, BOXED, FILE_ONLY, MISSING, BOXED_FIELD), LOAD_TIMEOUT_S)
+        require(ok, "the tree lists the volumes and the field (got %r)" % ([path_of(i) for i in rows(find(ROOT))],))
         v = view()
         key(v, Qt.Key_A)
         yield settle()

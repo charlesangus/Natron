@@ -991,21 +991,33 @@ TEST_F(USDRenderNodeTest, ACameraEditReusesTheSettingsWhileASettingsEditReadsThe
 }
 
 namespace {
-// The settings worker's debounced reads post main-thread refreshes that may schedule it again, so
-// the counters are only stable once it is idle and a further event pass leaves its read count alone.
+// Every scene worker, not the settings reader's alone: the menu refreshes upstream and on the render
+// fill their menus from the main thread when they end, which moves the hashes the summaries are kept
+// under, and a refresh that ends after a counter is read moves it. A round of event passes ends
+// with every worker idle, and the graph is at rest once a whole round ends no job.
 void
-settleSettingsWorker(const NodePtr& node)
+settleSceneJobs()
 {
-    const EffectInstancePtr effect = node->getEffectInstance();
-    const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
-    ASSERT_TRUE(render != nullptr);
-    for (int i = 0; i < 20; ++i) {
+    // One deadline for the whole settle, well inside the test's ctest timeout, so that a graph that never rests
+    // fails here with a message rather than being killed.
+    const std::chrono::seconds kSettleBound(30);
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + kSettleBound;
+    const auto remainingMs = [&deadline]() {
+        return static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count()));
+    };
+
+    for (;;) {
+        const std::uint64_t ended = SceneWorker::jobsEnded();
         QCoreApplication::processEvents();
-        const std::uint64_t reads = USDRender::settingsSummaryReadCount();
-        EXPECT_TRUE(render->waitForSettingsReads(10000));
+        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
         QCoreApplication::processEvents();
-        EXPECT_TRUE(render->waitForSettingsReads(10000));
-        if (reads == USDRender::settingsSummaryReadCount()) {
+        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
+        if (ended == SceneWorker::jobsEnded()) {
+            return;
+        }
+        if (remainingMs() == 0) {
+            ADD_FAILURE() << "the scene jobs still posted one another after " << kSettleBound.count() << " s";
+
             return;
         }
     }
@@ -1025,7 +1037,11 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatin
     EXPECT_EQ((double)kWidth, rod.x2);
     EXPECT_EQ((double)kHeight, rod.y2);
 
-    settleSettingsWorker(node);
+    // A summary read while a menu filled is not kept for the scope, as the node's hash moved under
+    // it: the one the edits look for is read once the graph is at rest.
+    settleSceneJobs();
+    (void)rodOf(node);
+    settleSceneJobs();
     const std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
     const std::uint64_t reads = USDRender::settingsSummaryReadCount();
     const std::uint64_t reuses = USDRender::settingsSummaryReuseCount();
@@ -1033,7 +1049,7 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatin
     rod = rodOf(node);
     translate->setValue(-2., ViewSpec::all(), 1);
     rod = rodOf(node);
-    settleSettingsWorker(node);
+    settleSceneJobs();
     EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
     EXPECT_EQ(reads, USDRender::settingsSummaryReadCount());
     EXPECT_LT(reuses, USDRender::settingsSummaryReuseCount());
@@ -1071,18 +1087,18 @@ TEST_F(USDRenderNodeTest, ASettingsScopeWithAFileIsEvaluatedOncePerFrame)
     KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
     ASSERT_TRUE(translate != nullptr);
     (void)rodAt(node, 1.);
-    settleSettingsWorker(node);
+    settleSceneJobs();
 
     std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
     EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
 
-    settleSettingsWorker(node);
+    settleSceneJobs();
     evaluations = USDRender::settingsSummaryEvaluationCount();
     translate->setValue(1., ViewSpec::all(), 0);
     EXPECT_EQ((double)kHeight, rodAt(node, 1.).y2);
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
-    settleSettingsWorker(node);
+    settleSceneJobs();
     EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
 }
 
@@ -1114,30 +1130,15 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheAovSpecAndAnAovTickReadsItAgain
     KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
     ASSERT_TRUE(translate != nullptr);
     const EffectInstancePtr effect = node->getEffectInstance();
-    const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
-    ASSERT_TRUE(render != nullptr);
-    // The settings worker reads specs the main thread was given provisionally, and what it
-    // finds posts main-thread refreshes that may post it again: counters are read once both rest.
-    const auto settle = [render]() {
-        for (int i = 0; i < 20; ++i) {
-            QCoreApplication::processEvents();
-            const std::uint64_t computes = USDRender::specAovsComputeCount();
-            EXPECT_TRUE(render->waitForSettingsReads(10000));
-            QCoreApplication::processEvents();
-            EXPECT_TRUE(render->waitForSettingsReads(10000));
-            if (computes == USDRender::specAovsComputeCount()) {
-                return;
-            }
-        }
-    };
-    const auto presentLayers = [&effect, &settle]() {
-        settle();
+    ASSERT_TRUE(dynamic_cast<const USDRender*>(effect.get()) != nullptr);
+    const auto presentLayers = [&effect]() {
+        settleSceneJobs();
         std::list<ImageLayerDesc> layers = std::async(std::launch::async, [effect]() {
             std::list<ImageLayerDesc> found;
             effect->getPresentLayers(1., ViewIdx(0), -1, &found);
 
             return found; }).get();
-        settle();
+        settleSceneJobs();
 
         return layers;
     };

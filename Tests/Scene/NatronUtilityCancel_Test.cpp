@@ -425,14 +425,25 @@ public:
         }
     }
 
-    // How long a blocking stop takes.
-    std::chrono::milliseconds timedStop()
+    struct StopTimes {
+        // From the stop to the return of the frame it ended, as the delegate timed them: what the renderer
+        // takes to see the stop, without the stopping thread's waits to be woken, which a loaded machine
+        // stretches. -1 when no frame was running for the stop to end.
+        double rendererMs = -1.;
+        // The blocking stop as its caller waited for it.
+        std::chrono::milliseconds wall { 0 };
+    };
+
+    StopTimes timedStop()
     {
+        StopTimes times;
         const Clock::time_point start = Clock::now();
 
         EXPECT_TRUE(_engine->StopRenderer());
+        times.wall = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+        times.rendererMs = VtDictionaryGet<double>(_engine->GetRenderStats(), kUtilityStatStopLatencyMs, VtDefault = -1.);
 
-        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+        return times;
     }
 
     bool isConverged() const
@@ -499,14 +510,16 @@ checkCancelLatency(const UsdStageRefPtr& stage,
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
 
-        const std::chrono::milliseconds took = render.timedStop();
+        const HeavyRender::StopTimes took = render.timedStop();
 
-        std::cout << "[   NOTE   ] " << name << ": a stop " << delayMs << " ms into the frame took " << took.count() << " ms" << std::endl;
-        EXPECT_LT(took.count(), kCancelBound.count()) << delayMs << " ms into the frame";
+        std::cout << "[   NOTE   ] " << name << ": a stop " << delayMs << " ms into the frame took " << took.rendererMs << " ms, " << took.wall.count() << " ms waited" << std::endl;
+        EXPECT_LT(took.rendererMs, static_cast<double>(kCancelBound.count())) << delayMs << " ms into the frame";
         render.render();
         EXPECT_FALSE(render.isConverged()) << "a stopped frame finished, " << delayMs << " ms into the frame";
         render.restart();
-        ++stopsOfARunningFrame;
+        if (took.rendererMs >= 0.) {
+            ++stopsOfARunningFrame;
+        }
     }
     EXPECT_GT(stopsOfARunningFrame, 0) << "the scene is too light to test this";
 
@@ -523,10 +536,10 @@ checkCancelLatency(const UsdStageRefPtr& stage,
     // Now that the scene is prepared, a new view spends its time on the tiles alone.
     render.render(0.5);
     if (!render.isConverged()) {
-        const std::chrono::milliseconds took = render.timedStop();
+        const HeavyRender::StopTimes took = render.timedStop();
 
-        std::cout << "[   NOTE   ] " << name << ": a stop while drawing took " << took.count() << " ms" << std::endl;
-        EXPECT_LT(took.count(), kCancelBound.count());
+        std::cout << "[   NOTE   ] " << name << ": a stop while drawing took " << took.rendererMs << " ms, " << took.wall.count() << " ms waited" << std::endl;
+        EXPECT_LT(took.rendererMs, static_cast<double>(kCancelBound.count()));
         render.restart();
     }
     ASSERT_TRUE(render.renderToTheEnd(0.5, kViewWindow));

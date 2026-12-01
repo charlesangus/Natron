@@ -411,7 +411,7 @@ TEST(GeoSweep, RowsAndColumns)
     p.surfaceType = eGeoSweepSurfaceTypeTriangles;
     p.endCaps = eGeoSweepEndCapsUnified;
     const GeoDetail triangles = swept(makeCurve(eGeoPrimitivePolyline, kLine), nullptr, p);
-    EXPECT_EQ(primitivesOf(triangles, eGeoPrimitivePolygon).size(), std::size_t(2 * 2 * 8 + 2));
+    EXPECT_EQ(primitivesOf(triangles, eGeoPrimitivePolygon).size(), std::size_t(2 * 2 * 8 + 2 * (8 - 2)));
     EXPECT_NEAR(signedVolume(triangles), polygonArea(8, 1.) * 10., 1e-4);
 }
 

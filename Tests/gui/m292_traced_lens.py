@@ -278,9 +278,14 @@ try:
                     count += 1
         return count
 
-    def settled(previous):
-        """A predicate true once the viewer differs from previous and has held still for STABLE_S."""
+    def settled(previous, area=None):
+        """A predicate true once the viewer differs from previous and has held still for STABLE_S,
+        both judged on area (x, y, w, h) when given, else on the whole viewer."""
         state = {"last": None, "since": 0.0, "next": 0.0}
+        # The viewer's overlays, such as the bounding-box labels, can change before the render
+        # lands; a frame still rendering would then pass for a settled one.
+        if area is not None and previous is not None:
+            previous = previous.copy(*area)
 
         def predicate():
             now = time.time()
@@ -288,6 +293,8 @@ try:
                 return False
             state["next"] = now + GRAB_INTERVAL_S
             img = viewer_grab()
+            if img is not None and area is not None:
+                img = img.copy(*area)
             if img is None or (previous is not None and img == previous):
                 state["last"] = None
                 return False
@@ -359,7 +366,7 @@ try:
         for lens_id in LENSES:
             gt.section("lens " + lens_id)
             lens.set(VENDOR + lens_id)
-            ok = yield ("until", settled(previous), RENDER_TIMEOUT_S)
+            ok = yield ("until", settled(previous, rect), RENDER_TIMEOUT_S)
             check(ok, "%s: the traced render lands in the viewer" % lens_id)
             messages = gt.viewer_messages()
             check(not messages, "%s: the viewer shows no error: %r" % (lens_id, messages))

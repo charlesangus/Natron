@@ -720,7 +720,7 @@ TEST_F(NativeDefocusTest, Golden)
 // Petzval traced per channel and the Double-Gauss with every image stage at 1, each at f/2 focused
 // at 10 m with a point at infinity behind the focus. Only the colour output at render scale 1 is
 // kept, plus the Double-Gauss at 0.5, since each case's planes go to the fixtures as they are.
-TEST_F(NativeDefocusTest, TracedLensGolden)
+TEST_F(NativeDefocusTest, GoldenTracedLens)
 {
     GpuPlacementOffGuard cpuOnly;
 

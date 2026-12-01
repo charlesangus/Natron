@@ -1450,7 +1450,7 @@ TEST_F(NativeZDefocusTest, Golden)
 // inverse distance, through the 50 mm Double-Gauss, the 100 mm Petzval traced per channel and the
 // Double-Gauss with every image stage at 1. Only the colour output at render scale 1 is kept, plus
 // the Double-Gauss at 0.5, since each case's planes go to the fixtures as they are.
-TEST_F(NativeZDefocusTest, TracedLensGolden)
+TEST_F(NativeZDefocusTest, GoldenTracedLens)
 {
     GpuPlacementOffGuard cpuOnly;
 

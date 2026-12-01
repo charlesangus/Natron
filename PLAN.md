@@ -674,7 +674,7 @@ future core work has solid ground to build on.
 | M620 | ~~Native Geometry Points Scene Index Prototype~~ | cancelled | M619 |  | E9 | | | [M620-native-geometry-points-scene-index-prototype.md](PLAN/MILESTONES/M620-native-geometry-points-scene-index-prototype.md) |
 | M622 | Native Geometry Scene Index Core | done | M600 | bosley-executor | E9 | F41 | | [M622-native-geometry-scene-index-core.md](PLAN/MILESTONES/M622-native-geometry-scene-index-core.md) |
 | M623 | Native Geometry Scene Index Instancing | done | M622 | natron-executor-4 | E9 | F41 | | [M623-native-geometry-scene-index-instancing.md](PLAN/MILESTONES/M623-native-geometry-scene-index-instancing.md) |
-| M624 | Native Geometry Viewer Cutover | doing | M622, M623 | natron-executor-4 | E9 | F41 | | [M624-native-geometry-viewer-cutover.md](PLAN/MILESTONES/M624-native-geometry-viewer-cutover.md) |
+| M624 | Native Geometry Viewer Cutover | done | M622, M623 | natron-executor-4 | E9 | F41 | | [M624-native-geometry-viewer-cutover.md](PLAN/MILESTONES/M624-native-geometry-viewer-cutover.md) |
 | M625 | Native Geometry Viewer Stage Readers | todo | M622 |  | E9 | F41 | | [M625-native-geometry-viewer-stage-readers.md](PLAN/MILESTONES/M625-native-geometry-viewer-stage-readers.md) |
 | M626 | Native Geometry Viewer Bench And Checks | todo | M624, M625 |  | E9 | F41 | | [M626-native-geometry-viewer-bench-and-checks.md](PLAN/MILESTONES/M626-native-geometry-viewer-bench-and-checks.md) |
 | M627 | Native Geometry Viewer Cook Fixes | todo | M600 |  | E9 | | | [M627-native-geometry-viewer-cook-fixes.md](PLAN/MILESTONES/M627-native-geometry-viewer-cook-fixes.md) |

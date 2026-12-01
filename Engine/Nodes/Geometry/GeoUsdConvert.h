@@ -90,6 +90,26 @@ inline constexpr const char* kGeoUsdActiveAttr = "usdactive";
  **/
 inline constexpr const char* kGeoUsdVisibilityAttr = "usdvisibility";
 
+/**
+ * @brief Primitive attributes (point ones for points) that author prim metadata and properties
+ * on the prim the element lands in, and are never exported as primvars. Where the values of one
+ * prim differ, the first element with a value wins and the converter warns.
+ * kGeoUsdPurposeAttr is default, render, proxy or guide; kGeoUsdKindAttr a model kind;
+ * kGeoUsdInheritsAttr and kGeoUsdSpecializesAttr and kGeoUsdApiSchemasAttr space or comma
+ * separated lists of prim paths and of applied API schema names. A point with a path and a
+ * non-empty kGeoUsdPrimTypeAttr becomes a prim of that type carrying the point's transform.
+ * Where packed geometry goes: kGeoUsdInstancerPathAttr, on a packed primitive, names the prim it
+ * is written at, and kGeoUsdPrototypesPathAttr the prim holding the prototypes of its instancer.
+ **/
+inline constexpr const char* kGeoUsdPurposeAttr = "usdpurpose";
+inline constexpr const char* kGeoUsdKindAttr = "usdkind";
+inline constexpr const char* kGeoUsdInheritsAttr = "usdinherits";
+inline constexpr const char* kGeoUsdSpecializesAttr = "usdspecializes";
+inline constexpr const char* kGeoUsdPrimTypeAttr = "usdprimtype";
+inline constexpr const char* kGeoUsdApiSchemasAttr = "usdapischemas";
+inline constexpr const char* kGeoUsdInstancerPathAttr = "usdinstancerpath";
+inline constexpr const char* kGeoUsdPrototypesPathAttr = "usdprototypespath";
+
 /** @brief How packed geometry primitives become USD prims. */
 enum GeoUsdPackedModeEnum {
     eGeoUsdPackedPointInstancer = 0,
@@ -150,6 +170,8 @@ enum GeoUsdPrimKindEnum {
     eGeoUsdPrimOverride,
     // An Xform made from one packed primitive, its contents beneath (eGeoUsdPackedCreateXforms).
     eGeoUsdPrimXform,
+    // A prim of the type a loose point's kGeoUsdPrimTypeAttr names, carrying the point's transform.
+    eGeoUsdPrimTyped,
 };
 
 /** @brief What the stage the converted layer will be composed over holds at one prim. */
@@ -442,6 +464,9 @@ private:
     void planProperties(Partition& partition);
     void planMaterials(Partition& partition);
     void authorMaterials(Partition& partition,
+                         std::size_t index);
+    void planPrimState(Partition& partition);
+    void authorPrimState(Partition& partition,
                          std::size_t index);
     void trimInputOverrides(Partition& partition);
     void addPartitionSpecs(std::size_t index);

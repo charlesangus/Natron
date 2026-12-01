@@ -29,13 +29,17 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec3d.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/reference.h>
 #include <pxr/usd/sdf/schema.h>
@@ -176,6 +180,61 @@ bindingTarget(const SdfLayerRefPtr& layer,
     const SdfPathVector targets = rel->GetTargetPathList().GetExplicitItems();
 
     return targets.size() == 1 ? targets.front() : SdfPath();
+}
+
+// One quad whose primitive carries the given string attribute.
+GeoDetailConstPtr
+quadWithPrimitiveString(const char* name,
+                        const char* value)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    b.setPointPosition(first, 0., 0., 0.);
+    b.setPointPosition(first + 1, 1., 0., 0.);
+    b.setPointPosition(first + 2, 1., 1., 0.);
+    b.setPointPosition(first + 3, 0., 1., 0.);
+    GeoOffset corners[4];
+    for (int i = 0; i < 4; ++i) {
+        corners[i] = first + kQuad[i];
+    }
+    b.appendPrimitive(eGeoPrimitivePolygon, corners);
+    addAttribute(b, eGeoAttribClassPrimitive, name, eGeoStorageString).setString(0, value);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+GeoDetailConstPtr
+quadWithActive(int active)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    GeoOffset corners[4];
+    for (int i = 0; i < 4; ++i) {
+        b.setPointPosition(first + i, double(i), 0., 0.);
+        corners[i] = first + kQuad[i];
+    }
+    b.appendPrimitive(eGeoPrimitivePolygon, corners);
+    addAttribute(b, eGeoAttribClassPrimitive, "usdactive", eGeoStorageInt32).set<std::int32_t>(0, std::int32_t(active));
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// Two loose points: the first at (1, 2, 3) with a path and a type, the second without a type.
+GeoDetailConstPtr
+typedPoints(const char* type)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(2);
+    b.setPointPosition(first, 1., 2., 3.);
+    b.setPointPosition(first + 1, 4., 5., 6.);
+    GeoAttribute& path = addAttribute(b, eGeoAttribClassPoint, "path", eGeoStorageString);
+    path.setString(0, "/p");
+    path.setString(1, "/q");
+    GeoAttribute& primType = addAttribute(b, eGeoAttribClassPoint, "usdprimtype", eGeoStorageString);
+    primType.setString(0, type);
+    primType.setString(1, "");
+
+    return std::make_shared<const GeoDetail>(b.finish());
 }
 
 SdfLayerRefPtr
@@ -485,4 +544,81 @@ TEST(GeoToUSDAttributes, MaterialReferenceFileAuthorsABoundMaterial)
     ASSERT_EQ(size_t(1), refs.size());
     EXPECT_EQ(std::string("looks/wood.usda"), refs.front().GetAssetPath());
     EXPECT_EQ(material, bindingTarget(layer, kMesh));
+}
+
+TEST(GeoToUSDAttributes, UsdActiveZeroDeactivatesThePrim)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), quadWithActive(0));
+    const SdfPrimSpecHandle prim = layer->GetPrimAtPath(kMesh);
+    ASSERT_TRUE(bool(prim));
+    EXPECT_TRUE(prim->HasActive());
+    EXPECT_FALSE(prim->GetActive());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:usdactive")));
+}
+
+TEST(GeoToUSDAttributes, UsdKindSetsTheKind)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), quadWithPrimitiveString("usdkind", "component"));
+    const SdfPrimSpecHandle prim = layer->GetPrimAtPath(kMesh);
+    ASSERT_TRUE(bool(prim));
+    EXPECT_EQ(TfToken("component"), prim->GetKind());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:usdkind")));
+}
+
+TEST(GeoToUSDAttributes, UsdPurposeSetsThePurpose)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), quadWithPrimitiveString("usdpurpose", "guide"));
+    VtValue purpose;
+    ASSERT_TRUE(layer->HasField(meshProperty("purpose"), SdfFieldKeys->Default, &purpose));
+    EXPECT_EQ(TfToken("guide"), purpose.GetWithDefault<TfToken>());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:usdpurpose")));
+}
+
+TEST(GeoToUSDAttributes, UsdVisibilitySetsTheVisibility)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), quadWithPrimitiveString("usdvisibility", "invisible"));
+    VtValue visibility;
+    ASSERT_TRUE(layer->HasField(meshProperty("visibility"), SdfFieldKeys->Default, &visibility));
+    EXPECT_EQ(TfToken("invisible"), visibility.GetWithDefault<TfToken>());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:usdvisibility")));
+}
+
+TEST(GeoToUSDAttributes, UsdInheritsAndApiSchemasAreMetadata)
+{
+    SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), quadWithPrimitiveString("usdinherits", "/classes/a /classes/b"));
+    SdfPrimSpecHandle prim = layer->GetPrimAtPath(kMesh);
+    ASSERT_TRUE(bool(prim));
+    EXPECT_EQ(SdfPathVector({ SdfPath("/classes/a"), SdfPath("/classes/b") }), prim->GetInheritPathList().GetPrependedItems());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:usdinherits")));
+
+    layer = authoredWith(GeoUsdConvertOptions(), quadWithPrimitiveString("usdapischemas", "CollectionAPI:lights"));
+    prim = layer->GetPrimAtPath(kMesh);
+    ASSERT_TRUE(bool(prim));
+    ASSERT_TRUE(prim->HasField(TfToken("apiSchemas")));
+    const VtValue schemas = prim->GetField(TfToken("apiSchemas"));
+    EXPECT_EQ(std::vector<TfToken>({ TfToken("CollectionAPI:lights") }), schemas.GetWithDefault<SdfTokenListOp>().GetPrependedItems());
+}
+
+TEST(GeoToUSDAttributes, PointWithPrimTypeAndPathBecomesAPrim)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), typedPoints("Xform"));
+    const SdfPrimSpecHandle prim = layer->GetPrimAtPath(SdfPath("/p"));
+    ASSERT_TRUE(bool(prim));
+    EXPECT_EQ(TfToken("Xform"), prim->GetTypeName());
+    VtValue transform;
+    ASSERT_TRUE(layer->HasField(SdfPath("/p").AppendProperty(TfToken("xformOp:transform")), SdfFieldKeys->Default, &transform));
+    EXPECT_EQ(GfVec3d(1., 2., 3.), transform.GetWithDefault<GfMatrix4d>().ExtractTranslation());
+    EXPECT_FALSE(layer->HasSpec(SdfPath("/p").AppendProperty(TfToken("primvars:usdprimtype"))));
+    const SdfPrimSpecHandle plain = layer->GetPrimAtPath(SdfPath("/q"));
+    ASSERT_TRUE(bool(plain));
+    EXPECT_EQ(TfToken("Points"), plain->GetTypeName());
+    EXPECT_FALSE(layer->HasSpec(SdfPath("/q").AppendProperty(TfToken("primvars:usdprimtype"))));
+}
+
+TEST(GeoToUSDAttributes, SpecialAttributesIgnoreTheAttributesPattern)
+{
+    GeoUsdConvertOptions options;
+    options.attributes = "^usd*";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithPrimitiveString("usdkind", "component"));
+    EXPECT_EQ(TfToken("component"), layer->GetPrimAtPath(kMesh)->GetKind());
 }

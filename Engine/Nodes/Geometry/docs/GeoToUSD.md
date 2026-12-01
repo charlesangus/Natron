@@ -73,6 +73,20 @@ An attribute that does not fit its typed list (a boolean attribute with several 
 
 Prims that name no material keep the binding the Scene input gives them. Primitive groups on a mesh are written as GeomSubsets named after the group, so a binding authored further down the chain can target them.
 
+## Special attributes
+
+These attributes set what a prim is rather than what it holds. They are primitive attributes, or point attributes for points, and are never written as primvars, whatever **Attributes** says. When the elements of one prim carry different values, the first element with a value is used and the node warns.
+
+- `usdactive`: `0` deactivates the prim, anything else activates it.
+- `usdvisibility`: `inherited` or `invisible`, written as the prim's visibility. Point instancers ignore it.
+- `usdpurpose`: `default`, `render`, `proxy` or `guide`.
+- `usdkind`: the model kind, for example `component` or `group`.
+- `usdinherits` and `usdspecializes`: absolute prim paths separated by spaces or commas, added as inherit and specialize arcs. Values that are not absolute prim paths are skipped with a warning.
+- `usdapischemas`: applied API schema names separated by spaces or commas, such as `CollectionAPI:lights`. They are added to the schemas the prim already gets, such as the material binding schema.
+- `usdprimtype`: on a point that also has a path, the point becomes a prim of that type (`Xform`, `Scope`, `Sphere` and so on) at that path instead of joining a Points prim. The prim carries the point's transform: its position `P`, and `orient` (x, y, z, w), `scale` and `pscale` when present. A `transform` attribute with 9 or 16 components replaces those, and its last row adds to the position. Each such point is a prim of its own, so points sharing a path become numbered siblings. A point with no path, or any other kind of prim, ignores the attribute and the node warns on the latter.
+- `usdinstancerpath`: on a packed primitive, the path of the prim it is written at, in place of its path attribute. With **Point Instancer**, packed primitives naming the same path share one instancer. It follows **Prefix Absolute Paths** like a path attribute.
+- `usdprototypespath`: on the packed primitives of an instancer, the prim that holds the instancer's prototypes (`proto_0`, `proto_1` and so on), in place of `Prototypes` beneath the instancer. It cannot be the instancer or one of its ancestors, and two instancers cannot share it; the node warns and keeps the default beneath the instancer.
+
 ## Choosing what is converted
 
 **Group** restricts the conversion to part of the geometry. It takes the same patterns as the other geometry nodes: element numbers and ranges (`0-10`, `0-20:2`), group names and globs, `*`, attribute comparisons (`@P.x<0`), and the `!` and `^` prefixes. A blank group converts everything.

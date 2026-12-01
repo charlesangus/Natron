@@ -30,6 +30,7 @@ to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if eve
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -349,8 +350,11 @@ try:
 
         section("dropdown filter")
         viewer.disconnectInput(0)
+        connected_ms = int(time.time() * 1000)
         require(viewer.connectInput(0, named_transform), "connect the Viewer to the GeoTransform reading the named points")
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        # The view still reports the previous scene as drawn; only a sync after the reconnect means the
+        # GeoPython has cooked and left the summary the dropdown lists.
+        ok = yield ("until", lambda: int(prop("natronSceneSyncedAtMs", 0) or 0) >= connected_ms and scene_drawn(), POLL_TIMEOUT_S)
         require(ok, "the 3D view shows the named points (%r)" % (prop("natronSceneError"),))
         yield from open_panel(named_transform)
         button = panel_button(named_transform, "knobGeoGroupMenu")
@@ -360,7 +364,8 @@ try:
         require(ok, "the named GeoTransform's dropdown opens")
         menu = group_menu()
         field = hold(menu.findChild(QLineEdit, "knobGeoGroupFilter"))
-        require(field is not None and field.isVisible(), "more than %d values show the filter field" % NAMED_POINTS)
+        require(field is not None and field.isVisible(), "%d values, past the 200-entry cap, show the filter field (%r)"
+                % (NAMED_POINTS, [a.data() or a.text() for a in menu.actions()][:5]))
         field.setFocus()
         QApplication.processEvents()
         narrowed = {}

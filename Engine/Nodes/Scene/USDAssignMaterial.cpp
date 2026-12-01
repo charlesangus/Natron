@@ -945,6 +945,10 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             _walkMemo->instances = instances;
             _walkMemo->skipped = skipped;
         }
+        // A remembered walk leaves the stage unborrowed, and the checks below read the matches' volumes and the material on it.
+        if ((!roots.empty() || !instances.empty()) && !isBlank(materialPath) && !acquireStage()) {
+            return eStatusFailed;
+        }
         if (!skipped.isEmpty()) {
             warnings += tr("These matches lie inside the Materials Scope /%1 and are skipped: %2")
                             .arg(QString::fromStdString(scope))

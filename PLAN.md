@@ -275,7 +275,7 @@ future core work has solid ground to build on.
 | M397 | Label Resize Keeps Node Top-Centre | done | - | | E10 | | | [M397-label-resize-keeps-node-top-centre.md](PLAN/MILESTONES/M397-label-resize-keeps-node-top-centre.md) |
 | M398 | Cycles Offline Render After Scene Edits | done | - | bosley-native-nodes | E9 | |  | [M398-cycles-offline-render-after-scene-edits.md](PLAN/MILESTONES/M398-cycles-offline-render-after-scene-edits.md) |
 | M399 | Node Creation Keys And Speed | done | M118 | bosley-native-nodes | E10 | | | [M399-node-creation-keys-and-speed.md](PLAN/MILESTONES/M399-node-creation-keys-and-speed.md) |
-| M21 | Deep Tier-2 Nodes | doing | M18, M60 | natron-executor-4 | E8 | F23 | | [M21-deep-tier2-and-bridges.md](PLAN/MILESTONES/M21-deep-tier2-and-bridges.md) |
+| M21 | Deep Tier-2 Nodes | done | M18, M60 | natron-executor-4 | E8 | F23 | | [M21-deep-tier2-and-bridges.md](PLAN/MILESTONES/M21-deep-tier2-and-bridges.md) |
 | M691 | Deep Hue Matrix Lookup | todo | M21 |  | E8 | F23 | | [M691-deep-hue-matrix-lookup.md](PLAN/MILESTONES/M691-deep-hue-matrix-lookup.md) |
 | M692 | Deep Mattes And Noise | todo | M21 |  | E8 | F23 | | [M692-deep-mattes-and-noise.md](PLAN/MILESTONES/M692-deep-mattes-and-noise.md) |
 | M693 | Deep Channel And Merge Utilities | done | - | natron-executor-4 | E8 | F23 | | [M693-deep-channel-and-merge-utilities.md](PLAN/MILESTONES/M693-deep-channel-and-merge-utilities.md) |

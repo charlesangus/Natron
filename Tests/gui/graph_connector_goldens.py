@@ -131,11 +131,31 @@ try:
             report("NOTE RECORDED golden for case %s to %s" % (case, RECORD_DIR))
             check(wrote, "case %s: golden recorded" % case)
             return
+        compare_to_golden(case, image, "case %s: scene render matches Tests/fixtures/graph_connectors/%s.png" % (case, case))
+
+    def compare_to_golden(golden_name, image, message):
+        golden_path = os.path.join(GOLDEN_DIR, golden_name + ".png")
+        if not os.path.isfile(golden_path):
+            check(False, "%s (golden %s.png is missing)" % (message, golden_name))
+            return
         golden = QImage(golden_path).convertToFormat(QImage.Format_ARGB32)
         same = (golden.size() == image.size()) and golden == image
         if not same:
-            save_png(image, gt.OUT, case + "-actual")
-        check(same, "case %s: scene render matches Tests/fixtures/graph_connectors/%s.png" % (case, case))
+            save_png(image, gt.OUT, golden_name + "-actual")
+        check(same, message)
+
+    def trigger_edit(prefix):
+        for w in QApplication.topLevelWidgets():
+            if w.metaObject().className() == "Gui" and w.menuBar() is not None:
+                for act in w.menuBar().actions():
+                    if act.menu() is not None and act.text().lower().startswith("edit"):
+                        for a in act.menu().actions():
+                            if a.text().lower().startswith(prefix):
+                                check(a.isEnabled(), "the Edit menu %s action is enabled" % prefix)
+                                a.trigger()
+                                QApplication.processEvents()
+                                return
+        check(False, "an Edit menu %s action exists" % prefix)
 
     def key_event(kind, key, mods):
         return QKeyEvent(kind, key, mods)
@@ -338,9 +358,27 @@ try:
             compare_or_record(case, image)
 
             if isinstance(mode, tuple) and mode[0] == "render":
+                node_name = mode[1].getScriptName()
+                node_names = [n.getScriptName() for n in nodes]
                 force_rendering(graph, mode[1], False)
                 released, _fits = render_scene(graph, nodes)
-                check(released != image, "case %s: releasing the hook returns the normal connector colour" % case)
+                compare_to_golden("kind_image", released, "case %s: releasing the hook matches the normal-colour kind_image golden" % case)
+
+                force_rendering(graph, mode[1], True)
+                app.clearSelection()
+                app.selectNode(mode[1], True)
+                QMetaObject.invokeMethod(graph, "deleteSelection", Qt.DirectConnection)
+                QApplication.processEvents()
+                gone = yield ("until", lambda: app.getNode(node_name) is None, DESTROY_TIMEOUT_S)
+                check(gone, "case %s: the pinned node was deleted" % case)
+                trigger_edit("undo")
+                back = yield ("until", lambda: app.getNode(node_name) is not None, DESTROY_TIMEOUT_S)
+                check(back, "case %s: undo brought the pinned node back" % case)
+                app.clearSelection()
+                yield ("sleep", SETTLE_MS)
+                restored, _fits = render_scene(graph, nodes)
+                compare_to_golden("kind_image", restored, "case %s: the restored node's pipes are not in the rendering colour" % case)
+                nodes = [app.getNode(n) for n in node_names]
 
             if cleanup is not None:
                 cleanup()

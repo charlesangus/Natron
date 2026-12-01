@@ -128,6 +128,12 @@ Q_SIGNALS:
     void peerCountChanged(int count);
 
     /**
+     * @brief The joined peer called name left, by a bye or a lost connection. Not emitted for a
+     * join that was refused.
+     **/
+    void peerLeft(const QString& name);
+
+    /**
      * @brief A line for the user about the session: a peer joined or left, a save failed.
      **/
     void sessionMessage(const QString& message);

@@ -307,6 +307,7 @@ struct SessionHost::Implementation {
             sendToJoined(PresenceLeftMessage { peer->userId });
             Q_EMIT publicInterface->sessionMessage(QString::fromUtf8("%1 left the session.").arg(peer->name));
             Q_EMIT publicInterface->peerCountChanged(joinedCount());
+            Q_EMIT publicInterface->peerLeft(peer->name);
         }
     }
 

@@ -60,6 +60,12 @@ QPointF personalViewerPosition(const std::vector<RectD>& viewerRects, const Rect
  **/
 NodePtr ensurePersonalViewer(const AppInstancePtr& app, const QString& name, bool claimUnowned);
 
+/**
+ * @brief Deletes every top-level Viewer of app's project whose owner is name, as a recorded edit
+ * that is not an undo step. Does nothing for a blank name. Main thread only.
+ **/
+void removePersonalViewer(const AppInstancePtr& app, const QString& name);
+
 } // namespace LiveSession
 NATRON_NAMESPACE_EXIT
 

@@ -264,5 +264,23 @@ ensurePersonalViewer(const AppInstancePtr& app,
     return createPersonalViewer(app, project, viewers, owner);
 }
 
+void
+removePersonalViewer(const AppInstancePtr& app,
+                     const QString& name)
+{
+    const std::string owner = name.trimmed().toStdString();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (owner.empty() || !project) {
+        return;
+    }
+    UndoSuppressGuard noUndo(app);
+    const NodesList viewers = topLevelViewers(project);
+    for (const NodePtr& viewer : viewers) {
+        if (ownerOf(viewer) == owner) {
+            viewer->destroyNode(false, false);
+        }
+    }
+}
+
 } // namespace LiveSession
 NATRON_NAMESPACE_EXIT

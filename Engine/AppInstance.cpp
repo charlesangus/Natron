@@ -2987,6 +2987,15 @@ AppInstance::hostLiveSession(const QString& bindAddress,
     _imp->sessionHost = host;
     _imp->sessionAddress = QString::fromUtf8("%1:%2").arg(bindAddress.isEmpty() ? QString::fromUtf8("0.0.0.0") : bindAddress).arg(host->serverPort());
     QObject::connect(host, &SessionHost::peerCountChanged, this, [this](int) { Q_EMIT liveSessionChanged(); });
+    // Queued: a bye or dropped connection can be handled while a peer's edit is being applied,
+    // when the deletion would be taken for that peer's.
+    QPointer<SessionHost> hostGuard(host);
+    QObject::connect(host, &SessionHost::peerLeft, this, [this, hostGuard](const QString& name) {
+        if (!hostGuard || (_imp->sessionHost != hostGuard) || (name.trimmed() == _imp->sessionDisplayName.trimmed())) {
+            return;
+        }
+        LiveSession::removePersonalViewer(shared_from_this(), name);
+        Q_EMIT liveSessionPersonalViewerChanged(); }, Qt::QueuedConnection);
     QObject::connect(host, &SessionHost::sessionMessage, this, &AppInstance::liveSessionMessage);
     QObject::connect(host, &SessionHost::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
     forwardPresence(host->presence());

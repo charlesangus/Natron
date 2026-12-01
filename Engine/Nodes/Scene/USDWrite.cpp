@@ -84,6 +84,8 @@ using namespace UsdExportLayout;
 namespace {
 // Long enough to fold a slider drag into one check, short enough to read as immediate.
 const int kExportCheckDelayMs = 150;
+// How often the open settings panel reads the node's hash.
+const int kPanelPollMs = 500;
 
 void
 setSecretAndDisabled(const KnobIPtr& knob,
@@ -1280,15 +1282,13 @@ USDWrite::USDWrite(NodePtr node)
     , _writeCount(0)
     , _checkGeneration(0)
     , _checkRequestPending(false)
-    , _hashReadPending(false)
-    , _hashMarkListener(0)
+    , _panelPollTimer(0)
     , _quitCount(0)
     , _checkRunning(false)
     , _checkRerun(false)
 {
     if (node) {
         QObject::connect(node.get(), &Node::activated, this, [this]() {
-            updateHashMarkListener();
             scheduleExportCheck();
         });
     }
@@ -1296,35 +1296,28 @@ USDWrite::USDWrite(NodePtr node)
 
 USDWrite::~USDWrite()
 {
-    if (_hashMarkListener) {
-        Node::removeHashMarkListener(_hashMarkListener);
-    }
     quitBackgroundWork(true);
 }
 
 void
-USDWrite::updateHashMarkListener()
+USDWrite::onSettingsPanelOpened()
 {
-    NodePtr node = getNode();
-    KnobOutputFilePtr filename = _filename.lock();
-    const bool listen = node && node->isActivated() && filename && !filename->getValue().empty();
-    if (listen && !_hashMarkListener) {
-        _hashMarkListener = Node::addHashMarkListener([this]() {
-            if (_hashReadPending.exchange(true)) {
+    scheduleExportCheck();
+    if (!_panelPollTimer) {
+        _panelPollTimer = new QTimer(this);
+        _panelPollTimer->setInterval(kPanelPollMs);
+        QObject::connect(_panelPollTimer, &QTimer::timeout, this, [this]() {
+            NodePtr node = getNode();
+            if (!node || !node->isActivated() || !node->isSettingsPanelVisible()) {
+                _panelPollTimer->stop();
+
                 return;
             }
-            QMetaObject::invokeMethod(this, [this]() {
-                _hashReadPending = false;
-                NodePtr node = getNode();
-                if (node && node->isNodeCreated() && node->isActivated()) {
-                    // A changed hash calls onNodeHashChanged(), which schedules the check.
-                    (void)node->getHashValue();
-                } }, Qt::QueuedConnection);
+            // A changed hash calls onNodeHashChanged(), which schedules the check.
+            (void)node->getHashValue();
         });
-    } else if (!listen && _hashMarkListener) {
-        Node::removeHashMarkListener(_hashMarkListener);
-        _hashMarkListener = 0;
     }
+    _panelPollTimer->start();
 }
 
 AbortableRenderInfoPtr
@@ -1518,7 +1511,6 @@ void
 USDWrite::onKnobsLoaded()
 {
     refreshFrameRangeKnobs();
-    updateHashMarkListener();
     scheduleExportCheck();
 }
 
@@ -1549,10 +1541,6 @@ USDWrite::knobChanged(KnobI* k,
     });
     if (readByPlan) {
         scheduleExportCheck();
-    }
-    if (k == _filename.lock().get()) {
-        // A script may set File off the main thread.
-        QMetaObject::invokeMethod(this, [this]() { updateHashMarkListener(); }, Qt::QueuedConnection);
     }
     if (!frameRange || (k != frameRange.get())) {
         return readByPlan;
@@ -1642,8 +1630,6 @@ USDWrite::quitBackgroundWork(bool blocking)
     if (blocking) {
         _checkFuture.waitForFinished();
     }
-    // Queued: a deactivation quits before the node reads as inactive.
-    QMetaObject::invokeMethod(this, [this]() { updateHashMarkListener(); }, Qt::QueuedConnection);
 }
 
 QString

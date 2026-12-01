@@ -413,19 +413,6 @@ public:
     static void setHashMarkTraceForTesting(const HashMarkTrace& trace);
 
     /**
-     * @brief Registers a function called by every node's own hash mark and by every move of the
-     * count all nodes share, for whoever must notice an edit anywhere upstream of a node nothing
-     * reads the hash of: hashes are only recomputed on a read, so onNodeHashChanged() alone misses
-     * those edits. Calls come from whichever thread marks, possibly under node or knob locks, and
-     * are serialized per listener: the listener must only post work, never mark, read a hash, take
-     * a node or knob lock or remove itself. Returns the id that removes it; removal waits for a
-     * call of that listener in progress, and no call starts after it.
-     **/
-    typedef std::function<void()> HashMarkListener;
-    static U64 addHashMarkListener(const HashMarkListener& listener) WARN_UNUSED_RETURN;
-    static void removeHashMarkListener(U64 id);
-
-    /**
      * @brief Called by every input edit, and by the dequeue that applies queued ones, once it has
      * decided whether to queue (`queued`: a render holds the node) and before it applies, with
      * render starts on `node` locked out: the hook must not start a render on that node or wait

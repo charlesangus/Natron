@@ -40,6 +40,8 @@
 #include "Engine/KnobExportPreview.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
+class QTimer;
+
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
 // Py_LIMITED_API, which USD's headers cannot be compiled under.
 
@@ -176,6 +178,7 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void onSettingsPanelOpened() OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
     void refreshFrameRangeKnobs();
@@ -213,9 +216,6 @@ private:
                           const QStringList& errors);
     bool isExportCheckSuperseded(U64 generation) const WARN_UNUSED_RETURN;
 
-    // Main thread: listens to hash marks only while the node is in the graph with File set.
-    void updateHashMarkListener();
-
     /**
      * @brief Any thread: abort info for a background evaluation, which quitBackgroundWork()
      * aborts; already aborted when a quit came after quits read _quitCount.
@@ -237,11 +237,9 @@ private:
     // Bumped by every request and by a quit: a check started under an older value is stale.
     std::atomic<U64> _checkGeneration;
     std::atomic<bool> _checkRequestPending;
-    // Edits upstream mark hashes without recomputing them, so the node reads its own hash after
-    // any mark to learn whether its input changed.
-    std::atomic<bool> _hashReadPending;
-    // 0 while not listening.
-    U64 _hashMarkListener;
+    // Main thread. Reads the node's own hash while the settings panel shows, since an upstream
+    // edit only marks hashes and nothing else reads this one; stops itself once the panel hides.
+    QTimer* _panelPollTimer;
     std::atomic<U64> _quitCount;
     std::mutex _evaluationsMutex;
     std::vector<AbortableRenderInfoWPtr> _evaluations;

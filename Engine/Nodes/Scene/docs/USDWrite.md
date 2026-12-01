@@ -142,6 +142,8 @@ in a USD extension, when the input scene fails, when Layered mode would
 overwrite a file the scene reads, when a write that strips breaks would
 overwrite a file read above a break, when a region's Save Path is not a USD
 file, is File, is read by the scene or collides under Error, or when a live
-texture whose node exists cannot be rendered or written.
+texture whose node exists cannot be rendered or written. The error is checked again
+before every render, and refreshed while the node's panel is open or a viewer shows it; with
+neither, it can lag behind an edit upstream until one of them returns.
 
 Tolerance: none recorded.

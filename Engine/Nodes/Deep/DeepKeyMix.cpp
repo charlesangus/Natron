@@ -306,7 +306,7 @@ DeepKeyMix::getRegionOfDefinition(U64 /*hash*/,
         found = getInputRoD(*this, kDeepKeyMixInputB, time, scale, view, rod);
     } else {
         KnobChoicePtr setBBox = _setBBox.lock();
-        const int bbox = setBBox ? setBBox->getValueAtTime(time) : (int)eBBoxUnion;
+        const int bbox = setBBox ? setBBox->getValueAtTime(time, 0, view) : (int)eBBoxUnion;
         const bool hasB = getInput(kDeepKeyMixInputB) != nullptr;
         RectD inputRoD;
         if ((bbox != eBBoxA) || !getInput(kDeepKeyMixInputA)) {
@@ -333,8 +333,8 @@ DeepKeyMix::route(double time,
         return Route::none();
     }
     KnobDoublePtr mix = _mix.lock();
-    const double mixValue = mix ? mix->getValueAtTime(time) : 1.;
-    if (!getInput(kDeepKeyMixInputA) || (mixValue <= 0.) || selectedChannels(time, view).empty()) {
+    const double mixValue = mix ? mix->getValueAtTime(time, 0, view) : 1.;
+    if (!getInput(kDeepKeyMixInputA) || (mixValue <= 0.) || selectedChannels(time, view).empty() || isMaskOpen(time, view)) {
         clearPersistentMessage(false);
 
         return Route::input(kDeepKeyMixInputB, time);
@@ -444,9 +444,9 @@ DeepKeyMix::renderDeep(const DeepRenderActionArgs& args)
     }
 
     KnobDoublePtr mixKnob = _mix.lock();
-    const float mix = mixKnob ? (float)mixKnob->getValueAtTime(args.time) : 1.f;
+    const float mix = mixKnob ? (float)mixKnob->getValueAtTime(args.time, 0, args.view) : 1.f;
     KnobBoolPtr maskInvertKnob = _maskInvert.lock();
-    const bool invert = maskInvertKnob && maskInvertKnob->getValueAtTime(args.time);
+    const bool invert = maskInvertKnob && maskInvertKnob->getValueAtTime(args.time, 0, args.view);
 
     const RectI bounds = args.outputDeepImage ? args.outputDeepImage->getBounds() : args.roi;
     const bool maskOpen = isMaskOpen(args.time, args.view);

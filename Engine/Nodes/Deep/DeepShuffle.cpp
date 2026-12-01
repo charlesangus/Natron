@@ -117,31 +117,16 @@ planeChannelName(const ImageLayerDesc& layer,
     return ((index >= 0) && (index < (int)channels.size())) ? channels[index] : std::string();
 }
 
-void
-configureLayerSelect(const KnobLayerSelectPtr& knob,
-                     const std::string& name,
-                     bool allowNone,
-                     bool defaultNone)
+std::string
+depthChannelName(int index)
 {
-    knob->setName(name);
-    knob->setWithChannelButtons(false);
-    knob->setAllowNone(allowNone);
-    knob->setAnimationEnabled(false);
-    knob->setIsMetadataSlave(true);
-    knob->setSecretByDefault(true);
-    if (defaultNone) {
-        knob->setDefaultValue(knob->encode(std::string(), std::vector<std::string>()));
-    }
+    return (index == 0) ? std::string("Z") : ((index == 1) ? std::string("ZBack") : std::string());
 }
 } // namespace
 
 DeepShuffle::DeepShuffle(NodePtr node)
     : NativeEffectBase(node)
-    , _in1()
-    , _in2()
-    , _out1()
-    , _out2()
-    , _mapping()
+    , ShuffleMapHolder()
     , _registrySignatureMutex()
     , _registrySignature()
 {
@@ -158,14 +143,15 @@ DeepShuffle::initializeKnobs()
 
     KnobLayerSelectPtr in1 = createKnob<KnobLayerSelect>(tr("In 1"));
     configureLayerSelect(in1, kShuffleParamIn1, true, false);
-    in1->setHintToolTip(tr("The layer of the Source the first slot reads. A layer the input no longer has stays "
-                           "selected and is marked \"(not in input)\"."));
+    in1->setHintToolTip(tr("The layer of the Source the first slot reads; deep reads each sample's front and back "
+                           "depths. A layer the input no longer has stays selected and is marked \"(not in input)\"."));
     page->addKnob(in1);
     _in1 = in1;
 
     KnobLayerSelectPtr in2 = createKnob<KnobLayerSelect>(tr("In 2"));
     configureLayerSelect(in2, kShuffleParamIn2, true, true);
-    in2->setHintToolTip(tr("The layer of the Source the second slot reads, or None."));
+    in2->setHintToolTip(tr("The layer of the Source the second slot reads, or None; deep reads each sample's front "
+                           "and back depths."));
     page->addKnob(in2);
     _in2 = in2;
 
@@ -203,6 +189,8 @@ DeepShuffle::initializeKnobs()
     if (node) {
         node->declareLayerKnob(in1, 0, LayerKnobSpec::eRoleInputBound);
         node->declareLayerKnob(in2, 0, LayerKnobSpec::eRoleInputBound);
+        node->addLayerKnobExtraLayer(in1, depthLayer());
+        node->addLayerKnobExtraLayer(in2, depthLayer());
         node->declareLayerKnob(out1, -1, LayerKnobSpec::eRoleTarget);
         node->declareLayerKnob(out2, -1, LayerKnobSpec::eRoleTarget);
     }
@@ -210,66 +198,14 @@ DeepShuffle::initializeKnobs()
     refreshSubLabel();
 } // DeepShuffle::initializeKnobs
 
-std::string
-DeepShuffle::getSlotLayer(int slot) const
+ImageLayerDesc
+DeepShuffle::depthLayer()
 {
-    KnobLayerSelectPtr knob = (slot == 1) ? _in1.lock() : _in2.lock();
+    std::vector<std::string> channels;
+    channels.push_back("front");
+    channels.push_back("back");
 
-    return knob ? knob->getLayer() : std::string();
-}
-
-std::string
-DeepShuffle::getOutputLayer(int slot) const
-{
-    KnobLayerSelectPtr out1 = _out1.lock();
-    const std::string out1Layer = out1 ? out1->getLayer() : std::string();
-
-    if (slot == 1) {
-        return out1Layer;
-    }
-
-    KnobLayerSelectPtr out2 = _out2.lock();
-    const std::string out2Layer = out2 ? out2->getLayer() : std::string();
-    if (out2Layer.empty() || out2Layer == out1Layer) {
-        return std::string();
-    }
-    // Both views write the same bare colour channels, so a shared bit would have two sources.
-    if (ImageLayerDesc::isColorViewID(out1Layer) && ImageLayerDesc::isColorViewID(out2Layer) && (ImageLayerDesc::colorViewMask(out1Layer) & ImageLayerDesc::colorViewMask(out2Layer)).any()) {
-        return std::string();
-    }
-
-    return out2Layer;
-}
-
-ShuffleSource
-DeepShuffle::getEffectiveSource(int outSlot,
-                                int outIndex,
-                                double /*time*/,
-                                ViewIdx /*view*/) const
-{
-    std::shared_ptr<KnobShuffleMap> mapping = _mapping.lock();
-
-    if (mapping && mapping->hasExplicitSource(outSlot, outIndex)) {
-        return mapping->getSource(outSlot, outIndex);
-    }
-
-    const std::string slotLayer = getSlotLayer(outSlot);
-    if (slotLayer.empty()) {
-        return ShuffleSource::makeZero();
-    }
-
-    // Wiring by colour bit is what lets alpha read rgba's A and xy's X read rgba's R.
-    const std::string outLayer = getOutputLayer(outSlot);
-    if (ImageLayerDesc::isColorViewID(outLayer) && ImageLayerDesc::isColorViewID(slotLayer)) {
-        const int bit = ImageLayerDesc::colorViewChannelBit(outLayer, outIndex);
-        const int slotIndex = (bit < 0) ? -1 : ImageLayerDesc::colorViewChannelIndex(slotLayer, bit);
-
-        return (slotIndex < 0) ? ShuffleSource::makeZero() : ShuffleSource::makeInput(outSlot, slotIndex);
-    }
-
-    // A channel a non-colour slot's layer lacks stays wired so that the render fails on it
-    // instead of silently writing 0.
-    return ShuffleSource::makeInput(outSlot, outIndex);
+    return ImageLayerDesc(kDeepShuffleDepthLayer, channels);
 }
 
 bool
@@ -285,6 +221,11 @@ DeepShuffle::resolveLayer(const std::string& layerID,
         return true;
     }
     if (findLayer(present, layerID, desc)) {
+        return true;
+    }
+    if (layerID == kDeepShuffleDepthLayer) {
+        *desc = depthLayer();
+
         return true;
     }
 
@@ -336,6 +277,8 @@ DeepShuffle::resolveWrites(double time,
                     write.source = colorBitName(ImageLayerDesc::colorViewChannelBit(slotView, src.index));
                 } else if (findLayer(present, slotLayer, &slotDesc)) {
                     write.source = DeepLayers::channelName(slotDesc, src.index);
+                } else if (slotLayer == kDeepShuffleDepthLayer) {
+                    write.source = depthChannelName(src.index);
                 }
                 if (!write.source.empty()) {
                     write.kind = ChannelWrite::eChannel;
@@ -374,18 +317,12 @@ DeepShuffle::knobChanged(KnobI* k,
                          double /*time*/,
                          bool /*originatedFromMainThread*/)
 {
-    KnobLayerSelectPtr in1 = _in1.lock();
-    KnobLayerSelectPtr in2 = _in2.lock();
-    KnobLayerSelectPtr out1 = _out1.lock();
-    KnobLayerSelectPtr out2 = _out2.lock();
-    std::shared_ptr<KnobShuffleMap> mapping = _mapping.lock();
-
-    if ((in1 && k == in1.get()) || (in2 && k == in2.get()) || (out1 && k == out1.get()) || (out2 && k == out2.get())) {
+    if (isSlotOrOutputKnob(k)) {
         refreshSubLabel();
 
         return true;
     }
-    if (mapping && k == mapping.get()) {
+    if (isMappingKnob(k)) {
         refreshSubLabel();
     }
 
@@ -438,85 +375,27 @@ DeepShuffle::onKnobsLoaded()
     refreshSubLabel();
 }
 
-std::string
-DeepShuffle::buildSubLabel()
+int
+DeepShuffle::outputChannelCount(const std::string& layerID,
+                                double time,
+                                ViewIdx view) const
 {
-    // Escaped rather than a literal glyph so the meaning survives regardless of this file's editor encoding.
-    static const char* const kArrow = " \xE2\x86\x92 ";
-
-    AppInstancePtr app = getApp();
-    const double time = app ? app->getTimeLine()->currentFrame() : 0.;
-    const ViewIdx view(0);
     std::list<ImageLayerDesc> present;
     if (getInput(0)) {
-        getPresentLayers(time, view, 0, &present);
+        // getPresentLayers() only reads, but is not declared const.
+        const_cast<DeepShuffle*>(this)->getPresentLayers(time, view, 0, &present);
     }
+    ImageLayerDesc desc;
 
-    std::string result;
-    for (int outSlot = 1; outSlot <= 2; ++outSlot) {
-        const std::string outLayer = getOutputLayer(outSlot);
-        if (outLayer.empty()) {
-            continue;
-        }
-
-        // Only the slots some produced channel reads are named, so a slot the mapping never
-        // reads, or overrides with 0 or 1 throughout, is left out.
-        bool usesSlot1 = false;
-        bool usesSlot2 = false;
-        ImageLayerDesc outDesc;
-        const int nChannels = resolveLayer(outLayer, present, &outDesc) ? outDesc.getNumComponents() : 4;
-        for (int c = 0; c < nChannels; ++c) {
-            const ShuffleSource src = getEffectiveSource(outSlot, c, time, view);
-            if (src.kind != ShuffleSource::eInput) {
-                continue;
-            }
-            if (src.slot == 1) {
-                usesSlot1 = true;
-            } else if (src.slot == 2) {
-                usesSlot2 = true;
-            }
-        }
-
-        std::vector<std::string> feedingLabels;
-        if (usesSlot1) {
-            feedingLabels.push_back(getSlotLayer(1));
-        }
-        if (usesSlot2) {
-            const std::string label2 = getSlotLayer(2);
-            if (feedingLabels.empty() || feedingLabels.front() != label2) {
-                feedingLabels.push_back(label2);
-            }
-        }
-
-        const bool isIdentity = (feedingLabels.size() == 1) && (feedingLabels.front() == outLayer);
-        if (feedingLabels.empty() || isIdentity) {
-            continue;
-        }
-
-        std::string block;
-        for (std::size_t i = 0; i < feedingLabels.size(); ++i) {
-            if (i > 0) {
-                block += ", ";
-            }
-            block += feedingLabels[i];
-        }
-        block += kArrow;
-        block += outLayer;
-
-        // Node wraps the whole sub-label in parentheses and turns "\n" into a line break.
-        if (!result.empty()) {
-            result += "\n";
-        }
-        result += block;
-    }
-
-    return result;
-} // DeepShuffle::buildSubLabel
+    return resolveLayer(layerID, present, &desc) ? desc.getNumComponents() : -1;
+}
 
 void
 DeepShuffle::refreshSubLabel()
 {
-    setSublabel(buildSubLabel());
+    AppInstancePtr app = getApp();
+
+    setSublabel(buildShuffleSubLabel(app ? app->getTimeLine()->currentFrame() : 0., ViewIdx(0)));
 }
 
 void
@@ -636,6 +515,7 @@ DeepShuffle::renderDeep(const DeepRenderActionArgs& args)
 
     std::vector<std::string> channelsToWrite(writes.size());
     std::vector<int> sourceIndex(writes.size(), -1);
+    std::vector<int> sourceDepth(writes.size(), -1);
     std::vector<float> constant(writes.size(), 0.f);
     int alphaChannelIndex = -1;
     for (std::size_t c = 0; c < writes.size(); ++c) {
@@ -649,17 +529,27 @@ DeepShuffle::renderDeep(const DeepRenderActionArgs& args)
             const std::map<std::string, int>::const_iterator found = inputIndex.find(writes[c].source);
             if (found != inputIndex.end()) {
                 sourceIndex[c] = found->second;
+            } else if (isDepthChannel(writes[c].source)) {
+                sourceDepth[c] = (writes[c].source == "Z") ? 0 : 1;
             }
         }
     }
 
-    return renderDeepFromInput(args, input, channelsToWrite, alphaChannelIndex, [&sourceIndex, &constant](int /*x*/, int /*y*/, const DeepPixelView& in, const MutableDeepPixelView& out) {
+    return renderDeepFromInput(args, input, channelsToWrite, alphaChannelIndex, [&sourceIndex, &sourceDepth, &constant](int /*x*/, int /*y*/, const DeepPixelView& in, const MutableDeepPixelView& out) {
         for (int c = 0; c < out.numChannels; ++c) {
             float* const dst = out.channels[c];
             if (sourceIndex[c] >= 0) {
                 const float* const src = in.channels[sourceIndex[c]];
                 for (int s = 0; s < in.numSamples; ++s) {
                     dst[s] = src[s];
+                }
+            } else if (sourceDepth[c] == 0) {
+                for (int s = 0; s < in.numSamples; ++s) {
+                    dst[s] = in.z[s];
+                }
+            } else if (sourceDepth[c] == 1) {
+                for (int s = 0; s < in.numSamples; ++s) {
+                    dst[s] = in.zbackAt(s);
                 }
             } else {
                 for (int s = 0; s < in.numSamples; ++s) {

@@ -40,6 +40,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_DEEPSHUFFLE "DeepShuffle"
+#define kDeepShuffleDepthLayer "deep"
 
 NATRON_NAMESPACE_ENTER
 
@@ -55,6 +56,9 @@ inline constexpr InputSpec kDeepShuffleInputs[] = {
  * or its implicit source when it has no row (see getEffectiveSource()). Both slots read the one
  * Source input. The colour views (rgba, rgb, alpha, xy) name the bare deep channels R, G, B and
  * A by colour bit; any other layer's channels are named as DeepLayers::channelName() gives them.
+ * A slot may also read the kDeepShuffleDepthLayer layer, whose front and back channels are each
+ * sample's Z and ZBack, unless the Source carries a layer of that name itself. No output writes
+ * the depths.
  *
  * Only the output channels are written; every other channel, the sample table and the depths
  * stay the input's own storage. An output channel the input lacks is created. A colour channel a
@@ -97,24 +101,15 @@ public:
      **/
     virtual void getDeepLayers(double time, ViewIdx view, std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
-    virtual std::string getSlotLayer(int slot) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-
     /**
-     * @brief As Shuffle::getOutputLayer(): out2 resolves to None when it names out1's layer or
-     * shares a colour bit with it.
+     * @brief The layer a slot set to kDeepShuffleDepthLayer reads: front and back, each sample's
+     * Z and ZBack.
      **/
-    virtual std::string getOutputLayer(int slot) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-
-    /**
-     * @brief As Shuffle::getEffectiveSource(): a mapping row as stored; otherwise 0 for a None
-     * slot, the slot's channel on the same colour bit between two colour views (0 when the slot's
-     * view lacks that bit), and inK.i in every other case.
-     **/
-    virtual ShuffleSource getEffectiveSource(int outSlot, int outIndex, double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    static ImageLayerDesc depthLayer() WARN_UNUSED_RETURN;
 
     /**
      * @brief One deep channel an output writes and what it reads: a constant, or the input
-     * channel named source. A source the input lacks reads 0.
+     * channel named source ("Z" or "ZBack" for the depths). A source the input lacks reads 0.
      **/
     struct ChannelWrite {
         enum Kind {
@@ -177,21 +172,17 @@ private:
 
     /**
      * @brief The layer layerID names on the deep stream: a colour view as is, otherwise the
-     * Source's layer of that ID and then the project's. False when neither knows it.
+     * Source's layer of that ID, then depthLayer() and then the project's. False when none
+     * knows it.
      **/
     bool resolveLayer(const std::string& layerID,
                       const std::list<ImageLayerDesc>& present,
                       ImageLayerDesc* desc) const WARN_UNUSED_RETURN;
 
-    std::string buildSubLabel();
+    virtual int outputChannelCount(const std::string& layerID, double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void refreshSubLabel();
 
-    KnobLayerSelectWPtr _in1;
-    KnobLayerSelectWPtr _in2;
-    KnobLayerSelectWPtr _out1;
-    KnobLayerSelectWPtr _out2;
-    std::weak_ptr<KnobShuffleMap> _mapping;
     mutable std::mutex _registrySignatureMutex;
     std::string _registrySignature;
 };

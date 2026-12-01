@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <list>
 #include <map>
 #include <memory>
 #include <string>
@@ -526,12 +527,87 @@ TEST_F(DeepChannelMergeTest, ShuffleToANewLayerCreatesItsChannels)
     }
 }
 
+TEST_F(DeepChannelMergeTest, ShuffleReadsTheDepths)
+{
+    std::vector<std::string> depthCopy;
+    depthCopy.push_back("front");
+    depthCopy.push_back("back");
+    std::string error;
+    ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(ImageLayerDesc("zcopy", depthCopy), LayerRegistryEntry::eOriginUser, &error)) << error;
+
+    DeepImagePtr input = makeImage(RectI(0, 0, kWidth, kHeight), 2, 0.1f, 1.f, rgba());
+    float* zback = input->getChannelForWriting("ZBack").dataForWriting();
+    const float* z = input->getChannel("Z")->data();
+    for (std::size_t i = 0; i < (std::size_t)(kWidth * kHeight * 2); ++i) {
+        zback[i] = z[i] + 0.5f;
+    }
+    NodePtr shuffle = createOn(PLUGINID_NATRON_DEEPSHUFFLE, input);
+    ASSERT_TRUE(bool(shuffle));
+    KnobLayerSelectPtr in1 = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(kShuffleParamIn1));
+    KnobLayerSelectPtr in2 = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(kShuffleParamIn2));
+    KnobLayerSelectPtr out1 = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(kShuffleParamOut1));
+    std::shared_ptr<KnobShuffleMap> mapping = mappingOf(shuffle);
+    ASSERT_TRUE(bool(in1));
+    ASSERT_TRUE(bool(in2));
+    ASSERT_TRUE(bool(out1));
+    ASSERT_TRUE(bool(mapping));
+
+    std::list<ImageLayerDesc> listed;
+    shuffle->listLayersForKnob(in1, kTime, ViewIdx(0), &listed);
+    bool depthListed = false;
+    for (std::list<ImageLayerDesc>::const_iterator it = listed.begin(); it != listed.end(); ++it) {
+        if (it->getLayerID() == kDeepShuffleDepthLayer) {
+            EXPECT_EQ(depthCopy, it->getChannels());
+            depthListed = true;
+        }
+    }
+    EXPECT_TRUE(depthListed);
+
+    in1->setLayer(kDeepShuffleDepthLayer);
+    out1->setLayer("zcopy");
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(shuffle, &output));
+    ASSERT_TRUE(output != NULL);
+    EXPECT_FALSE(shuffle->hasPersistentMessage());
+    expectSamplesAndDepthsOf(*input, *output);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            for (U32 s = 0; s < countAt(*input, x, y); ++s) {
+                EXPECT_EQ(valueAt(*input, "Z", x, y, (int)s), valueAt(*output, "zcopy.front", x, y, (int)s));
+                EXPECT_EQ(valueAt(*input, "ZBack", x, y, (int)s), valueAt(*output, "zcopy.back", x, y, (int)s));
+                EXPECT_EQ(valueAt(*input, "R", x, y, (int)s), valueAt(*output, "R", x, y, (int)s));
+            }
+        }
+    }
+
+    in1->setLayer(kNatronColorViewRGBA);
+    in2->setLayer(kDeepShuffleDepthLayer);
+    mapping->setSource(1, 0, ShuffleSource::makeInput(2, 1));
+    mapping->setSource(1, 1, ShuffleSource::makeInput(1, 0));
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(shuffle, &output));
+    ASSERT_TRUE(output != NULL);
+    EXPECT_FALSE(shuffle->hasPersistentMessage());
+    expectSamplesAndDepthsOf(*input, *output);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            for (U32 s = 0; s < countAt(*input, x, y); ++s) {
+                EXPECT_EQ(valueAt(*input, "ZBack", x, y, (int)s), valueAt(*output, "zcopy.front", x, y, (int)s));
+                EXPECT_EQ(valueAt(*input, "R", x, y, (int)s), valueAt(*output, "zcopy.back", x, y, (int)s));
+            }
+        }
+    }
+}
+
 TEST_F(DeepChannelMergeTest, KeyMixWithoutMaskPassesB)
 {
     DeepImagePtr b;
     DeepImagePtr a;
     NodePtr keyMix = createKeyMix(&b, &a);
     ASSERT_TRUE(bool(keyMix));
+
+    EXPECT_TRUE(isIdentityOfInput(keyMix, kDeepKeyMixInputB));
 
     DeepImagePtr output;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(keyMix, &output));
@@ -542,6 +618,30 @@ TEST_F(DeepChannelMergeTest, KeyMixWithoutMaskPassesB)
             expectMixedPixel(*b, *a, *output, x, y, 0.f);
         }
     }
+}
+
+TEST_F(DeepChannelMergeTest, KeyMixWithoutMaskTakesBsRegion)
+{
+    NodePtr sourceA = createSyntheticSource(makeImage(RectI(-2, -1, 7, 5), 1, 0.9f, 5.f, rgba()));
+    NodePtr keyMix = createOn(PLUGINID_NATRON_DEEPKEYMIX, makeImage(RectI(0, 0, kWidth, kHeight), 2, 0.1f, 1.f, rgba()));
+    ASSERT_TRUE(bool(sourceA));
+    ASSERT_TRUE(bool(keyMix));
+    connectNodes(sourceA, keyMix, kDeepKeyMixInputA, true);
+
+    EXPECT_TRUE(isIdentityOfInput(keyMix, kDeepKeyMixInputB));
+    EXPECT_EQ(RectD(0, 0, kWidth, kHeight), regionOf(keyMix));
+    setChoice(keyMix, kDeepKeyMixParamSetBBox, (int)DeepKeyMix::eBBoxA);
+    EXPECT_EQ(RectD(0, 0, kWidth, kHeight), regionOf(keyMix));
+
+    connectMask(keyMix);
+    EXPECT_FALSE(isIdentityOfInput(keyMix, kDeepKeyMixInputB));
+    EXPECT_EQ(RectD(-2, -1, 7, 5), regionOf(keyMix));
+
+    KnobBool* enabled = dynamic_cast<KnobBool*>(keyMix->getKnobByName("enableMask_Mask").get());
+    ASSERT_TRUE(enabled != NULL);
+    enabled->setValue(false);
+    EXPECT_TRUE(isIdentityOfInput(keyMix, kDeepKeyMixInputB));
+    EXPECT_EQ(RectD(0, 0, kWidth, kHeight), regionOf(keyMix));
 }
 
 TEST_F(DeepChannelMergeTest, KeyMixFollowsTheMask)
@@ -617,6 +717,7 @@ TEST_F(DeepChannelMergeTest, KeyMixRegionFollowsSetBBox)
     ASSERT_TRUE(bool(sourceA));
     ASSERT_TRUE(bool(keyMix));
     connectNodes(sourceA, keyMix, kDeepKeyMixInputA, true);
+    connectMask(keyMix);
 
     EXPECT_EQ(RectD(0, 0, 7, 5), regionOf(keyMix));
     setChoice(keyMix, kDeepKeyMixParamSetBBox, (int)DeepKeyMix::eBBoxB);

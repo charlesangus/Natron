@@ -142,7 +142,6 @@ private:
     std::vector<std::pair<std::string, int>> outputChannels(double time,
                                                             ViewIdx view) const WARN_UNUSED_RETURN;
 
-    // The format's size in pixels and its pixel aspect ratio.
     bool getFormat(double time,
                    ViewIdx view,
                    int* width,

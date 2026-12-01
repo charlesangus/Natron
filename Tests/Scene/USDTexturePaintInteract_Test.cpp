@@ -434,6 +434,10 @@ TEST_F(USDTexturePaintInteractTest, MovingThePlacementLeavesEarlierStrokes)
     ASSERT_TRUE(bool(translate));
     translate->setValues(0.25, 0., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
     stroke(camera, 0.5, 0.5);
+    // A stroke begun before the previous one's neat render lands is painted once it does.
+    const RotoLayerPtr session = _effect->getViewInteract()->getCurrentSession();
+    ASSERT_TRUE(bool(session));
+    EXPECT_TRUE(pumpUntil([&]() { return subStrokesIn(session) >= 2u; }, 30000));
 
     const RotoStrokeItemPtr second = lastStroke();
     ASSERT_TRUE(bool(second));

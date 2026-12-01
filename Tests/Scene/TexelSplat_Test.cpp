@@ -732,7 +732,16 @@ TEST(TexelSplat, RevealThroughOutsideTheSamplerLeavesTheTexel)
         paintStroke(contextFor(index, camera, &pages), reveal);
 
         EXPECT_TRUE(pages.paintedPages().empty()) << screen;
-        EXPECT_NEAR(0.5f, exportOf(pages, 1001).at(128, 128)[0], 1e-3) << screen;
+        // exportTile skips unpainted pages, so the base shows only through read.
+        TexelPages::PageData page;
+        std::string error;
+        ASSERT_TRUE(pages.read(TexelPages::pageOf(1001, 0, 128, 128), &page, &error)) << error;
+        for (float value : page.touched) {
+            ASSERT_EQ(0.f, value) << screen;
+        }
+        for (std::size_t i = 0; i < page.touched.size(); ++i) {
+            ASSERT_NEAR(0.5f, page.rgba[i * 4], 1e-3) << screen;
+        }
     }
 }
 

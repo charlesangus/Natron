@@ -84,7 +84,7 @@ Acceptance sketch:
 
 ## Phase 314.4: 3D view
 
-- [ ] M314.P4.T1 — Add GL-free geometry for the Screen handles
+- [x] M314.P4.T1 — Add GL-free geometry for the Screen handles
   - files: `Gui/PaintThroughHandles.{h,cpp}`, `Gui/CMakeLists.txt`, `Tests/PaintThroughHandles_Test.cpp`, `Tests/CMakeLists.txt` (list it beside `SceneGizmo_Test.cpp`)
   - approach: modelled on `Gui/SceneGizmo.h`. From the placement, input aspect and view size, build a centre square (translate), four corner boxes (uniform scale), edge midpoints (axis scale) and a lever above the top edge (rotate). Add `hitTest(pixel)` and `dragTo(handle, pressPlacement, press, pixel)`, which returns the new placement. Away from the handles, the image interior stays paintable.
   - verify: gtest `PaintThroughHandlesTest.*`: each handle hit-tests, and drags give the expected translate, scale and rotate.

@@ -97,11 +97,11 @@ angleAt(const Vec3& p,
     return std::acos(std::max(-1., std::min(1., d)));
 }
 
-// A 1 x 1 plane in XZ cut into 40 slivers 0.025 wide, each split into two triangles.
+// A 1 x 1 plane in XZ cut into `slivers` strips, each split into two triangles.
 GeoDetail
-stretchedPlane()
+stretchedPlane(int slivers)
 {
-    const int columns = 41;
+    const int columns = slivers + 1;
     GeoDetailBuilder builder;
     const GeoOffset first = builder.appendPoints(2 * columns);
     for (int i = 0; i < columns; ++i) {
@@ -156,7 +156,7 @@ solve3(const std::array<Vec3, 3>& m,
 
 TEST(GeoRemesh, StretchedPlaneGetsEvenWellShapedTriangles)
 {
-    const GeoDetail input = stretchedPlane();
+    const GeoDetail input = stretchedPlane(40);
     GeoRemeshParams params;
     params.sizeRelativeToMean = false;
     params.targetSize = 0.1;
@@ -194,6 +194,37 @@ TEST(GeoRemesh, StretchedPlaneGetsEvenWellShapedTriangles)
         EXPECT_GE(p[2], -1e-9);
         EXPECT_LE(p[2], 1. + 1e-9);
     });
+}
+
+TEST(GeoRemesh, ThinSliversRefineToTargetSizeWithoutRunaway)
+{
+    const GeoDetail input = stretchedPlane(400);
+    GeoRemeshParams params;
+    params.sizeRelativeToMean = false;
+    params.targetSize = 0.1;
+    params.iterations = 10;
+    const GeoDetail out = remesh(input, params);
+
+    std::set<std::pair<GeoOffset, GeoOffset>> edges;
+    std::size_t triangles = 0;
+    out.primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
+        const std::vector<GeoOffset> pts = corners(out, prim);
+        ASSERT_EQ(pts.size(), 3u);
+        ++triangles;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const GeoOffset a = pts[k];
+            const GeoOffset b = pts[(k + 1) % 3];
+            edges.insert({ std::min(a, b), std::max(a, b) });
+        }
+    });
+    // An even mesh of 0.1 edges covers the unit plane with about 230 triangles.
+    EXPECT_GT(triangles, 150u);
+    EXPECT_LT(triangles, 400u);
+    double total = 0.;
+    for (const std::pair<GeoOffset, GeoOffset>& e : edges) {
+        total += length(out.pointPosition(e.first), out.pointPosition(e.second));
+    }
+    EXPECT_NEAR(total / static_cast<double>(edges.size()), 0.1, 0.01);
 }
 
 TEST(GeoRemesh, CubeKeepsCornersAndStraightHardEdges)

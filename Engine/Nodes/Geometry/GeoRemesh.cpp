@@ -1332,21 +1332,29 @@ Remesher::link(std::int32_t h,
 void
 Remesher::splitPass()
 {
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::int32_t h = 0; h < static_cast<std::int32_t>(_fv.size()); ++h) {
-            if (!_faceAlive[idx(h / 3)]) {
-                continue;
-            }
-            const std::int32_t t = _twin[idx(h)];
-            if ((t >= 0 && t < h) || (_flag[idx(h)] & kEdgeLocked)) {
-                continue;
-            }
-            if (lengthRatio(_fv[idx(h)], _fv[idx(nextHalfEdge(h))]) > kSplitLength) {
-                split(h);
-                changed = true;
-            }
+    // Only edges long at the start of the pass are split, longest first. Splitting new edges in
+    // the same pass never ends on slivers: each split adds a median towards the far corner that
+    // is nearly as long as the sides, and those medians spawn more. Later iterations pick up what
+    // is still long once collapses, flips and relaxation have reshaped the triangles.
+    std::vector<std::pair<double, std::int32_t>> candidates;
+    for (std::int32_t h = 0; h < static_cast<std::int32_t>(_fv.size()); ++h) {
+        if (!_faceAlive[idx(h / 3)]) {
+            continue;
+        }
+        const std::int32_t t = _twin[idx(h)];
+        if ((t >= 0 && t < h) || (_flag[idx(h)] & kEdgeLocked)) {
+            continue;
+        }
+        const double ratio = lengthRatio(_fv[idx(h)], _fv[idx(nextHalfEdge(h))]);
+        if (ratio > kSplitLength) {
+            candidates.push_back({ -ratio, h });
+        }
+    }
+    std::sort(candidates.begin(), candidates.end());
+    for (const std::pair<double, std::int32_t>& candidate : candidates) {
+        const std::int32_t h = candidate.second;
+        if (lengthRatio(_fv[idx(h)], _fv[idx(nextHalfEdge(h))]) > kSplitLength) {
+            split(h);
         }
     }
 }

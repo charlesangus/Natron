@@ -46,6 +46,7 @@
 #include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/reference.h>
@@ -55,6 +56,22 @@ PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
 
 namespace {
+
+std::string
+layerText(const SdfLayerRefPtr& layer)
+{
+    std::string text;
+    layer->ExportToString(&text);
+    return text;
+}
+
+VtValue
+customDataValue(const SdfPrimSpecHandle& spec, const char* key)
+{
+    const VtDictionary data = spec->GetCustomData();
+    const VtDictionary::const_iterator it = data.find(key);
+    return it != data.end() ? it->second : VtValue();
+}
 
 const GeoOffset kQuad[] = { 0, 1, 2, 3 };
 
@@ -860,7 +877,7 @@ TEST(GeoToUSDAttributes, ReversePolygonsDoesNothingWithoutTopology)
     GeoUsdConvertOptions plain;
     plain.topology = eGeoUsdTopologyNone;
     plain.pathAttributes = { "path" };
-    EXPECT_EQ(authoredWith(plain, quadAt(0.))->ExportToString(), layer->ExportToString());
+    EXPECT_EQ(layerText(authoredWith(plain, quadAt(0.))), layerText(layer));
 }
 
 TEST(GeoToUSDAttributes, SetMissingWidthsOffLeavesPointsWithoutWidths)
@@ -910,7 +927,7 @@ TEST(GeoToUSDAttributes, SubsetAttributesSplitTheMeshByValue)
     const SdfPrimSpecHandle subset = layer->GetPrimAtPath(left);
     ASSERT_TRUE(bool(subset));
     EXPECT_EQ(TfToken("GeomSubset"), subset->GetTypeName());
-    EXPECT_EQ(VtValue(std::string("left")), subset->GetCustomData()["partitionValue"]);
+    EXPECT_EQ(std::string("left"), customDataValue(subset, "partitionValue").Get<std::string>());
     EXPECT_EQ(TfToken("part"), defaultOf<TfToken>(layer, left.AppendProperty(TfToken("familyName"))));
     EXPECT_EQ(TfToken("face"), defaultOf<TfToken>(layer, left.AppendProperty(TfToken("elementType"))));
     EXPECT_EQ(VtIntArray({ 0 }), defaultOf<VtIntArray>(layer, left.AppendProperty(TfToken("indices"))));
@@ -941,7 +958,7 @@ TEST(GeoToUSDAttributes, IntegerSubsetAttributesArePrefixed)
     const SdfLayerRefPtr layer = authoredWith(options, std::make_shared<const GeoDetail>(b.finish()));
     const SdfPrimSpecHandle subset = layer->GetPrimAtPath(kMesh.AppendChild(TfToken("id_3")));
     ASSERT_TRUE(bool(subset));
-    EXPECT_EQ(VtValue(int(3)), subset->GetCustomData()["partitionValue"]);
+    EXPECT_EQ(3, customDataValue(subset, "partitionValue").Get<int>());
     EXPECT_EQ(VtIntArray({ 0, 1 }), defaultOf<VtIntArray>(layer, subset->GetPath().AppendProperty(TfToken("indices"))));
 }
 

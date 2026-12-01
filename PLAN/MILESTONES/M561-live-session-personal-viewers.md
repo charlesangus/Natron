@@ -72,7 +72,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: compiled and run at P1.T5.
   - size: L
 
-- [ ] M561.P1.T6 — Delete a leaving user's personal viewer
+- [x] M561.P1.T6 — Delete a leaving user's personal viewer
   - files: `Engine/LiveSession/SessionPersonalViewer.h`, `Engine/LiveSession/SessionPersonalViewer.cpp`, `Engine/LiveSession/SessionHost.h`, `Engine/LiveSession/SessionHost.cpp`, `Engine/AppInstance.cpp`
   - approach: when the host sees a peer leave (bye or dropped connection, wherever M106 removes its presence), it calls a new `removePersonalViewer(app, name)` that deletes every top-level Viewer whose `owner` equals the leaving peer's name. The host does it, so it happens once and reaches the remaining peers as an ordinary recorded delete, inside `UndoSuppressGuard` so nobody's Ctrl+Z restores it. Never delete a viewer whose owner is the host's display name. Refused joins (duplicate name) delete nothing.
   - verify: compiled at P1.T5; P1.T4's `LeavingDeletesTheViewerOnEveryPeer` (alice joins then leaves: `Viewer_alice` gone on host and the remaining peer; Viewer1 untouched) and `ADroppedPeerLosesItsViewer`.

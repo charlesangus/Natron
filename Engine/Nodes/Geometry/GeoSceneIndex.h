@@ -66,8 +66,13 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * hydra:instanceTranslations, hydra:instanceRotations and hydra:instanceScales, as UsdImaging
  * names them. Every prim inside a prototype carries instancedBy (the instancer and the prototype
  * root), and its xform starts afresh at the prototype root, since Hydra applies the instance and
- * instancer transforms on top. An instancer with no instances still has a topology. Native
- * instances and overrides of packed USD are left out, as is anything under a class prim.
+ * instancer transforms on top. An instancer with no instances still has a topology.
+ *
+ * Native instances are served as UsdImaging's native instancing would draw them: the prim holding
+ * them is an instancer whose prototypes are the roots under its class child, each instance adding
+ * its local transform to the instance-rate primvar hydra:instanceTransforms and its index to the
+ * referenced prototype's instanceIndices. The instance prims themselves are not served. Overrides
+ * of packed USD serve no geometry.
  *
  * The data is already flattened, since renderer plugins see it after UsdImaging's flattening:
  * xform carries the world matrix with resetXformStack, and visibility and purpose the inherited

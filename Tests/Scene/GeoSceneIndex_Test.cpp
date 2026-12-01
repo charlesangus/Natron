@@ -42,6 +42,7 @@
 
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/base/vt/types.h>
 #include <pxr/imaging/hd/basisCurvesSchema.h>
 #include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/extentSchema.h>
@@ -67,17 +68,28 @@ using namespace GeoSceneIndexFixtures;
 namespace {
 
 std::shared_ptr<GeoUsdConvert>
-convertOf(const GeoDetailConstPtr& detail)
+convertOf(const GeoDetailConstPtr& detail,
+          const GeoUsdConvertOptions& options = GeoUsdConvertOptions())
 {
-    return std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions());
+    return std::make_shared<GeoUsdConvert>(detail, options);
+}
+
+GeoUsdConvertOptions
+nativeOptions()
+{
+    GeoUsdConvertOptions options;
+    options.packedMode = eGeoUsdPackedNativeInstances;
+
+    return options;
 }
 
 GeoSceneIndexRefPtr
 serve(const GeoDetailConstPtr& detail,
-      const SdfPath& prefix = SdfPath::AbsoluteRootPath())
+      const SdfPath& prefix = SdfPath::AbsoluteRootPath(),
+      const GeoUsdConvertOptions& options = GeoUsdConvertOptions())
 {
     GeoSceneIndexRefPtr index = GeoSceneIndex::New(prefix);
-    index->update(convertOf(detail));
+    index->update(convertOf(detail, options));
 
     return index;
 }
@@ -236,14 +248,15 @@ public:
 // Serves @p first, pulls every prim, then serves @p second and records what it sends.
 struct Transition {
     Transition(const GeoDetailConstPtr& first,
-               const GeoDetailConstPtr& second)
+               const GeoDetailConstPtr& second,
+               const GeoUsdConvertOptions& options = GeoUsdConvertOptions())
         : index(GeoSceneIndex::New())
     {
         index->AddObserver(HdSceneIndexObserverPtr(&recorder));
-        index->update(convertOf(first));
+        index->update(convertOf(first, options));
         pullAll(*index);
         recorder.clear();
-        index->update(convertOf(second));
+        index->update(convertOf(second, options));
     }
 
     ~Transition()
@@ -312,6 +325,48 @@ SdfPath
 curveRoot()
 {
     return SdfPath("/geo/instancer_0/Prototypes/proto_1");
+}
+
+// Three copies of one quad at x = 0, 2 and 4 + @p lastShift.
+GeoDetailConstPtr
+makeQuadCopies(double lastShift)
+{
+    const GeoDetailConstPtr quad = makeQuads(0.);
+    GeoDetailBuilder b;
+    for (int i = 0; i < 3; ++i) {
+        const double x = 2. * double(i) + (i == 2 ? lastShift : 0.);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, 0., 0.);
+        geoAppendPackedGeometry(b, pivot, quad, translation(x, 0., 0.));
+    }
+
+    return finish(b);
+}
+
+SdfPath
+nativeInstancerPath()
+{
+    return SdfPath("/geo/instances_0");
+}
+
+SdfPath
+nativeRoot()
+{
+    return SdfPath("/geo/instances_0/Prototypes/proto_0");
+}
+
+std::vector<double>
+instanceXs(const HdSceneIndexPrim& instancer)
+{
+    std::vector<double> xs;
+    const VtValue transforms = primvarValue(instancer, HdInstancerTokens->instanceTransforms);
+    if (transforms.IsHolding<VtMatrix4dArray>()) {
+        for (const GfMatrix4d& m : transforms.UncheckedGet<VtMatrix4dArray>()) {
+            xs.push_back(m.ExtractTranslation()[0]);
+        }
+    }
+
+    return xs;
 }
 
 } // anonymous namespace
@@ -747,5 +802,85 @@ TEST(GeoSceneIndex, AProtoIndicesChangeDirtiesOnlyTheInstanceIndices)
 TEST(GeoSceneIndex, IdenticalCopiesSendNothing)
 {
     const Transition t(makeCopies(0.), makeCopies(0.));
+    EXPECT_TRUE(t.recorder.silent()) << (t.recorder.dirtied.empty() ? std::string() : t.recorder.dirtied.begin()->first);
+}
+
+TEST(GeoSceneIndex, NativeInstancesAreOneInstancerOverOnePrototype)
+{
+    const GeoSceneIndexRefPtr index = serve(makeQuadCopies(0.), SdfPath::AbsoluteRootPath(), nativeOptions());
+    const std::map<SdfPath, TfToken> prims = pullAll(*index);
+    std::vector<SdfPath> instancers, meshes;
+    for (const auto& [path, type] : prims) {
+        if (type == HdPrimTypeTokens->instancer) {
+            instancers.push_back(path);
+        } else if (type == HdPrimTypeTokens->mesh) {
+            meshes.push_back(path);
+        }
+    }
+    EXPECT_EQ(instancers, std::vector<SdfPath>({ nativeInstancerPath() }));
+    const SdfPath quad = nativeRoot().AppendChild(TfToken("mesh_0"));
+    EXPECT_EQ(meshes, std::vector<SdfPath>({ quad }));
+    EXPECT_EQ(index->GetChildPrimPaths(nativeRoot().GetParentPath()), SdfPathVector({ nativeRoot() }));
+    EXPECT_EQ(index->GetChildPrimPaths(nativeInstancerPath()), SdfPathVector({ nativeRoot().GetParentPath() }));
+
+    const HdSceneIndexPrim instancer = index->GetPrim(nativeInstancerPath());
+    const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(instancer.dataSource);
+    ASSERT_TRUE(topology.IsDefined());
+    EXPECT_EQ(typed<VtArray<SdfPath>>(topology.GetPrototypes()), VtArray<SdfPath>({ nativeRoot() }));
+    EXPECT_EQ(topology.ComputeInstanceIndicesForProto(nativeRoot()), VtIntArray({ 0, 1, 2 }));
+    EXPECT_EQ(instanceXs(instancer), std::vector<double>({ 0., 2., 4. }));
+    EXPECT_EQ(interpolationOf(instancer, HdInstancerTokens->instanceTransforms), HdPrimvarSchemaTokens->instance);
+    expectIdentityWorld(instancer, nativeInstancerPath().GetString());
+    EXPECT_EQ(originOf(instancer), nativeInstancerPath());
+
+    for (const SdfPath& path : { nativeRoot(), quad }) {
+        const HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(index->GetPrim(path).dataSource);
+        EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPaths()), VtArray<SdfPath>({ nativeInstancerPath() })) << path;
+        EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPrototypeRoots()), VtArray<SdfPath>({ nativeRoot() })) << path;
+        expectIdentityWorld(index->GetPrim(path), path.GetString());
+    }
+    const VtValue points = primvarValue(index->GetPrim(quad), HdPrimvarsSchemaTokens->points);
+    ASSERT_TRUE(points.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(points.UncheckedGet<VtVec3fArray>().size(), 4u);
+}
+
+TEST(GeoSceneIndex, APackedUsdPrimEmitsNoGeometry)
+{
+    GeoDetailBuilder b;
+    const GeoOffset pivot = b.appendPoints(1);
+    geoAppendPackedUSD(b, pivot, "/geo/packed", geoMatrixIdentity(), translation(1., 0., 0.), GeoBounds { { 0., 0., 0. }, { 1., 1., 0. } });
+    const GeoOffset quad = addQuad(b, 3., 0., nullptr);
+    addPathAttribute(b).setString(std::size_t(quad), "/geo/q");
+    const GeoDetailConstPtr detail = finish(b);
+
+    for (const GeoUsdConvertOptions& options : { GeoUsdConvertOptions(), nativeOptions() }) {
+        const std::map<SdfPath, TfToken> prims = pullAll(*serve(detail, SdfPath::AbsoluteRootPath(), options));
+        EXPECT_EQ(prims.count(SdfPath("/geo/packed")), 0u);
+        for (const auto& [path, type] : prims) {
+            if (!type.IsEmpty()) {
+                EXPECT_EQ(path, SdfPath("/geo/q"));
+            }
+        }
+        ASSERT_EQ(prims.count(SdfPath("/geo/q")), 1u);
+        EXPECT_EQ(prims.at(SdfPath("/geo/q")), HdPrimTypeTokens->mesh);
+    }
+}
+
+TEST(GeoSceneIndex, ANativeInstanceMoveDirtiesOnlyTheInstancerPrimvars)
+{
+    const Transition t(makeQuadCopies(0.), makeQuadCopies(1.), nativeOptions());
+    EXPECT_TRUE(t.recorder.added.empty());
+    EXPECT_TRUE(t.recorder.removed.empty());
+    ASSERT_EQ(t.recorder.dirtied.size(), 1u);
+    ASSERT_EQ(t.recorder.dirtied.count(nativeInstancerPath().GetString()), 1u);
+    const HdDataSourceLocatorSet& dirty = t.recorder.dirtied.at(nativeInstancerPath().GetString());
+    EXPECT_EQ(dirty, locators({ HdPrimvarsSchema::GetDefaultLocator().Append(HdInstancerTokens->instanceTransforms) })) << describe(dirty);
+
+    EXPECT_EQ(instanceXs(t.index->GetPrim(nativeInstancerPath())), std::vector<double>({ 0., 2., 5. }));
+}
+
+TEST(GeoSceneIndex, IdenticalNativeInstancesSendNothing)
+{
+    const Transition t(makeQuadCopies(0.), makeQuadCopies(0.), nativeOptions());
     EXPECT_TRUE(t.recorder.silent()) << (t.recorder.dirtied.empty() ? std::string() : t.recorder.dirtied.begin()->first);
 }

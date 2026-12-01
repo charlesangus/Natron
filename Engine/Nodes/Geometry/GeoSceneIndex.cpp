@@ -42,6 +42,7 @@
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/base/vt/types.h>
 #include <pxr/imaging/hd/basisCurvesSchema.h>
 #include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/dataSourceLocator.h>
@@ -61,6 +62,7 @@
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/reference.h>
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformOp.h>
@@ -106,7 +108,7 @@ hydraType(const TfToken& usdType)
 bool
 servedKind(GeoUsdPrimKindEnum kind)
 {
-    return kind == eGeoUsdPrimMesh || kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimPoints || kind == eGeoUsdPrimInstancer;
+    return kind == eGeoUsdPrimMesh || kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimPoints || kind == eGeoUsdPrimInstancer || kind == eGeoUsdPrimNativeInstances;
 }
 
 // The Hydra instance primvar a point instancer attribute feeds, named as UsdImaging names it.
@@ -183,13 +185,14 @@ attributeAs(const GeoUsdConvert& convert,
 GfMatrix4d
 localTransform(const GeoUsdConvert& convert,
                const SdfPath& path,
-               bool* resetsXformStack)
+               bool* resetsXformStack,
+               const GeoUsdValueMap* values = nullptr)
 {
     static const std::string invertPrefix("!invert!");
     GfMatrix4d local(1.0);
     *resetsXformStack = false;
     VtTokenArray order;
-    if (!attributeAs(convert, nullptr, path.AppendProperty(UsdGeomTokens->xformOpOrder), &order)) {
+    if (!attributeAs(convert, values, path.AppendProperty(UsdGeomTokens->xformOpOrder), &order)) {
         return local;
     }
     for (const TfToken& op : order) {
@@ -209,7 +212,7 @@ localTransform(const GeoUsdConvert& convert,
             continue;
         }
         const UsdGeomXformOp::Type type = UsdGeomXformOp::GetOpTypeEnum(TfToken(parts[1]));
-        const VtValue value = attributeValue(convert, nullptr, path.AppendProperty(TfToken(name)));
+        const VtValue value = attributeValue(convert, values, path.AppendProperty(TfToken(name)));
         if (type == UsdGeomXformOp::TypeInvalid || value.IsEmpty()) {
             continue;
         }
@@ -349,8 +352,81 @@ partitionLocators(const TfToken& type)
     return set;
 }
 
-// The content hash of the detail each prototype of a point instancer partition is converted
-// from, keyed by the prototype's root path. A prototype whose hash and path held, under the same
+// A prim holding native instances: the roots under its class child, and its instanceable children
+// with an internal reference to one of them, as convert paths.
+struct NativeInstancing {
+    SdfPathVector prototypes;
+    SdfPathVector instances;
+    VtIntArray protoIndices;
+};
+
+bool
+nativeInstancing(const GeoUsdConvert& convert,
+                 const SdfPath& path,
+                 NativeInstancing* out)
+{
+    TfTokenVector children;
+    if (!fieldAs(convert, path, SdfChildrenKeys->PrimChildren, &children)) {
+        return false;
+    }
+    NativeInstancing native;
+    bool found = false;
+    for (const TfToken& name : children) {
+        const SdfPath child = path.AppendChild(name);
+        SdfSpecifier specifier = SdfSpecifierDef;
+        if (!found && fieldAs(convert, child, SdfFieldKeys->Specifier, &specifier) && specifier == SdfSpecifierClass) {
+            TfTokenVector roots;
+            fieldAs(convert, child, SdfChildrenKeys->PrimChildren, &roots);
+            for (const TfToken& root : roots) {
+                native.prototypes.push_back(child.AppendChild(root));
+            }
+            found = true;
+        }
+    }
+    if (!found) {
+        return false;
+    }
+    for (const TfToken& name : children) {
+        const SdfPath child = path.AppendChild(name);
+        bool instanceable = false;
+        SdfReferenceListOp references;
+        if (!fieldAs(convert, child, SdfFieldKeys->Instanceable, &instanceable) || !instanceable || !fieldAs(convert, child, SdfFieldKeys->References, &references)) {
+            continue;
+        }
+        for (const SdfReference& reference : references.GetPrependedItems()) {
+            if (!reference.GetAssetPath().empty()) {
+                continue;
+            }
+            const auto it = std::find(native.prototypes.begin(), native.prototypes.end(), reference.GetPrimPath());
+            if (it != native.prototypes.end()) {
+                native.instances.push_back(child);
+                native.protoIndices.push_back(int(it - native.prototypes.begin()));
+                break;
+            }
+        }
+    }
+    *out = std::move(native);
+
+    return true;
+}
+
+// Each native instance's local transform, which Hydra composes with the instancer's world transform.
+VtMatrix4dArray
+instanceTransforms(const GeoUsdConvert& convert,
+                   const GeoUsdValueMap* values,
+                   const SdfPathVector& instances)
+{
+    VtMatrix4dArray transforms(instances.size());
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        bool resets = false;
+        transforms[i] = localTransform(convert, instances[i], &resets, values);
+    }
+
+    return transforms;
+}
+
+// The content hash of the detail each prototype of an instancing partition is converted from,
+// keyed by the prototype's root path. A prototype whose hash and path held, under the same
 // options, converts to the same prims.
 std::map<SdfPath, U64>
 prototypeHashes(const GeoUsdConvert& convert,
@@ -358,13 +434,23 @@ prototypeHashes(const GeoUsdConvert& convert,
 {
     std::map<SdfPath, U64> hashes;
     const SdfPath instancer = convert.partitionPath(partition);
-    SdfPathListOp targets;
-    if (!fieldAs(convert, instancer.AppendProperty(UsdGeomTokens->prototypes), SdfFieldKeys->TargetPaths, &targets)) {
-        return hashes;
-    }
-    const SdfPathVector& roots = targets.GetExplicitItems();
+    SdfPathVector roots;
     VtIntArray protoIndices;
-    attributeAs(convert, convert.partitionValues(partition).get(), instancer.AppendProperty(UsdGeomTokens->protoIndices), &protoIndices);
+    NativeInstancing native;
+    if (convert.partitionKind(partition) == eGeoUsdPrimNativeInstances) {
+        if (!nativeInstancing(convert, instancer, &native)) {
+            return hashes;
+        }
+        roots = native.prototypes;
+        protoIndices = native.protoIndices;
+    } else {
+        SdfPathListOp targets;
+        if (!fieldAs(convert, instancer.AppendProperty(UsdGeomTokens->prototypes), SdfFieldKeys->TargetPaths, &targets)) {
+            return hashes;
+        }
+        roots = targets.GetExplicitItems();
+        attributeAs(convert, convert.partitionValues(partition).get(), instancer.AppendProperty(UsdGeomTokens->protoIndices), &protoIndices);
+    }
     const std::vector<std::size_t>& primitives = convert.partitionPrimitives(partition);
     const std::size_t n = std::min(primitives.size(), protoIndices.size());
     for (std::size_t i = 0; i < n && hashes.size() < roots.size(); ++i) {
@@ -451,6 +537,11 @@ struct GeoSceneIndex::Prim {
     TfTokenVector properties;
     // An instancer's prototype roots in protoIndices order, as index paths.
     SdfPathVector prototypes;
+    // An instancer standing for native instances: the instance prims, as convert paths, and the
+    // prototype each one references.
+    bool native = false;
+    SdfPathVector instances;
+    VtIntArray protoIndices;
     // Inside a prototype: the nearest instancer and that prototype's root, as index paths, and
     // the root of the outermost prototype, as a convert path.
     SdfPath instancer;
@@ -476,7 +567,7 @@ struct GeoSceneIndex::Snapshot {
     HdContainerDataSourceHandle build(const Prim& prim) const;
     HdContainerDataSourceHandle buildPrimvars(const Prim& prim, const GeoUsdValueMap* values) const;
     HdContainerDataSourceHandle buildInstancePrimvars(const Prim& prim, const GeoUsdValueMap* values) const;
-    HdContainerDataSourceHandle buildInstancerTopology(const Prim& prim, const GeoUsdValueMap* values) const;
+    HdContainerDataSourceHandle buildInstancerTopology(const Prim& prim, const VtIntArray& protoIndices) const;
 };
 
 HdContainerDataSourceHandle
@@ -506,10 +597,8 @@ GeoSceneIndex::Snapshot::buildInstancePrimvars(const Prim& prim,
 
 HdContainerDataSourceHandle
 GeoSceneIndex::Snapshot::buildInstancerTopology(const Prim& prim,
-                                                const GeoUsdValueMap* values) const
+                                                const VtIntArray& protoIndices) const
 {
-    VtIntArray protoIndices;
-    attributeAs(*convert, values, prim.source.AppendProperty(UsdGeomTokens->protoIndices), &protoIndices);
     std::vector<VtIntArray> perPrototype(prim.prototypes.size());
     for (std::size_t i = 0; i < protoIndices.size(); ++i) {
         const int k = protoIndices[i];
@@ -628,10 +717,21 @@ GeoSceneIndex::Snapshot::build(const Prim& prim) const
     };
 
     if (prim.type == HdPrimTypeTokens->instancer) {
+        VtIntArray protoIndices;
         names.push_back(HdPrimvarsSchema::GetSchemaToken());
-        sources.push_back(buildInstancePrimvars(prim, v));
+        if (prim.native) {
+            protoIndices = prim.protoIndices;
+            const HdDataSourceBaseHandle transforms = HdPrimvarSchema::Builder()
+                                                          .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(instanceTransforms(c, v, prim.instances))))
+                                                          .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->instance))
+                                                          .Build();
+            sources.push_back(HdPrimvarsSchema::BuildRetained(1, &HdInstancerTokens->instanceTransforms, &transforms));
+        } else {
+            attributeAs(c, v, path(UsdGeomTokens->protoIndices), &protoIndices);
+            sources.push_back(buildInstancePrimvars(prim, v));
+        }
         names.push_back(HdInstancerTopologySchema::GetSchemaToken());
-        sources.push_back(buildInstancerTopology(prim, v));
+        sources.push_back(buildInstancerTopology(prim, protoIndices));
 
         return HdRetainedContainerDataSource::New(names.size(), names.data(), sources.data());
     }
@@ -773,23 +873,22 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
         const GeoUsdConvert& c = *next;
         // Served prims and the ancestors they need, by convert path.
         std::set<SdfPath> kept;
-        SdfPath classRoot;
+        // UsdImaging draws native instances through an instancer it synthesises over the
+        // prototypes under the class, so the instancing prim becomes that instancer here.
+        std::map<SdfPath, NativeInstancing> natives;
         c.visitSpecs([&](const SdfPath& path) {
-            if (!path.IsPrimPath() || (!classRoot.IsEmpty() && path.HasPrefix(classRoot))) {
-                return true;
-            }
-            SdfSpecifier specifier = SdfSpecifierDef;
-            if (fieldAs(c, path, SdfFieldKeys->Specifier, &specifier) && specifier == SdfSpecifierClass) {
-                // Native instances' prototypes sit under a class and draw only through references.
-                classRoot = path;
-
+            if (!path.IsPrimPath()) {
                 return true;
             }
             const int partition = c.specPartition(path);
             if (partition >= 0 && servedKind(c.partitionKind(std::size_t(partition)))) {
                 TfToken usdType;
                 fieldAs(c, path, SdfFieldKeys->TypeName, &usdType);
-                if (!hydraType(usdType).IsEmpty()) {
+                NativeInstancing native;
+                if (hydraType(usdType).IsEmpty() && nativeInstancing(c, path, &native)) {
+                    natives.emplace(path, std::move(native));
+                }
+                if (!hydraType(usdType).IsEmpty() || natives.count(path)) {
                     for (SdfPath p = path; p.IsPrimPath() && kept.insert(p).second; p = p.GetParentPath()) {
                     }
                 }
@@ -816,7 +915,16 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
             fieldAs(c, source, SdfChildrenKeys->PropertyChildren, &prim->properties);
 
             const SdfPath path = indexPath(source);
-            if (prim->type == HdPrimTypeTokens->instancer) {
+            const auto native = natives.find(source);
+            if (native != natives.end()) {
+                prim->type = HdPrimTypeTokens->instancer;
+                prim->native = true;
+                for (const SdfPath& root : native->second.prototypes) {
+                    prim->prototypes.push_back(indexPath(root));
+                }
+                prim->instances = std::move(native->second.instances);
+                prim->protoIndices = native->second.protoIndices;
+            } else if (prim->type == HdPrimTypeTokens->instancer) {
                 SdfPathListOp targets;
                 if (fieldAs(c, source.AppendProperty(UsdGeomTokens->prototypes), SdfFieldKeys->TargetPaths, &targets)) {
                     for (const SdfPath& target : targets.GetExplicitItems()) {
@@ -864,7 +972,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
     if (_IsObserved()) {
         auto retyped = [&](const Prim& a, const Prim& b) {
-            return a.type != b.type || (a.partition >= 0) != (b.partition >= 0) || a.source.IsEmpty() != b.source.IsEmpty() || a.instancer != b.instancer || a.prototypeRoot != b.prototypeRoot;
+            return a.type != b.type || (a.partition >= 0) != (b.partition >= 0) || a.source.IsEmpty() != b.source.IsEmpty() || a.instancer != b.instancer || a.prototypeRoot != b.prototypeRoot || a.native != b.native;
         };
         std::map<std::size_t, std::map<SdfPath, U64>> beforeHashes, afterHashes;
         auto prototypeHash = [](std::map<std::size_t, std::map<SdfPath, U64>>& cache, const GeoUsdConvert& c, std::size_t partition, const SdfPath& root) {
@@ -947,6 +1055,16 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
                             const bool same = property == UsdGeomTokens->prototypes ? sameField(oc, pa, nc, pb, SdfFieldKeys->TargetPaths) : sameAttribute(oc, ov.get(), pa, nc, nv.get(), pb);
                             if (!same) {
                                 locators.insert(locator);
+                            }
+                        }
+                        if (b.native) {
+                            if (a->prototypes != b.prototypes) {
+                                locators.insert(HdInstancerTopologySchema::GetDefaultLocator());
+                            } else if (a->protoIndices != b.protoIndices) {
+                                locators.insert(HdInstancerTopologySchema::GetDefaultLocator().Append(HdInstancerTopologySchemaTokens->instanceIndices));
+                            }
+                            if (instanceTransforms(oc, ov.get(), a->instances) != instanceTransforms(nc, nv.get(), b.instances)) {
+                                locators.insert(primvarLocator(HdInstancerTokens->instanceTransforms));
                             }
                         }
                     }

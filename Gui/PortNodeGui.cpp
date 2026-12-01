@@ -1074,16 +1074,29 @@ PortNodeGui::refreshPorts()
     _inputLabelWidth = 0.;
     _outputLabelWidth = 0.;
     _hasSummaries = false;
+    // Groups exist once the inputs span two pages; every input is then measured as a group member
+    // and every group as collapsed, whatever the fold and collapse state.
+    std::map<std::string, int> pageCounts;
     for (const PortNodeRow& row : _inputs) {
-        const double indent = (row.drawn && expandedGroupHolding(row.row)) ? groupIndent() : 0.;
+        ++pageCounts[row.page];
+    }
+    const bool grouped = pageCounts.size() >= 2;
+    for (const PortNodeRow& row : _inputs) {
+        const double indent = grouped ? groupIndent() : 0.;
         _inputLabelWidth = std::max(_inputLabelWidth, indent + metrics.horizontalAdvance(row.label));
         if (row.knob && (valueSummaryColor(row.knob, 0) || !valueSummaryText(row.knob).isEmpty())) {
             _hasSummaries = true;
         }
     }
-    const QFontMetricsF groupMetrics(groupFont());
-    for (const PortGroupRow& group : _groups) {
-        _inputLabelWidth = std::max(_inputLabelWidth, groupMetrics.horizontalAdvance(groupRowText(group)));
+    if (grouped) {
+        const QFontMetricsF groupMetrics(groupFont());
+        for (const std::pair<const std::string, int>& page : pageCounts) {
+            PortGroupRow group;
+            group.label = QString::fromUtf8(page.first.c_str());
+            group.collapsed = true;
+            group.portCount = page.second;
+            _inputLabelWidth = std::max(_inputLabelWidth, groupMetrics.horizontalAdvance(groupRowText(group)));
+        }
     }
     for (const PortNodeRow& row : _outputs) {
         _outputLabelWidth = std::max(_outputLabelWidth, metrics.horizontalAdvance(row.label));

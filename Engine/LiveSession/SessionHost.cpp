@@ -579,6 +579,23 @@ struct SessionHost::Implementation {
 
             return;
         }
+        const QString joiningName = QString::fromUtf8(hello.name.c_str()).trimmed();
+        if (joiningName.isEmpty()) {
+            drop(peer, QString::fromUtf8("The Display Name is empty: join with a Display Name."));
+
+            return;
+        }
+        bool taken = joiningName == displayName.trimmed();
+        for (const std::unique_ptr<Peer>& other : peers) {
+            if (other.get() != peer && other->joined && other->name.trimmed() == joiningName) {
+                taken = true;
+            }
+        }
+        if (taken) {
+            drop(peer, QString::fromUtf8("The name '%1' is already in this session: join with another Display Name.").arg(joiningName));
+
+            return;
+        }
         peer->userId = nextUserId++;
         peer->name = QString::fromUtf8(hello.name.c_str());
         peer->colour = kPeerColours[(peer->userId - 1) % (sizeof(kPeerColours) / sizeof(kPeerColours[0]))];

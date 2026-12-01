@@ -65,6 +65,7 @@ enum GeoPointDeleteModeEnum {
     eGeoPointDeleteDegenerate,
 };
 
+class GeoBVH;
 class GeoDetail;
 class GeoPointTree;
 typedef std::shared_ptr<GeoDetail> GeoDetailPtr;
@@ -204,6 +205,12 @@ public:
      * built from this one, which rebuild it only once P or the point numbering differ.
      **/
     std::shared_ptr<const GeoPointTree> pointTree() const;
+
+    /**
+     * @brief The triangle BVH over the live polygons, cached like pointTree() and rebuilt only
+     * once the topology, the primitive numbering or P differ.
+     **/
+    std::shared_ptr<const GeoBVH> bvh() const;
 
     /**
      * @brief Combined from per-page hashes of every attribute, topology column and group, the

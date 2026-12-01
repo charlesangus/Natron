@@ -80,6 +80,19 @@ void geoBlendElement(GeoAttribute& destination,
                      std::span<const double> weights);
 
 /**
+ * @brief Like geoBlendElement() for a destination whose description may differ from the
+ * source's: components are padded with zeros or dropped, and the result is mixed with the
+ * destination's current value by @p fade (1 replaces it, 0 leaves it). Strings and arrays are
+ * copied from the largest weight when @p fade is at least one half, and left alone below.
+ **/
+void geoTransferBlended(GeoAttribute& destination,
+                        std::size_t destinationOffset,
+                        const GeoAttribute& source,
+                        std::span<const GeoOffset> sourceOffsets,
+                        std::span<const double> weights,
+                        double fade);
+
+/**
  * @brief Adds to @p builder an attribute described like each of @p source's attributes in @p cls
  * (P excepted) and returns the pairs, source first, in the source's order.
  **/

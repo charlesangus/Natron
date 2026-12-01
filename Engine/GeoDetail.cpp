@@ -32,6 +32,7 @@
 #include <stdexcept>
 
 #include "Engine/ContentHasher.h"
+#include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoPointTree.h"
 
@@ -77,12 +78,21 @@ struct GeoDetail::Cache {
     std::shared_ptr<const GeoPointTree> pointTree;
     // Hash of the P column, its precision and the point numbering the tree was built from.
     U64 pointTreeKey = 0;
+    std::mutex bvhMutex;
+    std::shared_ptr<const GeoBVH> bvh;
+    // Hash of the topology, the primitive numbering, P and its precision the BVH was built from.
+    U64 bvhKey = 0;
 
-    void inheritPointTree(Cache& from)
+    void inheritSpatialTrees(Cache& from)
     {
-        std::lock_guard<std::mutex> lock(from.treeMutex);
-        pointTree = from.pointTree;
-        pointTreeKey = from.pointTreeKey;
+        {
+            std::lock_guard<std::mutex> lock(from.treeMutex);
+            pointTree = from.pointTree;
+            pointTreeKey = from.pointTreeKey;
+        }
+        std::lock_guard<std::mutex> lock(from.bvhMutex);
+        bvh = from.bvh;
+        bvhKey = from.bvhKey;
     }
 };
 
@@ -359,6 +369,29 @@ GeoDetail::pointTree() const
     return tree;
 }
 
+std::shared_ptr<const GeoBVH>
+GeoDetail::bvh() const
+{
+    ContentHasher hasher;
+    hasher.appendBool(_pointPrecision64);
+    hashIndexMap(hasher, primitiveMap());
+    hasher.appendU64(_topology.contentHash());
+    hasher.appendU64(_attributes[eGeoAttribClassPoint].front()->contentHash());
+    const U64 key = hasher.finalize();
+
+    std::lock_guard<std::mutex> lock(_cache->bvhMutex);
+    if (_cache->bvh && _cache->bvhKey == key) {
+        return _cache->bvh;
+    }
+    std::shared_ptr<const GeoBVH> tree = std::make_shared<const GeoBVH>(*this);
+    if (!_building) {
+        _cache->bvh = tree;
+        _cache->bvhKey = key;
+    }
+
+    return tree;
+}
+
 void
 GeoDetail::warmPageHashes() const
 {
@@ -505,7 +538,7 @@ GeoDetailBuilder::startBuilding()
             std::lock_guard<std::mutex> lock(_detail._cache->mutex);
             cache->reverse = _detail._cache->reverse;
         }
-        cache->inheritPointTree(*_detail._cache);
+        cache->inheritSpatialTrees(*_detail._cache);
     }
     _detail._cache = std::move(cache);
     _detail._building = true;
@@ -691,7 +724,7 @@ GeoDetailBuilder::topologyChanged()
     } else {
         std::shared_ptr<GeoDetail::Cache> cache = std::make_shared<GeoDetail::Cache>();
         if (_detail._cache) {
-            cache->inheritPointTree(*_detail._cache);
+            cache->inheritSpatialTrees(*_detail._cache);
         }
         _detail._cache = std::move(cache);
     }

@@ -70,7 +70,7 @@ Both the preview and the write run on one **export plan**: `writeFrameRange`'s l
   - verify: a Gui unit test or GUI-script assertion that the model built from the M448 lighting graph has the expected rows, columns and greyed rows, and that the filter narrows to one file. Manual: no UI stall while a heavy scene recomputes (checked at UAT).
   - size: L
 
-- [ ] M450.P2.T3 — Preview interaction
+- [x] M450.P2.T3 — Preview interaction
   - files: `Gui/KnobGuiExportPreview.cpp`, `Gui/ExportPreviewModel.cpp`
   - approach: clicking a Node Layer(s) cell selects that node and centres it in its Node Graph (`NodeGraph::centerOnItem`). A cell naming several nodes opens a small menu to pick one. Selecting prim rows sets the scene prim selection through the path M232 - Scene Selection To Nodes uses (`SceneViewport::setSelectedPrims` or its wrapper), so the viewer and Scene Graph panel highlight them. A deleted node's cell does nothing.
   - verify: covered by P2.T4's GUI script.

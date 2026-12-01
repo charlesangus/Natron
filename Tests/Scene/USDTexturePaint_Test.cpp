@@ -5037,6 +5037,106 @@ TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
     }
 }
 
+// A paint node over the projector scene whose Bg2 is a horizontal ramp read through the animated
+// projector camera, with one Reveal stroke across the quad's centre.
+#define PAINT_THROUGH_PROJECTOR_SETUP(textureMode)                                                        \
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));     \
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));                                                       \
+    const QByteArray usda = fixture.readAll();                                                            \
+    ASSERT_FALSE(usda.isEmpty());                                                                         \
+    QTemporaryDir dir;                                                                                    \
+    ASSERT_TRUE(dir.isValid());                                                                           \
+    RotoLayerPtr session;                                                                                 \
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);                                  \
+    ASSERT_TRUE(bool(paint));                                                                             \
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));                                   \
+    ASSERT_TRUE(bool(ramp));                                                                              \
+    const RectD region = readRegion(getApp(), ramp, 1.);                                                  \
+    ASSERT_FALSE(region.isNull());                                                                        \
+    const double middleY = (region.y1 + region.y2) / 2.;                                                  \
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);                                   \
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);                                   \
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);                                     \
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);                                     \
+    ASSERT_TRUE(point0 && point1 && color0 && color1);                                                    \
+    point0->setValue(region.x1, ViewSpec::all(), 0);                                                      \
+    point0->setValue(middleY, ViewSpec::all(), 1);                                                        \
+    point1->setValue(region.x2, ViewSpec::all(), 0);                                                      \
+    point1->setValue(middleY, ViewSpec::all(), 1);                                                        \
+    for (int c = 0; c < 4; ++c) {                                                                         \
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);                                         \
+        color1->setValue(1., ViewSpec::all(), c);                                                         \
+    }                                                                                                     \
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID(textureMode, 0);         \
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);                                   \
+    getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));               \
+    connectNodes(ramp, paint, 1, true);                                                                   \
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5); \
+    reveal->getBrushSourceTypeKnob()->setValue(2)
+
+TEST_F(USDTexturePaintTest, StaticRevealThroughCameraKeepsTheFramePaintedAt)
+{
+    PAINT_THROUGH_PROJECTOR_SETUP("static");
+
+    // As penDown stores them in Static mode: absolute, at the frame painted at.
+    reveal->getTimeOffsetModeKnob()->setValue(1);
+    reveal->getTimeOffsetKnob()->setValue(10);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    USDTexturePaint::SessionBuffer atOne;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &atOne));
+    USDTexturePaint::SessionBuffer atTen;
+    {
+        USDTexturePaint* effect = getUSDTexturePaint(paint);
+        std::string error;
+        ASSERT_TRUE(effect->renderSessionBuffer(session, ImageLayerDesc::getRGBAComponents(), 10., ViewIdx(0), &atTen, &error)) << error;
+    }
+
+    // Relative zero at frame 10 is the frame-10 projection itself.
+    reveal->getTimeOffsetModeKnob()->setValue(0);
+    reveal->getTimeOffsetKnob()->setValue(0);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    USDTexturePaint::SessionBuffer frameTen;
+    {
+        std::string error;
+        ASSERT_TRUE(getUSDTexturePaint(paint)->renderSessionBuffer(session, ImageLayerDesc::getRGBAComponents(), 10., ViewIdx(0), &frameTen, &error)) << error;
+    }
+
+    const BufferPixel one = pixelAt(atOne, 0.5, 0.5);
+    const BufferPixel ten = pixelAt(atTen, 0.5, 0.5);
+    const BufferPixel reference = pixelAt(frameTen, 0.5, 0.5);
+    EXPECT_TRUE(one.touched);
+    EXPECT_GT(std::abs(reference.rgba[0] - 0.5f), 0.1f) << "the projector has moved by frame 10";
+    EXPECT_NEAR(reference.rgba[0], one.rgba[0], 0.02) << "frame 1 shows the frame-10 projection, not its own";
+    EXPECT_NEAR(reference.rgba[0], ten.rgba[0], 0.02);
+}
+
+TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
+{
+    PAINT_THROUGH_PROJECTOR_SETUP("animated");
+
+    reveal->getTimeOffsetModeKnob()->setValue(0);
+    reveal->getTimeOffsetKnob()->setValue(0);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    USDTexturePaint::SessionBuffer atOne;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &atOne));
+    USDTexturePaint::SessionBuffer atTen;
+    {
+        std::string error;
+        ASSERT_TRUE(getUSDTexturePaint(paint)->renderSessionBuffer(session, ImageLayerDesc::getRGBAComponents(), 10., ViewIdx(0), &atTen, &error)) << error;
+    }
+
+    const BufferPixel one = pixelAt(atOne, 0.5, 0.5);
+    const BufferPixel ten = pixelAt(atTen, 0.5, 0.5);
+    EXPECT_TRUE(one.touched);
+    EXPECT_TRUE(ten.touched);
+    EXPECT_NEAR(0.5f, one.rgba[0], 0.05) << "frame 1 projects the plate's centre onto the quad's centre";
+    EXPECT_GT(std::abs(ten.rgba[0] - one.rgba[0]), 0.1f) << "each frame has its own projection";
+}
+
+#undef PAINT_THROUGH_PROJECTOR_SETUP
+
 TEST_F(USDTexturePaintTest, RevealFromBg2PaintsTheInputIntoTheBuffer)
 {
     QTemporaryDir dir;

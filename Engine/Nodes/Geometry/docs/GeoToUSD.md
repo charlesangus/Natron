@@ -36,20 +36,68 @@ With Define, geometry read from USD whose prim is no longer in the Scene input (
 ## Transforms
 
 - **Adjust Transforms For Input Hierarchy** (on): geometry keeps its world position under the Scene input's prims. Each prim's points or transform are written relative to the world transform of its ancestors in the input, so a mesh at the origin under a parent moved by (1, 0, 0) stays at the origin. Off, the geometry is written as it is and moves with its ancestors. Geometry not read from USD, and geometry USDToGeo flattened into world space, count as world space. Geometry read from USD in its own space keeps it.
+- **Use XformCommonAPI** (off): transforms are written as separate `xformOp:translate`, `xformOp:rotateXYZ` and `xformOp:scale` operations, in that order, instead of one `xformOp:transform` matrix. A mirror becomes a negative X scale. A transform with shear cannot be split this way, so it stays a matrix and the node warns. With time samples, a transform that shears on any frame is a matrix on every frame, so all its samples share one operation. This applies to Xform prims, prims made by `usdprimtype`, overlaid prims and native instances.
 
 ## Loading as a reference
 
 - **Load As Reference**: instead of adding the geometry layer to the scene, it is brought in through an arc on the Path Prefix prim. Prims on the way to the prefix that the Scene input lacks are defined. The prefix keeps its own path, and the geometry layer is converted without the Scene input. Geometry is placed as written, Other Primitives applies within the layer, and Adjust Transforms is not used.
 - **Reference Type**: **Weaker Payload** (the default), **Stronger Payload**, **Weaker Reference** or **Stronger Reference**. A payload can be left unloaded. Weaker arcs are appended to the prim's list and stronger ones are prepended, which matters when the prim already has arcs.
-- **Reference Primitive**: the prim of the geometry layer the arc targets. **Automatic** takes the **Path Prefix** prim, so the geometry lands directly under the prim that holds the arc, else the layer's first root Xform, else its first root prim. **Default** targets the layer's default prim, and warns when the layer has none. **Specific** targets **Reference Primitive Path**.
+- **Reference Primitive**: the prim of the geometry layer the arc targets. **Automatic** takes the **Path Prefix** prim, so the geometry lands directly under the prim that holds the arc, else the layer's first root Xform, else its first root prim. **Default** targets the layer's default prim (see **Set Default Primitive**), and warns when the layer has none. **Specific** targets **Reference Primitive Path**.
 - **Make Instanceable**: marks the prefix prim instanceable.
 - **Parent Primitive Kind**: the kind of the prims created above the prefix (they also take Parent Primitive Type).
 
 ## Layer
 
 - **Layer Style**: **Sublayer** (the default) adds the geometry to the scene as a layer of its own, which is converted once and shared. **Copy Into Node Layer** converts the geometry and copies it into the node's own layer, which a USD writer saves along with the rest of the node's opinions.
-- **Author Time Samples**: with Copy Into Node Layer, writes the geometry at every frame of the project range.
-- **Default Point Width**: the width of points with no `pscale` attribute.
+- **Author Time Samples**: with Copy Into Node Layer, whether the geometry is written at every frame of the project range: If Time Dependent (when the geometry varies with time), If Not Specifically Excluded (always) or Never.
+- **Topology Attributes**: how the face and curve vertex counts and face vertex indices are written. Animated time samples them with the points, Static writes them once as defaults from the first frame, and None leaves them out so the prim keeps the Scene input's topology; the node warns where that topology differs from the geometry's.
+- **Treat Polygons As Subdivision Surfaces** (off): polygon meshes are written with the `catmullClark` subdivision scheme, so renderers smooth them. A mesh the input scene already gives another scheme (`loop`, `bilinear`) keeps it. Off, they are written with the `none` scheme.
+- **Subdivision Group**: with subdivision on, the primitive groups whose polygons are subdivided, as space-separated names with globs. Empty subdivides every polygon. A prim holding both subdivided and plain polygons becomes two prims, and the node warns.
+- **Reverse Polygon Vertex Ordering** (off): each polygon's vertices, and its vertex-interpolated values, are written in reverse order, and the mesh's `orientation` is `leftHanded`, so the faces point the same way. Tools that read the vertex order without the orientation see the faces flipped. It has no effect, and the node warns, when Topology Attributes is None, because the input's own face indices are kept.
+- **Set Missing Widths** (on): points and curves with no `pscale` attribute get **Default Point Width** as their width. Off, they have no widths and take the renderer's fallback.
+- **Default Point Width**: the width of points and curves with no `pscale` attribute.
+- **Set Default Primitive** (off): the geometry layer names the first prim of **Path Prefix** as its default prim, so a reference to the layer that names no prim brings in that one.
+
+## Attributes
+
+Each of these takes space-separated names that may hold `*` and `?` globs. Names are read left to right: a name adds what it matches and a name starting with `^` removes it again, so `* ^Cd` is everything but `Cd`.
+
+- **Attributes** (default `*`): the geometry attributes that become USD properties. A pattern that leaves out `P` leaves the points (and their extent) unauthored, which suits an overlay that only edits attributes.
+- **Indexed Attributes**: attributes written as indexed primvars, with each distinct value once and an index per element. `Cd` and `uv` can be indexed too; `N` and `pscale` are not primvars and are not.
+- **Boolean Attributes**: single-component numeric attributes written as booleans, where non-zero is true.
+- **Asset Path Attributes**: string attributes written as asset paths.
+- **Relationship Attributes**: string attributes whose values are absolute prim paths. Each is written as a relationship of the same name that targets every distinct path. Relationships are not time sampled.
+- **Set Default Value Attributes**: attributes written once, as a default taken from the first frame, instead of as time samples.
+- **Constant Attributes**: point, vertex and primitive attributes written with `constant` interpolation: one value per prim, taken from its first element.
+- **Single Value Attributes**: attributes written as `constant` primvars holding one value, taken from the first element, as a single value rather than an array of one. Indexing does not apply to them, and `N`, `uv`, `Cd` and `pscale` stay arrays.
+- **USD Custom Attributes**: attributes written as custom attributes named after the attribute, without the `primvars:` namespace or an interpolation. `N`, `uv`, `Cd` and `pscale` lose their special meaning when they match.
+- **Translate UV To ST** (on): the `uv` attribute is written as the texture coordinates `primvars:st` that USD shaders read. Off, it is written as `primvars:uv`.
+- **Subset Attributes**: primitive string or integer attributes that split each mesh into GeomSubsets. Each distinct value gets a subset of the faces holding it, named after the value, in a family named after the attribute, and the raw value is kept in the subset's `partitionValue` custom data. Faces with an empty string belong to no subset; the family is then `nonOverlapping` rather than `partition`. With time samples, the subsets are made frame by frame: a value missing on some frames leaves its subset holding faces from another frame there, so the node warns and lists those subsets. The attribute is still exported as a primvar when **Attributes** matches it.
+- **Prefix Subsets** (off): subsets made from string values are named `attribute_value` instead of `value`. Subsets made from integer values always are, since a name cannot start with a digit.
+
+An attribute that does not fit its typed list (a boolean attribute with several components, or a numeric attribute in Relationship Attributes, say) is written the usual way.
+
+## Materials
+
+- **Bind Materials** (default on): binds materials from primitive string attributes (point attributes for points). None of them is exported as a primvar.
+  - `usdmaterialpath`: the prim path of the material to bind. When every primitive of a mesh names the same one, the mesh is bound. When they differ, each material gets a GeomSubset of the faces that name it (family `materialBind`, named after the material) and the subset is bound; primitives with no value are left to whatever the mesh itself composes. Curves and points cannot bind per element, so they take the first material and the node warns. A path to a prim that is not a Material takes that prim's own binding instead. A path to a prim the Scene input does not hold is bound anyway, and the node warns.
+  - `usdmaterialreffile` and `usdmaterialrefprim`: where `usdmaterialpath` is empty, a Material that references that file (and prim, or the file's default prim when the prim is empty) is authored beneath the geometry's prim, named `material_0`, `material_1` and so on (skipping names its other children already use), and bound.
+
+Prims that name no material keep the binding the Scene input gives them. Primitive groups on a mesh that match **Subset Groups** (default `*`, space-separated names with globs) are written as GeomSubsets named after the group, so a binding authored further down the chain can target them.
+
+## Special attributes
+
+These attributes set what a prim is rather than what it holds. They are primitive attributes, or point attributes for points, and are never written as primvars, whatever **Attributes** says. When the elements of one prim carry different values, the first element with a value is used and the node warns.
+
+- `usdactive`: `0` deactivates the prim, anything else activates it.
+- `usdvisibility`: `inherited` or `invisible`, written as the prim's visibility. Point instancers ignore it.
+- `usdpurpose`: `default`, `render`, `proxy` or `guide`.
+- `usdkind`: the model kind, for example `component` or `group`.
+- `usdinherits` and `usdspecializes`: absolute prim paths separated by spaces or commas, added as inherit and specialize arcs. Values that are not absolute prim paths are skipped with a warning.
+- `usdapischemas`: applied API schema names separated by spaces or commas, such as `CollectionAPI:lights`. They are added to the schemas the prim already gets, such as the material binding schema.
+- `usdprimtype`: on a point that also has a path, the point becomes a prim of that type (`Xform`, `Scope`, `Sphere` and so on) at that path instead of joining a Points prim. The prim carries the point's transform: its position `P`, and `orient` (x, y, z, w), `scale` and `pscale` when present. A `transform` attribute with 9 or 16 components replaces those, and its last row adds to the position. Each such point is a prim of its own, so points sharing a path become numbered siblings. A point with no path, or any other kind of prim, ignores the attribute and the node warns on the latter.
+- `usdinstancerpath`: on a packed primitive, the path of the prim it is written at, in place of its path attribute. With **Point Instancer**, packed primitives naming the same path share one instancer. It follows **Prefix Absolute Paths** like a path attribute.
+- `usdprototypespath`: on the packed primitives of an instancer, the prim that holds the instancer's prototypes (`proto_0`, `proto_1` and so on), in place of `Prototypes` beneath the instancer. It cannot be the instancer or one of its ancestors, and two instancers cannot share it; the node warns and keeps the default beneath the instancer.
 
 ## Choosing what is converted
 

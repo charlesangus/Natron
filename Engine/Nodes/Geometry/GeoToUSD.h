@@ -61,7 +61,28 @@
 #define kGeoToUSDParamParentPrimitiveKind "parentPrimitiveKind"
 #define kGeoToUSDParamLayerStyle "layerStyle"
 #define kGeoToUSDParamAuthorTimeSamples "authorTimeSamples"
+#define kGeoToUSDParamTopologyAttributes "topologyAttributes"
+#define kGeoToUSDParamBindMaterials "bindMaterials"
+#define kGeoToUSDParamAttributes "attributes"
+#define kGeoToUSDParamIndexedAttributes "indexedAttributes"
+#define kGeoToUSDParamBooleanAttributes "booleanAttributes"
+#define kGeoToUSDParamAssetPathAttributes "assetPathAttributes"
+#define kGeoToUSDParamRelationshipAttributes "relationshipAttributes"
+#define kGeoToUSDParamSetDefaultValueAttributes "setDefaultValueAttributes"
 #define kGeoToUSDParamDefaultPointWidth "defaultPointWidth"
+#define kGeoToUSDParamUseXformCommonAPI "useXformCommonAPI"
+#define kGeoToUSDParamPolygonsAsSubdivision "treatPolygonsAsSubdivisionSurfaces"
+#define kGeoToUSDParamSubdivisionGroup "subdivisionGroup"
+#define kGeoToUSDParamReversePolygons "reversePolygonVertexOrdering"
+#define kGeoToUSDParamSetMissingWidths "setMissingWidths"
+#define kGeoToUSDParamSetDefaultPrimitive "setDefaultPrimitive"
+#define kGeoToUSDParamConstantAttributes "constantAttributes"
+#define kGeoToUSDParamSingleValueAttributes "singleValueAttributes"
+#define kGeoToUSDParamSubsetAttributes "subsetAttributes"
+#define kGeoToUSDParamPrefixSubsets "prefixSubsets"
+#define kGeoToUSDParamSubsetGroups "subsetGroups"
+#define kGeoToUSDParamCustomAttributes "customAttributes"
+#define kGeoToUSDParamTranslateUvToSt "translateUvToSt"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
 
@@ -94,6 +115,12 @@ public:
     enum LayerStyleEnum {
         eLayerStyleSublayer = 0,
         eLayerStyleCopyIntoNodeLayer
+    };
+
+    enum AuthorTimeSamplesEnum {
+        eAuthorTimeSamplesIfTimeDependent = 0,
+        eAuthorTimeSamplesIfNotExcluded,
+        eAuthorTimeSamplesNever
     };
 
     enum ReferenceTypeEnum {
@@ -206,8 +233,29 @@ private:
     KnobBoolWPtr _makeInstanceable;
     KnobChoiceWPtr _parentPrimitiveKind;
     KnobChoiceWPtr _layerStyle;
-    KnobBoolWPtr _authorTimeSamples;
+    KnobChoiceWPtr _authorTimeSamples;
+    KnobChoiceWPtr _topologyAttributes;
+    KnobBoolWPtr _bindMaterials;
+    KnobStringWPtr _attributes;
+    KnobStringWPtr _indexedAttributes;
+    KnobStringWPtr _booleanAttributes;
+    KnobStringWPtr _assetPathAttributes;
+    KnobStringWPtr _relationshipAttributes;
+    KnobStringWPtr _setDefaultValueAttributes;
     KnobDoubleWPtr _defaultPointWidth;
+    KnobBoolWPtr _useXformCommonAPI;
+    KnobBoolWPtr _polygonsAsSubdivision;
+    KnobStringWPtr _subdivisionGroup;
+    KnobBoolWPtr _reversePolygons;
+    KnobBoolWPtr _setMissingWidths;
+    KnobBoolWPtr _setDefaultPrimitive;
+    KnobStringWPtr _constantAttributes;
+    KnobStringWPtr _singleValueAttributes;
+    KnobStringWPtr _subsetAttributes;
+    KnobBoolWPtr _prefixSubsets;
+    KnobStringWPtr _subsetGroups;
+    KnobStringWPtr _customAttributes;
+    KnobBoolWPtr _translateUvToSt;
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

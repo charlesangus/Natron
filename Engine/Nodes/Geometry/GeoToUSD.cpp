@@ -168,6 +168,7 @@ struct NodeSettings {
     GeoUsdConvertOptions options;
     bool copy = false;
     bool timeSamples = false;
+    int authorTimeSamples = 0;
     bool reference = false;
     GeoToUSD::ReferenceTypeEnum referenceType = GeoToUSD::eReferenceTypeWeakerPayload;
     GeoToUSD::ReferencePrimitiveEnum referencePrimitive = GeoToUSD::eReferencePrimitiveAutomatic;
@@ -530,6 +531,17 @@ GeoToUSD::initializeKnobs()
     page->addKnob(adjust);
     _adjustTransformsForInputHierarchy = adjust;
 
+    KnobBoolPtr commonApi = createKnob<KnobBool>(tr("Use XformCommonAPI"));
+    commonApi->setName(kGeoToUSDParamUseXformCommonAPI);
+    commonApi->setHintToolTip(tr("On, transforms are written as separate translate, rotateXYZ and scale operations, which "
+                                 "tools that edit transforms by component expect. A transform with shear cannot be written "
+                                 "that way and stays a matrix, with a warning. Off, each transform is one matrix.")
+                                  .toStdString());
+    commonApi->setDefaultValue(false);
+    commonApi->setAnimationEnabled(false);
+    page->addKnob(commonApi);
+    _useXformCommonAPI = commonApi;
+
     KnobBoolPtr asReference = createKnob<KnobBool>(tr("Load As Reference"));
     asReference->setName(kGeoToUSDParamLoadAsReference);
     asReference->setHintToolTip(tr("On, the geometry's layer is put on the Path Prefix prim as a reference or "
@@ -567,8 +579,8 @@ GeoToUSD::initializeKnobs()
         options.push_back(ChoiceOption("automatic", tr("Automatic").toStdString(),
                                        tr("The Path Prefix prim, else the layer's first root Xform, else its first root prim.").toStdString()));
         options.push_back(ChoiceOption("default", tr("Default").toStdString(),
-                                       tr("The layer's default prim. The geometry's layer has none, so this "
-                                          "references nothing until one is set downstream.")
+                                       tr("The layer's default prim, which Set Default Primitive gives it. Without "
+                                          "one, this references nothing until one is set downstream.")
                                            .toStdString()));
         options.push_back(ChoiceOption("specific", tr("Specific").toStdString(),
                                        tr("The prim Reference Primitive Path names.").toStdString()));
@@ -635,10 +647,30 @@ GeoToUSD::initializeKnobs()
     page->addKnob(layerStyle);
     _layerStyle = layerStyle;
 
+    KnobBoolPtr defaultPrim = createKnob<KnobBool>(tr("Set Default Primitive"));
+    defaultPrim->setName(kGeoToUSDParamSetDefaultPrimitive);
+    defaultPrim->setHintToolTip(tr("On, the geometry's layer names the first prim of the Path Prefix as its default prim, so a "
+                                   "reference to the layer that names no prim brings in that one.")
+                                    .toStdString());
+    defaultPrim->setDefaultValue(false);
+    defaultPrim->setAnimationEnabled(false);
+    page->addKnob(defaultPrim);
+    _setDefaultPrimitive = defaultPrim;
+
+    KnobBoolPtr missingWidths = createKnob<KnobBool>(tr("Set Missing Widths"));
+    missingWidths->setName(kGeoToUSDParamSetMissingWidths);
+    missingWidths->setHintToolTip(tr("On, points and curves with no pscale attribute are given Default Point Width as their "
+                                     "width. Off, they have no widths, and take whatever width the renderer falls back to.")
+                                      .toStdString());
+    missingWidths->setDefaultValue(true);
+    missingWidths->setAnimationEnabled(false);
+    page->addKnob(missingWidths);
+    _setMissingWidths = missingWidths;
+
     KnobDoublePtr pointWidth = createKnob<KnobDouble>(tr("Default Point Width"));
     pointWidth->setName(kGeoToUSDParamDefaultPointWidth);
-    pointWidth->setHintToolTip(tr("The width of points that have no pscale attribute. USD's own fallback is 1.0, "
-                                  "which draws each point a unit wide.")
+    pointWidth->setHintToolTip(tr("The width of points and curves that have no pscale attribute. USD's own fallback is 1.0, "
+                                  "which draws each point, or each curve, a unit wide.")
                                    .toStdString());
     pointWidth->setDefaultValue(0.01);
     pointWidth->setDisplayMinimum(0.);
@@ -647,16 +679,176 @@ GeoToUSD::initializeKnobs()
     page->addKnob(pointWidth);
     _defaultPointWidth = pointWidth;
 
-    KnobBoolPtr samples = createKnob<KnobBool>(tr("Author Time Samples"));
+    KnobChoicePtr samples = createKnob<KnobChoice>(tr("Author Time Samples"));
     samples->setName(kGeoToUSDParamAuthorTimeSamples);
-    samples->setHintToolTip(tr("With Layer Style Copy Into Node Layer: evaluates the geometry at every frame of the "
-                               "project range and authors each value as a time sample. Off, the layer holds the "
-                               "current frame only.")
+    samples->setHintToolTip(tr("With Layer Style Copy Into Node Layer: whether the geometry is evaluated at every frame "
+                               "of the project range and each value authored as a time sample. Otherwise the layer "
+                               "holds the current frame only.")
                                 .toStdString());
-    samples->setDefaultValue(false);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("ifTimeDependent", tr("If Time Dependent").toStdString(),
+                                       tr("Time samples are authored when the geometry varies with time.").toStdString()));
+        options.push_back(ChoiceOption("ifNotExcluded", tr("If Not Specifically Excluded").toStdString(),
+                                       tr("Time samples are authored whether or not the geometry varies with time.").toStdString()));
+        options.push_back(ChoiceOption("never", tr("Never").toStdString(),
+                                       tr("The layer holds the current frame only.").toStdString()));
+        samples->populateChoices(options);
+    }
+    samples->setDefaultValue((int)eAuthorTimeSamplesIfTimeDependent);
     samples->setAnimationEnabled(false);
     page->addKnob(samples);
     _authorTimeSamples = samples;
+
+    KnobChoicePtr topology = createKnob<KnobChoice>(tr("Topology Attributes"));
+    topology->setName(kGeoToUSDParamTopologyAttributes);
+    topology->setHintToolTip(tr("How the face and curve vertex counts and the face vertex indices are authored.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("animated", tr("Animated").toStdString(),
+                                       tr("Authored with the other values, as time samples when Author Time Samples applies.").toStdString()));
+        options.push_back(ChoiceOption("static", tr("Static").toStdString(),
+                                       tr("Authored once, as a default, from the first frame, while the points are still time sampled.").toStdString()));
+        options.push_back(ChoiceOption("none", tr("None").toStdString(),
+                                       tr("Not authored: the prim keeps the topology the Scene input gives it. The node warns "
+                                          "where that topology differs from the geometry's.")
+                                           .toStdString()));
+        topology->populateChoices(options);
+    }
+    topology->setDefaultValue((int)eGeoUsdTopologyAnimated);
+    topology->setAnimationEnabled(false);
+    page->addKnob(topology);
+    _topologyAttributes = topology;
+
+    KnobBoolPtr subdivision = createKnob<KnobBool>(tr("Treat Polygons As Subdivision Surfaces"));
+    subdivision->setName(kGeoToUSDParamPolygonsAsSubdivision);
+    subdivision->setHintToolTip(tr("On, polygon meshes are written with the Catmull-Clark subdivision scheme, so renderers "
+                                   "smooth them. A mesh the input scene already gives another subdivision scheme keeps it. "
+                                   "Off, they are written as plain polygons.")
+                                    .toStdString());
+    subdivision->setDefaultValue(false);
+    subdivision->setAnimationEnabled(false);
+    page->addKnob(subdivision);
+    _polygonsAsSubdivision = subdivision;
+
+    KnobStringPtr subdivisionGroup = createKnob<KnobString>(tr("Subdivision Group"));
+    subdivisionGroup->setName(kGeoToUSDParamSubdivisionGroup);
+    subdivisionGroup->setHintToolTip(tr("With Treat Polygons As Subdivision Surfaces: the primitive groups whose polygons are "
+                                        "subdivided; empty subdivides every polygon. Where a prim holds both, its subdivided "
+                                        "and plain polygons become two prims, with a warning. Names are separated by spaces "
+                                        "and may hold * and ? globs.")
+                                         .toStdString());
+    subdivisionGroup->setAnimationEnabled(false);
+    page->addKnob(subdivisionGroup);
+    _subdivisionGroup = subdivisionGroup;
+
+    KnobBoolPtr reverse = createKnob<KnobBool>(tr("Reverse Polygon Vertex Ordering"));
+    reverse->setName(kGeoToUSDParamReversePolygons);
+    reverse->setHintToolTip(tr("On, the vertices of each polygon are written in reverse order and the mesh is marked "
+                               "left-handed, so the faces still point the same way. Tools that read the vertex order "
+                               "without the orientation see the faces flipped.")
+                                .toStdString());
+    reverse->setDefaultValue(false);
+    reverse->setAnimationEnabled(false);
+    page->addKnob(reverse);
+    _reversePolygons = reverse;
+
+    const auto patternKnob = [&](const QString& label, const char* name, const char* defaultValue, const QString& tip, KnobStringWPtr* out) {
+        KnobStringPtr knob = createKnob<KnobString>(label);
+        knob->setName(name);
+        knob->setHintToolTip(tip.toStdString());
+        knob->setDefaultValue(defaultValue);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+        *out = knob;
+    };
+    const QString patternRules = tr("Names are separated by spaces and may hold * and ? globs; a name starting with ^ removes "
+                                    "what the names before it matched.");
+    patternKnob(tr("Attributes"), kGeoToUSDParamAttributes, "*",
+                tr("The geometry attributes that become USD properties. %1 A pattern that leaves out P leaves the points "
+                   "unauthored, which suits an overlay that only edits attributes.")
+                    .arg(patternRules),
+                &_attributes);
+    patternKnob(tr("Indexed Attributes"), kGeoToUSDParamIndexedAttributes, "",
+                tr("The attributes written as indexed primvars: each distinct value once, and an index per element. %1")
+                    .arg(patternRules),
+                &_indexedAttributes);
+    patternKnob(tr("Boolean Attributes"), kGeoToUSDParamBooleanAttributes, "",
+                tr("The single-component numeric attributes written as booleans: non-zero is true. %1").arg(patternRules),
+                &_booleanAttributes);
+    patternKnob(tr("Asset Path Attributes"), kGeoToUSDParamAssetPathAttributes, "",
+                tr("The string attributes written as asset paths. %1").arg(patternRules),
+                &_assetPathAttributes);
+    patternKnob(tr("Relationship Attributes"), kGeoToUSDParamRelationshipAttributes, "",
+                tr("The string attributes whose values are absolute prim paths, written as a relationship of the same name "
+                   "that targets each distinct path. Relationships are not time sampled. %1")
+                    .arg(patternRules),
+                &_relationshipAttributes);
+    patternKnob(tr("Set Default Value Attributes"), kGeoToUSDParamSetDefaultValueAttributes, "",
+                tr("The attributes written once, as a default taken from the first frame, instead of as time samples. %1")
+                    .arg(patternRules),
+                &_setDefaultValueAttributes);
+    patternKnob(tr("Constant Attributes"), kGeoToUSDParamConstantAttributes, "",
+                tr("The point, vertex and primitive attributes written as one constant value per prim, taken from its "
+                   "first element. %1")
+                    .arg(patternRules),
+                &_constantAttributes);
+    patternKnob(tr("Single Value Attributes"), kGeoToUSDParamSingleValueAttributes, "",
+                tr("The attributes written as one constant value per prim, taken from its first element, and authored "
+                   "as a single value rather than as an array of one. %1")
+                    .arg(patternRules),
+                &_singleValueAttributes);
+    patternKnob(tr("USD Custom Attributes"), kGeoToUSDParamCustomAttributes, "",
+                tr("The attributes written as custom attributes, without the primvars: namespace or an interpolation, "
+                   "and with no special handling of N, uv, Cd or pscale. %1")
+                    .arg(patternRules),
+                &_customAttributes);
+
+    KnobBoolPtr uvToSt = createKnob<KnobBool>(tr("Translate UV To ST"));
+    uvToSt->setName(kGeoToUSDParamTranslateUvToSt);
+    uvToSt->setHintToolTip(tr("On, the uv attribute is written as the texture coordinates primvars:st that USD shaders read. "
+                              "Off, it is written as primvars:uv like any other attribute.")
+                               .toStdString());
+    uvToSt->setDefaultValue(true);
+    uvToSt->setAnimationEnabled(false);
+    page->addKnob(uvToSt);
+    _translateUvToSt = uvToSt;
+
+    patternKnob(tr("Subset Attributes"), kGeoToUSDParamSubsetAttributes, "",
+                tr("The primitive string or integer attributes that split each mesh into face subsets: one subset per "
+                   "distinct value, named after it, in a family named after the attribute. Faces with an empty string "
+                   "belong to none. %1")
+                    .arg(patternRules),
+                &_subsetAttributes);
+
+    KnobBoolPtr prefixSubsets = createKnob<KnobBool>(tr("Prefix Subsets"));
+    prefixSubsets->setName(kGeoToUSDParamPrefixSubsets);
+    prefixSubsets->setHintToolTip(tr("On, the subsets made from string attribute values are named attribute_value instead of "
+                                     "value. Subsets made from integer values always carry the prefix, since a name cannot "
+                                     "start with a digit.")
+                                      .toStdString());
+    prefixSubsets->setDefaultValue(false);
+    prefixSubsets->setAnimationEnabled(false);
+    page->addKnob(prefixSubsets);
+    _prefixSubsets = prefixSubsets;
+
+    patternKnob(tr("Subset Groups"), kGeoToUSDParamSubsetGroups, "*",
+                tr("The primitive groups written as face subsets of the meshes that hold their primitives. %1").arg(patternRules),
+                &_subsetGroups);
+
+    KnobBoolPtr bindMaterials = createKnob<KnobBool>(tr("Bind Materials"));
+    bindMaterials->setName(kGeoToUSDParamBindMaterials);
+    bindMaterials->setHintToolTip(tr("On, the primitive string attribute usdmaterialpath binds the material it names to the prim, "
+                                     "or to a face subset for each material when the primitives of one prim name different ones. "
+                                     "A path that is not a Material takes that prim's own binding. A path to a prim the Scene input "
+                                     "lacks is bound anyway, with a warning. usdmaterialreffile and usdmaterialrefprim author a "
+                                     "Material that references that file and prim beneath the prim, and bind it. "
+                                     "Prims with none of these keep the binding the Scene input gives them.")
+                                      .toStdString());
+    bindMaterials->setDefaultValue(true);
+    bindMaterials->setAnimationEnabled(false);
+    page->addKnob(bindMaterials);
+    _bindMaterials = bindMaterials;
 
     updateKnobsEnabled();
 }
@@ -684,6 +876,10 @@ GeoToUSD::updateKnobsEnabled()
     enable(_layerStyle, !reference);
     enable(_adjustTransformsForInputHierarchy, !reference);
     enable(_authorTimeSamples, copy);
+    const KnobBoolPtr missingWidths = _setMissingWidths.lock();
+    enable(_defaultPointWidth, !missingWidths || missingWidths->getValue());
+    const KnobBoolPtr subdivision = _polygonsAsSubdivision.lock();
+    enable(_subdivisionGroup, subdivision && subdivision->getValue());
 }
 
 void
@@ -705,7 +901,8 @@ GeoToUSD::knobChanged(KnobI* k,
                       double /*time*/,
                       bool /*originatedFromMainThread*/)
 {
-    const KnobI* watched[] = { _loadAsReference.lock().get(), _layerStyle.lock().get(), _referencePrimitive.lock().get() };
+    const KnobI* watched[] = { _loadAsReference.lock().get(), _layerStyle.lock().get(), _referencePrimitive.lock().get(),
+                               _setMissingWidths.lock().get(), _polygonsAsSubdivision.lock().get() };
     if (k && (std::find(std::begin(watched), std::end(watched), k) != std::end(watched))) {
         updateKnobsEnabled();
 
@@ -753,6 +950,23 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
             begin = end + 1;
         }
     }
+    const auto patternValue = [](const KnobStringWPtr& weak, const char* fallback) {
+        const KnobStringPtr knob = weak.lock();
+
+        return knob ? knob->getValue() : std::string(fallback);
+    };
+    options.attributes = patternValue(node->_attributes, "*");
+    options.indexedAttributes = patternValue(node->_indexedAttributes, "");
+    options.booleanAttributes = patternValue(node->_booleanAttributes, "");
+    options.assetPathAttributes = patternValue(node->_assetPathAttributes, "");
+    options.relationshipAttributes = patternValue(node->_relationshipAttributes, "");
+    options.setDefaultValueAttributes = patternValue(node->_setDefaultValueAttributes, "");
+    options.constantAttributes = patternValue(node->_constantAttributes, "");
+    options.singleValueAttributes = patternValue(node->_singleValueAttributes, "");
+    options.subsetAttributes = patternValue(node->_subsetAttributes, "");
+    options.subsetGroups = patternValue(node->_subsetGroups, "*");
+    options.customAttributes = patternValue(node->_customAttributes, "");
+    options.subdivisionGroup = patternValue(node->_subdivisionGroup, "");
     const auto boolValue = [](const KnobBoolWPtr& weak, bool fallback) {
         const KnobBoolPtr knob = weak.lock();
 
@@ -764,6 +978,14 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
         return knob ? knob->getValue() : fallback;
     };
     options.prefixAbsolutePaths = boolValue(node->_prefixAbsolutePaths, false);
+    options.bindMaterials = boolValue(node->_bindMaterials, true);
+    options.useXformCommonAPI = boolValue(node->_useXformCommonAPI, false);
+    options.polygonsAsSubdivision = boolValue(node->_polygonsAsSubdivision, false);
+    options.reversePolygons = boolValue(node->_reversePolygons, false);
+    options.setMissingWidths = boolValue(node->_setMissingWidths, true);
+    options.setDefaultPrim = boolValue(node->_setDefaultPrimitive, false);
+    options.prefixSubsets = boolValue(node->_prefixSubsets, false);
+    options.translateUvToSt = boolValue(node->_translateUvToSt, true);
     switch (choiceValue(node->_otherPrimitives, 0)) {
     case 1:
         options.otherPrimitives = eGeoUsdOtherOverlay;
@@ -837,7 +1059,19 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     // A referenced layer is converted on its own, so nothing above the prefix moves it.
     options.adjustTransformsForInputHierarchy = !settings->reference && boolValue(node->_adjustTransformsForInputHierarchy, true);
     settings->copy = !settings->reference && (choiceValue(node->_layerStyle, (int)eLayerStyleSublayer) == (int)eLayerStyleCopyIntoNodeLayer);
-    settings->timeSamples = settings->copy && boolValue(node->_authorTimeSamples, false);
+    settings->authorTimeSamples = choiceValue(node->_authorTimeSamples, (int)eAuthorTimeSamplesIfTimeDependent);
+    settings->timeSamples = settings->copy && (settings->authorTimeSamples == (int)eAuthorTimeSamplesIfNotExcluded);
+    switch (choiceValue(node->_topologyAttributes, (int)eGeoUsdTopologyAnimated)) {
+    case (int)eGeoUsdTopologyStatic:
+        options.topology = eGeoUsdTopologyStatic;
+        break;
+    case (int)eGeoUsdTopologyNone:
+        options.topology = eGeoUsdTopologyNone;
+        break;
+    default:
+        options.topology = eGeoUsdTopologyAnimated;
+        break;
+    }
     if (settings->reference) {
         const int type = choiceValue(node->_referenceType, (int)eReferenceTypeWeakerPayload);
         settings->referenceType = ((type >= 0) && (type <= (int)eReferenceTypeStrongerReference)) ? (ReferenceTypeEnum)type : eReferenceTypeWeakerPayload;
@@ -926,6 +1160,9 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         for (const PXR_NS::SdfPath& path : paths.sourcePaths) {
             named.push_back(path.GetString());
         }
+        for (const PXR_NS::SdfPath& path : paths.materialTargets) {
+            named.push_back(path.GetString());
+        }
         if (settings.reference) {
             named.push_back(options.rootPath.GetString());
         }
@@ -944,7 +1181,7 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         if (settings.reference) {
             out->referenceScene = geoUsdCaptureInputScene(stage, time, std::vector<PXR_NS::SdfPath>(), std::vector<PXR_NS::SdfPath> { options.rootPath });
         } else {
-            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, paths.sourcePaths);
+            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, paths.sourcePaths, paths.materialTargets);
         }
     }
     if (!settings.reference) {
@@ -977,6 +1214,27 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendI64((std::int64_t)options.kindAuthoring);
     h.appendBool(options.adjustTransformsForInputHierarchy);
     h.appendDouble(options.defaultPointWidth);
+    h.appendI64((std::int64_t)options.topology);
+    h.appendBool(options.bindMaterials);
+    h.appendString(options.attributes);
+    h.appendString(options.indexedAttributes);
+    h.appendString(options.booleanAttributes);
+    h.appendString(options.assetPathAttributes);
+    h.appendString(options.relationshipAttributes);
+    h.appendString(options.setDefaultValueAttributes);
+    h.appendBool(options.useXformCommonAPI);
+    h.appendBool(options.polygonsAsSubdivision);
+    h.appendString(options.subdivisionGroup);
+    h.appendBool(options.reversePolygons);
+    h.appendBool(options.setMissingWidths);
+    h.appendBool(options.setDefaultPrim);
+    h.appendString(options.constantAttributes);
+    h.appendString(options.singleValueAttributes);
+    h.appendString(options.subsetAttributes);
+    h.appendBool(options.prefixSubsets);
+    h.appendString(options.subsetGroups);
+    h.appendString(options.customAttributes);
+    h.appendBool(options.translateUvToSt);
     h.appendBool(settings.reference);
     std::string key = instanceKey + "-" + hexKey(h.finalize());
     if (timeKeyed) {
@@ -1225,8 +1483,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     }
     const ScenePayload upstream = args.getInputScene(kGeoToUSDInputScene);
 
-    std::vector<double> frames;
-    if (settings.timeSamples) {
+    const auto sampleFrames = [&]() {
         const AppInstancePtr app = getApp();
         double first = args.time;
         double last = args.time;
@@ -1236,35 +1493,40 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         SceneLayerEdit range;
         range.firstFrame = first;
         range.lastFrame = last;
-        frames = SceneNodeAuthoring::getSampleFrames(range);
+
+        return SceneNodeAuthoring::getSampleFrames(range);
+    };
+    std::vector<double> frames;
+    if (settings.timeSamples) {
+        frames = sampleFrames();
     } else {
         frames.push_back(args.time);
     }
 
-    std::vector<Gathered> gathered(frames.size());
-    std::vector<RenderRoIRetCode> codes(frames.size(), eRenderRoIRetCodeOk);
-    std::vector<std::string> errors(frames.size());
+    std::vector<Gathered> gathered;
+    std::vector<RenderRoIRetCode> codes;
+    std::vector<std::string> errors;
     RenderCancellation cancel(this);
-    std::atomic<bool> failed(false);
     // This render's evaluation holds a ReadScope that the helpers read under.
     const bool reading = SceneWriteBarrier::isReadingOnThisThread();
     const std::function<void(double)> hook = frameGatheredHook();
     const SceneEvaluationContext& inputContext = args.getInputContext(kGeoToUSDInputScene);
-    const auto gatherFrame = [&](int i) {
-        if (failed.load(std::memory_order_relaxed)) {
-            return;
-        }
-        SceneWriteBarrier::SharedReadScope shared(reading);
-        // The Scene input's payload is evaluated at args.time; other frames evaluate their own.
-        const ScenePayload* given = (frames[i] == args.time) ? &upstream : nullptr;
-        codes[i] = _imp->gather(this, frames[i], args.view, given, inputContext, settings, cancel, &gathered[i], &errors[i]);
-        if (codes[i] != eRenderRoIRetCodeOk) {
-            failed = true;
-        } else if (hook) {
-            hook(frames[i]);
-        }
-    };
-    {
+    const auto gatherFrames = [&](int alreadyGathered) {
+        std::atomic<bool> failed(false);
+        const auto gatherFrame = [&](int i) {
+            if (i == alreadyGathered || failed.load(std::memory_order_relaxed)) {
+                return;
+            }
+            SceneWriteBarrier::SharedReadScope shared(reading);
+            // The Scene input's payload is evaluated at args.time; other frames evaluate their own.
+            const ScenePayload* given = (frames[i] == args.time) ? &upstream : nullptr;
+            codes[i] = _imp->gather(this, frames[i], args.view, given, inputContext, settings, cancel, &gathered[i], &errors[i]);
+            if (codes[i] != eRenderRoIRetCodeOk) {
+                failed = true;
+            } else if (hook) {
+                hook(frames[i]);
+            }
+        };
         // An upstream expression a helper evaluates needs the GIL, which a script evaluating this
         // node may hold while it waits for the helpers.
         std::optional<PythonUnlockedWhileWaiting> unlocked;
@@ -1272,6 +1534,26 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
             unlocked.emplace();
         }
         parallelForCancellable((int)frames.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, gatherFrame);
+    };
+    gathered.assign(frames.size(), Gathered());
+    codes.assign(frames.size(), eRenderRoIRetCodeOk);
+    errors.assign(frames.size(), std::string());
+    gatherFrames(-1);
+    // Whether the geometry varies with time is only known once its nodes have rendered.
+    if (!cancel.check() && settings.copy && (settings.authorTimeSamples == (int)eAuthorTimeSamplesIfTimeDependent) && !settings.timeSamples && (codes.front() == eRenderRoIRetCodeOk) && isFrameVaryingOrAnimated_Recursive()) {
+        settings.timeSamples = true;
+        Gathered current = std::move(gathered.front());
+        frames = sampleFrames();
+        gathered.assign(frames.size(), Gathered());
+        codes.assign(frames.size(), eRenderRoIRetCodeOk);
+        errors.assign(frames.size(), std::string());
+        const auto at = std::find(frames.begin(), frames.end(), args.time);
+        int reused = -1;
+        if (at != frames.end()) {
+            reused = int(at - frames.begin());
+            gathered[std::size_t(reused)] = std::move(current);
+        }
+        gatherFrames(reused);
     }
     if (cancel.check()) {
         return eStatusFailed;
@@ -1324,6 +1606,9 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     const bool referenceCopy = settings.reference && copy && !isEmptyDetail(gathered.front().detail);
 
     std::vector<std::unique_ptr<const GeoUsdConvert>> converts;
+    std::vector<PXR_NS::SdfPath> matrixTransforms;
+    // The attribute subsets some frames of the range lack: their indices hold over those frames.
+    std::vector<PXR_NS::SdfPath> partialSubsets;
     std::vector<std::string> sheared;
     const auto noteSheared = [&](const GeoUsdConvert& convert) {
         for (const PXR_NS::SdfPath& path : convert.shearedInstances()) {
@@ -1345,15 +1630,50 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         if (cancel.check()) {
             return eStatusFailed;
         }
+        // The time samples of one prim share one xformOpOrder, so a transform that shears on any
+        // frame is a matrix on every frame.
+        std::vector<const GeoUsdConvert*> frameConverts;
+        for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
+            frameConverts.push_back(convert.get());
+        }
+        matrixTransforms = geoUsdRangeMatrixTransforms(frameConverts);
+        if (!matrixTransforms.empty()) {
+            parallelForCancellable((int)gathered.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, [&](int i) {
+                if (!converts[i] || (converts[i]->matrixTransforms() == matrixTransforms)) {
+                    return;
+                }
+                GeoUsdConvertOptions options = settings.options;
+                options.inputScene = gathered[i].inputScene;
+                options.matrixTransforms = matrixTransforms;
+                converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
+            });
+            if (cancel.check()) {
+                return eStatusFailed;
+            }
+        }
+        std::map<PXR_NS::SdfPath, std::size_t> subsetFrames;
+        std::size_t convertedFrames = 0;
         for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
             if (convert) {
                 noteSheared(*convert);
+                ++convertedFrames;
+                for (const PXR_NS::SdfPath& path : convert->attributeSubsetPaths()) {
+                    ++subsetFrames[path];
+                }
+            }
+        }
+        for (const std::pair<const PXR_NS::SdfPath, std::size_t>& subset : subsetFrames) {
+            if (subset.second < convertedFrames) {
+                partialSubsets.push_back(subset.first);
             }
         }
     }
     const std::shared_ptr<const GeoUsdConvert> served = geoLayer ? geoLayerConvert(geoLayer) : std::shared_ptr<const GeoUsdConvert>();
     if (served) {
         noteSheared(*served);
+        if (settings.options.useXformCommonAPI) {
+            matrixTransforms = served->matrixTransforms();
+        }
     }
     const GeoUsdConvert* reported = served.get();
     for (std::size_t i = 0; !reported && (i < converts.size()); ++i) {
@@ -1375,6 +1695,28 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
     ContentHasher facts;
     facts.appendBool(copy);
+    facts.appendI64((std::int64_t)settings.options.topology);
+    facts.appendBool(settings.options.bindMaterials);
+    facts.appendString(settings.options.attributes);
+    facts.appendString(settings.options.indexedAttributes);
+    facts.appendString(settings.options.booleanAttributes);
+    facts.appendString(settings.options.assetPathAttributes);
+    facts.appendString(settings.options.relationshipAttributes);
+    facts.appendString(settings.options.setDefaultValueAttributes);
+    facts.appendBool(settings.options.useXformCommonAPI);
+    facts.appendBool(settings.options.polygonsAsSubdivision);
+    facts.appendString(settings.options.subdivisionGroup);
+    facts.appendBool(settings.options.reversePolygons);
+    facts.appendBool(settings.options.setMissingWidths);
+    facts.appendDouble(settings.options.defaultPointWidth);
+    facts.appendBool(settings.options.setDefaultPrim);
+    facts.appendString(settings.options.constantAttributes);
+    facts.appendString(settings.options.singleValueAttributes);
+    facts.appendString(settings.options.subsetAttributes);
+    facts.appendBool(settings.options.prefixSubsets);
+    facts.appendString(settings.options.subsetGroups);
+    facts.appendString(settings.options.customAttributes);
+    facts.appendBool(settings.options.translateUvToSt);
     facts.appendString(identifier);
     facts.appendBool(settings.reference);
     if (settings.reference) {
@@ -1525,7 +1867,8 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
     const std::vector<PXR_NS::SdfPath> noPaths;
     const std::vector<PXR_NS::SdfPath>& overlaysWithoutPrim = reported ? reported->overlaysWithoutPrim() : noPaths;
-    const bool warn = !missing.empty() || !sheared.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty();
+    const std::vector<PXR_NS::SdfPath>& droppedTopology = reported ? reported->droppedTopology() : noPaths;
+    const bool warn = !missing.empty() || !sheared.empty() || !matrixTransforms.empty() || !partialSubsets.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty();
     QString message;
     const auto section = [&](const QString& heading) {
         if (!message.isEmpty()) {
@@ -1551,6 +1894,13 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
             message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
         }
     }
+    if (!droppedTopology.empty()) {
+        section(tr("Topology Attributes is None, but the topology differs from the Scene input's, so its counts no "
+                   "longer match these points:"));
+        for (const PXR_NS::SdfPath& path : droppedTopology) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
+        }
+    }
     if (!missing.empty()) {
         if (settings.options.otherPrimitives == eGeoUsdOtherDefine) {
             section(tr("Not in the Scene input, so not overridden (geometry read from these paths goes under "
@@ -1567,6 +1917,24 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
                    "shear:"));
         for (const std::string& path : sheared) {
             message += QString::fromUtf8("\n  ") + QString::fromStdString(path);
+        }
+    }
+    if (!matrixTransforms.empty()) {
+        section(tr("Use XformCommonAPI is on, but these transforms shear on at least one frame, so they are written "
+                   "as matrices on every frame:"));
+        const std::size_t kListed = 20;
+        for (std::size_t i = 0; (i < matrixTransforms.size()) && (i < kListed); ++i) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(matrixTransforms[i].GetString());
+        }
+        if (matrixTransforms.size() > kListed) {
+            message += QString::fromUtf8("\n  ") + tr("and %1 more").arg((qulonglong)(matrixTransforms.size() - kListed));
+        }
+    }
+    if (!partialSubsets.empty()) {
+        section(tr("Subset Attributes values differ between frames. These subsets are missing on some frames, where "
+                   "they keep faces from another frame:"));
+        for (const PXR_NS::SdfPath& path : partialSubsets) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
         }
     }
     if (!referenceWarning.empty()) {

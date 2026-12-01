@@ -38,7 +38,7 @@ Ships on its own under E9 - USD And 3D.
   - approach: Turn `authorTimeSamples` into the three-mode choice (time dependency read from the detail's cook, as today). `topologyAttributes` controls whether `faceVertexCounts`/`faceVertexIndices` (and curve counts) are time-sampled, authored as defaults, or skipped. Keep the parallel, cancellable range cook from M376.P2.T3.
   - verify: gtest: Static topology on an animated-P chain authors counts once and points per frame; None authors no counts.
   - size: M
-- [ ] M610.P1.T2 — Attribute patterns
+- [x] M610.P1.T2 — Attribute patterns
   - files: `Engine/Nodes/Geometry/GeoUsdConvert.cpp` (~:1215, attribute mapping ~`GeoUsdConvert.h`:185-189), `Engine/Nodes/Geometry/GeoToUSD.cpp`, `Engine/Geo/GeoOpUtils.{h,cpp}` (`geoNameMatchesPattern` ~:496), `Tests/Geometry/GeoToUSDAttributes_Test.cpp`
   - approach: Filter exported attributes through `attributes`, plus the typed patterns that change how a match is authored (indexed primvar, bool, asset path, relationship, default value). Use `geoNameMatchesPattern` for globs and `^`. Honour the audit's special tokens.
   - verify: gtest: `* ^Cd` drops displayColor; `assetPathAttributes=tex` authors `tex` as an asset; `indexedAttributes=name` authors an indexed primvar.
@@ -59,3 +59,4 @@ Ships on its own under E9 - USD And 3D.
 ## Decisions
 - 2026-11-25 — Split from M609 - GeoToUSD Path And Placement for size; together they cover the full SOP Import audit (user chose full coverage, grill).
 - 2026-12-01 — Task verifies run in one remote gate for Phase 610.1 (one build per phase; Docker unavailable this session), so tasks are checked off on commit and the gate proves them together. The new test lives at `Tests/Scene/GeoToUSDAttributes_Test.cpp`: `Tests/Geometry/` does not exist and `Tests/CMakeLists.txt` globs `Scene/*_Test.cpp`.
+- 2026-12-01 — Attribute patterns (M610.P1.T2): the M609 audit names no special tokens beyond `*`/`?` and `^`, so `geoNameMatchesPattern` is used as is. Relationship attributes author a relationship named after the attribute (not under `primvars:`), targets read at plan time (not time sampled). Indexed authoring applies to `primvars:*` only. Excluding `P` drops `points` and `extent`; topology still authors.

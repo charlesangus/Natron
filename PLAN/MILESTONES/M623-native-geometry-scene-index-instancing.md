@@ -37,7 +37,7 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
   - verify: the parity test passes for both instancing modes.
   - size: M
 
-- [ ] M623.P1.T4 — Honour viewportlod on instanced copies
+- [x] M623.P1.T4 — Honour viewportlod on instanced copies
   - files: `Engine/Nodes/Geometry/GeoSceneIndex.h/.cpp`, `Tests/Scene/GeoSceneIndex_Test.cpp`
   - approach: Read the packed primitive's `viewportlod` string (full/points/box/centroid/hidden, written by CopyToPoints' Display As in M680 - CopyToPoints 2.0 Parity, or by any node). Group instances by value: full → the prototype; box → a bounds prototype (the same box guide as a bounds draw mode); centroid → a single-point prototype; points → a points prototype from the prototype's points; hidden → no instances. Also honour a `primvars:viewportlod` / drawMode arriving from USD the same way.
   - verify: GeoSceneIndex_Test: a detail with packed copies at each of the five values gives the expected prototype per instancer and no instances for hidden.
@@ -55,3 +55,4 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
 - 2026-11-30 — CopyToPoints viewer half lands here (user): drawing CopyToPoints' packed copies as Hydra instancers, Display As (`viewportlod`) and a million-copy orbit bench extend this milestone rather than a new one.
 - 2026-12-01 — protoIndices is served only as `instancerTopology/instanceIndices` (how UsdImaging hands it to Hydra), not also as a primvar; a protoIndices-only change dirties only `instancerTopology/instanceIndices`. Instance transforms are `hydra:instanceTranslations/Rotations/Scales` (instance interpolation). A detail with zero instances gets no instancer partition from GeoUsdConvert, so there is nothing to serve, matching the staged path. Task verifies are batched into one remote gate per phase (Docker unavailable).
 - 2026-12-01 — Native instances (M623.P1.T2): the instancer is the native partition's own Xform (e.g. `/geo/instances_0`), serving `hydra:instanceTransforms`; prototypes stay at their convert paths under the class container, which is now served as a typeless prim. `instance_<i>` prims are not served. Point-instancer ↔ native switches are a retype.
+- 2026-12-01 — viewportlod (M623.P1.T4): nothing writes `viewportlod` yet (M680 - CopyToPoints 2.0 Parity is todo), so it is built to M680's spec: the packed primitive's string wins, then the instance prim's `primvars:viewportlod`/`model:drawMode`, then the prototype root's. Stand-ins are extra prototype slots in the same instancer (`proto_<k>_points|_box|_centroid`), so instance primvars never change. Instancers nested inside a prototype read only USD-authored levels.

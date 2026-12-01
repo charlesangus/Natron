@@ -2063,6 +2063,9 @@ private:
      **/
     void publishActiveRenderer();
 
+    // Syncs the payload again when the delegate rendering now draws native geometry another way.
+    void restageGeometry();
+
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
 };

@@ -58,6 +58,9 @@ struct GeoDisplayOptions {
  * a layer of its own stacked over the payload, and point and primitive numbers painted over the
  * frame.
  *
+ * The geometry itself it serves from the scene index the view hands it, or, with none, from the
+ * viewer's natrongeo layer stacked under the guides.
+ *
  * The stage editing runs in the view's syncs; the options, labels and picks are for the main
  * thread.
  **/
@@ -84,6 +87,8 @@ public:
 
     bool showsGuidePurpose() const override;
 
+    void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) override;
+
     /**
      * @brief Paints the point and primitive numbers turned on that land in view, over a widget of
      * @p width by @p height logical pixels drawn with @p viewProjection, a row-major matrix taking
@@ -107,6 +112,10 @@ public:
 
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;
+
+    // Whether the last sync stacked the viewer's natrongeo layer rather than leaving the geometry to
+    // the scene index. Any thread.
+    bool stagesGeometryLayer() const;
 
     // The primitives the prim at @p primPath of the geometry last synced was made from.
     bool pickPrimitives(const std::string& primPath,

@@ -8,6 +8,8 @@ that the viewer evaluates and the 3D view starts a frame for it, as a slider dra
 Checks:
   - the 3D view shows the geometry before the drag;
   - every step of the drag refreshes the viewer's geometry in place (natronGeoRefreshes rises);
+  - on Storm the geometry is served from the scene index, never staged as a natrongeo layer
+    (natronGeoLayerStaged false), so the drag resyncs no USD prim (natronGeoRefreshResyncs stays 0);
   - the view never paints the composing status over the frame on screen while the drag goes on
     (natronSceneComposingPaints stays put), and it keeps showing the scene (natronSceneShown);
   - after the drag the view settles with no error.
@@ -72,8 +74,12 @@ try:
         check(ok, "the first frame has been composed before the drag")
         shot("m559-drag-before.png")
 
+        check(prop("natronSceneRenderer") == "HdStormRendererPlugin",
+              "the view renders with Storm (%r)" % (prop("natronSceneRenderer"),))
+        check(not prop("natronGeoLayerStaged", False), "Storm stages no natrongeo layer for the geometry")
         composing = int(prop("natronSceneComposingPaints", 0) or 0)
         refreshes = int(prop("natronGeoRefreshes", 0) or 0)
+        resyncs = int(prop("natronGeoRefreshResyncs", 0) or 0)
         report("NOTE before the drag: %d composing paints, %d refreshes" % (composing, refreshes))
         lost_scene = 0
         for i in range(1, STEPS + 1):
@@ -87,6 +93,9 @@ try:
         check(lost_scene == 0, "the view keeps showing the scene during the drag (%d steps without it)" % lost_scene)
         ok = yield ("until", lambda: int(prop("natronGeoRefreshes", 0) or 0) > refreshes, POLL_TIMEOUT_S)
         check(ok, "the drag refreshes the viewer's geometry in place (%r)" % (prop("natronGeoRefreshes"),))
+        check(int(prop("natronGeoRefreshResyncs", 0) or 0) == resyncs,
+              "the drag resyncs no USD prim (%r, was %d)" % (prop("natronGeoRefreshResyncs"), resyncs))
+        check(not prop("natronGeoLayerStaged", False), "the drag stages no natrongeo layer either")
         check(int(prop("natronSceneComposingPaints", 0) or 0) == composing,
               "no composing status is painted over the frame during the drag (%r, was %d)"
               % (prop("natronSceneComposingPaints"), composing))

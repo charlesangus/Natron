@@ -1204,6 +1204,30 @@ GeoSceneIndex::GeoSceneIndex(const SdfPath& prefix)
 
 GeoSceneIndex::~GeoSceneIndex() = default;
 
+namespace {
+
+thread_local GeoSceneIndex::Arming* tArmedGeo = nullptr;
+
+} // namespace
+
+GeoSceneIndex::Arming::Arming(const GeoSceneIndexRefPtr& sceneIndex)
+    : _previous(tArmedGeo)
+    , _sceneIndex(sceneIndex)
+{
+    tArmedGeo = this;
+}
+
+GeoSceneIndex::Arming::~Arming()
+{
+    tArmedGeo = _previous;
+}
+
+GeoSceneIndexRefPtr
+GeoSceneIndex::Arming::current()
+{
+    return tArmedGeo ? tArmedGeo->_sceneIndex : GeoSceneIndexRefPtr();
+}
+
 std::shared_ptr<const GeoSceneIndex::Snapshot>
 GeoSceneIndex::snapshot() const
 {

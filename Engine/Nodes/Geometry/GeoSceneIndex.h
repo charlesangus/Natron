@@ -103,6 +103,28 @@ public:
 
     ~GeoSceneIndex() override;
 
+    /**
+     * @brief While one lives, a render index built on the calling thread merges its scene index in
+     * at its prefix, upstream of every plugin of ours. Construct the engine while one is alive.
+     * Armings nest; a null scene index arms nothing.
+     **/
+    class Arming {
+    public:
+        explicit Arming(const GeoSceneIndexRefPtr& sceneIndex);
+
+        ~Arming();
+
+        Arming(const Arming&) = delete;
+        Arming& operator=(const Arming&) = delete;
+
+        // The scene index the innermost Arming on this thread carries, null when none does.
+        static GeoSceneIndexRefPtr current();
+
+    private:
+        Arming* _previous;
+        GeoSceneIndexRefPtr _sceneIndex;
+    };
+
     const PXR_NS::SdfPath& prefix() const
     {
         return _prefix;

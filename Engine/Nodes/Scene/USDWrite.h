@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <mutex>
+#include <vector>
 
 #include <QFuture>
 #include <QString>
@@ -204,11 +206,21 @@ private:
     void launchExportCheck();
     // On a pool thread.
     void runExportCheck(U64 generation,
+                        U64 quits,
                         const ExportSettings& settings);
     // Main thread.
     void applyExportCheck(U64 generation,
                           const QStringList& errors);
     bool isExportCheckSuperseded(U64 generation) const WARN_UNUSED_RETURN;
+
+    // Main thread: listens to hash marks only while the node is in the graph with File set.
+    void updateHashMarkListener();
+
+    /**
+     * @brief Any thread: abort info for a background evaluation, which quitBackgroundWork()
+     * aborts; already aborted when a quit came after quits read _quitCount.
+     **/
+    AbortableRenderInfoPtr startAbortableEvaluation(U64 quits);
 
     KnobOutputFileWPtr _filename;
     KnobChoiceWPtr _exportMode;
@@ -228,7 +240,11 @@ private:
     // Edits upstream mark hashes without recomputing them, so the node reads its own hash after
     // any mark to learn whether its input changed.
     std::atomic<bool> _hashReadPending;
+    // 0 while not listening.
     U64 _hashMarkListener;
+    std::atomic<U64> _quitCount;
+    std::mutex _evaluationsMutex;
+    std::vector<AbortableRenderInfoWPtr> _evaluations;
     // Main thread only, as is everything below.
     bool _checkRunning;
     // A debounced request came due while a check ran: it starts once that one is done.

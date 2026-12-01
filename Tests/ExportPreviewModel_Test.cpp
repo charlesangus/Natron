@@ -256,6 +256,9 @@ TEST_F(ExportPreviewModelTest, LightingGraphRowsColumnsAndFilter)
     const std::vector<NodeWPtr> keyNodes = model.nodesAt(keyRow.siblingAtColumn(ExportPreviewModel::eColumnNodes));
     ASSERT_EQ((std::size_t)1, keyNodes.size());
     EXPECT_TRUE(keyNodes[0].lock() == _key);
+    // A rename after the run shows at once, without another preview.
+    _key->setScriptName("RenamedKey");
+    EXPECT_EQ(QString::fromStdString(_key->getFullyQualifiedName()), cell(model, keyRow, ExportPreviewModel::eColumnNodes));
 
     const QModelIndex world = childNamed(model, QModelIndex(), "World");
     ASSERT_TRUE(world.isValid());

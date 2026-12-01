@@ -202,3 +202,37 @@ TEST_F(USDWriteExportPlanTest, DescribeStopsOnTheCancelFlag)
     EXPECT_TRUE(preview.cancelled);
     EXPECT_TRUE(preview.rows.empty());
 }
+
+// Without a break the read file is a written external sublayer: listed, never walked, so none of
+// its prims is put down to the written file.
+TEST_F(USDWriteExportPlanTest, DescribeListsAWrittenReadFileWithoutWalkingIt)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    ASSERT_TRUE(bool(reader));
+    KnobFile* file = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+    ASSERT_TRUE(file != NULL);
+    file->setValue(std::string(kLayerStackScene));
+    pruned = connected(PLUGINID_NATRON_USDPRUNE, reader);
+    ASSERT_TRUE(bool(pruned));
+    KnobString* pattern = dynamic_cast<KnobString*>(pruned->getKnobByName(kUSDPruneParamPrimPattern).get());
+    ASSERT_TRUE(pattern != NULL);
+    pattern->setValue(std::string("/World/Cam"));
+    merged = pruned;
+    ScenePayload scene;
+    const ExportPlan exportPlan = plan(tmp.path() + QString::fromUtf8("/lighting.usda"), &scene);
+    ASSERT_TRUE(exportPlan.errors.empty());
+
+    const std::atomic<bool> cancel(false);
+    const ExportPreview preview = describeExport(scene, exportPlan, &cancel);
+    EXPECT_FALSE(preview.externalFiles.empty());
+    EXPECT_TRUE(find(preview, "/World/Asset/Geo") == NULL) << "the read file's own prims are not walked";
+    const ExportPreviewRow* cam = find(preview, "/World/Cam");
+    ASSERT_TRUE(cam != NULL);
+    EXPECT_FALSE(cam->contextOnly);
+    EXPECT_EQ(PXR_NS::SdfSpecifierOver, cam->specifier);
+    for (const ExportPreviewSpec& spec : cam->specs) {
+        EXPECT_TRUE(spec.author.lock() != reader) << "the reader authors nothing written";
+    }
+}

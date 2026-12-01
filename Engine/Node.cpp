@@ -35,6 +35,7 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -1941,10 +1942,18 @@ traceHashMark(const Node* node,
 // Off, a mark only loads the flag.
 std::atomic<bool> hashMarkListenersOn(false);
 
+struct HashMarkListenerEntry {
+    U64 id = 0;
+    Node::HashMarkListener listener;
+    // Held through a call, so that a removal waits for that listener's call in progress.
+    std::mutex callMutex;
+    bool removed = false;
+};
+
 struct HashMarkListeners {
-    std::mutex mutex; //< held through the calls, so that a removal waits for one in progress
+    std::mutex mutex;
     U64 nextId = 1;
-    std::vector<std::pair<U64, Node::HashMarkListener>> listeners;
+    std::vector<std::shared_ptr<HashMarkListenerEntry>> listeners;
 };
 
 // Deliberately leaked, like the queue.
@@ -1963,9 +1972,16 @@ notifyHashMarkListeners()
         return;
     }
     HashMarkListeners& all = hashMarkListeners();
-    std::lock_guard<std::mutex> l(all.mutex);
-    for (std::size_t i = 0; i < all.listeners.size(); ++i) {
-        all.listeners[i].second();
+    std::vector<std::shared_ptr<HashMarkListenerEntry>> listeners;
+    {
+        std::lock_guard<std::mutex> l(all.mutex);
+        listeners = all.listeners;
+    }
+    for (const std::shared_ptr<HashMarkListenerEntry>& entry : listeners) {
+        std::lock_guard<std::mutex> l(entry->callMutex);
+        if (!entry->removed) {
+            entry->listener();
+        }
     }
 }
 
@@ -2088,25 +2104,37 @@ U64
 Node::addHashMarkListener(const HashMarkListener& listener)
 {
     HashMarkListeners& all = hashMarkListeners();
+    std::shared_ptr<HashMarkListenerEntry> entry = std::make_shared<HashMarkListenerEntry>();
+    entry->listener = listener;
     std::lock_guard<std::mutex> l(all.mutex);
-    const U64 id = all.nextId++;
-
-    all.listeners.push_back(std::make_pair(id, listener));
+    entry->id = all.nextId++;
+    all.listeners.push_back(entry);
     hashMarkListenersOn.store(true);
 
-    return id;
+    return entry->id;
 }
 
 void
 Node::removeHashMarkListener(U64 id)
 {
     HashMarkListeners& all = hashMarkListeners();
-    std::lock_guard<std::mutex> l(all.mutex);
-
-    all.listeners.erase(std::remove_if(all.listeners.begin(), all.listeners.end(),
-                                       [id](const std::pair<U64, HashMarkListener>& entry) { return entry.first == id; }),
-                        all.listeners.end());
-    hashMarkListenersOn.store(!all.listeners.empty());
+    std::vector<std::shared_ptr<HashMarkListenerEntry>> removed;
+    {
+        std::lock_guard<std::mutex> l(all.mutex);
+        for (std::vector<std::shared_ptr<HashMarkListenerEntry>>::iterator it = all.listeners.begin(); it != all.listeners.end();) {
+            if ((*it)->id == id) {
+                removed.push_back(*it);
+                it = all.listeners.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        hashMarkListenersOn.store(!all.listeners.empty());
+    }
+    for (const std::shared_ptr<HashMarkListenerEntry>& entry : removed) {
+        std::lock_guard<std::mutex> l(entry->callMutex);
+        entry->removed = true;
+    }
 }
 
 namespace {

@@ -288,14 +288,17 @@ KnobGuiExportPreview::startRun()
 void
 KnobGuiExportPreview::onRunFinished()
 {
-    if (!_running || !_cancel || *_cancel) {
+    if (!_running || !_cancel) {
         return;
     }
+    // A run cancelled by anything but a newer one, such as quitPreviews(), leaves the preview to
+    // rerun when next shown or changed.
+    const bool cancelled = *_cancel;
     _running = false;
     _cancel.reset();
     const QFuture<ExportPreviewResultPtr> future = _runWatcher->future();
     const ExportPreviewResultPtr result = future.resultCount() ? future.result() : ExportPreviewResultPtr();
-    if (result && result->preview.cancelled) {
+    if (cancelled || (result && result->preview.cancelled)) {
         _stale = true;
         refreshStatus();
 

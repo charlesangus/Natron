@@ -85,6 +85,9 @@ struct StackLayout {
     // run holds.
     std::vector<std::size_t> outputEntries;
     std::vector<std::vector<std::size_t>> sublayerEntries;
+    // The identifiers of the anonymous layers output holds and, by sublayer, those a run holds.
+    std::vector<std::string> outputSources;
+    std::vector<std::vector<std::string>> sublayerSources;
 };
 
 /**
@@ -239,12 +242,23 @@ struct ExportPlanFile {
     std::vector<SceneLayerEntry> entries;
     // The identifiers of the files it keeps as sublayers.
     std::vector<std::string> externalSublayers;
+    // For a file of the stack of an anonymous layer the scene references, that layer, and the
+    // identifiers of the anonymous layers of its stack the file holds. Null for the scene's stack.
+    PXR_NS::SdfLayerRefPtr referenced;
+    std::vector<std::string> referencedLayers;
 };
 
-// Why the export cannot be written, and the fully qualified names of the nodes involved.
+// A node an error names, and its fully qualified name when the scene was evaluated. node is null
+// for a node known by name only.
+struct ExportPlanNode {
+    NodeWPtr node;
+    std::string name;
+};
+
+// Why the export cannot be written, and the nodes involved.
 struct ExportPlanError {
     QString message;
-    std::vector<std::string> nodes;
+    std::vector<ExportPlanNode> nodes;
 };
 
 /**
@@ -268,6 +282,7 @@ ExportPlan planExport(const ScenePayload& scene,
 // What one layer-stack entry authors at a prim.
 struct ExportPreviewSpec {
     NodeWPtr author;
+    // The author's name when the layer was made, for a node that is gone.
     std::string authorName;
     // The files the entry's layer is written to; empty for an entry the export leaves out.
     std::vector<QString> files;
@@ -299,7 +314,9 @@ struct ExportPreview {
 
 /**
  * @brief Attributes the prim specs of every entry of scene's layer stack, written or not, to the
- * files plan writes them to. cancel, when given, is checked before each entry.
+ * files plan writes them to, and those of each referenced stack written to its own files, under
+ * their own paths, to those files. Files the layers read are listed, not walked. cancel, when
+ * given, is checked before each entry.
  **/
 ExportPreview describeExport(const ScenePayload& scene,
                              const ExportPlan& plan,

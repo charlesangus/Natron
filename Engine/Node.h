@@ -417,8 +417,9 @@ public:
      * count all nodes share, for whoever must notice an edit anywhere upstream of a node nothing
      * reads the hash of: hashes are only recomputed on a read, so onNodeHashChanged() alone misses
      * those edits. Calls come from whichever thread marks, possibly under node or knob locks, and
-     * are serialized: the listener must only post work, never mark, read a hash or take a node or knob lock.
-     * Returns the id that removes it; removal waits for a call in progress.
+     * are serialized per listener: the listener must only post work, never mark, read a hash, take
+     * a node or knob lock or remove itself. Returns the id that removes it; removal waits for a
+     * call of that listener in progress, and no call starts after it.
      **/
     typedef std::function<void()> HashMarkListener;
     static U64 addHashMarkListener(const HashMarkListener& listener) WARN_UNUSED_RETURN;

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <set>
 #include <unordered_map>
+#include <utility>
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -91,7 +92,6 @@ buildExportPreviewTree(const ExportPreviewResultPtr& result,
         tree->outputDir = QFileInfo(result->files.front()).absolutePath();
     }
 
-    std::set<std::string> errorNodes;
     for (std::size_t i = 0; i < result->errors.size(); ++i) {
         ExportPreviewTree::Item item;
         item.error = true;
@@ -100,11 +100,6 @@ buildExportPreviewTree(const ExportPreviewResultPtr& result,
         item.label = result->errors[i].message;
         tree->roots.push_back((int)tree->items.size());
         tree->items.push_back(item);
-        for (const std::string& node : result->errors[i].nodes) {
-            if (errorNodes.insert(node).second) {
-                tree->errorNodes.push_back(node);
-            }
-        }
     }
 
     const std::vector<ExportPreviewRow>& rows = result->preview.rows;
@@ -179,8 +174,67 @@ struct ExportPreviewModel::Implementation {
     // By item, how many of its children the model has added so far.
     std::vector<int> fetched;
     int rootsFetched = 0;
-    std::set<std::string> errorNodes;
     std::function<NodePtr(const std::string&)> resolver;
+
+    // The nodes a cell lists, strongest first, each once, with its name now, or the one it had
+    // for a node that is gone.
+    typedef std::vector<std::pair<NodeWPtr, std::string>> CellNodes;
+
+    static void addCellNode(const NodePtr& node,
+                            const std::string& name,
+                            CellNodes* nodes)
+    {
+        const std::string current = node ? node->getFullyQualifiedName() : name;
+        if (current.empty()) {
+            return;
+        }
+        const bool listed = std::any_of(nodes->begin(), nodes->end(), [&node, &current](const std::pair<NodeWPtr, std::string>& other) {
+            const NodePtr otherNode = other.first.lock();
+
+            return node ? (otherNode == node) : (!otherNode && (other.second == current));
+        });
+        if (!listed) {
+            nodes->push_back(std::make_pair(NodeWPtr(node), current));
+        }
+    }
+
+    NodePtr errorNode(const ExportPlanNode& named) const
+    {
+        NodePtr node = named.node.lock();
+        if (!node && resolver) {
+            node = resolver(named.name);
+        }
+
+        return node;
+    }
+
+    CellNodes cellNodes(const QModelIndex& index) const;
+
+    CellNodes errorCellNodes(const ExportPlanError& error) const
+    {
+        CellNodes nodes;
+        for (const ExportPlanNode& named : error.nodes) {
+            addCellNode(errorNode(named), named.name, &nodes);
+        }
+
+        return nodes;
+    }
+
+    // Whether an error names node, or, for a node that is gone, name.
+    bool namesErrorNode(const NodePtr& node,
+                        const std::string& name) const
+    {
+        for (const ExportPlanError& error : tree->result->errors) {
+            for (const ExportPlanNode& named : error.nodes) {
+                const NodePtr errorNodeNow = errorNode(named);
+                if (node ? (errorNodeNow == node) : (!errorNodeNow && (named.name == name))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     const ExportPreviewTree::Item* item(const QModelIndex& index) const
     {
@@ -219,10 +273,6 @@ ExportPreviewModel::setTree(const ExportPreviewTreePtr& tree)
     _imp->tree = tree;
     _imp->fetched.assign(tree ? tree->items.size() : 0, 0);
     _imp->rootsFetched = 0;
-    _imp->errorNodes.clear();
-    if (tree) {
-        _imp->errorNodes.insert(tree->errorNodes.begin(), tree->errorNodes.end());
-    }
     endResetModel();
 }
 
@@ -262,21 +312,30 @@ ExportPreviewModel::isContextOnly(const QModelIndex& index) const
     return row && row->contextOnly;
 }
 
+ExportPreviewModel::Implementation::CellNodes
+ExportPreviewModel::Implementation::cellNodes(const QModelIndex& index) const
+{
+    CellNodes nodes;
+    const ExportPreviewTree::Item* found = item(index);
+    if (!found) {
+        return nodes;
+    }
+    if (found->error) {
+        return errorCellNodes(tree->result->errors[found->source]);
+    }
+    for (const ExportPreviewSpec* spec : listedSpecs(*row(index), tree->file)) {
+        addCellNode(spec->author.lock(), spec->authorName, &nodes);
+    }
+
+    return nodes;
+}
+
 std::vector<std::string>
 ExportPreviewModel::nodeNamesAt(const QModelIndex& index) const
 {
     std::vector<std::string> names;
-    const ExportPreviewTree::Item* item = _imp->item(index);
-    if (!item) {
-        return names;
-    }
-    if (item->error) {
-        return _imp->tree->result->errors[item->source].nodes;
-    }
-    for (const ExportPreviewSpec* spec : listedSpecs(*_imp->row(index), _imp->tree->file)) {
-        if (!spec->authorName.empty() && (std::find(names.begin(), names.end(), spec->authorName) == names.end())) {
-            names.push_back(spec->authorName);
-        }
+    for (const std::pair<NodeWPtr, std::string>& node : _imp->cellNodes(index)) {
+        names.push_back(node.second);
     }
 
     return names;
@@ -286,23 +345,8 @@ std::vector<NodeWPtr>
 ExportPreviewModel::nodesAt(const QModelIndex& index) const
 {
     std::vector<NodeWPtr> nodes;
-    const ExportPreviewTree::Item* item = _imp->item(index);
-    if (!item) {
-        return nodes;
-    }
-    if (item->error) {
-        for (const std::string& name : _imp->tree->result->errors[item->source].nodes) {
-            nodes.push_back(_imp->resolver ? NodeWPtr(_imp->resolver(name)) : NodeWPtr());
-        }
-
-        return nodes;
-    }
-    std::vector<std::string> names;
-    for (const ExportPreviewSpec* spec : listedSpecs(*_imp->row(index), _imp->tree->file)) {
-        if (!spec->authorName.empty() && (std::find(names.begin(), names.end(), spec->authorName) == names.end())) {
-            names.push_back(spec->authorName);
-            nodes.push_back(spec->author);
-        }
+    for (const std::pair<NodeWPtr, std::string>& node : _imp->cellNodes(index)) {
+        nodes.push_back(node.first);
     }
 
     return nodes;
@@ -424,7 +468,7 @@ ExportPreviewModel::data(const QModelIndex& index,
                 return error.message;
             }
             if (column == eColumnNodes) {
-                return joined(error.nodes);
+                return joined(nodeNamesAt(index));
             }
 
             return QVariant();
@@ -486,8 +530,8 @@ ExportPreviewModel::data(const QModelIndex& index,
         }
     case Qt::ForegroundRole: {
         if (column == eColumnNodes) {
-            for (const std::string& name : nodeNamesAt(index)) {
-                if (_imp->errorNodes.count(name)) {
+            for (const std::pair<NodeWPtr, std::string>& node : _imp->cellNodes(index)) {
+                if (_imp->namesErrorNode(node.first.lock(), node.second)) {
                     return QBrush(QColor(Qt::red));
                 }
             }

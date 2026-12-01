@@ -66,8 +66,6 @@ struct ExportPreviewTree {
     QString outputDir;
     std::vector<Item> items;
     std::vector<int> roots;
-    // The fully qualified names of the nodes the errors name.
-    std::vector<std::string> errorNodes;
 };
 
 typedef std::shared_ptr<const ExportPreviewTree> ExportPreviewTreePtr;
@@ -133,7 +131,7 @@ public:
 
     const ExportPreviewTreePtr& getTree() const;
 
-    // Finds the nodes error rows name, by fully qualified name; without one they name none.
+    // Main thread. Finds the nodes error rows know by name only, by fully qualified name.
     void setNodeResolver(const std::function<NodePtr(const std::string& fullyQualifiedName)>& resolver);
 
     QString primPathOf(const QModelIndex& index) const;
@@ -145,7 +143,7 @@ public:
     // The nodes index's row names in its Node Layer(s) cell, strongest first; deleted ones are null.
     std::vector<NodeWPtr> nodesAt(const QModelIndex& index) const;
 
-    // Their fully qualified names, which outlive the nodes.
+    // Main thread. Their fully qualified names as they are now, or as they were for deleted nodes.
     std::vector<std::string> nodeNamesAt(const QModelIndex& index) const;
 
     QModelIndex index(int row, int column, const QModelIndex& parent = QModelIndex()) const override;

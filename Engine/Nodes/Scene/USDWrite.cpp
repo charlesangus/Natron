@@ -44,9 +44,11 @@
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QTimer>
 #include <QtConcurrentRun>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -63,8 +65,11 @@
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/TLSHolder.h"
+#include "Engine/ThreadPool.h"
+#include "Engine/TimeLine.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
@@ -1227,6 +1232,47 @@ copyUnderClass(const PXR_NS::SdfLayerRefPtr& source,
 
     return true;
 }
+
+/**
+ * @brief Gives an evaluateScene() run outside a render the abort info its nodes poll between
+ * steps, through the frame args and, on a pool thread, the thread itself.
+ **/
+class AbortableSceneEvaluation {
+public:
+    AbortableSceneEvaluation(const NodePtr& node,
+                             double time,
+                             ViewIdx view,
+                             const AbortableRenderInfoPtr& abortInfo)
+        : _thread(dynamic_cast<AbortableThread*>(QThread::currentThread()))
+        , _args(time,
+                view,
+                true /*isRenderUserInteraction*/,
+                false /*isSequential*/,
+                abortInfo,
+                node,
+                0 /*textureIndex*/,
+                node->getApp() ? node->getApp()->getTimeLine().get() : 0,
+                NodePtr(),
+                false /*isAnalysis*/,
+                false /*draftMode*/,
+                RenderStatsPtr())
+    {
+        if (_thread) {
+            _thread->setAbortInfo(true /*isRenderUserInteraction*/, abortInfo, node->getEffectInstance());
+        }
+    }
+
+    ~AbortableSceneEvaluation()
+    {
+        if (_thread) {
+            _thread->clearAbortInfo();
+        }
+    }
+
+private:
+    AbortableThread* _thread;
+    ParallelRenderArgsSetter _args;
+};
 } // anonymous namespace
 
 USDWrite::USDWrite(NodePtr node)
@@ -1236,27 +1282,68 @@ USDWrite::USDWrite(NodePtr node)
     , _checkRequestPending(false)
     , _hashReadPending(false)
     , _hashMarkListener(0)
+    , _quitCount(0)
     , _checkRunning(false)
     , _checkRerun(false)
 {
-    _hashMarkListener = Node::addHashMarkListener([this]() {
-        if (_hashReadPending.exchange(true)) {
-            return;
-        }
-        QMetaObject::invokeMethod(this, [this]() {
-            _hashReadPending = false;
-            NodePtr node = getNode();
-            if (node && node->isNodeCreated() && node->isActivated()) {
-                // A changed hash calls onNodeHashChanged(), which schedules the check.
-                (void)node->getHashValue();
-            } }, Qt::QueuedConnection);
-    });
+    if (node) {
+        QObject::connect(node.get(), &Node::activated, this, [this]() {
+            updateHashMarkListener();
+            scheduleExportCheck();
+        });
+    }
 }
 
 USDWrite::~USDWrite()
 {
-    Node::removeHashMarkListener(_hashMarkListener);
+    if (_hashMarkListener) {
+        Node::removeHashMarkListener(_hashMarkListener);
+    }
     quitBackgroundWork(true);
+}
+
+void
+USDWrite::updateHashMarkListener()
+{
+    NodePtr node = getNode();
+    KnobOutputFilePtr filename = _filename.lock();
+    const bool listen = node && node->isActivated() && filename && !filename->getValue().empty();
+    if (listen && !_hashMarkListener) {
+        _hashMarkListener = Node::addHashMarkListener([this]() {
+            if (_hashReadPending.exchange(true)) {
+                return;
+            }
+            QMetaObject::invokeMethod(this, [this]() {
+                _hashReadPending = false;
+                NodePtr node = getNode();
+                if (node && node->isNodeCreated() && node->isActivated()) {
+                    // A changed hash calls onNodeHashChanged(), which schedules the check.
+                    (void)node->getHashValue();
+                } }, Qt::QueuedConnection);
+        });
+    } else if (!listen && _hashMarkListener) {
+        Node::removeHashMarkListener(_hashMarkListener);
+        _hashMarkListener = 0;
+    }
+}
+
+AbortableRenderInfoPtr
+USDWrite::startAbortableEvaluation(U64 quits)
+{
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::lock_guard<std::mutex> l(_evaluationsMutex);
+    // quitBackgroundWork() counts before it takes the lock, so a quit either sees this
+    // evaluation or is counted here.
+    if (_quitCount.load() != quits) {
+        abortInfo->setAborted();
+    }
+    _evaluations.erase(std::remove_if(_evaluations.begin(), _evaluations.end(), [](const AbortableRenderInfoWPtr& evaluation) {
+                           return evaluation.expired();
+                       }),
+                       _evaluations.end());
+    _evaluations.push_back(abortInfo);
+
+    return abortInfo;
 }
 
 const NodeSpec*
@@ -1431,6 +1518,7 @@ void
 USDWrite::onKnobsLoaded()
 {
     refreshFrameRangeKnobs();
+    updateHashMarkListener();
     scheduleExportCheck();
 }
 
@@ -1461,6 +1549,10 @@ USDWrite::knobChanged(KnobI* k,
     });
     if (readByPlan) {
         scheduleExportCheck();
+    }
+    if (k == _filename.lock().get()) {
+        // A script may set File off the main thread.
+        QMetaObject::invokeMethod(this, [this]() { updateHashMarkListener(); }, Qt::QueuedConnection);
     }
     if (!frameRange || (k != frameRange.get())) {
         return readByPlan;
@@ -1532,6 +1624,17 @@ void
 USDWrite::quitBackgroundWork(bool blocking)
 {
     ++_checkGeneration;
+    ++_quitCount;
+    {
+        std::lock_guard<std::mutex> l(_evaluationsMutex);
+        for (const AbortableRenderInfoWPtr& evaluation : _evaluations) {
+            const AbortableRenderInfoPtr abortInfo = evaluation.lock();
+            if (abortInfo) {
+                abortInfo->setAborted();
+            }
+        }
+        _evaluations.clear();
+    }
     KnobExportPreviewPtr preview = _preview.lock();
     if (preview) {
         preview->quitPreviews(blocking);
@@ -1539,6 +1642,8 @@ USDWrite::quitBackgroundWork(bool blocking)
     if (blocking) {
         _checkFuture.waitForFinished();
     }
+    // Queued: a deactivation quits before the node reads as inactive.
+    QMetaObject::invokeMethod(this, [this]() { updateHashMarkListener(); }, Qt::QueuedConnection);
 }
 
 QString
@@ -1625,8 +1730,9 @@ USDWrite::makeExportPreviewJob()
         };
     }
 
+    const U64 quits = _quitCount.load();
     // quitBackgroundWork() waits for the job, so the node outlives it.
-    return [this, settings](const std::atomic<bool>& cancel) {
+    return [this, settings, quits](const std::atomic<bool>& cancel) {
         std::shared_ptr<ExportPreviewResult> result = std::make_shared<ExportPreviewResult>();
         // A quit waiting on a job that had not started runs it on the waiting thread, whose
         // thread-local state is not the job's to clean.
@@ -1636,12 +1742,14 @@ USDWrite::makeExportPreviewJob()
             return ExportPreviewResultPtr(result);
         }
         {
+            const AbortableSceneEvaluation abortable(getNode(), settings.firstFrame, settings.view, startAbortableEvaluation(quits));
             ScenePayload scene;
             std::string sceneError;
-            if (evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError) != eRenderRoIRetCodeOk) {
-                result->message = sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError);
-            } else if (cancel.load()) {
+            const RenderRoIRetCode evaluated = evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError);
+            if (cancel.load() || (evaluated == eRenderRoIRetCodeAborted)) {
                 result->preview.cancelled = true;
+            } else if (evaluated != eRenderRoIRetCodeOk) {
+                result->message = sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError);
             } else {
                 const ExportPlan plan = planExport(scene, settings);
                 for (const ExportPlanFile& file : plan.files) {
@@ -1705,9 +1813,10 @@ USDWrite::launchExportCheck()
         return;
     }
     const U64 generation = _checkGeneration.load();
+    const U64 quits = _quitCount.load();
     _checkRunning = true;
-    _checkFuture = QtConcurrent::run([this, generation, settings]() {
-        runExportCheck(generation, settings);
+    _checkFuture = QtConcurrent::run([this, generation, quits, settings]() {
+        runExportCheck(generation, quits, settings);
     });
 }
 
@@ -1719,24 +1828,31 @@ USDWrite::isExportCheckSuperseded(U64 generation) const
 
 void
 USDWrite::runExportCheck(U64 generation,
+                         U64 quits,
                          const ExportSettings& settings)
 {
     QStringList errors;
+    bool aborted = false;
     // A quit waiting on a check that had not started runs it on the waiting thread, whose
     // thread-local state is not the check's to clean.
     if (!isExportCheckSuperseded(generation)) {
-        ScenePayload scene;
-        std::string sceneError;
-        // An input that fails to evaluate shows its own error; the plan has nothing to add.
-        if ((evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError) == eRenderRoIRetCodeOk) && !isExportCheckSuperseded(generation)) {
-            const ExportPlan plan = planExport(scene, settings);
-            for (const ExportPlanError& error : plan.errors) {
-                errors.push_back(error.message);
+        {
+            const AbortableSceneEvaluation abortable(getNode(), settings.firstFrame, settings.view, startAbortableEvaluation(quits));
+            ScenePayload scene;
+            std::string sceneError;
+            const RenderRoIRetCode evaluated = evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError);
+            aborted = (evaluated == eRenderRoIRetCodeAborted);
+            // An input that fails to evaluate shows its own error; the plan has nothing to add.
+            if ((evaluated == eRenderRoIRetCodeOk) && !isExportCheckSuperseded(generation)) {
+                const ExportPlan plan = planExport(scene, settings);
+                for (const ExportPlanError& error : plan.errors) {
+                    errors.push_back(error.message);
+                }
             }
         }
         appPTR->getAppTLS()->cleanupTLSForThread();
     }
-    QMetaObject::invokeMethod(this, [this, generation, errors]() {
+    QMetaObject::invokeMethod(this, [this, generation, errors, aborted]() {
         _checkRunning = false;
         if (_checkRerun) {
             _checkRerun = false;
@@ -1744,7 +1860,10 @@ USDWrite::runExportCheck(U64 generation,
 
             return;
         }
-        applyExportCheck(generation, errors); }, Qt::QueuedConnection);
+        // An aborted check knows nothing new, so the errors shown stay.
+        if (!aborted) {
+            applyExportCheck(generation, errors);
+        } }, Qt::QueuedConnection);
 }
 
 void

@@ -439,9 +439,13 @@ layOutStack(const std::vector<StackItem>& items,
         }
         PXR_NS::SdfLayerRefPtr flattened = flattenRun(run, rootTcps);
         std::vector<std::size_t> entries;
+        std::vector<std::string> sources;
         for (const StackItem& item : run) {
             if (std::find(entries.begin(), entries.end(), item.entry) == entries.end()) {
                 entries.push_back(item.entry);
+            }
+            if (std::find(sources.begin(), sources.end(), item.source) == sources.end()) {
+                sources.push_back(item.source);
             }
         }
         run.clear();
@@ -450,9 +454,11 @@ layOutStack(const std::vector<StackItem>& items,
         } else if (!layout->output && layout->sublayers.empty()) {
             layout->output = flattened;
             layout->outputEntries = entries;
+            layout->outputSources = sources;
         } else {
             layout->sublayers.push_back(StackItem { flattened, PXR_NS::SdfLayerOffset(), false, std::string() });
             layout->sublayerEntries.push_back(entries);
+            layout->sublayerSources.push_back(sources);
         }
     };
 
@@ -461,6 +467,7 @@ layOutStack(const std::vector<StackItem>& items,
             endRun();
             layout->sublayers.push_back(item);
             layout->sublayerEntries.push_back(std::vector<std::size_t>());
+            layout->sublayerSources.push_back(std::vector<std::string>());
             continue;
         }
         if (!item.external) {
@@ -473,6 +480,7 @@ layOutStack(const std::vector<StackItem>& items,
         endRun();
         layout->sublayers.push_back(item);
         layout->sublayerEntries.push_back(std::vector<std::size_t>());
+        layout->sublayerSources.push_back(std::vector<std::string>());
     }
     endRun();
     if (!flattenedOk) {
@@ -803,23 +811,26 @@ planExport(const ScenePayload& scene,
     ExportPlan plan;
     // The error plan.errors lists, the nodes it names once each, those of an equal error merged in.
     const auto addError = [&plan](const QString& message,
-                                  const std::vector<std::string>& nodes) {
+                                  const std::vector<ExportPlanNode>& nodes) {
         std::vector<ExportPlanError>::iterator found = std::find_if(plan.errors.begin(), plan.errors.end(), [&message](const ExportPlanError& error) {
             return error.message == message;
         });
         if (found == plan.errors.end()) {
-            plan.errors.push_back(ExportPlanError { message, std::vector<std::string>() });
+            plan.errors.push_back(ExportPlanError { message, std::vector<ExportPlanNode>() });
             found = plan.errors.end() - 1;
         }
-        for (const std::string& node : nodes) {
-            if (!node.empty() && (std::find(found->nodes.begin(), found->nodes.end(), node) == found->nodes.end())) {
+        for (const ExportPlanNode& node : nodes) {
+            const bool listed = std::any_of(found->nodes.begin(), found->nodes.end(), [&node](const ExportPlanNode& other) {
+                return other.name == node.name;
+            });
+            if (!node.name.empty() && !listed) {
                 found->nodes.push_back(node);
             }
         }
     };
     // What the layout stops at: no file can be planned.
     const auto fail = [&plan, &addError](const QString& message,
-                                         const std::vector<std::string>& nodes) {
+                                         const std::vector<ExportPlanNode>& nodes) {
         addError(message, nodes);
         plan.files.clear();
 
@@ -830,7 +841,7 @@ planExport(const ScenePayload& scene,
     const QString outputPath = QDir::cleanPath(outputInfo.absoluteFilePath());
     const QString extension = outputInfo.suffix().toLower();
     if ((extension != QString::fromUtf8("usd")) && (extension != QString::fromUtf8("usda")) && (extension != QString::fromUtf8("usdc"))) {
-        return fail(USDWrite::tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(outputPath), std::vector<std::string>());
+        return fail(USDWrite::tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(outputPath), std::vector<ExportPlanNode>());
     }
     const QString outputDir = outputInfo.absolutePath();
     const USDWrite::ExportModeEnum exportMode = settings.exportMode;
@@ -850,17 +861,17 @@ planExport(const ScenePayload& scene,
     std::vector<SceneLayerEntry> sceneLayers = SceneOps::getLayers(scene);
     std::reverse(sceneLayers.begin(), sceneLayers.end());
     const auto authorsOf = [&sceneLayers](const std::set<std::size_t>& entries) {
-        std::vector<std::string> names;
+        std::vector<ExportPlanNode> names;
         for (std::size_t entry : entries) {
             if (entry < sceneLayers.size()) {
-                names.push_back(sceneLayers[entry].authorName);
+                names.push_back(ExportPlanNode { sceneLayers[entry].author, sceneLayers[entry].authorName });
             }
         }
 
         return names;
     };
-    const auto join = [](std::vector<std::string> a,
-                         const std::vector<std::string>& b) {
+    const auto join = [](std::vector<ExportPlanNode> a,
+                         const std::vector<ExportPlanNode>& b) {
         a.insert(a.end(), b.begin(), b.end());
 
         return a;
@@ -935,7 +946,7 @@ planExport(const ScenePayload& scene,
         }
     }
     const auto regionFailure = [&](const RegionLayoutFailure& failure) {
-        const std::vector<std::string> nodes { failure.first.toStdString(), failure.second.toStdString() };
+        const std::vector<ExportPlanNode> nodes { ExportPlanNode { NodeWPtr(), failure.first.toStdString() }, ExportPlanNode { NodeWPtr(), failure.second.toStdString() } };
         switch (failure.kind) {
         case RegionLayoutFailure::eKindCollision:
             return fail(USDWrite::tr("%1 and %2 both save their layers to %3: give them different Save Paths, or set Save Collisions "
@@ -1122,7 +1133,7 @@ planExport(const ScenePayload& scene,
                 const QString name = QString::fromStdString(SequenceParsing::generateFileNameFromPattern(pattern, settings.views, settings.firstFrame, (int)settings.view));
                 const QString path = QDir::cleanPath(QDir(outputDir).absoluteFilePath(name));
                 const QString node = regionNodeName(region);
-                const std::vector<std::string> nodes(1, node.toStdString());
+                const std::vector<ExportPlanNode> nodes(1, ExportPlanNode { NodeWPtr(), node.toStdString() });
                 const QString suffix = QFileInfo(path).suffix().toLower();
                 if ((suffix != QString::fromUtf8("usd")) && (suffix != QString::fromUtf8("usda")) && (suffix != QString::fromUtf8("usdc"))) {
                     return fail(USDWrite::tr("The Save Path of %1, %2, is not a USD file name: it must end in .usd, .usda or .usdc.").arg(node).arg(path), nodes);
@@ -1230,7 +1241,7 @@ planExport(const ScenePayload& scene,
     std::vector<std::set<std::size_t>> fileEntrySets;
     const auto addFile = [&](const QString& path,
                              const std::set<std::size_t>& entries,
-                             const std::vector<std::string>& externalSublayers) {
+                             const std::vector<std::string>& externalSublayers) -> ExportPlanFile& {
         ExportPlanFile file;
         file.path = path;
         for (std::size_t entry : entries) {
@@ -1239,6 +1250,8 @@ planExport(const ScenePayload& scene,
         file.externalSublayers = externalSublayers;
         plan.files.push_back(file);
         fileEntrySets.push_back(entries);
+
+        return plan.files.back();
     };
     if (exportMode == USDWrite::eExportModeFlattenLayers) {
         // Referenced stacks are copied into the one file.
@@ -1257,11 +1270,19 @@ planExport(const ScenePayload& scene,
                     externalSublayers.push_back(item.layer->GetIdentifier());
                 }
             }
-            addFile(stack.path, entriesOf(stack.layout.outputEntries), externalSublayers);
+            ExportPlanFile& output = addFile(stack.path, entriesOf(stack.layout.outputEntries), externalSublayers);
+            if (stack.source) {
+                output.referenced = stack.source;
+                output.referencedLayers = stack.layout.outputSources;
+            }
             for (std::size_t s = 0; s < stack.layout.sublayers.size(); ++s) {
                 const StackItem& item = stack.layout.sublayers[s];
                 if (!item.external && (item.file < 0)) {
-                    addFile(stack.runPaths[s], entriesOf(stack.layout.sublayerEntries[s]), std::vector<std::string>());
+                    ExportPlanFile& run = addFile(stack.runPaths[s], entriesOf(stack.layout.sublayerEntries[s]), std::vector<std::string>());
+                    if (stack.source) {
+                        run.referenced = stack.source;
+                        run.referencedLayers = stack.layout.sublayerSources[s];
+                    }
                 }
             }
         }
@@ -1275,7 +1296,7 @@ planExport(const ScenePayload& scene,
             const QString realPath = QDir::cleanPath(QString::fromStdString(item.layer->GetRealPath()));
             keep.insert(realPath);
             const QString realKey = comparisonPath(realPath);
-            const std::vector<std::string> readers = stack.source ? authorsOf(stackEntries[i]) : authorsOf(std::set<std::size_t> { item.entry });
+            const std::vector<ExportPlanNode> readers = stack.source ? authorsOf(stackEntries[i]) : authorsOf(std::set<std::size_t> { item.entry });
             for (std::size_t f = 0; f < plan.files.size(); ++f) {
                 if (realKey == comparisonPath(plan.files[f].path)) {
                     addError(USDWrite::tr("%1 is read by the scene it would be overwritten with: write to another file, or use Flattened mode.").arg(plan.files[f].path),
@@ -1309,6 +1330,115 @@ planExport(const ScenePayload& scene,
     return plan;
 } // planExport
 
+namespace {
+// Appends layer, when anonymous, and the anonymous layers its sublayers bring in to *layers, each
+// once. A file layer is read, not written, so neither it nor what it sublayers is walked.
+void
+appendAnonymousClosure(const PXR_NS::SdfLayerRefPtr& layer,
+                       std::set<std::string>* seen,
+                       std::vector<PXR_NS::SdfLayerRefPtr>* layers)
+{
+    if (!layer || !layer->IsAnonymous() || !seen->insert(layer->GetIdentifier()).second) {
+        return;
+    }
+    layers->push_back(layer);
+    for (const std::string& path : layer->GetSubLayerPaths()) {
+        if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+            appendAnonymousClosure(PXR_NS::SdfLayer::Find(path), seen, layers);
+        }
+    }
+}
+
+std::vector<PXR_NS::SdfLayerRefPtr>
+anonymousClosure(const PXR_NS::SdfLayerRefPtr& layer)
+{
+    std::vector<PXR_NS::SdfLayerRefPtr> layers;
+    std::set<std::string> seen;
+    appendAnonymousClosure(layer, &seen, &layers);
+
+    return layers;
+}
+
+/**
+ * @brief The layers whose prims an entry's row specs come from: a written entry's own, since the
+ * files it reads stay external sublayers; all a context entry brings in, read files included,
+ * since nothing of it is written and its prims show greyed.
+ **/
+std::vector<PXR_NS::SdfLayerRefPtr>
+describedClosure(const PXR_NS::SdfLayerRefPtr& layer,
+                 bool written)
+{
+    if (written) {
+        return anonymousClosure(layer);
+    }
+    std::vector<PXR_NS::SdfLayerRefPtr> layers;
+    std::set<std::string> seen;
+    UsdExportLayout::appendSublayerClosure(layer, &seen, &layers);
+
+    return layers;
+}
+
+/**
+ * @brief Maps the identifier of each stack layer the dependencies of entries hold, and of those
+ * of the payloads such layers sublayer, to that payload: the stack a written layer referencing
+ * the stack layer brings in. A dependency's layers and stacks pair up by index.
+ **/
+void
+collectReferencedPayloads(const std::vector<SceneLayerEntry>& entries,
+                          std::map<std::string, ScenePayload>* payloads)
+{
+    for (const SceneLayerEntry& entry : entries) {
+        if (!entry.dependencies) {
+            continue;
+        }
+        const SceneLayerDependencies& dependencies = *entry.dependencies;
+        for (std::size_t i = 0; (i < dependencies.layers.size()) && (i < dependencies.stacks.size()); ++i) {
+            if (dependencies.layers[i] && payloads->insert(std::make_pair(dependencies.layers[i]->GetIdentifier(), dependencies.stacks[i])).second) {
+                collectReferencedPayloads(SceneOps::getLayers(dependencies.stacks[i]), payloads);
+            }
+        }
+    }
+}
+
+// Adds to *rows what layers author, by author, written to files.
+void
+describeLayers(const std::vector<PXR_NS::SdfLayerRefPtr>& layers,
+               const NodeWPtr& author,
+               const std::string& authorName,
+               const std::vector<QString>& files,
+               std::map<PXR_NS::SdfPath, ExportPreviewRow>* rows)
+{
+    // A prim's specifier in these layers: def when any of its specs defines it.
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier> specifiers;
+    for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
+        for (const PXR_NS::SdfPath& specPath : primSpecPaths(layer)) {
+            const PXR_NS::SdfPrimSpecHandle spec = layer->GetPrimAtPath(specPath);
+            if (!spec) {
+                continue;
+            }
+            const PXR_NS::SdfPath path = specPath.StripAllVariantSelections();
+            const std::pair<std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier>::iterator, bool> inserted = specifiers.insert(std::make_pair(path, spec->GetSpecifier()));
+            if (!inserted.second && (spec->GetSpecifier() == PXR_NS::SdfSpecifierDef)) {
+                inserted.first->second = PXR_NS::SdfSpecifierDef;
+            }
+        }
+    }
+    for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfSpecifier>& authored : specifiers) {
+        if (authored.first.IsAbsoluteRootPath()) {
+            continue;
+        }
+        ExportPreviewRow& row = (*rows)[authored.first];
+        row.path = authored.first;
+        ExportPreviewSpec spec;
+        spec.author = author;
+        spec.authorName = authorName;
+        spec.files = files;
+        spec.specifier = authored.second;
+        row.specs.push_back(spec);
+    }
+}
+} // anonymous namespace
+
 ExportPreview
 describeExport(const ScenePayload& scene,
                const ExportPlan& plan,
@@ -1323,18 +1453,26 @@ describeExport(const ScenePayload& scene,
             }
         }
     }
+    const auto cancelled = [&preview, cancel]() {
+        preview.cancelled = preview.cancelled || (cancel && cancel->load());
+
+        return preview.cancelled;
+    };
 
     SceneWriteBarrier::ReadScope read;
     std::vector<SceneLayerEntry> entries = SceneOps::getLayers(scene);
     std::reverse(entries.begin(), entries.end());
     std::map<PXR_NS::SdfPath, ExportPreviewRow> rows;
     for (const SceneLayerEntry& entry : entries) {
-        if (cancel && cancel->load()) {
-            preview.cancelled = true;
+        if (cancelled()) {
             break;
         }
         std::vector<QString> files;
         for (const ExportPlanFile& file : plan.files) {
+            // A referenced stack's files hold what its own layers author, not its referrers'.
+            if (file.referenced) {
+                continue;
+            }
             const bool holds = std::any_of(file.entries.begin(), file.entries.end(), [&entry](const SceneLayerEntry& held) {
                 return held.layer == entry.layer;
             });
@@ -1342,36 +1480,65 @@ describeExport(const ScenePayload& scene,
                 files.push_back(file.path);
             }
         }
-        // A prim's specifier in this entry's layers: def when any of its specs defines it.
-        std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier> specifiers;
-        std::vector<PXR_NS::SdfLayerRefPtr> layers;
-        std::set<std::string> seenLayers;
-        appendSublayerClosure(entry.layer, &seenLayers, &layers);
-        for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
-            for (const PXR_NS::SdfPath& specPath : primSpecPaths(layer)) {
-                const PXR_NS::SdfPrimSpecHandle spec = layer->GetPrimAtPath(specPath);
-                if (!spec) {
-                    continue;
-                }
-                const PXR_NS::SdfPath path = specPath.StripAllVariantSelections();
-                const std::pair<std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier>::iterator, bool> inserted = specifiers.insert(std::make_pair(path, spec->GetSpecifier()));
-                if (!inserted.second && (spec->GetSpecifier() == PXR_NS::SdfSpecifierDef)) {
-                    inserted.first->second = PXR_NS::SdfSpecifierDef;
-                }
-            }
+        describeLayers(describedClosure(entry.layer, !files.empty()), entry.author, entry.authorName, files, &rows);
+    }
+
+    // The referenced stacks written to files of their own, in the order the write lays them out.
+    std::vector<std::string> referencedOrder;
+    std::map<std::string, std::vector<const ExportPlanFile*>> filesOfReferenced;
+    for (const ExportPlanFile& file : plan.files) {
+        if (!file.referenced) {
+            continue;
         }
-        for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfSpecifier>& authored : specifiers) {
-            if (authored.first.IsAbsoluteRootPath()) {
-                continue;
+        std::vector<const ExportPlanFile*>& files = filesOfReferenced[file.referenced->GetIdentifier()];
+        if (files.empty()) {
+            referencedOrder.push_back(file.referenced->GetIdentifier());
+        }
+        files.push_back(&file);
+    }
+    std::map<std::string, ScenePayload> referencedPayloads;
+    if (!referencedOrder.empty()) {
+        collectReferencedPayloads(entries, &referencedPayloads);
+    }
+    for (const std::string& referenced : referencedOrder) {
+        if (cancelled()) {
+            break;
+        }
+        const std::vector<const ExportPlanFile*>& stackFiles = filesOfReferenced[referenced];
+        const auto filesHolding = [&stackFiles](const std::vector<PXR_NS::SdfLayerRefPtr>& layers) {
+            std::vector<QString> files;
+            for (const ExportPlanFile* file : stackFiles) {
+                const bool holds = std::any_of(layers.begin(), layers.end(), [file](const PXR_NS::SdfLayerRefPtr& layer) {
+                    return std::find(file->referencedLayers.begin(), file->referencedLayers.end(), layer->GetIdentifier()) != file->referencedLayers.end();
+                });
+                if (holds) {
+                    files.push_back(file->path);
+                }
             }
-            ExportPreviewRow& row = rows[authored.first];
-            row.path = authored.first;
-            ExportPreviewSpec spec;
-            spec.author = entry.author;
-            spec.authorName = entry.authorName;
-            spec.files = files;
-            spec.specifier = authored.second;
-            row.specs.push_back(spec);
+
+            return files;
+        };
+        const std::map<std::string, ScenePayload>::const_iterator payload = referencedPayloads.find(referenced);
+        if (payload == referencedPayloads.end()) {
+            // A stack no dependency names: its referrers stand as its authors.
+            const std::vector<PXR_NS::SdfLayerRefPtr> layers = anonymousClosure(stackFiles.front()->referenced);
+            const std::vector<QString> files = filesHolding(layers);
+            for (const SceneLayerEntry& referrer : stackFiles.front()->entries) {
+                describeLayers(layers, referrer.author, referrer.authorName, files, &rows);
+            }
+            if (stackFiles.front()->entries.empty()) {
+                describeLayers(layers, NodeWPtr(), std::string(), files, &rows);
+            }
+            continue;
+        }
+        std::vector<SceneLayerEntry> stackEntries = SceneOps::getLayers(payload->second);
+        std::reverse(stackEntries.begin(), stackEntries.end());
+        for (const SceneLayerEntry& entry : stackEntries) {
+            if (cancelled()) {
+                break;
+            }
+            const std::vector<PXR_NS::SdfLayerRefPtr> layers = anonymousClosure(entry.layer);
+            describeLayers(layers, entry.author, entry.authorName, filesHolding(layers), &rows);
         }
     }
 
@@ -1400,6 +1567,6 @@ describeExport(const ScenePayload& scene,
     }
 
     return preview;
-}
+} // describeExport
 
 NATRON_NAMESPACE_EXIT

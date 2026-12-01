@@ -53,7 +53,7 @@ Acceptance sketch:
 
 ## Phase 314.2: Buffer sessions
 
-- [ ] M314.P2.T1 — Add the internal `USDTexturePaintThroughView` node
+- [x] M314.P2.T1 — Add the internal `USDTexturePaintThroughView` node
   - files: `Engine/Nodes/Scene/USDTexturePaintThroughView.{h,cpp,reg.inc}`, `Tests/Scene/USDTexturePaint_Test.cpp`
   - approach: mirror `USDTexturePaintView` (`USDTexturePaintView.h:64-193`). Inputs: Scene (optional) and Image. Knobs: session camera, prim pattern, mode, camera path and fit. It renders paint space at the requested mipmap. Screen mode outputs the input fitted, with identity placement, because the stroke's own Transform places it. Camera mode gets world positions with `SceneRaster::renderCamera` (explicit session camera, matched prims, cancellable), projects them with P1.T2 at the render time, and samples the input bilinearly. The ROI asks for the input's RoD. Aborts promptly through `abortInfo`/`cancelled`.
   - verify: gtest `PaintThroughViewScreenFitsTheInput`: a CheckerBoard on Bg2 renders its checker centred in paint space. gtest `PaintThroughViewProjectsThroughTheAnimatedCamera` (projector fixture): frames 1 and 10 differ, and at frame 1 the quad centre takes the plate centre.

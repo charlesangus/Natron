@@ -44,7 +44,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 
 ## Phase 561.1: Ownership and creation (engine)
 
-- [ ] M561.P1.T1 — Add the Owner knob to the Viewer node
+- [x] M561.P1.T1 — Add the Owner knob to the Viewer node
   - files: `Engine/ViewerInstance.h`, `Engine/ViewerInstance.cpp`
   - approach: `#define kViewerParamOwner "owner"`. Create a `KnobString` "Owner" through `createViewerKnob` at the end of `initializeKnobs`, with the tooltip "The display name of the live-session user this viewer belongs to. Joining a session shows you the viewer you own, or makes one. Empty: nobody's." It is visible and editable, so a renamed user can reclaim their viewer.
   - verify: compiled at P1.T5; save and load are covered by P1.T4.

@@ -4242,7 +4242,7 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     bool superseded = false;
     if (inArgs.geometryUpstream) {
         bool aborted = false;
-        ok = evaluateGeometryInput(inArgs, &scene, &error, &aborted, publish, &superseded);
+        ok = evaluateGeometryInput(inArgs, context, &scene, &error, &aborted, publish, &superseded);
         if (aborted) {
             renderEndedWithoutImage(textureIndex, inArgs.params->abortInfo->getRenderAge());
 
@@ -4300,6 +4300,7 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
 
 bool
 ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
+                                      const SceneEvaluationContext& sceneContext,
                                       ScenePayload* scene,
                                       std::string* error,
                                       bool* aborted,
@@ -4327,14 +4328,19 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
 
     // Inside a USDGeoModify the geometry replaces, in place, the prims of the group's Scene
     // input it came from; without that stage, or when it fails, the geometry is shown alone.
+    // The stage is evaluated with the load set and reach the viewer records for this evaluation,
+    // so its payloads load as the user chose for the stage the viewer shows.
     GeoViewerContext context;
     bool hasContext = false;
     const std::shared_ptr<USDGeoModify> host = USDGeoModify::enclosing(sourceNode);
     if (host && host->isStageShownInGeometry()) {
         std::string contextError;
         EffectInstance::RenderRoIRetCode contextCode;
+        // Asked of the viewer, whose render the thread carries, rather than of a node inside the
+        // group, whose frame args may belong to another render.
+        RenderCancellation cancel(this);
         try {
-            contextCode = host->evaluateViewerContext(detail, inArgs.params->time, inArgs.params->view, getSceneEvaluationContext(), &context, &contextError);
+            contextCode = host->evaluateViewerContext(detail, inArgs.params->time, inArgs.params->view, sceneContext, cancel, &context, &contextError);
         } catch (const std::exception&) {
             contextCode = EffectInstance::eRenderRoIRetCodeFailed;
         } catch (...) {
@@ -7364,7 +7370,8 @@ ViewerInstance::getLastEvaluatedScene(int textureIndex,
 
 bool
 ViewerInstance::showGeometryFrame(int textureIndex,
-                                  int frame)
+                                  int frame,
+                                  ScenePayload* scene)
 {
     if ((textureIndex != 0) && (textureIndex != 1)) {
         return false;
@@ -7375,7 +7382,7 @@ ViewerInstance::showGeometryFrame(int textureIndex,
         layer = _imp->geometryLayers[textureIndex];
     }
 
-    return layer && layer->showFrame(frame);
+    return layer && layer->showFrame(frame, scene);
 }
 
 bool

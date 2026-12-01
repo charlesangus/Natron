@@ -79,14 +79,18 @@ struct GeoViewerLayer::Slot {
         U64 sourceHash = 0;
         U64 order = 0;
         std::size_t bytes = 0;
-        // The scene the detail goes over and the stack hash of the payload the frame was served
-        // in, for a layer stacked over a context: either can change with the detail unchanged.
+        // The scene the detail goes over and the payload the frame was served in, for a layer
+        // stacked over a context: either can change with the detail unchanged.
         GeoUsdInputSceneConstPtr inputScene;
+        ScenePayload composed;
         U64 stackHash = 0;
     };
 
     // Set once, before the layer opens: the layer is converted over a context's scene.
     bool overScene = false;
+    // Set by the owner under its _mutex when the layer opens. Weak, so the layer's reference count
+    // tells who else still holds it.
+    SdfLayerHandle layer;
 
     std::mutex mutex;
     // Under mutex.
@@ -96,6 +100,8 @@ struct GeoViewerLayer::Slot {
     int frame = 0;
     bool hasFrame = false;
     U64 shownStackHash = 0;
+    // The payload the shown frame was served in, for a layer stacked over a context.
+    ScenePayload shownScene;
     std::map<int, Held> held;
     U64 nextOrder = 0;
     // What the layer last read: the provider sets them.
@@ -213,8 +219,67 @@ GeoViewerLayer::serveFrame(const GeoDetailConstPtr& detail,
         _slot->hasFrame = false;
     }
     hold(detail, frame, sequential, sourceNode, sourceHash, nullptr);
+    releaseOverScenes(std::shared_ptr<GeoViewerLayer>());
 
     return openPayload(payload, errorMessage);
+}
+
+void
+GeoViewerLayer::releaseOverScenes(const std::shared_ptr<GeoViewerLayer>& kept)
+{
+    std::vector<std::shared_ptr<GeoViewerLayer>> others;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (const auto& entry : _overScenes) {
+            if (entry.second != kept) {
+                others.push_back(entry.second);
+            }
+        }
+    }
+    std::vector<GeoViewerLayer*> unused;
+    for (const std::shared_ptr<GeoViewerLayer>& other : others) {
+        {
+            // Only the layer in use is shown again, so the frames the others hold never are.
+            std::lock_guard<std::mutex> lock(other->_slot->mutex);
+            other->_slot->held.clear();
+            other->_slot->shownScene = ScenePayload();
+        }
+        if (!other->composedElsewhere()) {
+            unused.push_back(other.get());
+        }
+    }
+    if (unused.empty()) {
+        return;
+    }
+    // Destroyed once _mutex is let go: a layer's destructor takes the registry's locks.
+    std::vector<std::shared_ptr<GeoViewerLayer>> released;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (auto it = _overScenes.begin(); it != _overScenes.end();) {
+            // A layer shown again since it was found unused is in use after all.
+            const bool shown = _overSceneShown && (it->second == _overScene);
+            if (!shown && (std::find(unused.begin(), unused.end(), it->second.get()) != unused.end())) {
+                if (it->second == _overScene) {
+                    _overScene.reset();
+                }
+                released.push_back(std::move(it->second));
+                it = _overScenes.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+}
+
+bool
+GeoViewerLayer::composedElsewhere() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const SdfLayerHandle layer = _slot->layer;
+
+    // _payload holds the one reference this object keeps; any other is a payload or a stage that
+    // may still sync or refresh the layer, which needs its provider.
+    return layer && (layer->GetCurrentCount() > 1);
 }
 
 bool
@@ -288,16 +353,19 @@ GeoViewerLayer::serveOverScene(const GeoDetailConstPtr& detail,
     bool wasOverScene;
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        // The options are taken when a layer opens, so other options need another layer.
-        if (!_overScene || (_overSceneKey != context.optionsKey)) {
-            _retiredOverScene = std::move(_overScene);
-            _overScene.reset(new GeoViewerLayer(_consumer, context.options.get()));
-            _overSceneKey = context.optionsKey;
+        // The options are taken when a layer opens, so other options need another layer. The
+        // layers of other options stay while anything still composes them, so a stage synced to
+        // an older evaluation can still refresh them.
+        std::shared_ptr<GeoViewerLayer>& keyed = _overScenes[context.optionsKey];
+        if (!keyed) {
+            keyed.reset(new GeoViewerLayer(_consumer, context.options.get()));
         }
-        wasOverScene = _overSceneShown;
+        wasOverScene = _overSceneShown && (_overScene == keyed);
+        _overScene = keyed;
         _overSceneShown = true;
         over = _overScene;
     }
+    releaseOverScenes(over);
     if (!wasOverScene) {
         std::lock_guard<std::mutex> lock(over->_slot->mutex);
         over->_slot->hasFrame = false;
@@ -341,6 +409,7 @@ GeoViewerLayer::serveOverScene(const GeoDetailConstPtr& detail,
         std::lock_guard<std::mutex> lock(over->_slot->mutex);
         const auto held = over->_slot->held.find(frame);
         if (held != over->_slot->held.end()) {
+            held->second.composed = composed;
             held->second.stackHash = composed.getStackHash();
         }
     }
@@ -352,19 +421,25 @@ GeoViewerLayer::serveOverScene(const GeoDetailConstPtr& detail,
 }
 
 bool
-GeoViewerLayer::showFrame(int frame)
+GeoViewerLayer::showFrame(int frame,
+                          ScenePayload* scene)
 {
     const std::shared_ptr<GeoViewerLayer> over = shownOverScene();
     if (over) {
-        return over->showFrame(frame);
+        return over->showFrame(frame, scene);
     }
     GeoUsdInputSceneConstPtr inputScene;
-    bool changed;
+    bool changed = false;
+    bool shown;
     {
         std::lock_guard<std::mutex> lock(_slot->mutex);
-        if (!showHeld(frame, &inputScene, &changed)) {
-            return false;
+        shown = showHeld(frame, &inputScene, &changed);
+        if (scene && _slot->overScene) {
+            *scene = _slot->shownScene;
         }
+    }
+    if (!shown) {
+        return false;
     }
     if (_slot->overScene) {
         GeoLayers::setInputScene(_key, inputScene, _consumer);
@@ -383,6 +458,7 @@ GeoViewerLayer::showHeld(int frame,
         return false;
     }
     *inputScene = found->second.inputScene;
+    _slot->shownScene = found->second.composed;
     const U64 stackHash = found->second.stackHash;
     const GeoDetailConstPtr detail = found->second.detail;
     const U64 shownOrder = found->second.order;
@@ -433,6 +509,7 @@ GeoViewerLayer::openPayload(ScenePayload* payload,
         }
         // The stack is the same at every frame, so a stage synced to it again edits nothing.
         _payload = SceneOps::appendLayer(ScenePayload(), layer, U64(std::hash<std::string>()(_identifier)));
+        _slot->layer = layer;
     }
     if (payload) {
         *payload = _payload;

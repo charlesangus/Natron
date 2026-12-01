@@ -1878,9 +1878,13 @@ ViewerTab::showEvaluatedScene(int frame,
         return;
     }
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
-        const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
+        ScenePayload shownScene;
+        const bool changed = _imp->viewerNode->showGeometryFrame(0, frame, &shownScene);
         if (!changed && onlyNewGeometry) {
             return;
+        }
+        if (!shownScene.isEmpty()) {
+            scene = shownScene;
         }
     }
     double fps = 24.;

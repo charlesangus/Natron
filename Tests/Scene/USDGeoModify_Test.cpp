@@ -26,6 +26,7 @@
 
 #include "Global/Macros.h"
 
+#include <climits>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -54,6 +55,7 @@
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDGeoModify.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -315,7 +317,8 @@ protected:
             return false;
         }
         std::string error;
-        const EffectInstance::RenderRoIRetCode code = host->evaluateViewerContext(*detail, 1., ViewIdx(0), SceneEvaluationContext(), context, &error);
+        RenderCancellation cancel([]() { return false; });
+        const EffectInstance::RenderRoIRetCode code = host->evaluateViewerContext(*detail, 1., ViewIdx(0), SceneEvaluationContext(), cancel, context, &error);
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, code) << error;
 
         return (code == EffectInstance::eRenderRoIRetCodeOk) && bool(context->options);
@@ -592,6 +595,118 @@ TEST_F(USDGeoModifyTest, AViewerShowsTheGeometryAloneWithoutAContext)
     EXPECT_TRUE(viewer.showFrame(1));
 
     EXPECT_TRUE(USDGeoModify::enclosing(_reader) == nullptr);
+}
+
+TEST_F(USDGeoModifyTest, AViewerContextStopsAtEveryCheckOnceTheRenderIsAborted)
+{
+    build();
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    const GeoDetailConstPtr detail = geometryOf(transform);
+    const std::shared_ptr<USDGeoModify> host = USDGeoModify::enclosing(transform);
+    ASSERT_TRUE(host.get() != nullptr);
+
+    // Counts the checks a whole evaluation makes, then aborts at each of them in turn: every
+    // check, those inside the Output's gather included, must stop the evaluation there.
+    int asked = 0;
+    int abortAt = INT_MAX;
+    const auto evaluate = [&](GeoViewerContext* context, std::string* error) {
+        asked = 0;
+        RenderCancellation cancel([&asked, &abortAt]() { return ++asked >= abortAt; });
+
+        return host->evaluateViewerContext(detail, 1., ViewIdx(0), SceneEvaluationContext(), cancel, context, error);
+    };
+    GeoViewerContext whole;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(&whole, &error)) << error;
+    const int checks = asked;
+    EXPECT_GE(checks, 4);
+    for (abortAt = 1; abortAt <= checks; ++abortAt) {
+        GeoViewerContext context;
+        error.clear();
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, evaluate(&context, &error)) << "aborted at check " << abortAt;
+        EXPECT_EQ(abortAt, asked);
+        EXPECT_TRUE(context.options.get() == nullptr);
+    }
+}
+
+TEST_F(USDGeoModifyTest, AViewerKeepsServingTheContextLayersAnOlderPayloadStillHolds)
+{
+    build();
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    GeoDetailConstPtr detail;
+    GeoViewerContext context;
+    ASSERT_TRUE(viewerContextOf(transform, &detail, &context));
+
+    GeoViewerLayer viewer("test");
+    std::string error;
+    std::vector<ScenePayload> payloads;
+    std::vector<std::string> identifiers;
+    for (const char* key : { "a", "b", "c" }) {
+        GeoViewerContext keyed = context;
+        keyed.optionsKey = key;
+        ScenePayload payload;
+        ASSERT_TRUE(viewer.serveFrame(detail, 1, false, &payload, &error, NodeWPtr(), 0, &keyed)) << error;
+        payloads.push_back(payload);
+        identifiers.push_back(viewer.getIdentifier());
+    }
+    EXPECT_NE(identifiers[0], identifiers[1]);
+    EXPECT_NE(identifiers[1], identifiers[2]);
+    for (std::size_t i = 0; i < payloads.size(); ++i) {
+        EXPECT_TRUE(GeoViewerLayer::composesOverScene(identifiers[i])) << identifiers[i];
+        bool edited = false;
+        error.clear();
+        EXPECT_TRUE(GeoViewerLayer::refreshLayers(payloads[i], &edited, &error)) << identifiers[i] << ": " << error;
+    }
+
+    // Once nothing holds a layer of other options, the next evaluation lets go of it.
+    payloads.erase(payloads.begin());
+    GeoViewerContext keyed = context;
+    keyed.optionsKey = "d";
+    ScenePayload payload;
+    ASSERT_TRUE(viewer.serveFrame(detail, 1, false, &payload, &error, NodeWPtr(), 0, &keyed)) << error;
+    EXPECT_FALSE(GeoViewerLayer::composesOverScene(identifiers[0]));
+    EXPECT_TRUE(GeoViewerLayer::composesOverScene(identifiers[1]));
+    EXPECT_TRUE(GeoViewerLayer::composesOverScene(identifiers[2]));
+}
+
+TEST_F(USDGeoModifyTest, AViewerShowsTheContextOfTheFrameItShowsDuringPlayback)
+{
+    build();
+    const NodePtr remove = createInside(PLUGINID_NATRON_GEODELETE);
+    insertInside(remove);
+    knob<KnobString>(remove, kGeoDeleteParamGroup)->setValue(std::string("1"));
+    knob<KnobChoice>(remove, kGeoDeleteParamGroupType)->setValueFromID("primitives", 0);
+    GeoDetailConstPtr detail;
+    GeoViewerContext context;
+    ASSERT_TRUE(viewerContextOf(remove, &detail, &context));
+    ASSERT_FALSE(context.deactivated.empty());
+    GeoViewerContext kept = context;
+    kept.deactivated.clear();
+
+    // Playback evaluates frame 2 before the timeline shows frame 1.
+    GeoViewerLayer viewer("test");
+    std::string error;
+    ScenePayload first;
+    ASSERT_TRUE(viewer.serveFrame(detail, 1, false, &first, &error, NodeWPtr(), 0, &context)) << error;
+    ScenePayload second;
+    ASSERT_TRUE(viewer.serveFrame(detail, 2, true, &second, &error, NodeWPtr(), 0, &kept)) << error;
+    ASSERT_NE(first.getStackHash(), second.getStackHash());
+
+    ScenePayload shown;
+    viewer.showFrame(1, &shown);
+    EXPECT_EQ(first.getStackHash(), shown.getStackHash());
+    EXPECT_FALSE(isActive(stageOfPayload(shown), "/World/b"));
+    EXPECT_TRUE(viewer.showFrame(2, &shown));
+    EXPECT_EQ(second.getStackHash(), shown.getStackHash());
+    EXPECT_TRUE(isActive(stageOfPayload(shown), "/World/b"));
+
+    ScenePayload alone;
+    ASSERT_TRUE(viewer.serveFrame(detail, 3, false, &alone, &error)) << error;
+    ScenePayload untouched;
+    EXPECT_TRUE(viewer.showFrame(3, &untouched));
+    EXPECT_TRUE(untouched.isEmpty());
 }
 
 TEST_F(USDGeoModifyTest, TheNodeIsCreatedFromASelectionThroughItsPrimitivesKnob)

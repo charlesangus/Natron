@@ -369,6 +369,7 @@ USDGeoModify::evaluateViewerContext(const GeoDetailConstPtr& detail,
                                     double time,
                                     ViewIdx view,
                                     const SceneEvaluationContext& context,
+                                    RenderCancellation& cancel,
                                     GeoViewerContext* out,
                                     std::string* errorMessage)
 {
@@ -388,8 +389,11 @@ USDGeoModify::evaluateViewerContext(const GeoDetailConstPtr& detail,
     if (code != eRenderRoIRetCodeOk) {
         return code;
     }
+    if (cancel.check()) {
+        return eRenderRoIRetCodeAborted;
+    }
     const std::shared_ptr<GeoUsdConvertOptions> options = std::make_shared<GeoUsdConvertOptions>();
-    code = output->previewEdit(detail, time, view, out->scene, context, options.get(), &out->optionsKey, &out->deactivated, errorMessage);
+    code = output->previewEdit(detail, time, view, out->scene, context, cancel, options.get(), &out->optionsKey, &out->deactivated, errorMessage);
     if (code == eRenderRoIRetCodeOk) {
         out->options = options;
     }

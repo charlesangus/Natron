@@ -122,12 +122,15 @@ public:
     /**
      * @brief The stage a viewer shows @p detail, viewed inside, in place over: the Scene input's
      * scene evaluated on @p context, and how the Output node would put @p detail over it, with
-     * the prims it would deactivate. Fails without a Scene input. Takes a ReadScope. Any thread.
+     * the prims it would deactivate. Fails without a Scene input, and returns
+     * eRenderRoIRetCodeAborted as soon as @p cancel tells the viewer's render was aborted. Takes
+     * a ReadScope. The thread that built cancel.
      **/
     RenderRoIRetCode evaluateViewerContext(const GeoDetailConstPtr& detail,
                                            double time,
                                            ViewIdx view,
                                            const SceneEvaluationContext& context,
+                                           RenderCancellation& cancel,
                                            GeoViewerContext* out,
                                            std::string* errorMessage);
 

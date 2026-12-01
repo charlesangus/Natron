@@ -231,13 +231,15 @@ public:
      * *deactivated the prims the edit source read that the detail does not write, which the
      * node deactivates (none when Deactivate Removed Primitives is off). @p detail is converted
      * as given, with no Group selection, so its primitive numbers stay the caller's. Fails
-     * outside a host. The caller holds a ReadScope. Any thread.
+     * outside a host, and returns eRenderRoIRetCodeAborted as soon as @p cancel tells the
+     * render asking was aborted. The caller holds a ReadScope. The thread that built cancel.
      **/
     RenderRoIRetCode previewEdit(const GeoDetailConstPtr& detail,
                                  double time,
                                  ViewIdx view,
                                  const ScenePayload& inputScene,
                                  const SceneEvaluationContext& inputContext,
+                                 RenderCancellation& cancel,
                                  GeoUsdConvertOptions* options,
                                  std::string* optionsKey,
                                  std::vector<std::string>* deactivated,

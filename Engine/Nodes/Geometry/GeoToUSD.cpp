@@ -1273,6 +1273,9 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
 
             return eRenderRoIRetCodeFailed;
         }
+        if (cancel.check()) {
+            return eRenderRoIRetCodeAborted;
+        }
         const AppInstancePtr app = node->getApp();
         const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
         const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(*inputScene, frame, fps));
@@ -1575,6 +1578,7 @@ GeoToUSD::previewEdit(const GeoDetailConstPtr& detail,
                       ViewIdx view,
                       const ScenePayload& inputScene,
                       const SceneEvaluationContext& inputContext,
+                      RenderCancellation& cancel,
                       GeoUsdConvertOptions* options,
                       std::string* optionsKey,
                       std::vector<std::string>* deactivated,
@@ -1589,7 +1593,6 @@ GeoToUSD::previewEdit(const GeoDetailConstPtr& detail,
 
         return eRenderRoIRetCodeFailed;
     }
-    RenderCancellation cancel(this);
     Gathered gathered;
     const GeoDetailConstPtr given = detail ? detail : std::make_shared<const GeoDetail>();
     const RenderRoIRetCode code = _imp->gather(this, time, view, &inputScene, inputContext, settings, cancel, &gathered, errorMessage, &given);

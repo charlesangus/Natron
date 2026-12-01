@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -128,8 +129,9 @@ public:
      *
      * With @p context, the detail is served by a separate layer converted with the context's
      * options instead, and *payload is that layer stacked over the context's scene, with its
-     * deactivated prims inactive above it. The layer is kept while the options stay the same;
-     * the input scene the options captured goes with the frame and applies when it is shown.
+     * deactivated prims inactive above it. There is a layer for each options key, kept while
+     * the options stay the same or anything else still holds it; the input scene the options
+     * captured and the payload served go with the frame and apply when it is shown.
      **/
     bool serveFrame(const GeoDetailConstPtr& detail,
                     int frame,
@@ -143,9 +145,12 @@ public:
     /**
      * @brief Serves the detail held for @p frame from now on, letting go of it. True when that
      * changed the detail served, so the layer needs a refresh; false when no detail is held for
-     * @p frame. Any thread.
+     * @p frame. While the detail is stacked over a context, *scene is the payload the frame now
+     * shown was served in, whose context and deactivated prims are that frame's; otherwise it is
+     * left as it is. Any thread.
      **/
-    bool showFrame(int frame);
+    bool showFrame(int frame,
+                   ScenePayload* scene = nullptr);
 
     /**
      * @brief The detail the layer is served from, and in *sourceNode and *sourceHash the node
@@ -272,14 +277,19 @@ private:
 
     std::shared_ptr<GeoViewerLayer> shownOverScene() const;
 
+    // Lets go of the layers stacked over a context other than @p kept that nothing else holds.
+    void releaseOverScenes(const std::shared_ptr<GeoViewerLayer>& kept);
+
+    // Whether a payload or a stage other than this object holds the opened layer.
+    bool composedElsewhere() const;
+
     const std::shared_ptr<Slot> _slot;
     mutable std::mutex _mutex;
     // Under _mutex.
     ScenePayload _payload;
+    // The layers stacked over a context, by options key, and the one the last context used.
+    std::map<std::string, std::shared_ptr<GeoViewerLayer>> _overScenes;
     std::shared_ptr<GeoViewerLayer> _overScene;
-    // The layer _overScene replaced, which a stage may still compose until it syncs to the next.
-    std::shared_ptr<GeoViewerLayer> _retiredOverScene;
-    std::string _overSceneKey;
     bool _overSceneShown = false;
     std::vector<std::string> _deactivated;
     // The layer deactivating _deactivated, alone in a stack.

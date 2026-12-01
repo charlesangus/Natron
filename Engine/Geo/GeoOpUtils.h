@@ -36,6 +36,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -316,6 +317,18 @@ std::string geoEncodeAttribName(std::string_view name);
 
 /** @brief The text geoEncodeAttribName() was given; a name that is not encoded is returned unchanged. */
 std::string geoDecodeAttribName(std::string_view name);
+
+/**
+ * @brief Carries every edge group of @p source through an operator that replaced part of the
+ * topology in @p builder; call it once the replaced primitives and points are deleted. A member
+ * with both points in @p replacedPoints (indexed by source point offset) that is no longer an edge
+ * of a live polygon or polyline is dropped. Then for each (source edge, output edge) pair of
+ * @p lineage whose source edge is a member, the output edge joins the group if it is a live edge.
+ **/
+void geoRemapEdgeGroups(GeoDetailBuilder& builder,
+                        const GeoDetail& source,
+                        const std::vector<char>& replacedPoints,
+                        std::span<const std::pair<GeoEdge, GeoEdge>> lineage);
 
 /**
  * @brief The description two attributes of one name share after a merge: integer and float

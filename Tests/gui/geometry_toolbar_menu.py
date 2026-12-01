@@ -31,10 +31,10 @@ GEOMETRY_IDS = [
     "GeoAttribBlur", "GeoAttribCreate", "GeoAttribNoise", "GeoAttribPromote", "GeoAttribRandomize",
     "GeoAttribTransfer", "GeoBoolean", "GeoCarve", "GeoClean", "GeoConnectivity", "GeoCopyToPoints",
     "GeoDelete", "GeoDisplace", "GeoDivide", "GeoEdit", "GeoFuse", "GeoGroup", "GeoImportOBJ",
-    "GeoMeasure", "GeoMerge", "GeoNormals", "GeoPeak", "GeoPolyExtrude", "GeoPrimitive",
-    "GeoPython", "GeoRay", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth", "GeoSort",
-    "GeoSubdivide", "GeoSweep", "GeoToUSD", "GeoTransform", "GeoTriangulate", "GeoUVProject",
-    "GeoWrangle",
+    "GeoMeasure", "GeoMerge", "GeoNormals", "GeoPeak", "GeoPolyBevel", "GeoPolyExtrude",
+    "GeoPolyReduce", "GeoPrimitive", "GeoPython", "GeoRay", "GeoRemesh", "GeoResample",
+    "GeoRevolve", "GeoScatter", "GeoSmooth", "GeoSort", "GeoSubdivide", "GeoSweep", "GeoToUSD",
+    "GeoTransform", "GeoTriangulate", "GeoUVProject", "GeoWrangle",
     "USDToGeo",
 ]
 

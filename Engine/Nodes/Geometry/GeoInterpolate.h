@@ -60,6 +60,16 @@ void geoWriteNumeric(GeoAttribute& attribute,
                      std::span<const double> in);
 
 /**
+ * @brief True when elements @p a and @p b of @p attribute hold the same value: numeric components
+ * within @p tolerance, strings and arrays (numeric arrays within @p tolerance too) exactly
+ * otherwise.
+ **/
+bool geoElementsEqual(const GeoAttribute& attribute,
+                      std::size_t a,
+                      std::size_t b,
+                      double tolerance);
+
+/**
  * @brief Copies one element of @p source into @p destination, which must have the same
  * description. Works for every storage, arrays included.
  **/

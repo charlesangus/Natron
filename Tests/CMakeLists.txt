@@ -81,6 +81,7 @@ set(Tests_SOURCES
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
+    GeoHalfEdge_Test.cpp
     GeoDict_Test.cpp
     GeoDictOps_Test.cpp
     GeoDelete_Test.cpp
@@ -103,6 +104,9 @@ set(Tests_SOURCES
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPolyBevel_Test.cpp
+    GeoPolyReduce_Test.cpp
+    GeoRemesh_Test.cpp
     GeoPolyExtrude_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp

@@ -28,25 +28,30 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 
 NATRON_NAMESPACE_USING
 
-TEST(EngineLifecycleTest, EnginesMadeAndDestroyedOnManyThreadsAreMadeAndDestroyedOneAtATime)
+namespace {
+// Builds and destroys enginesPerThread engines of renderer on each of threadCount threads at once.
+void
+expectEnginesMadeAndDestroyedOneAtATime(const std::string& renderer,
+                                        int threadCount,
+                                        int enginesPerThread)
 {
-    if (!RenderDelegates::unavailableMessage(kRenderDelegateUtilityId).empty()) {
-        return;
-    }
-    const int threadCount = 6;
-    const int enginesPerThread = 20;
+    // AppManager::load() has entered sections already, so the maximum alone cannot show that these
+    // engines entered theirs: each construction and each destruction must add one.
+    const std::uint64_t sectionsBefore = EngineLifecycle::getSectionCount();
     std::atomic<bool> start(false);
     std::atomic<int> built(0);
     std::vector<std::string> errors(threadCount);
@@ -57,7 +62,7 @@ TEST(EngineLifecycleTest, EnginesMadeAndDestroyedOnManyThreadsAreMadeAndDestroye
                 std::this_thread::yield();
             }
             for (int n = 0; n < enginesPerThread; ++n) {
-                if (!HydraRender::buildCpuEngineForTests(kRenderDelegateUtilityId, &errors[i])) {
+                if (!HydraRender::buildCpuEngineForTests(renderer, &errors[i])) {
                     return;
                 }
                 ++built;
@@ -73,6 +78,25 @@ TEST(EngineLifecycleTest, EnginesMadeAndDestroyedOnManyThreadsAreMadeAndDestroye
         EXPECT_TRUE(error.empty()) << error;
     }
     EXPECT_EQ(threadCount * enginesPerThread, built.load());
+    EXPECT_GE(EngineLifecycle::getSectionCount() - sectionsBefore, static_cast<std::uint64_t>(2 * threadCount * enginesPerThread));
     EXPECT_EQ(1, EngineLifecycle::getMaxThreadsInside());
     EXPECT_EQ(0, EngineLifecycle::getThreadsInside());
+}
+} // namespace
+
+TEST(EngineLifecycleTest, EnginesMadeAndDestroyedOnManyThreadsAreMadeAndDestroyedOneAtATime)
+{
+    if (!RenderDelegates::unavailableMessage(kRenderDelegateUtilityId).empty()) {
+        return;
+    }
+    expectEnginesMadeAndDestroyedOneAtATime(kRenderDelegateUtilityId, 6, 20);
+}
+
+// Cycles' render delegate ends its session as the engine goes, on the thread that drops it.
+TEST(EngineLifecycleTest, CyclesEnginesMadeAndDestroyedOnManyThreadsAreMadeAndDestroyedOneAtATime)
+{
+    if (!RenderDelegates::unavailableMessage(kRenderDelegateCyclesId).empty()) {
+        return;
+    }
+    expectEnginesMadeAndDestroyedOneAtATime(kRenderDelegateCyclesId, 4, 4);
 }

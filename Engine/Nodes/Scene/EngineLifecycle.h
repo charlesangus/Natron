@@ -28,6 +28,11 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
+#include <utility>
+
+#include <tbb/task_arena.h>
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -41,8 +46,14 @@ NATRON_NAMESPACE_ENTER
  * progressive render's worker), so each of those steps must be inside a section.
  *
  * Sections are serialized across threads and nest on one thread. Hold one only around the
- * engine's construction or deletion: never wait on another thread inside one, as that thread
- * may be waiting to enter.
+ * engine's construction or deletion, through run(): never wait on another thread inside one, as
+ * that thread may be waiting to enter.
+ *
+ * The section also covers the render delegate's own construction and destruction, which happen
+ * inside the engine's, under HfPluginRegistry's plug-in reference counts, which are not locked
+ * either. A delegate that starts or ends a session there (Cycles, MoonRay's Arras) holds the
+ * section that long; Deleter stops or pauses its renderer first, so that only the session's end
+ * remains.
  **/
 namespace EngineLifecycle {
 class Section {
@@ -56,22 +67,53 @@ private:
     Section& operator=(const Section&) = delete;
 };
 
+/**
+ * @brief Runs body in a section, isolated from the TBB work outside it: an engine waits for its
+ * own TBB tasks while it is built or destroyed, and the section, nesting on one thread, would
+ * otherwise let that thread take up another engine's construction or destruction meanwhile.
+ **/
+template <typename F>
+auto
+run(F&& body) -> decltype(body())
+{
+    const Section section;
+
+    return tbb::this_task_arena::isolate(std::forward<F>(body));
+}
+
+/**
+ * @brief Stops the renderer of engine, or pauses it where it cannot stop, so that its threads
+ * wind down before the section is entered to destroy it.
+ **/
+template <typename Engine>
+void
+quiesce(Engine* engine)
+{
+    if (engine->IsStopRendererSupported()) {
+        (void)engine->StopRenderer();
+    } else if (engine->IsPauseRendererSupported()) {
+        (void)engine->PauseRenderer();
+    }
+}
+
 // Deletes an engine held by its own type, UsdImagingGLEngine's destructor not being virtual.
 template <typename Engine>
 struct Deleter {
     void operator()(Engine* engine) const
     {
-        const Section section;
-
-        delete engine;
+        if (!engine) {
+            return;
+        }
+        quiesce(engine);
+        run([engine]() { delete engine; });
     }
 };
 
 /**
  * @brief Registers every Natron scene index with HdSceneIndexPluginRegistry, then each one
  * addSceneIndexRegistration() has added since. Only engines built afterwards get them, so it is
- * called before any engine is built and again inside each construction's section, where it costs
- * nothing once everything is registered. MT-safe; may be called inside a section.
+ * called before any engine is built and again inside each construction's section. Once everything
+ * is registered it returns without entering a section. MT-safe; may be called inside a section.
  **/
 void registerAllSceneIndices();
 
@@ -84,6 +126,9 @@ void addSceneIndexRegistration(void (*registration)());
 // How many threads are inside a section now, and the most there have ever been at once.
 int getThreadsInside() WARN_UNUSED_RETURN;
 int getMaxThreadsInside() WARN_UNUSED_RETURN;
+
+// How many outermost sections have been entered in this process.
+std::uint64_t getSectionCount() WARN_UNUSED_RETURN;
 } // namespace EngineLifecycle
 
 NATRON_NAMESPACE_EXIT

@@ -2529,14 +2529,11 @@ struct SceneViewportRenderer::Implementation {
             {
                 TfErrorMark mark;
                 const SceneDrawFilter::EngineScope scope;
-                SelectionEngine* made = nullptr;
-                {
-                    const EngineLifecycle::Section section;
-
+                engine.reset(EngineLifecycle::run([&]() {
                     EngineLifecycle::registerAllSceneIndices();
-                    made = new SelectionEngine(parameters);
-                }
-                engine.reset(made);
+
+                    return new SelectionEngine(parameters);
+                }));
                 filterInstanceId = scope.getInstanceId();
                 applySelection();
                 ++engineCount;

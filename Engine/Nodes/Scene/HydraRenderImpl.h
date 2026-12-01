@@ -476,9 +476,10 @@ std::size_t getCpuEngineCount();
 std::uint64_t getEngineBuildCount();
 
 /**
- * @brief Makes an engine of renderer, any but Cycles, with the CPU only, as the render threads
- * make theirs, then destroys it, both on the calling thread. False with *error set if the delegate
- * did not start. For tests.
+ * @brief Makes an engine of renderer with the CPU only, as the render threads make theirs, then
+ * destroys it, both on the calling thread; a Cycles one under a session of its own, opened under
+ * the thread count in force. False with *error set if the delegate did not start, or a Cycles
+ * session lives under another count. For tests.
  **/
 bool buildCpuEngineForTests(const std::string& renderer,
                             std::string* error);

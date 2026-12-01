@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <vector>
 
@@ -45,6 +46,9 @@ std::mutex gLifecycleMutex;
 thread_local int tDepth = 0;
 std::atomic<int> gThreadsInside(0);
 std::atomic<int> gMaxThreadsInside(0);
+std::atomic<std::uint64_t> gSectionCount(0);
+// Set, inside a section, once registerAllSceneIndices() has made every registration added so far.
+std::atomic<bool> gAllRegistered(false);
 
 // Guarded by gLifecycleMutex.
 bool gEngineIndicesRegistered = false;
@@ -57,6 +61,7 @@ Section::Section()
 {
     if (tDepth == 0) {
         gLifecycleMutex.lock();
+        ++gSectionCount;
         const int inside = ++gThreadsInside;
         if (inside > gMaxThreadsInside.load()) {
             gMaxThreadsInside = inside;
@@ -77,6 +82,9 @@ Section::~Section()
 void
 registerAllSceneIndices()
 {
+    if (gAllRegistered.load(std::memory_order_acquire)) {
+        return;
+    }
     const Section section;
 
     if (!gEngineIndicesRegistered) {
@@ -94,6 +102,7 @@ registerAllSceneIndices()
     while (gAddedRegistered < gAddedRegistrations.size()) {
         gAddedRegistrations[gAddedRegistered++]();
     }
+    gAllRegistered.store(true, std::memory_order_release);
 }
 
 void
@@ -102,6 +111,7 @@ addSceneIndexRegistration(void (*registration)())
     const Section section;
 
     gAddedRegistrations.push_back(registration);
+    gAllRegistered.store(false, std::memory_order_release);
 }
 
 int
@@ -114,6 +124,12 @@ int
 getMaxThreadsInside()
 {
     return gMaxThreadsInside.load();
+}
+
+std::uint64_t
+getSectionCount()
+{
+    return gSectionCount.load();
 }
 } // namespace EngineLifecycle
 

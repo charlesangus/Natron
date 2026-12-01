@@ -907,14 +907,10 @@ struct EngineDeleter {
 
     void operator()(UsdImagingGLEngine* engine) const
     {
-        {
-            const EngineLifecycle::Section section;
-
-            if (stormIds) {
-                delete static_cast<StormIdEngine*>(engine);
-            } else {
-                delete engine;
-            }
+        if (stormIds) {
+            EngineLifecycle::Deleter<StormIdEngine>()(static_cast<StormIdEngine*>(engine));
+        } else {
+            EngineLifecycle::Deleter<UsdImagingGLEngine>()(engine);
         }
         if (cyclesSession) {
             CyclesThreads::instance().close();
@@ -947,18 +943,14 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
         scope.reset(new SceneDrawFilter::EngineScope);
     }
     const std::function<void()> make = [&]() {
-        UsdImagingGLEngine* made = nullptr;
-        {
-            const EngineLifecycle::Section section;
-
+        engine.reset(EngineLifecycle::run([&]() -> UsdImagingGLEngine* {
             EngineLifecycle::registerAllSceneIndices();
             if (stormIds) {
-                made = new StormIdEngine(parameters);
-            } else {
-                made = new UsdImagingGLEngine(parameters);
+                return new StormIdEngine(parameters);
             }
-        }
-        engine.reset(made);
+
+            return new UsdImagingGLEngine(parameters);
+        }));
         if (scope && filterId) {
             *filterId = scope->getInstanceId();
         }
@@ -4390,9 +4382,10 @@ bool
 buildCpuEngineForTests(const std::string& renderer,
                        std::string* error)
 {
-    // A Cycles engine needs a session open, which the render threads keep.
-    if (CyclesAovs::isCycles(renderer)) {
-        *error = "a Cycles engine is not made outside the render threads";
+    const bool cycles = CyclesAovs::isCycles(renderer);
+    int threads = 0;
+    if (cycles && !CyclesThreads::instance().open(&threads)) {
+        *error = "a Cycles session lives under another thread count";
 
         return false;
     }
@@ -4400,7 +4393,7 @@ buildCpuEngineForTests(const std::string& renderer,
     parameters.rendererPluginId = TfToken(renderer);
     parameters.gpuEnabled = false;
     TfErrorMark mark;
-    EnginePtr engine = newEngine(parameters, false, 0, false, false, false);
+    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, false);
     ++gEngineBuilds;
     if (engine->GetCurrentRendererId() != TfToken(renderer)) {
         *error = "the renderer " + renderer + " could not be started";

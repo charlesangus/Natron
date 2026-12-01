@@ -312,6 +312,24 @@ localTransform(std::size_t restPoint,
     return t;
 }
 
+bool
+isIntegerStorage(GeoStorageEnum storage)
+{
+    return storage == eGeoStorageInt32 || storage == eGeoStorageInt64;
+}
+
+// Read natively: ids and piece values above 2^53 would collide if they went through double.
+std::int64_t
+integerValue(const GeoAttribute& attribute,
+             std::size_t offset)
+{
+    if (attribute.desc().storage == eGeoStorageInt32) {
+        return attribute.get<std::int32_t>(offset);
+    }
+
+    return attribute.get<std::int64_t>(offset);
+}
+
 // The piece of each geometry point, by storage offset, and of each rest point, by point number.
 struct PieceKeys {
     bool used = false;
@@ -347,6 +365,13 @@ readPieceKeys(const GeoDetail& detail,
     }
     if (!GeoAttribOps::requireNumeric(*attribute, error)) {
         return false;
+    }
+    if (isIntegerStorage(attribute->desc().storage)) {
+        for (std::size_t offset = 0; offset < out->size() && offset < attribute->size(); ++offset) {
+            (*out)[offset] = std::to_string(integerValue(*attribute, offset));
+        }
+
+        return true;
     }
     std::vector<double> values;
     GeoAttribOps::readAll(*attribute, values);
@@ -430,15 +455,13 @@ readIds(const GeoDetail& detail,
     if (!attribute || attribute->desc().isArray || attribute->tupleSize() != 1) {
         return false;
     }
-    if (attribute->desc().storage != eGeoStorageInt32 && attribute->desc().storage != eGeoStorageInt64) {
+    if (!isIntegerStorage(attribute->desc().storage)) {
         return false;
     }
-    std::vector<double> values;
-    GeoAttribOps::readAll(*attribute, values);
     ids->clear();
     ids->reserve(static_cast<std::size_t>(detail.pointCount()));
     detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
-        ids->push_back((std::size_t)offset < values.size() ? (std::int64_t)std::llround(values[(std::size_t)offset]) : 0);
+        ids->push_back((std::size_t)offset < attribute->size() ? integerValue(*attribute, (std::size_t)offset) : 0);
     });
 
     return true;
@@ -565,12 +588,12 @@ void
 query(const GeoPointTree& tree,
       const Vec3& x,
       double radius,
-      int minPoints,
-      int maxPoints,
+      std::int64_t minPoints,
+      std::int64_t maxPoints,
       std::vector<GeoIndex>& out)
 {
     tree.within(x, radius, maxPoints, out);
-    if ((std::int64_t)out.size() < (std::int64_t)minPoints) {
+    if ((std::int64_t)out.size() < minPoints) {
         tree.within(x, kInfinity, minPoints, out);
     }
 }
@@ -587,8 +610,8 @@ addFrames(GeoCapture& capture,
         used[(std::size_t)n] = 1;
     }
     // The query finds the rest point itself too, so it asks for one more than the frame uses.
-    const int frameMax = std::max(params.maxPoints, kFrameNeighbours) + 1;
-    const int frameMin = std::max(params.minPoints, kFrameNeighbours) + 1;
+    const std::int64_t frameMax = (std::int64_t)std::max(params.maxPoints, kFrameNeighbours) + 1;
+    const std::int64_t frameMin = (std::int64_t)std::max(params.minPoints, kFrameNeighbours) + 1;
     std::vector<std::vector<GeoIndex>> neighboursOf(rest.size());
     geoParallelFor(rest.size(), [&](std::size_t n) {
         if (!used[n]) {
@@ -696,6 +719,22 @@ readArray(const GeoAttribute& attribute,
     }
 }
 
+// An integer array attribute's element, read without passing through double so large ids survive.
+void
+readIntegerArray(const GeoAttribute& attribute,
+                 std::size_t offset,
+                 std::vector<std::int64_t>& out)
+{
+    out.clear();
+    if (attribute.desc().storage == eGeoStorageInt32) {
+        std::vector<std::int32_t> v;
+        attribute.getArray<std::int32_t>(offset, v);
+        out.assign(v.begin(), v.end());
+    } else if (attribute.desc().storage == eGeoStorageInt64) {
+        attribute.getArray<std::int64_t>(offset, out);
+    }
+}
+
 bool
 isNumericArray(const GeoAttribute& attribute,
                bool integer)
@@ -726,14 +765,14 @@ captureFromAttributes(const GeoAttribute& points,
     }
     auto capture = std::make_shared<GeoCapture>();
     capture->starts.assign(mask.size() + 1, 0);
-    std::vector<double> entries;
+    std::vector<std::int64_t> entries;
     std::vector<double> values;
     for (std::size_t offset = 0; offset < mask.size(); ++offset) {
         capture->starts[offset] = capture->restPoints.size();
         if (!mask[offset] || offset >= points.size() || offset >= weights.size()) {
             continue;
         }
-        readArray(points, offset, entries);
+        readIntegerArray(points, offset, entries);
         readArray(weights, offset, values);
         if (entries.size() != values.size()) {
             *error = "GeoPointDeform's capture attributes of point offset " + std::to_string(offset) + " have " + std::to_string(entries.size())
@@ -742,7 +781,7 @@ captureFromAttributes(const GeoAttribute& points,
             return GeoCaptureConstPtr();
         }
         for (std::size_t i = 0; i < entries.size(); ++i) {
-            const std::int64_t entry = std::llround(entries[i]);
+            const std::int64_t entry = entries[i];
             GeoIndex n = -1;
             if (restIndexOfId) {
                 const auto it = restIndexOfId->find(entry);

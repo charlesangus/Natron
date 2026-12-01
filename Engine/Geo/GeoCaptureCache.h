@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -111,6 +112,7 @@ public:
     /**
      * @brief The capture held for @p key, or the one @p capture computes, which is then held.
      * Returns nullptr, with *errorMessage set by @p capture, when it fails; failures are not held.
+     * Concurrent calls for one key run @p capture once: the others wait for it and share its outcome.
      **/
     GeoCaptureConstPtr findOrCapture(const GeoCaptureKey& key,
                                      const CaptureFunc& capture,
@@ -136,7 +138,16 @@ public:
 private:
     typedef std::pair<GeoCaptureKey, GeoCaptureConstPtr> Entry;
 
+    struct InFlight {
+        GeoCaptureKey key;
+        bool done = false;
+        GeoCaptureConstPtr result;
+        std::string errorMessage;
+    };
+
     mutable std::mutex _mutex;
+    std::condition_variable _captureDone;
+    std::list<std::shared_ptr<InFlight>> _inFlight;
     std::size_t _maxEntries;
     // Most recently used first.
     std::list<Entry> _entries;

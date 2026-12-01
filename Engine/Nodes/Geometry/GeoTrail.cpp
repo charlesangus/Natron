@@ -35,6 +35,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <set>
 #include <span>
 #include <string>
@@ -360,7 +361,24 @@ rotationBetween(const Vec3& n0,
     const double s = std::sqrt(dot(axis, axis)) / (l0 * l1);
     const double c = dot(n0, n1) / (l0 * l1);
     if (!(s > 1e-12)) {
-        return { 0., 0., 0. };
+        if (!(c < 0.)) {
+            return { 0., 0., 0. };
+        }
+        // A half turn has no unique axis; take the one perpendicular to n0 along its smallest
+        // component so the choice is stable.
+        std::size_t smallest = 0;
+        for (std::size_t c2 = 1; c2 < 3; ++c2) {
+            if (std::abs(n0[c2]) < std::abs(n0[smallest])) {
+                smallest = c2;
+            }
+        }
+        Vec3 unit = { 0., 0., 0. };
+        unit[smallest] = 1.;
+        const Vec3 half = cross(n0, unit);
+        const double length = std::sqrt(dot(half, half));
+        const double scale = std::numbers::pi / length;
+
+        return { half[0] * scale, half[1] * scale, half[2] * scale };
     }
     const double angle = std::atan2(s, c);
     const double scale = angle / (s * l0 * l1);
@@ -408,6 +426,19 @@ computeVelocity(const GeoTrailParams& p,
         *error = "GeoTrail cannot write the acceleration attribute \"" + p.accelerationAttribute + "\".";
 
         return false;
+    }
+    if (p.computeAcceleration && p.accelerationAttribute == p.velocityAttribute) {
+        *error = "GeoTrail's velocity and acceleration attributes are both named \"" + p.velocityAttribute + "\"; give them different names.";
+
+        return false;
+    }
+    if (p.computeAngularVelocity) {
+        const std::string angularName = kGeoTrailAngularVelocityAttr;
+        if (p.velocityAttribute == angularName || (p.computeAcceleration && p.accelerationAttribute == angularName)) {
+            *error = "GeoTrail writes angular velocity to \"" + angularName + "\", so the velocity and acceleration attributes cannot use that name.";
+
+            return false;
+        }
     }
     const VelocityFrames frames = velocityFrames(p, time);
     const std::shared_ptr<const FrameSample> currentHolder = sampleAt(time, p.computeAngularVelocity);
@@ -591,26 +622,31 @@ buildTrail(const GeoTrailParams& p,
     const bool meshMode = p.resultType == eGeoTrailResultConnectAsMesh;
     const GeoTrailConnectivityEnum connectivity = meshMode ? p.connectivity : eGeoTrailConnectivityColumns;
     std::vector<std::size_t> indices;
+    // A missing cell ends the line; joining across it would draw an edge through a frame or
+    // column the point is absent from.
+    const auto flushRuns = [&](std::size_t length, const auto& cellAt, bool close) {
+        indices.clear();
+        bool broken = false;
+        for (std::size_t n = 0; n < length; ++n) {
+            const std::size_t index = cellAt(n);
+            if (index == kNone) {
+                broken = true;
+                flushLine(indices, false);
+                indices.clear();
+            } else {
+                indices.push_back(index);
+            }
+        }
+        flushLine(indices, close && !broken);
+    };
     if (connectivity == eGeoTrailConnectivityColumns || connectivity == eGeoTrailConnectivityRowsAndColumns) {
         for (std::size_t i = 0; i < columns; ++i) {
-            indices.clear();
-            for (std::size_t r = 0; r < rows; ++r) {
-                if (cell(r, i) != kNone) {
-                    indices.push_back(cell(r, i));
-                }
-            }
-            flushLine(indices, false);
+            flushRuns(rows, [&](std::size_t r) { return cell(r, i); }, false);
         }
     }
     if (connectivity == eGeoTrailConnectivityRows || connectivity == eGeoTrailConnectivityRowsAndColumns) {
         for (std::size_t r = 0; r < rows; ++r) {
-            indices.clear();
-            for (std::size_t i = 0; i < columns; ++i) {
-                if (cell(r, i) != kNone) {
-                    indices.push_back(cell(r, i));
-                }
-            }
-            flushLine(indices, p.closeRows);
+            flushRuns(columns, [&](std::size_t i) { return cell(r, i); }, p.closeRows);
         }
     }
     if (isMeshConnectivity(connectivity)) {

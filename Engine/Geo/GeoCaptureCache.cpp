@@ -90,8 +90,9 @@ GeoCaptureCache::findOrCapture(const GeoCaptureKey& key,
                                const CaptureFunc& capture,
                                std::string* errorMessage)
 {
+    std::shared_ptr<InFlight> own;
     {
-        std::lock_guard<std::mutex> lock(_mutex);
+        std::unique_lock<std::mutex> lock(_mutex);
         for (auto it = _entries.begin(); it != _entries.end(); ++it) {
             if (it->first == key) {
                 _entries.splice(_entries.begin(), _entries, it);
@@ -99,27 +100,54 @@ GeoCaptureCache::findOrCapture(const GeoCaptureKey& key,
                 return _entries.front().second;
             }
         }
+        for (const std::shared_ptr<InFlight>& pending : _inFlight) {
+            if (pending->key == key) {
+                // Held by shared_ptr: the capturing thread drops it from _inFlight before notifying.
+                const std::shared_ptr<InFlight> waited = pending;
+                _captureDone.wait(lock, [&waited] { return waited->done; });
+                if (!waited->result && errorMessage) {
+                    *errorMessage = waited->errorMessage;
+                }
+
+                return waited->result;
+            }
+        }
+        own = std::make_shared<InFlight>();
+        own->key = key;
+        _inFlight.push_back(own);
         ++_captureCount;
     }
 
-    // Captured without the lock so other keys are not held up behind a long capture.
-    GeoCaptureConstPtr result = capture(errorMessage);
-    if (!result) {
-        return result;
-    }
-
-    std::lock_guard<std::mutex> lock(_mutex);
-    for (auto it = _entries.begin(); it != _entries.end(); ++it) {
-        if (it->first == key) {
-            _entries.splice(_entries.begin(), _entries, it);
-
-            return _entries.front().second;
+    // Waiters must be released even when the capture throws, or they would block forever.
+    struct Finish {
+        GeoCaptureCache* cache;
+        std::shared_ptr<InFlight> state;
+        ~Finish()
+        {
+            {
+                std::lock_guard<std::mutex> lock(cache->_mutex);
+                state->done = true;
+                cache->_inFlight.remove(state);
+                if (state->result) {
+                    cache->_entries.emplace_front(state->key, state->result);
+                    while (cache->_entries.size() > cache->_maxEntries) {
+                        cache->_entries.pop_back();
+                    }
+                }
+            }
+            cache->_captureDone.notify_all();
         }
+    };
+    Finish finish { this, own };
+
+    // Captured without the lock so other keys are not held up behind a long capture.
+    std::string localError;
+    std::string* error = errorMessage ? errorMessage : &localError;
+    GeoCaptureConstPtr result = capture(error);
+    if (!result) {
+        own->errorMessage = *error;
     }
-    _entries.emplace_front(key, result);
-    while (_entries.size() > _maxEntries) {
-        _entries.pop_back();
-    }
+    own->result = result;
 
     return result;
 }

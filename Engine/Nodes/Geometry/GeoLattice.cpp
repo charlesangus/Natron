@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -152,18 +153,18 @@ nurbsBasis(int divisions,
            int order,
            double t)
 {
-    const int n = divisions + 1;
-    const int k = std::clamp(order, 2, n);
-    const int p = k - 1;
+    const std::int64_t n = (std::int64_t)divisions + 1;
+    const std::int64_t k = std::clamp<std::int64_t>(order, 2, n);
+    const std::int64_t p = k - 1;
     std::vector<double> knots(static_cast<std::size_t>(n + k), 0.);
-    for (int i = 0; i < n + k; ++i) {
+    for (std::int64_t i = 0; i < n + k; ++i) {
         if (i >= n) {
             knots[(std::size_t)i] = 1.;
         } else if (i >= k) {
             knots[(std::size_t)i] = double(i - k + 1) / double(n - k + 1);
         }
     }
-    int span = n - 1;
+    std::int64_t span = n - 1;
     if (t < 1.) {
         span = p;
         while (span < n - 1 && t >= knots[(std::size_t)span + 1]) {
@@ -174,11 +175,11 @@ nurbsBasis(int divisions,
     std::vector<double> left(static_cast<std::size_t>(p + 1), 0.);
     std::vector<double> right(static_cast<std::size_t>(p + 1), 0.);
     local[0] = 1.;
-    for (int j = 1; j <= p; ++j) {
+    for (std::int64_t j = 1; j <= p; ++j) {
         left[(std::size_t)j] = t - knots[(std::size_t)(span + 1 - j)];
         right[(std::size_t)j] = knots[(std::size_t)(span + j)] - t;
         double saved = 0.;
-        for (int r = 0; r < j; ++r) {
+        for (std::int64_t r = 0; r < j; ++r) {
             const double denominator = right[(std::size_t)r + 1] + left[(std::size_t)(j - r)];
             const double temp = denominator != 0. ? local[(std::size_t)r] / denominator : 0.;
             local[(std::size_t)r] = saved + right[(std::size_t)r + 1] * temp;
@@ -187,7 +188,7 @@ nurbsBasis(int divisions,
         local[(std::size_t)j] = saved;
     }
     std::vector<double> b(static_cast<std::size_t>(n), 0.);
-    for (int j = 0; j <= p; ++j) {
+    for (std::int64_t j = 0; j <= p; ++j) {
         b[(std::size_t)(span - p + j)] = local[(std::size_t)j];
     }
 
@@ -229,8 +230,22 @@ buildGrid(const std::vector<Vec3>& rest,
 
             return false;
         }
+        if (params.divisions[(std::size_t)a] == std::numeric_limits<int>::max()) {
+            *error = "GeoLattice's Divisions of " + std::to_string(params.divisions[(std::size_t)a])
+                + " along an axis is too large: its grid point count does not fit in an int.";
+
+            return false;
+        }
         grid->divisions[(std::size_t)a] = params.divisions[(std::size_t)a];
         grid->count[(std::size_t)a] = params.divisions[(std::size_t)a] + 1;
+    }
+    std::size_t total = 1;
+    for (std::size_t a = 0; a < 3; ++a) {
+        if (__builtin_mul_overflow(total, (std::size_t)grid->count[a], &total)) {
+            *error = "GeoLattice's Divisions make more grid points than can be addressed.";
+
+            return false;
+        }
     }
     if (rest.empty()) {
         *error = "GeoLattice's Rest Lattice has no points.";
@@ -254,7 +269,6 @@ buildGrid(const std::vector<Vec3>& rest,
         }
     }
     grid->lo = lo;
-    const std::size_t total = (std::size_t)grid->count[0] * (std::size_t)grid->count[1] * (std::size_t)grid->count[2];
     std::vector<std::vector<GeoIndex>> members(total);
     for (std::size_t n = 0; n < rest.size(); ++n) {
         std::array<int, 3> at;

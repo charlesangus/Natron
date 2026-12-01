@@ -27,11 +27,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -281,6 +286,21 @@ idPointsDetail(const std::vector<V3>& points,
     std::size_t i = 0;
     b.detail().pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
         id.set<std::int32_t>((std::size_t)p, (std::int32_t)ids[i++]);
+    });
+
+    return b.finish();
+}
+
+GeoDetail
+int64IdPointsDetail(const std::vector<V3>& points,
+                    const std::vector<std::int64_t>& ids)
+{
+    const GeoDetail base = pointsDetail(points);
+    GeoDetailBuilder b(base);
+    GeoAttribute& id = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "id", eGeoStorageInt64, 1, eGeoTypeInfoNone, false });
+    std::size_t i = 0;
+    b.detail().pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        id.set<std::int64_t>((std::size_t)p, ids[i++]);
     });
 
     return b.finish();
@@ -685,4 +705,176 @@ TEST(GeoDeformCaptureTest, PointDeformCaptureOnlyFeedsALaterDeformOnly)
     const GeoDetail fresh = pointDeformed(source, rest, deformed, deform, nullptr, &ok, &error);
     ASSERT_TRUE(ok) << error;
     expectNear(positionsOf(fresh), positionsOf(source));
+}
+
+TEST(GeoDeformCaptureTest, ConcurrentRequestsForOneKeyCaptureOnce)
+{
+    GeoCaptureCache cache;
+    const GeoCaptureKey key { 1, 2, 3 };
+    std::atomic<int> runs(0);
+    std::atomic<int> arrived(0);
+    constexpr int kThreads = 8;
+    const GeoCaptureCache::CaptureFunc capture = [&](std::string*) -> GeoCaptureConstPtr {
+        ++runs;
+        // Hold the capture open until every thread has asked for the key, so all of them overlap it.
+        while (arrived.load() < kThreads) {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        auto result = std::make_shared<GeoCapture>();
+        result->weights.push_back(0.5);
+
+        return result;
+    };
+    std::vector<GeoCaptureConstPtr> results(static_cast<std::size_t>(kThreads));
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            ++arrived;
+            std::string error;
+            results[(std::size_t)t] = cache.findOrCapture(key, capture, &error);
+        });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    EXPECT_EQ(runs.load(), 1);
+    EXPECT_EQ(cache.captureCount(), 1u);
+    EXPECT_EQ(cache.size(), 1u);
+    for (const GeoCaptureConstPtr& r : results) {
+        EXPECT_TRUE(r == results[0]);
+        EXPECT_TRUE(r != nullptr);
+    }
+}
+
+TEST(GeoDeformCaptureTest, ConcurrentWaitersShareACaptureFailure)
+{
+    GeoCaptureCache cache;
+    const GeoCaptureKey key { 4, 5, 6 };
+    std::atomic<int> arrived(0);
+    constexpr int kThreads = 4;
+    const GeoCaptureCache::CaptureFunc capture = [&](std::string* error) -> GeoCaptureConstPtr {
+        while (arrived.load() < kThreads) {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        *error = "no capture";
+
+        return GeoCaptureConstPtr();
+    };
+    std::vector<std::string> errors(static_cast<std::size_t>(kThreads));
+    std::vector<char> failed(static_cast<std::size_t>(kThreads), 0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            ++arrived;
+            failed[(std::size_t)t] = cache.findOrCapture(key, capture, &errors[(std::size_t)t]) == nullptr;
+        });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    EXPECT_EQ(cache.size(), 0u);
+    for (int t = 0; t < kThreads; ++t) {
+        EXPECT_TRUE(failed[(std::size_t)t]);
+        EXPECT_EQ(errors[(std::size_t)t], "no capture");
+    }
+}
+
+TEST(GeoDeformCaptureTest, PointDeformFromSeveralThreadsCapturesOnceWithOneResult)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail rest = pointsDetail(cloudPoints());
+    const V3 offset = { 0.3, -0.6, 0.9 };
+    const GeoDetail deformed = pointsDetail(translated(cloudPoints(), offset));
+    const GeoPointDeformParams p = pointDeformParams();
+    GeoCaptureCache cache;
+    constexpr int kThreads = 6;
+    std::vector<std::vector<V3>> outputs(static_cast<std::size_t>(kThreads));
+    std::vector<char> oks(static_cast<std::size_t>(kThreads), 0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            bool ok = false;
+            outputs[(std::size_t)t] = positionsOf(pointDeformed(source, rest, deformed, p, &cache, &ok));
+            oks[(std::size_t)t] = ok;
+        });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    EXPECT_EQ(cache.captureCount(), 1u);
+    for (int t = 0; t < kThreads; ++t) {
+        EXPECT_TRUE(oks[(std::size_t)t]);
+        EXPECT_EQ(outputs[(std::size_t)t], outputs[0]);
+    }
+    expectNear(outputs[0], translated(positionsOf(source), offset));
+}
+
+TEST(GeoDeformCaptureTest, PointDeformMatchesIdsBeyondDoublePrecision)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const std::vector<V3> cloud = cloudPoints();
+    // Consecutive ids above 2^53 that double rounding would merge in pairs.
+    const std::int64_t base = (std::int64_t)1 << 53;
+    std::vector<std::int64_t> ids;
+    for (std::size_t i = 0; i < cloud.size(); ++i) {
+        ids.push_back(base + (std::int64_t)i);
+    }
+    const V3 offset = { 0.25, -0.5, 0.75 };
+    const std::vector<V3> moved = translated(cloud, offset);
+    const std::vector<V3> reversed(moved.rbegin(), moved.rend());
+    const std::vector<std::int64_t> reversedIds(ids.rbegin(), ids.rend());
+    const GeoDetail rest = int64IdPointsDetail(cloud, ids);
+    const GeoDetail deformed = int64IdPointsDetail(reversed, reversedIds);
+
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = pointDeformed(source, rest, deformed, pointDeformParams(), nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), translated(positionsOf(source), offset));
+
+    GeoPointDeformParams capture = pointDeformParams();
+    capture.mode = eGeoPointDeformModeCapture;
+    const GeoDetail captured = pointDeformed(source, rest, rest, capture, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    GeoPointDeformParams deform = pointDeformParams();
+    deform.mode = eGeoPointDeformModeDeform;
+    const GeoDetail fromAttributes = pointDeformed(captured, rest, deformed, deform, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(fromAttributes), translated(positionsOf(source), offset));
+}
+
+TEST(GeoDeformCaptureTest, PointDeformAcceptsTheLargestPointCounts)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const V3 offset = { -0.4, 0.2, 0.1 };
+    GeoPointDeformParams p = pointDeformParams();
+    p.minPoints = std::numeric_limits<int>::max();
+    p.maxPoints = std::numeric_limits<int>::max();
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = pointDeformed(source, pointsDetail(cloudPoints()), pointsDetail(translated(cloudPoints(), offset)), p, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), translated(positionsOf(source), offset));
+}
+
+TEST(GeoDeformCaptureTest, LatticeUnrepresentableDivisionsFailCleanly)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail cage = pointsDetail(latticePoints(2));
+    GeoLatticeParams p = latticeParams(eGeoLatticeInterpolationLinear);
+    p.divisions = { std::numeric_limits<int>::max(), 2, 2 };
+    bool ok = true;
+    std::string error;
+    (void)latticed(source, cage, cage, p, nullptr, &ok, &error);
+    EXPECT_FALSE(ok);
+    EXPECT_FALSE(error.empty());
+
+    p.divisions = { 1 << 21, 1 << 21, 1 << 22 };
+    ok = true;
+    error.clear();
+    (void)latticed(source, cage, cage, p, nullptr, &ok, &error);
+    EXPECT_FALSE(ok);
+    EXPECT_NE(error.find("grid points"), std::string::npos) << error;
 }

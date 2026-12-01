@@ -25,10 +25,13 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <numbers>
 #include <set>
 #include <string>
 #include <vector>
@@ -384,4 +387,144 @@ TEST(GeoTrail, FrameStoreKeepsOnlyItsCapacityAndMatchesUncachedOutput)
     store.setCapacity(0);
     ASSERT_TRUE(geoTrail(p, 10., 24., inputs, &cached, &warnings, &error, &store)) << error;
     EXPECT_EQ(store.size(), std::size_t(0));
+}
+
+namespace {
+// Points with the given ids at y = id, each at x = frame, optionally all carrying normal n.
+GeoDetailConstPtr
+idPoints(double frame,
+         const std::vector<int>& ids,
+         const std::array<float, 3>* n = nullptr)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints((GeoIndex)ids.size());
+    GeoAttribute& id = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "id", eGeoStorageInt32, 1, eGeoTypeInfoNone, false });
+    GeoAttribute* normal = n ? &b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "N", eGeoStorageFloat32, 3, eGeoTypeInfoNormal, false }) : nullptr;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const GeoOffset o = first + (GeoOffset)i;
+        b.setPointPosition(o, frame, (double)ids[i], 0.);
+        id.set<std::int32_t>((std::size_t)o, ids[i]);
+        if (normal) {
+            normal->setTuple<float>((std::size_t)o, std::span<const float>(n->data(), 3));
+        }
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+std::vector<GeoOffset>
+sortedVertexCounts(const GeoDetail& d,
+                   GeoPrimitiveTypeEnum type)
+{
+    std::vector<GeoOffset> out;
+    for (std::size_t off : geoLiveOffsets(d.primitiveMap())) {
+        if (d.primitiveType((GeoOffset)off) == type) {
+            out.push_back(d.primitiveVertices((GeoOffset)off).count);
+        }
+    }
+    std::sort(out.begin(), out.end());
+
+    return out;
+}
+} // namespace
+
+TEST(GeoTrail, ConnectLeavesAGapWhereAPointIsMissing)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultConnectAsPolylines;
+    p.trailLength = 3;
+    GeoTrailInputs inputs;
+    for (double f : geoTrailFrames(p, 10.)) {
+        inputs[f] = idPoints(f, f == 8. ? std::vector<int> { 0, 2 } : std::vector<int> { 0, 1, 2 });
+    }
+    GeoDetailConstPtr out;
+    std::vector<std::string> warnings;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 10., 24., inputs, &out, &warnings, &error)) << error;
+    ASSERT_TRUE(static_cast<bool>(out));
+    EXPECT_FALSE(warnings.empty());
+    // Id 1 keeps only its run after the gap; a lone sample before it makes no line.
+    EXPECT_EQ(sortedVertexCounts(*out, eGeoPrimitivePolyline), (std::vector<GeoOffset> { 2, 4, 4 }));
+    const std::vector<std::array<double, 3>> positions = geoPointPositions(*out);
+    for (std::size_t prim : geoLiveOffsets(out->primitiveMap())) {
+        const GeoVertexRange range = out->primitiveVertices((GeoOffset)prim);
+        double previous = -1.;
+        for (GeoOffset v = 0; v < range.count; ++v) {
+            const double x = positions[(std::size_t)out->vertexPoint(range.start + v)][0];
+            if (v > 0) {
+                EXPECT_NEAR(std::abs(x - previous), 1., kTolerance) << "a line skips a frame";
+            }
+            previous = x;
+        }
+    }
+}
+
+TEST(GeoTrail, RowsSplitAtAMissingColumnAndOnlyCompleteRowsClose)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultConnectAsMesh;
+    p.connectivity = eGeoTrailConnectivityRows;
+    p.closeRows = true;
+    p.trailLength = 3;
+    GeoTrailInputs inputs;
+    for (double f : geoTrailFrames(p, 10.)) {
+        inputs[f] = idPoints(f, f == 8. ? std::vector<int> { 0, 2, 3 } : std::vector<int> { 0, 1, 2, 3 });
+    }
+    GeoDetailConstPtr out;
+    std::vector<std::string> warnings;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 10., 24., inputs, &out, &warnings, &error)) << error;
+    ASSERT_TRUE(static_cast<bool>(out));
+    EXPECT_EQ(sortedVertexCounts(*out, eGeoPrimitivePolyline), (std::vector<GeoOffset> { 2, 5, 5, 5 }));
+}
+
+TEST(GeoTrail, CollidingOutputAttributeNamesFail)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultComputeVelocity;
+    p.computeAcceleration = true;
+    p.accelerationAttribute = p.velocityAttribute;
+    GeoDetailConstPtr out;
+    std::string error;
+    EXPECT_FALSE(geoTrail(p, 10., 24., movingInputs(p, 10., 2), &out, nullptr, &error));
+    EXPECT_NE(error.find(p.velocityAttribute), std::string::npos) << error;
+
+    p.accelerationAttribute = "accel";
+    p.computeAngularVelocity = true;
+    p.velocityAttribute = kGeoTrailAngularVelocityAttr;
+    error.clear();
+    EXPECT_FALSE(geoTrail(p, 10., 24., movingInputs(p, 10., 2), &out, nullptr, &error));
+    EXPECT_FALSE(error.empty());
+
+    p.velocityAttribute = "v";
+    p.accelerationAttribute = kGeoTrailAngularVelocityAttr;
+    error.clear();
+    EXPECT_FALSE(geoTrail(p, 10., 24., movingInputs(p, 10., 2), &out, nullptr, &error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST(GeoTrail, FlippedNormalGivesAHalfTurnOfAngularVelocity)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultComputeVelocity;
+    p.velocityApproximation = eGeoTrailVelocityCentral;
+    p.computeAngularVelocity = true;
+    const std::array<float, 3> up = { 0.f, 0.f, 1.f };
+    const std::array<float, 3> down = { 0.f, 0.f, -1.f };
+    GeoTrailInputs inputs;
+    inputs[9.] = idPoints(9., { 0 }, &up);
+    inputs[10.] = idPoints(10., { 0 }, &up);
+    inputs[11.] = idPoints(11., { 0 }, &down);
+    GeoDetailConstPtr out;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 10., 24., inputs, &out, nullptr, &error)) << error;
+    const GeoAttribute* w = out->findAttribute(eGeoAttribClassPoint, kGeoTrailAngularVelocityAttr);
+    ASSERT_NE(w, nullptr);
+    const std::vector<std::size_t> live = geoLiveOffsets(out->pointMap());
+    ASSERT_EQ(live.size(), (std::size_t)1);
+    const std::array<float, 3> turn = vectorAt(*w, live[0]);
+    const double length = std::sqrt((double)turn[0] * turn[0] + (double)turn[1] * turn[1] + (double)turn[2] * turn[2]);
+    // Half a turn over two frames at 24 fps.
+    EXPECT_NEAR(length, std::numbers::pi * 24. / 2., 1e-3);
+    EXPECT_NEAR(turn[2], 0., kTolerance);
 }

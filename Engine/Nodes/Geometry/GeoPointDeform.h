@@ -106,30 +106,11 @@ struct GeoPointDeformParams {
 /**
  * @brief Deforms the selected points of @p builder by how the point cloud moved from @p rest to @p deformed.
  *
- * Each selected point captures the nearest maxPoints rest points within radius (at least
- * minPoints, past the radius if need be), weighted by the falloff. Rest and deformed points
- * correspond by their integer id point attribute when both have one, else by point number. Each
- * rest point has a local transform: the one that best carries the offsets to its own nearest
- * rest points onto their deformed offsets. A point moves to the weighted blend of its capture
- * points' deformed positions plus their local transforms applied to its offset from them, so
- * rigid motion of the points, rotation included, moves it rigidly. The float point and vertex
- * attributes attributesToTransform names move with it by their type: points like P, vectors by
- * the blended transforms, normals by their inverse transpose keeping their length, and
- * quaternions (x y z w) by the blended rotations; an untyped N counts as a normal and an untyped
- * 4-component orient as a quaternion. With the mask, the result blends back toward the input by
- * 1 - mask.
+ * The capture key leaves @p deformed out on purpose: weights depend only on the geometry, the
+ * pieces, @p rest and the capture settings, so scrubbing the deformed points re-applies the
+ * capture held in @p cache (when not null) instead of recomputing it.
  *
- * Weights depend only on the selected points' positions, the pieces, @p rest and the capture
- * settings, so they are captured once into @p cache (when not null) and re-applied while only
- * @p deformed changes. In capture mode the weights are written as the kGeoPointDeformCapture*
- * attributes and nothing moves; in deform mode those attributes, when the geometry has them,
- * are used instead of capturing.
- *
- * Fails, with *errorMessage set, for a malformed group pattern, rest and deformed points with
- * different point counts (naming both), a non-positive radius or maximum, a piece attribute
- * missing from either input, a mask attribute that is not numeric, an id repeated or missing
- * from one of the point inputs, or capture attributes that are malformed or name a rest point
- * that does not exist.
+ * Returns false with *errorMessage set when the inputs or settings cannot be deformed.
  **/
 bool geoPointDeform(GeoDetailBuilder& builder,
                     const GeoDetail& rest,

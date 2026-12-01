@@ -178,6 +178,10 @@ try:
         gt.require(open_graph(builder), "the builder's graph has a tab")
         ok = yield ("until", lambda: graph_of(builder) is not None and graph_of(builder).isVisible(), 10.0)
         gt.require(ok, "the builder's graph is shown")
+        # A new builder holds its Output, placed where Math1 goes: moved out of view so that drops
+        # on Math1's ports reach them.
+        for output in [n for n in builder.getChildren() if n.getPluginID() == "ShaderOutput"]:
+            output.setPosition(800, 600)
         texture = create(TEXTURE, 0, 0, builder)
         math = create(MATH, 0, 260, builder)
         bsdf = create(BSDF, 400, 0, builder)

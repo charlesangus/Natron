@@ -947,6 +947,9 @@ NodeGraph::launchShiftDropMenu()
         if (!portTargetsShared(registered.second, targets)) {
             continue;
         }
+        if (filter->pluginIds && (std::find(filter->pluginIds->begin(), filter->pluginIds->end(), registered.first) == filter->pluginIds->end())) {
+            continue;
+        }
         const NetworkNodeLayout* layout = NetworkNode::findLayout(registered.first);
         if (layout && layoutTakesPipe(*layout, *fixed, pipe.anchorIsOutput, pipe.anchorOutput, pipe.anchorInput)) {
             pluginIds.push_back(registered.first);

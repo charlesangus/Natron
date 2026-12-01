@@ -73,7 +73,8 @@ try:
         probe.destroy()
         return Usd.Stage.Open(path) if os.path.isfile(path) else None
 
-    def check_promoted(stage, label):
+    def check_promoted(stage, label, shaders):
+        """shaders: (renderer, script name) of each shader whose roughness reads the parameter."""
         material = UsdShade.Material(stage.GetPrimAtPath(PRIM))
         require(bool(material), "%s: the stage has the material at %s" % (label, PRIM))
         interface = material.GetInput(PARAM)
@@ -82,8 +83,11 @@ try:
         value = interface.Get()
         check(value is not None and abs(value - VALUE) < 1e-6,
               "%s: the interface input holds the builder's value %r (got %r)" % (label, VALUE, value))
-        for renderer, shader in (("cycles", BSDF + "1"), ("moonray", DWA + "1")):
-            prim = stage.GetPrimAtPath(Sdf.Path("%s/%s/%s" % (PRIM, renderer, shader)))
+        for renderer, shader in shaders:
+            path = "%s/%s/%s" % (PRIM, renderer, shader)
+            prim = stage.GetPrimAtPath(Sdf.Path(path))
+            if not check(prim.IsValid(), "%s: the stage has the shader %s" % (label, path)):
+                continue
             shader_input = UsdShade.Shader(prim).GetInput(PARAM)
             if not check(shader_input.GetAttr().IsValid(), "%s: %s has a %s input" % (label, shader, PARAM)):
                 continue
@@ -121,7 +125,8 @@ try:
         check(abs(dwa.getParam(PARAM).getValue() - VALUE) < 1e-6, "the DwaBaseMaterial's %s follows the builder" % PARAM)
         stage = read_stage(app, builder, "before")
         require(stage is not None, "the builder flattens to a stage")
-        check_promoted(stage, "before saving")
+        shaders = (("cycles", bsdf.getScriptName()), ("moonray", dwa.getScriptName()))
+        check_promoted(stage, "before saving", shaders)
 
         gt.section("reload")
         builder_name = builder.getScriptName()
@@ -144,7 +149,7 @@ try:
               "the builder's %s is back with its value" % PARAM)
         stage = read_stage(gui, builder, "after")
         require(stage is not None, "the loaded builder flattens to a stage")
-        check_promoted(stage, "after reloading")
+        check_promoted(stage, "after reloading", shaders)
 
         gui.selectNode(builder, True)
         graphs = [w for w in gt.widgets_of("NodeGraph") if not w.objectName() and w.isVisible()]

@@ -120,7 +120,11 @@ void launch(NodeGraph* graph);
  **/
 void launch(NodeGraph* graph, const LaunchContext& context);
 
-// The filter of a builder's graph: the builder's targets, keyed by its name; null for any other graph.
+/**
+ * @brief The filter of a builder's graph: the builder's targets, keyed by its name, and, when the
+ * builder refuses a new node of some network node type (NetworkBuilder::refusesNewNode()), only the
+ * types it takes. Null for any other graph.
+ **/
 std::optional<NetworkFilter> networkFilterOf(NodeGraph* graph);
 
 /**

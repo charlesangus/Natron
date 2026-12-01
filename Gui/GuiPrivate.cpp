@@ -742,11 +742,20 @@ networkTargetMenu(QWidget* parent,
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 void
-GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets)
+GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
+                                  const std::optional<std::vector<std::string>>& pluginIds)
 {
     std::vector<QAction*> actions;
     if (QMenu* networkMenu = appPTR->getNetworkNodesMenu()) {
         collectNetworkActions(networkMenu, &actions);
+    }
+    if (pluginIds) {
+        const auto refused = [&pluginIds](QAction* action) {
+            const std::string pluginID = action->property(kNodesMenuPropPluginID).toString().toStdString();
+
+            return std::find(pluginIds->begin(), pluginIds->end(), pluginID) == pluginIds->end();
+        };
+        actions.erase(std::remove_if(actions.begin(), actions.end(), refused), actions.end());
     }
     std::vector<std::string> listed = targets;
     // A builder without targets takes the node types of every target, as its Tab menu lists.
@@ -788,19 +797,28 @@ GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets)
 }
 
 std::string
-GuiPrivate::nodesToolBoxContext(std::vector<std::string>* targets) const
+GuiPrivate::nodesToolBoxContext(std::vector<std::string>* targets,
+                                std::optional<std::vector<std::string>>* pluginIds) const
 {
     NodeGraph* graph = _lastFocusedGraph ? _lastFocusedGraph : _nodeGraphArea;
     const std::optional<TabMenuBridge::NetworkFilter> filter = TabMenuBridge::networkFilterOf(graph);
 
     targets->clear();
+    pluginIds->reset();
     if (!filter) {
         return std::string();
     }
     *targets = filter->targets;
+    *pluginIds = filter->pluginIds;
     std::string context = "network:";
     for (const std::string& target : *targets) {
         context += target + ",";
+    }
+    if (filter->pluginIds) {
+        context += "types:";
+        for (const std::string& pluginId : *filter->pluginIds) {
+            context += pluginId + ",";
+        }
     }
 
     return context;
@@ -810,7 +828,8 @@ void
 GuiPrivate::refreshNodesToolBoxContext()
 {
     std::vector<std::string> targets;
-    if (nodesToolBoxContext(&targets) != _nodesToolBoxContext) {
+    std::optional<std::vector<std::string>> pluginIds;
+    if (nodesToolBoxContext(&targets, &pluginIds) != _nodesToolBoxContext) {
         rebuildNodesToolBox();
     }
 }
@@ -832,9 +851,10 @@ GuiPrivate::rebuildNodesToolBox()
     _nodesToolBoxActions.clear();
 
     std::vector<std::string> targets;
-    _nodesToolBoxContext = nodesToolBoxContext(&targets);
+    std::optional<std::vector<std::string>> pluginIds;
+    _nodesToolBoxContext = nodesToolBoxContext(&targets, &pluginIds);
     if (!_nodesToolBoxContext.empty()) {
-        addNetworkToolButtons(targets);
+        addNetworkToolButtons(targets, pluginIds);
 
         return;
     }

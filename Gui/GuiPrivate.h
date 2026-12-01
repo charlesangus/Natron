@@ -30,6 +30,7 @@
 
 #include <list>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -289,12 +290,16 @@ public:
 
     QToolButton* addToolButton(const QIcon& icon, const QString& label);
 
-    // Adds a button per target listing its network node types by category, and one for Backdrop.
-    void addNetworkToolButtons(const std::vector<std::string>& targets);
+    // Adds a button per target listing its network node types by category, only those of
+    // pluginIds when set, and one for Backdrop.
+    void addNetworkToolButtons(const std::vector<std::string>& targets,
+                               const std::optional<std::vector<std::string>>& pluginIds);
 
     // Empty for the nodes menu's buttons; otherwise names the targets of the builder whose graph
-    // was last selected, which it writes to *targets.
-    std::string nodesToolBoxContext(std::vector<std::string>* targets) const;
+    // was last selected, which it writes to *targets, and the node types it takes when it refuses
+    // some, which it writes to *pluginIds (see TabMenuBridge::networkFilterOf()).
+    std::string nodesToolBoxContext(std::vector<std::string>* targets,
+                                    std::optional<std::vector<std::string>>* pluginIds) const;
 
     void rebuildNodesToolBox();
 

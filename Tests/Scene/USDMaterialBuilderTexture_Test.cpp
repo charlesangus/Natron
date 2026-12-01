@@ -239,7 +239,11 @@ TEST_F(USDMaterialBuilderTextureTest, AnInputWithNothingFeedingTheBuilderLeavesT
 
     ScenePayload payload;
     ASSERT_TRUE(evaluate(&payload));
-    const PXR_NS::UsdShadeShader textureShader = shaderAt(SceneOps::compose(payload), "cycles", texture);
+    // The stage outlives the shader read from it: a prim of a destroyed stage holds no input.
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader textureShader = shaderAt(stage, "cycles", texture);
+    ASSERT_TRUE(bool(textureShader));
     EXPECT_EQ("/textures/wood.exr", text(textureShader, "filename"));
     EXPECT_TRUE(SceneOps::getLiveTextures(payload).empty());
     const std::string message = warning();
@@ -277,7 +281,10 @@ TEST_F(USDMaterialBuilderTextureTest, AMoonRayImageMapReadsTheImageWithItsGammaO
 
     ScenePayload payload;
     ASSERT_TRUE(evaluate(&payload));
-    const PXR_NS::UsdShadeShader mapShader = shaderAt(SceneOps::compose(payload), "moonray", map);
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader mapShader = shaderAt(stage, "moonray", map);
+    ASSERT_TRUE(bool(mapShader));
     EXPECT_EQ(0u, text(mapShader, "texture").find(std::string(kLiveTextureScheme) + "://" + constant->getFullyQualifiedName()));
     EXPECT_EQ("off", text(mapShader, "gamma"));
     EXPECT_EQ((std::size_t)1, SceneOps::getLiveTextures(payload).size());

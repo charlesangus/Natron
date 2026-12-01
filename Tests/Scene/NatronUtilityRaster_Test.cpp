@@ -2049,10 +2049,14 @@ colourMismatches(const std::vector<GfVec4f>& colour,
 
     return mismatches;
 }
+
+// A device time per kernel thread far below any device's, so that the most passes allowed fit one submission of
+// even an interactive frame. A loaded runner times passes slow enough that each takes a submission of its own.
+const double kFastPassNsPerWork = 1e-3;
 } // anon namespace
 
-// Once the device has timed a pass, the passes the film does not show go several to a submission, and draw what
-// passes submitted and waited for one by one draw.
+// On a device fast enough, the passes the film does not show go several to a submission, and draw what passes
+// submitted and waited for one by one draw.
 GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWaitedForDraw)
 {
     UtilityScene scene;
@@ -2061,6 +2065,8 @@ GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWait
 
     WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
     const std::atomic<bool> stop(false);
+
+    executor.fixPassTime(kFastPassNsPerWork);
 
     for (const bool interactive : { false, true }) {
         SCOPED_TRACE(interactive ? "interactive" : "final");
@@ -2100,6 +2106,8 @@ GPU_TEST_F(NatronUtilityRaster, AStopBetweenBatchedSubmissionsEndsTheFrameAndThe
     std::atomic<bool> stop(false);
     const WavefrontFrame frame = batchedRasterFrame();
     DeviceFilm waited;
+
+    executor.fixPassTime(kFastPassNsPerWork);
 
     ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
 

@@ -470,11 +470,25 @@ UtilityRenderParam::isStopped() const
 void
 UtilityRenderParam::stop(bool blocking)
 {
+    _stopRequestedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
     _stop.store(true);
     _cancel.store(true);
     if (blocking) {
         waitForFrame();
     }
+}
+
+double
+UtilityRenderParam::stopLatencyMs() const
+{
+    const std::chrono::steady_clock::rep requested = _stopRequestedAt.load();
+    const std::chrono::steady_clock::rep ended = _stoppedFrameEndedAt.load();
+
+    if ((requested == 0) || (ended < requested)) {
+        return 0.;
+    }
+
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::duration(ended - requested)).count();
 }
 
 void
@@ -527,6 +541,9 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
         }
         _work = [this, body]() {
             body();
+            if (_stop.load()) {
+                _stoppedFrameEndedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
+            }
             _frameRunning.store(false);
             // A frame that ended without converging leaves a caller waiting for it to start the next one.
             UtilityRenderBuffer::wakeConvergedWaiters();
@@ -910,6 +927,7 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatFrame] = VtValue(frame);
     dictionary[kUtilityStatProgressive] = VtValue(progressive);
     dictionary[kUtilityStatFrameRunning] = VtValue(_renderParam->frameRunning());
+    dictionary[kUtilityStatStopLatencyMs] = VtValue(_renderParam->stopLatencyMs());
 
     std::string motionWarning;
 

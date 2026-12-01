@@ -57,6 +57,7 @@
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/GenericSchedulerThread.h"
 #include "Engine/Node.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/OutputEffectInstance.h"
@@ -862,4 +863,158 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackAfterAnAbortInPrepareRendersFrames)
         rendersPastStart += (renderTimes[i] > kSecondStart) ? 1 : 0;
     }
     EXPECT_GE(rendersPastStart, 3);
+}
+
+namespace {
+
+// A scheduler whose task notes how it saw a stop that came after the thread took it, and which a stop reaches
+// in the moment between taking the task and running it.
+class StopWindowScheduler
+    : public GenericSchedulerThread {
+public:
+    enum StopEnum {
+        eStopAbort,
+        eStopQuit
+    };
+
+    explicit StopWindowScheduler(StopEnum stop)
+        : GenericSchedulerThread()
+        , _stop(stop)
+    {
+        setThreadName("SchedulerAbortLatencyStopWindow");
+    }
+
+    virtual ~StopWindowScheduler()
+    {
+        setTaskTakenHookForTesting(nullptr);
+        armed().store(nullptr);
+        quitThread(false);
+        waitForThreadToQuit_enforce_blocking();
+    }
+
+    // The next task this thread takes meets the stop before it runs.
+    void armStop()
+    {
+        armed().store(this);
+        setTaskTakenHookForTesting(&StopWindowScheduler::stopInWindow);
+    }
+
+    // Waits for the count of tasks run to reach n, and returns how the last one saw the stop.
+    void waitForTasks(int n,
+                      ThreadStateEnum* state,
+                      bool* aborting)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this, n]() { return _tasksRun >= n; });
+        *state = _stateSeen;
+        *aborting = _abortingSeen;
+    }
+
+    int abortsRequested() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _abortsRequested;
+    }
+
+private:
+    static std::atomic<StopWindowScheduler*>& armed()
+    {
+        static std::atomic<StopWindowScheduler*> scheduler(nullptr);
+
+        return scheduler;
+    }
+
+    // Other schedulers of the binary run the hook too.
+    static void stopInWindow(GenericSchedulerThread* thread)
+    {
+        StopWindowScheduler* self = armed().load();
+
+        if ((self == nullptr) || (thread != self) || !armed().compare_exchange_strong(self, nullptr)) {
+            return;
+        }
+        if (self->_stop == eStopAbort) {
+            self->abortThreadedTask(false);
+        } else {
+            self->quitThread(false);
+        }
+    }
+
+    virtual TaskQueueBehaviorEnum tasksQueueBehaviour() const OVERRIDE FINAL
+    {
+        return eTaskQueueBehaviorProcessInOrder;
+    }
+
+    virtual void onAbortRequested(bool /*keepOldestRender*/) OVERRIDE FINAL
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        ++_abortsRequested;
+    }
+
+    virtual ThreadStateEnum threadLoopOnce(const GenericThreadStartArgsPtr& /*inArgs*/) OVERRIDE FINAL
+    {
+        const ThreadStateEnum state = resolveState();
+        const bool aborting = isBeingAborted();
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _stateSeen = state;
+            _abortingSeen = aborting;
+            ++_tasksRun;
+        }
+        _cond.notify_all();
+
+        return state;
+    }
+
+    const StopEnum _stop;
+    mutable std::mutex _mutex;
+    std::condition_variable _cond;
+    int _tasksRun = 0;
+    int _abortsRequested = 0;
+    ThreadStateEnum _stateSeen = eThreadStateActive;
+    bool _abortingSeen = false;
+};
+
+// Runs a first task so that the thread is idle when it takes the second, the one the stop meets.
+void
+runTaskMetByStop(StopWindowScheduler& scheduler,
+                 GenericSchedulerThread::ThreadStateEnum* state,
+                 bool* aborting)
+{
+    Watchdog watchdog("a task met by a stop");
+
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<GenericThreadStartArgs>()));
+    scheduler.waitForTasks(1, state, aborting);
+    scheduler.waitUntilNotActive([]() { return false; });
+    ASSERT_NE(scheduler.getThreadState(), GenericSchedulerThread::eThreadStateActive);
+
+    scheduler.armStop();
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<GenericThreadStartArgs>()));
+    scheduler.waitForTasks(2, state, aborting);
+}
+
+} // namespace
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortJustAfterTheThreadTakesATaskAbortsIt)
+{
+    StopWindowScheduler scheduler(StopWindowScheduler::eStopAbort);
+    GenericSchedulerThread::ThreadStateEnum state = GenericSchedulerThread::eThreadStateActive;
+    bool aborting = false;
+
+    runTaskMetByStop(scheduler, &state, &aborting);
+    EXPECT_EQ(state, GenericSchedulerThread::eThreadStateAborted);
+    EXPECT_TRUE(aborting);
+    EXPECT_EQ(scheduler.abortsRequested(), 1);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AQuitJustAfterTheThreadTakesATaskAbortsIt)
+{
+    StopWindowScheduler scheduler(StopWindowScheduler::eStopQuit);
+    GenericSchedulerThread::ThreadStateEnum state = GenericSchedulerThread::eThreadStateActive;
+    bool aborting = false;
+
+    runTaskMetByStop(scheduler, &state, &aborting);
+    EXPECT_EQ(state, GenericSchedulerThread::eThreadStateStopped);
+    EXPECT_TRUE(aborting);
+    EXPECT_EQ(scheduler.abortsRequested(), 1);
 }

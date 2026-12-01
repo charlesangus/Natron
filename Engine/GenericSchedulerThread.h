@@ -205,6 +205,12 @@ public:
     static void setIdleTransitionDelayForTesting(int milliseconds);
 
     /**
+     * @brief Test-only: every thread of this class calls hook with itself on taking a task, once it
+     * counts as active and before the task runs. nullptr disables it.
+     **/
+    static void setTaskTakenHookForTesting(void (*hook)(GenericSchedulerThread*));
+
+    /**
      * @brief Requests the thread to execute the given task. Inherit GenericThreadStartArgs to customize the action.
      * The task is what will be passed to threadLoopOnce().
      * @returns true if the task could be enqueued, false otherwise.

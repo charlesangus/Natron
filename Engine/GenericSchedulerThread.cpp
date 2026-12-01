@@ -58,6 +58,7 @@ public:
 };
 
 std::atomic<int> idleTransitionDelayMs(0);
+std::atomic<void (*)(GenericSchedulerThread*)> taskTakenHook(nullptr);
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 static GenericSchedulerThreadMetaTypesRegistration registration;
@@ -381,6 +382,12 @@ GenericSchedulerThread::setIdleTransitionDelayForTesting(int milliseconds)
     idleTransitionDelayMs.store(milliseconds);
 }
 
+void
+GenericSchedulerThread::setTaskTakenHookForTesting(void (*hook)(GenericSchedulerThread*))
+{
+    taskTakenHook.store(hook);
+}
+
 bool
 GenericSchedulerThread::abortThreadedTask(bool keepOldestRender)
 {
@@ -577,14 +584,17 @@ GenericSchedulerThread::run()
                         break;
                     }
                 }
-            }
-            {
+                // A stop that finds the thread idle takes it to have no task but those queued, which it drops: a
+                // task taken must count as active in the same section, or a stop in between misses it and it runs
+                // whole.
                 _imp->setThreadState(eThreadStateActive);
-                Q_EMIT stateChanged( (int)state );
             }
-            
-            
+            Q_EMIT stateChanged((int)state);
+
             if ( args && !args->isNull() ) {
+                if (void (*hook)(GenericSchedulerThread*) = taskTakenHook.load()) {
+                    hook(this);
+                }
                 boost_adaptbx::floating_point::follow_software_renderer();
                 // Do the work!
                 state = threadLoopOnce(args);

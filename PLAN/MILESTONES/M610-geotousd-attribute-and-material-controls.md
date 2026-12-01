@@ -56,12 +56,12 @@ Ships on its own under E9 - USD And 3D.
 
 ## Phase 610.2: Remaining audit controls
 
-- [ ] M610.P2.T5 — Transform, subdivision, winding, widths and default prim controls
+- [ ] M610.P2.T1 — Transform, subdivision, winding, widths and default prim controls
   - files: `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}`, `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoToUSD.md`, `Tests/Scene/GeoToUSDAttributes_Test.cpp`
   - approach: implement the M609 audit's remaining M610 controls on the prim side: Use XformCommonAPI (author translate/rotate/scale ops in XformCommonAPI order instead of one matrix op), Treat Polygons as Subdivision Surfaces (`subdivisionScheme` catmullClark vs none) and Subdivision Group (only primitives in the named group become subdivision meshes, splitting partitions as needed), Reverse Polygon Vertex Ordering (flip `faceVertexIndices` winding and set `orientation`), Set Missing Widths as an on/off mode over the existing `defaultPointWidth`, and Set Default Primitive (author the layer's `defaultPrim`). Every option joins the layer key, facts hash and partition signature.
   - verify: gtest per control: XformCommonAPI ops present; subdivision scheme set (and only on the group's prims); reversed winding and orientation; widths authored only with the mode on; `defaultPrim` set.
   - size: M
-- [ ] M610.P2.T6 — Constant, subset and custom attribute controls, UV to st
+- [ ] M610.P2.T2 — Constant, subset and custom attribute controls, UV to st
   - files: `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}`, `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoToUSD.md`, `Tests/Scene/GeoToUSDAttributes_Test.cpp`
   - approach: Constant Attributes (pattern: matching attributes author with constant interpolation from the first element), Subset Attributes (pattern: a string primitive attribute's distinct values become GeomSubsets), Prefix Subsets (prefix the attribute name onto those subset names), Subset Groups (pattern choosing which primitive groups become GeomSubsets; today every group does), USD Custom Attributes (pattern: matching attributes author as custom, non-primvar properties), Translate UV To ST (`uv` authors as `primvars:st`, on by default). All in the cache keys; patterns use `geoNameMatchesPattern` with `^` exclusion.
   - verify: gtest per control: constant interpolation; subsets from a string attribute, with and without prefix; only the listed groups become subsets; a custom property that is not a primvar; `uv` becomes `primvars:st` and stays `uv` with the toggle off.

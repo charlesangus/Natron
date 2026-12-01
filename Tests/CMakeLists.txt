@@ -100,9 +100,11 @@ set(Tests_SOURCES
     GeoVDBConvert_Test.cpp
     VDBFrom_Test.cpp
     ConvertVDB_Test.cpp
+    VDBSdfOps_Test.cpp
     GeoVDBRead_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp
+    VolumeWrangle_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp

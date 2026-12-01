@@ -14,12 +14,22 @@ Checks:
   - with a GeoTransform inside, between Input and Output, moving +1 in X, /World/a is still at its
     original path, its world bounds moved by 1 in X, /World still has its own transform and /World/b
     did not move;
-  - the scene view shows the output with no error.
+  - the scene view shows the output with no error;
+  - viewing the GeoTransform inside, with Show Stage In Geometry on, the view also draws the rest of
+    the stage: in the front view, framed, a row across the quads crosses two quads of one width each,
+    one unit apart, so /World/a is drawn once, at its moved place, and /World/b around it;
+  - a click on /World/b selects nothing, and a click on /World/a selects a prim that is not /World/b;
+  - the stage's camera /cam is listed under Look Through, and looking through it works;
+  - with Show Stage In Geometry off, only the moved quad is drawn and /cam is not listed.
 
-The GeoTransform's translate is set through its knob, not by dragging its handle in the viewer.
+The GeoTransform's translate is set through its knob, not by dragging its handle in the viewer. The
+quads are found in the view's framebuffer as runs of pixels that differ from its corner, since there
+is no Python access to the view's camera.
 
-Shots: m612-usdgeomodify-inside.png (the node's graph with the GeoTransform) and
-m612-usdgeomodify-moved.png (the scene view after the move).
+Shots: m612-usdgeomodify-inside.png (the node's graph with the GeoTransform),
+m612-usdgeomodify-moved.png (the scene view after the move), m612-usdgeomodify-context.png (the
+GeoTransform viewed with the stage around it) and m612-usdgeomodify-no-context.png (the same with
+Show Stage In Geometry off).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -40,6 +50,12 @@ PRIM_B = "/World/b"
 PLUGIN_ID = "USDGeoModify"
 FIXED_NODES = ("Scene", "Input", "Output", "GroupOutput")
 MOVE_X = 1.0
+CAMERA = "/cam"
+SHOW_STAGE = "showStageInGeometry"
+DEFAULT_NAVIGATION_PRESET = 0
+PICK_TIMEOUT_S = 3.0
+HUD_MARGIN = 28
+MIN_RUN_PX = 4
 
 STAGE = """#usda 1.0
 (
@@ -66,16 +82,29 @@ def Xform "World"
         point3f[] points = [(3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0)]
     }
 }
+
+def Camera "cam"
+{
+    double3 xformOp:translate = (2.5, 4, 10)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
 """
 
 try:
-    from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QTreeView
     from pxr import Usd, UsdGeom
 
     import NatronEngine
-    from guitest import OUT, check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
+    from guitest import (OUT, check, finish, menu_of, plugin_problem, report, require, run, shot, viewer_up,
+                         widgets_of)
+
+    navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
+    require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
+    original_navigation = navigation.getValue()
+    navigation.setValue(DEFAULT_NAVIGATION_PRESET)
 
     PATH_ROLE = Qt.UserRole + 1
 
@@ -264,6 +293,189 @@ try:
     def near(a, b):
         return abs(a - b) < EPS
 
+    # ---- the view's pixels, clicks and context menu ---------------------------------------------
+    def framebuffer():
+        v = view()
+        if v is None:
+            return None
+        image = v.grab().toImage()
+        if image.isNull():
+            origin = v.mapToGlobal(QPoint(0, 0))
+            image = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), v.width(), v.height()).toImage()
+        return image
+
+    def wide_runs(image, y, background):
+        """The [start, end) spans of row y that differ from the background, MIN_RUN_PX wide or more."""
+        runs, start = [], None
+        for x in range(image.width()):
+            inside = image.pixel(x, y) != background
+            if inside and start is None:
+                start = x
+            elif not inside and start is not None:
+                if x - start >= MIN_RUN_PX:
+                    runs.append((start, x))
+                start = None
+        if start is not None and image.width() - start >= MIN_RUN_PX:
+            runs.append((start, image.width()))
+        return runs
+
+    def rows_by_count():
+        """Per number of wide runs, the rows that have that many, as (y, runs)."""
+        image = framebuffer()
+        found = {}
+        if image is None or image.isNull():
+            return found
+        background = image.pixel(2, 2)
+        for y in range(HUD_MARGIN, image.height() - HUD_MARGIN, 2):
+            runs = wide_runs(image, y, background)
+            found.setdefault(len(runs), []).append((y, runs))
+        return found
+
+    def two_quads():
+        """The middle row crossing exactly two quads, as (y, runs), or None."""
+        rows = rows_by_count().get(2, [])
+        return rows[len(rows) // 2] if rows else None
+
+    def one_quad_only():
+        rows = rows_by_count()
+        return not rows.get(2) and bool(rows.get(1))
+
+    def prop(name, default=None):
+        v = view()
+        value = v.property(name) if v is not None else None
+        return default if value is None else value
+
+    def selection():
+        return [str(p) for p in (prop("natronSceneSelection") or [])]
+
+    def settle():
+        v = view()
+        if v is not None:
+            v.update()
+        return ("sleep", SETTLE_MS)
+
+    def mouse(v, kind, pos, button, buttons):
+        QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, Qt.NoModifier))
+
+    def click(pos):
+        v = view()
+        mouse(v, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+        mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+        QApplication.processEvents()
+
+    def key(k):
+        v = view()
+        v.activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, k)
+        QApplication.processEvents()
+
+    def open_menu(v):
+        state = {}
+
+        def go():
+            centre = v.rect().center()
+            QApplication.sendEvent(v, QContextMenuEvent(QContextMenuEvent.Keyboard, centre, v.mapToGlobal(centre), Qt.NoModifier))
+            state["closed"] = True
+
+        QTimer.singleShot(0, go)
+        return state
+
+    def close_menus():
+        for _ in range(4):
+            popup = QApplication.activePopupWidget()
+            if popup is None:
+                return
+            QTest.keyClick(popup, Qt.Key_Escape)
+            QApplication.processEvents()
+
+    def look_through_menu(popup):
+        for a in popup.actions():
+            if a.text().replace("&", "") == "Look Through":
+                return menu_of(a)
+        return None
+
+    def look_through_entries(trigger=None):
+        """The entries of the context menu's Look Through submenu; triggers the one labelled trigger,
+        if given. The menu runs modally from a timer, so the steps keep polling and close it."""
+        state = open_menu(view())
+        ok = yield ("until", lambda: QApplication.activePopupWidget() is not None, POLL_TIMEOUT_S)
+        entries = []
+        if check(ok, "the scene view's context menu opens"):
+            popup = hold(QApplication.activePopupWidget())
+            sub = hold(look_through_menu(popup))
+            if check(sub is not None, "the context menu has a Look Through submenu"):
+                actions = [a for a in sub.actions() if a.text()]
+                entries = [a.text().replace("&", "") for a in actions]
+                chosen = next((a for a in actions if a.text().replace("&", "") == trigger), None)
+                if chosen is not None:
+                    chosen.trigger()
+                    QApplication.processEvents()
+        close_menus()
+        yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
+        return entries
+
+    def show_inside(node, group):
+        """Points a viewer at node, inside group: the top-level Viewer if it takes the connection,
+        otherwise a Viewer made inside the group."""
+        viewer.disconnectInput(0)
+        if viewer.connectInput(0, node):
+            return True
+        inner_viewer = app.createNode("Viewer", -1, group)
+        return inner_viewer is not None and inner_viewer.connectInput(0, node)
+
+    def context_section(modify, move):
+        """The GeoTransform inside viewed with and without the rest of the stage around it."""
+        show_stage = modify.getParam(SHOW_STAGE)
+        require(show_stage is not None, "the USDGeoModify has a %s knob" % SHOW_STAGE)
+        check(bool(show_stage.getValue()), "Show Stage In Geometry is on by default")
+        require(show_inside(move, modify), "a viewer shows the GeoTransform inside")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok, "the view inside draws with no error (%r)" % (prop("natronSceneError"),))
+        key(Qt.Key_Z)
+        yield ("until", lambda: prop("natronSceneViewMode") == "front", PICK_TIMEOUT_S)
+        key(Qt.Key_A)
+        yield settle()
+
+        ok = yield ("until", lambda: two_quads() is not None, POLL_TIMEOUT_S)
+        shot("m612-usdgeomodify-context.png")
+        if check(ok, "the view inside draws the moved quad and the rest of the stage around it"):
+            y, runs = two_quads()
+            (a0, a1), (b0, b1) = runs
+            wa, wb, gap = a1 - a0, b1 - b0, b0 - a1
+            report("NOTE row %d: /World/a %r, /World/b %r" % (y, (a0, a1), (b0, b1)))
+            check(abs(wa - wb) <= 0.25 * max(wa, wb),
+                  "/World/a is drawn once, as wide as /World/b (%d px and %d px)" % (wa, wb))
+            check(0.5 * wb <= gap <= 1.5 * wb,
+                  "/World/a is drawn at its moved place, one unit from /World/b (gap %d px, unit %d px)" % (gap, wb))
+
+            click(QPoint((b0 + b1) // 2, y))
+            yield ("sleep", int(PICK_TIMEOUT_S * 1000))
+            check(not selection(), "a click on /World/b, which is context, selects nothing (got %r)" % (selection(),))
+            click(QPoint((a0 + a1) // 2, y))
+            ok = yield ("until", lambda: bool(selection()), PICK_TIMEOUT_S)
+            check(ok and PRIM_B not in selection(),
+                  "a click on the moved /World/a selects it, not /World/b (got %r)" % (selection(),))
+
+        entries = yield from look_through_entries(CAMERA)
+        check(CAMERA in entries, "Look Through lists the stage's camera %s (got %r)" % (CAMERA, entries))
+        ok = yield ("until", lambda: str(prop("natronSceneLookThrough", "")) == CAMERA, POLL_TIMEOUT_S)
+        check(ok, "the view looks through %s (got %r)" % (CAMERA, prop("natronSceneLookThrough")))
+        yield from look_through_entries("Free Camera")
+        ok = yield ("until", lambda: not prop("natronSceneLookThrough", ""), POLL_TIMEOUT_S)
+        check(ok, "the view is back on its free camera")
+
+        show_stage.setValue(False)
+        ok = yield ("until", lambda: scene_drawn() and one_quad_only(), POLL_TIMEOUT_S)
+        shot("m612-usdgeomodify-no-context.png")
+        check(ok, "with Show Stage In Geometry off, the view inside draws the moved quad alone")
+        entries = yield from look_through_entries()
+        check(CAMERA not in entries, "with it off, Look Through does not list %s (got %r)" % (CAMERA, entries))
+        show_stage.setValue(True)
+        ok = yield ("until", lambda: two_quads() is not None, POLL_TIMEOUT_S)
+        check(ok, "turning Show Stage In Geometry back on draws the stage around the quad again")
+
     def steps():
         require(connect_viewer(usd), "connect the Viewer to the USDRead")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
@@ -333,6 +545,9 @@ try:
         check(ok, "the scene view shows the edited scene with no error")
         report("NOTE moved /World/a range %r" % (a_moved,))
         shot("m612-usdgeomodify-moved.png")
+
+        yield from context_section(modify, move)
+        navigation.setValue(original_navigation)
 
     run(steps())
 except Exception:

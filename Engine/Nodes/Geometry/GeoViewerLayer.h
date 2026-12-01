@@ -41,6 +41,20 @@
 NATRON_NAMESPACE_ENTER
 
 class GeoUsdConvert;
+struct GeoUsdConvertOptions;
+struct GeoUsdInputScene;
+
+/**
+ * @brief The stage a viewer shows its geometry in place over: the geometry is converted with
+ * options, which name the prims of scene it replaces, and stacked over scene, with the prims in
+ * deactivated turned inactive. optionsKey tells options apart without their input scene.
+ **/
+struct GeoViewerContext {
+    ScenePayload scene;
+    std::shared_ptr<const GeoUsdConvertOptions> options;
+    std::string optionsKey;
+    std::vector<std::string> deactivated;
+};
 
 /** @brief What a click in a 3D view showing geometry picks. */
 enum GeoComponentEnum {
@@ -93,7 +107,8 @@ public:
     GeoViewerLayer(const GeoViewerLayer&) = delete;
     GeoViewerLayer& operator=(const GeoViewerLayer&) = delete;
 
-    const std::string& getIdentifier() const;
+    // The layer showing the detail: the one stacked over a context while serveFrame() has one.
+    std::string getIdentifier() const;
 
     /**
      * @brief Makes @p detail the one the layer is served from, and returns in *payload the stack
@@ -110,6 +125,11 @@ public:
      * stack as serve() does. Playback evaluates frames ahead of the one shown, so a frame waits here
      * until the timeline reaches it. An evaluation outside playback (@p sequential false) drops
      * the frames held before it, which an edit may have outdated. Any thread.
+     *
+     * With @p context, the detail is served by a separate layer converted with the context's
+     * options instead, and *payload is that layer stacked over the context's scene, with its
+     * deactivated prims inactive above it. The layer is kept while the options stay the same;
+     * the input scene the options captured goes with the frame and applies when it is shown.
      **/
     bool serveFrame(const GeoDetailConstPtr& detail,
                     int frame,
@@ -117,7 +137,8 @@ public:
                     ScenePayload* payload,
                     std::string* errorMessage,
                     const NodeWPtr& sourceNode = NodeWPtr(),
-                    U64 sourceHash = 0);
+                    U64 sourceHash = 0,
+                    const GeoViewerContext* context = nullptr);
 
     /**
      * @brief Serves the detail held for @p frame from now on, letting go of it. True when that
@@ -141,6 +162,12 @@ public:
      **/
     static bool getServedFrame(const std::string& identifier,
                                int* frame);
+
+    /**
+     * @brief Whether the viewer geometry layer @p identifier is stacked over a context's scene,
+     * whose other prims are only there to be seen. Any thread.
+     **/
+    static bool composesOverScene(const std::string& identifier);
 
     /**
      * @brief Brings every viewer geometry layer of @p payload to the detail it is now served from.
@@ -212,6 +239,9 @@ public:
     struct Slot;
 
 private:
+    GeoViewerLayer(const std::string& consumer,
+                   const GeoUsdConvertOptions* options);
+
     const std::string _key;
     const std::string _consumer;
     const std::string _identifier;
@@ -219,9 +249,41 @@ private:
     bool openPayload(ScenePayload* payload,
                      std::string* errorMessage);
 
+    bool hold(const GeoDetailConstPtr& detail,
+              int frame,
+              bool sequential,
+              const NodeWPtr& sourceNode,
+              U64 sourceHash,
+              const GeoViewerContext* context);
+
+    bool serveOverScene(const GeoDetailConstPtr& detail,
+                        int frame,
+                        bool sequential,
+                        ScenePayload* payload,
+                        std::string* errorMessage,
+                        const NodeWPtr& sourceNode,
+                        U64 sourceHash,
+                        const GeoViewerContext& context);
+
+    // Under _slot->mutex.
+    bool showHeld(int frame,
+                  std::shared_ptr<const GeoUsdInputScene>* inputScene,
+                  bool* changed);
+
+    std::shared_ptr<GeoViewerLayer> shownOverScene() const;
+
     const std::shared_ptr<Slot> _slot;
     mutable std::mutex _mutex;
+    // Under _mutex.
     ScenePayload _payload;
+    std::shared_ptr<GeoViewerLayer> _overScene;
+    // The layer _overScene replaced, which a stage may still compose until it syncs to the next.
+    std::shared_ptr<GeoViewerLayer> _retiredOverScene;
+    std::string _overSceneKey;
+    bool _overSceneShown = false;
+    std::vector<std::string> _deactivated;
+    // The layer deactivating _deactivated, alone in a stack.
+    ScenePayload _deactivatedPayload;
 };
 
 NATRON_NAMESPACE_EXIT

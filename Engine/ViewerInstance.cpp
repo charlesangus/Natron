@@ -83,6 +83,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/USDGeoModify.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OpenGLViewerI.h"
@@ -4324,6 +4325,29 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
+    // Inside a USDGeoModify the geometry replaces, in place, the prims of the group's Scene
+    // input it came from; without that stage, or when it fails, the geometry is shown alone.
+    GeoViewerContext context;
+    bool hasContext = false;
+    const std::shared_ptr<USDGeoModify> host = USDGeoModify::enclosing(sourceNode);
+    if (host && host->isStageShownInGeometry()) {
+        std::string contextError;
+        EffectInstance::RenderRoIRetCode contextCode;
+        try {
+            contextCode = host->evaluateViewerContext(detail, inArgs.params->time, inArgs.params->view, getSceneEvaluationContext(), &context, &contextError);
+        } catch (const std::exception&) {
+            contextCode = EffectInstance::eRenderRoIRetCodeFailed;
+        } catch (...) {
+            contextCode = EffectInstance::eRenderRoIRetCodeFailed;
+        }
+        if (contextCode == EffectInstance::eRenderRoIRetCodeAborted) {
+            *aborted = true;
+
+            return false;
+        }
+        hasContext = (contextCode == EffectInstance::eRenderRoIRetCodeOk);
+    }
+
     std::shared_ptr<GeoViewerLayer> layer;
     {
         std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
@@ -4338,7 +4362,7 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
+    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash, hasContext ? &context : nullptr);
 } // ViewerInstance::evaluateGeometryInput
 
 bool

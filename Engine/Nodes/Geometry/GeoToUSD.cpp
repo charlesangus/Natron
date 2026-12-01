@@ -296,7 +296,8 @@ struct GeoToUSD::Implementation {
      * when given, is the Scene input's payload, evaluated by a caller already reading scenes;
      * otherwise the input is evaluated here on inputContext, under a ReadScope released on
      * return. The capture loads inputContext's payloads and those on the way to the named
-     * prims. Any thread of the render cancel was built for.
+     * prims. With given, that detail is used whole instead of the Geometry input's.
+     * Any thread of the render cancel was built for.
      **/
     RenderRoIRetCode gather(GeoToUSD* node,
                             double frame,
@@ -306,7 +307,8 @@ struct GeoToUSD::Implementation {
                             const NodeSettings& settings,
                             RenderCancellation& cancel,
                             Gathered* out,
-                            std::string* errorMessage) const;
+                            std::string* errorMessage,
+                            const GeoDetailConstPtr* given = nullptr) const;
 
     // The natrongeo key: the node, its conversion options and whether it is referenced, the
     // frame when timeKeyed, and the view unless it is negative (layerView()).
@@ -1183,15 +1185,20 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
                                  const NodeSettings& settings,
                                  RenderCancellation& cancel,
                                  Gathered* out,
-                                 std::string* errorMessage) const
+                                 std::string* errorMessage,
+                                 const GeoDetailConstPtr* given) const
 {
     const GeoUsdConvertOptions& options = settings.options;
     out->frame = frame;
-    const EffectInstancePtr geometry = node->getInput(kGeoToUSDInputGeometry);
-    if (geometry && geometry->producesGeometryData()) {
-        const RenderRoIRetCode code = geometry->evaluateGeometry(EvaluateGeometryArgs(frame, view), &out->detail, errorMessage);
-        if (code != eRenderRoIRetCodeOk) {
-            return code;
+    if (given) {
+        out->detail = *given;
+    } else {
+        const EffectInstancePtr geometry = node->getInput(kGeoToUSDInputGeometry);
+        if (geometry && geometry->producesGeometryData()) {
+            const RenderRoIRetCode code = geometry->evaluateGeometry(EvaluateGeometryArgs(frame, view), &out->detail, errorMessage);
+            if (code != eRenderRoIRetCodeOk) {
+                return code;
+            }
         }
     }
     if (!out->detail) {
@@ -1200,7 +1207,7 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
     if (cancel.check()) {
         return eRenderRoIRetCodeAborted;
     }
-    if (!selectGeometry(out->detail, settings.group, settings.groupType, &out->detail, errorMessage)) {
+    if (!given && !selectGeometry(out->detail, settings.group, settings.groupType, &out->detail, errorMessage)) {
         return eRenderRoIRetCodeFailed;
     }
     if (settings.editSource) {
@@ -1560,6 +1567,55 @@ GeoToUSD::setFrameGatheredHookForTests(const std::function<void(double frame)>& 
 {
     std::lock_guard<std::mutex> lock(frameGatheredHookMutex);
     frameGatheredHookStorage = hook;
+}
+
+EffectInstance::RenderRoIRetCode
+GeoToUSD::previewEdit(const GeoDetailConstPtr& detail,
+                      double time,
+                      ViewIdx view,
+                      const ScenePayload& inputScene,
+                      const SceneEvaluationContext& inputContext,
+                      GeoUsdConvertOptions* options,
+                      std::string* optionsKey,
+                      std::vector<std::string>* deactivated,
+                      std::string* errorMessage)
+{
+    NodeSettings settings;
+    if (!_imp->readSettings(this, &settings, errorMessage)) {
+        return eRenderRoIRetCodeFailed;
+    }
+    if (!settings.editHost) {
+        *errorMessage = tr("Only a node editing in place inside its group previews its edit.").toStdString();
+
+        return eRenderRoIRetCodeFailed;
+    }
+    RenderCancellation cancel(this);
+    Gathered gathered;
+    const GeoDetailConstPtr given = detail ? detail : std::make_shared<const GeoDetail>();
+    const RenderRoIRetCode code = _imp->gather(this, time, view, &inputScene, inputContext, settings, cancel, &gathered, errorMessage, &given);
+    if (code != eRenderRoIRetCodeOk) {
+        return code;
+    }
+    *options = settings.options;
+    options->inputScene = gathered.inputScene;
+    *optionsKey = _imp->layerKey(settings, false, 0., -1);
+    deactivated->clear();
+    if (settings.deactivateRemoved && !gathered.matched.empty()) {
+        std::set<PXR_NS::SdfPath> written;
+        if (!isEmptyDetail(gathered.detail)) {
+            const GeoUsdConvert convert(gathered.detail, *options);
+            for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
+                written.insert(convert.partitionPath(i));
+            }
+        }
+        for (const PXR_NS::SdfPath& path : gathered.matched) {
+            if (written.find(path) == written.end()) {
+                deactivated->push_back(path.GetString());
+            }
+        }
+    }
+
+    return cancel.check() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeOk;
 }
 
 StatusEnum

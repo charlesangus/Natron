@@ -31,6 +31,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -91,6 +92,7 @@
 NATRON_NAMESPACE_ENTER
 
 class GeoToUSD;
+struct GeoUsdConvertOptions;
 
 /**
  * @brief A group node whose output GeoToUSD writes back the prims it read into geometry. With Edit
@@ -220,6 +222,26 @@ public:
                                GeoGroupTypeEnum groupType,
                                GeoDetailConstPtr* selected,
                                std::string* error);
+
+    /**
+     * @brief How the node, editing in place inside its host, would put @p detail over
+     * @p inputScene, its Scene input's payload, without serving or authoring anything: in
+     * *options the conversion options, with the input scene captured where the detail names
+     * prims, in *optionsKey a key telling those options apart without the input scene, and in
+     * *deactivated the prims the edit source read that the detail does not write, which the
+     * node deactivates (none when Deactivate Removed Primitives is off). @p detail is converted
+     * as given, with no Group selection, so its primitive numbers stay the caller's. Fails
+     * outside a host. The caller holds a ReadScope. Any thread.
+     **/
+    RenderRoIRetCode previewEdit(const GeoDetailConstPtr& detail,
+                                 double time,
+                                 ViewIdx view,
+                                 const ScenePayload& inputScene,
+                                 const SceneEvaluationContext& inputContext,
+                                 GeoUsdConvertOptions* options,
+                                 std::string* optionsKey,
+                                 std::vector<std::string>* deactivated,
+                                 std::string* errorMessage);
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

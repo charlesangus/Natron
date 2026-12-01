@@ -55,6 +55,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct GeoViewerContext;
+
 /**
  * @brief Edits the prims Primitives selects in the Scene input with geometry nodes. Inside, the
  * Input node (a USDToGeo) reads the prims into geometry, and the Output node (a GeoToUSD fixed to
@@ -113,6 +115,21 @@ public:
 
     // The pattern of the prims edited.
     std::string getPrimitivesPattern() const;
+
+    // The innermost USDGeoModify @p node is inside, through nested groups; null for none.
+    static std::shared_ptr<USDGeoModify> enclosing(const NodePtr& node);
+
+    /**
+     * @brief The stage a viewer shows @p detail, viewed inside, in place over: the Scene input's
+     * scene evaluated on @p context, and how the Output node would put @p detail over it, with
+     * the prims it would deactivate. Fails without a Scene input. Takes a ReadScope. Any thread.
+     **/
+    RenderRoIRetCode evaluateViewerContext(const GeoDetailConstPtr& detail,
+                                           double time,
+                                           ViewIdx view,
+                                           const SceneEvaluationContext& context,
+                                           GeoViewerContext* out,
+                                           std::string* errorMessage);
 
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;

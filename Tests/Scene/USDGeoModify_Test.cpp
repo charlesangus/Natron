@@ -51,6 +51,8 @@
 #include "Engine/Nodes/Geometry/GeoScatter.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDGeoModify.h"
@@ -276,10 +278,47 @@ protected:
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
                   node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
             << error;
+
+        return stageOfPayload(payload);
+    }
+
+    PXR_NS::UsdStageRefPtr stageOfPayload(const ScenePayload& payload)
+    {
+        std::string error;
         _leases.push_back(SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error));
         EXPECT_TRUE(_leases.back().isValid()) << error;
 
         return _leases.back().getStage();
+    }
+
+    GeoDetailConstPtr geometryOf(const NodePtr& node)
+    {
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(1., ViewIdx(0)), &detail, &error))
+            << error;
+
+        return detail;
+    }
+
+    // What a viewer shows viewing @p node inside the group: true when it found the group and the
+    // stage to show the geometry over.
+    bool viewerContextOf(const NodePtr& node,
+                         GeoDetailConstPtr* detail,
+                         GeoViewerContext* context)
+    {
+        *detail = geometryOf(node);
+        const std::shared_ptr<USDGeoModify> host = USDGeoModify::enclosing(node);
+        EXPECT_TRUE(host.get() == dynamic_cast<USDGeoModify*>(_modify->getEffectInstance().get()));
+        if (!host) {
+            return false;
+        }
+        std::string error;
+        const EffectInstance::RenderRoIRetCode code = host->evaluateViewerContext(*detail, 1., ViewIdx(0), SceneEvaluationContext(), context, &error);
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, code) << error;
+
+        return (code == EffectInstance::eRenderRoIRetCodeOk) && bool(context->options);
     }
 
     QString message(int* type) const
@@ -460,6 +499,99 @@ TEST_F(USDGeoModifyTest, APatternMatchingNothingLeavesTheSceneAndSaysSo)
     const QString text = message(&type);
     EXPECT_EQ((int)eMessageTypeWarning, type) << text.toStdString();
     EXPECT_TRUE(text.contains(QString::fromUtf8("No prims matched"))) << text.toStdString();
+}
+
+TEST_F(USDGeoModifyTest, AViewerInsideShowsTheEditInPlaceOfThePrimsItCameFrom)
+{
+    build();
+    knob<KnobBool>(_modify, kUSDGeoModifyParamUnpackToPolygons)->setValue(true);
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    knob<KnobDouble>(transform, kGeoTransformParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    GeoDetailConstPtr detail;
+    GeoViewerContext context;
+    ASSERT_TRUE(viewerContextOf(transform, &detail, &context));
+    EXPECT_TRUE(context.options->editInPlace);
+    EXPECT_EQ(eGeoUsdOtherOverlay, context.options->otherPrimitives);
+    EXPECT_TRUE(context.options->adjustTransformsForInputHierarchy);
+    EXPECT_TRUE(context.deactivated.empty());
+
+    GeoViewerLayer viewer("test");
+    ScenePayload payload;
+    std::string error;
+    ASSERT_TRUE(viewer.serveFrame(detail, 1, false, &payload, &error, NodeWPtr(), 0, &context)) << error;
+    viewer.showFrame(1);
+    EXPECT_TRUE(GeoViewerLayer::composesOverScene(viewer.getIdentifier()));
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr shown = stageOfPayload(payload);
+    ASSERT_TRUE(input && shown);
+    expectSamePoints(worldPoints(input, "/World/a"), worldPoints(shown, "/World/a"), PXR_NS::GfVec3d(1., 0., 0.));
+    expectSamePoints(worldPoints(input, "/World/b"), worldPoints(shown, "/World/b"), PXR_NS::GfVec3d(1., 0., 0.));
+    EXPECT_EQ(PXR_NS::GfVec3d(0., 0., 2.), worldTranslate(shown));
+    EXPECT_TRUE(shown->GetPrimAtPath(PXR_NS::SdfPath("/Looks/M")).IsValid());
+    std::vector<std::string> meshes;
+    for (const PXR_NS::UsdPrim& prim : shown->Traverse()) {
+        if (prim.GetTypeName() == PXR_NS::TfToken("Mesh")) {
+            meshes.push_back(prim.GetPath().GetString());
+        }
+    }
+    EXPECT_EQ((std::vector<std::string> { "/World/a", "/World/b" }), meshes);
+}
+
+TEST_F(USDGeoModifyTest, AViewerInsideShowsDeletedPrimsInactive)
+{
+    build();
+    const NodePtr remove = createInside(PLUGINID_NATRON_GEODELETE);
+    insertInside(remove);
+    knob<KnobString>(remove, kGeoDeleteParamGroup)->setValue(std::string("1"));
+    knob<KnobChoice>(remove, kGeoDeleteParamGroupType)->setValueFromID("primitives", 0);
+
+    GeoDetailConstPtr detail;
+    GeoViewerContext context;
+    ASSERT_TRUE(viewerContextOf(remove, &detail, &context));
+    EXPECT_EQ((std::vector<std::string> { "/World/b" }), context.deactivated);
+
+    GeoViewerLayer viewer("test");
+    ScenePayload payload;
+    std::string error;
+    ASSERT_TRUE(viewer.serveFrame(detail, 1, false, &payload, &error, NodeWPtr(), 0, &context)) << error;
+    const PXR_NS::UsdStageRefPtr shown = stageOfPayload(payload);
+    ASSERT_TRUE(shown);
+    EXPECT_TRUE(isActive(shown, "/World/a"));
+    EXPECT_FALSE(isActive(shown, "/World/b"));
+
+    knob<KnobBool>(_modify, kUSDGeoModifyParamDeactivateRemovedPrimitives)->setValue(false);
+    GeoViewerContext kept;
+    ASSERT_TRUE(viewerContextOf(remove, &detail, &kept));
+    EXPECT_TRUE(kept.deactivated.empty());
+    EXPECT_EQ(context.optionsKey, kept.optionsKey);
+}
+
+TEST_F(USDGeoModifyTest, AViewerShowsTheGeometryAloneWithoutAContext)
+{
+    build();
+    const NodePtr input = inner(kUSDGeoModifyInputNodeName);
+    ASSERT_TRUE(input != nullptr);
+    GeoDetailConstPtr detail;
+    GeoViewerContext context;
+    ASSERT_TRUE(viewerContextOf(input, &detail, &context));
+
+    GeoViewerLayer viewer("test");
+    ScenePayload payload;
+    std::string error;
+    ASSERT_TRUE(viewer.serveFrame(detail, 1, false, &payload, &error, NodeWPtr(), 0, &context)) << error;
+    const std::string overScene = viewer.getIdentifier();
+    EXPECT_TRUE(GeoViewerLayer::composesOverScene(overScene));
+
+    ASSERT_TRUE(viewer.serveFrame(detail, 1, false, &payload, &error)) << error;
+    EXPECT_NE(overScene, viewer.getIdentifier());
+    EXPECT_FALSE(GeoViewerLayer::composesOverScene(viewer.getIdentifier()));
+    EXPECT_EQ(std::vector<std::string> { viewer.getIdentifier() }, GeoViewerLayer::findLayers(payload));
+    EXPECT_TRUE(viewer.showFrame(1));
+
+    EXPECT_TRUE(USDGeoModify::enclosing(_reader) == nullptr);
 }
 
 TEST_F(USDGeoModifyTest, TheNodeIsCreatedFromASelectionThroughItsPrimitivesKnob)

@@ -36,8 +36,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -187,6 +189,20 @@ USDGeoModify::initializeKnobs()
     showStage->setEvaluateOnChange(false);
     page->addKnob(showStage);
     _showStageInGeometry = showStage;
+    // Evaluating on change would only render the viewers downstream of the group, not those
+    // viewing a node inside it.
+    const KnobSignalSlotHandlerPtr handler = showStage->getSignalSlotHandler();
+    if (handler) {
+        const KnobBoolWPtr weakShowStage = showStage;
+        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, handler.get(), [weakShowStage](ViewSpec, int, int) {
+            const KnobBoolPtr knob = weakShowStage.lock();
+            KnobHolder* holder = knob ? knob->getHolder() : nullptr;
+            AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+            if (app) {
+                app->renderAllViewers(true);
+            }
+        });
+    }
 } // USDGeoModify::initializeKnobs
 
 void
@@ -326,6 +342,59 @@ std::string
 USDGeoModify::getPrimitivesPattern() const
 {
     return _primitives.getExpression();
+}
+
+std::shared_ptr<USDGeoModify>
+USDGeoModify::enclosing(const NodePtr& node)
+{
+    NodeCollectionPtr collection = node ? node->getGroup() : NodeCollectionPtr();
+    while (collection) {
+        const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(collection);
+        if (!group) {
+            break;
+        }
+        const std::shared_ptr<USDGeoModify> modify = std::dynamic_pointer_cast<USDGeoModify>(group);
+        if (modify) {
+            return modify;
+        }
+        const NodePtr groupNode = group->getNode();
+        collection = groupNode ? groupNode->getGroup() : NodeCollectionPtr();
+    }
+
+    return std::shared_ptr<USDGeoModify>();
+}
+
+EffectInstance::RenderRoIRetCode
+USDGeoModify::evaluateViewerContext(const GeoDetailConstPtr& detail,
+                                    double time,
+                                    ViewIdx view,
+                                    const SceneEvaluationContext& context,
+                                    GeoViewerContext* out,
+                                    std::string* errorMessage)
+{
+    const NodePtr sceneNode = getSceneInputNode();
+    const EffectInstancePtr scene = sceneNode ? sceneNode->getEffectInstance() : EffectInstancePtr();
+    const NodePtr outputNode = getInnerNode(kUSDGeoModifyOutputNodeName);
+    const EffectInstancePtr outputEffect = outputNode ? outputNode->getEffectInstance() : EffectInstancePtr();
+    GeoToUSD* output = dynamic_cast<GeoToUSD*>(outputEffect.get());
+    if (!scene || !scene->producesSceneData() || !output) {
+        *errorMessage = tr("Nothing is connected to the Scene input.").toStdString();
+
+        return eRenderRoIRetCodeFailed;
+    }
+
+    SceneWriteBarrier::ReadScope read;
+    RenderRoIRetCode code = scene->evaluateScene(EvaluateSceneArgs(time, view, context), &out->scene, errorMessage);
+    if (code != eRenderRoIRetCodeOk) {
+        return code;
+    }
+    const std::shared_ptr<GeoUsdConvertOptions> options = std::make_shared<GeoUsdConvertOptions>();
+    code = output->previewEdit(detail, time, view, out->scene, context, options.get(), &out->optionsKey, &out->deactivated, errorMessage);
+    if (code == eRenderRoIRetCodeOk) {
+        out->options = options;
+    }
+
+    return code;
 }
 
 NATRON_NAMESPACE_EXIT

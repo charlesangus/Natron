@@ -51,3 +51,11 @@ Four tests depend on timing or on stray background work, and fail on loaded CI r
 - Full build and ctest green.
 - Each task's repeat command passes under load.
 - Two consecutive PR CI runs of this branch with no retries.
+
+## Decisions
+
+- 2026-12-01 (PM) — Review round 1 on PR #455: 4 major and 3 nit findings, all addressed in ad5d0c332f.
+  - The stop-window tests now drive the race from the stopper's side.
+  - `quitThread` swaps the queue and reads the state in one locked section.
+  - Added a learned-pass-time check, a stop latency of -1 when nothing was measured, one settle deadline, and the `ForTesting` rename.
+  - **Declined:** the fixer's change to `RenderEngine::abortRenderingInternal` for non-viewers. It dropped renders queued behind a failed or aborted render on the same writer, which is a product behaviour change outside this milestone. The narrower race there (abort reads Idle while the thread takes a queued task) is filed in the inbox.

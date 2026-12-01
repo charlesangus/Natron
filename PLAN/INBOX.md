@@ -81,3 +81,9 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 M696 serialises every `UsdImagingGLEngine` construction and destruction under one process-wide lock (`EngineLifecycle`), because USD's per-engine tracker and HfPluginRegistry's reference counts are unlocked. A Cycles or MoonRay delegate's destructor, which ends its session, runs under that lock. So the 3D viewer's engine build (`SceneViewport` `ensureEngine` on its render thread) can wait behind another thread's Cycles teardown, and the GUI paint waits on that render thread.
 
 New milestone, E14: build the viewport engine without blocking paint. Do the build asynchronously, keep showing the last frame (or an empty viewport) until the engine is ready, and have paint never wait on a thread that may hold or wait for the lifecycle lock. Add a test that holds the lifecycle lock from another thread and checks that the viewer still paints within a frame budget. Depends on M696.
+
+### 2026-12-01T19:00:00Z — change-request — Non-viewer abort can miss a task being taken
+- refs: M697
+- from: bosley-executor-2 (M697 - Render Test Determinism review round 1; the fix was declined as out of scope)
+
+`RenderEngine::abortRenderingInternal` (`Engine/OutputSchedulerThread.cpp` ~3091) calls `scheduler->isWorking()` and then `abortThreadedTask()`. If the scheduler thread takes a queued task between those two calls, the abort sees Idle and that task renders unaborted. Closing the gap with `dropPendingTasks(&working)` would also drop the renders queued behind a failed or aborted render on the same writer. Decide which behaviour is intended for writers (render queue, failure path), then fix it atomically with a test. `GenericSchedulerThread::dropPendingTasks(bool* working)` and the stop-window test hooks from M697 make this testable. Small, E14.

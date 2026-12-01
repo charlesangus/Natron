@@ -608,7 +608,6 @@ USDTexturePaintThroughView::render(const RenderActionArgs& args)
 
         return eStatusFailed;
     }
-    // An unconnected input reveals nothing.
     if (getInput(kUSDTexturePaintThroughViewInputImage) && !window.isNull()) {
         RectD region;
         if (!inputRegion(args.time, args.view, &region, &error)) {

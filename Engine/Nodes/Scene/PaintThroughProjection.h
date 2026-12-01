@@ -67,6 +67,7 @@ public:
 
 private:
     PXR_NS::GfMatrix4d _worldToProjector;
+    PXR_NS::GfMatrix4d _worldToView;
     bool _resolved = false;
 };
 

@@ -309,8 +309,18 @@ public:
      **/
     void requestDirectPaint(const RotoLayerPtr& session, double time, ViewIdx view, bool final);
 
+    /**
+     * @brief Has the baker settle the strokes of session, a Direct session that closed, then drop
+     * the paint-through inputs every one of its texel sets read, which a later stroke or replay
+     * reads again. Main thread.
+     **/
+    void releaseDirectPaintThrough(const RotoLayerPtr& session, double time, ViewIdx view);
+
     // Drops the page journal of every Direct session, so that what an undo takes off is replayed.
     void clearDirectJournalsForTesting();
+
+    // The paint-through inputs the texel sets of session hold, read for its strokes.
+    std::size_t getDirectPaintThroughPlateCountForTesting(const RotoLayerPtr& session) const WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether an edit of the strokes has the baker bring the Direct sessions' texels up to
@@ -781,6 +791,9 @@ public:
      **/
     int getActivePaintThroughInput() const WARN_UNUSED_RETURN;
 
+    // The Prim Pattern knob's expression, which picks the meshes paint lands on.
+    std::string getPrimPatternExpression() const WARN_UNUSED_RETURN;
+
     // The Screen placement of input inputNb at time; the default placement for an input out of range.
     PaintThrough::Placement getPaintThroughPlacement(int inputNb, double time) const WARN_UNUSED_RETURN;
 
@@ -791,18 +804,21 @@ public:
     void setPaintThroughPlacement(int inputNb, const PaintThrough::Placement& placement, double time);
 
     /**
-     * @brief Creates the view renderPaintThroughPreview() renders input inputNb with, unless it
-     * exists, and connects it to the Scene and to that input, so that the renders can then run on
-     * any thread. Main thread. False when inputNb is not a Bg input or the view could not be created.
+     * @brief Sets up the view renderPaintThroughPreview() renders input inputNb with: creates it
+     * unless it exists, gives it camera, the Prim Pattern and input inputNb's paint-through knobs
+     * at time, and connects it to the Scene and to that input. Main thread. False when inputNb is
+     * not a Bg input or the view could not be created.
      **/
-    bool ensurePaintThroughPreviewNode(int inputNb);
+    bool configurePaintThroughPreview(int inputNb,
+                                      const SceneRaster::ExplicitCamera& camera,
+                                      double time);
 
     /**
-     * @brief Renders input inputNb as Screen mode places it (or Camera mode projects it) through
-     * camera, over the paint space of camera's aspect, resampled to w by h pixels: 4 floats per
-     * pixel, row-major and bottom-up. Uses a view of its own, so no session is touched. The first
-     * call creates that view and so runs on the main thread. False when the input is not
-     * connected, w or h is not positive, the render failed or abortInfo aborted it.
+     * @brief Renders the view configurePaintThroughPreview() last set up for input inputNb at
+     * time, over the paint space of camera's aspect, resampled to w by h pixels: 4 floats per
+     * pixel, row-major and bottom-up. Changes no knob or connection, so it runs on any thread.
+     * False when the view was never set up, it has no image input, w or h is not positive, the
+     * render failed or abortInfo aborted it.
      **/
     bool renderPaintThroughPreview(int inputNb,
                                    const SceneRaster::ExplicitCamera& camera,
@@ -1033,8 +1049,9 @@ private:
      * and published. Elsewhere the published texels are read: as they are while the session is
      * painted or while the baker catches up with an edit in an interactive render; other renders
      * wait a little for the baker, then paint the strokes apart, one render for all those waiting.
-     * Any thread but the main one. False with *error set when they cannot be painted, false with
-     * *error empty once cancelled.
+     * Any thread but the main one. *warnings, unless null, gets the paint-through warnings of the
+     * texels read. False with *error set when they cannot be painted, false with *error empty
+     * once cancelled.
      **/
     bool layDirectPaint(const RotoLayerPtr& session,
                         const std::vector<RotoLayerPtr>* only,
@@ -1044,7 +1061,8 @@ private:
                         const RectI& window,
                         std::vector<float>* rgba,
                         const std::function<bool()>& cancelled,
-                        std::string* error) WARN_UNUSED_RETURN;
+                        std::string* error,
+                        std::vector<std::string>* warnings = nullptr) WARN_UNUSED_RETURN;
 
     // The session's strokes in render order with their content hashes, and the hash of them all.
     U64 getDirectStrokes(const RotoLayerPtr& session,
@@ -1094,13 +1112,16 @@ private:
     /**
      * @brief For a Reveal or Clone stroke of item whose Source is a paint-through input, the
      * sampler it reads, built at the frame its Time Offset gives and kept on direct, and the
-     * transform it reads it through. Under direct's mutex. False with *error set when the input
-     * cannot be read, false with *error empty once cancelled.
+     * transform it reads it through. Under direct's mutex. *warning names the camera path when the
+     * input projects through a camera that does not resolve, which leaves the stroke reading
+     * nothing, and is emptied otherwise. False with *error set when the input cannot be read,
+     * false with *error empty once cancelled.
      **/
     bool setDirectPaintThrough(USDTexturePaintDirect& direct,
                                const RotoDrawableItem& item,
                                const std::function<bool()>& cancelled,
                                TexelSplat::Stroke* stroke,
+                               std::string* warning,
                                std::string* error);
 
     // Has catchUpDirectPaint() run on the main thread, once for any number of calls before it. Any thread.
@@ -1115,6 +1136,8 @@ private:
 
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
+    // Drops the paint-through inputs and samplers of every texel set of session. The baker.
+    void dropDirectPaintThrough(const RotoLayerPtr& session);
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
     void landDirectPaint(bool final);
 
@@ -1232,6 +1255,8 @@ private:
     int _directView = 0;
     bool _directDirty = false;
     bool _directFinal = false;
+    // The closed session whose paint-through inputs the next paint drops once it settles.
+    RotoLayerWPtr _directRelease;
     bool _directQueued = false;
     bool _directLandQueued = false;
     std::chrono::steady_clock::time_point _directLanded;

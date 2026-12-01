@@ -349,6 +349,8 @@ USDTexturePaintInteract::closeSession(double time)
     }
     // Direct strokes are already in the texels, so closing leaves nothing to project.
     if (USDTexturePaint::getSessionPaintModel(session) == USDTexturePaint::ePaintModelDirect) {
+        _node->releaseDirectPaintThrough(session, time, ViewIdx(0));
+
         return false;
     }
 

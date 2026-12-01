@@ -1369,8 +1369,16 @@ USDTexturePaint::paintThroughPreviewNode(int inputNb)
     return viewNode;
 }
 
+std::string
+USDTexturePaint::getPrimPatternExpression() const
+{
+    return _primPattern.getExpression();
+}
+
 bool
-USDTexturePaint::ensurePaintThroughPreviewNode(int inputNb)
+USDTexturePaint::configurePaintThroughPreview(int inputNb,
+                                              const SceneRaster::ExplicitCamera& camera,
+                                              double time)
 {
     if ((inputNb < kFirstPaintThroughInput) || (inputNb >= kFirstPaintThroughInput + kPaintThroughInputCount)) {
         return false;
@@ -1380,7 +1388,19 @@ USDTexturePaint::ensurePaintThroughPreviewNode(int inputNb)
     if (!viewNode) {
         return false;
     }
-    // Wired here too, so that a render on another thread finds its inputs as they are and rewires nothing.
+    USDTexturePaintThroughView* view = dynamic_cast<USDTexturePaintThroughView*>(viewNode->getEffectInstance().get());
+    if (!view) {
+        return false;
+    }
+    const PaintThrough::Knobs through = getPaintThroughKnobs(inputNb);
+    view->beginChanges();
+    view->setCamera(camera);
+    view->setPrimPattern(_primPattern.getExpression());
+    view->setMode(through.getMode());
+    view->setCameraPath(through.camera.getPath());
+    view->setFitMode(through.getFitMode());
+    view->setPlacement(through.getPlacement(time));
+    view->endChanges();
     const NodePtr scene = getNode()->getInput(0);
     if (viewNode->getInput(kUSDTexturePaintThroughViewInputScene) != scene) {
         viewNode->disconnectInput(kUSDTexturePaintThroughViewInputScene);
@@ -1408,40 +1428,19 @@ USDTexturePaint::renderPaintThroughPreview(int inputNb,
                                            const AbortableRenderInfoPtr& abortInfo,
                                            std::vector<float>* rgba)
 {
-    const NodePtr image = ((inputNb >= kFirstPaintThroughInput) && (inputNb < kFirstPaintThroughInput + kPaintThroughInputCount)) ? getNode()->getInput(inputNb) : NodePtr();
-    AppInstancePtr app = getApp();
-
-    if (!image || !app || (w <= 0) || (h <= 0) || (abortInfo && abortInfo->isAborted())) {
+    if ((w <= 0) || (h <= 0) || (abortInfo && abortInfo->isAborted())) {
         return false;
     }
-    const NodePtr viewNode = paintThroughPreviewNode(inputNb);
-    if (!viewNode) {
-        return false;
-    }
-    USDTexturePaintThroughView* view = dynamic_cast<USDTexturePaintThroughView*>(viewNode->getEffectInstance().get());
-    if (!view) {
-        return false;
-    }
-
-    const PaintThrough::Knobs through = getPaintThroughKnobs(inputNb);
-    view->beginChanges();
-    view->setCamera(camera);
-    view->setPrimPattern(_primPattern.getExpression());
-    view->setMode(through.getMode());
-    view->setCameraPath(through.camera.getPath());
-    view->setFitMode(through.getFitMode());
-    view->setPlacement(through.getPlacement(time));
-    view->endChanges();
-    const NodePtr scene = getNode()->getInput(0);
-    if (viewNode->getInput(kUSDTexturePaintThroughViewInputScene) != scene) {
-        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputScene);
-        if (scene) {
-            viewNode->connectInputBase(scene, kUSDTexturePaintThroughViewInputScene);
+    NodePtr viewNode;
+    {
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        std::map<int, NodePtr>::const_iterator found = _previewViews.find(inputNb);
+        if (found != _previewViews.end()) {
+            viewNode = found->second;
         }
     }
-    if (viewNode->getInput(kUSDTexturePaintThroughViewInputImage) != image) {
-        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputImage);
-        viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
+    if (!viewNode || !viewNode->getInput(kUSDTexturePaintThroughViewInputImage)) {
+        return false;
     }
 
     // The coarsest level that still has w by h pixels to resample from.
@@ -3858,6 +3857,7 @@ USDTexturePaint::render(const RenderActionArgs& args)
     std::vector<std::string> paths;
     std::string note;
     std::string error;
+    std::vector<std::string> throughWarnings;
     std::shared_ptr<void> lease;
     if (!ensureTiles(args.time, args.view, tile, planes, &paths, &note, &error, std::function<bool()>(), &lease, nullptr, direct.get())) {
         if (!error.empty()) {
@@ -3913,7 +3913,7 @@ USDTexturePaint::render(const RenderActionArgs& args)
             }
         }
         const bool paints = (layer.first.isColorLayer() && painted.isColorLayer()) || (layer.first.getLayerID() == painted.getLayerID());
-        if (direct && paints && !window.isNull() && !layDirectPaint(direct, nullptr, args.time, args.view, tile, window, &texels, cancelled, &error)) {
+        if (direct && paints && !window.isNull() && !layDirectPaint(direct, nullptr, args.time, args.view, tile, window, &texels, cancelled, &error, &throughWarnings)) {
             if (!error.empty()) {
                 setPersistentMessage(eMessageTypeError, error);
             }
@@ -3942,6 +3942,9 @@ USDTexturePaint::render(const RenderActionArgs& args)
                 }
             }
         }
+    }
+    for (const std::string& warning : throughWarnings) {
+        note += (note.empty() ? std::string() : std::string("\n")) + warning;
     }
     if (note.empty()) {
         clearPersistentMessage(false);
@@ -4107,6 +4110,8 @@ struct USDTexturePaintDirect {
         U64 hash = 0;
         // Null while live, and once taken back; a journal the budget emptied makes undoing replay.
         std::shared_ptr<DirectJournal> journal;
+        // Why the stroke's paint-through source reads nothing, if it does.
+        std::string throughWarning;
         // The stroke being painted, which lays only what it gained since; it holds the journal until settled.
         std::unique_ptr<TexelSplat::LiveStroke> live;
     };
@@ -4115,6 +4120,7 @@ struct USDTexturePaintDirect {
     struct Published {
         U64 strokes = 0;
         TexelPages::Painted pages;
+        std::vector<std::string> warnings;
     };
 
     U64 key = 0;
@@ -4145,6 +4151,7 @@ struct USDTexturePaintDirect {
     // through: a stroke handed another sampler than the one it was laid with is laid again.
     std::map<std::pair<U64, double>, std::shared_ptr<const PaintThrough::Plate>> plates;
     std::map<U64, std::shared_ptr<const TexelSplat::ThroughSampler>> throughSamplers;
+    std::map<U64, std::string> throughWarnings;
 
     std::mutex publishMutex;
     std::condition_variable publishedChanged;
@@ -4453,8 +4460,10 @@ USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
                                        const RotoDrawableItem& item,
                                        const std::function<bool()>& cancelled,
                                        TexelSplat::Stroke* stroke,
+                                       std::string* warning,
                                        std::string* error)
 {
+    warning->clear();
     if ((stroke->type != eRotoStrokeTypeReveal) && (stroke->type != eRotoStrokeTypeClone)) {
         return true;
     }
@@ -4500,6 +4509,10 @@ USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
     const std::map<U64, std::shared_ptr<const TexelSplat::ThroughSampler>>::const_iterator cached = direct.throughSamplers.find(key);
     if (cached != direct.throughSamplers.end()) {
         stroke->through = cached->second;
+        const std::map<U64, std::string>::const_iterator warned = direct.throughWarnings.find(key);
+        if (warned != direct.throughWarnings.end()) {
+            *warning = warned->second;
+        }
 
         return true;
     }
@@ -4527,6 +4540,7 @@ USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
         const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
         InputScene opened;
         std::string sceneError;
+        std::string unresolved;
         bool resolved = openInputScene(getInput(0), frame, direct.view, fps, &opened, &sceneError) && opened.stage;
         if (resolved) {
             std::string path = cameraPath;
@@ -4534,15 +4548,26 @@ USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
                 const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(opened.stage);
                 path = cameras.empty() ? std::string() : cameras.front().GetString();
             }
-            resolved = !path.empty() && projector.resolve(opened.stage, path, opened.time, region.width() / region.height(), fit, nullptr);
+            if (path.empty()) {
+                resolved = false;
+                unresolved = tr("The scene has no camera to project through.").toStdString();
+            } else {
+                resolved = projector.resolve(opened.stage, path, opened.time, region.width() / region.height(), fit, &unresolved);
+            }
+        } else {
+            unresolved = cameraPath.empty() ? tr("No scene to find a camera in.").toStdString() : tr("No scene to find the camera \"%1\" in.").arg(QString::fromStdString(cameraPath)).toStdString();
+            if (!sceneError.empty()) {
+                unresolved += " " + sceneError;
+            }
         }
         if (cancelled && cancelled()) {
             error->clear();
 
             return false;
         }
-        // The buffer's view warns of a camera that does not resolve; the stroke reveals nothing.
         if (!resolved) {
+            *warning = QString::fromUtf8("%1: %2").arg(QString::fromStdString(input->getLabel()), QString::fromStdString(unresolved)).toStdString();
+            direct.throughWarnings[key] = *warning;
             direct.throughSamplers[key] = emptyThroughSampler();
             stroke->through = emptyThroughSampler();
 
@@ -4793,6 +4818,11 @@ USDTexturePaint::paintDirect(USDTexturePaintDirect& direct,
     if (direct.pages) {
         published->pages = direct.pages->sharePainted();
     }
+    for (const USDTexturePaintDirect::Laid& entry : direct.laid) {
+        if (!entry.throughWarning.empty() && (std::find(published->warnings.begin(), published->warnings.end(), entry.throughWarning) == published->warnings.end())) {
+            published->warnings.push_back(entry.throughWarning);
+        }
+    }
     direct.publish(published, unlessPast);
 
     return true;
@@ -4882,7 +4912,7 @@ USDTexturePaint::reconcileDirectPaint(USDTexturePaintDirect& direct,
         USDTexturePaintDirect::Laid& entry = direct.laid.back();
         TexelSplat::Stroke stroke;
         if (directStrokeOf(*items[i], direct.time, channels, &stroke)) {
-            if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, error)) {
+            if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
                 return false;
             }
             context.base = (stroke.type == eRotoStrokeTypeEraser) ? direct.below.get() : direct.base.get();
@@ -4927,6 +4957,7 @@ USDTexturePaint::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 return false;
             }
             entry.live.reset(new TexelSplat::LiveStroke);
+            entry.throughWarning.clear();
         }
         entry.hash = hashes[i];
         if (!keepLive || (i + 1 < items.size())) {
@@ -4949,7 +4980,8 @@ USDTexturePaint::layDirectPaint(const RotoLayerPtr& session,
                                 const RectI& window,
                                 std::vector<float>* rgba,
                                 const std::function<bool()>& cancelled,
-                                std::string* error)
+                                std::string* error,
+                                std::vector<std::string>* warnings)
 {
     if (!session) {
         return true;
@@ -5013,6 +5045,13 @@ USDTexturePaint::layDirectPaint(const RotoLayerPtr& session,
                     published = alone.getPublished();
                     direct->publish(published, &generation);
                 }
+            }
+        }
+    }
+    if (warnings && published) {
+        for (const std::string& warning : published->warnings) {
+            if (std::find(warnings->begin(), warnings->end(), warning) == warnings->end()) {
+                warnings->push_back(warning);
             }
         }
     }
@@ -5101,6 +5140,18 @@ USDTexturePaint::requestDirectPaint(const RotoLayerPtr& session,
 }
 
 void
+USDTexturePaint::releaseDirectPaintThrough(const RotoLayerPtr& session,
+                                           double time,
+                                           ViewIdx view)
+{
+    if (!session || (getSessionPaintModel(session) != ePaintModelDirect)) {
+        return;
+    }
+    _directRelease = session;
+    requestDirectPaint(session, time, view, true);
+}
+
+void
 USDTexturePaint::enqueueDirectPaint()
 {
     const RotoLayerPtr session = _directSession.lock();
@@ -5108,12 +5159,19 @@ USDTexturePaint::enqueueDirectPaint()
     _directDirty = false;
     if (!session) {
         _directFinal = false;
+        _directRelease.reset();
         _directPainting = nullptr;
 
         return;
     }
     const bool final = _directFinal;
     _directFinal = false;
+    // The closed session's last stroke settles in this paint or an earlier one, so that dropping
+    // its samplers afterwards lays nothing again.
+    const RotoLayerWPtr release = final ? _directRelease : RotoLayerWPtr();
+    if (final) {
+        _directRelease.reset();
+    }
     const double time = _directTime;
     const ViewIdx view(_directView);
     const std::weak_ptr<USDTexturePaint> weak = weakSelf();
@@ -5122,7 +5180,7 @@ USDTexturePaint::enqueueDirectPaint()
     USDTexturePaintBaker::Bake bake;
     bake.label = tr("Painting");
     bake.showsProgress = false;
-    bake.work = [weak, weakSession, time, view, failure, final](USDTexturePaintBaker::Context& context) -> bool {
+    bake.work = [weak, weakSession, time, view, failure, final, release](USDTexturePaintBaker::Context& context) -> bool {
         const std::shared_ptr<USDTexturePaint> self = weak.lock();
         if (!holdForBake(self, context)) {
             return false;
@@ -5138,7 +5196,14 @@ USDTexturePaint::enqueueDirectPaint()
         const std::shared_ptr<USDTexturePaintDirect> direct = self->findDirectPaint(layer, nullptr, self->getTextureTime(time), view);
 
         // Until the stroke ends, it stays open, so that the next paint lays only the dabs it gains.
-        return self->paintDirect(*direct, layer, nullptr, !final, cancelled, nullptr, failure.get());
+        if (!self->paintDirect(*direct, layer, nullptr, !final, cancelled, nullptr, failure.get())) {
+            return false;
+        }
+        if (const RotoLayerPtr closed = release.lock()) {
+            self->dropDirectPaintThrough(closed);
+        }
+
+        return true;
     };
     bake.completion = [weak, failure, final](bool ok) {
         const std::shared_ptr<USDTexturePaint> self = weak.lock();
@@ -5146,7 +5211,7 @@ USDTexturePaint::enqueueDirectPaint()
             return;
         }
         self->_directQueued = false;
-        const bool again = self->_directDirty || self->_directFinal;
+        const bool again = self->_directDirty || self->_directFinal || !self->_directRelease.expired();
         if (!again) {
             self->_directPainting = nullptr;
         }
@@ -5198,6 +5263,44 @@ USDTexturePaint::landDirectPaint(bool final)
         self->_directLanded = std::chrono::steady_clock::now();
         self->landBake(true);
     });
+}
+
+void
+USDTexturePaint::dropDirectPaintThrough(const RotoLayerPtr& session)
+{
+    std::list<std::shared_ptr<USDTexturePaintDirect>> paints;
+    {
+        std::lock_guard<std::mutex> lock(_directMutex);
+        paints = _directPaints;
+    }
+    for (const std::shared_ptr<USDTexturePaintDirect>& direct : paints) {
+        if (direct->session != session.get()) {
+            continue;
+        }
+        std::lock_guard<std::mutex> lock(direct->mutex);
+        direct->plates.clear();
+        direct->throughSamplers.clear();
+        direct->throughWarnings.clear();
+    }
+}
+
+std::size_t
+USDTexturePaint::getDirectPaintThroughPlateCountForTesting(const RotoLayerPtr& session) const
+{
+    std::list<std::shared_ptr<USDTexturePaintDirect>> paints;
+    {
+        std::lock_guard<std::mutex> lock(_directMutex);
+        paints = _directPaints;
+    }
+    std::size_t count = 0;
+    for (const std::shared_ptr<USDTexturePaintDirect>& direct : paints) {
+        if (direct->session == session.get()) {
+            std::lock_guard<std::mutex> lock(direct->mutex);
+            count += direct->plates.size();
+        }
+    }
+
+    return count;
 }
 
 void

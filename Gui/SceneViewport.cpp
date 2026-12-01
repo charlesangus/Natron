@@ -10123,6 +10123,7 @@ struct SceneViewport::Implementation {
         PaintThrough::Placement placement;
         int fitMode = 0;
         std::string cameraPath;
+        std::string primPattern;
         U64 imageMarks = 0;
         U64 sceneMarks = 0;
     };
@@ -10148,7 +10149,7 @@ struct SceneViewport::Implementation {
             && (a.placement.scale[1] == b.placement.scale[1]);
 
         return (a.input == b.input) && sameThroughCamera(a, b) && (a.time == b.time) && samePlacement && (a.fitMode == b.fitMode) && (a.cameraPath == b.cameraPath)
-            && (a.imageMarks == b.imageMarks) && (a.sceneMarks == b.sceneMarks);
+            && (a.primPattern == b.primPattern) && (a.imageMarks == b.imageMarks) && (a.sceneMarks == b.sceneMarks);
     }
     static SceneRaster::ExplicitCamera explicitCamera(const SceneViewportRenderer::CameraPose& pose)
     {
@@ -10185,6 +10186,7 @@ struct SceneViewport::Implementation {
         request->placement = knobs.getPlacement(frame);
         request->fitMode = (int)knobs.getFitMode();
         request->cameraPath = (request->mode == PaintThrough::eModeCamera) ? knobs.camera.getPath() : std::string();
+        request->primPattern = (request->mode == PaintThrough::eModeCamera) ? effect->getPrimPatternExpression() : std::string();
         const NodePtr image = effect->getNode()->getInput(input);
         request->imageMarks = image ? image->getHashMarkCount() : 0;
         const NodePtr scene = (request->mode == PaintThrough::eModeCamera) ? effect->getNode()->getInput(0) : NodePtr();
@@ -16497,6 +16499,7 @@ SceneViewport::followPaintNode()
         previewKnobs.push_back(knobs.scale.lock());
     }
     previewKnobs.push_back(node->getKnobByName("previewOpacity"));
+    previewKnobs.push_back(node->getKnobByName(kUSDTexturePaintParamPrimPattern));
     if (const RotoPaintInteractPtr paint = effect->getPaintInteract()) {
         previewKnobs.push_back(paint->sourceTypeChoice.lock());
     }
@@ -16599,8 +16602,8 @@ SceneViewport::refreshPaintOverlays()
             if (_imp->makeThroughRequest(effect, pose, width(), height(), &request)) {
                 job.through.request = request;
                 job.renderThrough = !Implementation::sameThroughRequest(request, _imp->throughPreview.request);
-                // The view's node is created here, as only the main thread may; the render then needs none.
-                if (job.renderThrough && !effect->ensurePaintThroughPreviewNode(request.input)) {
+                // Only the main thread may create the view or set its knobs and inputs; the render then changes none.
+                if (job.renderThrough && !effect->configurePaintThroughPreview(request.input, request.camera, request.time)) {
                     job.renderThrough = false;
                 }
             } else if (_imp->throughPreview.request.input >= 0) {

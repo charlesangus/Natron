@@ -194,6 +194,24 @@ TEST(PaintThroughProjectionTest, PointBehindCameraIsRejected)
     EXPECT_FALSE(projector.toInput(behind, &u, &v));
 }
 
+TEST(PaintThroughProjectionTest, PointBehindOrthographicCameraIsRejected)
+{
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::UsdGeomCamera camera = PXR_NS::UsdGeomCamera::Define(stage, PXR_NS::SdfPath("/Ortho"));
+    camera.CreateProjectionAttr().Set(PXR_NS::UsdGeomTokens->orthographic);
+    camera.AddTranslateOp().Set(PXR_NS::GfVec3d(0., 0., 10.));
+    PaintThrough::Projector projector;
+    std::string error;
+    ASSERT_TRUE(projector.resolve(stage, "/Ortho", PXR_NS::UsdTimeCode(1.), 1., PaintThrough::eFitModeFill, &error)) << error;
+    const double front[3] = { 0., 0., 0. };
+    double u = -1., v = -1.;
+    ASSERT_TRUE(projector.toInput(front, &u, &v));
+    EXPECT_NEAR(0.5, u, 1e-5);
+    EXPECT_NEAR(0.5, v, 1e-5);
+    const double behind[3] = { 0., 0., 20. };
+    EXPECT_FALSE(projector.toInput(behind, &u, &v));
+}
+
 TEST(PaintThroughProjectionTest, PointOutsideInputIsRejected)
 {
     const PXR_NS::UsdStageRefPtr stage = openProjectorStage();

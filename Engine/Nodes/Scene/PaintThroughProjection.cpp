@@ -54,6 +54,14 @@ Projector::resolve(const PXR_NS::UsdStageRefPtr& stage,
         }
         return false;
     }
+    PXR_NS::GfFrustum frustum;
+    if (!HydraRender::cameraFrustum(stage, cameraPath, time, inputAspect, hydraFit, &frustum, &message)) {
+        if (error) {
+            *error = "Camera \"" + path + "\": " + message;
+        }
+        return false;
+    }
+    _worldToView = frustum.ComputeViewMatrix();
     _resolved = true;
 
     return true;
@@ -68,7 +76,10 @@ Projector::toInput(const double worldPoint[3],
         return false;
     }
     const PXR_NS::GfVec4d p = PXR_NS::GfVec4d(worldPoint[0], worldPoint[1], worldPoint[2], 1.) * _worldToProjector;
-    if (!(p[3] > 0.)) {
+    // An orthographic projector keeps w at 1 everywhere, so only the view-space depth tells
+    // what lies behind it; the camera looks down its -z.
+    const PXR_NS::GfVec4d view = PXR_NS::GfVec4d(worldPoint[0], worldPoint[1], worldPoint[2], 1.) * _worldToView;
+    if (!(p[3] > 0.) || !(view[2] < 0.)) {
         return false;
     }
     const double x = p[0] / p[3];

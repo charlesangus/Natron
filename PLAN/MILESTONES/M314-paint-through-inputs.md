@@ -35,7 +35,7 @@ Acceptance sketch:
 
 ## Phase 314.1: Core and node surface
 
-- [ ] M314.P1.T1 — Add USD-free paint-through types, knob builder and placement maths
+- [x] M314.P1.T1 — Add USD-free paint-through types, knob builder and placement maths
   - files: `Engine/Nodes/Scene/PaintThrough.{h,cpp}`, `Tests/Scene/PaintThrough_Test.cpp`
   - approach: `namespace PaintThrough`: `ModeEnum`, `Placement {translate, rotateDegrees, scale[2]}`, and `Knobs` (weak knobs of one input). `createKnobs(holder, page, inputLabel)` builds the group and knobs, with the camera menu wired as in `USDProject3D.h:45-54`. `placementToPaintSpace(placement, inputAspect, sessionAspect)` returns a row-major 3x3 paint-space matrix. The input is fitted to the view height and centred, then scaled, rotated about its centre and translated in view heights, so the result does not depend on viewer size. It uses `USDTexturePaintView::paintSpaceBounds`. Tooltips do not mention other applications.
   - verify: gtest `PaintThroughTest.*`. Identity placement maps the input centre to the paint-space centre. Rotating 90° and scaling by 2 move known corners where expected. Results agree across aspects 1, 16/9 and 9/16.

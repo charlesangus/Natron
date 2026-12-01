@@ -167,6 +167,17 @@ bool getLiveTextureSource(const EffectInstance& consumer,
                           std::string* udimError = nullptr);
 
 /**
+ * @brief The live texture of layer of the image sourceEffect renders itself, read as
+ * getLiveTextureSource() reads the node connected to an input, for consumer: its frame range,
+ * time variation, content hash and UDIM tiles. False when sourceEffect has no node.
+ **/
+bool getOwnLiveTextureSource(const EffectInstance& sourceEffect,
+                             const EffectInstance& consumer,
+                             const std::string& layer,
+                             LiveTextureSource* source,
+                             std::string* udimError = nullptr);
+
+/**
  * @brief Why source, from getLiveTextureSource(), shows kLiveTextureMissingColour at time, or empty
  * when nothing says it does. A deleted source is known from the source alone, so its consumer warns
  * however its texture was last rendered, even when no render has failed since the store was emptied.

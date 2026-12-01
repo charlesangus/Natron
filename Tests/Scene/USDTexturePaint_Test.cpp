@@ -1251,6 +1251,14 @@ TEST_F(USDTexturePaintTest, EveryCoveredTileIsDeclaredAndServedThroughUdimTile)
         ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerMaterialInputPaint, "rgba", &source, &udimError));
         EXPECT_TRUE(udimError.empty()) << udimError;
         EXPECT_EQ(std::vector<int>({ 1001, 1002 }), source.tiles);
+
+        LiveTextureSource own;
+        std::string ownError;
+        ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *material->getEffectInstance(), "rgba", &own, &ownError));
+        EXPECT_TRUE(ownError.empty()) << ownError;
+        EXPECT_EQ(std::vector<int>({ 1001, 1002 }), own.tiles);
+        EXPECT_TRUE(own.isUdim());
+        EXPECT_NE(std::string::npos, own.getUri(1.).find("<UDIM>"));
     }
 }
 

@@ -2570,6 +2570,51 @@ forgetDeletedTextureSourceIfConnected(const EffectInstance& consumer,
 }
 
 bool
+getOwnLiveTextureSource(const EffectInstance& sourceEffect,
+                        const EffectInstance& consumer,
+                        const std::string& layer,
+                        LiveTextureSource* source,
+                        std::string* udimError)
+{
+    const double time = consumer.getCurrentTime();
+    source->tiles.clear();
+    source->frameTiles.reset();
+    source->missingTilesWarning.clear();
+    if (udimError) {
+        udimError->clear();
+    }
+    // A disabled node renders as its preferred input, so the texture shows what the render would.
+    const NodePtr node = resolveDisabledNode(sourceEffect.getNode(), time);
+    const EffectInstancePtr input = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!input) {
+        return false;
+    }
+    source->node = node;
+    source->consumer = consumer.getNode();
+    source->nodeName = node->getFullyQualifiedName();
+    source->layer = layer;
+    source->contentHash = input->getHash();
+    source->varying = input->isFrameVaryingOrAnimated_Recursive();
+    const AppInstancePtr app = consumer.getApp();
+    if (app && app->getProject()) {
+        app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
+    }
+    if (udimError) {
+        if (source->varying) {
+            const DeclaredTiles declared = readDeclaredTilesOverFrames(input, source->nodeName, source->contentHash, source->firstFrame, source->lastFrame);
+            source->tiles = declared.tiles;
+            source->frameTiles = declared.frameTiles;
+            source->missingTilesWarning = declared.missingTilesWarning;
+            *udimError = declared.error;
+        } else {
+            readDeclaredTiles(input, source->getSourceFrame(time), &source->tiles, udimError);
+        }
+    }
+
+    return true;
+}
+
+bool
 getLiveTextureSource(const EffectInstance& consumer,
                      int inputNb,
                      const std::string& layer,
@@ -2604,35 +2649,7 @@ getLiveTextureSource(const EffectInstance& consumer,
 
         return true;
     }
-    // A disabled node renders as its preferred input, so the texture shows what the render would.
-    const NodePtr node = resolveDisabledNode(connected->getNode(), time);
-    const EffectInstancePtr input = node ? node->getEffectInstance() : EffectInstancePtr();
-    if (!input) {
-        return false;
-    }
-    source->node = node;
-    source->consumer = consumer.getNode();
-    source->nodeName = node->getFullyQualifiedName();
-    source->layer = layer;
-    source->contentHash = input->getHash();
-    source->varying = input->isFrameVaryingOrAnimated_Recursive();
-    const AppInstancePtr app = consumer.getApp();
-    if (app && app->getProject()) {
-        app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
-    }
-    if (udimError) {
-        if (source->varying) {
-            const DeclaredTiles declared = readDeclaredTilesOverFrames(input, source->nodeName, source->contentHash, source->firstFrame, source->lastFrame);
-            source->tiles = declared.tiles;
-            source->frameTiles = declared.frameTiles;
-            source->missingTilesWarning = declared.missingTilesWarning;
-            *udimError = declared.error;
-        } else {
-            readDeclaredTiles(input, source->getSourceFrame(time), &source->tiles, udimError);
-        }
-    }
-
-    return true;
+    return getOwnLiveTextureSource(*connected, consumer, layer, source, udimError);
 }
 
 std::string

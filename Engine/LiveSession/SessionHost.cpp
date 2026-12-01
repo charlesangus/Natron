@@ -108,6 +108,9 @@ struct SessionHost::Implementation {
     std::uint64_t lastChecksumSeq = std::numeric_limits<std::uint64_t>::max();
     quint32 nextUserId = 1;
     QString displayName;
+    // Names of peers that left, refused to a new join until releaseName(): a rejoin before the
+    // leaver's viewer is deleted would be sent that viewer and then lose it.
+    std::set<QString> leavingNames;
     int subscription = -1;
     // The project subscribed to, which can outlive the app's last reference while the app is
     // destroyed, and must lose the subscription then.
@@ -306,6 +309,7 @@ struct SessionHost::Implementation {
             presence.removeUser(peer->userId);
             sendToJoined(PresenceLeftMessage { peer->userId });
             Q_EMIT publicInterface->sessionMessage(QString::fromUtf8("%1 left the session.").arg(peer->name));
+            leavingNames.insert(peer->name.trimmed());
             Q_EMIT publicInterface->peerCountChanged(joinedCount());
             Q_EMIT publicInterface->peerLeft(peer->name);
         }
@@ -597,8 +601,13 @@ struct SessionHost::Implementation {
 
             return;
         }
+        if (leavingNames.count(joiningName)) {
+            drop(peer, QString::fromUtf8("'%1' is still leaving this session: join again in a moment.").arg(joiningName));
+
+            return;
+        }
         peer->userId = nextUserId++;
-        peer->name = QString::fromUtf8(hello.name.c_str());
+        peer->name = joiningName;
         peer->colour = kPeerColours[(peer->userId - 1) % (sizeof(kPeerColours) / sizeof(kPeerColours[0]))];
         peer->decoder.setMaxFrameBytes(kMaxFrameBytes);
         sendWelcome(peer);
@@ -808,6 +817,7 @@ SessionHost::start(const QString& bindAddress,
         return false;
     }
     _imp->displayName = displayName;
+    _imp->leavingNames.clear();
     _imp->seq = 0;
     _imp->lastChecksumSeq = std::numeric_limits<std::uint64_t>::max();
     _imp->rejects = 0;
@@ -873,6 +883,12 @@ SessionHost::scheduleDeletion()
     } else {
         deleteLater();
     }
+}
+
+void
+SessionHost::releaseName(const QString& name)
+{
+    _imp->leavingNames.erase(name.trimmed());
 }
 
 bool

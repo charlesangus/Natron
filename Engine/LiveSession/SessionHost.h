@@ -80,6 +80,12 @@ public:
      **/
     void scheduleDeletion();
 
+    /**
+     * @brief Lets a new peer join as name again. A joined peer's name is refused after it leaves
+     * until the slot of peerLeft() has cleaned up after it and calls this.
+     **/
+    void releaseName(const QString& name);
+
     bool isRunning() const;
     quint16 serverPort() const;
 
@@ -129,7 +135,7 @@ Q_SIGNALS:
 
     /**
      * @brief The joined peer called name left, by a bye or a lost connection. Not emitted for a
-     * join that was refused.
+     * join that was refused. The name stays refused until releaseName().
      **/
     void peerLeft(const QString& name);
 

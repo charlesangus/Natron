@@ -277,7 +277,8 @@ removePersonalViewer(const AppInstancePtr& app,
     const NodesList viewers = topLevelViewers(project);
     for (const NodePtr& viewer : viewers) {
         if (ownerOf(viewer) == owner) {
-            viewer->destroyNode(false, false);
+            // Blocking, so the deletion is recorded before the host lets the name join again.
+            viewer->destroyNode(true, false);
         }
     }
 }

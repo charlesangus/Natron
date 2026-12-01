@@ -4,8 +4,8 @@ Tests/gui/live_peers.py):
 - The host's own Viewer1 is claimed (owner "host") and stays its active tab.
 - Alice's join creates Viewer_alice right of Viewer1: it is current on her side, the host keeps
   Viewer1 active, and the host has a Viewer_alice tab. Screenshots of both windows are saved.
+- Right after joining alice has nothing to undo, and Ctrl+Z does not remove Viewer_alice.
 - Alice picks R in her viewer's channel menu: the host's Viewer_alice shows R, Viewer1 does not.
-- Ctrl+Z on alice's side does not remove Viewer_alice.
 - Alice follows the host and her pane shows Viewer1.
 - Alice leaves: the host's Viewer_alice node and tab are gone. She rejoins: there is exactly one
   Viewer_alice and it is current on her side.
@@ -122,9 +122,11 @@ try:
             graph = lp.graph_view()
             if graph is None:
                 return "no node graph"
+            offered = lp.undo_text()
+            if offered:
+                return "Undo offers %r right after joining" % offered
             graph.setFocus()
             lp.send_key(graph, Qt.Key_Z, Qt.ControlModifier)
-            yield ("sleep", lp.SETTLE_MS)
             return "ok"
         if verb == "follow":
             item = follow_item(words[1])
@@ -241,6 +243,12 @@ try:
         answer = yield from lp.client_do("shot m561_client_after_join.png")
         check(answer == "ok", "alice's window screenshot: %s" % answer)
 
+        gt.section("undo")
+        answer = yield from lp.client_do("undo")
+        check(answer == "ok", "alice has nothing to undo after joining, and presses Ctrl+Z: %s" % answer)
+        answer = yield from lp.client_do("viewers")
+        check(PERSONAL in answer.split(","), "alice still has %s after Ctrl+Z (%s)" % (PERSONAL, answer))
+
         gt.section("channels")
         before = param("Viewer1", "displayChannels")
         answer = yield from lp.client_do("channels")
@@ -250,12 +258,7 @@ try:
         check(ok, "the host's %s shows R (%r)" % (PERSONAL, param(PERSONAL, "displayChannels")))
         check(param("Viewer1", "displayChannels") == before,
               "Viewer1's channels are unchanged (%r, was %r)" % (param("Viewer1", "displayChannels"), before))
-
-        gt.section("undo")
-        answer = yield from lp.client_do("undo")
-        check(answer == "ok", "alice presses Ctrl+Z: %s" % answer)
-        answer = yield from lp.client_do("viewers")
-        check(PERSONAL in answer.split(","), "alice still has %s after Ctrl+Z (%s)" % (PERSONAL, answer))
+        # Alice's edits reach the host in order, so a deletion from her Ctrl+Z would have come first.
         check(app.getNode(PERSONAL) is not None, "the host still has %s after alice's Ctrl+Z" % PERSONAL)
 
         gt.section("follow")

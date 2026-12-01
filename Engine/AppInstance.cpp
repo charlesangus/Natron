@@ -339,8 +339,6 @@ public:
     QString sessionDisplayName;
     NodeWPtr personalViewer;
 
-    // Forgets the session's display name and personal viewer, telling the app's listeners unless
-    // quiet.
     void forgetPersonalViewer(bool quiet);
 
     void onClientLeft(SessionClient* client, const QString& reason);
@@ -2978,8 +2976,16 @@ AppInstance::hostLiveSession(const QString& bindAddress,
 
         return false;
     }
+    const QString hostName = displayName.trimmed();
+    if (hostName.isEmpty()) {
+        if (error) {
+            *error = tr("The Display Name is empty: host with a Display Name.");
+        }
+
+        return false;
+    }
     SessionHost* host = new SessionHost(shared_from_this());
-    if (!host->start(bindAddress, port, displayName, error)) {
+    if (!host->start(bindAddress, port, hostName, error)) {
         delete host;
 
         return false;
@@ -2991,16 +2997,18 @@ AppInstance::hostLiveSession(const QString& bindAddress,
     // when the deletion would be taken for that peer's.
     QPointer<SessionHost> hostGuard(host);
     QObject::connect(host, &SessionHost::peerLeft, this, [this, hostGuard](const QString& name) {
-        if (!hostGuard || (_imp->sessionHost != hostGuard) || (name.trimmed() == _imp->sessionDisplayName.trimmed())) {
+        if (!hostGuard) {
             return;
         }
-        LiveSession::removePersonalViewer(shared_from_this(), name);
-        Q_EMIT liveSessionPersonalViewerChanged(); }, Qt::QueuedConnection);
+        if ((_imp->sessionHost == hostGuard) && (name.trimmed() != _imp->sessionDisplayName)) {
+            LiveSession::removePersonalViewer(shared_from_this(), name);
+        }
+        hostGuard->releaseName(name); }, Qt::QueuedConnection);
     QObject::connect(host, &SessionHost::sessionMessage, this, &AppInstance::liveSessionMessage);
     QObject::connect(host, &SessionHost::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
     forwardPresence(host->presence());
     _imp->_currentProject->setLiveSessionRole(Project::LiveSessionRole::eHost, QString());
-    _imp->sessionDisplayName = displayName;
+    _imp->sessionDisplayName = hostName;
     Q_EMIT liveSessionChanged();
     ensureLiveSessionPersonalViewer(true);
 

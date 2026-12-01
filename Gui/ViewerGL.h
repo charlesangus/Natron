@@ -37,6 +37,7 @@
 
 #include <QSize>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <QOpenGLWidget>
 
@@ -132,6 +133,8 @@ public:
      *@returns Returns the current zoom factor that is applied to the display.
      **/
     double getZoomFactor() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    void stepZoomPresets(int steps, const QPointF& pivot);
 
     /**
      * @brief Returns the rectangle of the image displayed by the viewer
@@ -346,6 +349,38 @@ public:
     void getProjection(double *zoomLeft, double *zoomBottom, double *zoomFactor, double *zoomAspectRatio) const;
 
     void setProjection(double zoomLeft, double zoomBottom, double zoomFactor, double zoomAspectRatio);
+
+    /**
+     * @brief Frames the colour space inset's cloud and pins when the pointer is over it; returns
+     * whether it was.
+     **/
+    bool frameColorSpaceViewUnderPointer();
+
+    /**
+     * @brief Whether keys belong to the colour space inset: the pointer is over it or a drag that
+     * started in it is running.
+     **/
+    bool isColorSpaceInsetUnderPointer() const;
+
+    /**
+     * @brief A read-only summary of the colour space inset for scripts (see ColorSpaceView::state()),
+     * empty while no inset is drawn.
+     **/
+    Q_INVOKABLE QVariantMap colorSpaceViewState() const;
+
+    /**
+     * @brief Where working-space colour (r, g, b) sits in the colour space view (see
+     * ColorSpaceView::probe()), empty while no inset is drawn.
+     **/
+    Q_INVOKABLE QVariantMap colorSpaceViewProbe(double r,
+                                                double g,
+                                                double b) const;
+
+    /**
+     * @brief The 2D pan and zoom as getProjection() gives them: left, bottom, factor and aspect
+     * ratio, for scripts.
+     **/
+    Q_INVOKABLE QVariantList viewProjection() const;
 
     // Shows or hides the RoI the viewer node's knobs enable; rendering follows the knobs.
     void setUserRoIEnabled(bool b);
@@ -583,6 +618,17 @@ private:
     virtual bool event(QEvent* e) OVERRIDE FINAL;
 
     /**
+     * @brief Points the colour space inset at the first ColorWarp, in overlay order, whose Show 3D
+     * View is on, and places it in that node's corner; hides it when there is none.
+     **/
+    void refreshColorSpaceInset();
+
+    /**
+     * @brief Whether the pointer at widgetPos, in logical pixels, is over the colour space inset.
+     **/
+    bool isOverColorSpaceInset(const QPointF& widgetPos) const;
+
+    /**
      *@brief initializes OpenGL context related stuff. This is called once after widget creation.
      **/
     virtual void initializeGL() OVERRIDE FINAL;
@@ -776,6 +822,8 @@ private:
     static double currentTimeForEvent(QInputEvent* e);
 
 private:
+    void onZoomStepped(double oldZoomFactor, double zoomFactor);
+
     struct Implementation;
     std::unique_ptr<Implementation> _imp; // PIMPL: hide implementation details
 };

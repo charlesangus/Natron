@@ -355,7 +355,6 @@ Settings::initializeKnobsThreading()
     _numberOfThreads->setDisplayMinimum(-1);
     _threadingPage->addKnob(_numberOfThreads);
 
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
     _numberOfParallelRenders = AppManager::createKnob<KnobInt>( this, tr("Number of parallel renders (0=\"guess\")") );
     _numberOfParallelRenders->setHintToolTip( tr("Controls the number of parallel frame that will be rendered at the same time by the renderer. "
                                                  "A value of 0 indicate that %1 should automatically determine "
@@ -367,7 +366,6 @@ Settings::initializeKnobsThreading()
     _numberOfParallelRenders->setMinimum(0);
     _numberOfParallelRenders->disableSlider();
     _threadingPage->addKnob(_numberOfParallelRenders);
-#endif
 
     _useThreadPool = AppManager::createKnob<KnobBool>( this, tr("Effects use the thread-pool") );
     _useThreadPool->setName("useThreadPool");
@@ -392,25 +390,6 @@ Settings::initializeKnobsThreading()
     _nThreadsPerEffect->setMinimum(0);
     _nThreadsPerEffect->disableSlider();
     _threadingPage->addKnob(_nThreadsPerEffect);
-
-    _renderSchedulerMode = AppManager::createKnob<KnobChoice>(this, tr("Render scheduler"));
-    _renderSchedulerMode->setName("renderSchedulerMode");
-    {
-        std::vector<ChoiceOption> entries;
-        assert(entries.size() == (int)eRenderSchedulerModeLegacy);
-        entries.push_back(ChoiceOption("legacy",
-                                       tr("Legacy pull").toStdString(),
-                                       tr("Render the nodes of a frame recursively, each node pulling its inputs.").toStdString()));
-        assert(entries.size() == (int)eRenderSchedulerModeTaskGraph);
-        entries.push_back(ChoiceOption("taskgraph",
-                                       tr("Task graph").toStdString(),
-                                       tr("Schedule the nodes of a frame as tasks on the shared thread pool.").toStdString()));
-        _renderSchedulerMode->populateChoices(entries);
-    }
-    _renderSchedulerMode->setHintToolTip(tr("How the nodes of a frame are scheduled. \"Task graph\" (the default) schedules them on the shared thread pool, "
-                                            "while \"Legacy pull\" renders them recursively and is the fallback. "
-                                            "The NATRON_RENDER_SCHEDULER environment variable (legacy or taskgraph) takes precedence over this setting."));
-    _threadingPage->addKnob(_renderSchedulerMode);
 
     _queueRenders = AppManager::createKnob<KnobBool>( this, tr("Append new renders to queue") );
     _queueRenders->setHintToolTip( tr("When checked, renders will be queued in the Progress Panel and will start only when all "
@@ -1446,6 +1425,64 @@ Settings::initializeKnobsViewers()
     _viewer3DGuideSize->setDisplayMinimum(0.1);
     _viewer3DGuideSize->setDisplayMaximum(100.);
     _viewersTab->addKnob(_viewer3DGuideSize);
+
+    _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
+    _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
+    _viewer3DPolygonBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonBudget) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DPolygonBudget);
+    _viewer3DPolygonLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Polygon Limit"));
+    _viewer3DPolygonLimit->setName("viewer3DPolygonLimit");
+    _viewer3DPolygonLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonLimit) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DPolygonLimit->setMinimum(0);
+    _viewer3DPolygonLimit->setDecimals(0);
+    _viewer3DPolygonLimit->setIncrement(1.);
+    _viewer3DPolygonLimit->setDisplayMinimum(0);
+    _viewer3DPolygonLimit->setDisplayMaximum(100000000);
+    _viewersTab->addKnob(_viewer3DPolygonLimit);
+    _viewer3DLoadBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Load Budget"));
+    _viewer3DLoadBudget->setName("viewer3DLoadBudget");
+    _viewer3DLoadBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadBudget) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DLoadBudget);
+    _viewer3DLoadLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Load Limit"));
+    _viewer3DLoadLimit->setName("viewer3DLoadLimit");
+    _viewer3DLoadLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadLimit) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DLoadLimit->setMinimum(0);
+    _viewer3DLoadLimit->setDecimals(0);
+    _viewer3DLoadLimit->setIncrement(1.);
+    _viewer3DLoadLimit->setDisplayMinimum(0);
+    _viewer3DLoadLimit->setDisplayMaximum(1000000000);
+    _viewersTab->addKnob(_viewer3DLoadLimit);
+    _viewer3DCountWholeScene = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Count Whole Scene"));
+    _viewer3DCountWholeScene->setName("viewer3DCountWholeScene");
+    _viewer3DCountWholeScene->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamCountWholeScene) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DCountWholeScene);
+    _viewer3DCullDistance = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Cull Distance"));
+    _viewer3DCullDistance->setName("viewer3DCullDistance");
+    _viewer3DCullDistance->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamCullDistance) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DCullDistance->setMinimum(0.);
+    _viewer3DCullDistance->setDisplayMinimum(0.);
+    _viewer3DCullDistance->setDisplayMaximum(10000.);
+    _viewersTab->addKnob(_viewer3DCullDistance);
+    _viewer3DFractionDistance = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Fraction Distance"));
+    _viewer3DFractionDistance->setName("viewer3DFractionDistance");
+    _viewer3DFractionDistance->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamFractionDistance) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DFractionDistance->setMinimum(0.);
+    _viewer3DFractionDistance->setDisplayMinimum(0.);
+    _viewer3DFractionDistance->setDisplayMaximum(10000.);
+    _viewersTab->addKnob(_viewer3DFractionDistance);
+    _viewer3DFractionPercent = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Fraction Percent"));
+    _viewer3DFractionPercent->setName("viewer3DFractionPercent");
+    _viewer3DFractionPercent->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamFractionPercent) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DFractionPercent->setMinimum(0.);
+    _viewer3DFractionPercent->setMaximum(100.);
+    _viewer3DFractionPercent->setDisplayMinimum(0.);
+    _viewer3DFractionPercent->setDisplayMaximum(100.);
+    _viewersTab->addKnob(_viewer3DFractionPercent);
+    _viewer3DBudgetBoxes = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Budget Boxes"));
+    _viewer3DBudgetBoxes->setName("viewer3DBudgetBoxes");
+    _viewer3DBudgetBoxes->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamBudgetBoxes) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DBudgetBoxes->populateChoices(ViewerInstance::getBudgetBoxesChoices());
+    _viewersTab->addKnob(_viewer3DBudgetBoxes);
     _viewer3DTransformTarget = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Transform Target"));
     _viewer3DTransformTarget->setName("viewer3DTransformTarget");
     {
@@ -1469,7 +1506,7 @@ Settings::initializeKnobsViewers()
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption("auto", "Auto", tr("The scene's lights when it has any, else a light at the camera.").toStdString()));
-        entries.push_back(ChoiceOption("scene", "Scene Lights", tr("Only the scene's lights: a scene with none shows its lit surfaces black, as USDRender does by default.").toStdString()));
+        entries.push_back(ChoiceOption("scene", "Scene Lights", tr("Only the scene's lights: a scene with none shows as USDRender renders it, its lit surfaces black in Storm and lit by the renderer's own world in Cycles and MoonRay.").toStdString()));
         entries.push_back(ChoiceOption("headlight", "Headlight", tr("Only a light at the camera.").toStdString()));
         _viewer3DLighting->populateChoices(entries);
     }
@@ -1518,7 +1555,7 @@ Settings::initializeKnobsViewers()
         entries.push_back(ChoiceOption("models", "Per Model", tr("One box per model prim, whose kind is component, assembly or group. Models nest, and so "
                                                                  "do their boxes. A stage without models gets one per draw state row instead.")
                                                                   .toStdString()));
-        entries.push_back(ChoiceOption("rows", "Per Draw State Row", tr("One box per row that has a draw state, and per row a Children row boxes; with no draw "
+        entries.push_back(ChoiceOption("rows", "Per Draw State Row", tr("One box per row that has a draw state, and per row a Pass Through row boxes; with no draw "
                                                                         "state set, one per top-level prim.")
                                                                          .toStdString()));
         _sceneStandInBoxes->populateChoices(entries);
@@ -1745,6 +1782,16 @@ Settings::initializeKnobsCaching()
                                            "Past it, an output is not kept on disk and a warning is logged once."));
     _cachingTab->addKnob(_maxDiskCacheNodeGB);
 
+    _maxGeometryCacheGB = AppManager::createKnob<KnobInt>(this, tr("Max Geometry Cache (GiB)"));
+    _maxGeometryCacheGB->setName("maxGeometryCache");
+    _maxGeometryCacheGB->disableSlider();
+    _maxGeometryCacheGB->setMinimum(0);
+    _maxGeometryCacheGB->setMaximum(100);
+    _maxGeometryCacheGB->setHintToolTip(tr("The maximum size that may be used in RAM by the geometry cache (in GiB). "
+                                           "This is a separate budget from the image caches above, "
+                                           "so that large geometry cannot evict them."));
+    _cachingTab->addKnob(_maxGeometryCacheGB);
+
     _diskCachePath = AppManager::createKnob<KnobPath>( this, tr("Disk cache path") );
     _diskCachePath->setName("diskCachePath");
     _diskCachePath->setMultiPath(false);
@@ -1939,12 +1986,9 @@ Settings::setDefaultValues()
 
     // General/Threading
     _numberOfThreads->setDefaultValue(0, 0);
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
     _numberOfParallelRenders->setDefaultValue(0, 0);
-#endif
     _useThreadPool->setDefaultValue(true);
     _nThreadsPerEffect->setDefaultValue(0);
-    _renderSchedulerMode->setDefaultValue((int)eRenderSchedulerModeTaskGraph);
     _queueRenders->setDefaultValue(false);
 
     // General/Rendering
@@ -1989,6 +2033,7 @@ Settings::setDefaultValues()
     _unreachableRAMPercent->setDefaultValue(20); // see https://github.com/NatronGitHub/Natron/issues/486
     _maxViewerDiskCacheGB->setDefaultValue(5, 0);
     _maxDiskCacheNodeGB->setDefaultValue(10, 0);
+    _maxGeometryCacheGB->setDefaultValue(2, 0);
     _diskTierSize->setDefaultValue(20, 0);
     //_diskCachePath
     setCachingLabels();
@@ -2017,8 +2062,17 @@ Settings::setDefaultValues()
     _rotoShapeDragRender->setDefaultValue((int)eRotoShapeDragRenderAdaptive);
     _viewer3DNavigation->setDefaultValue((int)eViewer3DNavigationNuke);
     _viewer3DGuideSize->setDefaultValue(3.);
+    _viewer3DPolygonBudget->setDefaultValue(true);
+    _viewer3DPolygonLimit->setDefaultValue(20000000);
+    _viewer3DLoadBudget->setDefaultValue(false);
+    _viewer3DLoadLimit->setDefaultValue(200000000);
+    _viewer3DCountWholeScene->setDefaultValue(false);
+    _viewer3DCullDistance->setDefaultValue(0.);
+    _viewer3DFractionDistance->setDefaultValue(0.);
+    _viewer3DFractionPercent->setDefaultValue(25.);
+    _viewer3DBudgetBoxes->setDefaultValue((int)ViewerInstance::eBudgetBoxesBoxWire);
     _viewer3DTransformTarget->setDefaultValue((int)eViewer3DTransformTargetOwner);
-    _viewer3DLighting->setDefaultValue((int)eViewer3DLightingScene);
+    _viewer3DLighting->setDefaultValue((int)eViewer3DLightingAuto);
     _sceneStandInMode->setDefaultValue((int)eSceneStandInModeInteraction);
     _sceneStandInBudget->setDefaultValue(33);
     _sceneStandInBoxes->setDefaultValue((int)eSceneStandInBoxesModels);
@@ -2702,6 +2756,10 @@ Settings::onKnobValueChanged(KnobI* k,
         if (!_restoringSettings) {
             appPTR->setNodeCacheDiskTierSize(getDiskTierSizeBytes());
         }
+    } else if (k == _maxGeometryCacheGB.get()) {
+        if (!_restoringSettings) {
+            appPTR->setApplicationsCachesMaximumGeoDetailCacheSize(getMaximumGeoDetailCacheSize());
+        }
     } else if (k == _maxRAMPercent.get()) {
         if (!_restoringSettings) {
             appPTR->setApplicationsCachesMaximumMemoryPercent( getRamMaximumPercent() );
@@ -2759,8 +2817,6 @@ Settings::onKnobValueChanged(KnobI* k,
         }
         // The nodes fold the trait into their hash, which must not be read back from before it changed.
         Node::invalidateAllHashes("the Zoomed-Out Demosaic preference changed", k);
-    } else if (k == _renderSchedulerMode.get()) {
-        appPTR->onRenderSchedulerModeSettingChanged(getRenderSchedulerMode());
     } else if (k == _cacheAdmissionPolicy.get()) {
         CacheRetention::setAdmissionPolicySetting((CacheRetention::AdmissionPolicyEnum)_cacheAdmissionPolicy->getValue());
     } else if ((k == _ocioConfigKnob.get()) || (k == _customOcioConfigFile.get())) {
@@ -2807,6 +2863,12 @@ Settings::onKnobValueChanged(KnobI* k,
 
     return ret;
 } // onKnobValueChanged
+
+U64
+Settings::getMaximumGeoDetailCacheSize() const
+{
+    return (U64)(_maxGeometryCacheGB->getValue()) * 1024 * 1024 * 1024;
+}
 
 ////////////////////////////////////////////////////////
 // "Viewers" pane
@@ -2931,6 +2993,60 @@ Settings::getViewer3DGuideSize() const
     return _viewer3DGuideSize->getValue();
 }
 
+bool
+Settings::getViewer3DPolygonBudget() const
+{
+    return _viewer3DPolygonBudget->getValue();
+}
+
+double
+Settings::getViewer3DPolygonLimit() const
+{
+    return _viewer3DPolygonLimit->getValue();
+}
+
+bool
+Settings::getViewer3DLoadBudget() const
+{
+    return _viewer3DLoadBudget->getValue();
+}
+
+double
+Settings::getViewer3DLoadLimit() const
+{
+    return _viewer3DLoadLimit->getValue();
+}
+
+bool
+Settings::getViewer3DCountWholeScene() const
+{
+    return _viewer3DCountWholeScene->getValue();
+}
+
+double
+Settings::getViewer3DCullDistance() const
+{
+    return _viewer3DCullDistance->getValue();
+}
+
+double
+Settings::getViewer3DFractionDistance() const
+{
+    return _viewer3DFractionDistance->getValue();
+}
+
+double
+Settings::getViewer3DFractionPercent() const
+{
+    return _viewer3DFractionPercent->getValue();
+}
+
+int
+Settings::getViewer3DBudgetBoxes() const
+{
+    return _viewer3DBudgetBoxes->getValue();
+}
+
 void
 Settings::setViewer3DNavigation(Viewer3DNavigationEnum navigation)
 {
@@ -3025,12 +3141,6 @@ Settings::getGpuTextureBudgetMB() const
 }
 
 ///////////////////////////////////////////////////////
-RenderSchedulerModeEnum
-Settings::getRenderSchedulerMode() const
-{
-    return (RenderSchedulerModeEnum)_renderSchedulerMode->getValue();
-}
-
 // "Caching" pane
 
 double
@@ -3792,6 +3902,9 @@ Settings::getEdgeKindColor(DataKindEnum kind,
     case eDataKindRaw:
         getEdgeRawColor(r, g, b);
         return true;
+    case eDataKindGeometry:
+        getNative3DGroupColor(r, g, b);
+        return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
     default:
@@ -3988,21 +4101,13 @@ Settings::isAutoFixRelativeFilePathEnabled() const
 int
 Settings::getNumberOfParallelRenders() const
 {
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
-
     return _numberOfParallelRenders->getValue();
-#else
-
-    return 1;
-#endif
 }
 
 void
 Settings::setNumberOfParallelRenders(int nb)
 {
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
     _numberOfParallelRenders->setValue(nb);
-#endif
 }
 
 bool

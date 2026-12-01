@@ -106,13 +106,29 @@ namespace {
         VkPhysicalDeviceVulkan11Features f11 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
         VkPhysicalDeviceVulkan12Features f12 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
         VkPhysicalDeviceVulkan13Features f13 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR accel { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
+        VkPhysicalDeviceRayQueryFeaturesKHR rayQuery { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+        VkPhysicalDeviceConditionalRenderingFeaturesEXT conditional { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT };
         VkPhysicalDeviceFeatures2 f2 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        void** tail = &f13.pNext;
 
         Features()
         {
             f2.pNext = &f11;
             f11.pNext = &f12;
             f12.pNext = &f13;
+        }
+        // The extension structs may only be chained on a device that exposes their extensions.
+        void chainRayQuery()
+        {
+            *tail = &accel;
+            accel.pNext = &rayQuery;
+            tail = &rayQuery.pNext;
+        }
+        void chainConditionalRendering()
+        {
+            *tail = &conditional;
+            tail = &conditional.pNext;
         }
         Features(const Features&) = delete;
         Features& operator=(const Features&) = delete;
@@ -125,6 +141,13 @@ namespace {
         const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
             | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
             | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        return (fp.optimalTilingFeatures & need) == need;
+    }
+
+    bool formatHasFeatures(VkPhysicalDevice pd, VkFormat format, VkFormatFeatureFlags need)
+    {
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(pd, format, &fp);
         return (fp.optimalTilingFeatures & need) == need;
     }
 
@@ -250,7 +273,23 @@ namespace {
         return {};
     }
 
+    std::atomic<size_t> gRetiringInProcess { 0 };
+
 } // namespace
+
+size_t
+GpuDevice::retiringFencesInProcess()
+{
+    return gRetiringInProcess.load(std::memory_order_relaxed);
+}
+
+void
+GpuDevice::setRetiringCount(size_t count)
+{
+    const size_t before = retiringCount_.exchange(count, std::memory_order_acq_rel);
+    // Wraps through unsigned arithmetic when the count falls.
+    gRetiringInProcess.fetch_add(count - before, std::memory_order_relaxed);
+}
 
 bool
 isUnifiedMemory(VkPhysicalDeviceType type)
@@ -603,6 +642,9 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     optional(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, dev->info_.externalSemaphoreFd);
     optional(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, dev->info_.externalMemoryHost);
     optional(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, dev->info_.memoryBudget);
+    const bool rayQueryExtensions = hasName(exts, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)
+        && hasName(exts, VK_KHR_RAY_QUERY_EXTENSION_NAME)
+        && hasName(exts, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
     if (!options.disablePushDescriptor) {
         optional(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, dev->info_.pushDescriptor);
     }
@@ -624,9 +666,14 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
             range = std::min<uint64_t>(range, options.maxStorageBufferRange);
         }
         dev->info_.maxStorageBufferRange = range;
+        dev->info_.minStorageBufferOffsetAlignment = std::max<uint64_t>(p2.properties.limits.minStorageBufferOffsetAlignment, 1);
         dev->info_.maxDrawIndirectCount = std::max<uint32_t>(p2.properties.limits.maxDrawIndirectCount, 1);
+        dev->info_.maxImageDimension2D = std::max<uint32_t>(p2.properties.limits.maxImageDimension2D, 1);
         dev->info_.copyChunkSize = std::max<uint64_t>(options.copyChunkSize, 1);
         dev->info_.maxMemoryAllocationSize = p11.maxMemoryAllocationSize;
+        if (options.maxMemoryAllocationSize != 0) {
+            dev->info_.maxMemoryAllocationSize = std::min<uint64_t>(p11.maxMemoryAllocationSize, options.maxMemoryAllocationSize);
+        }
         dev->info_.minImportedHostPointerAlignment
             = dev->info_.externalMemoryHost ? hostProps.minImportedHostPointerAlignment : 0;
 
@@ -634,9 +681,23 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
         dev->info_.unifiedMemory = isUnifiedMemory(dev->info_.type);
     }
 
+    const bool conditionalExtension = hasName(exts, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
     Features avail;
+    if (rayQueryExtensions) {
+        avail.chainRayQuery();
+    }
+    if (conditionalExtension) {
+        avail.chainConditionalRendering();
+    }
     vkGetPhysicalDeviceFeatures2(dev->physical_, &avail.f2);
     dev->info_.shaderFloat16 = avail.f12.shaderFloat16 == VK_TRUE;
+    // Every kernel other than the ray-traced ones runs without these, so a device lacking any of them stays on the
+    // plain feature set and keeps allocations free of device-address flags.
+    dev->info_.rayQuery = rayQueryExtensions && !envFlag("NATRON_GPU_NO_RAY_QUERY")
+        && avail.accel.accelerationStructure == VK_TRUE && avail.rayQuery.rayQuery == VK_TRUE
+        && avail.f12.bufferDeviceAddress == VK_TRUE;
+    dev->info_.conditionalRendering = conditionalExtension && !envFlag("NATRON_GPU_NO_CONDITIONAL_RENDERING")
+        && avail.conditional.conditionalRendering == VK_TRUE;
     dev->info_.dynamicRendering = avail.f13.dynamicRendering == VK_TRUE;
     dev->info_.multiDrawIndirect = avail.f2.features.multiDrawIndirect == VK_TRUE;
     if (!dev->info_.multiDrawIndirect) {
@@ -648,16 +709,43 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
         && dev->info_.vertexPipelineStores && dev->info_.fragmentStores
         && formatBlendsAsAttachment(dev->physical_, VK_FORMAT_R32G32B32A32_SFLOAT)
         && formatBlendsAsAttachment(dev->physical_, VK_FORMAT_R32_SFLOAT);
+    dev->info_.geometryShader = avail.f2.features.geometryShader == VK_TRUE;
+    dev->info_.hostQueryReset = avail.f12.hostQueryReset == VK_TRUE;
+    {
+        constexpr VkFormatFeatureFlags idTarget = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+            | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        dev->info_.rasterVisibility = dev->info_.graphicsQueue && dev->info_.dynamicRendering
+            && dev->info_.vertexPipelineStores && dev->info_.fragmentStores && dev->info_.geometryShader
+            && formatHasFeatures(dev->physical_, VK_FORMAT_D32_SFLOAT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+            && formatHasFeatures(dev->physical_, VK_FORMAT_R32G32_UINT, idTarget)
+            && formatHasFeatures(dev->physical_, VK_FORMAT_R32G32B32A32_UINT, idTarget);
+    }
 
     Features want;
     want.f11.storageBuffer16BitAccess = VK_TRUE;
     want.f12.timelineSemaphore = VK_TRUE;
     want.f12.shaderFloat16 = avail.f12.shaderFloat16;
+    want.f12.hostQueryReset = avail.f12.hostQueryReset;
     want.f13.synchronization2 = VK_TRUE;
+    if (dev->info_.rayQuery) {
+        want.chainRayQuery();
+        want.accel.accelerationStructure = VK_TRUE;
+        want.rayQuery.rayQuery = VK_TRUE;
+        want.f12.bufferDeviceAddress = VK_TRUE;
+        enabled.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        enabled.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        enabled.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    }
+    if (dev->info_.conditionalRendering) {
+        want.chainConditionalRendering();
+        want.conditional.conditionalRendering = VK_TRUE;
+        enabled.push_back(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
+    }
     want.f13.dynamicRendering = avail.f13.dynamicRendering;
     want.f2.features.multiDrawIndirect = avail.f2.features.multiDrawIndirect;
     want.f2.features.vertexPipelineStoresAndAtomics = avail.f2.features.vertexPipelineStoresAndAtomics;
     want.f2.features.fragmentStoresAndAtomics = avail.f2.features.fragmentStoresAndAtomics;
+    want.f2.features.geometryShader = avail.f2.features.geometryShader;
 
     const float prios[3] = { 1.0f, 1.0f, 1.0f };
     std::vector<VkDeviceQueueCreateInfo> qcis;
@@ -691,6 +779,13 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     }
     if (r != VK_SUCCESS) {
         return fail(r, "vkCreateDevice failed on " + dev->info_.name + " (VkResult " + std::to_string(static_cast<int>(r)) + ")");
+    }
+    if (dev->info_.conditionalRendering) {
+        dev->beginConditionalRendering_ = reinterpret_cast<PFN_vkCmdBeginConditionalRenderingEXT>(
+            vkGetDeviceProcAddr(dev->device_, "vkCmdBeginConditionalRenderingEXT"));
+        dev->endConditionalRendering_ = reinterpret_cast<PFN_vkCmdEndConditionalRenderingEXT>(
+            vkGetDeviceProcAddr(dev->device_, "vkCmdEndConditionalRenderingEXT"));
+        dev->info_.conditionalRendering = dev->beginConditionalRendering_ && dev->endConditionalRendering_;
     }
 
     {
@@ -733,6 +828,9 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     if (dev->info_.memoryBudget) {
         aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     }
+    if (dev->info_.rayQuery) {
+        aci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    }
     r = vmaCreateAllocator(&aci, &dev->allocator_);
     if (r != VK_SUCCESS) {
         return fail(r, "vmaCreateAllocator failed");
@@ -764,7 +862,7 @@ GpuDevice::~GpuDevice()
                 }
             }
             retiring_.clear();
-            retiringCount_.store(0, std::memory_order_release);
+            setRetiringCount(0);
             reapedCount_.store(0, std::memory_order_release);
         }
         released.clear();
@@ -912,7 +1010,7 @@ GpuDevice::parkRetiringLocked()
         }
     }
     retiring_.clear();
-    retiringCount_.store(0, std::memory_order_release);
+    setRetiringCount(0);
     // Their work finished, but nothing may release them once the device is abandoned: its destructor skips the
     // release, and what they refer to is parked by its owners.
     for (std::shared_ptr<void>& h : reaped_) {
@@ -940,7 +1038,7 @@ GpuDevice::retireWhenSignalled(VkFence fence, std::shared_ptr<void> holdings, st
     r.holdings = std::move(holdings);
     r.buffers = std::move(buffers);
     retiring_.push_back(std::move(r));
-    retiringCount_.store(retiring_.size(), std::memory_order_release);
+    setRetiringCount(retiring_.size());
 }
 
 void
@@ -985,7 +1083,7 @@ GpuDevice::collectSignalled(bool block)
             }
             it = retiring_.erase(it);
         }
-        retiringCount_.store(retiring_.size(), std::memory_order_release);
+        setRetiringCount(retiring_.size());
         reapedCount_.store(reaped_.size(), std::memory_order_release);
     }
     if (lost != VK_SUCCESS) {

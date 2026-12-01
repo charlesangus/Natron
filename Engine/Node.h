@@ -114,6 +114,17 @@ struct HashNamespaces {
     bool uncertain = false;
     bool activeSettled = false; //< when uncertain, whether a node over all of it made active the active prim
 
+    // Whatever its path or authoring node, a render settings prim's opinions come from the nodes
+    // that may author them (EffectInstance::mayAuthorRenderSettingsScope()): a digest of those
+    // nodes' content, including their namespaced knobs, and of how they are connected, from
+    // upstream down. Equal digests mean equal opinions, at every time when not time varying,
+    // so a summary of the settings is keyed on it without evaluating the stage. Left out of
+    // appendAll(): it only folds content the base hashes already hold.
+    U64 settingsScope = 0;
+    bool settingsScopeTimeVarying = false; //< a node in it is animated, has a lifetime or reads files
+    // A node in it has expressions, which may read anything, so the digest does not settle it.
+    bool settingsScopeUncertain = false;
+
     // Every scope, namespace and renderer.
     void appendAll(ContentHasher& h) const;
     // Marks the table uncertain and nothing in it settled.
@@ -355,9 +366,11 @@ public:
      * @brief Digest of the render-hashed knobs by name, memoized until the effect's knobs content
      * generation moves. hasExpression is set if any knob, hashed or not, has an expression.
      * Scene nodes key their memoized layer on it (SceneLayerMemo): unlike the content hash, it
-     * does not move when an input changes.
+     * does not move when an input changes. hasLiveOrAnimated, when given, is set if a hashed knob
+     * is animated or reads another knob or a file.
      **/
-    U64 getKnobsContentDigest(bool* hasExpression) const;
+    U64 getKnobsContentDigest(bool* hasExpression,
+                              bool* hasLiveOrAnimated = nullptr) const;
 
     /**
      * @brief Digest of the knobs with a hash namespace, which getKnobsContentDigest() leaves out,
@@ -367,8 +380,8 @@ public:
 
     /**
      * @brief The node's and its inputs' namespaced knobs as of the last content hash computation
-     * (see HashNamespaces). Null before the first, when neither has any, or when the effect
-     * consumes them (EffectInstance::consumesHashNamespaces()).
+     * (see HashNamespaces). Null before the first, when the node outputs no scene and no input
+     * has a table, or when the effect consumes them (EffectInstance::consumesHashNamespaces()).
      **/
     HashNamespacesConstPtr getHashNamespaces() const;
 
@@ -1112,6 +1125,24 @@ private:
      **/
     bool abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstream);
 
+public:
+    /**
+     * @brief For an edit of this node made while it renders, calls
+     * EffectInstance::abortCooksStaleAfterEdit() on it and on every node downstream of it, each
+     * once. Does nothing when the node does not render: the edit then applies at once and moves
+     * the hashes downstream. The walks of a removal batch share what they visited.
+     **/
+    void abortCooksStaleAfterEditDownstream();
+
+    /**
+     * @brief Does what abortCooksStaleAfterEditDownstream() does and appends to outputs what
+     * hasOutputNodesConnected() would, in one walk. Returns false, doing nothing, for a group, a
+     * paint tree's node or within a removal batch, as those walk from other nodes or share what
+     * they visited with other walks.
+     **/
+    bool abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* outputs);
+
+private:
     int disconnectInputInternal(Node* input, bool queueWhileRendering);
 
     /**
@@ -1831,9 +1862,11 @@ public:
 
     /**
      * @brief Fills keyframes with all different keyframes time that all parameters of this
-     * node have. Some keyframes might appear several times.
+     * node have. Some keyframes might appear several times. When accept is set, only the knobs it
+     * accepts contribute.
      **/
-    void getAllKnobsKeyframes(std::list<SequenceTime>* keyframes);
+    void getAllKnobsKeyframes(std::list<SequenceTime>* keyframes,
+                              const std::function<bool(const KnobIPtr&)>& accept = std::function<bool(const KnobIPtr&)>());
 
     bool hasAnimatedKnob() const;
 
@@ -2036,7 +2069,8 @@ public:
                               const KnobDoublePtr& skewY,
                               const KnobChoicePtr& skewOrder,
                               const KnobDoublePtr& center,
-                              const KnobBoolPtr& invert);
+                              const KnobBoolPtr& invert,
+                              const std::function<bool(double, Transform::Matrix3x3*)>& frame = std::function<bool(double, Transform::Matrix3x3*)>());
 
     /**
      * @brief The knobs of the transform interact that drives member, or of the first one the
@@ -2636,6 +2670,9 @@ private:
 
     // The inputs' HashNamespaces with the node's own on top.
     HashNamespacesConstPtr mergeHashNamespaces(const HashInputs& inputs) const;
+    // HashNamespaces::settingsScope, settingsScopeTimeVarying and settingsScopeUncertain of the
+    // node. False when the node outputs no scene and no input has a table.
+    bool computeSettingsScope(const HashInputs& inputs, U64* digest, bool* timeVarying, bool* uncertain) const;
 
     void refreshCreatedViews(KnobI* knob, bool silent);
 

@@ -58,7 +58,7 @@ namespace {
 
 // Every type a project file can create a knob of.
 const char* const kKnobTypeNames[] = {
-    "Int", "Bool", "Double", "Choice", "String", "Parametric", "Color", "Path", "Layers", "ChannelSet",
+    "Int", "Bool", "Double", "Choice", "String", "Parametric", "Color", "Path", "Layers", "RenderVars", "ChannelSet",
     "LayerSelect", "ChannelSelect", "ShuffleMap", "InputFile", "OutputFile", "Button", "Separator", "Group", "Page"
 };
 
@@ -132,6 +132,8 @@ createKnobOfType(KnobHolder* holder,
         knob = AppManager::createKnob<KnobPath>(holder, name, dimension, false);
     } else if (typeName == KnobLayers::typeNameStatic()) {
         knob = AppManager::createKnob<KnobLayers>(holder, name, dimension, false);
+    } else if (typeName == KnobRenderVars::typeNameStatic()) {
+        knob = AppManager::createKnob<KnobRenderVars>(holder, name, dimension, false);
     } else if (typeName == KnobChannelSet::typeNameStatic()) {
         knob = AppManager::createKnob<KnobChannelSet>(holder, name, dimension, false);
     } else if (typeName == KnobLayerSelect::typeNameStatic()) {
@@ -184,18 +186,46 @@ makeUserKnob(const KnobIPtr& knob)
     if (KnobString* isString = dynamic_cast<KnobString*>(knob.get())) {
         isString->setAsMultiLine();
         isString->setUsesRichText(true);
+        isString->setPreferredRows(5);
     } else if (KnobFile* isFile = dynamic_cast<KnobFile*>(knob.get())) {
         isFile->setAsInputImage();
     } else if (KnobOutputFile* isOutputFile = dynamic_cast<KnobOutputFile*>(knob.get())) {
         isOutputFile->setAsOutputImageFile();
     } else if (KnobLayerSelect* isLayerSelect = dynamic_cast<KnobLayerSelect*>(knob.get())) {
         isLayerSelect->setWithChannelButtons(true);
+        isLayerSelect->setAllowNone(true);
+        isLayerSelect->setAllowAll(true);
+        isLayerSelect->setAllLabel("Matching");
+    } else if (KnobInt* isInt = dynamic_cast<KnobInt*>(knob.get())) {
+        isInt->disableSlider();
     } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get())) {
         std::vector<double> minimums(isDouble->getDimension(), -5.), maximums(isDouble->getDimension(), 5.);
         std::vector<double> displayMinimums(isDouble->getDimension(), -2.), displayMaximums(isDouble->getDimension(), 2.);
         isDouble->setMinimumsAndMaximums(minimums, maximums);
         isDouble->setDisplayMinimumsAndMaximums(displayMinimums, displayMaximums);
+        isDouble->disableSlider();
+        isDouble->setSpatial(true);
+        isDouble->setValueIsNormalized(0, eValueIsNormalizedX);
+        isDouble->setDimensionName(0, "width");
     }
+}
+
+// The keys the user-knob form of a knob made by makeUserKnob() writes beyond the ones every
+// user knob of its type writes.
+std::vector<std::string>
+userPropertyKeysFor(const std::string& typeName)
+{
+    if (typeName == KnobString::typeNameStatic()) {
+        return { "rows: 5" };
+    } else if (typeName == KnobLayerSelect::typeNameStatic()) {
+        return { "allowNone: true", "allowAll: true", "allLabel: \"Matching\"" };
+    } else if (typeName == KnobInt::typeNameStatic()) {
+        return { "noSlider: true" };
+    } else if (typeName == KnobDouble::typeNameStatic()) {
+        return { "noSlider: true", "spatial: true", "normalized: [\"x\", \"none\"]", "dimensionNames: [\"width\", \"y\"]" };
+    }
+
+    return {};
 }
 
 // Values that differ from every type's default.
@@ -224,6 +254,8 @@ setDistinctiveValues(const KnobIPtr& knob)
         isChannelSet->addRegex("spec.*");
     } else if (KnobLayerSelect* isLayerSelect = dynamic_cast<KnobLayerSelect*>(knob.get())) {
         isLayerSelect->setLayer("diffuse");
+    } else if (KnobRenderVars* isRenderVars = dynamic_cast<KnobRenderVars*>(knob.get())) {
+        isRenderVars->setTable({ { "st", "primvar", "texCoord2f", "uv" }, { "cycles:normal", "raw", "", "" } });
     } else if ((typeName == KnobString::typeNameStatic()) || (typeName == KnobFile::typeNameStatic()) || (typeName == KnobOutputFile::typeNameStatic()) || (typeName == KnobPath::typeNameStatic())) {
         KnobStringBase* isString = dynamic_cast<KnobStringBase*>(knob.get());
         isString->setValue(std::string("saved value"));
@@ -276,9 +308,9 @@ variantApplies(const std::string& typeName,
     case eKnobVariantLinked:
         return isAnimatableValueType(typeName);
     case eKnobVariantUserKnob:
-        // Pages and groups are saved as user-page layout, not as regular user knobs, and a
-        // Layers knob was never offered as a user knob.
-        return (typeName != KnobPage::typeNameStatic()) && (typeName != KnobGroup::typeNameStatic()) && (typeName != KnobLayers::typeNameStatic());
+        // Pages and groups are saved as user-page layout, not as regular user knobs, and Layers
+        // and RenderVars knobs are never offered as user knobs.
+        return (typeName != KnobPage::typeNameStatic()) && (typeName != KnobGroup::typeNameStatic()) && (typeName != KnobLayers::typeNameStatic()) && (typeName != KnobRenderVars::typeNameStatic());
     }
 
     return false;
@@ -384,6 +416,14 @@ TEST_F(BaseTest, KnobYamlRoundTripThroughALiveKnobIsByteIdentical)
             }
 
             const std::string savedYaml = saveKnobToYaml(source);
+            if (variant == eKnobVariantUserKnob) {
+                for (const std::string& key : userPropertyKeysFor(typeName)) {
+                    EXPECT_NE(std::string::npos, savedYaml.find(key)) << key << " in\n"
+                                                                      << savedYaml;
+                }
+            } else {
+                EXPECT_EQ(std::string::npos, savedYaml.find("noSlider")) << savedYaml;
+            }
 
             Serialization::KnobSerialization loaded;
             if (!loadFromYaml(savedYaml, &loaded)) {

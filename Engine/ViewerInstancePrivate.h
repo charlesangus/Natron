@@ -66,6 +66,7 @@
 NATRON_NAMESPACE_ENTER
 
 class GpuPlacementPlanner;
+class GeoViewerLayer;
 
 struct AbortableRenderInfo_CompareAge
 {
@@ -267,6 +268,10 @@ public:
     void scheduleStagedFlush();
 #endif
 
+    // After a refining frame is shown, asks for the current frame again so the render takes its next pass; the requests
+    // of both textures share one, and one a newer request superseded asks for nothing.
+    void requestRefinement(const UpdateViewerParamsPtr& params);
+
     // Everything updateViewer() does once the texture holds the frame of params, or before the tiles of a CPU frame.
     void showFrame(const UpdateViewerParamsPtr& params,
                    TexturePtr texture,
@@ -367,6 +372,11 @@ public:
         }
 
         AbortableRenderInfoPtr info = AbortableRenderInfo::create(canAbort, ret);
+        // A current-frame request may show a frame still refining and ask for the next pass; playback waits for each
+        // frame to finish.
+        if (!isSequential) {
+            info->setAcceptsRefinement();
+        }
 
         // Playback renders several frames at once, each still wanted: only a current-frame
         // request replaces what came before it, and a playback frame replaces a current-frame one.
@@ -536,6 +546,8 @@ public:
     OpenGLViewerI* uiContext; // written in the main thread before render thread creation, accessed from render thread
     mutable QMutex forceRenderMutex;
     bool forceRender[2]; /*!< true when we want to by-pass the cache*/
+    // Only accessed from MT
+    RefinementFollowUp refinement;
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;
     mutable QMutex isViewerPausedMutex;
@@ -623,6 +635,16 @@ public:
         KnobBoolWPtr renderEverything;
         KnobIntWPtr maxSamples; // 0: the render delegate's own count
         KnobBoolWPtr refinementPaused;
+        KnobBoolWPtr polygonBudget;
+        KnobDoubleWPtr polygonLimit;
+        KnobBoolWPtr loadBudget;
+        KnobDoubleWPtr loadLimit;
+        KnobBoolWPtr countWholeScene;
+        KnobDoubleWPtr cullDistance; // 0: off
+        KnobDoubleWPtr fractionDistance; // 0: off
+        KnobDoubleWPtr fractionPercent;
+        KnobChoiceWPtr budgetBoxes;
+        KnobBoolWPtr applyCameraExposure;
     };
     Knobs knobs;
 
@@ -675,8 +697,13 @@ public:
     // An empty input reads as an image, yet the viewer may keep showing a scene through it.
     bool notifiedHasInputA = false;
 
-    mutable std::mutex lastSceneMutex; // protects lastScene, lastSceneError, lastSceneOk, lastSceneLoadSet, lastSceneReach
+    // Held from the age check of a scene or geometry evaluation to its publish, so a slower,
+    // older evaluation never replaces the detail or scene of a newer one.
+    std::mutex scenePublishMutex;
+    mutable std::mutex lastSceneMutex; // protects lastScene, lastSceneError, lastSceneOk, lastSceneLoadSet, lastSceneReach, geometryLayers
     ScenePayload lastScene[2];
+    // Made on the first geometry the input of each texture shows.
+    std::shared_ptr<GeoViewerLayer> geometryLayers[2];
     std::string lastSceneError[2];
     bool lastSceneOk[2];
     SceneLoadSetPtr lastSceneLoadSet[2];

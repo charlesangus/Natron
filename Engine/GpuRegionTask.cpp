@@ -63,6 +63,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OpenMPThreads.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderStats.h"
@@ -360,7 +361,9 @@ struct Member {
     // others are read from input inputSlotInput[k] at inputSlotTime[k] in inputSlotLayer[k]: the layers
     // getGpuExtraInputLayers() names at the member's time, and the inputs at the other times its query lists; then
     // one per output the task requests under a context, in the request's order, inputSlotInput[k] being
-    // kContextRequestInputNb, inputSlotTime[k] the member's time and the slot -1 for one the member does not read.
+    // kContextRequestInputNb, inputSlotTime[k] the member's time and the slot -1 for one the member does not read; then,
+    // for the member whose render continuation ran, one per output it requested, in the request's order,
+    // inputSlotInput[k] being kGpuContinuationInputNb.
     int nInputs = 0;
     std::vector<int> inputSlots;
     std::vector<int> inputSlotInput;
@@ -419,6 +422,16 @@ public:
         , _failure()
         , _failureKind(FailureKind::None)
     {
+        if (report && (report->continuationMember >= 0)) {
+            _continuationMember = report->continuationMember;
+            for (const RenderScheduler::ContinuationInput& input : report->continuationInputs) {
+                FrameGraph::Task task;
+                task.key = input.key;
+                task.renderedRoI = input.renderedRoI;
+                task.components = input.components;
+                _continuationTasks.push_back(std::move(task));
+            }
+        }
     }
 
     ~RegionRun()
@@ -444,10 +457,20 @@ public:
     EffectInstance::RenderRoIRetCode run(std::map<ImageLayerDesc, ImagePtr>* rootPlanes)
     {
         const EffectInstance::RenderRoIRetCode code = runPlanned(rootPlanes);
-        reportIntervals();
-        reportTimesByTask();
-        if (code == EffectInstance::eRenderRoIRetCodeOk) {
-            publishToDeviceTier();
+        const utilityProfile::Span publishTimed("gpu_region_publish");
+        {
+            const utilityProfile::Span reportTimed("gpu_region_report");
+            reportIntervals();
+            reportTimesByTask();
+        }
+        // An unfinished frame is shown once and asked for again, never cached as the output of its key.
+        const AbortableRenderInfoPtr& abortInfo = _context->getAbortInfo();
+        if ((code == EffectInstance::eRenderRoIRetCodeOk) && !(abortInfo && abortInfo->isRefining())) {
+            {
+                const utilityProfile::Span deviceTierTimed("gpu_region_device_tier");
+                publishToDeviceTier();
+            }
+            const utilityProfile::Span hostTierTimed("gpu_region_host_tier");
             admitToHostTier();
         }
         if (_report) {
@@ -472,8 +495,11 @@ private:
         const gpu::HostImportStats importStatsBefore = _runtime.transfer().hostImportStats();
         const gpu::StagedReasonCounts stagedBefore = _runtime.transfer().stagedReasons();
         std::vector<GpuStrip> strips;
-        if (!plan() || !resolveInputs() || !planStrips(&strips) || !allocateDownloadImages(strips)) {
-            return failed();
+        {
+            const utilityProfile::Span planTimed("gpu_region_plan");
+            if (!plan() || !resolveInputs() || !planStrips(&strips) || !allocateDownloadImages(strips)) {
+                return failed();
+            }
         }
         const Clock::time_point begin = Clock::now();
         if (_report) {
@@ -482,25 +508,52 @@ private:
             _report->stripsInFlight = strips.empty() ? 0 : _inFlight;
             _report->overlapStrips = _overlapped;
         }
-        importSources();
+        {
+            const utilityProfile::Span importTimed("gpu_region_import");
+            importSources();
+        }
         if (strips.empty()) {
-            if (!timeTransfersForProfile(1) || !acquireUploadBuffers()) {
+            bool timed;
+            {
+                const utilityProfile::Span queriesTimed("gpu_region_queries");
+                timed = timeTransfersForProfile(1);
+            }
+            bool acquired = false;
+            if (timed) {
+                const utilityProfile::Span acquireTimed("gpu_region_acquire");
+                acquired = acquireUploadBuffers();
+            }
+            if (!acquired) {
                 return failed();
             }
-            const EffectInstance::RenderRoIRetCode recorded = record();
+            EffectInstance::RenderRoIRetCode recorded;
+            {
+                const utilityProfile::Span recordTimed("gpu_region_record");
+                recorded = record();
+            }
             if (recorded != EffectInstance::eRenderRoIRetCodeOk) {
                 return (recorded == EffectInstance::eRenderRoIRetCodeFailed) ? failed() : recorded;
             }
             if (isAborted()) {
                 return EffectInstance::eRenderRoIRetCodeAborted;
             }
-            if (!submitChain()) {
+            bool submitted;
+            {
+                const utilityProfile::Span submitTimed("gpu_region_submit");
+                submitted = submitChain();
+            }
+            if (!submitted) {
                 return failed();
             }
             if (isAborted()) {
                 return EffectInstance::eRenderRoIRetCodeAborted;
             }
-            if (!finishChain()) {
+            bool chainFinished;
+            {
+                const utilityProfile::Span finishTimed("gpu_region_finish");
+                chainFinished = finishChain();
+            }
+            if (!chainFinished) {
                 return failed();
             }
         } else {
@@ -530,7 +583,12 @@ private:
         if (isAborted()) {
             return EffectInstance::eRenderRoIRetCodeAborted;
         }
-        if (!storeOutputs(rootPlanes)) {
+        bool stored;
+        {
+            const utilityProfile::Span storeTimed("gpu_region_store");
+            stored = storeOutputs(rootPlanes);
+        }
+        if (!stored) {
             return failed();
         }
         noteSuccess();
@@ -599,7 +657,16 @@ private:
               const std::string& reason,
               FailureKind kind = FailureKind::Refused)
     {
-        return fail((memberTask >= 0) ? _graph.tasks[memberTask].key.node : NodePtr(), reason, kind);
+        return fail((memberTask >= 0) ? taskAt(memberTask).key.node : NodePtr(), reason, kind);
+    }
+
+    // The graph's tasks, then the outputs the continuation member's requests named, which the region reads as it reads
+    // the external inputs.
+    const FrameGraph::Task& taskAt(int index) const
+    {
+        const int graphTasks = (int)_graph.tasks.size();
+
+        return (index < graphTasks) ? _graph.tasks[index] : _continuationTasks[index - graphTasks];
     }
 
     bool failGpu(int memberTask,
@@ -1083,6 +1150,35 @@ private:
             member->inputSlotTime.push_back(task.key.time);
         }
 
+        if ((_continuationMember >= 0) && (_position[member->task] == _continuationMember)) {
+            const int graphTasks = (int)_graph.tasks.size();
+            for (std::size_t c = 0; c < _continuationTasks.size(); ++c) {
+                const FrameGraph::Task& input = _continuationTasks[c];
+                if (input.components.empty() || input.renderedRoI.isNull()) {
+                    return fail(member->task, "an output its render continuation requested renders an empty window");
+                }
+                ImageLayerDesc layer;
+                if (!effect->getGpuInputLayer(kGpuContinuationInputNb, member->plane, task.key.time, task.key.view, &layer)) {
+                    return fail(member->task, "the node cannot read an output its render continuation requested on the GPU");
+                }
+                const bool requested = std::any_of(input.components.begin(), input.components.end(), [&layer](const ImageLayerDesc& comp) {
+                    return sameLayer(comp, layer);
+                });
+                if (!requested) {
+                    return fail(member->task, "an output its render continuation requested is not in the layer the node reads");
+                }
+                // Requests for disjoint regions of one output share its root, so they read one upload of it.
+                std::size_t first = 0;
+                while (!(_continuationTasks[first].key == input.key)) {
+                    ++first;
+                }
+                member->inputSlots.push_back(externalSlot(graphTasks + (int)first, layer, input.renderedRoI));
+                member->inputSlotInput.push_back(kGpuContinuationInputNb);
+                member->inputSlotLayer.push_back(layer);
+                member->inputSlotTime.push_back(input.key.time);
+            }
+        }
+
         return true;
     } // planInputs
 
@@ -1399,7 +1495,7 @@ private:
             if (slot.externalTask < 0) {
                 continue;
             }
-            const FrameGraph::Task& input = _graph.tasks[slot.externalTask];
+            const FrameGraph::Task& input = taskAt(slot.externalTask);
             RectI pixelRoI = slot.neededRoI.intersect(input.renderedRoI);
             if (pixelRoI.isNull()) {
                 pixelRoI = input.renderedRoI;
@@ -1495,7 +1591,7 @@ private:
             const RectI bounds = image->getBounds();
             const unsigned char* data = access->pixelAt(bounds.x1, bounds.y1);
             if (!data) {
-                return fail(_graph.tasks[slot.externalTask].key.node, "its image has no pixels");
+                return fail(taskAt(slot.externalTask).key.node, "its image has no pixels");
             }
             gpu::StreamOptions options;
             options.handoff = gpu::ComputeHandoff::Record;
@@ -2065,7 +2161,7 @@ private:
     // The device image of another region goes through the store, which keeps the RAM copy for its other consumers.
     bool downloadPinned(Slot& slot)
     {
-        const FrameGraph::Task& input = _graph.tasks[slot.externalTask];
+        const FrameGraph::Task& input = taskAt(slot.externalTask);
         GpuDeviceImagePtr image = slot.pinned;
 
         slot.pinned.reset();
@@ -2093,7 +2189,25 @@ private:
         args->layerInputs.clear();
         args->contextInputs.clear();
         args->timedInputs.clear();
+        args->continuationInputs.clear();
         for (std::size_t k = 0; k < member.inputSlots.size(); ++k) {
+            if (((int)k >= member.nInputs) && (member.inputSlotInput[k] == kGpuContinuationInputNb)) {
+                const std::size_t c = args->continuationInputs.size();
+                if (!_report || (c >= _report->continuationInputs.size())) {
+                    return false;
+                }
+                const EffectInstance::RenderContinuationRequest& request = _report->continuationInputs[c].request;
+                GpuContinuationInput input;
+                input.context = request.context;
+                input.time = request.time;
+                input.layer = member.inputSlotLayer[k];
+                input.view = _slots[member.inputSlots[k]].view;
+                if (!input.view.buffer) {
+                    return false;
+                }
+                args->continuationInputs.push_back(input);
+                continue;
+            }
             const bool contextInput = ((int)k >= member.nInputs) && (member.inputSlotInput[k] == FrameViewRequest::TaskEdge::kContextRequestInputNb);
             if (contextInput) {
                 GpuContextInput input;
@@ -2274,6 +2388,7 @@ private:
                 args.recordScope = this;
                 args.query = member.query;
                 args.outputRect = renderRectOf(member);
+                args.refinement = refinementOf(member);
                 if (!setInputs(member, &args)) {
                     fail(member.task, "an input is not on the device");
 
@@ -3020,7 +3135,7 @@ private:
             if (!data) {
                 drainUploads(uploads);
 
-                return fail(_graph.tasks[slot.externalTask].key.node, "its image has no pixels");
+                return fail(taskAt(slot.externalTask).key.node, "its image has no pixels");
             }
             gpu::StreamOptions options;
             options.handoff = flight ? gpu::ComputeHandoff::Record : gpu::ComputeHandoff::Submit;
@@ -3116,6 +3231,7 @@ private:
             GpuRenderArgs args(recorder);
             args.query = member.query;
             args.outputRect = rect;
+            args.refinement = refinementOf(member);
             if (!setInputs(member, &args)) {
                 fail(member.task, "a strip of its input is not on the device");
 
@@ -3344,6 +3460,9 @@ private:
                 _downloadQuery[s] = pairs++;
             }
         }
+        if ((pairs == 1) && !timeMembers) {
+            return true;
+        }
         std::uint32_t recorded = 0;
         for (const Member& member : _members) {
             recorded += (member.identity || !timeMembers) ? 0 : 1;
@@ -3359,13 +3478,18 @@ private:
 
             return true;
         }
-        // The device does not enable host query resets, and the queries are written from both queues, so they are
-        // reset on the device before any strip starts.
-        std::unique_ptr<gpu::GpuRecordContext> reset;
-        gpu::GpuStatus resetStatus = _runtime.newRecordContext(reset);
-        if (resetStatus) {
-            reset->resetQueries(_queries, 0, info.queryCount);
-            resetStatus = _runtime.note(reset->submitAndWait(30'000'000'000ull, stopWhenAborted()));
+        gpu::GpuStatus resetStatus;
+        if (device.info().hostQueryReset) {
+            vkResetQueryPool(device.device(), _queries, 0, info.queryCount);
+        } else {
+            // The queries are written from both queues, so without host resets they are reset on the device, and
+            // waited for, before any strip starts.
+            std::unique_ptr<gpu::GpuRecordContext> reset;
+            resetStatus = _runtime.newRecordContext(reset);
+            if (resetStatus) {
+                reset->resetQueries(_queries, 0, info.queryCount);
+                resetStatus = _runtime.note(reset->submitAndWait(30'000'000'000ull, stopWhenAborted()));
+            }
         }
         if (noteStopped(resetStatus)) {
             return false;
@@ -3666,7 +3790,7 @@ private:
     bool findAliasedImage(const Member& member,
                           ImagePtr* image) const
     {
-        const FrameGraph::Task& input = _graph.tasks[member.externalTask];
+        const FrameGraph::Task& input = taskAt(member.externalTask);
         RectI pixelRoI = _graph.tasks[member.task].renderedRoI.intersect(input.renderedRoI);
         if (pixelRoI.isNull()) {
             pixelRoI = input.renderedRoI;
@@ -3678,6 +3802,16 @@ private:
         *image = images.front();
 
         return true;
+    }
+
+    AbortableRenderInfoPtr refinementOf(const Member& member) const
+    {
+        const AbortableRenderInfoPtr& abortInfo = _context->getAbortInfo();
+        if (!abortInfo || !abortInfo->acceptsRefinement() || (member.outSlot < 0) || !_slots[member.outSlot].deviceRoot) {
+            return AbortableRenderInfoPtr();
+        }
+
+        return abortInfo;
     }
 
     // Each output task goes to the store as one entry holding all its planes.
@@ -3946,6 +4080,11 @@ private:
 
     const FrameRenderContextPtr& _context;
     const FrameGraph& _graph;
+
+    // The outputs the render continuation of the member at position _continuationMember of _region.members requested,
+    // one per request, indexed after the graph's tasks by taskAt(); _continuationMember is -1 for none.
+    std::vector<FrameGraph::Task> _continuationTasks;
+    int _continuationMember = -1;
     const FrameGraph::Region& _region;
     gpu::GpuRuntime& _runtime;
     FrameStore& _store;
@@ -4226,18 +4365,28 @@ runGpuRegion(const FrameRenderContextPtr& context,
         }
         for (;;) {
             const bool recordTransfers = report->recordTransfers;
+            const int continuationMember = report->continuationMember;
+            std::vector<RenderScheduler::ContinuationInput> continuationInputs;
+            continuationInputs.swap(report->continuationInputs);
             std::vector<char> ranOnDevice;
             ranOnDevice.swap(report->memberRanOnDevice);
             *report = RenderScheduler::RegionReport();
             report->recordTransfers = recordTransfers;
+            report->continuationMember = continuationMember;
+            report->continuationInputs.swap(continuationInputs);
             report->memberRanOnDevice.swap(ranOnDevice);
             RegionRun::FailureKind kind;
             int rows = 0;
             int inFlight = 1;
             {
                 const gpu::GpuRegionFaultScope faultScope;
+                // Before run, so that it times the run's teardown as well.
+                std::optional<utilityProfile::Span> teardownTimed;
+                std::optional<utilityProfile::Span> setupTimed(std::in_place, "gpu_region_setup");
                 RegionRun run(context, graph, region, *runtime, forcedRows, !serial, report);
+                setupTimed.reset();
                 const EffectInstance::RenderRoIRetCode code = run.run(rootPlanes);
+                teardownTimed.emplace("gpu_region_teardown");
                 if (code != EffectInstance::eRenderRoIRetCodeFailed) {
                     report->retries = retries;
                     if (serial || (forcedRows > 0)) {

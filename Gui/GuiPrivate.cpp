@@ -89,6 +89,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
 #include "Gui/FloatingWidget.h"
+#include "Gui/GeoSpreadsheetPanel.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
@@ -209,6 +210,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _curveEditor(0)
     , _progressPanel(0)
     , _sceneGraphPanel(0)
+    , _geoSpreadsheetPanel(0)
     , _liveSessionPresence(0)
     , _liveSessionUsersPanel(0)
     , _dopeSheetEditor(0)
@@ -474,6 +476,16 @@ GuiPrivate::createLiveSessionUsersPanelGui()
     _liveSessionUsersPanel->setLabel(tr("Session Users").toStdString());
     _liveSessionUsersPanel->setVisible(false);
     _gui->registerTab(_liveSessionUsersPanel, _liveSessionUsersPanel);
+}
+
+void
+GuiPrivate::createGeoSpreadsheetPanelGui()
+{
+    _geoSpreadsheetPanel = new GeoSpreadsheetPanel(_gui);
+    _geoSpreadsheetPanel->setScriptName("geometrySpreadsheet");
+    _geoSpreadsheetPanel->setLabel(tr("Geometry Spreadsheet").toStdString());
+    _geoSpreadsheetPanel->setVisible(false);
+    _gui->registerTab(_geoSpreadsheetPanel, _geoSpreadsheetPanel);
 }
 
 TabWidget*

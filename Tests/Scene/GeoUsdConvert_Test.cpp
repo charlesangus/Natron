@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
 #include <pxr/usd/usdGeom/basisCurves.h>
+#include <pxr/usd/usdGeom/modelAPI.h>
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/points.h>
@@ -465,6 +466,97 @@ TEST(GeoUsdConvert, ShearedPackedGeometryBecomesNativeInstances)
     ASSERT_EQ(2u, worlds.size());
     expectMatrixNear(GfMatrix4d(1.), worlds[0], 1e-9);
     expectMatrixNear(sheared, worlds[1], 1e-9);
+}
+
+namespace {
+
+// @p packed with a viewport display per packed primitive, in primitive order.
+GeoDetailConstPtr
+withViewportLod(const GeoDetailConstPtr& packed,
+                const std::vector<std::string>& lods)
+{
+    GeoDetailBuilder b(*packed);
+    GeoAttribute& lod = b.addAttribute(eGeoAttribClassPrimitive, GeoAttributeDesc { kGeoViewportLodAttr, eGeoStorageString, 1, eGeoTypeInfoNone, false });
+    std::size_t i = 0;
+    b.detail().primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+        lod.setString((std::size_t)primitive, lods[i++]);
+    });
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+void
+expectViewportLod(const UsdStageRefPtr& stage,
+                  const char* path,
+                  const TfToken& drawMode,
+                  const std::string& lod)
+{
+    SCOPED_TRACE(path);
+    const UsdPrim prim = stage->GetPrimAtPath(SdfPath(path));
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_TRUE(prim.HasAPI<UsdGeomModelAPI>());
+    const UsdGeomModelAPI model(prim);
+    TfToken mode;
+    ASSERT_TRUE(model.GetModelDrawModeAttr().Get(&mode));
+    EXPECT_EQ(drawMode, mode);
+    bool apply = false;
+    ASSERT_TRUE(model.GetModelApplyDrawModeAttr().Get(&apply));
+    EXPECT_TRUE(apply);
+    std::string value;
+    ASSERT_TRUE(prim.GetAttribute(TfToken(std::string("primvars:") + kGeoViewportLodAttr)).Get(&value));
+    EXPECT_EQ(lod, value);
+}
+
+} // namespace
+
+TEST(GeoUsdConvert, NativeInstancesCarryTheirViewportDisplay)
+{
+    GfMatrix4d sheared(1.);
+    sheared.SetRow(1, GfVec4d(0.5, 1., 0., 0.));
+    const GeoUsdConvert convert(withViewportLod(makePacked({ GfMatrix4d(1.), sheared }), { "box", "hidden" }), GeoUsdConvertOptions());
+    ASSERT_EQ(1u, convert.shearedInstances().size());
+
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    expectViewportLod(stage, "/geo/instances_0/instance_0", UsdGeomTokens->bounds, "box");
+    expectViewportLod(stage, "/geo/instances_0/instance_1", UsdGeomTokens->default_, "hidden");
+}
+
+TEST(GeoUsdConvert, EveryDisplayAsValueReadsBackAsDrawModePlusPrimvar)
+{
+    const struct {
+        const char* lod;
+        const TfToken& drawMode;
+    } cases[] = {
+        { "full", UsdGeomTokens->default_ },
+        { "points", UsdGeomTokens->default_ },
+        { "box", UsdGeomTokens->bounds },
+        { "centroid", UsdGeomTokens->origin },
+        { "hidden", UsdGeomTokens->default_ },
+    };
+    GfMatrix4d sheared(1.);
+    sheared.SetRow(1, GfVec4d(0.5, 1., 0., 0.));
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.lod);
+        const GeoUsdConvert convert(withViewportLod(makePacked({ GfMatrix4d(1.), sheared }), { c.lod, c.lod }), GeoUsdConvertOptions());
+        const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+        ASSERT_TRUE(static_cast<bool>(stage));
+        expectViewportLod(stage, "/geo/instances_0/instance_0", c.drawMode, c.lod);
+        expectViewportLod(stage, "/geo/instances_0/instance_1", c.drawMode, c.lod);
+    }
+}
+
+TEST(GeoUsdConvert, InstancerPrototypesTakeTheFirstInstanceViewportDisplay)
+{
+    GfMatrix4d moved(1.);
+    moved.SetTranslateOnly(GfVec3d(3., 0., 0.));
+    const GeoUsdConvert convert(withViewportLod(makePacked({ GfMatrix4d(1.), moved }), { "centroid", "box" }), GeoUsdConvertOptions());
+    EXPECT_TRUE(convert.shearedInstances().empty());
+
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    ASSERT_TRUE(stage->GetPrimAtPath(SdfPath("/geo/instancer_0")).IsValid());
+    expectViewportLod(stage, "/geo/instancer_0/Prototypes/proto_0", UsdGeomTokens->origin, "centroid");
 }
 
 namespace {

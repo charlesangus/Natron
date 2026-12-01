@@ -52,8 +52,7 @@ NATRON_NAMESPACE_ENTER
  * The section also covers the render delegate's own construction and destruction, which happen
  * inside the engine's, under HfPluginRegistry's plug-in reference counts, which are not locked
  * either. A delegate that starts or ends a session there (Cycles, MoonRay's Arras) holds the
- * section that long; Deleter stops or pauses its renderer first, so that only the session's end
- * remains.
+ * section that long.
  **/
 namespace EngineLifecycle {
 class Section {
@@ -82,21 +81,12 @@ run(F&& body) -> decltype(body())
 }
 
 /**
- * @brief Stops the renderer of engine, or pauses it where it cannot stop, so that its threads
- * wind down before the section is entered to destroy it.
+ * @brief Deletes an engine held by its own type, UsdImagingGLEngine's destructor not being virtual.
+ *
+ * The renderer is neither stopped nor paused first: hdMoonray pauses by sending SIGSTOP to its
+ * render process, which then cannot answer the SIGTERM that ends the session, and lives on until
+ * Arras's wait for it runs out and SIGKILL follows.
  **/
-template <typename Engine>
-void
-quiesce(Engine* engine)
-{
-    if (engine->IsStopRendererSupported()) {
-        (void)engine->StopRenderer();
-    } else if (engine->IsPauseRendererSupported()) {
-        (void)engine->PauseRenderer();
-    }
-}
-
-// Deletes an engine held by its own type, UsdImagingGLEngine's destructor not being virtual.
 template <typename Engine>
 struct Deleter {
     void operator()(Engine* engine) const
@@ -104,7 +94,6 @@ struct Deleter {
         if (!engine) {
             return;
         }
-        quiesce(engine);
         run([engine]() { delete engine; });
     }
 };

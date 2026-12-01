@@ -56,7 +56,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: compiled at P1.T5; covered by P1.T4's `ADuplicateDisplayNameIsRefused`.
   - size: M
 
-- [ ] M561.P1.T3 — Find, claim or create the personal viewer
+- [x] M561.P1.T3 — Find, claim or create the personal viewer
   - files: new `Engine/LiveSession/SessionPersonalViewer.h`, new `Engine/LiveSession/SessionPersonalViewer.cpp`, `Engine/CMakeLists.txt`, `Engine/AppInstance.h`, `Engine/AppInstance.cpp`, `Engine/LiveSession/SessionClient.h`, `Engine/LiveSession/SessionClient.cpp`
   - approach:
     - `findPersonalViewer(project, name)` returns the first top-level Viewer whose `owner` equals `name`.
@@ -121,3 +121,4 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 - 2026-11-30 — Placement: right of the right-most top-level viewer at the same y, or below the graph if there is none. The new viewer copies the first viewer's inputs (recommended default; the user answered the lifecycle question only with "delete it").
 - 2026-11-30 — Creating the personal viewer is a recorded graph edit but not an undo step, and a viewer a peer creates never takes over the local pane.
 - 2026-11-30 — No member UAT task: M561 is an F5 - Live Sessions V1 member, so acceptance happens on the Feature (PLAN-FORMAT §9b).
+- 2026-11-30 — Client-side ensurePersonalViewer runs queued after joined/projectReloaded, outside the RemoteApply scope, so the edit is recorded as the local user's; tests must pump the event loop. With no viewer, the new one goes at (bounds.x1, bounds.y2 + spacing): node-graph y points down, so that is below the graph.

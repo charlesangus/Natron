@@ -705,6 +705,39 @@ TEST(VolumeRenderStorm, AWrongGridNameDrawsNothing)
     expectAWrongGridNameDrawsNothing(kRenderDelegateStormId);
 }
 
+// One owner's renders at one time, the limit changed between them: the warning an earlier render
+// worked out is kept only while the limit it was worked out under holds.
+TEST(VolumeRenderStorm, TheDownsampleWarningFollowsTheTextureMemoryLimit)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const RendererSettings restore(kRenderDelegateStormId);
+    const char* const key = "volumeMaxTextureMemoryPerField";
+    const std::string downsampled = "at a lower resolution";
+    Session session(kRenderDelegateStormId, std::string());
+    std::map<std::string, PXR_NS::VtValue> settings;
+
+    settings[key] = PXR_NS::VtValue(0.0001f);
+    HydraRender::setRendererSettings(kRenderDelegateStormId, settings);
+    Render under;
+    ASSERT_TRUE(session.render(1., &under));
+    EXPECT_NE(std::string::npos, under.warning.find(downsampled)) << under.warning;
+    EXPECT_NE(std::string::npos, under.warning.find("/World/Smoke (density)")) << under.warning;
+
+    settings[key] = PXR_NS::VtValue(100000.f);
+    HydraRender::setRendererSettings(kRenderDelegateStormId, settings);
+    Render raised;
+    ASSERT_TRUE(session.render(1., &raised));
+    EXPECT_EQ(std::string::npos, raised.warning.find(downsampled)) << raised.warning;
+
+    settings[key] = PXR_NS::VtValue(0.0001f);
+    HydraRender::setRendererSettings(kRenderDelegateStormId, settings);
+    Render lowered;
+    ASSERT_TRUE(session.render(1., &lowered));
+    EXPECT_NE(std::string::npos, lowered.warning.find(downsampled)) << lowered.warning;
+}
+
 TEST(VolumeRenderCycles, TheVolumeDarkensItsSide)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {

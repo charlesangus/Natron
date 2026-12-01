@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,13 @@ struct Grid {
     double boundsMin[3] = { 0., 0., 0. };
     double boundsMax[3] = { 0., 0., 0. };
     double voxelSize[3] = { 0., 0., 0. };
+    // The voxels along each index axis of the box around the active voxels; 0 when hasBounds is
+    // false.
+    int indexSize[3] = { 0, 0, 0 };
+    // As the writer recorded them: the active voxel count and the bytes the grid takes once
+    // loaded. -1 when the file records none.
+    std::int64_t activeVoxelCount = -1;
+    std::int64_t memoryBytes = -1;
 };
 
 /**
@@ -61,6 +69,23 @@ struct Grid {
 bool readGrids(const std::string& path,
                std::vector<Grid>* grids,
                std::string* error) WARN_UNUSED_RETURN;
+
+/**
+ * @brief readGrids(), kept per path in a process-wide cache that a change of the file's size,
+ * modification time or inode on disk replaces. Thread-safe.
+ **/
+bool readGridsCached(const std::string& path,
+                     std::vector<Grid>* grids,
+                     std::string* error) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The grids of grids a field asset binds, as OpenVDB reads a grid by name: the first one
+ * named name, or the index-th of that name when index is not negative; every grid when name is
+ * empty. Empty when none matches.
+ **/
+std::vector<const Grid*> boundGrids(const std::vector<Grid>& grids,
+                                    const std::string& name,
+                                    int index);
 } // namespace VolumeFields
 
 NATRON_NAMESPACE_EXIT

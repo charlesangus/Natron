@@ -468,6 +468,7 @@ target_link_libraries(GuiTests
         Qt::Test
         Python3::Python
         ${NATRON_USD_ENGINE_LIBRARIES}
+        usdVol
 )
 natron_link_embedded_python(GuiTests)
 # TestExitReport.cpp replaces these for the libraries too.

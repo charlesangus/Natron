@@ -84,7 +84,10 @@ public:
                        "file is bound to the volume as a field, which a toggle per grid turns off and a Field Name renames; "
                        "renderers load the fields their volume shader reads. The extent comes from the grids' bounds. A "
                        "sequence (#### or %04d) maps frames onto files as Read does, writing the file and extent as time "
-                       "samples.",
+                       "samples. In the 3D viewer a selected volume shows its bounding box, and a click anywhere inside that "
+                       "box selects the volume, whichever renderer draws the view: the viewer picks volumes by their boxes, "
+                       "not by their density, so a click on an empty part of the box selects the volume too, and a prim "
+                       "drawn in front of the box or inside it wins over it.",
         .grouping = PLUGIN_GROUP_3D_USD,
         .majorVersion = 1,
         .minorVersion = 0,

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <set>
@@ -244,6 +245,7 @@ namespace {
     const char* const kNotOpenVdb = " reads only OpenVDB volume fields, not: ";
     const char* const kRendersOnly = " renders only ";
     const char* const kSkipsFields = " volume fields and skips: ";
+    const char* const kDownsamples = " shows these volume fields at a lower resolution to fit its Volume Max Texture Memory Per Field setting; raise the setting to see them in full, as a final render does: ";
     const char* const kSeveralFiles = " reads each volume's fields from one file and cannot render volumes whose fields span several: ";
 } // anon namespace
 
@@ -617,6 +619,115 @@ volumeWarningText(const UsdStageRefPtr& stage,
 
     return text;
 } // volumeWarningText
+
+double
+stormTextureBytes(const VolumeFields::Grid& grid)
+{
+    // The grid types Storm's OpenVDB texture loader takes, each kept at its own precision.
+    double bytesPerVoxel = 0.;
+    if (grid.valueType == "float") {
+        bytesPerVoxel = sizeof(float);
+    } else if (grid.valueType == "double") {
+        bytesPerVoxel = sizeof(double);
+    } else if (grid.valueType == "vec3s") {
+        bytesPerVoxel = 3 * sizeof(float);
+    } else if (grid.valueType == "vec3d") {
+        bytesPerVoxel = 3 * sizeof(double);
+    }
+    if (!grid.hasBounds) {
+        return 0.;
+    }
+    // The box's size in index space, not its world extent over the voxel size, which a rotated
+    // or sheared transform inflates.
+    double voxels = 1.;
+    for (int axis = 0; axis < 3; ++axis) {
+        voxels *= std::max(grid.indexSize[axis], 0);
+    }
+
+    return voxels * bytesPerVoxel;
+}
+
+std::string
+downsampleText(const UsdStageRefPtr& stage,
+               const std::vector<SdfPath>& volumes,
+               UsdTimeCode time,
+               double limitMegabytes,
+               const std::string& rendererName,
+               const std::atomic<bool>* cancel)
+{
+    if (!stage || volumes.empty()) {
+        return std::string();
+    }
+    const double kBytesPerMegabyte = 1048576.;
+    std::map<std::string, std::vector<VolumeFields::Grid>> files;
+    std::vector<std::string> over;
+
+    for (const SdfPath& path : volumes) {
+        if (isCancelled(cancel)) {
+            return std::string();
+        }
+        const UsdVolVolume volume(stage->GetPrimAtPath(path));
+        if (!volume) {
+            continue;
+        }
+        for (const std::pair<const TfToken, SdfPath>& field : volume.GetFieldPaths()) {
+            const UsdPrim fieldPrim = stage->GetPrimAtPath(field.second);
+            if (!fieldPrim || !fieldPrim.IsA<UsdVolOpenVDBAsset>()) {
+                continue;
+            }
+            const UsdVolOpenVDBAsset asset(fieldPrim);
+            SdfAssetPath filePath;
+            asset.GetFilePathAttr().Get(&filePath, time);
+            const std::string resolved = filePath.GetResolvedPath();
+            if (resolved.empty()) {
+                continue;
+            }
+            std::map<std::string, std::vector<VolumeFields::Grid>>::iterator file = files.find(resolved);
+            if (file == files.end()) {
+                std::vector<VolumeFields::Grid> read;
+                std::string error;
+                if (isCancelled(cancel)) {
+                    return std::string();
+                }
+                if (!VolumeFields::readGrids(resolved, &read, &error)) {
+                    read.clear();
+                }
+                file = files.insert(std::make_pair(resolved, read)).first;
+            }
+            TfToken gridName;
+            asset.GetFieldNameAttr().Get(&gridName, time);
+            const VolumeFields::Grid* grid = nullptr;
+            for (const VolumeFields::Grid& g : file->second) {
+                if (gridName.IsEmpty() || (g.name == gridName.GetString())) {
+                    grid = &g;
+                    break;
+                }
+            }
+            const double bytes = grid ? stormTextureBytes(*grid) : 0.;
+            if (bytes <= 0.) {
+                continue;
+            }
+            const double megabytes = bytes / kBytesPerMegabyte;
+            // A field prim's own textureMemory takes the place of the delegate's setting for it.
+            double limit = limitMegabytes;
+            float own = 0.f;
+            const UsdAttribute memory = fieldPrim.GetAttribute(TfToken("textureMemory"));
+            if (memory && memory.Get(&own, time) && (own > 0.f)) {
+                limit = own;
+            }
+            if (megabytes > limit) {
+                char sizes[96];
+                std::snprintf(sizes, sizeof(sizes), "needs about %.0f MB, over its limit of %.0f MB", megabytes, limit);
+                appendName(&over, path.GetString() + " (" + field.first.GetString() + ") " + sizes);
+            }
+        }
+    }
+    if (over.empty()) {
+        return std::string();
+    }
+
+    return rendererName + kDownsamples + joinNames(over);
+}
 
 bool
 isVolumeWarningLine(const std::string& line)

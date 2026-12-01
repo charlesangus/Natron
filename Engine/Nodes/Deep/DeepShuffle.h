@@ -172,11 +172,12 @@ private:
 
     /**
      * @brief The layer layerID names on the deep stream: a colour view as is, otherwise the
-     * Source's layer of that ID, then depthLayer() and then the project's. False when none
-     * knows it.
+     * Source's layer of that ID, then the project's, then depthLayer() when asSource. False
+     * when none knows it.
      **/
     bool resolveLayer(const std::string& layerID,
                       const std::list<ImageLayerDesc>& present,
+                      bool asSource,
                       ImageLayerDesc* desc) const WARN_UNUSED_RETURN;
 
     virtual int outputChannelCount(const std::string& layerID, double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;

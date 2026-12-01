@@ -527,6 +527,22 @@ TEST_F(DeepChannelMergeTest, ShuffleToANewLayerCreatesItsChannels)
     }
 }
 
+TEST_F(DeepChannelMergeTest, ShuffleOutputsNeverResolveTheDepthLayer)
+{
+    DeepImagePtr input;
+    NodePtr shuffle = createShuffle(&input);
+    ASSERT_TRUE(bool(shuffle));
+    KnobLayerSelectPtr out1 = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(kShuffleParamOut1));
+    ASSERT_TRUE(bool(out1));
+    out1->setLayer(kDeepShuffleDepthLayer);
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(shuffle, &output));
+    ASSERT_TRUE(output != NULL);
+    EXPECT_FALSE(output->hasChannel(std::string(kDeepShuffleDepthLayer) + ".front"));
+    EXPECT_FALSE(output->hasChannel(std::string(kDeepShuffleDepthLayer) + ".back"));
+}
+
 TEST_F(DeepChannelMergeTest, ShuffleReadsTheDepths)
 {
     std::vector<std::string> depthCopy;

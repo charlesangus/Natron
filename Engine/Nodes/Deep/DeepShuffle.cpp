@@ -211,6 +211,7 @@ DeepShuffle::depthLayer()
 bool
 DeepShuffle::resolveLayer(const std::string& layerID,
                           const std::list<ImageLayerDesc>& present,
+                          bool asSource,
                           ImageLayerDesc* desc) const
 {
     const std::string view = colorViewOf(layerID);
@@ -223,16 +224,20 @@ DeepShuffle::resolveLayer(const std::string& layerID,
     if (findLayer(present, layerID, desc)) {
         return true;
     }
-    if (layerID == kDeepShuffleDepthLayer) {
+
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (project && project->findLayer(layerID, desc)) {
+        return true;
+    }
+    // The depths are read-only, so only the source slots can name them.
+    if (asSource && layerID == kDeepShuffleDepthLayer) {
         *desc = depthLayer();
 
         return true;
     }
 
-    AppInstancePtr app = getApp();
-    ProjectPtr project = app ? app->getProject() : ProjectPtr();
-
-    return project && project->findLayer(layerID, desc);
+    return false;
 }
 
 bool
@@ -254,7 +259,7 @@ DeepShuffle::resolveWrites(double time,
     for (int outSlot = 1; outSlot <= 2; ++outSlot) {
         const std::string outLayer = getOutputLayer(outSlot);
         ImageLayerDesc outDesc;
-        if (outLayer.empty() || !resolveLayer(outLayer, present, &outDesc)) {
+        if (outLayer.empty() || !resolveLayer(outLayer, present, false, &outDesc)) {
             continue;
         }
 
@@ -286,7 +291,7 @@ DeepShuffle::resolveWrites(double time,
                     if (message) {
                         std::string channelName;
                         ImageLayerDesc named;
-                        if (resolveLayer(slotLayer, present, &named)) {
+                        if (resolveLayer(slotLayer, present, true, &named)) {
                             channelName = planeChannelName(named, src.index);
                         }
                         // An implicit source reads the output channel's own index, so when the
@@ -387,7 +392,7 @@ DeepShuffle::outputChannelCount(const std::string& layerID,
     }
     ImageLayerDesc desc;
 
-    return resolveLayer(layerID, present, &desc) ? desc.getNumComponents() : -1;
+    return resolveLayer(layerID, present, false, &desc) ? desc.getNumComponents() : -1;
 }
 
 void

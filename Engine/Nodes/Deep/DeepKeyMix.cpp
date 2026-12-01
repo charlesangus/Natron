@@ -449,15 +449,11 @@ DeepKeyMix::renderDeep(const DeepRenderActionArgs& args)
     const bool invert = maskInvertKnob && maskInvertKnob->getValueAtTime(args.time, 0, args.view);
 
     const RectI bounds = args.outputDeepImage ? args.outputDeepImage->getBounds() : args.roi;
-    const bool maskOpen = isMaskOpen(args.time, args.view);
     int maskChannel = -1;
-    ImagePtr maskImage;
-    if (!maskOpen) {
-        bool failed = false;
-        maskImage = renderMask(args, bounds, &maskChannel, &failed);
-        if (failed) {
-            return eStatusFailed;
-        }
+    bool failed = false;
+    ImagePtr maskImage = renderMask(args, bounds, &maskChannel, &failed);
+    if (failed) {
+        return eStatusFailed;
     }
     std::shared_ptr<Image::ReadAccess> maskAccess;
     RectI maskBounds;
@@ -468,12 +464,7 @@ DeepKeyMix::renderDeep(const DeepRenderActionArgs& args)
         maskComps = (int)maskImage->getComponentsCount();
     }
 
-    // An open mask applies no key mix, as the 2D KeyMix does: B passes through and Invert Mask
-    // has nothing to invert.
-    const auto mixingAt = [&maskAccess, &maskBounds, maskOpen, maskChannel, maskComps, invert, mix](int x, int y) -> float {
-        if (maskOpen) {
-            return 0.f;
-        }
+    const auto mixingAt = [&maskAccess, &maskBounds, maskChannel, maskComps, invert, mix](int x, int y) -> float {
         float value = 0.f;
         if (maskAccess && (maskChannel < maskComps) && maskBounds.contains(x, y)) {
             const float* pixel = (const float*)maskAccess->pixelAt(x, y);

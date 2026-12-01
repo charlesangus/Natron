@@ -24,12 +24,16 @@ if every check passed.
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 20.0
 BAKE_TIMEOUT_S = 180.0
+# Strokes begun before the previous one lands wait their turn, so a sweep lands stroke by stroke over
+# many bakes: it is done once bakeGeneration has stood still this long.
+SWEEP_QUIET_S = 5.0
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 CTRL_TUMBLE_PRESET = 0
@@ -144,6 +148,21 @@ try:
 
     def bake_generation():
         return int(paint.getParam("bakeGeneration").getValue())
+
+    def sweep_landed(generation):
+        """A predicate true once bakeGeneration passed generation and then stood still for SWEEP_QUIET_S."""
+        state = {"value": bake_generation(), "since": time.time()}
+
+        def landed():
+            value = bake_generation()
+            now = time.time()
+            if value != state["value"]:
+                state["value"] = value
+                state["since"] = now
+                return False
+            return value > generation and now - state["since"] >= SWEEP_QUIET_S
+
+        return landed
 
     def translate():
         knob = paint.getParam("bg2Translate")
@@ -359,7 +378,7 @@ try:
         require(baseline is not None, "tile 1001 renders before the Camera sweeps")
         generation = bake_generation()
         sweep(v)
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", sweep_landed(generation), BAKE_TIMEOUT_S)
         check(ok, "the frame-10 sweeps landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         yield ("sleep", 2 * SETTLE_MS)
         at_ten = read_tile("tile-camera-frame10.png")
@@ -379,7 +398,7 @@ try:
         hover(v, centre)
         generation = bake_generation()
         sweep(v)
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", sweep_landed(generation), BAKE_TIMEOUT_S)
         check(ok, "the frame-1 sweeps landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         yield ("sleep", 2 * SETTLE_MS)
         at_one = read_tile("tile-camera-frame1.png")

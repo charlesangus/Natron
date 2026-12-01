@@ -163,6 +163,13 @@ protected:
                                   double fallback,
                                   double values[3]);
 
+    /**
+     * @brief knob's value at time, or fallback when knob is gone.
+     **/
+    static bool readBoolKnob(const KnobBoolWPtr& knob,
+                             double time,
+                             bool fallback);
+
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;
 

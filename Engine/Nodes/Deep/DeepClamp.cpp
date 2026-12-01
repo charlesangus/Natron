@@ -75,16 +75,6 @@ public:
         return result;
     }
 };
-
-bool
-deepClampBoolAt(const KnobBoolWPtr& knob,
-                double time,
-                bool fallback)
-{
-    KnobBoolPtr locked = knob.lock();
-
-    return locked ? (bool)locked->getValueAtTime(time) : fallback;
-}
 } // anonymous namespace
 
 DeepClamp::DeepClamp(NodePtr node)
@@ -170,10 +160,10 @@ DeepClamp::makeColorOp(double time,
     readDeepColorKnob(_maximum, time, 1., op->maximum);
     readDeepColorKnob(_minClampTo, time, 0., op->minClampTo);
     readDeepColorKnob(_maxClampTo, time, 1., op->maxClampTo);
-    op->minimumEnable = deepClampBoolAt(_minimumEnable, time, true);
-    op->maximumEnable = deepClampBoolAt(_maximumEnable, time, true);
-    op->minClampToEnable = deepClampBoolAt(_minClampToEnable, time, false);
-    op->maxClampToEnable = deepClampBoolAt(_maxClampToEnable, time, false);
+    op->minimumEnable = readBoolKnob(_minimumEnable, time, true);
+    op->maximumEnable = readBoolKnob(_maximumEnable, time, true);
+    op->minClampToEnable = readBoolKnob(_minClampToEnable, time, false);
+    op->maxClampToEnable = readBoolKnob(_maxClampToEnable, time, false);
 
     return DeepColorOpPtr(op.release());
 }

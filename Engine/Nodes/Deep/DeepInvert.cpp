@@ -86,9 +86,7 @@ DeepColorOpPtr
 DeepInvert::makeColorOp(double time,
                         ViewIdx /*view*/) const
 {
-    KnobBoolPtr clamp = _clamp.lock();
-
-    return DeepColorOpPtr(new InvertOp(clamp && clamp->getValueAtTime(time)));
+    return DeepColorOpPtr(new InvertOp(readBoolKnob(_clamp, time, false)));
 }
 
 NATRON_NAMESPACE_EXIT

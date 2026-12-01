@@ -60,15 +60,6 @@ createDeepGradeBool(const KnobPagePtr& page,
 
     return knob;
 }
-
-bool
-deepGradeBoolAt(const KnobBoolWPtr& knob,
-                double time)
-{
-    KnobBoolPtr locked = knob.lock();
-
-    return locked && locked->getValueAtTime(time);
-}
 } // anonymous namespace
 
 DeepGrade::DeepGrade(NodePtr node)
@@ -145,9 +136,9 @@ DeepGrade::makeColorOp(double time,
     readDeepColorKnob(_offset, time, 0., offset);
     readDeepColorKnob(_gamma, time, 1., gamma);
 
-    const bool reverse = deepGradeBoolAt(_reverse, time);
-    const bool blackClamp = deepGradeBoolAt(_blackClamp, time);
-    const bool whiteClamp = deepGradeBoolAt(_whiteClamp, time);
+    const bool reverse = readBoolKnob(_reverse, time, false);
+    const bool blackClamp = readBoolKnob(_blackClamp, time, false);
+    const bool whiteClamp = readBoolKnob(_whiteClamp, time, false);
     std::unique_ptr<GradeOp> op(new GradeOp);
 
     for (int i = 0; i < 3; ++i) {

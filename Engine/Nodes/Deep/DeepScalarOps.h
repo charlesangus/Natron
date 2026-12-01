@@ -33,6 +33,7 @@
 
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Deep/DeepColorOpBase.h"
+#include "Engine/Nodes/Deep/DeepGrade.h"
 #include "Engine/Nodes/NonTrappingMath.h"
 
 #define kDeepScalarOpParamValue "value"
@@ -47,14 +48,8 @@ enum class DeepScalarOpKind {
 
 namespace DeepScalarOps {
 /**
- * @brief The gamma exponents a Gamma value is held to, so that its reciprocal stays finite.
- **/
-constexpr double kGammaMin = 0.00001;
-constexpr double kGammaMax = 65500.;
-
-/**
  * @brief value with operand applied by kind: value + operand, value * operand, or value raised
- * to 1 / operand. Gamma holds operand to kGammaMin..kGammaMax and leaves a value that is not
+ * to 1 / operand. Gamma holds operand to DeepGradeMath::kGammaMin..kGammaMax and leaves a value that is not
  * positive unchanged, a fractional power of a negative number having no real value.
  **/
 inline double
@@ -68,12 +63,9 @@ apply(DeepScalarOpKind kind,
     case DeepScalarOpKind::Multiply:
         return productOrInfinity(value, operand);
     case DeepScalarOpKind::Gamma: {
-        const double gamma = std::isless(operand, kGammaMin) ? kGammaMin : (std::isgreater(operand, kGammaMax) ? kGammaMax : operand);
-        if ((gamma == 1.) || !std::isgreater(value, 0.)) {
-            return value;
-        }
+        const double gamma = std::isless(operand, DeepGradeMath::kGammaMin) ? DeepGradeMath::kGammaMin : (std::isgreater(operand, DeepGradeMath::kGammaMax) ? DeepGradeMath::kGammaMax : operand);
 
-        return powOrInfinity(value, 1. / gamma);
+        return DeepGradeMath::applyExponent(value, 1. / gamma);
     }
     }
 

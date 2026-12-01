@@ -581,6 +581,18 @@ TEST_F(DeepColorNodesTest, BaseDeepMaskReadsAChannelOfEachSample)
     });
 }
 
+TEST_F(DeepColorNodesTest, BaseDeepMaskChannelMissingFromSourcePassesInputThrough)
+{
+    const DeepImagePtr input = makeImage(&mixedPixel);
+    NodePtr node = createNodeOn(kTestPluginIDDeepColorOp, input);
+
+    ASSERT_TRUE(node != NULL);
+    setDeepMask(node, "MissingLayer.R");
+    expectRender(node, input, [](const ReadSample& in, int c) {
+        return in.value(kColorNames[c]);
+    });
+}
+
 TEST_F(DeepColorNodesTest, BaseDeepMaskUnpremultipliedByAlpha)
 {
     const DeepImagePtr input = makeImage(&mixedPixel);

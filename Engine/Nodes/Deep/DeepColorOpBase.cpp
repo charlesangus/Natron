@@ -249,6 +249,16 @@ DeepColorOpBase::readDeepColorKnob(const KnobColorWPtr& knob,
     }
 }
 
+bool
+DeepColorOpBase::readBoolKnob(const KnobBoolWPtr& knob,
+                              double time,
+                              bool fallback)
+{
+    KnobBoolPtr locked = knob.lock();
+
+    return locked ? (bool)locked->getValueAtTime(time) : fallback;
+}
+
 double
 DeepColorOpBase::mixAt(double time) const
 {
@@ -331,11 +341,6 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
         return eStatusFailed;
     }
     clearPersistentMessage(false);
-
-    const double mix = mixAt(args.time);
-    if (mix == 0.) {
-        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
-    }
 
     std::map<std::string, int> inIndexOf;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {

@@ -90,7 +90,7 @@ public:
         .label = "USDTexturePaintView",
         .description = "The unlit view of a USDTexturePaint session's meshes through its camera, which the session's "
                        "strokes are painted over.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
         .internal = true,

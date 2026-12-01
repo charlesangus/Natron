@@ -97,7 +97,7 @@ public:
         .label = "USDTexturePaintThroughView",
         .description = "A paint-through input of a USDTexturePaint session, placed on the session's view or projected "
                        "through a scene camera onto its meshes, which the session's Reveal and Clone strokes read.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
         .internal = true,

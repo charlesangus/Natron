@@ -360,9 +360,19 @@ try:
         while home is not None and class_name(home) != "TabWidget":
             home = home.parentWidget()
         require(home is not None, "the scene view is in a pane")
-        split = app.getTabWidget(home.objectName()).splitHorizontally()
-        require(split is not None, "split the viewer's pane")
-        require(app.moveTab("sceneGraph", split), "move the Scene Graph panel beside the viewer")
+        # Split a pane other than the viewer's, so that the viewer keeps the full pane width in every screenshot.
+        other = None
+        for tw in widgets_of("TabWidget"):
+            try:
+                if tw.objectName() != home.objectName() and tw.isVisible():
+                    other = hold(tw)
+                    break
+            except RuntimeError:
+                continue
+        require(other is not None, "there is a pane besides the viewer's")
+        split = app.getTabWidget(other.objectName()).splitHorizontally()
+        require(split is not None, "split a pane besides the viewer's")
+        require(app.moveTab("sceneGraph", split), "move the Scene Graph panel into it")
         split = None
         ok = yield ("until", graph_shows_world, POLL_TIMEOUT_S)
         check(ok, "the Scene Graph lists the USDRead's /World and nothing else (%r)" % (top_paths(),))

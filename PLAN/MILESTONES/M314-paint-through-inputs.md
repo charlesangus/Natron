@@ -89,7 +89,7 @@ Acceptance sketch:
   - approach: modelled on `Gui/SceneGizmo.h`. From the placement, input aspect and view size, build a centre square (translate), four corner boxes (uniform scale), edge midpoints (axis scale) and a lever above the top edge (rotate). Add `hitTest(pixel)` and `dragTo(handle, pressPlacement, press, pixel)`, which returns the new placement. Away from the handles, the image interior stays paintable.
   - verify: gtest `PaintThroughHandlesTest.*`: each handle hit-tests, and drags give the expected translate, scale and rotate.
   - size: M
-- [ ] M314.P4.T2 — Add the engine side of the preview and active input
+- [x] M314.P4.T2 — Add the engine side of the preview and active input
   - files: `Engine/Nodes/Scene/USDTexturePaint.{h,cpp}`, `Tests/Scene/USDTexturePaint_Test.cpp`
   - approach: `getActivePaintThroughInput()` returns the input the selected Reveal/Clone tool's `sourceTypeChoice` names, or -1. Also add `get/setPaintThroughPlacement(input, time)` (set is one undo step) and `renderPaintThroughPreview(input, camera, w, h, time, abortInfo, &rgba)`, which renders a preview-only `USDTexturePaintThroughView` with the placement applied.
   - verify: gtests. The active input follows the tool and Source, and is -1 for Solid. The preview matches the P2.T1 output at the same camera. An aborted preview returns at once.

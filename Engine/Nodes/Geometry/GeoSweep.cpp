@@ -177,19 +177,11 @@ readCurve(const GeoDetail& detail,
     if (!arc.valid()) {
         return false;
     }
-    std::vector<double> parameters(1, 0.);
-    arc.interiorBreaks(0., arc.parameterEnd(), parameters);
-    if (!arc.wraps()) {
-        parameters.push_back(arc.parameterEnd());
-    }
+    out->samples = arc.vertexSamples(&out->closed);
     out->positions.clear();
-    out->samples.clear();
-    for (const double u : parameters) {
-        const GeoCurveSample sample = arc.atParameter(u);
-        out->samples.push_back(sample);
+    for (const GeoCurveSample& sample : out->samples) {
         out->positions.push_back(sample.position);
     }
-    out->closed = arc.wraps() && out->positions.size() >= 3;
 
     return !out->positions.empty();
 }
@@ -520,6 +512,7 @@ carryPointGroups(GeoDetailBuilder& builder,
 void
 addCaps(GeoDetailBuilder& builder,
         const GeoDetail& source,
+        const PointCarry& carry,
         const Backbone& bb,
         const CrossSection& section,
         const GeoSweepParams& params,
@@ -544,6 +537,14 @@ addCaps(GeoDetailBuilder& builder,
     };
     const bool grid = params.endCaps == eGeoSweepEndCapsGrid && n > 4;
     const bool triangles = params.surfaceType == eGeoSweepSurfaceTypeTriangles;
+    std::vector<std::array<std::size_t, 3>> capTriangles;
+    if (!grid && triangles) {
+        std::vector<std::array<double, 2>> flat;
+        for (const Vec3& q : section.points) {
+            flat.push_back({ q[0], q[1] });
+        }
+        capTriangles = geoEarClip(flat);
+    }
 
     for (int end = 0; end < 2; ++end) {
         const std::size_t ring = end == 0 ? 0 : m - 1;
@@ -552,6 +553,16 @@ addCaps(GeoDetailBuilder& builder,
         };
         // The end cap faces along the tangent, the start cap against it.
         const bool reverse = end == 0;
+        if (!grid && triangles) {
+            for (const std::array<std::size_t, 3>& tri : capTriangles) {
+                if (reverse) {
+                    out->polygons.add({ ringCorner(tri[0]), ringCorner(tri[2]), ringCorner(tri[1]) });
+                } else {
+                    out->polygons.add({ ringCorner(tri[0]), ringCorner(tri[1]), ringCorner(tri[2]) });
+                }
+            }
+            continue;
+        }
         if (!grid) {
             std::vector<Corner> polygon;
             for (std::size_t k = 0; k < n; ++k) {
@@ -567,7 +578,7 @@ addCaps(GeoDetailBuilder& builder,
         const Vec3 position = bb.curve.positions[ring]
             + bb.scales[ring] * (centre[0] * bb.sides[ring] + centre[1] * bb.ups[ring] + centre[2] * bb.tangents[ring]);
         builder.setPointPosition(centrePoint, position[0], position[1], position[2]);
-        carryPoint(pointCarry(builder, source, nullptr), bb, ring, centrePoint, nullptr, 0);
+        carryPoint(carry, bb, ring, centrePoint, nullptr, 0);
         carryPointGroups(builder, source, bb, ring, centrePoint, 1);
         const Corner c = planar(centre, centrePoint);
         for (std::size_t k = 0; k < n; k += 2) {
@@ -591,7 +602,7 @@ addCaps(GeoDetailBuilder& builder,
 void
 sweepOne(GeoDetailBuilder& builder,
          const GeoDetail& source,
-         const GeoDetail* crossSections,
+         const PointCarry& carry,
          const Backbone& bb,
          const CrossSection& section,
          const GeoSweepParams& params,
@@ -603,7 +614,6 @@ sweepOne(GeoDetailBuilder& builder,
     const bool wrapAcross = section.closed;
     const GeoOffset first = builder.appendPoints(GeoIndex(m * n));
     std::vector<Vec3> placed(m * n);
-    const PointCarry carry = pointCarry(builder, source, crossSections);
     for (std::size_t i = 0; i < m; ++i) {
         carryPointGroups(builder, source, bb, i, first + GeoOffset(i * n), GeoOffset(n));
         for (std::size_t k = 0; k < n; ++k) {
@@ -689,26 +699,10 @@ sweepOne(GeoDetailBuilder& builder,
             }
         }
         if (params.endCaps != eGeoSweepEndCapsNone && wrapAcross && !wrapAlong) {
-            addCaps(builder, source, bb, section, params, first, out);
+            addCaps(builder, source, carry, bb, section, params, first, out);
         }
         break;
     }
-}
-
-GeoAttribute&
-uvAttribute(GeoDetailBuilder& builder)
-{
-    GeoAttribute* existing = builder.attributeForWriting(eGeoAttribClassVertex, "uv");
-    if (existing && !existing->isArray() && existing->tupleSize() >= 2
-        && (existing->storage() == eGeoStorageFloat32 || existing->storage() == eGeoStorageFloat64)) {
-        return *existing;
-    }
-    GeoAttributeDesc desc;
-    desc.name = "uv";
-    desc.storage = eGeoStorageFloat32;
-    desc.tupleSize = 3;
-
-    return builder.addAttribute(eGeoAttribClassVertex, desc);
 }
 
 struct WrittenBuffer {
@@ -770,7 +764,7 @@ void
 writeUVs(GeoDetailBuilder& builder,
          const std::vector<WrittenBuffer>& written)
 {
-    GeoAttribute& uv = uvAttribute(builder);
+    GeoAttribute& uv = geoVertexUVAttribute(builder);
     for (const WrittenBuffer& w : written) {
         const PrimitiveBuffer* buffer = w.buffer;
         for (std::size_t j = 0; j < buffer->corners.size(); ++j) {
@@ -912,13 +906,17 @@ GeoSweep::sweep(GeoDetailBuilder& builder,
     Output out;
     std::vector<GeoOffset> removed;
     const GeoDetail* sectionDetail = params.surfaceShape == eGeoSweepSurfaceShapeSecondInput ? crossSections : nullptr;
+    PointCarry carry;
+    if (!backbones.empty()) {
+        carry = pointCarry(builder, source, sectionDetail);
+    }
     for (const Backbone& bb : backbones) {
         out.polygons.origin = out.polylines.origin = bb.prim;
         if (params.crossSectionOrder == eGeoSweepCrossSectionOrderCycle) {
-            sweepOne(builder, source, sectionDetail, bb, sections[std::size_t(bb.index) % sections.size()], params, &out);
+            sweepOne(builder, source, carry, bb, sections[std::size_t(bb.index) % sections.size()], params, &out);
         } else {
             for (const CrossSection& section : sections) {
-                sweepOne(builder, source, sectionDetail, bb, section, params, &out);
+                sweepOne(builder, source, carry, bb, section, params, &out);
             }
         }
         removed.push_back(bb.prim);

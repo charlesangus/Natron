@@ -42,8 +42,8 @@
 #include <vector>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -76,43 +76,6 @@ isSelected(const GeoElementMask& mask,
            GeoOffset prim)
 {
     return std::size_t(prim) < mask.size() && mask[std::size_t(prim)];
-}
-
-/** Copies attributes and group membership of class @p cls from source offsets to destination offsets (destination first). */
-void
-copyElements(GeoDetailBuilder& builder,
-             const GeoDetail& source,
-             GeoAttribClassEnum cls,
-             std::span<const OffsetPair> pairs)
-{
-    if (pairs.empty()) {
-        return;
-    }
-    for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
-        const GeoAttribute& from = source.attribute(cls, i);
-        GeoAttribute* to = (cls == eGeoAttribClassPoint && from.name() == GeoDetail::kPositionName)
-            ? &builder.positionForWriting()
-            : builder.attributeForWriting(cls, from.name());
-        if (!to) {
-            continue;
-        }
-        for (const OffsetPair& pair : pairs) {
-            geoCopyElement(*to, std::size_t(pair.first), from, std::size_t(pair.second));
-        }
-    }
-    for (const std::string& name : source.groupNames(cls)) {
-        const GeoElementGroup* from = source.findGroup(cls, name);
-        GeoElementGroup* to = builder.groupForWriting(cls, name);
-        if (!from || !to) {
-            continue;
-        }
-        for (const OffsetPair& pair : pairs) {
-            const bool member = from->contains(pair.second);
-            if (to->contains(pair.first) != member) {
-                to->set(pair.first, member);
-            }
-        }
-    }
 }
 
 struct EdgeUse {
@@ -259,8 +222,8 @@ removeDegenerate(GeoDetailBuilder& builder,
         }
         doomed.push_back(r.oldPrim);
     }
-    copyElements(builder, snapshot, eGeoAttribClassPrimitive, primPairs);
-    copyElements(builder, snapshot, eGeoAttribClassVertex, vertexPairs);
+    geoCopyElements(builder, snapshot, eGeoAttribClassPrimitive, primPairs);
+    geoCopyElements(builder, snapshot, eGeoAttribClassVertex, vertexPairs);
     mask.resize(builder.detail().elementOffsetSize(eGeoAttribClassPrimitive), 0);
     for (const GeoOffset made : created) {
         mask[std::size_t(made)] = 1;
@@ -373,7 +336,7 @@ fixWinding(GeoDetailBuilder& builder,
             rewires.emplace_back(range.start + k, snapshot.vertexPoint(source));
         }
     }
-    copyElements(builder, snapshot, eGeoAttribClassVertex, vertexPairs);
+    geoCopyElements(builder, snapshot, eGeoAttribClassVertex, vertexPairs);
     for (const auto& [vertex, point] : rewires) {
         builder.setVertexPoint(vertex, point);
     }
@@ -471,7 +434,7 @@ makeManifold(GeoDetailBuilder& builder,
     for (std::size_t s = 0; s < splits.size(); ++s) {
         pointPairs.emplace_back(first + GeoOffset(s), splits[s].point);
     }
-    copyElements(builder, snapshot, eGeoAttribClassPoint, pointPairs);
+    geoCopyElements(builder, snapshot, eGeoAttribClassPoint, pointPairs);
     for (std::size_t s = 0; s < splits.size(); ++s) {
         for (const GeoOffset v : splits[s].vertices) {
             builder.setVertexPoint(v, first + GeoOffset(s));

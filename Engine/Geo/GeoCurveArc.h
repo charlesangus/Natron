@@ -33,6 +33,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoBezier.h"
@@ -119,6 +120,13 @@ public:
                         double u1,
                         std::vector<double>& out) const;
 
+    /**
+     * @brief Samples at the curve's own points in order: the polyline vertices, or the Bezier
+     * steps interiorBreaks() gives. A curve that wraps does not repeat its first sample, and
+     * @p closed tells whether it wraps with at least three samples.
+     **/
+    std::vector<GeoCurveSample> vertexSamples(bool* closed) const;
+
 private:
     void spanControls(std::size_t span,
                       std::array<GeoBezierPoint, kGeoBezierMaxOrder>& out) const;
@@ -192,6 +200,15 @@ GeoAttributePairs geoCarriedAttributes(const GeoDetail& from,
                                        GeoAttribClassEnum cls,
                                        bool addMissing,
                                        const GeoDetail* clashWith = nullptr);
+
+/**
+ * @brief Copies the attributes and group membership of class @p cls of @p source element
+ * pair.second to the builder's element pair.first, for every pair.
+ **/
+void geoCopyElements(GeoDetailBuilder& builder,
+                     const GeoDetail& source,
+                     GeoAttribClassEnum cls,
+                     std::span<const std::pair<GeoOffset, GeoOffset>> pairs);
 
 /** @brief Writes element @p destination of every pair from the mix: a copy for a single element, a blend otherwise. */
 void geoCarryMix(const GeoAttributePairs& pairs,

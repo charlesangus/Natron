@@ -299,6 +299,52 @@ TEST(GeoResampleTest, AnOpenPolygonKeepsItsMissingEdge)
     EXPECT_NEAR(3., pathLength(lines[0]), 1e-5);
 }
 
+TEST(GeoResampleTest, APolylineThatReturnsToItsFirstPointStaysWelded)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(GeoIndex(kSquare.size()));
+    std::vector<GeoOffset> ids;
+    for (std::size_t i = 0; i < kSquare.size(); ++i) {
+        builder.setPointPosition(first + GeoOffset(i), kSquare[i][0], kSquare[i][1], kSquare[i][2]);
+        ids.push_back(first + GeoOffset(i));
+    }
+    ids.push_back(first);
+    builder.appendPrimitive(eGeoPrimitivePolyline, ids);
+
+    GeoResampleParams p;
+    p.maximumSegmentLength = 0.5;
+    const GeoDetail out = resampled(builder.finish(), p);
+    const std::vector<Polyline> lines = polylinesOf(out);
+    ASSERT_EQ(std::size_t(1), lines.size());
+    ASSERT_EQ(std::size_t(9), lines[0].points.size());
+    EXPECT_EQ(lines[0].points.front(), lines[0].points.back());
+    EXPECT_EQ(GeoIndex(8), out.pointCount());
+    EXPECT_NEAR(4., pathLength(lines[0]), 1e-5);
+}
+
+TEST(GeoResampleTest, TombstonedInputResamplesInPrimitiveOrder)
+{
+    GeoDetailBuilder builder;
+    for (int c = 0; c < 6; ++c) {
+        const GeoOffset first = builder.appendPoints(2);
+        builder.setPointPosition(first, 0., double(c), 0.);
+        builder.setPointPosition(first + 1, 4., double(c), 0.);
+        builder.appendPrimitive(eGeoPrimitivePolyline, std::vector<GeoOffset> { first, first + 1 });
+    }
+    const std::vector<GeoOffset> dropped = { 0, 2, 3 };
+    builder.deletePrimitives(dropped, true);
+
+    GeoResampleParams p;
+    p.maximumSegmentLength = 1.;
+    const std::vector<Polyline> lines = polylinesOf(resampled(builder.finish(), p));
+    ASSERT_EQ(std::size_t(3), lines.size());
+    const double expected[3] = { 1., 4., 5. };
+    for (std::size_t i = 0; i < 3; ++i) {
+        ASSERT_EQ(std::size_t(5), lines[i].positions.size());
+        EXPECT_NEAR(expected[i], lines[i].positions[0][1], 1e-6);
+    }
+}
+
 TEST(GeoResampleTest, CurveUAndTangentUAreWrittenAsPointAttributes)
 {
     GeoResampleParams p;

@@ -46,8 +46,8 @@
 #include <CDT.h>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 
 NATRON_NAMESPACE_ENTER
@@ -314,37 +314,6 @@ struct Emission {
 };
 
 void
-copyElements(GeoDetailBuilder& builder,
-             const GeoDetail& source,
-             GeoAttribClassEnum cls,
-             const std::vector<OffsetPair>& pairs)
-{
-    if (pairs.empty()) {
-        return;
-    }
-    for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
-        const GeoAttribute& from = source.attribute(cls, i);
-        GeoAttribute* to = builder.attributeForWriting(cls, from.name());
-        if (!to) {
-            continue;
-        }
-        for (const OffsetPair& pair : pairs) {
-            geoCopyElement(*to, std::size_t(pair.first), from, std::size_t(pair.second));
-        }
-    }
-    for (const std::string& name : source.groupNames(cls)) {
-        const GeoElementGroup* from = source.findGroup(cls, name);
-        GeoElementGroup* to = builder.groupForWriting(cls, name);
-        if (!from || !to) {
-            continue;
-        }
-        for (const OffsetPair& pair : pairs) {
-            to->set(pair.first, from->contains(pair.second));
-        }
-    }
-}
-
-void
 emit(GeoDetailBuilder& builder,
      Emission& emission,
      bool keepInput)
@@ -372,8 +341,8 @@ emit(GeoDetailBuilder& builder,
             primitivePairs.emplace_back(prim, emission.sourcePrimitives[t]);
         }
     }
-    copyElements(builder, snapshot, eGeoAttribClassVertex, vertexPairs);
-    copyElements(builder, snapshot, eGeoAttribClassPrimitive, primitivePairs);
+    geoCopyElements(builder, snapshot, eGeoAttribClassVertex, vertexPairs);
+    geoCopyElements(builder, snapshot, eGeoAttribClassPrimitive, primitivePairs);
 
     if (!keepInput && !emission.doomed.empty()) {
         std::sort(emission.doomed.begin(), emission.doomed.end());
@@ -563,6 +532,9 @@ triangulatePolygons(GeoDetailBuilder& builder,
             continue;
         }
         const Poly& outer = polys[i];
+        if (holesOf[i].empty() && detail.primitiveVertices(outer.prim).count == 3) {
+            continue;
+        }
         std::vector<Loop> loops;
         std::vector<GeoOffset> pointList;
         std::unordered_map<GeoOffset, GeoOffset> vertexOfPoint;

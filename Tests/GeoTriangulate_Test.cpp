@@ -277,6 +277,102 @@ TEST(GeoTriangulateTest, TrianglesKeepThePrimitiveAttributeOfTheirPolygon)
     });
 }
 
+TEST(GeoTriangulateTest, ATriangleWithNoHolesIsLeftInPlace)
+{
+    const GeoDetail input = makeDetail({ { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 2, 0, 0 }, { 3, 0, 0 }, { 3, 1, 0 }, { 2, 1, 0 } },
+                                       { { 0, 1, 2 }, { 3, 4, 5, 6 } });
+    const GeoDetail out = triangulated(input, GeoTriangulateParams());
+    EXPECT_EQ(3, out.primitiveCount());
+    std::vector<GeoOffset> order;
+    out.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        order.push_back(prim);
+    });
+    ASSERT_EQ(std::size_t(3), order.size());
+    EXPECT_EQ(GeoOffset(0), order[0]);
+    const GeoVertexRange range = out.primitiveVertices(0);
+    ASSERT_EQ(3, range.count);
+    for (GeoOffset k = 0; k < 3; ++k) {
+        EXPECT_EQ(k, out.vertexPoint(range.start + k));
+    }
+}
+
+TEST(GeoTriangulateTest, ANonPlanarPolygonIsCoveredInItsBestFitPlane)
+{
+    const std::vector<Vec3> points = { { 0, 0, 0 }, { 2, 0, 0.3 }, { 2, 2, 0 }, { 1, 3, 0.2 }, { 0, 2, -0.1 } };
+    const GeoDetail out = triangulated(makeDetail(points, { { 0, 1, 2, 3, 4 } }), GeoTriangulateParams());
+    Vec3 polygonArea = { 0., 0., 0. };
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const Vec3& a = points[i];
+        const Vec3& b = points[(i + 1) % points.size()];
+        polygonArea[0] += 0.5 * (a[1] * b[2] - a[2] * b[1]);
+        polygonArea[1] += 0.5 * (a[2] * b[0] - a[0] * b[2]);
+        polygonArea[2] += 0.5 * (a[0] * b[1] - a[1] * b[0]);
+    }
+    const std::vector<Triangle> triangles = trianglesOf(out);
+    ASSERT_EQ(std::size_t(3), triangles.size());
+    Vec3 sum = { 0., 0., 0. };
+    for (const Triangle& t : triangles) {
+        const Vec3 u = { t.corners[1][0] - t.corners[0][0], t.corners[1][1] - t.corners[0][1], t.corners[1][2] - t.corners[0][2] };
+        const Vec3 v = { t.corners[2][0] - t.corners[0][0], t.corners[2][1] - t.corners[0][1], t.corners[2][2] - t.corners[0][2] };
+        const Vec3 area = { 0.5 * (u[1] * v[2] - u[2] * v[1]), 0.5 * (u[2] * v[0] - u[0] * v[2]), 0.5 * (u[0] * v[1] - u[1] * v[0]) };
+        EXPECT_GT(area[0] * polygonArea[0] + area[1] * polygonArea[1] + area[2] * polygonArea[2], 0.);
+        for (std::size_t k = 0; k < 3; ++k) {
+            sum[k] += area[k];
+        }
+    }
+    for (std::size_t k = 0; k < 3; ++k) {
+        EXPECT_NEAR(polygonArea[k], sum[k], 1e-5);
+    }
+}
+
+TEST(GeoTriangulateTest, TombstonedInputKeepsItsHolesAndPrimitiveOrder)
+{
+    std::vector<Vec3> points;
+    std::vector<Poly> polygons;
+    for (int q = 0; q < 8; ++q) {
+        const GeoOffset base = GeoOffset(points.size());
+        const double x = 3. * double(q);
+        points.push_back({ x, 0, 0 });
+        points.push_back({ x + 2, 0, 0 });
+        points.push_back({ x + 2, 2, 0 });
+        points.push_back({ x, 2, 0 });
+        polygons.push_back({ base, base + 1, base + 2, base + 3 });
+        if (q % 2 == 0) {
+            const GeoOffset inner = GeoOffset(points.size());
+            points.push_back({ x + 0.5, 0.5, 0 });
+            points.push_back({ x + 0.5, 1.5, 0 });
+            points.push_back({ x + 1.5, 1.5, 0 });
+            points.push_back({ x + 1.5, 0.5, 0 });
+            polygons.push_back({ inner, inner + 1, inner + 2, inner + 3 });
+        }
+    }
+    GeoDetailBuilder builder(makeDetail(points, polygons));
+    GeoAttributeDesc desc;
+    desc.name = "id";
+    desc.storage = eGeoStorageInt32;
+    GeoAttribute& id = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    for (std::size_t prim = 0; prim < polygons.size(); ++prim) {
+        id.set<std::int32_t>(prim, std::int32_t(polygons[prim][0]), 0);
+    }
+    // Drops quads 1, 2 (with its hole) and 5 and their points, leaving dead offsets in every class.
+    const std::vector<GeoOffset> dropped = { 2, 3, 4, 8 };
+    builder.deletePrimitives(dropped, true);
+    const GeoDetail out = triangulated(builder.finish(), GeoTriangulateParams());
+
+    const GeoAttribute* outId = out.findAttribute(eGeoAttribClassPrimitive, "id");
+    ASSERT_NE(nullptr, outId);
+    std::vector<std::int32_t> order;
+    double area = 0.;
+    for (const Triangle& t : trianglesOf(out)) {
+        area += signedAreaXY(t);
+    }
+    out.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        order.push_back(outId->get<std::int32_t>(std::size_t(prim), 0));
+    });
+    EXPECT_TRUE(std::is_sorted(order.begin(), order.end()));
+    EXPECT_NEAR(3. * 3. + 2. * 4., area, 1e-6);
+}
+
 TEST(GeoTriangulateTest, PolygonsMustNotCrossWhenConstrained)
 {
     const GeoDetail input = makeDetail({ { 0, 0, 0 }, { 4, 0, 0 }, { 4, 3, 0 }, { 2, -1, 0 }, { 0, 3, 0 } }, { { 0, 1, 2, 3, 4 } });

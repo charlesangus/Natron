@@ -126,21 +126,14 @@ readProfile(const GeoDetail& detail,
     if (!arc.valid()) {
         return false;
     }
-    std::vector<double> parameters(1, 0.);
-    arc.interiorBreaks(0., arc.parameterEnd(), parameters);
-    if (!arc.wraps()) {
-        parameters.push_back(arc.parameterEnd());
-    }
     points->clear();
     pointMix->clear();
     vertexMix->clear();
-    for (const double u : parameters) {
-        const GeoCurveSample sample = arc.atParameter(u);
+    for (const GeoCurveSample& sample : arc.vertexSamples(closed)) {
         points->push_back(sample.position);
         pointMix->push_back(geoSamplePointMix(detail, prim, sample));
         vertexMix->push_back(geoSampleVertexMix(detail, prim, sample));
     }
-    *closed = arc.wraps() && points->size() >= 3;
 
     return points->size() >= 2;
 }
@@ -383,15 +376,7 @@ GeoRevolve::revolve(GeoDetailBuilder& builder,
             }
         }
         if (params.computeUVs) {
-            GeoAttribute* uv = builder.attributeForWriting(eGeoAttribClassVertex, "uv");
-            if (!uv || uv->isArray() || uv->tupleSize() < 2
-                || (uv->storage() != eGeoStorageFloat32 && uv->storage() != eGeoStorageFloat64)) {
-                GeoAttributeDesc desc;
-                desc.name = "uv";
-                desc.storage = eGeoStorageFloat32;
-                desc.tupleSize = 3;
-                uv = &builder.addAttribute(eGeoAttribClassVertex, desc);
-            }
+            GeoAttribute* uv = &geoVertexUVAttribute(builder);
             for (std::size_t j = 0; j < corners.size(); ++j) {
                 const std::size_t vertex = std::size_t(firstVertex) + j;
                 if (uv->storage() == eGeoStorageFloat64) {

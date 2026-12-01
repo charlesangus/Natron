@@ -37,7 +37,7 @@ Where the chosen up direction is parallel to the curve, the frame of the point b
 
 ## End Caps
 
-For quads and triangles, an open backbone swept with a closed cross section can be closed at both ends. **Unified** adds one polygon through the cross section's points; **Grid** adds quads meeting at a point in the middle, with a triangle where the point count is odd (cross sections of four points or fewer get one polygon). Caps face away from the surface.
+For quads and triangles, an open backbone swept with a closed cross section can be closed at both ends. **Unified** adds one polygon through the cross section's points; **Grid** adds quads meeting at a point in the middle, with a triangle where the point count is odd (cross sections of four points or fewer get one polygon). With **Triangles**, every cap is made of triangles too: a one-polygon cap is triangulated, and grid quads are split in two. Caps face away from the surface.
 
 ## Compute UVs
 

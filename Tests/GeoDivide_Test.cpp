@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -323,6 +324,87 @@ TEST(GeoDivideTest, BrickerWeldsTheCutPointOfAnEdgeTwoPolygonsShare)
     const GeoDetail out = divided(input, p);
     EXPECT_EQ(4, out.primitiveCount());
     EXPECT_EQ(9, out.pointCount());
+}
+
+namespace {
+// Every pair of distinct points lies apart, so neighbouring pieces share their cut points.
+void
+expectWelded(const GeoDetail& d)
+{
+    std::vector<Vec3> positions;
+    d.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        positions.push_back(d.pointPosition(point));
+    });
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        for (std::size_t j = i + 1; j < positions.size(); ++j) {
+            const double dx = positions[i][0] - positions[j][0];
+            const double dy = positions[i][1] - positions[j][1];
+            const double dz = positions[i][2] - positions[j][2];
+            EXPECT_GT(dx * dx + dy * dy + dz * dz, 1e-10) << "points " << i << " and " << j;
+        }
+    }
+}
+} // namespace
+
+TEST(GeoDivideTest, BrickerWeldsCutsOfASharedDiagonalAcrossTwoAxes)
+{
+    const GeoDetail input = makeDetail(kSquare, { { 0, 1, 2 }, { 0, 2, 3 } });
+    GeoDivideParams p = noneParams();
+    p.bricker = true;
+    p.brickSize = { 0.4, 0.3, 0. };
+
+    const GeoDetail out = divided(input, p);
+    // 4 corners, 10 cuts on the outline, 5 on the diagonal and 6 plane crossings inside the triangles.
+    EXPECT_EQ(25, out.pointCount());
+    expectWelded(out);
+    EXPECT_NEAR(1., totalArea(out), 1e-6);
+    expectUVFollowsPosition(out);
+}
+
+TEST(GeoDivideTest, BrickerWeldsCutsOfASharedDiagonalAcrossThreeAxes)
+{
+    const GeoDetail input = makeDetail({ { 0, 0, 0 }, { 2, 0, 1 }, { 2, 2, 2 }, { 0, 2, 1 } }, { { 0, 1, 2 }, { 0, 2, 3 } });
+    GeoDivideParams p = noneParams();
+    p.bricker = true;
+    p.brickSize = { 0.7, 0.9, 0.55 };
+
+    const GeoDetail out = divided(input, p);
+    expectWelded(out);
+    EXPECT_NEAR(areaOf({ { 0, 0, 0 }, { 2, 0, 1 }, { 2, 2, 2 }, { 0, 2, 1 } }), totalArea(out), 1e-5);
+    expectUVFollowsPosition(out);
+}
+
+TEST(GeoDivideTest, TombstonedInputDividesInPrimitiveOrder)
+{
+    std::vector<Vec3> points;
+    std::vector<Poly> polygons;
+    for (int q = 0; q < 8; ++q) {
+        const GeoOffset base = GeoOffset(points.size());
+        for (const Vec3& corner : kL) {
+            points.push_back({ corner[0] + 3. * double(q), corner[1], corner[2] });
+        }
+        polygons.push_back({ base, base + 1, base + 2, base + 3, base + 4, base + 5 });
+    }
+    GeoDetailBuilder builder(makeDetail(points, polygons));
+    const std::vector<GeoOffset> dropped = { 1, 2, 5, 6 };
+    builder.deletePrimitives(dropped, true);
+    GeoDivideParams p = noneParams();
+    p.triangulate = true;
+    const GeoDetail out = divided(builder.finish(), p);
+
+    EXPECT_EQ(4 * 4, out.primitiveCount());
+    EXPECT_EQ(4 * 6, out.pointCount());
+    EXPECT_NEAR(4. * 3., totalArea(out), 1e-6);
+    const GeoAttribute* tag = out.findAttribute(eGeoAttribClassPrimitive, "tag");
+    ASSERT_NE(nullptr, tag);
+    std::vector<std::int32_t> order;
+    out.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        order.push_back(tag->get<std::int32_t>(std::size_t(prim)));
+    });
+    EXPECT_TRUE(std::is_sorted(order.begin(), order.end()));
+    EXPECT_EQ(7, order.front());
+    EXPECT_EQ(7 + 7, order.back());
+    expectUVFollowsPosition(out);
 }
 
 TEST(GeoDivideTest, BrickerInterpolatesVertexAttributesAtTheCuts)

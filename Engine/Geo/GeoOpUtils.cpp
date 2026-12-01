@@ -1767,4 +1767,119 @@ geoEnsurePolylines(GeoDetailConstPtr* detail,
     return true;
 }
 
+std::vector<std::array<std::size_t, 3>>
+geoEarClip(std::span<const std::array<double, 2>> q)
+{
+    const std::size_t n = q.size();
+    std::vector<std::array<std::size_t, 3>> out;
+    if (n < 3) {
+        return out;
+    }
+    double area = 0.;
+    std::array<double, 2> lo = q[0];
+    std::array<double, 2> hi = q[0];
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::array<double, 2>& a = q[i];
+        const std::array<double, 2>& b = q[(i + 1) % n];
+        area += a[0] * b[1] - a[1] * b[0];
+        for (std::size_t k = 0; k < 2; ++k) {
+            lo[k] = std::min(lo[k], a[k]);
+            hi[k] = std::max(hi[k], a[k]);
+        }
+    }
+    const auto fan = [&](const std::vector<std::size_t>& loop) {
+        for (std::size_t k = 1; k + 1 < loop.size(); ++k) {
+            out.push_back({ loop[0], loop[k], loop[k + 1] });
+        }
+    };
+    std::vector<std::size_t> rest(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        rest[i] = i;
+    }
+    if (n == 3 || !(area != 0.)) {
+        fan(rest);
+
+        return out;
+    }
+    const double sign = area > 0. ? 1. : -1.;
+    const double extent = std::max(hi[0] - lo[0], hi[1] - lo[1]);
+    const double eps = 1e-12 * extent * extent;
+    const double same = 1e-12 * extent;
+    const auto turn = [&](std::size_t a, std::size_t b, std::size_t c) {
+        return sign * ((q[b][0] - q[a][0]) * (q[c][1] - q[a][1]) - (q[b][1] - q[a][1]) * (q[c][0] - q[a][0]));
+    };
+    const auto coincident = [&](std::size_t a, std::size_t b) {
+        return std::abs(q[a][0] - q[b][0]) <= same && std::abs(q[a][1] - q[b][1]) <= same;
+    };
+
+    std::size_t at = 0;
+    while (rest.size() > 3) {
+        const std::size_t m = rest.size();
+        bool clipped = false;
+        for (std::size_t tries = 0; tries < m; ++tries) {
+            const std::size_t a = rest[(at + m - 1) % m];
+            const std::size_t b = rest[at];
+            const std::size_t c = rest[(at + 1) % m];
+            bool ear = turn(a, b, c) > eps;
+            for (std::size_t i = 0; ear && i < m; ++i) {
+                const std::size_t r = rest[i];
+                if (r == a || r == b || r == c || coincident(r, a) || coincident(r, b) || coincident(r, c)) {
+                    continue;
+                }
+                if (turn(a, b, r) >= -eps && turn(b, c, r) >= -eps && turn(c, a, r) >= -eps) {
+                    ear = false;
+                }
+            }
+            if (ear) {
+                out.push_back({ a, b, c });
+                rest.erase(rest.begin() + std::ptrdiff_t(at));
+                at = (at + rest.size() - 1) % rest.size();
+                clipped = true;
+                break;
+            }
+            at = (at + 1) % m;
+        }
+        if (clipped) {
+            continue;
+        }
+        bool removed = false;
+        for (std::size_t i = 0; i < m && !removed; ++i) {
+            const std::size_t a = rest[(i + m - 1) % m];
+            const std::size_t b = rest[i];
+            const std::size_t c = rest[(i + 1) % m];
+            if (std::abs(turn(a, b, c)) <= eps) {
+                out.push_back({ a, b, c });
+                rest.erase(rest.begin() + std::ptrdiff_t(i));
+                at = 0;
+                removed = true;
+            }
+        }
+        if (!removed) {
+            fan(rest);
+            rest.clear();
+        }
+    }
+    if (rest.size() == 3) {
+        out.push_back({ rest[0], rest[1], rest[2] });
+    }
+
+    return out;
+}
+
+GeoAttribute&
+geoVertexUVAttribute(GeoDetailBuilder& builder)
+{
+    GeoAttribute* existing = builder.attributeForWriting(eGeoAttribClassVertex, "uv");
+    if (existing && !existing->isArray() && existing->tupleSize() >= 2
+        && (existing->storage() == eGeoStorageFloat32 || existing->storage() == eGeoStorageFloat64)) {
+        return *existing;
+    }
+    GeoAttributeDesc desc;
+    desc.name = "uv";
+    desc.storage = eGeoStorageFloat32;
+    desc.tupleSize = 3;
+
+    return builder.addAttribute(eGeoAttribClassVertex, desc);
+}
+
 NATRON_NAMESPACE_EXIT

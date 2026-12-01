@@ -85,26 +85,9 @@ applyBlends(const GeoDetail& source,
     if (blends.empty()) {
         return;
     }
-    for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
-        const GeoAttribute& src = source.attribute(cls, i);
-        if ((cls == eGeoAttribClassPoint && src.name() == GeoDetail::kPositionName) || isCurveIntrinsic(cls, src.name())) {
-            continue;
-        }
-        GeoAttribute* dst = builder.attributeForWriting(cls, src.name());
-        if (!dst) {
-            continue;
-        }
-        for (const Blend& blend : blends) {
-            if (blend.a == blend.b || blend.t <= 0.) {
-                geoCopyElement(*dst, std::size_t(blend.dst), src, std::size_t(blend.a));
-            } else if (blend.t >= 1.) {
-                geoCopyElement(*dst, std::size_t(blend.dst), src, std::size_t(blend.b));
-            } else {
-                const GeoOffset offsets[2] = { blend.a, blend.b };
-                const double weights[2] = { 1. - blend.t, blend.t };
-                geoBlendElement(*dst, std::size_t(blend.dst), src, offsets, weights);
-            }
-        }
+    const GeoAttributePairs pairs = geoCarriedAttributes(source, builder, cls, false);
+    for (const Blend& blend : blends) {
+        geoCarryMix(pairs, std::size_t(blend.dst), GeoElementMix { blend.a, blend.b, blend.t });
     }
     for (const std::string& name : source.groupNames(cls)) {
         const GeoElementGroup* from = source.findGroup(cls, name);
@@ -335,6 +318,29 @@ GeoCurveArc::interiorBreaks(double u0,
     }
 }
 
+std::vector<GeoCurveSample>
+GeoCurveArc::vertexSamples(bool* closed) const
+{
+    std::vector<GeoCurveSample> samples;
+    if (!_valid) {
+        *closed = false;
+
+        return samples;
+    }
+    std::vector<double> parameters(1, 0.);
+    interiorBreaks(0., parameterEnd(), parameters);
+    if (!wraps()) {
+        parameters.push_back(parameterEnd());
+    }
+    samples.reserve(parameters.size());
+    for (const double u : parameters) {
+        samples.push_back(atParameter(u));
+    }
+    *closed = wraps() && samples.size() >= 3;
+
+    return samples;
+}
+
 void
 geoReplaceWithSampledPolylines(GeoDetailBuilder& builder,
                                std::span<const GeoSampledCurve> curves,
@@ -484,6 +490,42 @@ geoCarriedAttributes(const GeoDetail& from,
     }
 
     return pairs;
+}
+
+void
+geoCopyElements(GeoDetailBuilder& builder,
+                const GeoDetail& source,
+                GeoAttribClassEnum cls,
+                std::span<const std::pair<GeoOffset, GeoOffset>> pairs)
+{
+    if (pairs.empty()) {
+        return;
+    }
+    for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
+        const GeoAttribute& from = source.attribute(cls, i);
+        GeoAttribute* to = (cls == eGeoAttribClassPoint && from.name() == GeoDetail::kPositionName)
+            ? &builder.positionForWriting()
+            : builder.attributeForWriting(cls, from.name());
+        if (!to) {
+            continue;
+        }
+        for (const auto& [destination, element] : pairs) {
+            geoCopyElement(*to, std::size_t(destination), from, std::size_t(element));
+        }
+    }
+    for (const std::string& name : source.groupNames(cls)) {
+        const GeoElementGroup* from = source.findGroup(cls, name);
+        GeoElementGroup* to = builder.groupForWriting(cls, name);
+        if (!from || !to) {
+            continue;
+        }
+        for (const auto& [destination, element] : pairs) {
+            const bool member = from->contains(element);
+            if (to->contains(destination) != member) {
+                to->set(destination, member);
+            }
+        }
+    }
 }
 
 void

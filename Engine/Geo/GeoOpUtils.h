@@ -335,6 +335,20 @@ void geoFillWithDefaultOf(const GeoAttribute& src, GeoAttribute& dst, std::size_
  **/
 void geoAdoptDefault(const GeoAttribute& src, GeoAttribute& dst);
 
+/**
+ * @brief Triangles of a polygon by ear clipping, as indices into @p points, each turning the way
+ * the polygon does. Unlike a constrained Delaunay triangulation it keeps every corner, even ones
+ * that land on the same spot, uses only the polygon's own diagonals, and never fails: a
+ * self-touching polygon that runs out of ears finishes as a fan.
+ **/
+std::vector<std::array<std::size_t, 3>> geoEarClip(std::span<const std::array<double, 2>> points);
+
+/**
+ * @brief The vertex "uv" attribute of the builder when it is a float attribute of at least two
+ * components, otherwise a new float32 one of three components that replaces it.
+ **/
+GeoAttribute& geoVertexUVAttribute(GeoDetailBuilder& builder);
+
 enum GeoRotateOrderEnum {
     eGeoRotateOrderXYZ = 0,
     eGeoRotateOrderXZY,

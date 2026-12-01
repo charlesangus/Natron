@@ -30,4 +30,4 @@ How many times the smoothing repeats. A Taubin iteration is two passes.
 
 ## Lock Boundary
 
-Keeps points on an open edge fixed: the edges only one polygon uses, and the ends of polylines.
+Keeps points on an open edge fixed: the edges only one polygon uses, and the ends of polylines. A polyline whose ends meet at one point is a loop and has no ends to keep.

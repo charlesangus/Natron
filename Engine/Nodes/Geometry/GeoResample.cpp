@@ -67,8 +67,6 @@ isSelected(const GeoElementMask& mask,
     return std::size_t(prim) < mask.size() && mask[std::size_t(prim)];
 }
 
-constexpr double kMaxSegmentsPerCurve = 1e9;
-
 /** The arc lengths of a curve's new points, both ends included. */
 bool
 sampleLengths(double length,
@@ -93,7 +91,7 @@ sampleLengths(double length,
             decidedByLength = false;
         }
     }
-    if (count > kMaxSegmentsPerCurve) {
+    if (!(count < double(lengths->max_size()))) {
         if (error) {
             *error = "The segment length is too small for the curve";
         }
@@ -175,7 +173,7 @@ GeoResample::resample(GeoDetailBuilder& builder,
         }
         GeoSampledCurve curve;
         curve.source = prim;
-        curve.closed = arc.closed();
+        curve.closed = arc.wraps();
         curve.samples.reserve(lengths.size());
         for (const double s : lengths) {
             curve.samples.push_back(arc.atLength(s));

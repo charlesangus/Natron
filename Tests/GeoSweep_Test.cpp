@@ -341,6 +341,26 @@ TEST(GeoSweep, RoundTubeNeedsNoSecondInput)
     }
 }
 
+TEST(GeoSweep, TrianglesSurfaceTriangulatesUnifiedCaps)
+{
+    // A concave L, so a fan from its first corner would leave the outline.
+    const std::vector<Vec> l = { { 0, 0, 0 }, { 2, 0, 0 }, { 2, 1, 0 }, { 1, 1, 0 }, { 1, 2, 0 }, { 0, 2, 0 } };
+    const GeoDetail section = makeCurve(eGeoPrimitivePolygon, l);
+    GeoSweepParams p;
+    p.surfaceType = eGeoSweepSurfaceTypeTriangles;
+    p.endCaps = eGeoSweepEndCapsUnified;
+    const GeoDetail out = swept(makeCurve(eGeoPrimitivePolyline, kLine), &section, p);
+
+    const std::vector<std::vector<Vec>> polygons = primitivesOf(out, eGeoPrimitivePolygon);
+    EXPECT_EQ(polygons.size(), std::size_t(2 * 2 * 6 + 2 * 4));
+    for (const std::vector<Vec>& polygon : polygons) {
+        EXPECT_EQ(polygon.size(), std::size_t(3));
+    }
+    const double volume = signedVolume(out);
+    EXPECT_GT(volume, 0.);
+    EXPECT_NEAR(volume, 3. * 10., 1e-3);
+}
+
 TEST(GeoSweep, ConstantScaleRampHalvesRadius)
 {
     GeoSweepParams p = tubeParams(1., 12);

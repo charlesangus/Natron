@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
@@ -71,6 +72,8 @@ struct Corner {
     std::vector<std::pair<int, double>> weights;
     int original = -1;
     int newPoint = -1;
+    // The source points of the polygon edge a cut corner lies on, lower first; -1 for one inside the polygon.
+    std::array<GeoOffset, 2> sourceEdge { -1, -1 };
 };
 
 struct NewPoint {
@@ -178,21 +181,11 @@ isConvex(const std::vector<Corner>& corners,
     return true;
 }
 
-std::vector<Piece>
-fan(const Piece& piece)
-{
-    std::vector<Piece> out;
-    for (std::size_t k = 1; k + 1 < piece.size(); ++k) {
-        out.push_back({ piece[0], piece[k], piece[k + 1] });
-    }
-
-    return out;
-}
-
 /**
- * Ear clipping in the plane the Newell normal picks: the polygon is projected along its dominant
- * axis, so non-planar polygons triangulate by their best-fit plane. A polygon with no ear left
- * (self-touching input) finishes as a fan.
+ * Ear clipping rather than the constrained Delaunay triangulation of the Triangulate node: the
+ * pieces must keep every corner, including cut corners that land on the same spot, so that the
+ * convex merge can pair their shared diagonals, and dividing must not fail on self-touching
+ * input. Non-planar polygons are projected onto the plane of their Newell normal.
  **/
 std::vector<Piece>
 earClip(const std::vector<Corner>& corners,
@@ -203,85 +196,25 @@ earClip(const std::vector<Corner>& corners,
         return { piece };
     }
     const Frame frame = makeFrame(corners, piece);
-    if (frame.length <= 0.) {
-        return fan(piece);
+    Vec3 normal { 0., 0., 1. };
+    if (frame.length > 0.) {
+        normal = { frame.normal[0] / frame.length, frame.normal[1] / frame.length, frame.normal[2] / frame.length };
     }
-    std::size_t axis = 0;
-    for (std::size_t k = 1; k < 3; ++k) {
-        if (std::abs(frame.normal[k]) > std::abs(frame.normal[axis])) {
-            axis = k;
-        }
-    }
-    const double sign = frame.normal[axis] >= 0. ? 1. : -1.;
-    const std::size_t u = (axis + 1) % 3;
-    const std::size_t v = (axis + 2) % 3;
+    const Vec3 helper = (std::abs(normal[0]) <= std::abs(normal[1]) && std::abs(normal[0]) <= std::abs(normal[2]))
+        ? Vec3 { 1., 0., 0. }
+        : (std::abs(normal[1]) <= std::abs(normal[2]) ? Vec3 { 0., 1., 0. } : Vec3 { 0., 0., 1. });
+    Vec3 u = vecCross(helper, normal);
+    const double uLength = std::sqrt(vecDot(u, u));
+    u = { u[0] / uLength, u[1] / uLength, u[2] / uLength };
+    const Vec3 v = vecCross(normal, u);
     std::vector<std::array<double, 2>> q(n);
     for (std::size_t i = 0; i < n; ++i) {
-        q[i] = { corners[std::size_t(piece[i])].pos[u], corners[std::size_t(piece[i])].pos[v] };
+        const Vec3& p = corners[std::size_t(piece[i])].pos;
+        q[i] = { vecDot(p, u), vecDot(p, v) };
     }
-    const double eps = 1e-12 * frame.extent * frame.extent;
-    const double same = 1e-12 * frame.extent;
-    auto turn = [&](std::size_t a, std::size_t b, std::size_t c) {
-        return sign * ((q[b][0] - q[a][0]) * (q[c][1] - q[a][1]) - (q[b][1] - q[a][1]) * (q[c][0] - q[a][0]));
-    };
-    auto coincident = [&](std::size_t a, std::size_t b) {
-        return std::abs(q[a][0] - q[b][0]) <= same && std::abs(q[a][1] - q[b][1]) <= same;
-    };
-
-    std::vector<std::size_t> rest(n);
-    std::iota(rest.begin(), rest.end(), std::size_t(0));
     std::vector<Piece> out;
-    std::size_t at = 0;
-    while (rest.size() > 3) {
-        const std::size_t m = rest.size();
-        bool clipped = false;
-        for (std::size_t tries = 0; tries < m; ++tries) {
-            const std::size_t a = rest[(at + m - 1) % m];
-            const std::size_t b = rest[at];
-            const std::size_t c = rest[(at + 1) % m];
-            bool ear = turn(a, b, c) > eps;
-            for (std::size_t i = 0; ear && i < m; ++i) {
-                const std::size_t r = rest[i];
-                if (r == a || r == b || r == c || coincident(r, a) || coincident(r, b) || coincident(r, c)) {
-                    continue;
-                }
-                if (turn(a, b, r) >= -eps && turn(b, c, r) >= -eps && turn(c, a, r) >= -eps) {
-                    ear = false;
-                }
-            }
-            if (ear) {
-                out.push_back({ piece[a], piece[b], piece[c] });
-                rest.erase(rest.begin() + std::ptrdiff_t(at));
-                at = (at + rest.size() - 1) % rest.size();
-                clipped = true;
-                break;
-            }
-            at = (at + 1) % m;
-        }
-        if (clipped) {
-            continue;
-        }
-        bool removed = false;
-        for (std::size_t i = 0; i < m && !removed; ++i) {
-            const std::size_t a = rest[(i + m - 1) % m];
-            const std::size_t b = rest[i];
-            const std::size_t c = rest[(i + 1) % m];
-            if (std::abs(turn(a, b, c)) <= eps) {
-                out.push_back({ piece[a], piece[b], piece[c] });
-                rest.erase(rest.begin() + std::ptrdiff_t(i));
-                at = 0;
-                removed = true;
-            }
-        }
-        if (!removed) {
-            for (std::size_t k = 1; k + 1 < m; ++k) {
-                out.push_back({ piece[rest[0]], piece[rest[k]], piece[rest[k + 1]] });
-            }
-            rest.clear();
-        }
-    }
-    if (rest.size() == 3) {
-        out.push_back({ piece[rest[0]], piece[rest[1]], piece[rest[2]] });
+    for (const std::array<std::size_t, 3>& tri : geoEarClip(q)) {
+        out.push_back({ piece[tri[0]], piece[tri[1]], piece[tri[2]] });
     }
 
     return out;
@@ -387,16 +320,32 @@ addCut(Context& ctx,
             cut.weights.emplace_back(index, weight * t);
         }
     }
-    std::array<GeoOffset, 4> key {};
-    bool keyed = false;
+    // A cut on a source edge is welded with the neighbour's cut of that edge by the same plane,
+    // also when earlier planes have already split the edge into pieces.
+    const auto onEdge = [](const Corner& corner, GeoOffset point) {
+        return corner.sourceEdge[0] == point || corner.sourceEdge[1] == point;
+    };
+    std::array<GeoOffset, 2> edge { -1, -1 };
     if (ca.original >= 0 && cb.original >= 0) {
         const GeoOffset pa = plan.sourcePoints[std::size_t(ca.original)];
         const GeoOffset pb = plan.sourcePoints[std::size_t(cb.original)];
         if (pa != pb) {
-            key = { std::min(pa, pb), std::max(pa, pb), GeoOffset(axis), GeoOffset(planeIndex) };
-            keyed = true;
+            edge = { std::min(pa, pb), std::max(pa, pb) };
         }
+    } else if (ca.original >= 0) {
+        if (onEdge(cb, plan.sourcePoints[std::size_t(ca.original)])) {
+            edge = cb.sourceEdge;
+        }
+    } else if (cb.original >= 0) {
+        if (onEdge(ca, plan.sourcePoints[std::size_t(cb.original)])) {
+            edge = ca.sourceEdge;
+        }
+    } else if (ca.sourceEdge == cb.sourceEdge) {
+        edge = ca.sourceEdge;
     }
+    const bool keyed = edge[0] >= 0;
+    cut.sourceEdge = edge;
+    const std::array<GeoOffset, 4> key { edge[0], edge[1], GeoOffset(axis), GeoOffset(planeIndex) };
     const auto cached = keyed ? ctx.cutPoints.find(key) : ctx.cutPoints.end();
     if (cached != ctx.cutPoints.end()) {
         cut.newPoint = cached->second;
@@ -713,23 +662,7 @@ GeoDivide::divide(GeoDetailBuilder& builder,
             }
         }
     }
-    for (const auto& [from, to] : attributeWriters(builder, snapshot, eGeoAttribClassPrimitive)) {
-        for (const auto& [dst, src] : primPairs) {
-            geoCopyElement(*to, std::size_t(dst), *from, std::size_t(src));
-        }
-    }
-    for (const std::string& name : snapshot.groupNames(eGeoAttribClassPrimitive)) {
-        const GeoElementGroup* from = snapshot.findGroup(eGeoAttribClassPrimitive, name);
-        GeoElementGroup* to = builder.groupForWriting(eGeoAttribClassPrimitive, name);
-        if (!from || !to) {
-            continue;
-        }
-        for (const auto& [dst, src] : primPairs) {
-            if (from->contains(src)) {
-                to->add(dst);
-            }
-        }
-    }
+    geoCopyElements(builder, snapshot, eGeoAttribClassPrimitive, primPairs);
     builder.deletePrimitives(doomed, false);
 
     return true;

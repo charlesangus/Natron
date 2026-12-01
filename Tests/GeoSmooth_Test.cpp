@@ -279,6 +279,22 @@ TEST(GeoSmoothTest, LockBoundaryKeepsTheOpenEdgePointsFixed)
     EXPECT_NEAR(1., out.pointPosition(4)[0], 1e-6);
 }
 
+TEST(GeoSmoothTest, LockBoundaryLeavesTheSeamOfALoopingPolylineFree)
+{
+    GeoDetailBuilder builder;
+    addPoints(builder, { { 0., 0., 0. }, { 1., 0., 0. }, { 1., 1., 0. }, { 0., 1., 0. } });
+    builder.appendPrimitive(eGeoPrimitivePolyline, std::vector<GeoOffset> { 0, 1, 2, 3, 0 });
+    GeoSmoothParams p;
+    p.method = eGeoSmoothMethodLaplacian;
+    p.strength = 1.;
+    p.iterations = 1;
+    p.lockBoundary = true;
+    const GeoDetail out = smoothed(builder.finish(), p);
+    const Vec3 seam = out.pointPosition(0);
+    EXPECT_NEAR(0.5, seam[0], 1e-6);
+    EXPECT_NEAR(0.5, seam[1], 1e-6);
+}
+
 TEST(GeoSmoothTest, SmoothsAnotherFloatAttribute)
 {
     GeoDetailBuilder builder(makeGrid({ 1., 1., 0. }));

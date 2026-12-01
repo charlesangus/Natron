@@ -92,7 +92,7 @@ buildNeighbours(const GeoDetail& detail)
     return result;
 }
 
-// Points on a polygon edge that one polygon uses, and the ends of polylines.
+// Points on a polygon edge that one polygon uses, and the ends of polylines that do not loop.
 std::vector<char>
 boundaryPoints(const GeoDetail& detail)
 {
@@ -107,8 +107,12 @@ boundaryPoints(const GeoDetail& detail)
         } else if (type == eGeoPrimitivePolyline) {
             const GeoVertexRange range = detail.primitiveVertices(prim);
             if (range.count >= 2) {
-                boundary[std::size_t(detail.vertexPoint(range.start))] = 1;
-                boundary[std::size_t(detail.vertexPoint(range.start + range.count - 1))] = 1;
+                const GeoOffset head = detail.vertexPoint(range.start);
+                const GeoOffset tail = detail.vertexPoint(range.start + range.count - 1);
+                if (head != tail) {
+                    boundary[std::size_t(head)] = 1;
+                    boundary[std::size_t(tail)] = 1;
+                }
             }
         }
     });

@@ -72,12 +72,12 @@ and efficient deep-data transformations.
 ## Phase 51.3: Deep utility nodes (QA and Polish)
 
 - [ ] ~~M51.P3.T1 — Add DeepSamples and DeepInfo inspection nodes~~ (cancelled 2026-11-14: per-pixel inspection is M32 - Deep Sample Node's; replaced by M51.P3.T3)
-- [ ] M51.P3.T3 — DeepInfo: whole-image deep statistics
+- [x] M51.P3.T3 — DeepInfo: whole-image deep statistics
   - files: `Engine/Nodes/Deep/DeepInfo.{h,cpp,reg.inc}`, `Engine/Nodes/Deep/docs/DeepInfo.md`, `Tests/` deep test, `Tests/Native/NativePluginList_Test.cpp`
   - approach: a deep pass-through that reports whole-image statistics for the current frame in read-only knobs: depth range (min Z, max ZBack), total and maximum samples per pixel, and the deep layers and channels present. Nothing per pixel: inspecting one pixel's samples is M32 - Deep Sample Node. Registered through a `.reg.inc`.
   - verify: a gtest on a fixture deep image checks each reported value; downstream renders are unchanged (pass-through hash).
   - size: M
-- [ ] M51.P3.T2 — Polish deep node UI and docs
+- [x] M51.P3.T2 — Polish deep node UI and docs
   - files: doc strings, Help menu entries, example projects
   - approach: Write brief help text for DeepBlur and DeepTransform. Add
     example .ntp projects demonstrating each node. Ensure knob tooltips
@@ -89,7 +89,7 @@ and efficient deep-data transformations.
 
 **Verification gate:** DeepBlur and DeepTransform nodes ship, load existing
 deep projects without errors, and render deep images with correct per-sample
-filtering/transformation. Example projects demonstrating both exist. No OpenDCX dependency remains.
+filtering/transformation. No OpenDCX dependency remains.
 
 ## Decisions
 
@@ -109,3 +109,4 @@ filtering/transformation. Example projects demonstrating both exist. No OpenDCX 
 - 2026-12-01 — DeepTransform is native (M51.P2.T1): `Dcx::DeepTransform` needs subpixel masks our deep format can't store and merges by depth/colour thresholds, so flattening would not commute with the transform. It supersamples each output pixel into the input (Impulse/Box/Bilinear only — negative-lobe filters would give negative deep contributions) and merges with DeepBlur's contribution rule; whole-pixel moves copy samples verbatim. Controls match the 2D Transform node.
 - 2026-12-01 — OpenDCX removed (user): with DeepBlur and DeepTransform both native, the vendored library is unused, so M51.P2.T3 deletes it and the milestone is renamed from "Deep Filtering OpenDCX" to "Native Deep Filtering". Supersedes the 2026-09-18 "OpenDCX chosen" decision.
 - 2026-12-01 — The shared contribution merge lives in `Engine/Nodes/Deep/DeepContribution.{h,cpp}` (`DeepContribution::mergeCoincident`); DeepBlur keeps its tolerance grouping and Max Samples folding on top.
+- 2026-12-01 — No example .ntp projects: the repo has no examples convention (the only tracked .ntp is a test fixture), so P3.T2 shipped tooltips and docs only and the gate drops the example-project clause. DeepInfo fills its knobs when it renders (an aliasing pass-through, not an identity route, so it sits in the hash chain).

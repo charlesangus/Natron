@@ -59,7 +59,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 413.3: Proof
 
-- [ ] M413.P3.T1 — GUI check and docs
+- [x] M413.P3.T1 — GUI check and docs
   - files: `Tests/gui/m413_modeling_ops.py`, `Engine/Nodes/Geometry/docs/*.md`
   - approach: A short modeling chain using every node (curve → resample → sweep; profile → revolve; clean/divide/smooth on an imported OBJ) displayed in the viewer. Docs written fresh.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.

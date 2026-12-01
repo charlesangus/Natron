@@ -160,7 +160,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: list every reference parameter per node and match it to a knob, label and default. Confirm defaults against the source the user names (Open questions). Report present / missing / dropped-with-reason in a table for the PR body only; never commit it or name the reference application in the repo.
   - verify: the table covers every reference parameter of the five nodes; each missing knob or wrong default is fixed here or listed as a follow-up task.
   - size: M
-- [ ] M362.P6.T2 — Docs and GUI check
+- [x] M362.P6.T2 — Docs and GUI check
   - files: `Engine/Nodes/Geometry/docs/{GeoPolyExtrude,GeoBoolean,GeoFuse,GeoAttribCreate,GeoAttribPromote}.md`, `Tests/gui/m362_geometry_operators_ii.py`
   - approach: docs written fresh. The GUI script builds Box → PolyExtrude → Boolean (subtract a sphere) → Fuse → AttribCreate (a dict) → AttribPromote → `GeoToUSD`, checks the viewer shows the result and that the count blocks add and remove controls, and takes screenshots for the Feature's UAT.
   - verify: the script passes under Xvfb; screenshots sent one per file.

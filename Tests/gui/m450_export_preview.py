@@ -336,6 +336,9 @@ try:
         check(ok, "the viewer draws the scene")
         t = tree()
         t.setFocus()
+        # Clicking Geo's node cell above already selected its row, and re-selecting the same row emits
+        # no selection change.
+        t.clearSelection()
         t.setCurrentIndex(index_of(GEO))
         ok = yield ("until", lambda: viewer_selection() == [GEO], PANEL_TIMEOUT_S)
         check(ok, "selecting the Geo row selects it in the viewer (got %r)" % (viewer_selection(),))

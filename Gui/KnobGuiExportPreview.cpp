@@ -45,6 +45,7 @@
 #include "Gui/GuiMacros.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
+#include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/ViewerTab.h"
 
@@ -382,7 +383,7 @@ void
 KnobGuiExportPreview::onRowsSelected()
 {
     Gui* gui = getGui();
-    ViewerTab* viewer = gui ? gui->getActiveViewer() : 0;
+    ViewerTab* viewer = SceneSelectionActions::selectionViewer(gui);
     SceneViewport* viewport = (viewer && viewer->isShowingScene()) ? viewer->getSceneViewport() : 0;
     if (_resettingModel || !viewport || !_model || !_tree) {
         return;

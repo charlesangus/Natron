@@ -230,6 +230,10 @@ TEST_F(ExportPreviewModelTest, LightingGraphRowsColumnsAndFilter)
 
     ExportPreviewModel model;
     QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::Fatal);
+    // The tester would otherwise call fetchMore() from inside its modelReset and rowsInserted handlers,
+    // starting a row insertion while it still records the previous change as in flight. fetchAll() drives
+    // fetching here instead.
+    tester.setUseFetchMore(false);
     model.setTree(buildExportPreviewTree(result, QString()));
 
     ASSERT_EQ((int)ExportPreviewModel::eColumnCount, model.columnCount(QModelIndex()));

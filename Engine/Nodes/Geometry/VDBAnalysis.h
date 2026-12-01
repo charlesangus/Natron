@@ -87,7 +87,7 @@ public:
                        "Laplacian or closest surface point of a scalar grid, or the divergence, curl, length or "
                        "normalised direction of a vector grid. Each result is a new grid that replaces its source "
                        "or is added beside it under a new name. A mask input bounds where it is computed.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

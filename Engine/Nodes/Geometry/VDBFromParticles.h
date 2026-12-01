@@ -78,7 +78,7 @@ public:
                        "back along its velocity v. Point attributes can be carried into extra grids. A VDB on the "
                        "Reference input gives the voxel size and orientation and can be merged into. The output "
                        "holds only the VDB primitives, one per grid.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

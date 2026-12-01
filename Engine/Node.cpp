@@ -7106,6 +7106,11 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
+    if (major == PLUGIN_GROUP_VDB) {
+        *category = eNodeCategoryVDB;
+
+        return true;
+    }
     if (major == PLUGIN_GROUP_GEOMETRY) {
         *category = eNodeCategoryNative3D;
 

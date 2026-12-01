@@ -73,7 +73,7 @@ public:
                        "is read by volumesample() and @opinput1_name. The ch functions read the node's user "
                        "parameters; Create Parameters adds the ones the snippet names. Other geometry passes "
                        "through.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

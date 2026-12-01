@@ -94,7 +94,7 @@ public:
                        "on the Reference input, scaled from their own, or moved by an explicit transform in index "
                        "space. Signed distance fields can be rebuilt with the same band width in voxels; other "
                        "grids are sampled. Other geometry, and VDB primitives the group leaves out, pass through.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

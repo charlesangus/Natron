@@ -247,6 +247,15 @@ struct GeoVDBNamedGrid {
     std::string name;
 };
 
+/** @brief How geoWriteVDBFile() stores its grids. */
+struct GeoVDBWriteOptions {
+    // openvdb::io::COMPRESS_* flags or-ed together; negative keeps the library's default.
+    int compression = -1;
+    // Sets the half-float flag of every float, double and float or double vector grid; off, each
+    // grid keeps its own flag.
+    bool saveFloatAsHalf = false;
+};
+
 /**
  * @brief Writes @p grids, in order and each under its name, as the grids of the .vdb file at
  * @p path; same-named grids keep their order. The file is written next to its final name under a
@@ -262,6 +271,13 @@ bool geoWriteVDBFile(const std::vector<GeoVDBNamedGrid>& grids,
 bool geoWriteVDBFile(const openvdb::GridBase& grid,
                      std::string_view name,
                      const std::string& path,
+                     std::string* errorMessage,
+                     const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
+
+/** @brief The first geoWriteVDBFile(), stored as @p options say. */
+bool geoWriteVDBFile(const std::vector<GeoVDBNamedGrid>& grids,
+                     const std::string& path,
+                     const GeoVDBWriteOptions& options,
                      std::string* errorMessage,
                      const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
 

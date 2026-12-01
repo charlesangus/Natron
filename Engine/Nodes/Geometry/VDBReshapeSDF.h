@@ -88,7 +88,7 @@ public:
                        "erases small islands or fills small holes. The narrow band follows the surface, so the "
                        "fields stay valid distances. A VDB on the Mask input can limit where it acts. Other "
                        "geometry, and VDB primitives the group leaves out, pass through.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

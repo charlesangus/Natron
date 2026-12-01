@@ -884,6 +884,14 @@ private:
     std::size_t _unchecked = 0;
 };
 
+// Grids whose values OpenVDB converts when their half-float flag is set; on any other grid the
+// flag would be stored but mean nothing.
+bool
+savesAsHalf(const openvdb::GridBase& grid)
+{
+    return grid.isType<openvdb::FloatGrid>() || grid.isType<openvdb::DoubleGrid>() || grid.isType<openvdb::Grid<openvdb::Vec2STree>>() || grid.isType<openvdb::Grid<openvdb::Vec2DTree>>() || grid.isType<openvdb::Vec3SGrid>() || grid.isType<openvdb::Vec3DGrid>();
+}
+
 // The seekable archive writing openvdb::io::File::write() does, to any stream.
 class StreamArchive : public openvdb::io::Archive {
 public:
@@ -899,6 +907,7 @@ public:
 bool
 writeVDBFile(const std::vector<GeoVDBNamedGrid>& grids,
              const std::string& path,
+             const GeoVDBWriteOptions& options,
              std::string* errorMessage,
              const GeoVDBAbortFunc& aborted,
              bool keepExisting,
@@ -928,6 +937,10 @@ writeVDBFile(const std::vector<GeoVDBNamedGrid>& grids,
             openvdb::MetaMap meta(static_cast<const openvdb::MetaMap&>(*named.grid));
             meta.removeMeta(openvdb::GridBase::META_GRID_NAME);
             meta.insertMeta(openvdb::GridBase::META_GRID_NAME, openvdb::StringMetadata(named.name));
+            if (options.saveFloatAsHalf && savesAsHalf(*named.grid)) {
+                meta.removeMeta(openvdb::GridBase::META_SAVE_HALF_FLOAT);
+                meta.insertMeta(openvdb::GridBase::META_SAVE_HALF_FLOAT, openvdb::BoolMetadata(true));
+            }
             out.push_back(named.grid->copyGridReplacingMetadata(meta));
         }
         std::filebuf file;
@@ -938,7 +951,11 @@ writeVDBFile(const std::vector<GeoVDBNamedGrid>& grids,
             AbortableFileBuf through(file, aborted);
             std::ostream os(&through);
             os.exceptions(std::ios_base::badbit | std::ios_base::failbit);
-            StreamArchive().writeSeekable(os, out);
+            StreamArchive archive;
+            if (options.compression >= 0) {
+                archive.setCompression(std::uint32_t(options.compression));
+            }
+            archive.writeSeekable(os, out);
             os.flush();
         }
         if (!file.close()) {
@@ -981,9 +998,19 @@ geoWriteVDBFile(const std::vector<GeoVDBNamedGrid>& grids,
                 std::string* errorMessage,
                 const GeoVDBAbortFunc& aborted)
 {
+    return geoWriteVDBFile(grids, path, GeoVDBWriteOptions(), errorMessage, aborted);
+}
+
+bool
+geoWriteVDBFile(const std::vector<GeoVDBNamedGrid>& grids,
+                const std::string& path,
+                const GeoVDBWriteOptions& options,
+                std::string* errorMessage,
+                const GeoVDBAbortFunc& aborted)
+{
     bool created = false;
 
-    return writeVDBFile(grids, path, errorMessage, aborted, false, &created);
+    return writeVDBFile(grids, path, options, errorMessage, aborted, false, &created);
 }
 
 bool
@@ -1062,7 +1089,7 @@ geoEnsureVDBFile(const std::vector<GeoVDBStoredGrid>& grids,
         return true;
     }
     bool created = false;
-    if (!writeVDBFile(named, *path, errorMessage, aborted, true, &created)) {
+    if (!writeVDBFile(named, *path, GeoVDBWriteOptions(), errorMessage, aborted, true, &created)) {
         return false;
     }
     // Two exports of one grid can both find the name absent and both write; only the one whose

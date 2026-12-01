@@ -1128,6 +1128,12 @@ Settings::initializeKnobsNodeGraphColors()
     _defaultUsd3DGroupColor->setHintToolTip(tr("The color used for newly created USD 3D nodes."));
     _nodegraphColorsTab->addKnob(_defaultUsd3DGroupColor);
 
+    _defaultVDBGroupColor = AppManager::createKnob<KnobColor>(this, tr("VDB group"), 3);
+    _defaultVDBGroupColor->setName("vdbNodesColor");
+    _defaultVDBGroupColor->setSimplified(true);
+    _defaultVDBGroupColor->setHintToolTip(tr("The color used for newly created VDB nodes."));
+    _nodegraphColorsTab->addKnob(_defaultVDBGroupColor);
+
     _edgeDeepColor = AppManager::createKnob<KnobColor>(this, tr("Deep edges"), 3);
     _edgeDeepColor->setName("edgeDeepColor");
     _edgeDeepColor->setSimplified(true);
@@ -1145,6 +1151,12 @@ Settings::initializeKnobsNodeGraphColors()
     _edgeRawColor->setSimplified(true);
     _edgeRawColor->setHintToolTip(tr("The color used to tint node graph edges carrying camera Raw data, connected or not."));
     _nodegraphColorsTab->addKnob(_edgeRawColor);
+
+    _edgeVDBColor = AppManager::createKnob<KnobColor>(this, tr("VDB edges"), 3);
+    _edgeVDBColor->setName("edgeVDBColor");
+    _edgeVDBColor->setSimplified(true);
+    _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
+    _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
     _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link lines"), 3);
     _linkLineColor->setName("linkLineColor");
@@ -2281,6 +2293,9 @@ Settings::setDefaultValues()
     _defaultUsd3DGroupColor->setDefaultValue(0.20, 0);
     _defaultUsd3DGroupColor->setDefaultValue(0.55, 1);
     _defaultUsd3DGroupColor->setDefaultValue(0.55, 2);
+    _defaultVDBGroupColor->setDefaultValue(0.42, 0); // slate smoke grey
+    _defaultVDBGroupColor->setDefaultValue(0.49, 1);
+    _defaultVDBGroupColor->setDefaultValue(0.56, 2);
     _edgeDeepColor->setDefaultValue(0. / 255., 0); // Okabe-Ito blue
     _edgeDeepColor->setDefaultValue(114. / 255., 1);
     _edgeDeepColor->setDefaultValue(178. / 255., 2);
@@ -2292,6 +2307,10 @@ Settings::setDefaultValues()
     _edgeRawColor->setDefaultValue(204. / 255., 0); // Okabe-Ito reddish purple
     _edgeRawColor->setDefaultValue(121. / 255., 1);
     _edgeRawColor->setDefaultValue(167. / 255., 2);
+    // The VDB node colour made lighter, so it reads against the graph background.
+    _edgeVDBColor->setDefaultValue(158. / 255., 0);
+    _edgeVDBColor->setDefaultValue(178. / 255., 1);
+    _edgeVDBColor->setDefaultValue(198. / 255., 2);
     _linkLineColor->setDefaultValue(70. / 255., 0); // also the colour of linked parameter names
     _linkLineColor->setDefaultValue(140. / 255., 1);
     _linkLineColor->setDefaultValue(255. / 255., 2);
@@ -3754,6 +3773,16 @@ Settings::getUsd3DGroupColor(float* r,
 }
 
 void
+Settings::getVDBGroupColor(float* r,
+                           float* g,
+                           float* b) const
+{
+    *r = _defaultVDBGroupColor->getValue(0);
+    *g = _defaultVDBGroupColor->getValue(1);
+    *b = _defaultVDBGroupColor->getValue(2);
+}
+
+void
 Settings::getNodeCategoryColor(NodeCategoryEnum category,
                                float* r,
                                float* g,
@@ -3805,6 +3834,9 @@ Settings::getNodeCategoryColor(NodeCategoryEnum category,
     case eNodeCategoryUsd3D:
         getUsd3DGroupColor(r, g, b);
         break;
+    case eNodeCategoryVDB:
+        getVDBGroupColor(r, g, b);
+        break;
     case eNodeCategoryOther:
     default:
         getDefaultNodeColor(r, g, b);
@@ -3840,6 +3872,16 @@ Settings::getEdgeRawColor(float* r,
     *r = _edgeRawColor->getValue(0);
     *g = _edgeRawColor->getValue(1);
     *b = _edgeRawColor->getValue(2);
+}
+
+void
+Settings::getEdgeVDBColor(float* r,
+                          float* g,
+                          float* b) const
+{
+    *r = _edgeVDBColor->getValue(0);
+    *g = _edgeVDBColor->getValue(1);
+    *b = _edgeVDBColor->getValue(2);
 }
 
 void
@@ -3910,6 +3952,21 @@ Settings::getEdgeKindColor(DataKindEnum kind,
     default:
         return false;
     }
+}
+
+bool
+Settings::getEdgeColor(DataKindEnum kind,
+                       NodeCategoryEnum sourceCategory,
+                       float* r,
+                       float* g,
+                       float* b) const
+{
+    if (sourceCategory == eNodeCategoryVDB) {
+        getEdgeVDBColor(r, g, b);
+        return true;
+    }
+
+    return getEdgeKindColor(kind, r, g, b);
 }
 
 int

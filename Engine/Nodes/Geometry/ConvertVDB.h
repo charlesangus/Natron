@@ -121,7 +121,7 @@ public:
                        "out, pass through. With the polygons the VDB was made from on the Reference input, the "
                        "polygons take its attributes and groups and keep its sharp edges. VDBs on the Mask input "
                        "limit where polygons are made and how far they adapt.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

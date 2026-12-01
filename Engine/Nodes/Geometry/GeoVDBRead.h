@@ -56,7 +56,7 @@ public:
         .description = "Read volumes from an OpenVDB (.vdb) file or a sequence of them: each selected grid "
                        "becomes one VDB primitive on one point at the grid's origin, its name in the primitive "
                        "attribute name.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

@@ -127,7 +127,7 @@ public:
                        "distance fields, or their active voxels. A grid on other voxels than the one it joins is "
                        "resampled first. The result replaces the A grid under its name; other geometry passes "
                        "through.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

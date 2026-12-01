@@ -65,3 +65,4 @@ Member of F22 - Native VDB: branches off and merges into `feature/f22-native-vdb
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.
 - 2026-12-01 (user, F22 UAT) — Requested a way to write .vdb files. Added a VDBWrite node on the F22 branch (writes a detail's VDB prims to a .vdb per frame, group filter, half-float, compression), built and tested with the F22 viewer-volume fix.
 - 2026-12-01 (user, F22 UAT) — VDB nodes get their own "VDB" menu with a cloud/smoke icon, their own node colour and a distinct pipe style for connections from VDB nodes.
+- 2026-12-01 (user, F22 UAT) — Cloud menu icon rejected; alternatives being drawn. Node colour, pipe colour and VDBWrite approved. Fog volume default look approved; SDF display in the viewer under question. VDB sequences must read (one .vdb per frame) — being verified for GeoVDBRead and USDVolume.

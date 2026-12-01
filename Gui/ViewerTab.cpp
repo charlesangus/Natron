@@ -1793,24 +1793,14 @@ ViewerTab::getSceneViewedNode() const
     if (!_imp->viewerNode) {
         return NodePtr();
     }
+    // The scene tools belong to the scene the image node reads: an edit cannot land downstream of the image node.
+    NodePtr sceneNode;
+    if (_imp->viewerNode->getActiveDisplaySceneNode(&sceneNode)) {
+        return sceneNode;
+    }
     int a = -1, b = -1;
     _imp->viewerNode->getActiveInputs(a, b);
     EffectInstancePtr input = (a >= 0) ? _imp->viewerNode->getInput(a) : EffectInstancePtr();
-
-    if (_imp->viewerNode->getActiveInputDisplay() == ViewerInstance::eActiveDisplayImageScene) {
-        // The scene tools belong to the scene the image node reads: an edit cannot land downstream of the image node.
-        NodePtr source;
-        if (_imp->viewerNode->getLastEvaluatedSceneDisplay(0, NULL, &source) && source) {
-            SceneDisplaySource declared;
-            EffectInstancePtr effect = source->getEffectInstance();
-            if (effect && effect->getSceneDisplaySource(_imp->viewerNode->getCurrentTime(), ViewIdx(0), &declared) && (declared.sceneInput >= 0) && (declared.sceneInput < effect->getNInputs())) {
-                EffectInstancePtr sceneInput = effect->getInput(declared.sceneInput);
-                if (sceneInput) {
-                    return sceneInput->getNode();
-                }
-            }
-        }
-    }
 
     return input ? input->getNode() : NodePtr();
 }

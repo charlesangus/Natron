@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdlib>
 #include <future>
 #include <list>
 #include <map>
@@ -34,6 +35,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -52,6 +55,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -71,9 +75,23 @@
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
+#include "RenderBothWays.h"
+
 NATRON_NAMESPACE_USING
 
 namespace {
+// True when a GL 4.5 context can be made for USDRender. The dev image's /usr/local glvnd lists
+// only NVIDIA; the system directory holds Mesa, pointed at before the first EGL use.
+bool
+hasRenderGL()
+{
+    if (!std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") && !std::getenv("__EGL_VENDOR_LIBRARY_DIRS") && (::access("/usr/share/glvnd/egl_vendor.d", F_OK) == 0) && (::access("/usr/local/share/glvnd/egl_vendor.d", F_OK) == 0)) {
+        ::setenv("__EGL_VENDOR_LIBRARY_DIRS", "/usr/share/glvnd/egl_vendor.d", 1);
+    }
+    std::string error;
+
+    return !HydraRender::contextDescription(&error).empty();
+}
 
 // Just enough of a viewer widget for the render path to run: a scene never reaches the texture
 // calls, so they do nothing.
@@ -487,6 +505,14 @@ TEST_F(ViewerSceneTest, View3DEvaluatesTheSourcesSceneInputAndPublishesItsCamera
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &readerScene, &error)) << error;
     EXPECT_FALSE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, NULL));
 
+    // The published camera is the one USDRender's last render looked through, none before one.
+    const bool rendered = hasRenderGL();
+    if (rendered) {
+        std::vector<RenderedPlane> planes;
+        std::string renderError;
+        ASSERT_TRUE(renderNodePlanesDirect(render, 1., ViewIdx(0), 0, RectI(0, 0, 16, 16), std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &renderError)) << renderError;
+    }
+
     _viewerNode->disconnectInput(0);
     connectNodes(render, _viewerNode, 0, true);
     KnobBoolPtr view3D = view3DKnob(_viewerNode);
@@ -502,8 +528,11 @@ TEST_F(ViewerSceneTest, View3DEvaluatesTheSourcesSceneInputAndPublishesItsCamera
     std::string cameraPath;
     NodePtr sourceNode;
     EXPECT_TRUE(_viewer->getLastEvaluatedSceneDisplay(0, &cameraPath, &sourceNode));
-    EXPECT_EQ(std::string("/World/Cam"), cameraPath);
+    EXPECT_EQ(rendered ? std::string("/World/Cam") : std::string(), cameraPath);
     EXPECT_TRUE(sourceNode == render);
+    NodePtr sceneNode;
+    EXPECT_TRUE(_viewer->getActiveDisplaySceneNode(&sceneNode));
+    EXPECT_TRUE(sceneNode == reader);
 
     // A pending load evaluates the same source's input.
     ViewerInstance* viewer = _viewer;
@@ -523,6 +552,8 @@ TEST_F(ViewerSceneTest, View3DEvaluatesTheSourcesSceneInputAndPublishesItsCamera
     EXPECT_FALSE(_viewer->getLastEvaluatedScene(0, &cleared, NULL));
     EXPECT_TRUE(cleared.isEmpty());
     EXPECT_FALSE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, NULL));
+    EXPECT_FALSE(_viewer->getActiveDisplaySceneNode(&sceneNode));
+    EXPECT_FALSE(bool(sceneNode));
 }
 
 TEST_F(ViewerSceneTest, View3DOfATexturePaintBindsItsOutputAndFollowsItsKnobs)
@@ -598,6 +629,9 @@ TEST_F(ViewerSceneTest, View3DOfAnUnconnectedSceneInputReportsIt)
     std::string error;
     EXPECT_FALSE(_viewer->getLastEvaluatedScene(0, NULL, &error));
     EXPECT_EQ(render->getScriptName() + ": Scene input is not connected", error);
+    NodePtr sceneNode = render;
+    EXPECT_TRUE(_viewer->getActiveDisplaySceneNode(&sceneNode));
+    EXPECT_FALSE(bool(sceneNode));
 
     ViewerInstance* viewer = _viewer;
     const SceneLoadSetPtr loadSet = _viewer->getSceneLoadSet();

@@ -742,8 +742,7 @@ struct DisplaySourceAnswer {
     bool bound = false;
 };
 
-// What the node's display hook says at frame 1, asked off the main thread, which is given a
-// provisional summary until a worker read the settings.
+// What the node's display hook says at frame 1, asked off the main thread.
 DisplaySourceAnswer
 displaySourceOffTheMainThread(const EffectInstance* effect)
 {
@@ -758,42 +757,70 @@ displaySourceOffTheMainThread(const EffectInstance* effect)
 
         return answer; }).get();
 }
+
+// Renders the colour plane of frame 1 through node.
+bool
+renderColour(const NodePtr& node,
+             std::string* error)
+{
+    std::vector<RenderedPlane> planes;
+
+    return renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, error);
+}
 } // anonymous namespace
 
-TEST_F(USDRenderNodeTest, TheDisplaySourceIsTheSettingsPrimsCamera)
+TEST_F(USDRenderNodeTest, TheDisplaySourceIsTheSettingsPrimsCameraOnceRendered)
 {
+    if (skipWithoutGL()) {
+        return;
+    }
     NodePtr settings;
     NodePtr node = createRender(kFixture, &settings);
     ASSERT_TRUE(node != nullptr);
     ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam2", kWidth, kHeight));
+    std::string error;
+    ASSERT_TRUE(renderColour(node, &error)) << error;
     const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
     EXPECT_TRUE(answer.offered);
     EXPECT_EQ(0, answer.sceneInput);
     EXPECT_EQ(std::string("/World/Cam2"), answer.cameraPath);
     EXPECT_FALSE(answer.bound);
+
+    // An edit since the render leaves the camera unknown until the next render.
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+    EXPECT_TRUE(displaySourceOffTheMainThread(node->getEffectInstance().get()).cameraPath.empty());
+    ASSERT_TRUE(renderColour(node, &error)) << error;
+    EXPECT_EQ(std::string("/World/Cam"), displaySourceOffTheMainThread(node->getEffectInstance().get()).cameraPath);
 }
 
-TEST_F(USDRenderNodeTest, TheDisplaySourceWithoutASettingsPrimIsTheFirstCamera)
+TEST_F(USDRenderNodeTest, TheDisplaySourceWithoutASettingsPrimIsTheFirstCameraOnceRendered)
 {
+    if (skipWithoutGL()) {
+        return;
+    }
     NodePtr reader = createReader(kFixture);
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     ASSERT_TRUE(reader != nullptr);
     ASSERT_TRUE(node != nullptr);
     connectNodes(reader, node, 0, true);
+    std::string error;
+    ASSERT_TRUE(renderColour(node, &error)) << error;
     const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
     EXPECT_TRUE(answer.offered);
     EXPECT_EQ(0, answer.sceneInput);
     EXPECT_EQ(std::string("/World/Cam"), answer.cameraPath);
 }
 
-TEST_F(USDRenderNodeTest, TheDisplaySourceWithoutASceneHasNoCamera)
+// The hook never evaluates the input: before a render it has no camera to give.
+TEST_F(USDRenderNodeTest, TheDisplaySourceBeforeARenderHasNoCamera)
 {
-    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr node = createRender();
     ASSERT_TRUE(node != nullptr);
     const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
     EXPECT_TRUE(answer.offered);
     EXPECT_EQ(0, answer.sceneInput);
     EXPECT_TRUE(answer.cameraPath.empty());
+    EXPECT_FALSE(answer.bound);
 }
 
 namespace {

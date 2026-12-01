@@ -99,9 +99,6 @@ public:
                      ScenePayload* payload,
                      std::vector<std::string>* messages);
 
-    // Forgets the memoized layers.
-    void invalidate();
-
     // How many layers apply() has authored.
     U64 getAuthorCount() const;
 

@@ -152,6 +152,8 @@ USDRender::USDRender(NodePtr node)
     , _settingsSummariesHash(0)
     , _hasLastSettingsSummary(false)
     , _settingsSummariesPosted(false)
+    , _hasRenderCamera(false)
+    , _renderCameraHash(0)
     , _primIdTablesMutex()
     , _primIdTablesHash(0)
     , _primIdTables()
@@ -549,14 +551,6 @@ USDRender::summarizeSettings(double time,
         summary.error.clear();
         summary.renderer = active.renderer;
         summary.hasPrim = bool(active.prim);
-        PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
-        if (cameraPath.IsEmpty() && active.stage) {
-            const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(active.stage);
-            if (!cameras.empty()) {
-                cameraPath = cameras.front();
-            }
-        }
-        summary.cameraPath = cameraPath.GetString();
         if (summary.hasPrim) {
             summary.width = active.standard.resolution[0];
             summary.height = active.standard.resolution[1];
@@ -630,13 +624,19 @@ USDRender::getSettingsSummary(double time,
 } // USDRender::getSettingsSummary
 
 bool
-USDRender::getSceneDisplaySource(double time,
-                                 ViewIdx view,
+USDRender::getSceneDisplaySource(double /*time*/,
+                                 ViewIdx /*view*/,
                                  SceneDisplaySource* source) const
 {
     source->sceneInput = 0;
-    source->cameraPath = getSettingsSummary(time, view).cameraPath;
+    source->cameraPath.clear();
     source->bindOutput.reset();
+    const NodePtr node = getNode();
+    const U64 hash = node ? node->getHashValue() : 0;
+    std::lock_guard<std::mutex> locker(_renderCameraMutex);
+    if (_hasRenderCamera && (_renderCameraHash == hash)) {
+        source->cameraPath = _renderCamera;
+    }
 
     return true;
 }
@@ -1596,6 +1596,12 @@ USDRender::prepareRender(double time,
     }
     if (bake && !cameraPath.IsEmpty() && !PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(cameraPath))) {
         cameraPath = PXR_NS::SdfPath();
+    }
+    {
+        std::lock_guard<std::mutex> locker(_renderCameraMutex);
+        _hasRenderCamera = true;
+        _renderCameraHash = node ? node->getHashValue() : 0;
+        _renderCamera = cameraPath.GetString();
     }
     HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
     if (active.prim && !fitModeForPolicy(active.standard.aspectRatioConformPolicy, &fit)) {

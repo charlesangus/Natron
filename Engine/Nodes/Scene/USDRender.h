@@ -335,13 +335,10 @@ private:
         // Natron Utility's overscan in pixels, 0 for another renderer, and its device setting.
         int overscan = 0;
         std::string utilityDevice;
-        // The camera the render looks through: the settings prim's, else the scene's first. Empty
-        // for none.
-        std::string cameraPath;
 
         bool operator==(const SettingsSummary& other) const
         {
-            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice) && (cameraPath == other.cameraPath);
+            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice);
         }
     };
 
@@ -443,6 +440,12 @@ private:
     mutable bool _hasLastSettingsSummary;
     mutable SettingsSummary _lastSettingsSummary;
     mutable bool _settingsSummariesPosted;
+    mutable std::mutex _renderCameraMutex;
+    // Under _renderCameraMutex: the camera the last render looked through, empty for none, and the
+    // node's hash at that render.
+    mutable bool _hasRenderCamera;
+    mutable U64 _renderCameraHash;
+    mutable std::string _renderCamera;
     std::mutex _primIdTablesMutex;
     // Under _primIdTablesMutex: the tables of the node's hash _primIdTablesHash, and the frames
     // whose readers were given none.

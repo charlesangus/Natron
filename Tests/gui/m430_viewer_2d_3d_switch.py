@@ -3,7 +3,7 @@
 Graph: USDRead(scene-reference.usda) into USDRender into Viewer1. The fixture has the camera /World/Cam.
 Checks, in order:
   - Viewing the USDRender, the toolbar's 3D button (viewer3DButton) is enabled and unchecked, and the
-    viewer shows the 2D image, not the scene view.
+    viewer shows the 2D render, not the scene view.
   - Clicking it shows the scene view with the USDRead's scene. The Look Through menu's first entry is
     "Render Camera (/World/Cam)", picking it looks through that camera (Free Camera is picked again
     after), and the Scene Graph panel lists
@@ -307,6 +307,22 @@ try:
                     other += 1
         return red, other
 
+    def render_drawn():
+        """Whether the 2D viewer shows the render: some of the box's red-orange pixels on screen."""
+        gls = [w for w in widgets_of("ViewerGL") if w.isVisible()]
+        if not gls:
+            return False
+        gl = gls[0]
+        origin = gl.mapToGlobal(QPoint(0, 0))
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        reddish = 0
+        for y in range(origin.y(), origin.y() + gl.height(), 4):
+            for x in range(origin.x(), origin.x() + gl.width(), 4):
+                c = image.pixelColor(x, y)
+                if c.red() > 100 and c.red() > c.green() + 40 and c.red() > c.blue() + 40:
+                    reddish += 1
+        return reddish >= MIN_RED_PIXELS
+
     def panel_of(node):
         label = node.getLabel()
         for panel in widgets_of("NodeSettingsPanel"):
@@ -343,6 +359,9 @@ try:
         check(ok, "the 3D button is enabled and unchecked on a USDRender (%r)" % (button_state(),))
         check(not view3d_knob(), "view3D is off")
         check(image_shown(), "the viewer shows the 2D image, not the scene view")
+        # The Render Camera entry is the camera the last render looked through, so the render must land first.
+        ok = yield ("until", render_drawn, POLL_TIMEOUT_S)
+        check(ok, "the 2D viewer shows the render")
         both_rows_fit()
         shot("m430-usdrender-2d.png")
 

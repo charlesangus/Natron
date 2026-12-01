@@ -864,6 +864,13 @@ public:
     bool canSwitchTo3D() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether input A is shown as its display source's scene at the current frame, as
+     * getActiveInputDisplay() returns ImageScene. *sceneNode gets the node feeding that source's
+     * scene input in the current graph, null when the input is unconnected. MT-safe.
+     **/
+    bool getActiveDisplaySceneNode(NodePtr* sceneNode) const;
+
+    /**
      * @brief Whether the last scene evaluated for the given texture's input came from an image
      * node's display source. *cameraPath gets the camera that node renders through, empty for
      * none, and *sourceNode the node. Any pointer may be null. MT-safe.

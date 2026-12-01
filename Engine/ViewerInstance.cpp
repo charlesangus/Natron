@@ -4204,6 +4204,11 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     bool superseded = false;
     std::string displayCamera;
     std::vector<std::string> displayMessages;
+    if (inArgs.displaySource && hasPersistentMessage()) {
+        // The live textures' render failures are reported by the 3D view's HUD; a warning they
+        // left on the viewer is cleared with each display evaluation.
+        clearPersistentMessage(false);
+    }
     if (inArgs.displaySource && !inArgs.displaySceneConnected) {
         error = inArgs.displaySource->getScriptName_mt_safe() + ": " + inArgs.displaySource->getInputLabel(inArgs.displaySceneInput) + " input is not connected";
     } else if (inArgs.geometryUpstream) {
@@ -7300,19 +7305,38 @@ ViewerInstance::resolveActiveInputDisplay(double time,
 ViewerInstance::ActiveDisplayEnum
 ViewerInstance::getActiveInputDisplay() const
 {
-    const ActiveDisplayEnum display = resolveActiveInputDisplay(getCurrentTime(), ViewIdx(0), NULL, NULL);
-    if (display != eActiveDisplayImageScene) {
-        return display;
-    }
     KnobBoolPtr view3D = _imp->knobs.view3D.lock();
+    if (!view3D || !view3D->getValue()) {
+        const DataKindEnum kind = getActiveInputDataKind();
 
-    return (view3D && view3D->getValue()) ? eActiveDisplayImageScene : eActiveDisplayImage;
+        return ((kind == eDataKindScene) || (kind == eDataKindGeometry)) ? eActiveDisplayScene : eActiveDisplayImage;
+    }
+
+    return resolveActiveInputDisplay(getCurrentTime(), ViewIdx(0), NULL, NULL);
 }
 
 bool
 ViewerInstance::canSwitchTo3D() const
 {
     return resolveActiveInputDisplay(getCurrentTime(), ViewIdx(0), NULL, NULL) == eActiveDisplayImageScene;
+}
+
+bool
+ViewerInstance::getActiveDisplaySceneNode(NodePtr* sceneNode) const
+{
+    sceneNode->reset();
+    KnobBoolPtr view3D = _imp->knobs.view3D.lock();
+    EffectInstancePtr sourceEffect;
+    SceneDisplaySource declared;
+    if (!view3D || !view3D->getValue() || (resolveActiveInputDisplay(getCurrentTime(), ViewIdx(0), &sourceEffect, &declared) != eActiveDisplayImageScene)) {
+        return false;
+    }
+    const EffectInstancePtr input = sourceEffect->getInput(declared.sceneInput);
+    if (input) {
+        *sceneNode = input->getNode();
+    }
+
+    return true;
 }
 
 bool
@@ -7540,8 +7564,6 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
 
             return false;
         }
-        std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
-        _imp->lastSceneMessages[0] = messages;
     }
     if (reach) {
         *reach = context.reach;
@@ -7571,6 +7593,7 @@ ViewerInstance::refreshActiveInputDataKind()
     const ActiveDisplayEnum display = getActiveInputDisplay();
     const bool shows3D[2] = { display != eActiveDisplayImage, (kinds[1] == eDataKindScene) || (kinds[1] == eDataKindGeometry) };
     const bool wipeDisabled = shows3D[0] || shows3D[1];
+    bool leftDisplaySource = false;
     {
         std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
         for (int i = 0; i < 2; ++i) {
@@ -7586,10 +7609,14 @@ ViewerInstance::refreshActiveInputDataKind()
                 _imp->lastSceneMessages[i].clear();
             }
             if (!shows3D[i] || ((i == 0) && (display != eActiveDisplayImageScene))) {
+                leftDisplaySource = leftDisplaySource || bool(_imp->lastSceneDisplaySource[i].lock());
                 _imp->lastSceneDisplaySource[i].reset();
                 _imp->lastSceneDisplayCamera[i].clear();
             }
         }
+    }
+    if (leftDisplaySource && hasPersistentMessage()) {
+        clearPersistentMessage(false);
     }
 
     if ((kinds[0] == _imp->notifiedInputDataKind) && (wipeDisabled == _imp->notifiedWipeDisabled) && (hasInputA == _imp->notifiedHasInputA) && (display == _imp->notifiedDisplay) && (canSwitch == _imp->notifiedCanSwitchTo3D)) {

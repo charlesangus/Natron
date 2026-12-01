@@ -283,14 +283,6 @@ SceneDisplayBinding::~SceneDisplayBinding()
 {
 }
 
-void
-SceneDisplayBinding::invalidate()
-{
-    std::lock_guard<std::mutex> lock(_imp->mutex);
-
-    _imp->memoized.clear();
-}
-
 U64
 SceneDisplayBinding::getAuthorCount() const
 {

@@ -362,9 +362,22 @@ private:
     // Of what resolve() last authored into _projections, 0 for nothing.
     U64 _projectionsDigest = 0;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
+    // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
+    // layer whose content it holds.
+    struct LineageLayer {
+        U64 lineage = 0;
+        PXR_NS::SdfLayerRefPtr layer;
+        PXR_NS::SdfLayerRefPtr source;
+    };
+
     PXR_NS::UsdStageRefPtr _stage;
     ScenePayload _payload;
+    // The payload's layers' identifiers, strongest first.
     std::vector<std::string> _subLayerPaths;
+    // What _root sublayers after _projections: _subLayerPaths with each lineage's layer swapped for
+    // its LineageLayer.
+    std::vector<std::string> _composedSubLayerPaths;
+    std::vector<LineageLayer> _lineageLayers;
     SceneMetadata _metadata;
     U64 _editCount = 0;
     std::vector<PreviewPrim> _preview;

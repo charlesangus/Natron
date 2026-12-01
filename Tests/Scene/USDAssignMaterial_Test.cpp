@@ -52,8 +52,10 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCard.h"
+#include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
+#include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDScopePrim.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
@@ -127,6 +129,39 @@ childNames(const PXR_NS::UsdStageRefPtr& stage,
     }
 
     return names;
+}
+
+void
+setTranslateX(const NodePtr& node,
+              double x)
+{
+    KnobDouble* knob = dynamic_cast<KnobDouble*>(node->getKnobByName(kSceneParamTranslate).get());
+
+    ASSERT_TRUE(knob != NULL);
+    knob->setValue(x, ViewSpec::all(), 0);
+}
+
+// What an assign has looked up on a stage so far.
+struct AssignWork {
+    U64 queries = 0;
+    U64 walks = 0;
+    U64 searches = 0;
+};
+
+AssignWork
+getWork(const NodePtr& node)
+{
+    AssignWork work;
+    std::shared_ptr<USDAssignMaterial> effect = std::dynamic_pointer_cast<USDAssignMaterial>(node->getEffectInstance());
+
+    EXPECT_TRUE(effect != NULL);
+    if (effect) {
+        work.queries = effect->getPatternQueryCount();
+        work.walks = effect->getMatchWalkCount();
+        work.searches = effect->getMaterialSearchCount();
+    }
+
+    return work;
 }
 
 QString
@@ -758,4 +793,133 @@ TEST_F(USDAssignMaterialTest, AnInstanceRootBoundUpstreamKeepsItsBindingAndWarns
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(message.contains(QString::fromUtf8("/World/bound"))) << message.toStdString();
     EXPECT_TRUE(message.contains(QString::fromUtf8("already have a direct material binding"))) << message.toStdString();
+}
+
+TEST_F(USDAssignMaterialTest, ATransformEditUpstreamKeepsTheMatchesAndTheMaterial)
+{
+    NodePtr reader = asset();
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+    ASSERT_TRUE(bool(transform));
+    setString(transform, kUSDEditTransformParamPrimPattern, "/Asset/geo/a");
+    setTranslateX(transform, 1.);
+    ASSERT_TRUE(transform->connectInput(reader, 0));
+    NodePtr node = assign(transform, "/Asset/geo/*", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/a"));
+    const AssignWork before = getWork(node);
+    EXPECT_GE(before.queries, 1u);
+    EXPECT_GE(before.walks, 1u);
+    EXPECT_GE(before.searches, 1u);
+
+    setTranslateX(transform, 2.);
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork after = getWork(node);
+    EXPECT_EQ(before.queries, after.queries);
+    EXPECT_EQ(before.walks, after.walks);
+    EXPECT_EQ(before.searches, after.searches);
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/a"));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/b"));
+    const PXR_NS::GfMatrix4d moved = PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/Asset/geo/a"))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode::Default());
+    EXPECT_DOUBLE_EQ(2., moved.ExtractTranslation()[0]);
+}
+
+TEST_F(USDAssignMaterialTest, ADeactivatedPrimUpstreamMatchesAgain)
+{
+    NodePtr reader = asset();
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr prune = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPRUNE));
+    ASSERT_TRUE(bool(prune));
+    ASSERT_TRUE(prune->connectInput(reader, 0));
+    NodePtr node = assign(prune, "/Asset/geo/*", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/b"));
+    const AssignWork before = getWork(node);
+
+    setString(prune, kUSDPruneParamPrimPattern, "/Asset/geo/b");
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork after = getWork(node);
+    EXPECT_GT(after.queries, before.queries);
+    EXPECT_GT(after.walks, before.walks);
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/a"));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Asset/geo/b")).IsActive());
+}
+
+TEST_F(USDAssignMaterialTest, ARenamedRootUpstreamMatchesAgain)
+{
+    NodePtr reader = asset();
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr moved = reparent(PLUGINID_NATRON_USDXFORMPRIM, "/T1", reader);
+    ASSERT_TRUE(bool(moved));
+    NodePtr node = assign(moved, "//geo/a", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/T1/Asset/geo/a"));
+    const AssignWork before = getWork(node);
+
+    setString(moved, kSceneParamPrimPath, "/T2");
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork after = getWork(node);
+    EXPECT_GT(after.queries, before.queries);
+    EXPECT_GT(after.walks, before.walks);
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/T2/Asset/geo/a"));
+}
+
+TEST_F(USDAssignMaterialTest, ABindingAddedUpstreamWalksTheMatchesAgain)
+{
+    NodePtr reader = asset();
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr upstream = assign(reader, "", "/materials/N");
+    ASSERT_TRUE(bool(upstream));
+    NodePtr node = assign(upstream, "/Asset/geo/a", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/a"));
+    const AssignWork before = getWork(node);
+
+    setString(upstream, kUSDAssignMaterialParamPrimPattern, "/Asset/geo/b");
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork after = getWork(node);
+    EXPECT_GT(after.walks, before.walks);
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/a"));
+    EXPECT_EQ("/materials/N", boundMaterial(stage, "/Asset/geo/b"));
+}
+
+TEST_F(USDAssignMaterialTest, AnotherMaterialOnTheMaterialInputIsSearchedAgain)
+{
+    NodePtr reader = asset();
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr node = assign(reader, "/Asset/geo/*", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/Asset/geo/a"));
+    const AssignWork before = getWork(node);
+
+    setString(shared, kSceneParamPrimPath, "/Material2");
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork after = getWork(node);
+    EXPECT_GT(after.searches, before.searches);
+    EXPECT_EQ("/materials/Material2", boundMaterial(stage, "/Asset/geo/a"));
 }

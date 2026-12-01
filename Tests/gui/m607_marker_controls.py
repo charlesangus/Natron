@@ -10,6 +10,8 @@ Checks:
   - Label Size changes the painted labels' height (natronGeoLabelHeight);
   - each marker adds its guide prim (natronGeoGuides) or paints its labels (natronGeoLabelKinds);
   - point numbers shown on Selected Only number only the points selected in Points mode;
+  - with Use Displayed Settings off for Selected and its Point Size at 2, picking points draws
+    their vertex markers in a second guide (VertexMarkersSelected) twice as wide;
   - point numbers shown Near Pointer are painted only within the pointer's reach, and none once
     the pointer leaves the view;
   - stepping Point Size on a million-point grid serves each step promptly;
@@ -248,8 +250,38 @@ try:
               % (len(numbered), len(selected), len(numbered - selected)))
         shot("m607-selected-only.png")
         set_knob("pointNumbers", False)
+
+        # The Selected category's own size.
+        set_knob("vertexMarkers", True)
+        set_knob("vertexMarkersSelected", True)
+        set_knob("useDisplayedSettingsSelected", False)
+        set_knob("pointSizeSelected", 2.)
+        ok = yield ("until", lambda: guide("VertexMarkers") is not None, POLL_TIMEOUT_S)
+        require(ok, "Vertex Markers authors the VertexMarkers guide")
+        before = str(prop("natronGeoSelection", ""))
+        eighth = QPoint(v.width() // 16, v.height() // 16)
+        drag(centre - eighth, centre + eighth)
+        ok = yield ("until", lambda: str(prop("natronGeoSelection", "")) != before, PICK_TIMEOUT_S)
+        require(ok and bool(point_numbers(str(prop("natronGeoSelection", "")))),
+                "a smaller marquee picks other points (%r)" % (prop("natronGeoSelection"),))
+
+        def split():
+            rest, picked = guide("VertexMarkers"), guide("VertexMarkersSelected")
+            return (rest is not None and picked is not None and rest[0] > 0 and picked[0] > 0
+                    and abs(picked[1] - rest[1] * 2.) <= 1e-4 * max(1., rest[1] * 2.))
+
+        ok = yield ("until", split, POLL_TIMEOUT_S)
+        check(ok, "a Selected Point Size of 2 draws the picked points' vertex markers in a second guide twice as wide "
+              "(%r, %r)" % (guide("VertexMarkersSelected"), guide("VertexMarkers")))
+        shot("m607-selected-category-size.png")
+        set_knob("vertexMarkers", False)
+        set_knob("vertexMarkersSelected", False)
+        set_knob("pointSizeSelected", 1.)
+        set_knob("useDisplayedSettingsSelected", True)
         key(Qt.Key_F9)
-        yield settle()
+        ok = yield ("until", lambda: guide("VertexMarkers") is None and guide("VertexMarkersSelected") is None,
+                    POLL_TIMEOUT_S)
+        check(ok, "turning the vertex markers off removes both their guides")
 
         # Near Pointer.
         set_knob("pointNumbersVisibility", VISIBILITY_NEAR)

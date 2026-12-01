@@ -54,6 +54,19 @@ Ships on its own under E9 - USD And 3D.
   - verify: gtest: `usdactive=0` deactivates the prim; `usdkind=component` sets kind; a point with `usdprimtype=Xform` and `path=/p` yields an Xform at the point's position.
   - size: M
 
+## Phase 610.2: Remaining audit controls
+
+- [ ] M610.P2.T5 — Transform, subdivision, winding, widths and default prim controls
+  - files: `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}`, `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoToUSD.md`, `Tests/Scene/GeoToUSDAttributes_Test.cpp`
+  - approach: implement the M609 audit's remaining M610 controls on the prim side: Use XformCommonAPI (author translate/rotate/scale ops in XformCommonAPI order instead of one matrix op), Treat Polygons as Subdivision Surfaces (`subdivisionScheme` catmullClark vs none) and Subdivision Group (only primitives in the named group become subdivision meshes, splitting partitions as needed), Reverse Polygon Vertex Ordering (flip `faceVertexIndices` winding and set `orientation`), Set Missing Widths as an on/off mode over the existing `defaultPointWidth`, and Set Default Primitive (author the layer's `defaultPrim`). Every option joins the layer key, facts hash and partition signature.
+  - verify: gtest per control: XformCommonAPI ops present; subdivision scheme set (and only on the group's prims); reversed winding and orientation; widths authored only with the mode on; `defaultPrim` set.
+  - size: M
+- [ ] M610.P2.T6 — Constant, subset and custom attribute controls, UV to st
+  - files: `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}`, `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoToUSD.md`, `Tests/Scene/GeoToUSDAttributes_Test.cpp`
+  - approach: Constant Attributes (pattern: matching attributes author with constant interpolation from the first element), Subset Attributes (pattern: a string primitive attribute's distinct values become GeomSubsets), Prefix Subsets (prefix the attribute name onto those subset names), Subset Groups (pattern choosing which primitive groups become GeomSubsets; today every group does), USD Custom Attributes (pattern: matching attributes author as custom, non-primvar properties), Translate UV To ST (`uv` authors as `primvars:st`, on by default). All in the cache keys; patterns use `geoNameMatchesPattern` with `^` exclusion.
+  - verify: gtest per control: constant interpolation; subsets from a string attribute, with and without prefix; only the listed groups become subsets; a custom property that is not a primvar; `uv` becomes `primvars:st` and stays `uv` with the toggle off.
+  - size: M
+
 **Verification gate:** CI green; release gate green; `GeoToUSDAttributes_Test`, `GeoToUSDPaths_Test` and the existing GeoToUSD tests pass; every control M609 - GeoToUSD Path And Placement's audit assigned to M610 is implemented.
 
 ## Decisions
@@ -62,3 +75,4 @@ Ships on its own under E9 - USD And 3D.
 - 2026-12-01 — Attribute patterns (M610.P1.T2): the M609 audit names no special tokens beyond `*`/`?` and `^`, so `geoNameMatchesPattern` is used as is. Relationship attributes author a relationship named after the attribute (not under `primvars:`), targets read at plan time (not time sampled). Indexed authoring applies to `primvars:*` only. Excluding `P` drops `points` and `extent`; topology still authors.
 - 2026-12-01 — Material binding (M610.P1.T3): authored at Sdf level like the rest of the converter. Mixed values give one `materialBind` GeomSubset per material (named after the material prim); curves and points can't bind per element, so the first material wins with a warning. The GeomSubset-name assumption holds (group subsets are `TfMakeValidIdentifier(groupName)`). A missing target warns only when an input scene exists to check against.
 - 2026-12-01 — Special attributes (M610.P1.T4): values differing within a partition → first non-empty wins, with a warning. `usdprimtype` applies only to loose points with a `path` (new `eGeoUsdPrimTyped` partition kind); on meshes, curves and packed prims it warns and is ignored, because retyping a Mesh would orphan its properties.
+- 2026-12-01 — Review round 1 (PR #448) found 12 M609-audit controls assigned to M610 that the original Scope In list had dropped (Use XformCommonAPI, Treat Polygons as Subdivision Surfaces, Subdivision Group, Reverse Polygon Vertex Ordering, Set Missing Widths mode, Set Default Primitive, Constant Attributes, Subset Attributes, Prefix Subsets, Subset Groups, USD Custom Attributes, Translate UV To ST). A port means every control, so Phase 610.2 adds them.

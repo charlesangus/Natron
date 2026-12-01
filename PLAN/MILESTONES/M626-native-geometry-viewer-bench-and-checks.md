@@ -33,6 +33,12 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
   - verify: the bench runs end to end on the N100 within the 30 min budget and prints both columns.
   - size: M
 
+- [ ] M626.P1.T4 — Million-copy orbit at 30 fps or better
+  - files: `tools/bench/geo_instancing_bench.py`, `tools/bench/README.md`
+  - approach: M623 - Native Geometry Scene Index Instancing's `million_copy_orbit` preset measured ~29.8 fps at every copy count, before and after, so its orbit driver paces at ~30 Hz. First make the driver issue orbit steps as fast as frames present (or measure presented frames independently of the drive rate) and prove it can exceed 30 fps on a trivial scene; then run `million_copy_orbit` before (main) and after the cutover in one sitting on a cloud RTX 3090.
+  - verify: the trivial scene reports well above 30 fps; `million_copy_orbit` after the cutover orbits at ≥30 fps on a cloud RTX 3090 (user target, 2026-11-30); numbers in `## Decisions`.
+  - size: M
+
 **Verification gate:** M626.P1.T1 and T2 pass under Xvfb and in the remote GUI checks. The bench shows p95 step-to-screen is never worse than main at any size and clearly faster at 1M points and above, and points-only steps send only `primvars/points` dirties, with no resync. Bench table, coverage results and screenshots go to the user at F41 - Native Geometry Scene Index's UAT.
 
 ## Decisions

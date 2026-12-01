@@ -46,6 +46,8 @@
 #include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/extentSchema.h>
 #include <pxr/imaging/hd/geomSubsetSchema.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
+#include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primOriginSchema.h>
@@ -273,6 +275,43 @@ describe(const HdDataSourceLocatorSet& set)
     }
 
     return s;
+}
+
+// Copies of a quad and a polyline at (2i + shift, 0, 0), as copy-to-points packs them: the quad,
+// the polyline, then @p lastPrototype (0 for the quad, 1 for the polyline).
+GeoDetailConstPtr
+makeCopies(double shift,
+           int lastPrototype = 0)
+{
+    const GeoDetailConstPtr prototypes[] = { makeQuads(0.), makeCurve() };
+    const int uses[] = { 0, 1, lastPrototype };
+    GeoDetailBuilder b;
+    for (int i = 0; i < 3; ++i) {
+        const double x = 2. * double(i) + shift;
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, 0., 0.);
+        geoAppendPackedGeometry(b, pivot, prototypes[uses[i]], translation(x, 0., 0.));
+    }
+
+    return finish(b);
+}
+
+SdfPath
+instancerPath()
+{
+    return SdfPath("/geo/instancer_0");
+}
+
+SdfPath
+quadRoot()
+{
+    return SdfPath("/geo/instancer_0/Prototypes/proto_0");
+}
+
+SdfPath
+curveRoot()
+{
+    return SdfPath("/geo/instancer_0/Prototypes/proto_1");
 }
 
 } // anonymous namespace
@@ -610,4 +649,103 @@ TEST(GeoSceneIndex, AConvertOverAnInputSceneServesNothing)
     mark.Clear();
     EXPECT_EQ(index->convert(), nullptr);
     EXPECT_TRUE(index->GetChildPrimPaths(SdfPath::AbsoluteRootPath()).empty());
+}
+
+TEST(GeoSceneIndex, CopiesAreAnInstancerOverTheirPrototypes)
+{
+    const GeoSceneIndexRefPtr index = serve(makeCopies(0.));
+    const std::map<SdfPath, TfToken> prims = pullAll(*index);
+    ASSERT_EQ(prims.count(instancerPath()), 1u);
+    EXPECT_EQ(prims.at(instancerPath()), HdPrimTypeTokens->instancer);
+
+    const HdSceneIndexPrim instancer = index->GetPrim(instancerPath());
+    const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(instancer.dataSource);
+    ASSERT_TRUE(topology.IsDefined());
+    EXPECT_EQ(typed<VtArray<SdfPath>>(topology.GetPrototypes()), VtArray<SdfPath>({ quadRoot(), curveRoot() }));
+    EXPECT_EQ(topology.ComputeInstanceIndicesForProto(quadRoot()), VtIntArray({ 0, 2 }));
+    EXPECT_EQ(topology.ComputeInstanceIndicesForProto(curveRoot()), VtIntArray({ 1 }));
+    expectIdentityWorld(instancer, instancerPath().GetString());
+    EXPECT_EQ(originOf(instancer), instancerPath());
+}
+
+TEST(GeoSceneIndex, InstanceTransformsAreInstanceRatePrimvars)
+{
+    const GeoSceneIndexRefPtr index = serve(makeCopies(0.));
+    const HdSceneIndexPrim instancer = index->GetPrim(instancerPath());
+
+    const VtValue translations = primvarValue(instancer, HdInstancerTokens->instanceTranslations);
+    ASSERT_TRUE(translations.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(translations.UncheckedGet<VtVec3fArray>(), VtVec3fArray({ GfVec3f(0.f, 0.f, 0.f), GfVec3f(2.f, 0.f, 0.f), GfVec3f(4.f, 0.f, 0.f) }));
+    const VtValue rotations = primvarValue(instancer, HdInstancerTokens->instanceRotations);
+    ASSERT_TRUE(rotations.IsHolding<VtQuathArray>());
+    EXPECT_EQ(rotations.UncheckedGet<VtQuathArray>().size(), 3u);
+    const VtValue scales = primvarValue(instancer, HdInstancerTokens->instanceScales);
+    ASSERT_TRUE(scales.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(scales.UncheckedGet<VtVec3fArray>(), VtVec3fArray(3, GfVec3f(1.f)));
+    for (const TfToken& name : { HdInstancerTokens->instanceTranslations, HdInstancerTokens->instanceRotations, HdInstancerTokens->instanceScales }) {
+        EXPECT_EQ(interpolationOf(instancer, name), HdPrimvarSchemaTokens->instance) << name;
+    }
+    EXPECT_TRUE(primvarValue(instancer, UsdGeomTokens->protoIndices).IsEmpty());
+}
+
+TEST(GeoSceneIndex, PrototypePrimsAreInstancedByTheInstancer)
+{
+    const GeoSceneIndexRefPtr index = serve(makeCopies(0.));
+    const std::map<SdfPath, TfToken> prims = pullAll(*index);
+    const SdfPath quad = quadRoot().AppendChild(TfToken("mesh_0"));
+    const SdfPath curve = curveRoot().AppendChild(TfToken("curves_0"));
+    ASSERT_EQ(prims.count(quad), 1u);
+    ASSERT_EQ(prims.count(curve), 1u);
+    EXPECT_EQ(prims.at(quad), HdPrimTypeTokens->mesh);
+    EXPECT_EQ(prims.at(curve), HdPrimTypeTokens->basisCurves);
+
+    const std::pair<SdfPath, SdfPath> expected[] = { { quadRoot(), quadRoot() }, { quad, quadRoot() }, { curveRoot(), curveRoot() }, { curve, curveRoot() } };
+    for (const auto& e : expected) {
+        const HdSceneIndexPrim prim = index->GetPrim(e.first);
+        const HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
+        EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPaths()), VtArray<SdfPath>({ instancerPath() })) << e.first;
+        EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPrototypeRoots()), VtArray<SdfPath>({ e.second })) << e.first;
+        expectIdentityWorld(prim, e.first.GetString());
+    }
+    EXPECT_FALSE(HdInstancedBySchema::GetFromParent(index->GetPrim(instancerPath()).dataSource).IsDefined());
+
+    const VtValue points = primvarValue(index->GetPrim(quad), HdPrimvarsSchemaTokens->points);
+    ASSERT_TRUE(points.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(points.UncheckedGet<VtVec3fArray>().size(), 4u);
+}
+
+TEST(GeoSceneIndex, AnInstanceMoveDirtiesOnlyTheInstancerPrimvars)
+{
+    const Transition t(makeCopies(0.), makeCopies(1.));
+    EXPECT_TRUE(t.recorder.added.empty());
+    EXPECT_TRUE(t.recorder.removed.empty());
+    ASSERT_EQ(t.recorder.dirtied.size(), 1u);
+    ASSERT_EQ(t.recorder.dirtied.count(instancerPath().GetString()), 1u);
+    const HdDataSourceLocatorSet& dirty = t.recorder.dirtied.at(instancerPath().GetString());
+    EXPECT_EQ(dirty, locators({ HdPrimvarsSchema::GetDefaultLocator().Append(HdInstancerTokens->instanceTranslations) })) << describe(dirty);
+
+    const VtValue translations = primvarValue(t.index->GetPrim(instancerPath()), HdInstancerTokens->instanceTranslations);
+    ASSERT_TRUE(translations.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(translations.UncheckedGet<VtVec3fArray>()[2], GfVec3f(5.f, 0.f, 0.f));
+}
+
+TEST(GeoSceneIndex, AProtoIndicesChangeDirtiesOnlyTheInstanceIndices)
+{
+    const Transition t(makeCopies(0., 0), makeCopies(0., 1));
+    EXPECT_TRUE(t.recorder.added.empty());
+    EXPECT_TRUE(t.recorder.removed.empty());
+    ASSERT_EQ(t.recorder.dirtied.size(), 1u);
+    ASSERT_EQ(t.recorder.dirtied.count(instancerPath().GetString()), 1u);
+    const HdDataSourceLocatorSet& dirty = t.recorder.dirtied.at(instancerPath().GetString());
+    EXPECT_EQ(dirty, locators({ HdInstancerTopologySchema::GetDefaultLocator().Append(HdInstancerTopologySchemaTokens->instanceIndices) })) << describe(dirty);
+
+    const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(t.index->GetPrim(instancerPath()).dataSource);
+    EXPECT_EQ(topology.ComputeInstanceIndicesForProto(quadRoot()), VtIntArray({ 0 }));
+    EXPECT_EQ(topology.ComputeInstanceIndicesForProto(curveRoot()), VtIntArray({ 1, 2 }));
+}
+
+TEST(GeoSceneIndex, IdenticalCopiesSendNothing)
+{
+    const Transition t(makeCopies(0.), makeCopies(0.));
+    EXPECT_TRUE(t.recorder.silent()) << (t.recorder.dirtied.empty() ? std::string() : t.recorder.dirtied.begin()->first);
 }

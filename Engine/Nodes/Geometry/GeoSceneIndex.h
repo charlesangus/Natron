@@ -58,8 +58,16 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * UsdImaging: one mesh, basisCurves or points prim per partition at the convert's path, its
  * GeomSubsets as geomSubset child prims, and the shared ancestors as typeless prims. Each prim
  * sits at the convert's path under the prefix, and its primOrigin scenePath is the convert's path,
- * which is where the staged path reported it. Packed geometry partitions (instancers, native
- * instances, overrides of packed USD) are left out.
+ * which is where the staged path reported it.
+ *
+ * A point instancer partition is a Hydra instancer: its instancerTopology lists the prototype
+ * roots under its Prototypes child, with each prototype's instance indices taken from
+ * protoIndices, and its positions, orientations and scales are the instance-rate primvars
+ * hydra:instanceTranslations, hydra:instanceRotations and hydra:instanceScales, as UsdImaging
+ * names them. Every prim inside a prototype carries instancedBy (the instancer and the prototype
+ * root), and its xform starts afresh at the prototype root, since Hydra applies the instance and
+ * instancer transforms on top. An instancer with no instances still has a topology. Native
+ * instances and overrides of packed USD are left out, as is anything under a class prim.
  *
  * The data is already flattened, since renderer plugins see it after UsdImaging's flattening:
  * xform carries the world matrix with resetXformStack, and visibility and purpose the inherited
@@ -103,7 +111,10 @@ public:
      * options, sends nothing.
      * Otherwise it is dirtied at the locators of what differs: primvars/<name> per primvar,
      * mesh/topology or basisCurves/topology for the topology, extent, geomSubset, and xform,
-     * visibility or purpose when the flattened value moved. An identical detail sends nothing.
+     * visibility or purpose when the flattened value moved. An instancer is dirtied at
+     * primvars/hydra:instance* for moved instances, instancerTopology/instanceIndices for new
+     * protoIndices and instancerTopology for a new prototype list; its prototypes, when built
+     * from the same details, send nothing. An identical detail sends nothing.
      **/
     void update(std::shared_ptr<GeoUsdConvert> next);
 

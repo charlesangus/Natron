@@ -55,6 +55,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QMetaObject>
 #include <QString>
 #include <QStringList>
 #include <QtCore/QThread>
@@ -80,9 +81,12 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
@@ -454,7 +458,12 @@ USDTexturePaint::USDTexturePaint(NodePtr node)
     , _sessionRenders(0)
     , _bakeOwnerId(USDTexturePaintFileQueue::newId())
     , _pendingBakeOutputs(std::make_shared<std::atomic<int>>(0))
+    , _cameraMenuRefreshPending(false)
 {
+    for (int i = 0; i < kPaintThroughInputCount; ++i) {
+        const int inputNb = kFirstPaintThroughInput + i;
+        _cameraMenuRefresh[i].setRerun([this, inputNb]() { return refreshPaintThroughCameraMenu(inputNb); });
+    }
 }
 
 USDTexturePaint::~USDTexturePaint()
@@ -707,6 +716,23 @@ USDTexturePaint::initializeKnobs()
     paint->setCurrentTool(brush);
     paint->onRoleChangedInternal(paint->paintBrushToolGroup.lock());
     paint->onToolChangedInternal(brush);
+
+    KnobPagePtr throughPage = createKnob<KnobPage>(tr("Paint Through"));
+    KnobDoublePtr previewOpacity = createKnob<KnobDouble>(tr("Preview Opacity"));
+    previewOpacity->setName("previewOpacity");
+    previewOpacity->setHintToolTip(tr("How opaque the Bg inputs are drawn over the surface while a Reveal or Clone brush "
+                                      "that reads one is being placed.")
+                                       .toStdString());
+    previewOpacity->setDefaultValue(0.5);
+    previewOpacity->setMinimum(0.);
+    previewOpacity->setMaximum(1.);
+    previewOpacity->setDisplayMinimum(0.);
+    previewOpacity->setDisplayMaximum(1.);
+    throughPage->addKnob(previewOpacity);
+    _previewOpacity = previewOpacity;
+    for (int i = 0; i < kPaintThroughInputCount; ++i) {
+        _paintThrough[i] = PaintThrough::createKnobs(this, throughPage, "Bg" + std::to_string(i + 2));
+    }
 } // USDTexturePaint::initializeKnobs
 
 RotoPaintInteractPtr
@@ -873,6 +899,7 @@ USDTexturePaint::onKnobsLoaded()
 {
     refreshOutputModeLock();
     syncSessionViews();
+    scheduleCameraMenuRefresh();
 }
 
 Route
@@ -1167,6 +1194,57 @@ USDTexturePaint::getLaidSessions(const std::vector<RotoLayerPtr>* only,
     return laid;
 }
 
+std::vector<int>
+USDTexturePaint::getPaintThroughInputsInUse() const
+{
+    std::set<int> inputs;
+    const RotoCurveContextPtr context = getNode()->getCurveContext();
+
+    if (!context) {
+        return std::vector<int>();
+    }
+    for (const RotoDrawableItemPtr& item : context->getCurvesByRenderOrder(false)) {
+        const RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item);
+        if (!stroke || ((stroke->getBrushType() != eRotoStrokeTypeReveal) && (stroke->getBrushType() != eRotoStrokeTypeClone))) {
+            continue;
+        }
+        const RotoLayerPtr session = getSessionOf(*stroke);
+        const KnobChoicePtr source = stroke->getBrushSourceTypeKnob();
+        if (!session || isSessionFrozen(session) || !source) {
+            continue;
+        }
+        // The menu is foreground, background, background2 ...: entry N reads input N - 1.
+        const int input = source->getValue() - 1;
+        if ((input >= kFirstPaintThroughInput) && (input < kFirstPaintThroughInput + kPaintThroughInputCount)) {
+            inputs.insert(input);
+        }
+    }
+
+    return std::vector<int>(inputs.begin(), inputs.end());
+}
+
+PaintThrough::Knobs
+USDTexturePaint::getPaintThroughKnobs(int inputNb) const
+{
+    const int index = inputNb - kFirstPaintThroughInput;
+
+    return ((index >= 0) && (index < kPaintThroughInputCount)) ? _paintThrough[index] : PaintThrough::Knobs();
+}
+
+double
+USDTexturePaint::getPreviewOpacity() const
+{
+    const KnobDoublePtr knob = _previewOpacity.lock();
+
+    return knob ? knob->getValue() : 0.5;
+}
+
+U64
+USDTexturePaint::getTileCacheKeyForTesting(double time) const
+{
+    return getTileCacheKey(time, ViewIdx(0));
+}
+
 U64
 USDTexturePaint::getTileCacheKey(double time,
                                  ViewIdx view,
@@ -1215,6 +1293,25 @@ USDTexturePaint::getTileCacheKey(double time,
     }
     const NodePtr input = getNode()->getInput(0);
     hasher.appendU64(input ? input->getHashValue() : 0);
+
+    // A Bg input is read only by the strokes that name it as their Source, so only those tiles change with it.
+    for (const int inputNb : getPaintThroughInputsInUse()) {
+        const NodePtr bg = getNode()->getInput(inputNb);
+        hasher.appendI64(inputNb);
+        hasher.appendU64(bg ? bg->getHashValue() : 0);
+        const PaintThrough::Knobs through = getPaintThroughKnobs(inputNb);
+        const KnobIPtr throughKnobs[] = {
+            through.mode.lock(),
+            through.camera.path.lock(),
+            through.fitMode.lock(),
+            through.translate.lock(),
+            through.rotate.lock(),
+            through.scale.lock(),
+        };
+        for (const KnobIPtr& knob : throughKnobs) {
+            hasher.appendU64(knob ? knob->getContentHash() : 0);
+        }
+    }
 
     for (const RotoLayerPtr& session : getSessions()) {
         hasher.appendBool(isSessionFrozen(session));
@@ -4951,6 +5048,81 @@ USDTexturePaint::onInputChanged(int inputNo)
 {
     syncSessionViews();
     NativeEffectBase::onInputChanged(inputNo);
+    scheduleCameraMenuRefresh();
+}
+
+void
+USDTexturePaint::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    scheduleCameraMenuRefresh();
+}
+
+void
+USDTexturePaint::scheduleCameraMenuRefresh()
+{
+    if (_cameraMenuRefreshPending.exchange(true)) {
+        return;
+    }
+    // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
+    QMetaObject::invokeMethod(this, [this]() {
+        _cameraMenuRefreshPending = false;
+        for (int i = 0; i < kPaintThroughInputCount; ++i) {
+            (void)refreshPaintThroughCameraMenu(kFirstPaintThroughInput + i);
+        } }, Qt::QueuedConnection);
+}
+
+std::shared_ptr<SceneMenuJob>
+USDTexturePaint::refreshPaintThroughCameraMenu(int inputNb)
+{
+    const int index = inputNb - kFirstPaintThroughInput;
+    if ((index < 0) || (index >= kPaintThroughInputCount)) {
+        return std::shared_ptr<SceneMenuJob>();
+    }
+    SceneMenuRefresh& refresh = _cameraMenuRefresh[index];
+    bool noViewer = false;
+    const SceneEvaluationContext viewerContext = refresh.getContext(this, &noViewer);
+    const EffectInstancePtr input = getInput(0);
+    const double time = getCurrentTime();
+    SceneEvaluationContext context = viewerContext;
+    if (input) {
+        context = SceneNodeAuthoring::getCameraMenuContext(viewerContext, _paintThrough[index].camera.getPath());
+        if (!context.hasSameLoadSet(viewerContext)) {
+            context.id = refresh.getMappedContextId();
+        }
+        context.reach = std::make_shared<SceneLoadReach>();
+    }
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
+                                                                                             SceneMenuJob::Result* result) {
+        result->lists.resize(1);
+        // The menu lists what the whole stage holds.
+        if (context.reach) {
+            context.reach->add(std::vector<std::string>(1, std::string("/")));
+        }
+        ScenePayload scene;
+        SceneQueryPool::Lease lease;
+        if (!SceneNodeAuthoring::borrowMenuScene(weakInput, time, context, job, &scene, &lease)) {
+            return;
+        }
+        for (const PXR_NS::SdfPath& path : HydraRender::cameraPaths(lease.getStage())) {
+            result->lists[0].push_back(path.GetString());
+        }
+        result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
+    };
+
+    return refresh.start(this, context, noViewer, work, [this, inputNb](const std::shared_ptr<SceneMenuJob>& job) { applyPaintThroughCameraMenu(inputNb, job); });
+}
+
+void
+USDTexturePaint::applyPaintThroughCameraMenu(int inputNb,
+                                             const std::shared_ptr<SceneMenuJob>& job)
+{
+    const int index = inputNb - kFirstPaintThroughInput;
+    if ((index < 0) || (index >= kPaintThroughInputCount) || !_cameraMenuRefresh[index].take(job)) {
+        return;
+    }
+    const SceneMenuJob::Result result = job->getResult();
+    _paintThrough[index].camera.refreshMenu(result.lists.empty() ? std::vector<std::string>() : result.lists[0], true, result.unsearched, job->hasNoViewer());
 }
 
 bool
@@ -4973,6 +5145,16 @@ USDTexturePaint::knobChanged(KnobI* k,
               })
               != std::end(viewKnobs))) {
         syncSessionViews();
+    }
+    for (int i = 0; i < kPaintThroughInputCount; ++i) {
+        bool menuStale = false;
+        if (k && _paintThrough[i].camera.knobChanged(k, reason, &menuStale)) {
+            if (menuStale) {
+                (void)refreshPaintThroughCameraMenu(kFirstPaintThroughInput + i);
+            }
+
+            return true;
+        }
     }
     KnobChoicePtr outputMode = _outputMode.lock();
     if (outputMode && (k == outputMode.get())) {

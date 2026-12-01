@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -4700,4 +4701,117 @@ TEST_F(USDTexturePaintTest, PaintOnlyBakeOutputKeepsThePaintAndLocksTheMode)
     ASSERT_TRUE(bool(loaded));
     EXPECT_FALSE(getKnob<KnobChoice>(loaded, kUSDTexturePaintParamOutputMode)->isEnabled(0)) << "locked once loaded";
     EXPECT_EQ(0u, countDifferences(baked, tileTexels(renderTile(loaded)), 1e-3f)) << "paint only once loaded";
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughInputsAreBg2ToBg10)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(bool(node));
+    USDTexturePaint* effect = getUSDTexturePaint(node);
+    ASSERT_TRUE(effect);
+
+    EXPECT_EQ(std::string("Scene"), effect->getInputLabel(0));
+    for (int i = 1; i <= 9; ++i) {
+        const std::string label = "Bg" + std::to_string(i + 1);
+        EXPECT_EQ(label, effect->getInputLabel(i));
+        EXPECT_TRUE(effect->isInputOptional(i)) << label;
+
+        std::string prefix = label;
+        prefix[0] = (char)std::tolower((unsigned char)prefix[0]);
+        KnobIPtr group = node->getKnobByName(prefix);
+        ASSERT_TRUE(bool(group)) << prefix;
+        EXPECT_EQ(label, group->getLabel());
+        for (const char* suffix : { "Mode", "Camera", "CameraPath", "FitMode", "Translate", "Rotate", "Scale" }) {
+            EXPECT_TRUE(bool(node->getKnobByName(prefix + suffix))) << prefix << suffix;
+        }
+        EXPECT_EQ(label + " Fit Mode", node->getKnobByName(prefix + "FitMode")->getLabel());
+        EXPECT_TRUE(bool(effect->getPaintThroughKnobs(i).mode.lock())) << label;
+    }
+    KnobDoublePtr opacity = getKnob<KnobDouble>(node, "previewOpacity");
+    ASSERT_TRUE(bool(opacity));
+    EXPECT_EQ(std::string("Preview Opacity"), opacity->getLabel());
+    EXPECT_DOUBLE_EQ(0.5, opacity->getValue());
+    EXPECT_DOUBLE_EQ(0.5, effect->getPreviewOpacity());
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(bool(node));
+    const std::string name = node->getScriptName();
+
+    getKnob<KnobDouble>(node, "previewOpacity")->setValue(0.25);
+    getKnob<KnobChoice>(node, "bg3Mode")->setValueFromID("camera", 0);
+    getKnob<KnobString>(node, "bg3CameraPath")->setValue(std::string("/World/Cam"));
+    getKnob<KnobChoice>(node, "bg3FitMode")->setValueFromID("horizontal", 0);
+    getKnob<KnobDouble>(node, "bg3Translate")->setValue(0.1, ViewSpec::all(), 0);
+    getKnob<KnobDouble>(node, "bg3Translate")->setValue(-0.2, ViewSpec::all(), 1);
+    getKnob<KnobDouble>(node, "bg3Rotate")->setValue(30.);
+    getKnob<KnobDouble>(node, "bg3Scale")->setValue(2., ViewSpec::all(), 0);
+    getKnob<KnobDouble>(node, "bg3Scale")->setValue(3., ViewSpec::all(), 1);
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("paint-through.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    node.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    EXPECT_DOUBLE_EQ(0.25, getKnob<KnobDouble>(loaded, "previewOpacity")->getValue());
+    EXPECT_EQ(std::string("camera"), getKnob<KnobChoice>(loaded, "bg3Mode")->getActiveEntry().id);
+    EXPECT_EQ(std::string("/World/Cam"), getKnob<KnobString>(loaded, "bg3CameraPath")->getValue());
+    EXPECT_EQ(std::string("horizontal"), getKnob<KnobChoice>(loaded, "bg3FitMode")->getActiveEntry().id);
+    EXPECT_DOUBLE_EQ(0.1, getKnob<KnobDouble>(loaded, "bg3Translate")->getValue(0));
+    EXPECT_DOUBLE_EQ(-0.2, getKnob<KnobDouble>(loaded, "bg3Translate")->getValue(1));
+    EXPECT_DOUBLE_EQ(30., getKnob<KnobDouble>(loaded, "bg3Rotate")->getValue());
+    EXPECT_DOUBLE_EQ(2., getKnob<KnobDouble>(loaded, "bg3Scale")->getValue(0));
+    EXPECT_DOUBLE_EQ(3., getKnob<KnobDouble>(loaded, "bg3Scale")->getValue(1));
+}
+
+TEST_F(USDTexturePaintTest, ChangingBg2ChangesTheTileKeyOnlyWhileALiveStrokeReadsIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+    connectNodes(constant, paint, 1, true);
+    KnobColorPtr color = getKnob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+
+    RotoStrokeItemPtr stroke = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kRedU, 0.5);
+    KnobChoicePtr source = stroke->getBrushSourceTypeKnob();
+    ASSERT_TRUE(bool(source));
+
+    source->setValue(1);
+    EXPECT_TRUE(effect->getPaintThroughInputsInUse().empty());
+    const U64 unread = effect->getTileCacheKeyForTesting(1.);
+    color->setValue(0.3, ViewSpec::all(), 0);
+    EXPECT_EQ(unread, effect->getTileCacheKeyForTesting(1.)) << "no stroke reads Bg2";
+
+    source->setValue(2);
+    ASSERT_EQ(std::vector<int>(1, 1), effect->getPaintThroughInputsInUse());
+    const U64 read = effect->getTileCacheKeyForTesting(1.);
+    EXPECT_NE(unread, read);
+    color->setValue(0.6, ViewSpec::all(), 0);
+    EXPECT_NE(read, effect->getTileCacheKeyForTesting(1.)) << "Bg2 changed under a live stroke";
+
+    const U64 placed = effect->getTileCacheKeyForTesting(1.);
+    getKnob<KnobDouble>(paint, "bg2Rotate")->setValue(15.);
+    EXPECT_NE(placed, effect->getTileCacheKeyForTesting(1.)) << "Bg2's placement changed";
+
+    USDTexturePaint::setSessionFrozen(session, true);
+    EXPECT_TRUE(effect->getPaintThroughInputsInUse().empty());
+    const U64 frozen = effect->getTileCacheKeyForTesting(1.);
+    color->setValue(0.9, ViewSpec::all(), 0);
+    EXPECT_EQ(frozen, effect->getTileCacheKeyForTesting(1.)) << "the session is frozen";
 }

@@ -47,6 +47,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/PaintThrough.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -160,7 +161,12 @@ public:
 
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Scene", .kind = eDataKindScene },
+        InputSpec { .label = "Bg", .role = InputRole::Variadic, .optional = true, .time = InputTime::Any, .count = 9, .firstNumber = 2 },
     };
+
+    // Bg2 is input 1: the brush Source menu's "background N" reads input N - 1.
+    static constexpr int kPaintThroughInputCount = 9;
+    static constexpr int kFirstPaintThroughInput = 1;
 
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDTEXTUREPAINT,
@@ -171,7 +177,9 @@ public:
                        "through; each such camera is a session. Sessions are projected into the UDIM tiles, at Tile "
                        "Resolution, with occlusion. Bake Inputs Path and Bake Output Path name the texture files the "
                        "node writes, with a <UDIM> token for the tile number. The output image is the tile Output Tile "
-                       "names.",
+                       "names. Bg2 to Bg10 are images that the Reveal and Clone brushes read as their Source, \"background 2\" to "
+                       "\"background 10\": the Paint Through page places each on the view or projects it through a "
+                       "scene camera.",
         .grouping = PLUGIN_GROUP_3D_USD,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -219,6 +227,8 @@ public:
     virtual void onCurveLayerCreated(const RotoLayerPtr& layer) OVERRIDE FINAL;
 
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
 
@@ -736,6 +746,23 @@ public:
     // The node's baker, created on first use. Main thread.
     USDTexturePaintBaker* getBaker();
 
+    // The paint-through knobs of input inputNb, one of 1 to 9; empty knobs for any other.
+    PaintThrough::Knobs getPaintThroughKnobs(int inputNb) const WARN_UNUSED_RETURN;
+
+    // The opacity the paint-through inputs are previewed with over the surface, 0 to 1.
+    double getPreviewOpacity() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The inputs, as numbers of getInput(), that a stroke of a session not frozen reads
+     * as its Source, in increasing order.
+     **/
+    std::vector<int> getPaintThroughInputsInUse() const WARN_UNUSED_RETURN;
+
+    U64 getTileCacheKeyForTesting(double time) const WARN_UNUSED_RETURN;
+
+    // Starts the refresh of the camera menu of input inputNb's paint-through group. Main thread.
+    std::shared_ptr<SceneMenuJob> refreshPaintThroughCameraMenu(int inputNb);
+
 protected:
     virtual ImageMetadata deriveOutputMetadata(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -888,6 +915,11 @@ private:
                         const std::vector<RotoLayerPtr>* only = nullptr,
                         bool* narrowed = nullptr,
                         const RotoLayer* stopAt = nullptr) const WARN_UNUSED_RETURN;
+
+    void scheduleCameraMenuRefresh();
+
+    void applyPaintThroughCameraMenu(int inputNb,
+                                     const std::shared_ptr<SceneMenuJob>& job);
 
     // Hashes the baked files' paths and modification stamps, read once per bake record and epoch.
     U64 getBakedFilesDigest() const WARN_UNUSED_RETURN;
@@ -1077,6 +1109,10 @@ private:
     KnobIntWPtr _bakeGeneration;
     KnobIntWPtr _outputTile;
     KnobChoiceWPtr _outputMode;
+    PaintThrough::Knobs _paintThrough[kPaintThroughInputCount];
+    KnobDoubleWPtr _previewOpacity;
+    SceneMenuRefresh _cameraMenuRefresh[kPaintThroughInputCount];
+    std::atomic<bool> _cameraMenuRefreshPending;
     RotoPaintInteractPtr _paintInteract;
     std::unique_ptr<USDTexturePaintInteract> _viewInteract;
     std::atomic<int> _sessionRenders;

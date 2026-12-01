@@ -342,7 +342,8 @@ enum class PassKind : unsigned char {
  * the channel of each plane, in the bit space of pixelKernelChannelBit() for an nComps-channel
  * image, for a pass that combines channels. mask is set for a list with opMask whose mask is
  * applied: one plane of width x height floats over rect, the mask's channel there and 0 outside
- * the mask's image; null when no mask is applied, which reads as 1 everywhere.
+ * the mask's image; null when no mask is applied, which reads as 1 everywhere. cancel is the
+ * render's cancellation while a Gather or Point pass runs, null otherwise: see passCancelled().
  **/
 struct PassScratch {
     RectI rect;
@@ -354,6 +355,7 @@ struct PassScratch {
     int nComps = 0;
     std::vector<int> channelBits;
     const float* mask = nullptr;
+    RenderCancellation* cancel = nullptr;
 
     float* plane(int slot,
                  int p) const
@@ -361,6 +363,12 @@ struct PassScratch {
         return buffers[slot] + (std::size_t)p * planeSize;
     }
 };
+
+/**
+ * @brief For a row worker that waits on work outside its pass, such as a kernel another thread is
+ * building: whether the render was aborted, from any thread, or empty with no cancellation.
+ **/
+std::function<bool()> passCancelled(const PassScratch& scratch) WARN_UNUSED_RETURN;
 
 /**
  * @brief Filters count adjacent lines of length samples, consecutive samples stride floats

@@ -84,18 +84,35 @@ namespace LensTrace {
         _vignetting = a.vignetting;
         _spread = std::max(0., a.vignettingSpread);
 
-        // The frame's corner is at radius 1, so it covers every (x, y) of the quarter disc.
+        // The frame's corner is at radius 1, so the maximum is over the quarter disc. The squared
+        // displacement is linear in cos^2 at a given radius, so it peaks on an axis; there it is
+        // r (b s(r) - 1), quadratic between knots, so it peaks at a knot, at r = 1, or where it turns.
         if (_warps) {
-            const int nr = 32, na = 17;
-            const double halfPi = 1.5707963267948966;
+            std::vector<double> radii { 0., 1. };
+            const double step = _rhoMax / (n - 1);
+            for (int i = 0; (i < n) && (i * step < 1.); ++i) {
+                radii.push_back(i * step);
+            }
             for (int c = 0; c < 3; ++c) {
-                for (int ir = 0; ir <= nr; ++ir) {
-                    const double r = (double)ir / nr;
-                    const double s = radialScale(c, r);
-                    for (int ia = 0; ia < na; ++ia) {
-                        const double x = r * std::cos(halfPi * ia / (na - 1)), y = r * std::sin(halfPi * ia / (na - 1));
-                        _maxDisplacement = std::max(_maxDisplacement, std::hypot(x * (_breathing[0] * s - 1.), y * (_breathing[1] * s - 1.)));
+                const std::vector<double>& sc = _scale[c];
+                for (int i = 0; i + 1 < n; ++i) {
+                    const double r0 = i * step;
+                    const double slope = (sc[i + 1] - sc[i]) / step;
+                    const double base = sc[i] - slope * r0;
+                    for (double b : _breathing) {
+                        if (b * slope != 0.) {
+                            const double turn = -(b * base - 1.) / (2. * b * slope);
+                            if ((turn > r0) && (turn < r0 + step) && (turn < 1.)) {
+                                radii.push_back(turn);
+                            }
+                        }
                     }
+                }
+            }
+            for (int c = 0; c < 3; ++c) {
+                for (double r : radii) {
+                    const double s = radialScale(c, r);
+                    _maxDisplacement = std::max({ _maxDisplacement, std::fabs(r * (_breathing[0] * s - 1.)), std::fabs(r * (_breathing[1] * s - 1.)) });
                 }
             }
         }

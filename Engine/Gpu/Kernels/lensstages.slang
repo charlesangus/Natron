@@ -46,6 +46,8 @@ struct LensStagesParams
     float breathingY;
     float rhoMax;
     float spread;
+    // tracedStageMaxDisplacement(), in field radii.
+    float maxDisplacement;
 };
 [[vk::push_constant]] ConstantBuffer<LensStagesParams> params;
 
@@ -53,8 +55,6 @@ struct LensStagesParams
 static const uint kWarps = 1;
 static const uint kVignettes = 2;
 static const uint kEdgeBlackFlag = 4;
-// kMaxStageDisplacement in Engine/Nodes/Filter/TracedLens.cpp.
-static const float kMaxDisplacement = 0.5;
 
 // LensStages::sample(): curve k linearly between its knots, rho clamped to 0 .. rhoMax.
 float knots(uint k, float rho)
@@ -122,9 +122,9 @@ void lensstages_main(uint3 tid : SV_DispatchThreadID)
             float dx = fx * params.breathingX * s - fx;
             float dy = fy * params.breathingY * s - fy;
             const float d = sqrt(dx * dx + dy * dy);
-            if (d > kMaxDisplacement) {
-                dx *= kMaxDisplacement / d;
-                dy *= kMaxDisplacement / d;
+            if (d > params.maxDisplacement) {
+                dx *= params.maxDisplacement / d;
+                dy *= params.maxDisplacement / d;
             }
             const float sx = (params.centreX + (fx + dx) * params.halfDiagonal / params.par) * params.scaleX;
             const float sy = (params.centreY + (fy + dy) * params.halfDiagonal) * params.scaleY;

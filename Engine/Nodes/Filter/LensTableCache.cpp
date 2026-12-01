@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <list>
 #include <map>
@@ -201,6 +202,7 @@ namespace LensTrace {
         std::map<std::string, Entry> entries;
         std::list<std::string> fileOrder;
         std::map<std::string, LensFile> files;
+        LensGridTracer testTracer;
     };
 
     LensTableCache::LensTableCache(std::size_t capacity)
@@ -226,6 +228,13 @@ namespace LensTrace {
         _s->order.clear();
         _s->files.clear();
         _s->fileOrder.clear();
+    }
+
+    void
+    LensTableCache::setGridTracerForTests(const LensGridTracer& tracer)
+    {
+        std::lock_guard<std::mutex> lock(_s->mutex);
+        _s->testTracer = tracer;
     }
 
     std::shared_ptr<const LensTable>
@@ -261,29 +270,49 @@ namespace LensTrace {
             if (build) {
                 ++_builds;
                 std::string buildError;
-                LensGridTracer tracer = deviceTracer();
-                const bool logging = !buildLogPath().empty();
-                std::shared_ptr<std::atomic<bool>> onDevice;
-                if (logging && tracer) {
-                    onDevice = std::make_shared<std::atomic<bool>>(false);
-                    tracer = [inner = tracer, onDevice](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& isCancelled) {
-                        const bool traced = inner(job, points, isCancelled);
-                        if (traced) {
-                            *onDevice = true;
-                        }
+                std::shared_ptr<const LensTable> table;
+                bool wasCancelled = false;
+                bool threw = false;
+                try {
+                    LensGridTracer tracer;
+                    {
+                        std::lock_guard<std::mutex> lock(_s->mutex);
+                        tracer = _s->testTracer;
+                    }
+                    if (!tracer) {
+                        tracer = deviceTracer();
+                    }
+                    const bool logging = !buildLogPath().empty();
+                    std::shared_ptr<std::atomic<bool>> onDevice;
+                    if (logging && tracer) {
+                        onDevice = std::make_shared<std::atomic<bool>>(false);
+                        tracer = [inner = tracer, onDevice](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& isCancelled) {
+                            const bool traced = inner(job, points, isCancelled);
+                            if (traced) {
+                                *onDevice = true;
+                            }
 
-                        return traced;
-                    };
+                            return traced;
+                        };
+                    }
+                    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+                    table = LensTable::build(lens, catalogue, p, &buildError, cancelled, tracer);
+                    wasCancelled = !table && cancelled && cancelled();
+                    if (logging) {
+                        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
+                        logBuild(elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p);
+                    }
+                } catch (const std::exception& e) {
+                    table.reset();
+                    threw = true;
+                    buildError = std::string("The lens could not be traced: ") + e.what();
+                } catch (...) {
+                    table.reset();
+                    threw = true;
+                    buildError = "The lens could not be traced";
                 }
-                const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
-                std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &buildError, cancelled, tracer);
-                const bool wasCancelled = !table && cancelled && cancelled();
-                if (logging) {
-                    const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
-                    logBuild(elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p);
-                }
-                if (wasCancelled) {
-                    // Out of the map before the waiters wake, so that their retry traces again.
+                if (wasCancelled || threw) {
+                    // Out of the map before the waiters wake, so that a later request traces again.
                     std::lock_guard<std::mutex> lock(_s->mutex);
                     auto it = _s->entries.find(key);
                     if ((it != _s->entries.end()) && (it->second.slot == slot)) {

@@ -259,7 +259,7 @@ struct DefocusLensState {
 
     DefocusStatePtr base;
     LensAberration lens;
-    std::function<BokehRunCache::Runs(int, int, int)> kernel;
+    std::function<BokehRunCache::Runs(int, int, int, const std::function<bool()>&)> kernel;
     LensBandRuns band;
     // With a traced lens, the halo its kernels are cropped to, which the gather keeps them
     // within when it moves them: band.margin is then 1.
@@ -278,8 +278,9 @@ lensBuildWorker(const DefocusLensStatePtr& state,
         DefocusLensState* s = state.get();
         const int nLines = scratch.height;
         const unsigned used = s->lens.groupsOf(scratch.channelBits.data(), scratch.nPlanes);
+        const std::function<bool()> cancelled = passCancelled(scratch);
 
-        return [s, b, nLines, used](int line) {
+        return [s, b, nLines, used, cancelled](int line) {
             std::size_t first = 0;
             std::size_t end = 0;
             spreadItems(line, nLines, s->band.size(b), &first, &end);
@@ -288,7 +289,7 @@ lensBuildWorker(const DefocusLensStatePtr& state,
                 int i = 0;
                 int j = 0;
                 s->band.item(b, k, &group, &i, &j);
-                s->band.runs[k] = (used & (1u << group)) ? s->kernel(group, i, j) : BokehRunCache::Runs();
+                s->band.runs[k] = (used & (1u << group)) ? s->kernel(group, i, j, cancelled) : BokehRunCache::Runs();
                 if ((s->band.margin > 0) && s->band.runs[k]) {
                     s->band.centres[k] = lensCellCentre(*s->band.runs[k], s->capX, s->capY);
                 }
@@ -1090,7 +1091,7 @@ PassList
 Defocus::lensPasses(const DefocusParams& params,
                     const PassContext& context,
                     const LensAberration& lens,
-                    const std::function<BokehRunCache::Runs(int group, int i, int j)>& kernel,
+                    const std::function<BokehRunCache::Runs(int group, int i, int j, const std::function<bool()>& cancelled)>& kernel,
                     const RectI& window,
                     const LensTrace::LensTable* table)
 {
@@ -1652,7 +1653,7 @@ Defocus::renderOp(const RenderActionArgs& args,
     for (int g = 0; g < lens.groupCount(); ++g) {
         radii(params, context, lens.groupScale(g), &groupRadii[g].first, &groupRadii[g].second);
     }
-    std::function<BokehRunCache::Runs(int, int, int)> build;
+    std::function<BokehRunCache::Runs(int, int, int, const std::function<bool()>&)> build;
     const std::shared_ptr<BokehRunCache> cache = _runCache;
     if (table) {
         const double u = tracedDefocus(params);
@@ -1664,19 +1665,19 @@ Defocus::renderOp(const RenderActionArgs& args,
         halo(params, context, table.get(), &capX, &capY);
         const TracedLensSettings traced = params.traced;
         const BokehShapeParams shape = params.shape;
-        build = [cache, table, traced, lens, shape, groupRadii, u, infX, infY, capX, capY](int group, int i, int j) -> BokehRunCache::Runs {
-            return tracedKernelRuns(*table, traced, lens, shape, *cache, u, groupRadii[group].first, groupRadii[group].second, infX, infY, capX, capY, group, i, j);
+        build = [cache, table, traced, lens, shape, groupRadii, u, infX, infY, capX, capY](int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
+            return tracedKernelRuns(*table, traced, lens, shape, *cache, u, groupRadii[group].first, groupRadii[group].second, infX, infY, capX, capY, group, i, j, cancelled);
         };
     } else if (params.shape.shape == BokehShape::Image) {
         const uint64_t hash = BokehRunCache::imageHash(kernelImage->values.data(), kernelImage->width, kernelImage->height);
-        build = [cache, kernelImage, hash, groupRadii, lens](int group, int i, int j) -> BokehRunCache::Runs {
+        build = [cache, kernelImage, hash, groupRadii, lens](int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
             const DefocusKernelImage& image = *kernelImage;
 
             return cache->imageRuns(image.values.data(), image.width, image.height, hash, groupRadii[group].first, groupRadii[group].second, lens.clip(i, j));
         };
     } else {
         const BokehShapeParams shape = params.shape;
-        build = [cache, shape, groupRadii, lens](int group, int i, int j) -> BokehRunCache::Runs {
+        build = [cache, shape, groupRadii, lens](int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
             BokehShapeParams clipped = shape;
             clipped.clip = lens.clip(i, j);
 

@@ -27,6 +27,7 @@
 
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <tuple>
@@ -360,7 +361,8 @@ BokehRunCache::entryBytes(const std::vector<BokehRun>& runs)
 
 BokehRunCache::Runs
 BokehRunCache::lookup(const Key& key,
-                      const std::function<std::vector<BokehRun>()>& build)
+                      const std::function<std::vector<BokehRun>()>& build,
+                      const std::function<bool()>& cancelled)
 {
     std::promise<Runs> promise;
     std::shared_future<Runs> pending;
@@ -380,6 +382,12 @@ BokehRunCache::lookup(const Key& key,
         }
     }
     if (pending.valid()) {
+        while (pending.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
+            if (cancelled && cancelled()) {
+                return Runs();
+            }
+        }
+
         return pending.get();
     }
 
@@ -433,7 +441,8 @@ BokehRunCache::tracedRuns(const BokehShapeParams& shape,
                           double radiusX,
                           double radiusY,
                           const TracedKey& traced,
-                          const std::function<std::vector<BokehRun>()>& build)
+                          const std::function<std::vector<BokehRun>()>& build,
+                          const std::function<bool()>& cancelled)
 {
     Key key;
     key.shape = shape;
@@ -442,7 +451,7 @@ BokehRunCache::tracedRuns(const BokehShapeParams& shape,
     key.traced = true;
     key.tracedKey = traced;
 
-    return lookup(key, build);
+    return lookup(key, build, cancelled);
 }
 
 BokehRunCache::Runs

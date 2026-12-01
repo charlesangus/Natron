@@ -487,7 +487,8 @@ tracedKernelRuns(const LensTrace::LensTable& table,
                  int capY,
                  int group,
                  int i,
-                 int j)
+                 int j,
+                 const std::function<bool()>& cancelled)
 {
     const double stopScale = tracedStopScale(table, settings);
     double px = 0.;
@@ -511,7 +512,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.maxHaloX = capX;
     traced.maxHaloY = capY;
 
-    return cache.tracedRuns(shape, radiusX, radiusY, key, [&table, &shape, &key, radiusX, radiusY]() {
+    const auto build = [&table, &shape, &key, radiusX, radiusY]() {
         // Some tens of kilobytes of mesh, too much for a pool thread's stack.
         std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
         table.lookup(key.u, key.rho, key.channel, lookup.get());
@@ -521,7 +522,9 @@ tracedKernelRuns(const LensTrace::LensTable& table,
         lookup->shift *= key.stopScale;
 
         return BokehKernel::fromTraced(*lookup, radiusX, radiusY, shape, key.traced).runs();
-    });
+    };
+
+    return cache.tracedRuns(shape, radiusX, radiusY, key, build, cancelled);
 } // tracedKernelRuns
 
 namespace {
@@ -545,6 +548,7 @@ stageFilter()
 /// What the stages' pass reads: the stages, where the frame is, and the window it writes.
 struct StagePassState {
     std::shared_ptr<const LensTrace::LensStages> stages;
+    double maxDisplacement = 0.;
     TracedStageGeometry geometry;
     Resampler::FilterSpec filter;
     EdgeMode edgeMode = EdgeMode::Black;
@@ -596,9 +600,9 @@ stagePassWorker(const std::shared_ptr<const StagePassState>& state)
                     double dx = ox - fx;
                     double dy = oy - fy;
                     const double d = std::hypot(dx, dy);
-                    if (d > kMaxStageDisplacement) {
-                        dx *= kMaxStageDisplacement / d;
-                        dy *= kMaxStageDisplacement / d;
+                    if (d > s->maxDisplacement) {
+                        dx *= s->maxDisplacement / d;
+                        dy *= s->maxDisplacement / d;
                     }
                     ox = fx + dx;
                     oy = fy + dy;
@@ -656,6 +660,12 @@ tracedStages(const LensTrace::LensTable& table,
     return std::make_shared<const LensTrace::LensStages>(table, settings.stages);
 }
 
+double
+tracedStageMaxDisplacement(const LensTrace::LensStages* stages)
+{
+    return stages ? std::min(stages->maxDisplacement(), kMaxStageDisplacement) : kMaxStageDisplacement;
+}
+
 void
 tracedStageHalo(const TracedLensSettings& settings,
                 const LensTrace::LensStages* stages,
@@ -669,7 +679,7 @@ tracedStageHalo(const TracedLensSettings& settings,
     if (!tracedStagesRequested(settings) || !warps) {
         return;
     }
-    const double d = stages ? std::min(stages->maxDisplacement(), kMaxStageDisplacement) : kMaxStageDisplacement;
+    const double d = tracedStageMaxDisplacement(stages);
     const int reach = (int)std::ceil(stageFilter().radius()) + 1;
     *haloX = (int)std::ceil(d * geometry.halfDiagonal / geometry.par * geometry.scaleX) + reach;
     *haloY = (int)std::ceil(d * geometry.halfDiagonal * geometry.scaleY) + reach;
@@ -698,6 +708,7 @@ appendTracedStagePass(PassList* list,
     if (stages) {
         state = std::make_shared<StagePassState>();
         state->stages = stages;
+        state->maxDisplacement = tracedStageMaxDisplacement(stages.get());
         state->geometry = geometry;
         state->filter = stageFilter();
         state->edgeMode = list->edgeMode;

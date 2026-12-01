@@ -1361,6 +1361,66 @@ TEST(BokehRunCacheTraced, AFailedBuildIsNotKept)
     EXPECT_EQ(1u, cache.buildCount());
 }
 
+// A request waiting on another's build of its kernel returns null once cancelled, while the build
+// goes on and still lands in the cache for the next request.
+TEST(BokehRunCacheTraced, AWaitingRequestReturnsWhenCancelled)
+{
+    struct Shared {
+        BokehRunCache cache;
+        BokehRunCache::TracedKey key;
+        std::atomic<bool> building { false };
+        std::atomic<bool> release { false };
+        std::atomic<bool> builderDone { false };
+        std::atomic<bool> waiterDone { false };
+        BokehRunCache::Runs built, waited;
+    };
+    const std::shared_ptr<Shared> sh = std::make_shared<Shared>();
+    sh->key.table = 3;
+
+    // Detached, holding the shared state, so that a hang fails the test instead of blocking it.
+    std::thread([sh] {
+        sh->built = sh->cache.tracedRuns(BokehShapeParams(), 3., 3., sh->key, [sh]() {
+            sh->building = true;
+            while (!sh->release.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            return std::vector<BokehRun>(1, BokehRun());
+        });
+        sh->builderDone = true;
+    }).detach();
+    const auto until = [](const std::function<bool()>& done) {
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!done() && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return done();
+    };
+    Shared* const raw = sh.get();
+    const bool building = until([raw] { return raw->building.load(); });
+    if (building) {
+        std::thread([sh] {
+            const auto rebuild = []() -> std::vector<BokehRun> {
+                ADD_FAILURE() << "a second build of a kernel already building";
+
+                return std::vector<BokehRun>();
+            };
+            sh->waited = sh->cache.tracedRuns(BokehShapeParams(), 3., 3., sh->key, rebuild, [] { return true; });
+            sh->waiterDone = true;
+        }).detach();
+    }
+    const bool returned = building && until([raw] { return raw->waiterDone.load(); });
+    sh->release = true;
+    ASSERT_TRUE(building);
+    EXPECT_TRUE(returned) << "the cancelled request still waits on the build";
+    ASSERT_TRUE(until([raw] { return raw->builderDone.load(); }));
+    EXPECT_FALSE(bool(sh->waited));
+    ASSERT_TRUE(bool(sh->built));
+    EXPECT_EQ(sh->cache.tracedRuns(BokehShapeParams(), 3., 3., sh->key, []() { return std::vector<BokehRun>(); }), sh->built);
+    EXPECT_EQ(1u, sh->cache.buildCount());
+}
+
 // A lens file that does not parse is a node error, and the image passes through unchanged.
 TEST_F(NativeZDefocusTest, BadLensFileIsIdentityWithError)
 {

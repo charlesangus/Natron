@@ -364,13 +364,15 @@ public:
 
     /**
      * @brief The runs of a traced kernel of iris shape at the radii, keyed by traced and built by
-     * build on a miss, outside the lock.
+     * build on a miss, outside the lock. A request that waits on another's build of the same
+     * kernel polls cancelled and returns null once it answers true.
      **/
     Runs tracedRuns(const BokehShapeParams& shape,
                     double radiusX,
                     double radiusY,
                     const TracedKey& traced,
-                    const std::function<std::vector<BokehRun>()>& build) WARN_UNUSED_RETURN;
+                    const std::function<std::vector<BokehRun>()>& build,
+                    const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
     /// A hash of the bits of width x height values.
     static uint64_t imageHash(const float* values, int width, int height) WARN_UNUSED_RETURN;
@@ -408,7 +410,9 @@ private:
         std::size_t bytes = 0;
     };
 
-    Runs lookup(const Key& key, const std::function<std::vector<BokehRun>()>& build);
+    Runs lookup(const Key& key,
+                const std::function<std::vector<BokehRun>()>& build,
+                const std::function<bool()>& cancelled = {});
 
     std::mutex _mutex;
     std::size_t _budget;

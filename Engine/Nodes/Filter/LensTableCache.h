@@ -44,8 +44,8 @@ namespace LensTrace {
 
         // As LensTable::build(), tracing the sampling grids on the application's GPU when it has one
         // with double-precision shaders. Concurrent requests for one table trace it once; the others wait
-        // for it, still polling their own cancelled(). A failure is kept like a table, a cancelled
-        // build is not.
+        // for it, still polling their own cancelled(). A failure is kept like a table; a cancelled
+        // build is not, nor one that throws, whose requests get null and the exception's message.
         std::shared_ptr<const LensTable> get(const Optics::Prescription& lens,
                                              const Optics::GlassCatalogue& catalogue,
                                              const LensTableParams& p,
@@ -64,6 +64,9 @@ namespace LensTrace {
                                                  const LensTableParams& p,
                                                  std::string* error,
                                                  const std::function<bool()>& cancelled = {});
+
+        // Traces the sampling grids with tracer in place of the device; empty restores the device.
+        void setGridTracerForTests(const LensGridTracer& tracer);
 
         // Tables traced so far, failed and cancelled ones included.
         int buildCount() const { return _builds.load(); }

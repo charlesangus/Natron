@@ -27,8 +27,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -996,6 +998,77 @@ TEST(LensTrace, TheCacheKeepsFailuresButNotCancelledBuilds)
     EXPECT_EQ(cache.get(stopless, catalogue(), p, &error), nullptr);
     EXPECT_EQ(error, first);
     EXPECT_EQ(cache.buildCount(), 3);
+}
+
+// A trace that throws wakes the requests waiting on it with its error, and a later request traces again.
+TEST(LensTrace, TheCacheRecoversFromATraceThatThrows)
+{
+    struct Shared {
+        LensTableCache cache;
+        std::atomic<bool> throwing { true };
+        std::atomic<bool> release { false };
+        std::atomic<int> traces { 0 };
+        std::atomic<bool> waiting { false };
+        std::atomic<int> finished { 0 };
+        std::shared_ptr<const LensTable> builderTable, waiterTable;
+        std::string builderError, waiterError;
+    };
+    const std::shared_ptr<Shared> sh = std::make_shared<Shared>();
+    const Prescription lens = classic("dgauss50");
+    LensTableParams p;
+    p.colour = false;
+    Shared* const raw = sh.get();
+    sh->cache.setGridTracerForTests([raw](const Natron::LensTrace::LensGridJob&, std::vector<Natron::LensTrace::LensGridPoint>*, const std::function<bool()>&) -> bool {
+        ++raw->traces;
+        if (!raw->throwing.load()) {
+            return false;
+        }
+        while (!raw->release.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        throw std::bad_alloc();
+    });
+
+    // Detached, holding the shared state, so that a hang fails the test instead of blocking it.
+    std::thread([sh, lens, p] {
+        sh->builderTable = sh->cache.get(lens, catalogue(), p, &sh->builderError);
+        ++sh->finished;
+    }).detach();
+    const auto until = [](const std::function<bool()>& done) {
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!done() && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return done();
+    };
+    const bool traced = until([raw] { return raw->traces.load() > 0; });
+    if (traced) {
+        std::thread([sh, lens, p] {
+            sh->waiterTable = sh->cache.get(lens, catalogue(), p, &sh->waiterError, [sh] {
+                sh->waiting = true;
+
+                return false;
+            });
+            ++sh->finished;
+        }).detach();
+    }
+    const bool waited = traced && until([raw] { return raw->waiting.load(); });
+    sh->release = true;
+    ASSERT_TRUE(traced);
+    ASSERT_TRUE(waited);
+    ASSERT_TRUE(until([raw] { return raw->finished.load() == 2; })) << "a request still waits on the trace that threw";
+
+    EXPECT_EQ(sh->builderTable, nullptr);
+    EXPECT_EQ(sh->waiterTable, nullptr);
+    EXPECT_NE(sh->builderError.find("bad_alloc"), std::string::npos) << sh->builderError;
+    EXPECT_EQ(sh->waiterError, sh->builderError);
+    EXPECT_EQ(sh->cache.buildCount(), 1);
+
+    sh->throwing = false;
+    std::string error;
+    EXPECT_NE(sh->cache.get(lens, catalogue(), p, &error), nullptr) << error;
+    EXPECT_EQ(sh->cache.buildCount(), 2);
 }
 
 TEST(LensTrace, TheCacheReadsALensFileOnce)

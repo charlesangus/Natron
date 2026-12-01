@@ -170,12 +170,13 @@ public:
     /**
      * @brief The passes for params at context's scale over window with the lens aberrations of
      * lens: per channel group and cell (i, j) of lens's grid, the runs kernel() gives, built a row
-     * of cells at a time, within halo() for table.
+     * of cells at a time, within halo() for table. kernel() may wait on another thread's build
+     * until its cancelled answers true, when it gives null.
      **/
     static PassList lensPasses(const DefocusParams& params,
                                const PassContext& context,
                                const LensAberration& lens,
-                               const std::function<BokehRunCache::Runs(int group, int i, int j)>& kernel,
+                               const std::function<BokehRunCache::Runs(int group, int i, int j, const std::function<bool()>& cancelled)>& kernel,
                                const RectI& window,
                                const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 

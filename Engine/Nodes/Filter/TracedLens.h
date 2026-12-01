@@ -199,6 +199,12 @@ std::shared_ptr<const LensTrace::LensStages> tracedStages(const LensTrace::LensT
                                                           const TracedLensSettings& settings) WARN_UNUSED_RETURN;
 
 /**
+ * @brief The farthest, in field radii, the stages' pass moves a pixel, anywhere: the CPU and GPU passes
+ * hold every pixel's displacement to it, so that tracedStageHalo() holds their reads at any tiling.
+ **/
+double tracedStageMaxDisplacement(const LensTrace::LensStages* stages) WARN_UNUSED_RETURN;
+
+/**
  * @brief How far the stages' resampling pass reads past the pixels it writes. Without stages, which
  * is before the table is traced, the most any table's stages move the image.
  **/
@@ -284,7 +290,8 @@ void tracedKernelCaps(const LensTrace::LensTable* table,
  * @brief The runs of table's kernel through cache for relative defocus u and thin-lens radii
  * radiusX and radiusY, in cell (i, j) of lens and channel group group, of iris shape. Its spot
  * meshes scale with the radii at infinity infX and infY, its maps and meshes with
- * tracedStopScale(), and it is cut to capX and capY, which the halo holds.
+ * tracedStopScale(), and it is cut to capX and capY, which the halo holds. Null once cancelled
+ * answers true while another thread builds the same kernel.
  **/
 BokehRunCache::Runs tracedKernelRuns(const LensTrace::LensTable& table,
                                      const TracedLensSettings& settings,
@@ -300,7 +307,8 @@ BokehRunCache::Runs tracedKernelRuns(const LensTrace::LensTable& table,
                                      int capY,
                                      int group,
                                      int i,
-                                     int j) WARN_UNUSED_RETURN;
+                                     int j,
+                                     const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
 /**
  * @brief A defocus node's settings as the lens browser's bokeh preview reads them: its traced lens

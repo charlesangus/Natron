@@ -84,8 +84,8 @@ namespace LensTrace {
         double breathingScaleY() const { return _breathing[1]; }
         // Colour gain at field radius rho.
         double illumination(double rho) const;
-        // The farthest any source position lies from its output position, over the frame: how far the
-        // region of interest grows.
+        // The farthest any source position lies from its output position, over the frame. Past the
+        // frame the displacement keeps growing, so the stages' pass holds it to this.
         double maxDisplacement() const { return _maxDisplacement; }
 
         // What radialScale() and illumination() interpolate, for a device that samples them the same

@@ -92,3 +92,4 @@ Both the preview and the write run on one **export plan**: `writeFrameRange`'s l
 - 2026-11-15 — Plan errors show inline and as a persistent USDWrite node error before render (user, grill).
 - 2026-11-15 — Preview and write share one extracted `planExport`, so the preview can never disagree with the write (planner).
 - 2026-12-01 — UI screenshots approved (user, 2026-12-01).
+- 2026-12-01 — No hash-mark listener on Node (user, 2026-12-01: "Drop it"): USDWrite refreshes its export error only while a viewer or its panel shows the writer; the node error may be stale while neither is open.

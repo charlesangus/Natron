@@ -30,12 +30,12 @@ PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 GEOMETRY_IDS = [
     "GeoAttribBlur", "GeoAttribCreate", "GeoAttribNoise", "GeoAttribPromote", "GeoAttribRandomize",
     "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoCarve", "GeoClean", "GeoConnectivity",
-    "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoDivide", "GeoEdit", "GeoFuse", "GeoGroup",
-    "GeoImportOBJ", "GeoLattice", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",
-    "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
-    "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth",
-    "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTimeShift", "GeoToUSD", "GeoTrail", "GeoTransform",
-    "GeoTriangulate", "GeoUVProject", "GeoWrangle",
+    "GeoConvert", "GeoCopyToPoints", "GeoCurve", "GeoDelete", "GeoDisplace", "GeoDivide", "GeoEdit",
+    "GeoFuse", "GeoGroup", "GeoImportOBJ", "GeoLattice", "GeoMeasure", "GeoMerge", "GeoMountain",
+    "GeoNormals", "GeoPeak", "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce",
+    "GeoPrimitive", "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter",
+    "GeoSmooth", "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTimeShift", "GeoToUSD", "GeoTrail",
+    "GeoTransform", "GeoTriangulate", "GeoUVProject", "GeoWrangle",
     "USDToGeo",
 ]
 

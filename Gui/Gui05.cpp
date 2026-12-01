@@ -57,6 +57,7 @@
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiPrivate.h"
 #include "Gui/Histogram.h"
+#include "Gui/LiveSessionPresenceTracker.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
@@ -307,6 +308,29 @@ Gui::getLastSelectedGraph() const
     assert( QThread::currentThread() == qApp->thread() );
 
     return _imp->_lastFocusedGraph;
+}
+
+void
+Gui::showLiveSessionPersonalViewer(const NodePtr& node)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (!node) {
+        return;
+    }
+    LiveSessionPresenceTracker* tracker = getLiveSessionPresenceTracker();
+    if (tracker && tracker->getLeader()) {
+        return;
+    }
+    ViewerInstance* viewer = node->isEffectViewer();
+    ViewerTab* tab = viewer ? getViewerTabForInstance(viewer) : nullptr;
+    if (!tab) {
+        return;
+    }
+    TabWidget* pane = tab->getParentPane();
+    if (pane && (pane->currentWidget() != tab)) {
+        pane->setCurrentWidget(tab);
+    }
+    setActiveViewer(tab);
 }
 
 void

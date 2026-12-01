@@ -447,6 +447,11 @@ GuiAppInstance::loadInternal(const CLArgs& cl,
 
     SettingsPtr nSettings = appPTR->getCurrentSettings();
     QObject::connect( getProject().get(), SIGNAL(formatChanged(Format)), this, SLOT(projectFormatChanged(Format)) );
+    QObject::connect(this, &AppInstance::liveSessionPersonalViewerChanged, this, [this]() {
+        if (Gui* gui = _imp->_gui) {
+            gui->showLiveSessionPersonalViewer(getLiveSessionPersonalViewer());
+        }
+    });
 
     {
         QSettings settings( QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME) );

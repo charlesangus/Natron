@@ -118,6 +118,10 @@ public:
     void setActiveViewer(ViewerTab* viewer);
     ViewerTab* getActiveViewer() const;
 
+    // Makes the viewer of node current in its pane and the active viewer. Does nothing for a null
+    // node, one without a viewer tab, or while following another user.
+    void showLiveSessionPersonalViewer(const NodePtr& node);
+
     // Every viewer tab that was made active or given the click focus, most recent first.
     std::list<ViewerTab*> getViewersByRecentFocus() const;
     NodeCollectionPtr getLastSelectedNodeCollection() const;

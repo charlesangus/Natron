@@ -17,7 +17,7 @@ M403 - Geometry File Cache (in F18 - Geometry Loops And Solver, landed) does not
 
 ## Phase 634.1: Grid I/O
 
-- [ ] M634.P1.T1 — Serialize shared grids in the GeoFileFormat writer and reader
+- [x] M634.P1.T1 — Serialize shared grids in the GeoFileFormat writer and reader
   - files: `Engine/Geo/GeoFileFormat.{h,cpp}` (writer, reader, `kGeoFileFormatVersion`), `Engine/Geo/GeoDetail.{h,cpp}` (`sharedGrids`); `Tests/GeoFileFormat_Test.cpp` (near :219 and :275)
   - approach: bump the version to 3. After the attribute sections, write a grid section: count, then per grid its byte length and an `openvdb::io::Stream` blob. On read, decode the grids into the detail's shared grid list before primitives resolve `vdbGrid`. Add round-trip tests for a fog volume and an SDF (one grid shared by two prims), comparing voxel values and metadata.
   - verify: the round-trip tests pass; loading a cached VDB detail no longer throws; `ctest -R "GeoFileFormat|Vdb"` green

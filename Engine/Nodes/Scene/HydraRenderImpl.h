@@ -163,6 +163,9 @@ struct Request {
     // time, camera, size, headlight and purposes, and no barrier write since, reuses that render, so the
     // planes of a frame asked for one by one cost one Storm render.
     const void* owner = nullptr;
+    // The project view the frame is for. Each view of an owner keeps its own frame on the device, so
+    // views rendered in turn, as a stereo pair is, do not render each other's frame again.
+    int view = 0;
     ScenePayload scene;
     PXR_NS::UsdTimeCode time;
     PXR_NS::GfFrustum frustum;
@@ -190,6 +193,9 @@ struct Request {
     // a change of this asks for it, and the Cycles engines made under another, the viewers'
     // included, are made again.
     int threads = 0;
+    // The planes render() returns from a delegate that renders on the CPU, as bits 1 << PlaneEnum; the others'
+    // vectors are left empty, unconverted. Every plane by default; the windows ignore it.
+    unsigned int planes = ~0u;
     // The delegate's settings (UsdImagingGLEngine::SetRendererSetting) that differ from its
     // defaults. The owner's engine is made again when they change: Cycles restarts a converged
     // render only for some of its settings.
@@ -217,6 +223,16 @@ struct Request {
     int overscanBottom = 0;
     int overscanRight = 0;
     int overscanTop = 0;
+    // Whether someone waits to see the render, as a viewer does: Natron Utility then keeps its GPU submissions
+    // short rather than sized for throughput.
+    bool interactive = false;
+    // Whether the caller takes a frame Natron Utility has not finished and asks again for the rest, as the viewer
+    // does for the frame on screen: recordDeviceWindow() then returns after the next pass the delegate shows rather
+    // than at convergence. Only with interactive.
+    bool refine = false;
+    // The render request the caller renders for (AbortableRenderInfo::getRenderSequence()), 0 for none. Every window
+    // of one request copies the same pass of a refining frame, and only a later request advances it.
+    std::uint64_t sequence = 0;
 };
 
 /**
@@ -255,6 +271,8 @@ struct Result {
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.
     std::string device;
+    // Set by recordDeviceWindow() for a request that refines when the frame copied has not converged yet.
+    bool partial = false;
 };
 
 /**
@@ -355,9 +373,10 @@ bool packsOnGpu();
 
 #ifdef NATRON_HAVE_GPU
 /**
- * @brief Renders request as render() does, then records into context the copy of window, a colour
- * window, into output's outputRect, on the device and from the frame the delegate left there:
- * Natron Utility's, when it rendered on the GPU. *info gets the render's warning, errors and device.
+ * @brief Renders request as render() does, then records into context the copy of window, a colour,
+ * depth or prim id window, into output's outputRect, on the device and from the frame the delegate left
+ * there: Natron Utility's, when it rendered on the GPU. *info gets the render's warning, errors and
+ * device, and for a prim id window the paths of the hashes it holds, as render() fills primPaths.
  * False with *error set when the frame is not on context's device, so the caller renders on the CPU,
  * where the frame is read back.
  **/

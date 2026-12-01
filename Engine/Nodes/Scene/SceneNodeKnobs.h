@@ -195,6 +195,23 @@ public:
     void stop();
 
     /**
+     * @brief Waits, with the Python GIL released, up to timeoutMs until the worker holds no job,
+     * neither running nor waiting (a deferred one included), or has stopped. False on timeout.
+     **/
+    bool waitIdle(int timeoutMs) const;
+
+    /**
+     * @brief Drops the waiting job and, when blocking, waits like waitIdle() for the running one.
+     * The worker keeps running, since a deactivated node may be activated again. False on
+     * timeout. Any thread.
+     **/
+    bool drain(bool blocking,
+               int timeoutMs = kDrainTimeoutMs);
+
+    // Long enough for a job to return, short enough that a node delete never hangs on one.
+    static const int kDrainTimeoutMs = 5000;
+
+    /**
      * @brief Stops every worker and waits, with the Python GIL released, up to timeoutMs for
      * their threads to end. After it, post() drops its job at once. Called at application
      * shutdown, before the statics the jobs read are torn down. False if a thread still runs.
@@ -210,6 +227,26 @@ public:
      **/
     static bool retireApp(const AppInstancePtr& app,
                           int timeoutMs);
+
+    /**
+     * @brief Holds the worker's waiting job, without starting it, while a viewer render runs and
+     * for kInteractiveQuietMs after the last one ended, so that the job's scene cooks never contend
+     * with an edit stream's renders; a job waits kMaxDeferralMs at most. Off by default. Any thread.
+     **/
+    void setDefersWhileRendering(bool defers);
+
+    static constexpr int kInteractiveQuietMs = 200;
+    static constexpr int kMaxDeferralMs = 1000;
+
+    // Marks a viewer render running for the deferring workers, from construction to destruction. Any thread.
+    class InteractiveRender {
+    public:
+        InteractiveRender();
+        ~InteractiveRender();
+
+        InteractiveRender(const InteractiveRender&) = delete;
+        InteractiveRender& operator=(const InteractiveRender&) = delete;
+    };
 
     struct Implementation;
 
@@ -304,6 +341,13 @@ public:
 
     // The id for an input that a refresh evaluates on another load set than getContext()'s.
     U64 getMappedContextId() const;
+
+    /**
+     * @brief Cancels the running refresh, drops the waiting one and, when blocking, waits for the
+     * running one to return (SceneWorker::drain()). For the node's quitBackgroundWork(), so that
+     * no refresh still walks the graph once the node's effect is torn down. Any thread.
+     **/
+    void quit(bool blocking);
 
     /**
      * @brief Cancels the refresh still running and runs work, which searches on context, on a

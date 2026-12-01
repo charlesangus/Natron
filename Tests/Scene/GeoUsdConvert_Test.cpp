@@ -34,6 +34,8 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/GeoBezier.h"
+#include "Engine/Geo/GeoDict.h"
+#include "Engine/Geo/GeoDictJson.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
@@ -149,7 +151,144 @@ withoutUsdSource(const GeoDetail& detail)
     return b.finish();
 }
 
+GeoDictConstPtr
+makeDict(std::int64_t id)
+{
+    const GeoDictConstPtr inner = GeoDict::make({ { "x", GeoDictValue(0.25) } });
+
+    return GeoDict::make({ { "id", GeoDictValue(id) },
+                           { "ratio", GeoDictValue(0.5) },
+                           { "name", GeoDictValue(std::string("n") + std::to_string(id)) },
+                           { "ids", GeoDictValue(std::vector<std::int64_t> { id, id + 1 }) },
+                           { "weights", GeoDictValue(std::vector<double> { 0.5, 1.5 }) },
+                           { "tags", GeoDictValue(std::vector<std::string> { "a", "b" }) },
+                           { "inner", GeoDictValue(inner) },
+                           { "list", GeoDictValue(std::vector<GeoDictConstPtr> { inner, GeoDict::emptyDict() }) } });
+}
+
+GeoAttribute&
+addDictAttribute(GeoDetailBuilder& b,
+                 GeoAttribClassEnum cls,
+                 const char* name)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageDict;
+
+    return b.addAttribute(cls, desc);
+}
+
+// Two quads at /geo/a with a detail dict and a point dict, and the primitive dict "kind" and
+// the vertex dict "corner" varying from one quad to the other. With @p splitPaths the quads are
+// at /geo/a and /geo/b, so each is alone in its partition.
+GeoDetailConstPtr
+makeDictDetail(bool splitPaths)
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0.);
+    addQuad(b, 5.);
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    path.setString(0, "/geo/a");
+    path.setString(1, splitPaths ? "/geo/b" : "/geo/a");
+    addDictAttribute(b, eGeoAttribClassDetail, "info").setDict(0, makeDict(7));
+    GeoAttribute& kind = addDictAttribute(b, eGeoAttribClassPrimitive, "kind");
+    kind.setDict(0, makeDict(1));
+    kind.setDict(1, makeDict(2));
+    GeoAttribute& pointDict = addDictAttribute(b, eGeoAttribClassPoint, "pd");
+    GeoAttribute& cornerDict = addDictAttribute(b, eGeoAttribClassVertex, "corner");
+    for (std::size_t i = 0; i < 8; ++i) {
+        pointDict.setDict(i, makeDict(std::int64_t(10 + i % 3)));
+        cornerDict.setDict(i, makeDict(std::int64_t(20 + i % 4)));
+    }
+    GeoAttributeDesc labelDesc;
+    labelDesc.name = "label";
+    labelDesc.storage = eGeoStorageString;
+    GeoAttribute& label = b.addAttribute(eGeoAttribClassPoint, labelDesc);
+    for (std::size_t i = 0; i < 8; ++i) {
+        label.setString(i, "{}");
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
 } // namespace
+
+TEST(GeoUsdConvert, DetailAndUniformPrimitiveDictsBecomeCustomData)
+{
+    const GeoUsdConvert convert(makeDictDetail(true), GeoUsdConvertOptions());
+    ASSERT_EQ(convert.partitionCount(), 2u);
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+
+    const std::int64_t expectedKind[] = { 1, 2 };
+    int index = 0;
+    for (const char* name : { "/geo/a", "/geo/b" }) {
+        const UsdPrim prim = stage->GetPrimAtPath(SdfPath(name));
+        ASSERT_TRUE(static_cast<bool>(prim)) << name;
+        EXPECT_EQ(7, prim.GetCustomDataByKey(TfToken("info:id")).GetWithDefault<std::int64_t>(-1)) << name;
+        EXPECT_EQ(0.5, prim.GetCustomDataByKey(TfToken("info:ratio")).GetWithDefault<double>(-1.)) << name;
+        EXPECT_EQ(std::string("n7"), prim.GetCustomDataByKey(TfToken("info:name")).GetWithDefault<std::string>()) << name;
+        EXPECT_EQ(VtArray<std::int64_t>({ 7, 8 }), prim.GetCustomDataByKey(TfToken("info:ids")).GetWithDefault<VtArray<std::int64_t>>()) << name;
+        EXPECT_EQ(VtArray<double>({ 0.5, 1.5 }), prim.GetCustomDataByKey(TfToken("info:weights")).GetWithDefault<VtArray<double>>()) << name;
+        EXPECT_EQ(VtStringArray({ "a", "b" }), prim.GetCustomDataByKey(TfToken("info:tags")).GetWithDefault<VtStringArray>()) << name;
+        EXPECT_EQ(0.25, prim.GetCustomDataByKey(TfToken("info:inner:x")).GetWithDefault<double>(-1.)) << name;
+        EXPECT_TRUE(prim.GetCustomDataByKey(TfToken("info:list")).IsHolding<VtDictionary>()) << name;
+        EXPECT_EQ(expectedKind[index], prim.GetCustomDataByKey(TfToken("kind:id")).GetWithDefault<std::int64_t>(-1)) << name;
+        EXPECT_EQ(VtStringArray({ "info" }), prim.GetCustomDataByKey(TfToken("natron:dictKeys:detail")).GetWithDefault<VtStringArray>()) << name;
+        EXPECT_EQ(VtStringArray({ "kind" }), prim.GetCustomDataByKey(TfToken("natron:dictKeys:primitive")).GetWithDefault<VtStringArray>()) << name;
+        EXPECT_FALSE(prim.HasProperty(TfToken("primvars:info"))) << name;
+        EXPECT_FALSE(prim.HasProperty(TfToken("primvars:kind"))) << name;
+        ++index;
+    }
+}
+
+TEST(GeoUsdConvert, VaryingDictsBecomeTaggedJsonPrimvars)
+{
+    const GeoDetailConstPtr detail = makeDictDetail(false);
+    const GeoUsdConvert convert(detail, GeoUsdConvertOptions());
+    ASSERT_EQ(convert.partitionCount(), 1u);
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdPrim prim = stage->GetPrimAtPath(SdfPath("/geo/a"));
+    ASSERT_TRUE(static_cast<bool>(prim));
+    const UsdGeomPrimvarsAPI primvars(prim);
+
+    const struct {
+        const char* name;
+        GeoAttribClassEnum cls;
+        TfToken interpolation;
+        std::size_t count;
+    } expected[] = {
+        { "kind", eGeoAttribClassPrimitive, UsdGeomTokens->uniform, 2 },
+        { "pd", eGeoAttribClassPoint, UsdGeomTokens->vertex, 8 },
+        { "corner", eGeoAttribClassVertex, UsdGeomTokens->faceVarying, 8 },
+    };
+    for (const auto& e : expected) {
+        const UsdGeomPrimvar pv = primvars.GetPrimvar(TfToken(e.name));
+        ASSERT_TRUE(static_cast<bool>(pv)) << e.name;
+        EXPECT_EQ(SdfValueTypeNames->StringArray, pv.GetTypeName()) << e.name;
+        EXPECT_EQ(e.interpolation, pv.GetInterpolation()) << e.name;
+        EXPECT_TRUE(pv.GetAttr().GetCustomDataByKey(TfToken("natron:dict")).GetWithDefault<bool>(false)) << e.name;
+        VtStringArray json;
+        ASSERT_TRUE(pv.Get(&json)) << e.name;
+        ASSERT_EQ(e.count, json.size()) << e.name;
+        const GeoAttribute* a = detail->findAttribute(e.cls, e.name);
+        ASSERT_TRUE(a != nullptr) << e.name;
+        for (std::size_t i = 0; i < json.size(); ++i) {
+            EXPECT_EQ(geoDictToJson(*a->getDict(i)), json[i]) << e.name << " " << i;
+        }
+        EXPECT_FALSE(prim.GetCustomData().count(e.name)) << e.name;
+    }
+    EXPECT_EQ(VtStringArray({ "info" }), prim.GetCustomDataByKey(TfToken("natron:dictKeys:detail")).GetWithDefault<VtStringArray>());
+    EXPECT_FALSE(prim.GetCustomDataByKey(TfToken("natron:dictKeys:primitive")).IsHolding<VtStringArray>());
+
+    const UsdGeomPrimvar label = primvars.GetPrimvar(TfToken("label"));
+    ASSERT_TRUE(static_cast<bool>(label));
+    EXPECT_FALSE(label.GetAttr().GetCustomDataByKey(TfToken("natron:dict")).GetWithDefault<bool>(false));
+}
 
 TEST(GeoUsdConvert, PathPartitionsBecomeMeshes)
 {

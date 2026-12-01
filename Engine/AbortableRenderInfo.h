@@ -141,6 +141,23 @@ public:
     bool isSuperseded() const;
 
     /**
+     * @brief Lets a progressive renderer return a partial frame for this request instead of
+     * rendering to convergence; the requester then asks again until the frame converges. Set by
+     * the viewer only on current-frame requests, never on playback, writers or previews.
+     **/
+    void setAcceptsRefinement();
+
+    bool acceptsRefinement() const;
+
+    /**
+     * @brief Called by a renderer that returned a partial frame under acceptsRefinement(), so the
+     * requester knows the output is not final and must not be cached. Cannot be reversed.
+     **/
+    void markRefining();
+
+    bool isRefining() const;
+
+    /**
      * @brief Registers the thread as part of this render request. Whenever AbortableThread::setAbortInfo is called, the thread is automatically registered
      * in this class as to be part of this render. This is used to monitor running threads for a specific render and to know if a thread has stalled when
      * the user called setAborted()
@@ -176,6 +193,29 @@ public:
 private:
 
     std::unique_ptr<AbortableRenderInfoPrivate> _imp;
+};
+
+/**
+ * @brief The requests of the two viewer textures whose refining pass was shown and whose next pass is not asked for
+ * yet. Holds them strongly: the render that showed a pass lets go of its request as soon as the frame is on screen,
+ * often before the follow-up runs, and a request nothing holds any more still wants its next pass. Not thread safe.
+ **/
+class RefinementFollowUp {
+public:
+    /**
+     * @brief Notes that the pass of info for textureIndex was shown. Returns true when no follow-up was pending, in
+     * which case the caller schedules one call to take().
+     **/
+    bool note(int textureIndex, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Clears what was noted, returning whether any of it is still the latest request of its texture.
+     **/
+    bool take();
+
+private:
+    AbortableRenderInfoPtr _pending[2];
+    bool _scheduled = false;
 };
 
 NATRON_NAMESPACE_EXIT

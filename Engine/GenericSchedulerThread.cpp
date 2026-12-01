@@ -427,6 +427,25 @@ GenericSchedulerThread::isBeingAborted() const
 }
 
 bool
+GenericSchedulerThread::dropPendingTasks()
+{
+    std::list<GenericThreadStartArgsPtr> dropped;
+    {
+        QMutexLocker k1(&_imp->enqueuedTasksMutex);
+        QMutexLocker k2(&_imp->abortRequestedMutex);
+        dropped.swap(_imp->enqueuedTasks);
+        dropped.splice(dropped.end(), _imp->queuedTaskWhileProcessingAbort);
+    }
+    // The start requests of these tasks stay counted: the thread wakes for them, finds no task and goes idle.
+    if (dropped.empty()) {
+        return false;
+    }
+    onQueuedTasksDropped(dropped);
+
+    return true;
+}
+
+bool
 GenericSchedulerThread::waitForAbortToComplete_not_main_thread()
 {
     return _imp->waitForAbortToComplete_internal(false);

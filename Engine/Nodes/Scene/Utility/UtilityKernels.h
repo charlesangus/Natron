@@ -49,6 +49,81 @@ enum KernelRayMapping : std::uint32_t {
     eKernelRayMappingUvUnwrap = 3,
 };
 
+// Mirrors VisibilityParams in Kernels/RasterDraw.slang, whose comments say what each field holds.
+struct KernelVisibilityParams {
+    float viewProjection[4][4];
+    float jitter[2];
+    float time;
+    std::uint32_t pointCount;
+    std::uint32_t pointsLow;
+    std::uint32_t pointsHigh;
+    std::uint32_t instancesLow;
+    std::uint32_t instancesHigh;
+    std::uint32_t rowsLow;
+    std::uint32_t rowsHigh;
+    std::uint32_t pointSteps;
+    std::uint32_t unused;
+};
+
+static_assert(sizeof(KernelVisibilityParams) == 112, "KernelVisibilityParams must match VisibilityParams");
+
+// Mirrors CutoutParams in Kernels/RasterCutout.slang, whose comments say what each field holds.
+struct KernelCutoutParams {
+    KernelVisibilityParams draw;
+    std::uint32_t hitTablesLow;
+    std::uint32_t hitTablesHigh;
+    std::int32_t origin[2];
+};
+
+static_assert(sizeof(KernelCutoutParams) == 128, "KernelCutoutParams must match CutoutParams");
+
+// Mirrors CutoutFrame in Kernels/RasterCutout.slang, whose comments say what each field holds. Each position
+// and step takes four floats, the fourth holding the field after it.
+struct KernelCutoutFrame {
+    float nearAtCentre[3];
+    float jitterX;
+    float nearPerX[3];
+    float jitterY;
+    float nearPerY[3];
+    std::int32_t windowWidth;
+    float farAtCentre[3];
+    std::int32_t windowHeight;
+    float farPerX[3];
+    std::uint32_t padding0;
+    float farPerY[3];
+    std::uint32_t padding1;
+    float pixelFootprint[4];
+};
+
+static_assert(sizeof(KernelCutoutFrame) == 112, "KernelCutoutFrame must match CutoutFrame");
+
+// Mirrors RasterHitsParams in Kernels/RasterHits.slang, whose comments say what each field holds. Each position
+// is a float3 with the scalar after it in the same 16 bytes.
+struct KernelRasterHitsParams {
+    float nearAtCentre[3];
+    float time;
+    float nearPerX[3];
+    float weight;
+    float nearPerY[3];
+    float jitterX;
+    float farAtCentre[3];
+    float jitterY;
+    float farPerX[3];
+    std::uint32_t count;
+    float farPerY[3];
+    std::int32_t batchRow;
+    std::int32_t windowWidth;
+    std::int32_t windowHeight;
+    std::int32_t tileX;
+    std::int32_t tileY;
+    std::int32_t tileWidth;
+    std::int32_t tileHeight;
+    std::uint32_t tablesLow;
+    std::uint32_t tablesHigh;
+};
+
+static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
+
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.
 struct KernelRayGenParams {
@@ -170,6 +245,8 @@ const std::uint32_t kKernelMaterialDiffuseFromDisplayColor = 1u;
 const std::uint32_t kKernelMaterialOpacityFromDisplayOpacity = 2u;
 const std::uint32_t kKernelMaterialEmissiveFromDisplayColor = 4u;
 const std::uint32_t kKernelMaterialOpacityPresence = 8u;
+// A Project3D material whose plate may be less than opaque somewhere, so that it may show what lies behind it.
+const std::uint32_t kKernelMaterialPlateTranslucent = 16u;
 
 // Mirrors MaterialRecord in Kernels/UtilityTypes.slang.
 struct KernelMaterialRecord {

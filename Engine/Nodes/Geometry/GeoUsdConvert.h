@@ -30,7 +30,9 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -618,7 +620,45 @@ struct GeoUsdReadOptions {
     const PXR_NS::GfMatrix4d* usdXform = nullptr;
     // Writes kGeoUsdMaterialPathAttr from the prim's resolved binding, and per GeomSubset.
     bool importMaterialPath = false;
+    // Where constant values go (constant primvars, normals and widths, and custom attributes
+    // whose element count fits no class): the detail, or a copy on every primitive, point or
+    // vertex of the prim. A points prim, which has neither primitives nor vertices, takes them on
+    // its points.
+    GeoAttribClassEnum constantClass = eGeoAttribClassDetail;
+    // Constants read into the detail whatever constantClass says, by attribute name, bool values
+    // aside (geoUsdConstantStaysOnDetail()).
+    const std::set<std::string>* detailConstants = nullptr;
 };
+
+/** @brief The geometry attribute name a primvar is read under: st may become uv, displayColor becomes Cd. */
+std::string geoUsdPrimvarAttributeName(const std::string& usdName,
+                                       const GeoUsdReadOptions& options);
+
+/**
+ * @brief Whether the constant @p name of @p typeName is read into the detail by
+ * GeoUsdReadOptions::detailConstants, whatever constantClass says; never for a bool, which is read
+ * as a group.
+ **/
+bool geoUsdConstantStaysOnDetail(const std::string& name,
+                                 const PXR_NS::SdfValueTypeName& typeName,
+                                 const GeoUsdReadOptions& options);
+
+/**
+ * @brief The constant values geoUsdReadPrim() reads from @p prim under @p options, keyed by the
+ * attribute names they are read into, so that callers can tell which constants every prim
+ * shares before reading any. With @p worldTransform, direction values are given as carried into
+ * world space. std::nullopt when geoUsdReadPrim() would skip the prim.
+ **/
+std::optional<std::map<std::string, PXR_NS::VtValue>> geoUsdReadConstants(const PXR_NS::UsdPrim& prim,
+                                                                          PXR_NS::UsdTimeCode time,
+                                                                          const PXR_NS::GfMatrix4d* worldTransform,
+                                                                          const GeoUsdReadOptions& options);
+
+/**
+ * @brief The names present in every map of @p perPrim with the same value in each; empty when
+ * @p perPrim is.
+ **/
+std::set<std::string> geoUsdSharedConstants(const std::vector<std::map<std::string, PXR_NS::VtValue>>& perPrim);
 
 /**
  * @brief geoUsdReadPrim() under @p options; the overload above reads with the defaults. Geometry
@@ -638,7 +678,8 @@ bool geoUsdReadPrim(const PXR_NS::UsdPrim& prim,
  * primvar: bool values become a group, strings and tokens a string attribute, uv widens to three
  * components. With @p nonTransforming the attribute carries no type info. Mismatched counts,
  * unsupported types and an attribute already there with another description are skipped with a
- * warning prefixed by @p context.
+ * warning prefixed by @p context. With @p broadcast, the value's first element is written to every
+ * offset, the way a constant is promoted to a class with many elements.
  **/
 void geoUsdReadValue(GeoDetailBuilder& builder,
                      GeoAttribClassEnum cls,
@@ -649,7 +690,8 @@ void geoUsdReadValue(GeoDetailBuilder& builder,
                      const std::vector<std::size_t>& offsets,
                      bool nonTransforming,
                      const std::string& context,
-                     std::vector<std::string>* warnings);
+                     std::vector<std::string>* warnings,
+                     bool broadcast = false);
 
 NATRON_NAMESPACE_EXIT
 

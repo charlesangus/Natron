@@ -96,12 +96,12 @@ Acceptance sketch:
   - approach: a checkable `Button` "3D" (`objectName` `viewer3DButton`, fixed `buttonSize`) sits after the second row's stretch, before `pickerButton`. Its tooltip says it shows the scene the viewed node renders or paints, and that the button is disabled for nodes without one. Clicking sets `view3D`. `refreshAllFromViewerKnobs` and `onActiveInputDataKindChanged` set its checked state from the effective display and its enabled state from `canSwitchTo3D()`. `onActiveInputDataKindChanged` decides `scene` from `getActiveInputDisplay() != eActiveDisplayImage`. In ImageScene mode, `getSceneViewedNode()` (`:1735`) returns the node feeding the source's scene input, so the scene graph, selection actions, transform target and camera lookup act on that scene node.
   - verify: covered by the P3.T4 GUI script. Also check by hand that the 2D path is unchanged for a plain image node.
   - size: M
-- [ ] M430.P3.T2 — Offer the render camera in the 3D view
+- [x] M430.P3.T2 — Offer the render camera in the 3D view
   - files: `Gui/SceneViewport.{h,cpp}`, `Gui/ViewerTab.cpp`
   - approach: add `SceneViewport::setRenderCameraPath(const QString&)`. The Look Through menu (`SceneViewport.cpp:15036-15060`) lists "Render Camera (<path>)" first when it is set and on the stage, plus its "Lock to" entry. The view never looks through it unless asked. `ViewerTab::showEvaluatedScene` sets the path from `getLastEvaluatedSceneDisplay` and clears it outside ImageScene. The paint overlay code M314 changes is not touched.
   - verify: covered by the P3.T4 GUI script.
   - size: M
-- [ ] M430.P3.T3 — Keep the preview root out of the scene graph and picking
+- [x] M430.P3.T3 — Keep the preview root out of the scene graph and picking
   - files: `Gui/SceneGraphPanel.cpp`, `Gui/SceneViewport.cpp` (pick filter only), `Engine/Nodes/Scene/SceneDisplayBinding.h` (exports the root path)
   - approach: the scene graph's tree build skips `/__NatronViewerPreview` (`ViewerStageSource`, `SceneGraphPanel.cpp:143-175`, feeds it the viewport's stage). Picks that resolve under that root are dropped. Bound meshes still pick as themselves.
   - verify: covered by the P3.T4 GUI script.

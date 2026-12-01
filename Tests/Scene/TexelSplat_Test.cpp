@@ -29,10 +29,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -655,6 +657,106 @@ TEST(TexelSplat, CloneFromOffTheMeshLeavesTexelsAlone)
     for (float value : page.touched) {
         ASSERT_EQ(0.f, value);
     }
+}
+
+namespace {
+class FakeThrough : public TexelSplat::ThroughSampler {
+public:
+    bool sampleWorld(const double pos[3], float rgba[4]) const override
+    {
+        if (!inside) {
+            return false;
+        }
+        ++worldCalls;
+        const float v[4] = { 1.f, 0.f, 0.f, 1.f };
+        std::copy_n(v, 4, rgba);
+        return true;
+    }
+
+    bool samplePaint(double x, double y, float rgba[4]) const override
+    {
+        if (!inside) {
+            return false;
+        }
+        ++paintCalls;
+        std::lock_guard<std::mutex> lock(mutex);
+        minX = std::min(minX, x);
+        maxX = std::max(maxX, x);
+        const float v[4] = { 0.f, 1.f, 0.f, 1.f };
+        std::copy_n(v, 4, rgba);
+        return true;
+    }
+
+    bool inside = true;
+    mutable std::atomic<int> worldCalls { 0 };
+    mutable std::atomic<int> paintCalls { 0 };
+    mutable std::mutex mutex;
+    mutable double minX = 1e30;
+    mutable double maxX = -1e30;
+};
+} // namespace
+
+TEST(TexelSplat, RevealThroughReturnsTheSamplersColourInBothModes)
+{
+    PaintMeshIndex index;
+    buildIndex(&index, { frontQuad() });
+    const SceneRaster::ExplicitCamera camera = orthoCamera();
+    for (int screen = 0; screen < 2; ++screen) {
+        TexelPages pages(kQuadTile, constantBase(0.5f, 0.5f, 0.5f, 1.f));
+        std::shared_ptr<FakeThrough> sampler = std::make_shared<FakeThrough>();
+        TexelSplat::Stroke reveal = dabAt(eRotoStrokeTypeReveal, camera, GfVec3d(0.), 0.6, 1., 1.);
+        reveal.through = sampler;
+        reveal.throughScreen = screen != 0;
+        paintStroke(contextFor(index, camera, &pages), reveal);
+
+        const float* texel = exportOf(pages, 1001).at(128, 128);
+        EXPECT_NEAR(screen ? 0.f : 1.f, texel[0], 1e-3) << screen;
+        EXPECT_NEAR(screen ? 1.f : 0.f, texel[1], 1e-3) << screen;
+        EXPECT_EQ(screen ? 0 : 1, sampler->worldCalls > 0 ? 1 : 0) << screen;
+        EXPECT_EQ(screen ? 1 : 0, sampler->paintCalls > 0 ? 1 : 0) << screen;
+    }
+}
+
+TEST(TexelSplat, RevealThroughOutsideTheSamplerLeavesTheTexel)
+{
+    PaintMeshIndex index;
+    buildIndex(&index, { frontQuad() });
+    const SceneRaster::ExplicitCamera camera = orthoCamera();
+    for (int screen = 0; screen < 2; ++screen) {
+        TexelPages pages(kQuadTile, constantBase(0.5f, 0.5f, 0.5f, 1.f));
+        std::shared_ptr<FakeThrough> sampler = std::make_shared<FakeThrough>();
+        sampler->inside = false;
+        TexelSplat::Stroke reveal = dabAt(eRotoStrokeTypeReveal, camera, GfVec3d(0.), 0.6, 1., 1.);
+        reveal.through = sampler;
+        reveal.throughScreen = screen != 0;
+        paintStroke(contextFor(index, camera, &pages), reveal);
+
+        EXPECT_TRUE(pages.paintedPages().empty()) << screen;
+        EXPECT_NEAR(0.5f, exportOf(pages, 1001).at(128, 128)[0], 1e-3) << screen;
+    }
+}
+
+TEST(TexelSplat, CloneThroughSamplesTheOffsetPaintPoint)
+{
+    PaintMeshIndex index;
+    buildIndex(&index, { frontQuad() });
+    const SceneRaster::ExplicitCamera camera = orthoCamera();
+    TexelPages pages(kQuadTile, constantBase(0.5f, 0.5f, 0.5f, 1.f));
+    std::shared_ptr<FakeThrough> sampler = std::make_shared<FakeThrough>();
+    TexelSplat::Stroke clone = dabAt(eRotoStrokeTypeClone, camera, GfVec3d(0.), 0.6, 1., 1.);
+    const double unitsPerTexel = USDTexturePaintView::kPaintSpaceSize / (double)kQuadTile;
+    clone.sourceTransform[2] = 100 * unitsPerTexel;
+    clone.through = sampler;
+    paintStroke(contextFor(index, camera, &pages), clone);
+
+    const float* texel = exportOf(pages, 1001).at(128, 128);
+    EXPECT_NEAR(0.f, texel[0], 1e-3);
+    EXPECT_NEAR(1.f, texel[1], 1e-3);
+    EXPECT_EQ(0, sampler->worldCalls);
+    ASSERT_GT(sampler->paintCalls, 0);
+    double x, y;
+    paintSpacePoint(camera, GfVec3d(0.), &x, &y);
+    EXPECT_NEAR(x + 100 * unitsPerTexel, 0.5 * (sampler->minX + sampler->maxX), 3 * unitsPerTexel);
 }
 
 TEST(TexelSplat, SmearDragsColourAlongTheStroke)

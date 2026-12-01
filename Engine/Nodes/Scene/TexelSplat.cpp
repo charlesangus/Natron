@@ -1110,11 +1110,34 @@ namespace {
             break;
         }
         case eRotoStrokeTypeReveal:
-            over(base, below, target);
+            if (stroke.through) {
+                float revealed[4];
+                bool found;
+                if (stroke.throughScreen) {
+                    double x, y, sx, sy;
+                    found = s.view.project(GfVec3d(hit.position), &x, &y) && transformPoint(stroke.sourceTransform, x, y, &sx, &sy) && stroke.through->samplePaint(sx, sy, revealed);
+                } else {
+                    const double position[3] = { hit.position[0], hit.position[1], hit.position[2] };
+                    found = stroke.through->sampleWorld(position, revealed);
+                }
+                if (!found) {
+                    return false;
+                }
+                over(revealed, below, target);
+            } else {
+                over(base, below, target);
+            }
             break;
         case eRotoStrokeTypeClone: {
             double x, y, sx, sy;
             float copied[4];
+            if (stroke.through) {
+                if (!s.view.project(GfVec3d(hit.position), &x, &y) || !transformPoint(stroke.sourceTransform, x, y, &sx, &sy) || !stroke.through->samplePaint(sx, sy, copied)) {
+                    return false;
+                }
+                over(copied, below, target);
+                break;
+            }
             if (!s.view.project(GfVec3d(hit.position), &x, &y) || !transformPoint(stroke.sourceTransform, x, y, &sx, &sy) || !sampleView(s, source, sx, sy, copied, error)) {
                 return false;
             }
@@ -1142,9 +1165,10 @@ namespace {
 
     // Clone, Blur and Sharpen read the surface around a texel; the other brushes only the texel.
     bool
-    needsGeometry(RotoStrokeType type)
+    needsGeometry(const Stroke& stroke)
     {
-        return (type == eRotoStrokeTypeClone) || (type == eRotoStrokeTypeBlur) || (type == eRotoStrokeTypeSharpen);
+        const RotoStrokeType type = stroke.type;
+        return (type == eRotoStrokeTypeClone) || ((type == eRotoStrokeTypeReveal) && stroke.through) || (type == eRotoStrokeTypeBlur) || (type == eRotoStrokeTypeSharpen);
     }
 
     /**
@@ -1189,10 +1213,10 @@ namespace {
             list.push_back(&it->second);
         }
 
-        const bool geometry = needsGeometry(stroke.type);
+        const bool geometry = needsGeometry(stroke);
         const PageSource source = (stroke.type == eRotoStrokeTypeClone) && stroke.cloneFromBase ? PageSource(s.context->base) : before;
         const PageSource base(s.context->base);
-        const bool needsBase = (stroke.type == eRotoStrokeTypeEraser) || (stroke.type == eRotoStrokeTypeReveal);
+        const bool needsBase = (stroke.type == eRotoStrokeTypeEraser) || ((stroke.type == eRotoStrokeTypeReveal) && !stroke.through);
         parallelForOnGlobalPool((int)list.size(), s.threads, [&](int p) {
             PageWork& work = *list[p];
             PageData pre;
@@ -1739,7 +1763,7 @@ namespace {
         const RotoStrokeDabs::BrushParams& p = a.brush;
         const RotoStrokeDabs::BrushParams& q = b.brush;
 
-        return (a.type == b.type) && (p.brushSizePixel == q.brushSizePixel) && (p.brushSpacing == q.brushSpacing) && (p.brushHardness == q.brushHardness) && (p.writeOnStart == q.writeOnStart) && (p.writeOnEnd == q.writeOnEnd) && (p.pressureAffectsOpacity == q.pressureAffectsOpacity) && (p.pressureAffectsSize == q.pressureAffectsSize) && (p.pressureAffectsHardness == q.pressureAffectsHardness) && (a.buildUp == b.buildUp) && (a.opacity == b.opacity) && std::equal(a.color, a.color + 3, b.color) && std::equal(a.channels, a.channels + 4, b.channels) && (a.effectStrength == b.effectStrength) && std::equal(a.sourceTransform, a.sourceTransform + 9, b.sourceTransform) && (a.cloneFromBase == b.cloneFromBase);
+        return (a.type == b.type) && (p.brushSizePixel == q.brushSizePixel) && (p.brushSpacing == q.brushSpacing) && (p.brushHardness == q.brushHardness) && (p.writeOnStart == q.writeOnStart) && (p.writeOnEnd == q.writeOnEnd) && (p.pressureAffectsOpacity == q.pressureAffectsOpacity) && (p.pressureAffectsSize == q.pressureAffectsSize) && (p.pressureAffectsHardness == q.pressureAffectsHardness) && (a.buildUp == b.buildUp) && (a.opacity == b.opacity) && std::equal(a.color, a.color + 3, b.color) && std::equal(a.channels, a.channels + 4, b.channels) && (a.effectStrength == b.effectStrength) && std::equal(a.sourceTransform, a.sourceTransform + 9, b.sourceTransform) && (a.cloneFromBase == b.cloneFromBase) && (a.through == b.through) && (a.throughScreen == b.throughScreen);
     }
 
     bool

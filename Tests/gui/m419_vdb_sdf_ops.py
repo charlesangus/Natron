@@ -2,18 +2,21 @@
 
 Graph, SDF chain: two GeoPrimitive spheres, the second moved along X, each into a VDBFromPolygons,
 into a VDBCombine (SDF Union), VDBSmoothSDF, VDBReshapeSDF (Dilate) and ConvertVDB to polygons, then
-a GeoToUSD merged with a USDCamera into Viewer1.
+a GeoToUSD merged with a USDCamera and a distant USDLight into Viewer1. The viewer's default
+Scene Lights lighting draws every lit surface black on a stage without a light.
 Graph, wrangle: a third sphere into a VDBFromPolygons that builds a fog grid, into a VolumeWrangle
 that multiplies the density by noise; a GeoToUSD of the wrangled volume goes through the merge into a
 USDRender (Storm). Two ConvertVDB nodes turn the fog before and after the wrangle into polygons.
 The script checks:
   - every node of both graphs cooks without an error message and the scene view draws without error;
+  - the light shades the SDF chain's mesh: next to no pixel of the scene view is black;
   - VDBFromPolygons reports its grid's active voxels;
   - the stage written for the SDF chain holds a mesh with points, and the union is wider along X than
     one sphere;
   - the wrangled fog still has active voxels, shown by the mesh made from it having points, and its
     values differ from the input's, shown by that mesh differing from the mesh of the unwrangled fog;
-  - Storm draws the wrangled volume: the alpha of the render differs between its centre and its corner.
+  - Storm draws the wrangled volume: the alpha of the render differs between its centre and its corner,
+    and the noise shows: the alpha varies across the middle of the volume.
 There is no Python reader for a VDB, so a grid's voxels and values are checked through the polygons
 made from it.
 
@@ -42,10 +45,18 @@ SMOOTH_ITERATIONS = 2
 DILATE_VOXELS = 2.0
 # The fog's density after the noise is below the default isovalue over much of the sphere.
 FOG_ISOVALUE = 0.1
-WRANGLE_SNIPPET = "@density *= 0.5 + 0.5*noise(@P*4);"
+# noise() stays within about 0.5 +- 0.1 for most points, and a render sums the density along each ray,
+# so a soft multiplier evens out to a plain ball. Thresholding a low frequency carves holes through it.
+WRANGLE_SNIPPET = "@density *= fit(noise(@P*2), 0.45, 0.55, 0, 1);"
 # The Viewer's displayChannels entry that shows the alpha channel.
 DISPLAY_ALPHA = 5
 RENDER_SETTLE_MS = 3000
+# Pointing back past the free camera's default view, from +X +Y +Z towards the origin.
+LIGHT_ROTATE = (-35.0, 45.0, 0.0)
+# The black silhouettes of an unlit mesh covered 5% of the view.
+MAX_BLACK_SHARE = 0.01
+# Channels summing to less than this count as black; the viewer's background sums to about 180.
+BLACK_LEVEL = 30
 
 try:
     import NatronEngine
@@ -143,9 +154,13 @@ try:
 
     cam = make("USDCamera", 400, 620)
     param(cam, "translate").set(0.0, 0.0, 7.0)
+    light = make("USDLight", 200, 720)
+    choose(light, "lightType", "distant")
+    param(light, "rotate").set(*LIGHT_ROTATE)
     sdf_merge = make("USDMerge", 0, 820)
     require(sdf_merge.connectInput(0, sdf_usd), "connect the SDF chain's GeoToUSD into its merge")
     require(sdf_merge.connectInput(1, cam), "connect the camera into the SDF merge")
+    require(sdf_merge.connectInput(2, light), "connect the light into the SDF merge")
     volume_merge = make("USDMerge", 400, 720)
     require(volume_merge.connectInput(0, volume_usd), "connect the wrangled volume's GeoToUSD into its merge")
     require(volume_merge.connectInput(1, cam), "connect the camera into the volume merge")
@@ -193,6 +208,18 @@ try:
 
     def differs(a, b):
         return sum(abs(p - q) for p, q in zip(a, b)) > COLOUR_DIFFERENCE
+
+    def black_share(image):
+        w, h = image.width(), image.height()
+        black = sum(1 for y in range(0, h, 2) for x in range(0, w, 2) if sum(rgb(image, x, y)) < BLACK_LEVEL)
+        return black / float(((w + 1) // 2) * ((h + 1) // 2))
+
+    def middle_range(image):
+        """The darkest and brightest pixels in the square of a quarter of the height around the centre."""
+        cx, cy, half = image.width() // 2, image.height() // 2, image.height() // 8
+        sums = [(sum(rgb(image, x, y)), rgb(image, x, y))
+                for y in range(cy - half, cy + half + 1, 2) for x in range(cx - half, cx + half + 1, 2)]
+        return min(sums)[1], max(sums)[1]
 
     def message(node):
         return str(node.getPersistentMessage() or "")
@@ -254,7 +281,10 @@ try:
         check(len(points) > 0, "the converted mesh has points (%d)" % len(points))
         check(x_extent(points) > 2 * SPHERE_RADIUS + 0.5 * SPHERE_SHIFT_X,
               "the union is wider along X than one sphere (%.3f)" % x_extent(points))
-        save(v, "m419-sdf-chain")
+        shaded = save(v, "m419-sdf-chain")
+        share = black_share(shaded)
+        report("NOTE SDF chain view black share %.4f" % share)
+        check(share < MAX_BLACK_SHARE, "the light shades the converted mesh: %.2f%% of the view is black" % (100 * share))
 
         section("VolumeWrangle")
         ok = yield ("until", lambda: voxels_reported(fog) > 0, POLL_TIMEOUT_S)
@@ -285,6 +315,9 @@ try:
         corner = rgb(image, image.width() // 2 + image.width() // 4, image.height() // 2 + image.height() // 3)
         report("NOTE render centre %r, off the volume %r" % (mid, corner))
         check(differs(mid, corner), "Storm draws the wrangled volume at the centre of the render")
+        darkest, brightest = middle_range(image)
+        report("NOTE render middle darkest %r, brightest %r" % (darkest, brightest))
+        check(differs(darkest, brightest), "the noise shows: the alpha varies across the middle of the volume")
 
     run(steps())
 except Exception:

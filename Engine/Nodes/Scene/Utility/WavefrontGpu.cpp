@@ -955,6 +955,7 @@ struct WavefrontGpu::Implementation {
     // The learned submission work is timed on the host around blocking submissions of Ray mode batches, which
     // overstates a raster pass by far.
     double passNsPerWork[2] = { 0., 0. };
+    bool passTimeFixed = false;
     std::size_t submissions = 0;
     // Since the executor was made: the shading tables uploaded, and the times a new scene found none changed.
     std::size_t shadeTablesUploaded = 0;
@@ -1882,6 +1883,9 @@ WavefrontGpu::Implementation::learnPassNs(DeferredPass& pass,
     const std::uint64_t rasterNs = readRasterTimestamps(pass.rasterTimestamps);
     double& learned = passNsPerWork[pass.raster ? 1 : 0];
 
+    if (passTimeFixed) {
+        return;
+    }
     learned = wavefrontLearnPassNsPerWork(learned, ns, rasterNs, pass.work);
 }
 
@@ -2925,6 +2929,20 @@ void
 WavefrontGpu::alwaysTraceRasterFrames(bool on)
 {
     _imp->alwaysTraceRaster = on;
+}
+
+void
+WavefrontGpu::fixPassTimeForTesting(double nsPerWork)
+{
+    _imp->passNsPerWork[0] = nsPerWork;
+    _imp->passNsPerWork[1] = nsPerWork;
+    _imp->passTimeFixed = nsPerWork > 0.;
+}
+
+double
+WavefrontGpu::passTimeForTesting(bool raster) const
+{
+    return _imp->passNsPerWork[raster ? 1 : 0];
 }
 
 bool

@@ -18,15 +18,16 @@ M611 - USDToGeo Source Controls keeps constant primvars as detail attributes (it
 
 ## Phase 640.1: Promotion control
 
-- [ ] M640.P1.T1 — Add the Promote knob and apply it to unpacked prims
+- [x] M640.P1.T1 — Add the Promote knob and apply it to unpacked prims
   - files: `Engine/Nodes/Geometry/USDToGeo.{h,cpp}` (`initializeKnobs` next to `_primPattern`, primvar read :523-529), `Engine/Geo/GeoUsdConvert.cpp` (:2734-2760 class selection); `Tests/Native/` USDToGeo test (the one M611 extends)
   - approach: a choice knob `promoteConstants` (label "Promote Constants") with Primitive if Different (default), Primitive, Point, Vertex, plus a None/Detail option that keeps today's behaviour. Pass it into the class selection so constant primvars resolve to the chosen class, expanding the value across elements. For "if Different", gather every imported prim's value first, then decide.
   - verify: tests per option on a two-mesh stage with an equal and a differing constant primvar; `ctest -R USDToGeo` green
   - size: M
-- [ ] M640.P1.T2 — Apply the same promotion to point instances
+- [x] M640.P1.T2 — Apply the same promotion to point instances
   - files: `Engine/Nodes/Geometry/USDToGeo.cpp` (`appendPointInstances` :447-:470, caller :1026-1028); the USDToGeo test
   - approach: route the instancer's constant primvars through T1's promotion so Point gives each instance point the value, and Primitive puts it on each packed prim, matching what unpacked prims get.
   - verify: a test where a constant instancer primvar reaches every instance point under Point, and matches the unpacked-prim result under each option
   - size: M
 
 **Verification gate:** full build and ctest green on F42's branch; the M611 review case (constant instancer primvar on instance points) is covered by a test.
+- 2026-12-01 — Implemented (1aed16dd09): `promoteConstants` (Promote Constants) with the reference's four options (Primitive If Different default, Primitive, Point, Vertex) plus Detail for the old behaviour; only constant values promote (the reference promotes detail values, not uniform); promotion also covers constant N, widths and custom attributes; promoted bool constants become groups. Point instances follow the same knob (fixes the PR #406 case).

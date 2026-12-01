@@ -30,6 +30,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -267,7 +268,8 @@ public:
             DeepContribution::appendContributions(view, weight, true, &s.gather);
         }
 
-        const std::size_t count = DeepContribution::mergeCoincident(s.gather, numValues, alphaIndex, s.cut, &s.merged);
+        const std::function<bool()> aborted = [this]() { return checkAborted(); };
+        const std::size_t count = DeepContribution::mergeCoincident(s.gather, numValues, alphaIndex, s.cut, aborted, &s.merged);
 
         return DeepContribution::rebuildSamples(s.merged.data(), count, numValues, alphaIndex, out);
     }
@@ -300,6 +302,10 @@ public:
             out.counts[ix] = count;
             if (count > 0) {
                 ++nonEmpty;
+            }
+            // A pixel that stopped on abort must not leave the rest of the row to gather.
+            if (abortedFlag.load(std::memory_order_relaxed)) {
+                break;
             }
         }
 

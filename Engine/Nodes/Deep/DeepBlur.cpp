@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <list>
 #include <memory>
@@ -110,6 +111,7 @@ struct MergeScratch {
     std::vector<float> gather;
     DeepContribution::Scratch cut;
     std::vector<float> coincident;
+    std::function<bool()> aborted;
 };
 
 bool
@@ -183,7 +185,7 @@ mergeContributions(MergeScratch& s,
 {
     const int stride = kRecValues + p.numValues;
 
-    if (DeepContribution::mergeCoincident(s.gather, p.numValues, p.alphaIndex, s.cut, &s.coincident) == 0) {
+    if (DeepContribution::mergeCoincident(s.gather, p.numValues, p.alphaIndex, s.cut, s.aborted, &s.coincident) == 0) {
         return 0;
     }
 
@@ -361,6 +363,7 @@ public:
 
         const int stride = recordStride();
         MergeScratch scratch;
+        scratch.aborted = [this]() { return checkAborted(); };
         for (int i = 0; i < width; ++i) {
             if (((i & 15) == 0) && checkAborted()) {
                 return;
@@ -375,6 +378,9 @@ public:
             }
             out.offsets[i] = out.data.size() / stride;
             out.counts[i] = mergeContributions(scratch, xMerge, false, &out.data);
+            if (abortedFlag.load(std::memory_order_relaxed)) {
+                return;
+            }
         }
     }
 
@@ -399,6 +405,7 @@ public:
         const int numValues = merge.numValues;
         const int alphaIndex = merge.alphaIndex;
         MergeScratch scratch;
+        scratch.aborted = [this]() { return checkAborted(); };
         std::vector<float> merged;
         int nonEmpty = 0;
         for (int x = 0; x < width; ++x) {
@@ -419,6 +426,9 @@ public:
             }
             merged.clear();
             const U32 count = mergeContributions(scratch, merge, true, &merged);
+            if (abortedFlag.load(std::memory_order_relaxed)) {
+                break;
+            }
 
             out.offsets[x] = out.data.size() / outStride;
             if (!alphaCorrection) {

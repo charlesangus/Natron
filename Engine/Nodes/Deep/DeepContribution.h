@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -174,12 +175,15 @@ struct OutputRow {
  * Turns the n records in gather (kRecValues + numValues floats each) into merged, replacing its
  * contents, and returns how many records it holds: volumetric records are cut at every depth where
  * another record starts or ends, records with the same depth range are summed, and records
- * contributing nothing are dropped. The result is sorted front to back.
+ * contributing nothing are dropped. The result is sorted front to back. Overlapping volumetric
+ * records make the cutting quadratic, so aborted is polled during it; once it returns true the
+ * merge stops, leaving merged empty, and 0 is returned.
  **/
 std::size_t mergeCoincident(const std::vector<float>& gather,
                             int numValues,
                             int alphaIndex,
                             Scratch& s,
+                            const std::function<bool()>& aborted,
                             std::vector<float>* merged);
 } // namespace DeepContribution
 

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 
 #include "Engine/DeepImage.h"
@@ -95,6 +96,7 @@ mergeCoincident(const std::vector<float>& gather,
                 int numValues,
                 int alphaIndex,
                 Scratch& s,
+                const std::function<bool()>& aborted,
                 std::vector<float>* merged)
 {
     const int stride = kRecValues + numValues;
@@ -133,8 +135,22 @@ mergeCoincident(const std::vector<float>& gather,
     std::size_t nextPoint = 0;
     std::size_t nextVolume = 0;
     const std::size_t numBoundaries = s.boundaries.size();
+    // Counting the volumes each boundary visits bounds the time between polls whatever the
+    // overlap, while one poll per this many piece computations costs nothing measurable.
+    const std::size_t kAbortCheckWork = 1 << 16;
+    std::size_t work = 0;
     for (std::size_t k = 0; k < numBoundaries; ++k) {
         const float b = s.boundaries[k];
+
+        work += s.active.size() + 1;
+        if (work >= kAbortCheckWork) {
+            work = 0;
+            if (aborted && aborted()) {
+                merged->clear();
+
+                return 0;
+            }
+        }
 
         if ((nextPoint < s.points.size()) && (src[((std::size_t)s.points[nextPoint] * stride) + kRecZ] == b)) {
             const std::size_t at = merged->size();

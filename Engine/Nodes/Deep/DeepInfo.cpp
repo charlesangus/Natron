@@ -277,9 +277,11 @@ DeepInfo::refreshStatsDisplay(double time)
     {
         const StatsKey key(getHash(), time);
         std::lock_guard<std::mutex> lock(_statsMutex);
-        const std::map<StatsKey, Recorded>::const_iterator found = _recorded.find(key);
+        const std::map<StatsKey, Recorded>::iterator found = _recorded.find(key);
         if (found != _recorded.end()) {
             stats = found->second.stats;
+            // A cache hit does not re-run renderDeep, so eviction must spare what is still shown.
+            found->second.sequence = ++_recordSequence;
         }
     }
 
@@ -337,7 +339,12 @@ DeepInfo::renderDeep(const DeepRenderActionArgs& args)
         return eStatusFailed;
     }
 
-    recordStats(getContextFreeRenderHash(), args.time, args.mipmapLevel, (int)args.view, computeStats(*input));
+    // The display looks stats up by the plain graph's hash, which a render under a non-empty
+    // context would otherwise overwrite with another image's numbers.
+    const U64 contextFreeHash = getContextFreeRenderHash();
+    if (getRenderHash() == contextFreeHash) {
+        recordStats(contextFreeHash, args.time, args.mipmapLevel, (int)args.view, computeStats(*input));
+    }
 
     clearPersistentMessage(false);
 

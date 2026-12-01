@@ -55,3 +55,10 @@ New milestone in F2 - Native Shader Networks, E9: "Shader Parameter Node". A typ
 - from: bosley-executor (M634 - VDB Grids In Geometry Cache review)
 
 The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-detail references (`kGeoPackedDetailAttr`) are still unchecked. They predate M634. A corrupt file with an out-of-range or wrong-typed packed-detail index can load into a detail that later fails or misbehaves. Validate them on read the way `checkGridRefs` does: missing, wrong type, or out of range raises GeoFileError naming the record. Add corruption tests. Small; any geometry-format milestone.
+
+### 2026-12-01T06:00:00Z — change-request — Viewer renders after the UI context is gone; scheduler start window
+- refs: M514
+- from: bosley-executor (found fixing SchedulerAbortLatency on M514)
+
+1. `ViewerInstance.cpp` has about 25 unguarded `_imp->uiContext->` uses that assume the UI context outlives renders. A render still preparing a frame when the context is cleared, for example at teardown, dereferences null and segfaults. Guard these, or stop renders before the context goes.
+2. `GenericSchedulerThread::run()` has a small window between taking a queued task and marking itself active. A stop arriving in that window sees "not working" and is missed. Mark the thread active under `enqueuedTasksMutex`. M514 fixed the larger race, where a restart queued during an abort survived a stop.

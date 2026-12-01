@@ -156,3 +156,4 @@
 - 2026-11-26 — native-geometry-scene-index: Storm draws native geometry from a Hydra scene index built from GeoUsdConvert; viewer only; Cycles/MoonRay viewers and export stay staged; no own drawer → DECISIONS/2026-11-26-native-geometry-scene-index.md
 - 2026-11-27 — loop-toolbar-icon: the Loop toolbar group uses natron/loop.svg (F18), not lucide/repeat.svg (M519); the second of F18/F36 to merge keeps loop.svg → DECISIONS/2026-11-27-loop-toolbar-icon.md
 - 2026-11-30 — photo-library-design: catalog-first SQLite library, explicit sidecar-only XMP via exiv2, versioned take projects, dockable panel, Render Output node → DECISIONS/2026-11-30-photo-library-design.md
+- 2026-12-01 — f21-members-merge-past-known-render-flakes: F21 members merge past the known intermittent Hydra render crashes when their own gate is green → DECISIONS/2026-12-01-f21-members-merge-past-known-render-flakes.md

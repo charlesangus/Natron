@@ -1,0 +1,3 @@
+# F21 members merge past known intermittent render-test crashes
+
+2026-12-01 (user). A member of F21 - Geometry Operators may merge into `feature/f21-geometry-operators` when its own gate (full ctest + GUI) is green and its PR CI fails only on the known intermittent Hydra render crashes — `ProgressiveRenderTest` / `CyclesLightLevels` (segfault in `UsdImagingGLEngine::_CreateSceneIndexChainAndRenderer` while building a Cycles engine, appeared after main's M650 - Delegate Preview Surface Refraction moved `NATRON_CYCLES_COMMIT`) and `USDRenderStormTest` (segfault at start) — each of which passed on ctest's serial re-run. The run id and failing tests are recorded on the PR. The F21 PR into main still needs fully green CI. The crash is filed to the inbox for its own fix.

@@ -21,12 +21,12 @@ Code (on the F11 - Texture Painting branch since M313 merged into it):
 
 ## Phase 676.1: Binding and shared helpers
 
-- [ ] M676.P1.T1 — Beat an ancestor strongerThanDescendants binding on baked meshes
+- [x] M676.P1.T1 — Beat an ancestor strongerThanDescendants binding on baked meshes
   - files: Engine/Nodes/Scene/USDWrite.cpp, Tests/Scene/USDWrite_Test.cpp
   - approach: In USDWrite's bake rebinding (~1470-1500), after the collection exclusions, for each shown purpose walk the mesh's ancestors for a direct binding of the original material with strength `strongerThanDescendants`. Where one exists, a direct binding on the mesh can't beat it, so author on that ancestor (in the output layer) a collection binding, `strongerThanDescendants`, whose collection includes exactly the baked meshes under it, bound to the baked material; group all such meshes under one ancestor into one collection with a stable binding name. Collection bindings beat direct ones at the same prim, so the ancestor's binding still applies to its other meshes. Meshes without such an ancestor keep the current direct `fallbackStrength` binding.
   - verify: gtest in USDWrite_Test.cpp: an Xform bound strongerThanDescendants to material A over two meshes, one baked; on the composed output ComputeBoundMaterial gives the baked material for the baked mesh and A for the other.
   - size: M
-- [ ] M676.P1.T2 — Share the bake abort adapter and threadCount()
+- [x] M676.P1.T2 — Share the bake abort adapter and threadCount()
   - files: Engine/Nodes/Scene/BakeCommon.h (new), Engine/Nodes/Scene/USDWrite.cpp, USDBakeTextures.cpp, MaterialBake.cpp, MaterialBakeMaps.cpp, SceneRaster.cpp, Engine/CMakeLists.txt if headers are listed
   - approach: Move the abort-to-`cancelled` adapter (USDWrite ~2364, USDBakeTextures ~507) and `threadCount()` / `perpendicular()` into one header, and make every copy use it. No behaviour change.
   - verify: USDWrite_Test, MaterialBake_Test and USDBakeTextures_Test pass unchanged; grep finds no remaining local copies.

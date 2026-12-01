@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -71,7 +72,7 @@ protected:
         getApp()->getProject()->reset(false, true);
         _builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
         _graph = builderGraph(_builder);
-        _output = create(PLUGINID_NATRON_SHADEROUTPUT);
+        _output = builderOutput(_builder);
         KnobStringBase* primPath = _builder ? dynamic_cast<KnobStringBase*>(_builder->getKnobByName(kSceneParamPrimPath).get()) : nullptr;
         if (primPath) {
             primPath->setValue(std::string("/Wood"));
@@ -249,4 +250,56 @@ TEST_F(USDMaterialBuilderTest, WithNoTerminalWiredTheMaterialHasNoOutputsAndTheN
     EXPECT_TRUE(material.GetOutputs().empty());
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood/cycles")).IsValid());
     EXPECT_FALSE(warning().empty());
+}
+
+TEST_F(USDMaterialBuilderTest, PromotedParametersAuthorOneInterfaceInputTheShadersConnectTo)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr dwa = create(kDwaBaseMaterial);
+    ASSERT_TRUE(_output && bsdf && dwa);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
+    KnobDoublePtr bsdfRoughness = attributeKnob<KnobDouble>(bsdf, "roughness");
+    KnobDoublePtr dwaRoughness = attributeKnob<KnobDouble>(dwa, "roughness");
+    ASSERT_TRUE(bsdfRoughness && dwaRoughness);
+
+    KnobIPtr promoted = bsdfRoughness->createDuplicateOnHolder(_builder->getEffectInstance().get(), KnobPagePtr(), KnobGroupPtr(), -1, true, "surfaceRoughness",
+                                                               bsdfRoughness->getLabel(), bsdfRoughness->getHintToolTip(), true, true);
+    ASSERT_TRUE(bool(promoted));
+    ASSERT_EQ(promoted, bsdfRoughness->getAliasMaster());
+    ASSERT_TRUE(dwaRoughness->setKnobAsAliasOfThis(promoted, true));
+    KnobDoublePtr surfaceRoughness = std::dynamic_pointer_cast<KnobDouble>(promoted);
+    ASSERT_TRUE(surfaceRoughness != nullptr);
+    surfaceRoughness->setValueAtTime(1., 0.2, ViewSpec::all(), 0);
+    surfaceRoughness->setValueAtTime(10., 0.6, ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    const PXR_NS::UsdShadeInput interfaceInput = material.GetInput(PXR_NS::TfToken("surfaceRoughness"));
+    ASSERT_TRUE(interfaceInput.GetAttr().IsValid());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Float, interfaceInput.GetTypeName());
+    std::vector<double> times;
+    ASSERT_TRUE(interfaceInput.GetAttr().GetTimeSamples(&times));
+    EXPECT_FALSE(times.empty());
+    float first = 0.f;
+    float last = 0.f;
+    ASSERT_TRUE(interfaceInput.Get(&first, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(interfaceInput.Get(&last, PXR_NS::UsdTimeCode(10.)));
+    EXPECT_FLOAT_EQ(0.2f, first);
+    EXPECT_FLOAT_EQ(0.6f, last);
+
+    for (const std::pair<std::string, NodePtr>& shader : { std::make_pair(std::string("cycles"), bsdf), std::make_pair(std::string("moonray"), dwa) }) {
+        const PXR_NS::UsdShadeInput roughness = shaderAt(stage, shader.first, shader.second).GetInput(PXR_NS::TfToken("roughness"));
+        PXR_NS::UsdShadeConnectableAPI source;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(roughness.GetConnectedSource(&source, &sourceName, &sourceType)) << shader.first;
+        EXPECT_EQ(material.GetPrim(), source.GetPrim()) << shader.first;
+        EXPECT_EQ(PXR_NS::TfToken("surfaceRoughness"), sourceName) << shader.first;
+        EXPECT_EQ(PXR_NS::UsdShadeAttributeType::Input, sourceType) << shader.first;
+        EXPECT_FALSE(roughness.GetAttr().HasAuthoredValue()) << shader.first;
+    }
+    EXPECT_TRUE(warning().empty()) << warning();
 }

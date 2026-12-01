@@ -1874,7 +1874,8 @@ GuiApplicationManagerPrivate::hideCompositingNodes(QMenu* popup)
             stays = hideCompositingNodes(submenu);
         } else {
             const QString pluginID = action->property(kNodesMenuPropPluginID).toString();
-            stays = (pluginID == QString::fromUtf8(PLUGINID_NATRON_DOT)) || (pluginID == QString::fromUtf8(PLUGINID_NATRON_BACKDROP));
+            stays = (pluginID == QString::fromUtf8(PLUGINID_NATRON_DOT)) || (pluginID == QString::fromUtf8(PLUGINID_NATRON_BACKDROP))
+                || (pluginID == QString::fromUtf8(PLUGINID_NATRON_INPUT));
         }
         if (stays) {
             anyStays = true;

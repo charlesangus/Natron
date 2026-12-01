@@ -1808,6 +1808,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             onGroupCreationFinished(node, serialization, autoConnect);
 
             ///Now that the group is created and all nodes loaded, autoconnect the group like other nodes.
+        } else if (createInitialNodes && createGui && !_imp->_creatingGroup) {
+            NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
+            if (builder) {
+                builder->populateNewGraph();
+            }
         }
     }
 

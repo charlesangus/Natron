@@ -547,6 +547,50 @@ setIdentity(const std::string& renderer,
     }
 }
 
+NetworkAttribute*
+findLayoutAttribute(NetworkNodeLayout* layout,
+                    const std::string& name)
+{
+    for (NetworkAttribute& attribute : layout->attributes) {
+        if (attribute.name == name) {
+            return &attribute;
+        }
+    }
+
+    return nullptr;
+}
+
+// The layout table's image file attributes: each becomes a port an image feeds, never shown by
+// default, and keeps its knob for a file path.
+bool
+readImageInputs(const QJsonObject& imageInputs,
+                NetworkNodeLayout* layout,
+                std::string* error)
+{
+    for (QJsonObject::const_iterator it = imageInputs.constBegin(); it != imageInputs.constEnd(); ++it) {
+        NetworkAttribute* attribute = findLayoutAttribute(layout, toStd(it.key()));
+        if (!attribute) {
+            *error = "the image input " + toStd(it.key()) + " is not an attribute";
+
+            return false;
+        }
+        attribute->image = true;
+        attribute->linkable = true;
+        attribute->port.varying = false;
+        const QJsonObject settings = it.value().toObject();
+        for (QJsonObject::const_iterator setting = settings.constBegin(); setting != settings.constEnd(); ++setting) {
+            if (!findLayoutAttribute(layout, toStd(setting.key()))) {
+                *error = "the image input " + attribute->name + " sets " + toStd(setting.key()) + ", which is not an attribute";
+
+                return false;
+            }
+            attribute->imageSettings.push_back(std::make_pair(toStd(setting.key()), toStd(setting.value())));
+        }
+    }
+
+    return true;
+}
+
 bool
 buildLayout(const std::string& renderer,
             const QJsonObject& node,
@@ -616,6 +660,11 @@ buildLayout(const std::string& renderer,
     if (!cycles) {
         rampCurves(node.value(QLatin1String("attributes")).toArray(), layout);
     }
+    if (!readImageInputs(nodeLayout.value(QLatin1String("image_inputs")).toObject(), layout, error)) {
+        *error = layout->pluginId + ": " + *error;
+
+        return false;
+    }
     groupOrder.push_back(fallbackPage);
     for (const std::string& page : groupOrder) {
         if (knobPages.count(page) && (std::find(layout->pages.begin(), layout->pages.end(), page) == layout->pages.end())) {
@@ -641,7 +690,7 @@ buildLayout(const std::string& renderer,
     // An empty list is a node whose only default ports are its port-only attributes.
     if (!nodeLayout.contains(QLatin1String("key_ports"))) {
         for (const NetworkAttribute& attribute : layout->attributes) {
-            if (attribute.linkable) {
+            if (attribute.linkable && !attribute.image) {
                 layout->defaultPorts.push_back(attribute.name);
             }
         }

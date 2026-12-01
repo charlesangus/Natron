@@ -82,6 +82,25 @@
     },
     "UsdPrimvarReader_vector": {
       "search_aliases": ["vector", "xyz"]
+    },
+    "ImageMap": {
+      "image_inputs": {
+        "texture": {
+          "gamma": "off"
+        }
+      }
+    },
+    "ImageNormalMap": {
+      "image_inputs": {
+        "tangent_space_normal_texture": {}
+      }
+    },
+    "UsdUVTexture": {
+      "image_inputs": {
+        "file": {
+          "sourceColorSpace": "raw"
+        }
+      }
     }
   }
 }

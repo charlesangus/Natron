@@ -42,6 +42,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LibraryBinary.h"
@@ -70,8 +71,9 @@ struct LayoutRegistry {
 NodePtr
 throughDots(NodePtr node)
 {
+    // Not getInput(): it would follow an Input of the builder out to what feeds the builder.
     while (node && (node->getPluginID() == PLUGINID_NATRON_DOT)) {
-        node = node->getInput(0);
+        node = node->getRealInput(0);
     }
 
     return node;
@@ -587,7 +589,13 @@ NetworkNode::isInputMask(int /*inputNb*/) const
 DataKindEnum
 NetworkNode::getInputDataKind(int inputNb) const
 {
-    return ((inputNb >= 0) && (inputNb < getNInputs())) ? eDataKindNetwork : eDataKindImage;
+    if ((inputNb < 0) || (inputNb >= getNInputs())) {
+        return eDataKindImage;
+    }
+    const std::optional<PortDescriptor> port = getInputPortDescriptor(inputNb);
+    const NetworkAttribute* attribute = port ? findAttribute(port->attribute) : nullptr;
+
+    return (attribute && attribute->image) ? eDataKindImage : eDataKindNetwork;
 }
 
 std::optional<PortDescriptor>
@@ -995,6 +1003,8 @@ NetworkNode::checkConnection(const NetworkNode& upstream,
         check = eConnectionNoSuchOutput;
     } else if (!attribute || (std::find(ports.begin(), ports.end(), inputLabel) == ports.end())) {
         check = eConnectionNoSuchInput;
+    } else if (attribute->image) {
+        check = eConnectionImageOnly;
     } else {
         const std::vector<std::string>& inputTargets = attribute->targets.empty() ? downstream.layout().targets : attribute->targets;
         if (!portTargetsShared(upstream.layout().targets, inputTargets)) {
@@ -1020,8 +1030,16 @@ NetworkNode::checkInputConnection(const NodePtr& upstream,
     const NetworkNode* from = source ? dynamic_cast<const NetworkNode*>(source->getEffectInstance().get()) : nullptr;
     const NetworkNode* to = dynamic_cast<const NetworkNode*>(downstream.getEffectInstance().get());
 
-    if (!from || !to) {
+    if (!to) {
         return eConnectionOk;
+    }
+    if (!from) {
+        const ConnectionCheckEnum check = source ? to->checkGroupInputConnection(*source, inputNb) : eConnectionOk;
+        if (reason) {
+            *reason = connectionCheckReason(check);
+        }
+
+        return check;
     }
     const std::vector<std::string> ports = to->getPorts();
     if ((inputNb < 0) || (inputNb >= (int)ports.size())) {
@@ -1066,6 +1084,16 @@ NetworkNode::canConnectPort(int inputNb,
     const NetworkNode* from = source ? dynamic_cast<const NetworkNode*>(source->getEffectInstance().get()) : nullptr;
     if (from && (checkConnection(*from, outputName, *this, ports[inputNb], reason) != eConnectionOk)) {
         return false;
+    }
+    if (!from && source) {
+        const ConnectionCheckEnum check = checkGroupInputConnection(*source, inputNb);
+        if (check != eConnectionOk) {
+            if (reason) {
+                *reason = connectionCheckReason(check);
+            }
+
+            return false;
+        }
     }
     if (!node->checkIfConnectingInputIsOk(upstream.get())) {
         if (reason) {
@@ -1125,6 +1153,19 @@ NetworkNode::connectPort(int inputNb,
     return true;
 }
 
+NetworkNode::ConnectionCheckEnum
+NetworkNode::checkGroupInputConnection(const Node& source,
+                                       int inputNb) const
+{
+    if (source.getPluginID() != PLUGINID_NATRON_INPUT) {
+        return eConnectionOk;
+    }
+    const std::optional<PortDescriptor> port = getInputPortDescriptor(inputNb);
+    const NetworkAttribute* attribute = port ? findAttribute(port->attribute) : nullptr;
+
+    return (attribute && attribute->image) ? eConnectionOk : eConnectionNotAnImage;
+}
+
 std::string
 NetworkNode::connectionCheckReason(ConnectionCheckEnum check)
 {
@@ -1139,6 +1180,10 @@ NetworkNode::connectionCheckReason(ConnectionCheckEnum check)
         return tr("the input is not a port").toStdString();
     case eConnectionTypeMismatch:
         return tr("the output's type does not convert to the port's").toStdString();
+    case eConnectionImageOnly:
+        return tr("the port takes an image, through an Input of the builder").toStdString();
+    case eConnectionNotAnImage:
+        return tr("an Input of the builder carries an image, which only an image file port takes").toStdString();
     }
 
     return std::string();

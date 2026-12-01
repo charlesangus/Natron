@@ -38,7 +38,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief A group whose sub-graph is a network: the nodes inside are network nodes wired by their
  * ports, and the builder turns them into one result for its targets. Users dive into it like any
- * group; it starts empty.
+ * group. One a user creates starts with populateNewGraph(); one loaded from a project holds what was saved.
  **/
 class NetworkBuilder
     : public NodeGroup {
@@ -66,8 +66,8 @@ public:
     /**
      * @brief Whether a node of pluginId may live in this builder's graph: any network node type
      * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
-     * this builder's targets, plus Dots, Backdrops and the placeholder of a missing plug-in.
-     * Compositing nodes do not.
+     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in and
+     * Inputs, which bring images in for image file ports. Compositing nodes do not.
      **/
     bool acceptsPlugin(const std::string& pluginId) const;
 
@@ -97,6 +97,12 @@ public:
      **/
     static void registerBuilderPlugin(const std::string& pluginId,
                                       const std::vector<std::string>& targets);
+
+    /**
+     * @brief Creates the nodes a builder the user creates starts with; never called for one loaded
+     * from a project. Nothing by default.
+     **/
+    virtual void populateNewGraph() { }
 
     virtual bool isSubGraphUserVisible() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {

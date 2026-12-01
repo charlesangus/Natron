@@ -85,8 +85,17 @@ public:
         return eDataKindScene;
     }
 
+    // Each input brings in an image an image file port of a shader reads.
+    virtual DataKindEnum getInputDataKind(int /*inputNb*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return eDataKindImage;
+    }
+
     // How many layers the node has authored.
     U64 getSceneLayerAuthorCount() const WARN_UNUSED_RETURN;
+
+    // A new builder holds its Output node, with no shader yet.
+    virtual void populateNewGraph() OVERRIDE FINAL;
 
 protected:
     virtual StatusEnum getPreferredMetadataAt(double time,

@@ -69,7 +69,7 @@ protected:
         getApp()->getProject()->reset(false, true);
         _builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
         _graph = builderGraph(_builder);
-        _output = createShaderNode(getApp(), PLUGINID_NATRON_SHADEROUTPUT, _graph);
+        _output = builderOutput(_builder);
         _bsdf = createShaderNode(getApp(), kPrincipledBsdf, _graph);
         _connected = _output && _bsdf && connectShaderPort(_bsdf, _output, "cycles_surface");
         NetworkNode* bsdf = shaderEffect(_bsdf);

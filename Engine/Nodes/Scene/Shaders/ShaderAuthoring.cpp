@@ -26,7 +26,9 @@
 #include "ShaderAuthoring.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -34,9 +36,12 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 
 NATRON_NAMESPACE_ENTER
@@ -51,6 +56,56 @@ skipDots(NodePtr node)
     }
 
     return node;
+}
+
+// What feeds input inputNb of node past any Dots, without following an Input of the builder out.
+NodePtr
+realSource(const NodePtr& node,
+           int inputNb)
+{
+    NodePtr source = node ? node->getRealInput(inputNb) : NodePtr();
+
+    while (source && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
+        source = source->getRealInput(0);
+    }
+
+    return source;
+}
+
+const NetworkAttribute*
+findAttribute(const NetworkNode& network,
+              const std::string& name)
+{
+    for (const NetworkAttribute& attribute : network.layout().attributes) {
+        if (attribute.name == name) {
+            return &attribute;
+        }
+    }
+
+    return nullptr;
+}
+
+// The value of an image setting: text names a choice, or is a string or a number.
+PXR_NS::VtValue
+settingValue(const NetworkAttribute& attribute,
+             const std::string& text)
+{
+    switch (attribute.knob) {
+    case NetworkKnobKind::Choice:
+        return PXR_NS::VtValue(PXR_NS::TfToken(text));
+    case NetworkKnobKind::String:
+        return PXR_NS::VtValue(text);
+    case NetworkKnobKind::Int:
+        return PXR_NS::VtValue(std::atoi(text.c_str()));
+    case NetworkKnobKind::Bool:
+        return PXR_NS::VtValue(text == "true");
+    case NetworkKnobKind::Double:
+        return (attribute.dimensions == 1) ? PXR_NS::VtValue((float)std::atof(text.c_str())) : PXR_NS::VtValue();
+    default:
+        break;
+    }
+
+    return PXR_NS::VtValue();
 }
 
 // The input of node a port named port is, -1 for no such port.
@@ -139,12 +194,18 @@ matrixValue(const KnobDoublePtr& knob,
 class NetworkAuthor {
 public:
     NetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
+                  const PXR_NS::UsdShadeMaterial& material,
                   const PXR_NS::SdfPath& materialPath,
                   const SceneLayerEdit* edit,
+                  const KnobHolder* builder,
+                  const ShaderAuthoring::InputTextures& textures,
                   std::vector<std::string>* warnings)
         : _stage(stage)
+        , _material(material)
         , _materialPath(materialPath)
         , _edit(edit)
+        , _builder(builder)
+        , _textures(textures)
         , _warnings(warnings)
     {
     }
@@ -240,7 +301,29 @@ private:
         }
         _shaders[key] = *shader;
 
+        // The attributes an image read sets, which their knobs then leave alone.
+        std::set<std::string> settled;
         for (const NetworkAttribute& attribute : network.layout().attributes) {
+            if (attribute.image && imageTexture(node, network, attribute, NULL)) {
+                for (const std::pair<std::string, std::string>& setting : attribute.imageSettings) {
+                    settled.insert(setting.first);
+                }
+            }
+        }
+        for (const NetworkAttribute& attribute : network.layout().attributes) {
+            if (settled.count(attribute.name)) {
+                continue;
+            }
+            if (attribute.image) {
+                bool authored = false;
+                if (!authorImage(node, network, attribute, name, *shader, &authored, errorMessage)) {
+                    return false;
+                }
+                if (!authored && !authorKnob(network, attribute, name, *shader, errorMessage)) {
+                    return false;
+                }
+                continue;
+            }
             const int input = portInput(network, attribute.name);
             const NodePtr upstream = (input >= 0) ? node->getInput(input) : NodePtr();
             if (upstream) {
@@ -265,13 +348,151 @@ private:
                     continue;
                 }
             }
-            if (!authorKnob(network, attribute, name, *shader, errorMessage)) {
+            bool promoted = false;
+            if (!authorPromoted(network, attribute, name, *shader, &promoted, errorMessage)) {
+                return false;
+            }
+            if (!promoted && !authorKnob(network, attribute, name, *shader, errorMessage)) {
                 return false;
             }
         }
 
         return true;
     } // authorShader
+
+    /**
+     * @brief The live texture of the Input feeding image attribute of node, null when no Input
+     * feeds it or nothing feeds the builder there. With warnings, says why the knob's file is
+     * authored instead.
+     **/
+    const LiveTextureSource* imageTexture(const NodePtr& node,
+                                          const NetworkNode& network,
+                                          const NetworkAttribute& attribute,
+                                          const std::string* warnFor)
+    {
+        const NodePtr source = realSource(node, portInput(network, attribute.name));
+        if (!source) {
+            return NULL;
+        }
+        if (source->getPluginID() != PLUGINID_NATRON_INPUT) {
+            if (warnFor) {
+                warn("The node " + source->getScriptName_mt_safe() + " feeding the image input " + attribute.name + " of " + *warnFor
+                     + " is not an Input of the builder: the input's file is authored instead.");
+            }
+
+            return NULL;
+        }
+        const ShaderAuthoring::InputTextures::const_iterator found = _textures.find(source.get());
+        if ((found == _textures.end()) || found->second.nodeName.empty()) {
+            if (warnFor) {
+                warn("Nothing feeds the builder at its input " + source->getLabel_mt_safe() + ", which feeds the image input " + attribute.name + " of "
+                     + *warnFor + ": the input's file is authored instead.");
+            }
+
+            return NULL;
+        }
+
+        return &found->second;
+    }
+
+    bool authorImage(const NodePtr& node,
+                     const NetworkNode& network,
+                     const NetworkAttribute& attribute,
+                     const std::string& nodeName,
+                     PXR_NS::UsdShadeShader shader,
+                     bool* authored,
+                     std::string* errorMessage)
+    {
+        *authored = false;
+        const LiveTextureSource* texture = imageTexture(node, network, attribute, &nodeName);
+        if (!texture) {
+            return true;
+        }
+        *authored = true;
+        if (!checkName(attribute, nodeName) || !_stage || !_edit) {
+            return true;
+        }
+        const NodePtr source = realSource(node, portInput(network, attribute.name));
+        std::map<const Node*, LiveTextureSource>::iterator recorded = _recorded.find(source.get());
+        if (recorded == _recorded.end()) {
+            recorded = _recorded.insert(std::make_pair(source.get(), SceneNodeAuthoring::recordLiveTexture(*_edit, *texture))).first;
+        }
+        const LiveTextureSource& live = recorded->second;
+        const PXR_NS::UsdShadeInput file = shader.CreateInput(PXR_NS::TfToken(attribute.name), PXR_NS::SdfValueTypeNames->Asset);
+        if (!file || !author(file.GetAttr(), live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); })) {
+            *errorMessage = "Could not author the image input " + attribute.name + " of " + nodeName;
+
+            return false;
+        }
+        for (const std::pair<std::string, std::string>& setting : attribute.imageSettings) {
+            const NetworkAttribute* settingAttribute = findAttribute(network, setting.first);
+            const PXR_NS::SdfValueTypeName type = settingAttribute ? ShaderAuthoring::inputValueType(*settingAttribute) : PXR_NS::SdfValueTypeName();
+            const PXR_NS::VtValue value = settingAttribute ? settingValue(*settingAttribute, setting.second) : PXR_NS::VtValue();
+            if (!type || value.IsEmpty() || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(setting.first)) {
+                continue;
+            }
+            const PXR_NS::UsdShadeInput input = shader.CreateInput(PXR_NS::TfToken(setting.first), type);
+            if (!input || !input.Set(value)) {
+                *errorMessage = "Could not author the input " + setting.first + " of " + nodeName;
+
+                return false;
+            }
+        }
+
+        return true;
+    } // authorImage
+
+    bool authorPromoted(const NetworkNode& network,
+                        const NetworkAttribute& attribute,
+                        const std::string& nodeName,
+                        PXR_NS::UsdShadeShader shader,
+                        bool* promoted,
+                        std::string* errorMessage)
+    {
+        *promoted = false;
+        const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : network.getAttributeKnob(attribute.name);
+        const KnobIPtr parameter = knob ? knob->getAliasMaster() : KnobIPtr();
+        if (!parameter || !_builder || (parameter->getHolder() != _builder)) {
+            return true;
+        }
+        *promoted = true;
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
+        const std::string interfaceName = parameter->getName();
+        if (!type) {
+            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves and ramps are not supported yet.");
+
+            return true;
+        }
+        if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(interfaceName)) {
+            warn("The builder parameter " + interfaceName + " has a name USD cannot hold: the inputs promoted to it are not authored.");
+
+            return true;
+        }
+        if (!checkName(attribute, nodeName) || !_stage) {
+            return true;
+        }
+        std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
+        if (found == _interface.end()) {
+            const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
+            if (!created || !authorValue(attribute, parameter, type, SceneNodeAuthoring::isAnimated(parameter), created.GetAttr())) {
+                *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
+
+                return false;
+            }
+            found = _interface.insert(std::make_pair(interfaceName, created)).first;
+        } else if (found->second.GetTypeName() != type) {
+            warn("The builder parameter " + interfaceName + " feeds inputs of different types; " + attribute.name + " of " + nodeName
+                 + " reads it as " + found->second.GetTypeName().GetAsToken().GetString() + ".");
+        }
+        const PXR_NS::UsdShadeInput input = shader.CreateInput(PXR_NS::TfToken(attribute.name), type);
+        if (!input || !input.ConnectToSource(found->second)) {
+            *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
+
+            return false;
+        }
+
+        return true;
+    } // authorPromoted
 
     bool checkName(const NetworkAttribute& attribute,
                    const std::string& nodeName)
@@ -409,10 +630,17 @@ private:
     } // authorValue
 
     const PXR_NS::UsdStageRefPtr _stage;
+    const PXR_NS::UsdShadeMaterial _material;
     const PXR_NS::SdfPath _materialPath;
     const SceneLayerEdit* const _edit;
+    const KnobHolder* const _builder;
+    const ShaderAuthoring::InputTextures& _textures;
     std::vector<std::string>* const _warnings;
     std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader> _shaders;
+    // The textures recorded in _edit, by the Input bringing each in.
+    std::map<const Node*, LiveTextureSource> _recorded;
+    // The material's interface inputs, by name.
+    std::map<std::string, PXR_NS::UsdShadeInput> _interface;
 };
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -504,6 +732,7 @@ authorShaderNetwork(const NodePtr& result,
                     const PXR_NS::UsdStageRefPtr& stage,
                     const PXR_NS::SdfPath& materialPath,
                     const SceneLayerEdit* edit,
+                    const InputTextures& textures,
                     std::vector<std::string>* warnings,
                     std::string* errorMessage)
 {
@@ -518,7 +747,8 @@ authorShaderNetwork(const NodePtr& result,
         }
     }
     const NetworkNode* output = result ? dynamic_cast<const NetworkNode*>(result->getEffectInstance().get()) : NULL;
-    NetworkAuthor author(stage, materialPath, edit, warnings);
+    const NodeCollectionPtr group = result ? result->getGroup() : NodeCollectionPtr();
+    NetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, warnings);
     bool anyTerminal = false;
     if (output) {
         for (const ShaderTerminal& terminal : shaderOutputTerminals()) {

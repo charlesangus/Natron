@@ -150,8 +150,15 @@ Optional renderer metadata, kept so later milestones need not regenerate:
   label, so that a type name finds it ("float" finds the scalar constant). The menu still shows the
   node's own name.
 
+- `image_inputs` (both renderers, optional): the attributes that name an image file, each with the
+  values other attributes take when an image feeds it (`{"filename": {"colorspace": "raw"}}`). Such
+  an attribute keeps its knob and gains a port, never shown by default, that takes an image through
+  an Input of the builder; the builder then authors a live texture URI into it, and the settings
+  make the renderer read the image's values as they are.
+
 `check_manifest.py` fails when a table names a node or attribute the manifest does not have, puts
-an attribute in two groups, misses a node, or lists key ports that are not linkable, and it reports
+an attribute in two groups, misses a node, lists key ports that are not linkable, or has an image
+input that is already linkable or sets an option the attribute does not have, and it reports
 every Cycles attribute that no group names: those land in an "Other" group.
 
 ## Node docs and the coverage audit

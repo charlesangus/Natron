@@ -184,7 +184,7 @@ struct GuiApplicationManagerPrivate
 
     void clearNodesMenuTarget();
 
-    // Hides the compositing nodes of popup's plug-in owned actions, Dots and Backdrops staying; true if one stays.
+    // Hides the compositing nodes of popup's plug-in owned actions, Dots, Backdrops and Inputs staying; true if one stays.
     bool hideCompositingNodes(QMenu* popup);
 
     void restoreHiddenNodes();

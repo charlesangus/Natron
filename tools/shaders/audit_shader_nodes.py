@@ -216,6 +216,14 @@ def load(renderer, manifest_dir=MANIFEST_DIR):
         manifest = json.load(f)
     with open(os.path.join(manifest_dir, renderer + "_layout.json"), encoding="utf-8") as f:
         layout = json.load(f).get("nodes", {})
+    # An image file attribute is a port an image feeds, as readImageInputs() in ShaderManifest.cpp
+    # makes it.
+    for node in manifest["nodes"]:
+        images = layout.get(node["id"], {}).get("image_inputs", {})
+        for attribute in node["attributes"]:
+            if attribute["name"] in images:
+                attribute["linkable"] = True
+                attribute["image"] = True
     return manifest, layout
 
 
@@ -233,6 +241,7 @@ def expected_attribute(renderer, attribute, ramps=None):
         "type": kind_type,
         "linkable": bool(attribute.get("linkable")),
         "port_only": bool(attribute.get("port_only")),
+        "image": bool(attribute.get("image")),
         "error": None,
     }
     structure = attribute.get("structure") or {}
@@ -283,7 +292,7 @@ def default_ports(node, node_layout):
     """The ports a new node starts with, as buildLayout() in ShaderManifest.cpp."""
     key_ports = node_layout.get("key_ports") or []
     if not key_ports:
-        return [a["name"] for a in node["attributes"] if a.get("linkable")]
+        return [a["name"] for a in node["attributes"] if a.get("linkable") and not a.get("image")]
     return list(key_ports) + [a["name"] for a in node["attributes"] if a.get("port_only")]
 
 
@@ -438,6 +447,8 @@ def _role_cell(expected, starts_as_port):
         return "port only"
     if not expected["linkable"]:
         return "knob only"
+    if expected["image"]:
+        return "can take an image"
     return "port" if starts_as_port else "can be a port"
 
 

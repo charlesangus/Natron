@@ -30,17 +30,29 @@
 #include <string>
 #include <vector>
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+const char* const kLiveTextureLayer = "rgba";
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 USDMaterialBuilder::USDMaterialBuilder(const NodePtr& node)
     : NetworkBuilder(node, builderTargets())
@@ -83,6 +95,21 @@ USDMaterialBuilder::onScriptNameChanged(const std::string& /*fullyQualifiedName*
     followSceneNodeRename(_primPath.lock(), getSceneNodeDefaultPrimPath(this, "Material"));
 }
 
+void
+USDMaterialBuilder::populateNewGraph()
+{
+    const NodeGroupPtr graph = std::dynamic_pointer_cast<NodeGroup>(shared_from_this());
+    if (!graph || getResultNode()) {
+        return;
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_SHADEROUTPUT, graph);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+    ignore_result(getApp()->createNode(args));
+}
+
 U64
 USDMaterialBuilder::getSceneLayerAuthorCount() const
 {
@@ -95,6 +122,11 @@ USDMaterialBuilder::getPreferredMetadataAt(double /*time*/,
                                            NodeMetadata& metadata)
 {
     // The nodes inside are no inputs, so the default leaves their animation out.
+    if (getNode()->hasAnimatedKnob()) {
+        metadata.setIsFrameVarying(true);
+
+        return eStatusOK;
+    }
     for (const NodePtr& node : getResultUpstreamNodes()) {
         if (node->hasAnimatedKnob()) {
             metadata.setIsFrameVarying(true);
@@ -106,23 +138,39 @@ USDMaterialBuilder::getPreferredMetadataAt(double /*time*/,
 }
 
 StatusEnum
-USDMaterialBuilder::renderScene(const SceneRenderActionArgs& /*args*/,
+USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
                                 ScenePayload* outputScene,
                                 std::string* errorMessage)
 {
     const NodePtr result = getResultNode();
+    // The images fed to the builder's inputs, by identity and hash without rendering them: an
+    // upstream image edit re-authors this layer and no other.
+    ShaderAuthoring::InputTextures textures;
+    ContentHasher facts;
+    const int inputs = getNInputs();
+    for (int i = 0; i < inputs; ++i) {
+        LiveTextureSource source;
+        const NodePtr input = getGroupInputNode(i);
+        const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*this, i, kLiveTextureLayer, &source);
+        facts.appendBool(connected);
+        if (connected) {
+            SceneNodeAuthoring::appendLiveTextureSource(source, &facts);
+            textures[input.get()] = source;
+        }
+    }
     // Gathered on every evaluation, not only when the layer is authored, since this clears
     // messages.
     std::vector<std::string> warnings;
-    if (!ShaderAuthoring::authorShaderNetwork(result, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), NULL, &warnings, errorMessage)) {
+    if (!ShaderAuthoring::authorShaderNetwork(result, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), NULL, textures, &warnings, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
     const KnobStringPtr primPath = _primPath.lock();
     SceneLayerReads reads;
-    reads.upstream = SceneLayerMemo::Key::eUpstreamReadNothing;
-    const SceneLayerMemo::AuthorFunc author = [&result, &primPath](const SceneLayerEdit& edit, std::string* error) {
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = facts.finalize();
+    const SceneLayerMemo::AuthorFunc author = [&result, &primPath, &textures](const SceneLayerEdit& edit, std::string* error) {
         PXR_NS::SdfPath path;
         if (!SceneNodeAuthoring::getPrimPath(primPath, &path, error)) {
             return false;
@@ -133,12 +181,19 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& /*args*/,
         }
         std::vector<std::string> gathered;
 
-        return ShaderAuthoring::authorShaderNetwork(result, stage, path, &edit, &gathered, error);
+        return ShaderAuthoring::authorShaderNetwork(result, stage, path, &edit, textures, &gathered, error);
     };
     if (!_sceneLayer.emitLayer(*this, ScenePayload(), reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
+    }
+    // Repeated here because a consumer's prepare() warns once, and this clears messages.
+    for (const std::pair<const Node* const, LiveTextureSource>& texture : textures) {
+        const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(texture.second, args.time);
+        if (!failure.empty()) {
+            warnings.push_back("The live texture " + texture.second.getUri(args.time) + " shows magenta, the missing-texture colour: " + failure + ".");
+        }
     }
     if (warnings.empty()) {
         clearPersistentMessage(false);

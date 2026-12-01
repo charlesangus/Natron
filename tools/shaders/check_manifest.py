@@ -2,8 +2,8 @@
 """Check the shader manifests and their hand-written layout tables.
 
 Fails when a manifest is malformed, or when cycles_layout.json or moonray_layout.json names a node
-or attribute the manifest does not have, puts an attribute in two groups, or has a wrong key-port
-list. Reports every Cycles attribute no group names: Natron puts those in an "Other" group.
+or attribute the manifest does not have, puts an attribute in two groups, has a wrong key-port
+list or a wrong image input. Reports every Cycles attribute no group names: Natron puts those in an "Other" group.
 
 With --diff COMMITTED REGENERATED it compares two manifests instead and names every node,
 attribute and output that differs (tools/shaders/check_manifest_drift.sh uses this).
@@ -158,6 +158,25 @@ def check_layout(manifest, layout, renderer):
             errors.append("%s: search_aliases must be a list of non-empty lowercase strings" % where)
         elif len(set(aliases)) != len(aliases):
             errors.append("%s: repeated search alias" % where)
+
+        images = entry.get("image_inputs", {})
+        if not isinstance(images, dict):
+            errors.append("%s: image_inputs must be an object" % where)
+            images = {}
+        for name, settings in sorted(images.items()):
+            if name not in attrs:
+                errors.append("%s: image input %s, which the manifest does not have" % (where, name))
+            elif attrs[name]["linkable"]:
+                errors.append("%s: image input %s is already linkable" % (where, name))
+            if not isinstance(settings, dict):
+                errors.append("%s: the settings of image input %s must be an object" % (where, name))
+                continue
+            for setting, value in sorted(settings.items()):
+                attr = attrs.get(setting)
+                if attr is None:
+                    errors.append("%s: image input %s sets %s, which the manifest does not have" % (where, name, setting))
+                elif attr.get("enum") and value not in [option["name"] for option in attr["enum"]]:
+                    errors.append("%s: image input %s sets %s to %r, which is not one of its options" % (where, name, setting, value))
 
         port_count = len(ports(node))
         if "key_ports" not in entry:

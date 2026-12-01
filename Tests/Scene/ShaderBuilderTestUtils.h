@@ -35,6 +35,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
@@ -47,6 +48,15 @@ inline NodeCollectionPtr
 builderGraph(const NodePtr& builder)
 {
     return builder ? std::dynamic_pointer_cast<NodeCollection>(builder->getEffectInstance()) : NodeCollectionPtr();
+}
+
+// The Output node a builder is created with.
+inline NodePtr
+builderOutput(const NodePtr& builder)
+{
+    const NetworkBuilder* network = builder ? dynamic_cast<const NetworkBuilder*>(builder->getEffectInstance().get()) : nullptr;
+
+    return network ? network->getResultNode() : NodePtr();
 }
 
 // Connects port of downstream to upstream's output (its first for an empty name), checked as a

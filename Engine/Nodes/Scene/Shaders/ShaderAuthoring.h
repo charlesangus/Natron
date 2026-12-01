@@ -30,6 +30,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -37,10 +38,14 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct LiveTextureSource;
 struct NetworkAttribute;
 struct SceneLayerEdit;
 
 namespace ShaderAuthoring {
+// The live texture of the image each Input of a builder brings in, keyed by that Input node.
+typedef std::map<const Node*, LiveTextureSource> InputTextures;
+
 /**
  * @brief The value type an input of attribute is authored with: from its knob, or for a port
  * alone from its type. Invalid for a knob whose values are not authored (curves and ramps).
@@ -58,6 +63,16 @@ PXR_NS::SdfValueTypeName portValueType(const std::string& type);
  * render-context outputs. Animated knobs are sampled per edit. A null result authors a material
  * with no outputs.
  *
+ * An image file port (NetworkAttribute::imageSettings) fed by an Input of the builder gets the
+ * natron:// URI of that Input's entry in textures, recorded in edit for the consumer's pre-render,
+ * and the settings that read the image's values as they are; with no entry the knob's file is
+ * authored and a warning says why.
+ *
+ * A knob that is an alias of a parameter of the builder (promoted to it) authors no value: its
+ * input is connected to the material's interface input of the builder parameter's name, which
+ * holds that parameter's value, time-sampled when it is animated. Every knob aliasing the same
+ * parameter connects to the same interface input.
+ *
  * Appends to *warnings, once each, what is left out: the branch of a node that is not a shader,
  * such as a missing plug-in's placeholder, values that cannot be authored, and the absence of any
  * terminal. With a null stage nothing is authored and only the warnings are gathered; edit may
@@ -67,6 +82,7 @@ bool authorShaderNetwork(const NodePtr& result,
                          const PXR_NS::UsdStageRefPtr& stage,
                          const PXR_NS::SdfPath& materialPath,
                          const SceneLayerEdit* edit,
+                         const InputTextures& textures,
                          std::vector<std::string>* warnings,
                          std::string* errorMessage);
 } // namespace ShaderAuthoring

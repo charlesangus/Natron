@@ -92,7 +92,8 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 bool
 NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
 {
-    if ((pluginId == PLUGINID_NATRON_DOT) || (pluginId == PLUGINID_NATRON_BACKDROP) || (pluginId == PLUGINID_NATRON_MISSING_PLUGIN)) {
+    if ((pluginId == PLUGINID_NATRON_DOT) || (pluginId == PLUGINID_NATRON_BACKDROP) || (pluginId == PLUGINID_NATRON_MISSING_PLUGIN)
+        || (pluginId == PLUGINID_NATRON_INPUT)) {
         return true;
     }
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {

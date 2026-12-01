@@ -68,7 +68,7 @@ protected:
         getApp()->getProject()->reset(false, true);
         _builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
         _graph = builderGraph(_builder);
-        _output = create(PLUGINID_NATRON_SHADEROUTPUT);
+        _output = builderOutput(_builder);
     }
 
     virtual void TearDown() OVERRIDE
@@ -135,7 +135,7 @@ TEST_F(ShaderOutputTest, SurfaceTerminalsTakeTheirRenderersSurfaceShadersOnly)
     EXPECT_EQ(dwa, portInput(_output, "moonray_surface"));
 }
 
-TEST_F(ShaderOutputTest, ASecondOutputIsRefusedButAnotherBuilderTakesOne)
+TEST_F(ShaderOutputTest, ASecondOutputIsRefusedAndAnotherBuilderHasItsOwn)
 {
     ASSERT_TRUE(bool(_output));
     NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(_builder->getEffectInstance().get());
@@ -147,7 +147,10 @@ TEST_F(ShaderOutputTest, ASecondOutputIsRefusedButAnotherBuilderTakesOne)
 
     NodePtr other = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
     ASSERT_TRUE(bool(other));
-    EXPECT_TRUE(bool(createShaderNode(getApp(), PLUGINID_NATRON_SHADEROUTPUT, builderGraph(other))));
+    const NodePtr otherOutput = builderOutput(other);
+    EXPECT_TRUE(bool(otherOutput));
+    EXPECT_NE(_output, otherOutput);
+    EXPECT_FALSE(bool(createShaderNode(getApp(), PLUGINID_NATRON_SHADEROUTPUT, builderGraph(other))));
 }
 
 TEST_F(ShaderOutputTest, ASaveAndLoadKeepsTheTerminalsAndTheirConnections)

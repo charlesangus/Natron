@@ -120,6 +120,11 @@ struct NetworkAttribute {
     // The targets whose nodes the port takes, when narrower than the node's: a node holding one
     // port per target refuses another target's node on each.
     std::vector<std::string> targets;
+    // The attribute names an image file. Its port takes an image, through an Input of the builder,
+    // and no network node; the image is then read through these other attributes' values (name,
+    // value as the manifest names it) so that its pixels reach the shader as they are.
+    bool image = false;
+    std::vector<std::pair<std::string, std::string>> imageSettings;
 };
 
 /**
@@ -163,6 +168,10 @@ public:
         eConnectionNoSuchOutput,
         eConnectionNoSuchInput,
         eConnectionTypeMismatch,
+        // An image file port takes an image, not a network node's output.
+        eConnectionImageOnly,
+        // An Input of a builder carries an image, which only an image file port takes.
+        eConnectionNotAnImage,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -312,7 +321,7 @@ public:
      * @brief checkConnection() for connecting upstream, or the node it passes on through Dots,
      * to input inputNb of downstream. It reads the output downstream names for that input when
      * upstream has it and is the node that input last had, if any; upstream's first otherwise.
-     * eConnectionOk unless both nodes are network nodes.
+     * Between a network node and any other node only checkGroupInputConnection() applies.
      **/
     static ConnectionCheckEnum checkInputConnection(const NodePtr& upstream,
                                                     const Node& downstream,
@@ -338,6 +347,13 @@ public:
                      const NodePtr& upstream,
                      const std::string& outputName,
                      std::string* reason = nullptr);
+
+    /**
+     * @brief Whether source, which is no network node, may feed input inputNb: an Input of a
+     * builder feeds image file ports (NetworkAttribute::image) and nothing else.
+     **/
+    ConnectionCheckEnum checkGroupInputConnection(const Node& source,
+                                                  int inputNb) const;
 
     /**
      * @brief Why a connection checkConnection() refused is refused, empty for eConnectionOk.

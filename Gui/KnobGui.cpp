@@ -38,6 +38,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/RFV.h"
@@ -977,9 +978,34 @@ KnobGui::createAnimationMenu(QMenu* menu,
         menu->addAction(unlinkAction);
     }
     if ( isCollecGroup && !knob->getAliasMaster() ) {
-        QAction* createMasterOnGroup = new QAction(tr("Create alias on group"), menu);
+        const bool inBuilder = dynamic_cast<NetworkBuilder*>(isCollecGroup) != nullptr;
+        QAction* createMasterOnGroup = new QAction(inBuilder ? tr("Promote to builder") : tr("Create alias on group"), menu);
         QObject::connect( createMasterOnGroup, SIGNAL(triggered()), this, SLOT(onCreateAliasOnGroupActionTriggered()) );
         menu->addAction(createMasterOnGroup);
+        // Several shaders' parameters can read one promoted parameter of the builder.
+        std::vector<KnobIPtr> promoted;
+        if (inBuilder) {
+            for (const KnobIPtr& candidate : isCollecGroup->getKnobs_mt_safe()) {
+                if (candidate->isUserKnob() && (candidate->typeName() == knob->typeName()) && (candidate->getDimension() == knob->getDimension())) {
+                    promoted.push_back(candidate);
+                }
+            }
+        }
+        if (!promoted.empty()) {
+            QMenu* connectMenu = menu->addMenu(tr("Connect to builder parameter"));
+            for (const KnobIPtr& candidate : promoted) {
+                QAction* connectAction = connectMenu->addAction(QString::fromStdString(candidate->getLabel() + " (" + candidate->getName() + ")"));
+                const KnobIWPtr weakCandidate = candidate;
+                const KnobIWPtr weakKnob = knob;
+                QObject::connect(connectAction, &QAction::triggered, this, [weakCandidate, weakKnob]() {
+                    const KnobIPtr target = weakCandidate.lock();
+                    const KnobIPtr alias = weakKnob.lock();
+                    if (target && alias && alias->setKnobAsAliasOfThis(target, true) && alias->getHolder() && alias->getHolder()->getApp()) {
+                        alias->getHolder()->getApp()->triggerAutoSave();
+                    }
+                });
+            }
+        }
     }
     if (isAppKnob && RFV::isNodeVariable(knob)) {
         menu->addSeparator();

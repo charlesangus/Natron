@@ -98,6 +98,7 @@ try:
     from pxr import Usd, UsdGeom
 
     import NatronEngine
+    import shiboken6
     from guitest import (OUT, check, finish, menu_of, plugin_problem, report, require, run, shot, viewer_up,
                          widgets_of)
 
@@ -247,25 +248,80 @@ try:
         graphs = [g for g in widgets_of("NodeGraph") if g.objectName() == group.getLabel()]
         return hold(graphs[-1]) if graphs else None
 
+    def same(a, b):
+        try:
+            return a is not None and b is not None and shiboken6.getCppPointer(a) == shiboken6.getCppPointer(b)
+        except (RuntimeError, TypeError):
+            return False
+
+    def describe(w):
+        if w is None:
+            return "None"
+        return "%s %r" % (w.metaObject().className().split("::")[-1], w.objectName())
+
+    def diagnose(why):
+        """Writes the node graphs and the panes to the results, so a failed step explains itself."""
+        try:
+            report("INFO %s" % why)
+            for g in widgets_of("NodeGraph"):
+                pane = ancestor_of_class(g, "TabWidget")
+                current = None
+                if pane is not None:
+                    tabs = app.getTabWidget(pane.objectName())
+                    if tabs is not None and tabs.getCurrentIndex() >= 0:
+                        current = tabs.getTabLabel(tabs.getCurrentIndex())
+                hidden = []
+                w = g
+                while w is not None:
+                    if w.isHidden():
+                        hidden.append(describe(w))
+                    w = w.parentWidget()
+                report("INFO NodeGraph %r visible=%s focus=%s parent=%s pane=%s pane visible=%s "
+                       "pane current tab=%r hidden ancestors=%r"
+                       % (g.objectName(), g.isVisible(), g.hasFocus(), describe(g.parentWidget()), describe(pane),
+                          pane.isVisible() if pane is not None else None, current, hidden))
+            for pane in widgets_of("TabWidget"):
+                tabs = app.getTabWidget(pane.objectName())
+                if tabs is None:
+                    report("INFO pane %r visible=%s is not scriptable" % (pane.objectName(), pane.isVisible()))
+                    continue
+                labels = [tabs.getTabLabel(i) for i in range(tabs.count())]
+                report("INFO pane %r visible=%s window=%s tabs=%r current=%d (%s)"
+                       % (pane.objectName(), pane.isVisible(), describe(pane.window()), labels,
+                          tabs.getCurrentIndex(), describe(tabs.currentWidget())))
+        except Exception:
+            report("INFO diagnosis failed: " + traceback.format_exc().replace("\n", " | "))
+
+    def need(ok, label):
+        if not ok:
+            diagnose("before failing: " + label)
+        require(ok, label)
+
+    def bring_forward(widget):
+        """Makes widget the current tab of the pane holding it; whether it is shown."""
+        pane = ancestor_of_class(widget, "TabWidget")
+        tabs = app.getTabWidget(pane.objectName()) if pane is not None else None
+        if tabs is None:
+            return False
+        if not widget.isVisible():
+            for i in range(tabs.count()):
+                tabs.setCurrentIndex(i)
+                if same(tabs.currentWidget(), widget):
+                    break
+            QApplication.processEvents()
+        return widget.isVisible()
+
     def go_inside(group):
         """Shift-double-clicks the group in the main node graph and waits for its graph to show."""
         graph = group_graph(group)
-        require(graph is not None, "the node has its own graph")
+        need(graph is not None, "the node has its own graph")
         roots = [g for g in widgets_of("NodeGraph") if not g.objectName()]
-        require(roots, "the main node graph exists")
+        need(roots, "the main node graph exists")
         root = hold(roots[0])
-        # A finished render brings the Progress panel to the front of the node graph's pane.
-        pane = ancestor_of_class(root, "TabWidget")
-        require(pane is not None, "the main node graph is in a pane")
-        tabs = app.getTabWidget(pane.objectName())
-        require(tabs is not None, "the pane holding the main node graph is scriptable")
-        for i in range(tabs.count()):
-            if root.isVisible():
-                break
-            tabs.setCurrentIndex(i)
-            QApplication.processEvents()
+        need(ancestor_of_class(root, "TabWidget") is not None, "the main node graph is in a pane")
+        bring_forward(root)
         ok = yield ("until", lambda: root.isVisible(), POLL_TIMEOUT_S)
-        require(ok, "the main node graph's tab is brought to the front")
+        need(ok, "the main node graph is shown")
         # A group made outside the node graph gets no pane; the double-click handler appends its
         # graph beside the graph that last took focus, which a synthetic event does not give.
         main = root.window()
@@ -273,7 +329,7 @@ try:
         main.raise_()
         root.setFocus()
         ok = yield ("until", lambda: root.hasFocus(), POLL_TIMEOUT_S)
-        require(ok, "the main node graph takes focus")
+        need(ok, "the main node graph takes focus")
         QMetaObject.invokeMethod(root, "centerOnAllNodes")
         QApplication.processEvents()
         x, y = group.getPosition()
@@ -286,7 +342,7 @@ try:
         QApplication.processEvents()
         ok = yield ("until", lambda: ancestor_of_class(graph, "TabWidget") is not None and graph.isVisible(),
                     POLL_TIMEOUT_S)
-        require(ok, "shift-double-click opens the node's graph in a pane")
+        need(ok, "shift-double-click opens the node's graph in a pane")
         return graph
 
     def read_stage(node):
@@ -507,8 +563,10 @@ try:
         require(ok, "the viewer is up")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows the scene")
-        before = read_stage(usd)
-        require(before is not None, "the USDRead's scene is written")
+        # Read from the file, not rendered: a finished render brings the Progress panel to the front
+        # of the main node graph's pane, which going inside needs shown.
+        before = Usd.Stage.Open(scene_path)
+        require(before is not None, "the input stage opens")
         a_before = world_range(before, PRIM_A)
         b_before = world_range(before, PRIM_B)
         require(a_before is not None and b_before is not None, "the input stage has /World/a and /World/b")
@@ -533,13 +591,14 @@ try:
         for name in FIXED_NODES:
             check(inner(modify, name) is not None, "the node holds its fixed %s node" % name)
 
+        graph = yield from go_inside(modify)
+
         unchanged = read_stage(modify)
         a_same = world_range(unchanged, PRIM_A)
         check(a_same is not None and near(a_same.GetMin()[0], a_before.GetMin()[0])
               and near(a_same.GetMax()[0], a_before.GetMax()[0]),
               "with nothing inside, /World/a keeps its world bounds")
 
-        graph = yield from go_inside(modify)
         source = inner(modify, "Input")
         output = inner(modify, "Output")
         require(source is not None and output is not None, "the node's Input and Output exist")
@@ -548,9 +607,10 @@ try:
         output.disconnectInput(0)
         require(output.connectInput(0, move), "connect the GeoTransform into the Output")
         move.getParam("translate").set(MOVE_X, 0.0, 0.0)
+        if not bring_forward(graph):
+            diagnose("the node's graph is not shown for m612-usdgeomodify-inside.png")
         yield ("sleep", SETTLE_MS)
-        if graph is not None:
-            shot("m612-usdgeomodify-inside.png")
+        shot("m612-usdgeomodify-inside.png")
 
         moved = read_stage(modify)
         require(moved is not None, "the USDGeoModify's scene is written")

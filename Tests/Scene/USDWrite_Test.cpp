@@ -45,6 +45,7 @@
 
 #include <QByteArray>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
@@ -87,6 +88,7 @@
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
+#include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -2895,6 +2897,84 @@ TEST_F(USDWriteSaveRegionTest, SaveRegionsWriteNestedLayerFiles)
     EXPECT_FALSE(hasEdit(keyLayer, "a") || hasEdit(keyLayer, "b") || hasEdit(keyLayer, "d"));
 
     EXPECT_EQ(describeGraph(d), describeFile(path));
+}
+
+TEST_F(USDWriteSaveRegionTest, ThePlanListsTheFilesTheWriteProducesAndWritesNothing)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr b = edit(a, "b", 2.);
+    NodePtr lighting = configure(b, "preceding", "lighting.usda");
+    NodePtr begin = after(PLUGINID_NATRON_USDLAYERBEGIN, lighting);
+    NodePtr key = configure(begin, "following", "key/lights_key.usda");
+    NodePtr c = edit(key, "c", 3.);
+    NodePtr end = after(PLUGINID_NATRON_USDLAYEREND, c);
+    NodePtr d = edit(end, "d", 4.);
+    ASSERT_TRUE(reader && a && b && lighting && begin && key && c && end && d);
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(QDir().mkpath(outDir));
+
+    ScenePayload scene;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              d->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &scene, &error))
+        << error;
+    ProjectPtr project = getApp()->getProject();
+    ExportSettings settings;
+    settings.outputPath = path;
+    settings.exportMode = USDWrite::eExportModeLayered;
+    settings.firstFrame = 1;
+    settings.lastFrame = 2;
+    settings.view = ViewIdx(0);
+    settings.fps = project->getProjectFrameRate();
+    settings.views = project->getProjectViewNames();
+    project->getEnvironmentVariables(settings.env);
+    const ExportPlan plan = planExport(scene, settings);
+    EXPECT_TRUE(plan.errors.empty()) << (plan.errors.empty() ? std::string() : plan.errors.front().message.toStdString());
+    EXPECT_TRUE(bool(plan.layout));
+    EXPECT_TRUE(QDir(outDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty());
+
+    QStringList planned;
+    std::map<QString, std::vector<std::string>> authorsOfFile;
+    std::map<QString, std::vector<std::string>> sublayersOfFile;
+    for (const ExportPlanFile& file : plan.files) {
+        const QString name = QDir(outDir).relativeFilePath(file.path);
+        planned.push_back(name);
+        for (const SceneLayerEntry& entry : file.entries) {
+            authorsOfFile[name].push_back(entry.authorName);
+        }
+        for (const std::string& sublayer : file.externalSublayers) {
+            sublayersOfFile[name].push_back(cleanAbsolute(QString::fromStdString(sublayer)).toStdString());
+        }
+    }
+    planned.sort();
+    EXPECT_EQ(QStringList() << QString::fromUtf8("key/lights_key.usda") << QString::fromUtf8("lighting.usda") << QString::fromUtf8("shot.usda"), planned);
+
+    const auto holds = [&authorsOfFile](const char* file,
+                                        const NodePtr& node) {
+        const std::vector<std::string>& authors = authorsOfFile[QString::fromUtf8(file)];
+
+        return std::find(authors.begin(), authors.end(), node->getFullyQualifiedName()) != authors.end();
+    };
+    EXPECT_TRUE(holds("lighting.usda", a) && holds("lighting.usda", b));
+    EXPECT_FALSE(holds("lighting.usda", c) || holds("lighting.usda", d));
+    EXPECT_TRUE(holds("key/lights_key.usda", c));
+    EXPECT_FALSE(holds("key/lights_key.usda", a) || holds("key/lights_key.usda", b) || holds("key/lights_key.usda", d));
+    EXPECT_TRUE(holds("shot.usda", d));
+    EXPECT_FALSE(holds("shot.usda", a) || holds("shot.usda", b) || holds("shot.usda", c));
+    EXPECT_EQ(std::vector<std::string>(1, cleanAbsolute(QString::fromUtf8(kLayerStackScene)).toStdString()), sublayersOfFile[QString::fromUtf8("lighting.usda")]);
+
+    ASSERT_TRUE(bool(write(d, path, USDWrite::eExportModeLayered)));
+    QStringList written;
+    for (QDirIterator it(outDir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) {
+        written.push_back(QDir(outDir).relativeFilePath(it.next()));
+    }
+    written.sort();
+    EXPECT_EQ(planned, written);
 }
 
 TEST_F(USDWriteSaveRegionTest, SaveRegionMetadataIsAuthored)

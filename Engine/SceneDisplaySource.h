@@ -20,6 +20,8 @@
 #ifndef NATRON_ENGINE_SCENEDISPLAYSOURCE_H
 #define NATRON_ENGINE_SCENEDISPLAYSOURCE_H
 
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,6 +29,9 @@
 #include "Global/Macros.h"
 
 NATRON_NAMESPACE_ENTER
+
+class ScenePayload;
+class SceneLoadSet;
 
 /**
  * @brief How an image node's own output is shown on the meshes of the scene it displays.
@@ -52,8 +57,13 @@ struct OutputBinding {
 struct SceneDisplaySource {
     // The input to show. It must be of Scene kind: Geometry kind is reserved and treated as no source.
     int sceneInput = 0;
-    // The camera the node renders through, empty for none.
-    std::string cameraPath;
+    /**
+     * The camera the node renders through on the scene its scene input gives, composed with the
+     * payloads of the load set only: none is loaded for it. Empty for none, or when a payload left
+     * unloaded could hold the camera the render looks through. Null when the node renders through
+     * no camera. Callable on any thread, after the node is gone too.
+     **/
+    std::function<std::string(const ScenePayload& scene, const std::shared_ptr<const SceneLoadSet>& loadSet)> camera;
     std::optional<OutputBinding> bindOutput;
 };
 

@@ -1154,10 +1154,10 @@ TEST_F(USDTexturePaintTest, DeclaresItsOutputAsTheBindingOfItsSceneInput)
 
     SceneDisplaySource source;
     source.sceneInput = 5;
-    source.cameraPath = "/World/Cam";
+    source.camera = [](const ScenePayload&, const SceneLoadSetPtr&) { return std::string("/World/Cam"); };
     ASSERT_TRUE(paint->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &source));
     EXPECT_EQ(0, source.sceneInput);
-    EXPECT_TRUE(source.cameraPath.empty());
+    EXPECT_FALSE(bool(source.camera));
     ASSERT_TRUE(source.bindOutput.has_value());
     EXPECT_EQ(std::string("/World/Red"), source.bindOutput->primPattern);
     EXPECT_EQ(std::string("uv"), source.bindOutput->uvPrimvar);

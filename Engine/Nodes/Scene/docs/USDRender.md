@@ -62,12 +62,12 @@ the render's, and the setting stays on while the Viewer shows other nodes: a
 node with no 3D view shows its image, and the button is disabled for it.
 
 The Look Through menu of the 3D view lists Render Camera (<camera path>) first,
-the camera the last render looked through: the Settings Prim's camera, else the
-first camera of the scene. The view never looks through it unless it is picked.
-The entry appears once USDRender has rendered with its current inputs and
-settings, so after an edit made in 3D it returns when the image is rendered
-again. When the camera is inside a payload the Viewer has not loaded, the entry
-appears once the payload is loaded in the Viewer.
+the camera the render looks through: the Settings Prim's camera, else the first
+camera of the scene. The view never looks through it unless it is picked. It is
+found on the scene the Viewer shows, so it follows edits made in 3D without a
+render. The Viewer loads no payload to find it: when the first camera may be
+inside a payload the Viewer has not loaded, the entry appears once that payload
+is loaded in the Viewer.
 
 ## Controls
 

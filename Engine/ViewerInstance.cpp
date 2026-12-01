@@ -7370,13 +7370,18 @@ ViewerInstance::completeDisplaySourceScene(const EffectInstancePtr& sourceEffect
                                            std::string* cameraPath,
                                            std::vector<std::string>* messages) const
 {
-    cameraPath->clear();
+    if (cameraPath) {
+        cameraPath->clear();
+    }
     messages->clear();
     SceneDisplaySource declared;
     if (!sourceEffect || !sourceEffect->getSceneDisplaySource(time, view, &declared)) {
         return true;
     }
-    *cameraPath = declared.cameraPath;
+    // On the scene as the source's input gives it, which is what the source renders.
+    if (cameraPath && declared.camera) {
+        *cameraPath = declared.camera(*scene, context.loadSet);
+    }
     if (!declared.bindOutput || ((textureIndex != 0) && (textureIndex != 1))) {
         return true;
     }
@@ -7557,9 +7562,8 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
         return false;
     }
     if (displaySource) {
-        std::string cameraPath;
         std::vector<std::string> messages;
-        if (!completeDisplaySourceScene(displaySource, 0, time, view, context, std::function<bool()>(), scene, &cameraPath, &messages)) {
+        if (!completeDisplaySourceScene(displaySource, 0, time, view, context, std::function<bool()>(), scene, NULL, &messages)) {
             *scene = ScenePayload();
 
             return false;

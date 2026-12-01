@@ -1174,7 +1174,8 @@ private:
                                                 SceneDisplaySource* source) const WARN_UNUSED_RETURN;
 
     // Completes the scene a display source's input evaluated for the 3D view: gives the camera the
-    // source renders through, and when the source binds its output, puts the binding layer of
+    // source renders through, as found on the scene with context's load set, unless cameraPath is
+    // null, and when the source binds its output, puts the binding layer of
     // textureIndex on *scene and gives what the HUD says about it in *messages. Both evaluation
     // paths finish their display source scene here. False when aborted returned true, leaving
     // *scene as it was.

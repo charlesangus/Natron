@@ -189,6 +189,21 @@ public:
      **/
     bool activeRenderer(double time, ViewIdx view, std::string* rendererId, std::string* error) const;
 
+    /**
+     * @brief The camera a render of scene at time looks through, read on scene composed with the
+     * payloads of loadSet: the active render settings prim's camera (the one at settingsPrim, else
+     * the stage's), else the first camera; none for a UV Unwrap bake whose prim's camera is no
+     * camera. renderer is the Renderer menu's id. Empty when the settings cannot be read, there is
+     * no camera, or an unloaded payload comes before the first camera loadSet loads. fps is the
+     * project's frame rate. MT-safe.
+     **/
+    static std::string renderCameraOf(const ScenePayload& scene,
+                                      const std::shared_ptr<const SceneLoadSet>& loadSet,
+                                      double time,
+                                      double fps,
+                                      const std::string& settingsPrim,
+                                      const std::string& renderer);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -440,12 +455,6 @@ private:
     mutable bool _hasLastSettingsSummary;
     mutable SettingsSummary _lastSettingsSummary;
     mutable bool _settingsSummariesPosted;
-    mutable std::mutex _renderCameraMutex;
-    // Under _renderCameraMutex: the camera the last render looked through, empty for none, and the
-    // node's hash at that render.
-    mutable bool _hasRenderCamera;
-    mutable U64 _renderCameraHash;
-    mutable std::string _renderCamera;
     std::mutex _primIdTablesMutex;
     // Under _primIdTablesMutex: the tables of the node's hash _primIdTablesHash, and the frames
     // whose readers were given none.

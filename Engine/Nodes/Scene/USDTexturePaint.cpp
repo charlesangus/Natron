@@ -986,7 +986,7 @@ USDTexturePaint::getSceneDisplaySource(double time,
                                        SceneDisplaySource* source) const
 {
     source->sceneInput = 0;
-    source->cameraPath.clear();
+    source->camera = nullptr;
     OutputBinding binding;
     binding.primPattern = _primPattern.getExpression();
     const KnobStringPtr uvPrimvar = _uvPrimvar.lock();

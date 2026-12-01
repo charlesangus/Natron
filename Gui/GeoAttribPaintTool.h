@@ -37,7 +37,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
-#include "Engine/Nodes/Scene/SceneRaster.h"
+#include "Engine/Nodes/Scene/SceneRasterCamera.h"
 #include "Gui/GuiFwd.h"
 
 class QPainter;

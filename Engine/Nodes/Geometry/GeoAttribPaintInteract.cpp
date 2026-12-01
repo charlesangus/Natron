@@ -38,6 +38,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintBrush.h"
+#include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 
 NATRON_NAMESPACE_ENTER

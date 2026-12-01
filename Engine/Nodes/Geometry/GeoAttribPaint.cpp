@@ -55,6 +55,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintBrush.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintInteract.h"
+#include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 

@@ -43,7 +43,6 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintOps.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintStroke.h"
-#include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBPAINT "GeoAttribPaint"
@@ -102,6 +101,7 @@
 NATRON_NAMESPACE_ENTER
 
 class GeoAttribPaintInteract;
+struct GeoPaintMesh;
 
 // One row of the Attributes table.
 struct GeoAttribPaintAttribute {

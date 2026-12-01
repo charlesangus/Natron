@@ -39,9 +39,10 @@
 
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintStroke.h"
-#include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 
 NATRON_NAMESPACE_ENTER
+
+struct GeoPaintMesh;
 
 /**
  * @brief The paint of one attribute, per point number: a value and a mask. The output is the

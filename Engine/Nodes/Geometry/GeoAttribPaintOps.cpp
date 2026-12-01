@@ -32,6 +32,7 @@
 #include <limits>
 
 #include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 

@@ -40,14 +40,14 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintStroke.h"
-#include "Engine/Nodes/Geometry/GeoPaintMesh.h"
-#include "Engine/Nodes/Scene/SceneRaster.h"
+#include "Engine/Nodes/Scene/SceneRasterCamera.h"
 
 class QTimer;
 
 NATRON_NAMESPACE_ENTER
 
 class GeoAttribPaint;
+struct GeoPaintMesh;
 
 /**
  * @brief Paints a GeoAttribPaint node from a 3D view: pen events in normalized view coordinates,

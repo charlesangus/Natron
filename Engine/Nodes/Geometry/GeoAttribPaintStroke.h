@@ -36,7 +36,7 @@
 #include "Global/GlobalDefines.h"
 
 #include "Engine/GeoDetail.h"
-#include "Engine/Nodes/Scene/SceneRaster.h"
+#include "Engine/Nodes/Scene/SceneRasterCamera.h"
 
 NATRON_NAMESPACE_ENTER
 

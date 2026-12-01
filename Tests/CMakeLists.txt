@@ -95,6 +95,7 @@ set(Tests_SOURCES
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPolyBevel_Test.cpp
     GeoPolyReduce_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp

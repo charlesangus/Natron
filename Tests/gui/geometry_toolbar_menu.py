@@ -31,7 +31,7 @@ GEOMETRY_IDS = [
     "GeoAttribBlur", "GeoAttribNoise", "GeoAttribRandomize", "GeoAttribTransfer",
     "GeoConnectivity", "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoEdit",
     "GeoGroup", "GeoImportOBJ", "GeoMeasure", "GeoMerge",
-    "GeoNormals", "GeoPolyReduce", "GeoPrimitive", "GeoPython", "GeoRay",
+    "GeoNormals", "GeoPolyBevel", "GeoPolyReduce", "GeoPrimitive", "GeoPython", "GeoRay",
     "GeoScatter", "GeoSort", "GeoSubdivide", "GeoToUSD",
     "GeoTransform", "GeoUVProject", "GeoWrangle",
     "USDToGeo",

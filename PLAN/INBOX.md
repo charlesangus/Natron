@@ -62,3 +62,9 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 
 1. `ViewerInstance.cpp` has about 25 unguarded `_imp->uiContext->` uses that assume the UI context outlives renders. A render still preparing a frame when the context is cleared, for example at teardown, dereferences null and segfaults. Guard these, or stop renders before the context goes.
 2. `GenericSchedulerThread::run()` has a small window between taking a queued task and marking itself active. A stop arriving in that window sees "not working" and is missed. Mark the thread active under `enqueuedTasksMutex`. M514 fixed the larger race, where a restart queued during an abort survived a stop.
+
+### 2026-12-01T10:30:00Z — change-request — Flaky VolumeRenderCycles.TheStageRateScalesTheVelocity
+- refs: M652, F1
+- from: bosley-executor (seen in M348 - Volume Viewer Support's release gate, run 46615902695; passed on ctest's rerun)
+
+`Tests/Scene/VolumeRender_Test.cpp:685` (from M652 - Cycles Shutter Dirtying Without Emulation, on F1): `darkened48Same` came out 4.7e-05 against an expected ~0.081, so the "same seconds at 48 fps blur" render didn't blur at all once. Probably a stale or undirtied Cycles render, or a race in velocity or shutter dirtying. Make it deterministic before F1 ships: find out why one render occasionally comes back unblurred. Don't just loosen the check.

@@ -52,8 +52,9 @@ PROP_COLOR = "natronCategoryColor"
 PROP_SHORTCUT = "natronShortcut"
 PROP_GROUPING = "natronGrouping"
 PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
+PROP_LOOP_PAIR = "natronLoopPair"
 
-NAMED_ORDER = ["Image", "Draw", "Time", "Channel", "Color", "Filter", "Keyer", "Merge", "Transform", "3D",
+NAMED_ORDER = ["Image", "Raw", "Draw", "Time", "Channel", "Color", "Filter", "Keyer", "Merge", "Transform", "3D", "USD",
                "Geometry", "Deep", "Metadata", "Loop", "Reverse Flow Variable", "Views", "ToolSets", "Other", "Misc"]
 DEFAULT_GROUPING = "Misc"
 MERGE_GROUPING = "Merge"
@@ -101,9 +102,10 @@ try:
         return NatronGui.natron.nodesMenu()
 
     def walk(menu, path, leaves):
-        """Appends (plugin ID, major, grouping path, action) for every plug-in-owned leaf."""
+        """Appends (plugin ID, major, grouping path, action) for every plug-in-owned leaf. A loop
+        pair's action creates two plug-ins' nodes and so names no single plug-in version."""
         for a in menu.actions():
-            if not owned(a):
+            if not owned(a) or a.property(PROP_LOOP_PAIR):
                 continue
             sub = gt.menu_of(a)
             if sub is not None:

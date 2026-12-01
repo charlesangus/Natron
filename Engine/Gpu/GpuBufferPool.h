@@ -132,6 +132,9 @@ public:
 
     static VkDeviceSize sizeClass(VkDeviceSize size);
 
+    // Buffers every pool of the process holds in quarantine now, for profiles.
+    static uint64_t quarantinedBuffersInProcess();
+
 private:
     friend class GpuBufferHandle;
 

@@ -3477,9 +3477,10 @@ public:
     bool isDequeueingValuesSet() const;
 
     /**
-     * @brief Returns true if a parameter can take another value at another time: it has
-     * keyframes or an expression, or it is slaved to a parameter that does. Computed from the
-     * live parameters on every call, so the answer never depends on the edit history.
+     * @brief Returns true if a parameter can take another value at another time: it has keys
+     * that differ in value or tangent, or an expression, or it is slaved to a parameter that
+     * does. A single key, or keys that all hold one value flat, hold it at every frame. Computed
+     * from the live parameters on every call, so the answer never depends on the edit history.
      **/
     bool getHasAnimation() const;
 

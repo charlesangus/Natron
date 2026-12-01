@@ -398,9 +398,64 @@ struct SceneWorker::Implementation {
     AppInstanceWPtr pendingApp;
     // Set while a job runs, for retireApp().
     AppInstanceWPtr runningApp;
+    bool running = false;
+    bool defers = false;
+    // When the waiting job was posted, replacements aside, for kMaxDeferralMs.
+    std::chrono::steady_clock::time_point pendingSince;
 
     void loop();
 };
+
+namespace {
+std::atomic<int> gInteractiveRenders(0);
+std::atomic<std::chrono::steady_clock::rep> gLastInteractiveRenderEnd(0);
+
+// How long a deferring worker still holds a job posted at since, zero once it may start.
+std::chrono::steady_clock::duration
+deferralLeft(std::chrono::steady_clock::time_point since)
+{
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point now = Clock::now();
+    const Clock::time_point cap = since + std::chrono::milliseconds(SceneWorker::kMaxDeferralMs);
+    if (now >= cap) {
+        return Clock::duration::zero();
+    }
+    Clock::time_point until;
+    if (gInteractiveRenders.load() > 0) {
+        // The end of a render does not wake the worker, so it looks again a little later.
+        until = now + std::chrono::milliseconds(SceneWorker::kInteractiveQuietMs / 4);
+    } else {
+        const Clock::rep last = gLastInteractiveRenderEnd.load();
+        if (last == 0) {
+            return Clock::duration::zero();
+        }
+        until = Clock::time_point(Clock::duration(last)) + std::chrono::milliseconds(SceneWorker::kInteractiveQuietMs);
+        if (now >= until) {
+            return Clock::duration::zero();
+        }
+    }
+
+    return std::min(until, cap) - now;
+}
+} // anonymous namespace
+
+SceneWorker::InteractiveRender::InteractiveRender()
+{
+    ++gInteractiveRenders;
+}
+
+SceneWorker::InteractiveRender::~InteractiveRender()
+{
+    gLastInteractiveRenderEnd = std::chrono::steady_clock::now().time_since_epoch().count();
+    --gInteractiveRenders;
+}
+
+void
+SceneWorker::setDefersWhileRendering(bool defers)
+{
+    std::lock_guard<std::mutex> l(_imp->lock);
+    _imp->defers = defers;
+}
 
 namespace {
 // The threads of every worker, for joinAll(). Never destroyed: a thread joinAll() gave up on may
@@ -548,8 +603,19 @@ SceneWorker::Implementation::loop()
         {
             std::unique_lock<std::mutex> l(lock);
             wake.wait(l, [this]() { return stopping || pending; });
+            while (defers && pending && !stopping) {
+                const std::chrono::steady_clock::duration left = deferralLeft(pendingSince);
+                if (left <= std::chrono::steady_clock::duration::zero()) {
+                    break;
+                }
+                wake.wait_for(l, left);
+            }
             if (stopping) {
                 break;
+            }
+            // retireApp() dropped the job while it was held.
+            if (!pending) {
+                continue;
             }
             run.swap(pendingRun);
             refused.swap(pendingDropped);
@@ -560,6 +626,7 @@ SceneWorker::Implementation::loop()
             }
             if (app) {
                 runningApp = pendingApp;
+                running = true;
                 refused = Task();
             } else {
                 run = Task();
@@ -568,6 +635,7 @@ SceneWorker::Implementation::loop()
         }
         if (!app) {
             callDropped(refused);
+            notifySettled();
             continue;
         }
         try {
@@ -581,6 +649,7 @@ SceneWorker::Implementation::loop()
         {
             std::lock_guard<std::mutex> l(lock);
             runningApp.reset();
+            running = false;
         }
         notifySettled();
     }
@@ -616,6 +685,8 @@ SceneWorker::post(const AppInstancePtr& app,
         } else {
             if (_imp->pending) {
                 replaced.swap(_imp->pendingDropped);
+            } else {
+                _imp->pendingSince = std::chrono::steady_clock::now();
             }
             _imp->pendingRun = run;
             _imp->pendingDropped = dropped;
@@ -646,6 +717,43 @@ SceneWorker::post(const AppInstancePtr& app,
     }
     _imp->wake.notify_one();
     callDropped(replaced);
+}
+
+bool
+SceneWorker::waitIdle(int timeoutMs) const
+{
+    const std::shared_ptr<Implementation> imp = _imp;
+    const auto idle = [&imp]() {
+        std::lock_guard<std::mutex> w(imp->lock);
+
+        return imp->stopping || (!imp->pending && !imp->running);
+    };
+    PythonUnlockedWhileJoining unlocked;
+    SceneJobsSettled& settled = sceneJobsSettled();
+    std::unique_lock<std::mutex> l(settled.lock);
+
+    return settled.settled.wait_for(l, std::chrono::milliseconds(timeoutMs), idle);
+}
+
+bool
+SceneWorker::drain(bool blocking,
+                   int timeoutMs)
+{
+    Task dropped;
+    {
+        std::lock_guard<std::mutex> l(_imp->lock);
+        if (_imp->pending) {
+            dropped.swap(_imp->pendingDropped);
+            _imp->pendingRun = Task();
+            _imp->pendingApp.reset();
+            _imp->pending = false;
+        }
+    }
+    _imp->wake.notify_one();
+    callDropped(dropped);
+    notifySettled();
+
+    return !blocking || waitIdle(timeoutMs);
 }
 
 void
@@ -800,6 +908,8 @@ loadChangeReachesSearch(const SceneMenuRefresh::State& state,
 SceneMenuRefresh::SceneMenuRefresh()
     : _state(std::make_shared<State>())
 {
+    // A menu keeps its entries until the refresh ends, so the refresh waits out an edit stream.
+    _state->worker.setDefersWhileRendering(true);
     std::lock_guard<std::mutex> l(menuRefreshRegistryLock);
 
     menuRefreshRegistry.erase(std::remove_if(menuRefreshRegistry.begin(), menuRefreshRegistry.end(), [](const std::weak_ptr<State>& state) { return state.expired(); }), menuRefreshRegistry.end());
@@ -847,6 +957,18 @@ U64
 SceneMenuRefresh::getMappedContextId() const
 {
     return _state->mappedId;
+}
+
+void
+SceneMenuRefresh::quit(bool blocking)
+{
+    {
+        std::lock_guard<std::mutex> l(_state->lock);
+        if (_state->current) {
+            _state->current->cancel();
+        }
+    }
+    _state->worker.drain(blocking);
 }
 
 std::shared_ptr<SceneMenuJob>
@@ -993,6 +1115,8 @@ struct PrimPatternCache::State {
     struct Entry {
         U64 context = 0;
         ScenePayload upstream;
+        // SceneOps::getStructureDigest() of upstream when the caller keyed on it, else 0.
+        U64 structureDigest = 0;
         std::string pattern;
         U64 filterKey = 0;
         SceneLoadSetPtr loadSet;
@@ -1072,7 +1196,8 @@ matchPattern(PrimPatternCache* cache,
              SceneQueryPool::Lease* lease,
              PatternMatches* matches,
              std::string* errorMessage,
-             bool traverseInstanceProxies)
+             bool traverseInstanceProxies,
+             U64 structureDigest)
 {
     *matches = PatternMatches();
     if (traverseInstanceProxies) {
@@ -1093,8 +1218,11 @@ matchPattern(PrimPatternCache* cache,
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         for (std::list<PrimPatternCache::State::Entry>::iterator it = state.entries.begin(); it != state.entries.end(); ++it) {
-            if ((it->pattern != pattern) || (it->filterKey != filterKey) || !it->upstream.isSameStack(upstream)
-                || (it->upstream.getStackHash() != upstream.getStackHash())) {
+            if ((it->pattern != pattern) || (it->filterKey != filterKey)) {
+                continue;
+            }
+            const bool sameStack = it->upstream.isSameStack(upstream) && (it->upstream.getStackHash() == upstream.getStackHash());
+            if (!sameStack && (!structureDigest || (it->structureDigest != structureDigest))) {
                 continue;
             }
             const bool sameLoadSet = it->loadSet ? (context.loadSet && (*it->loadSet == *context.loadSet)) : !context.loadSet;
@@ -1109,6 +1237,7 @@ matchPattern(PrimPatternCache* cache,
             PrimPatternCache::State::Entry entry = *it;
             entry.context = context.id;
             entry.upstream = upstream;
+            entry.structureDigest = structureDigest;
             entry.loadSet = context.loadSet;
             state.entries.erase(it);
             for (std::list<PrimPatternCache::State::Entry>::iterator own = state.entries.begin(); own != state.entries.end(); ++own) {
@@ -1189,6 +1318,7 @@ matchPattern(PrimPatternCache* cache,
     PrimPatternCache::State::Entry entry;
     entry.context = context.id;
     entry.upstream = upstream;
+    entry.structureDigest = structureDigest;
     entry.pattern = pattern;
     entry.filterKey = filterKey;
     entry.loadSet = context.loadSet;
@@ -1451,6 +1581,18 @@ authorTransform(const SceneTransformKnobs& knobs,
 } // authorTransform
 
 namespace {
+    void
+    appendGraftFacts(SceneMaterialGraft* graft)
+    {
+        ContentHasher facts;
+        appendUpstreamMetadata(graft->payload, &facts);
+        facts.appendString(graft->materialPath);
+        facts.appendString(graft->projection.framePrimvar);
+        facts.appendBool(graft->projection.held);
+        facts.appendDouble(graft->projection.holdFrame);
+        graft->factsDigest = facts.finalize();
+    }
+
     bool
     graftMaterial(const ScenePayload& material,
                   const SceneReparentArgs& args,
@@ -1474,6 +1616,24 @@ namespace {
                     rootPaths.push_back(root.sourcePath);
                 }
                 materialContext.reach->add(rootPaths);
+            }
+            ContentHasher graftsHasher;
+            graftsHasher.appendU64(grafts.size());
+            for (const SceneRootGraft& root : grafts) {
+                graftsHasher.appendString(root.sourcePath);
+                graftsHasher.appendString(root.graftedPath);
+            }
+            const U64 graftsKey = graftsHasher.finalize();
+            SceneGraftMemo::FoundMaterial found;
+            if (memo->findMaterial(material, materialContext.loadSet, graftsKey, &found)) {
+                graft->materialPath = found.materialPath;
+                graft->projection.framePrimvar = found.framePrimvar;
+                graft->projection.referencePrimvar = found.referencePrimvar;
+                graft->projection.held = found.held;
+                graft->projection.holdFrame = found.holdFrame;
+                appendGraftFacts(graft);
+
+                return true;
             }
             SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(material, materialContext.loadSet, errorMessage);
             const PXR_NS::UsdStageRefPtr stage = lease.getStage();
@@ -1500,15 +1660,14 @@ namespace {
                     break;
                 }
             }
+            found.materialPath = graft->materialPath;
+            found.framePrimvar = graft->projection.framePrimvar;
+            found.referencePrimvar = graft->projection.referencePrimvar;
+            found.held = graft->projection.held;
+            found.holdFrame = graft->projection.holdFrame;
+            memo->rememberMaterial(material, materialContext.loadSet, graftsKey, found);
         }
-
-        ContentHasher facts;
-        appendUpstreamMetadata(graft->payload, &facts);
-        facts.appendString(graft->materialPath);
-        facts.appendString(graft->projection.framePrimvar);
-        facts.appendBool(graft->projection.held);
-        facts.appendDouble(graft->projection.holdFrame);
-        graft->factsDigest = facts.finalize();
+        appendGraftFacts(graft);
 
         return true;
     }

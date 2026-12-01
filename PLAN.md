@@ -483,7 +483,7 @@ future core work has solid ground to build on.
 | M427 | Native Geometry Texture Painting | todo | M53, M358, M376, M428 |  | E9 | F11 | | [M427-native-geometry-texture-painting.md](PLAN/MILESTONES/M427-native-geometry-texture-painting.md) |
 | M428 | Native UV Operators | done | M359 | bosley-executor | E9 | F11 | | [M428-native-uv-operators.md](PLAN/MILESTONES/M428-native-uv-operators.md) |
 | M429 | GeoAttribPaint Node | todo | M53, M359, M376 |  | E9 | F11 | | [M429-geoattribpaint-node.md](PLAN/MILESTONES/M429-geoattribpaint-node.md) |
-| M430 | Viewer 2D/3D Switch | todo | M53, M376 |  | E9 | F11 | | [M430-viewer-2d-3d-switch.md](PLAN/MILESTONES/M430-viewer-2d-3d-switch.md) |
+| M430 | Viewer 2D/3D Switch | doing | M53, M376 | natron-executor-3 | E9 | F11 | | [M430-viewer-2d-3d-switch.md](PLAN/MILESTONES/M430-viewer-2d-3d-switch.md) |
 | M431 | Fast Panel Build | done | - | | E10 |  | | [M431-fast-panel-build.md](PLAN/MILESTONES/M431-fast-panel-build.md) |
 | M317 | Traditional Keyer | todo | M95 |  | E3 | | | [M317-traditional-keyer.md](PLAN/MILESTONES/M317-traditional-keyer.md) |
 | M318 | LensCorrect Bounded Input Region | done | M160 | bosley-native-nodes | E3 | | | [M318-lenscorrect-bounded-input-region.md](PLAN/MILESTONES/M318-lenscorrect-bounded-input-region.md) |

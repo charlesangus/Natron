@@ -35,8 +35,8 @@ NATRON_NAMESPACE_ENTER
 // for small results (expm1 does not). fraction == 0 or 1, and alpha <= 0 or >= 1, are handled
 // directly to avoid a 0 * -inf indeterminate form when alpha == 1 makes log1p(-alpha) == -inf.
 float
-volumeAlphaOverFraction(float alpha,
-                        float fraction)
+DeepPixelOps::volumeAlphaOverFraction(float alpha,
+                                      float fraction)
 {
     if (fraction <= 0.f) {
         return 0.f;

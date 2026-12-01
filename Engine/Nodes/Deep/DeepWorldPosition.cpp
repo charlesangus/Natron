@@ -328,10 +328,10 @@ DeepWorldPosition::renderDeep(const DeepRenderActionArgs& args)
     const double par = sourceMetadata ? sourceMetadata->getPixelAspectRatio(-1) : 1.;
     if (format.isNull()) {
         setPersistentMessage(eMessageTypeError, tr("The Source has no format to place the camera's frame on. "
-                                                   "The deep data passes through unchanged.")
+                                                   "The deep data passes through, with zeros in the Output Layer channels it lacks.")
                                                     .toStdString());
 
-        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), outputChannels(args.time, args.view));
     }
 
     std::string error;
@@ -346,9 +346,9 @@ DeepWorldPosition::renderDeep(const DeepRenderActionArgs& args)
         || !GeoCameraProjection::cameraMatrices(scene, cameraPath ? cameraPath->getValue() : std::string(), args.time,
                                                 getApp()->getProjectFrameRate(), aspect, fitMode ? fitMode->getValue() : 0,
                                                 &cameraToWorld, &cameraToFrame, &usedPath, &error)) {
-        setPersistentMessage(eMessageTypeError, tr("No camera to unproject through: %1 The deep data passes through unchanged.").arg(QString::fromStdString(error)).toStdString());
+        setPersistentMessage(eMessageTypeError, tr("No camera to unproject through: %1 The deep data passes through, with zeros in the Output Layer channels it lacks.").arg(QString::fromStdString(error)).toStdString());
 
-        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), outputChannels(args.time, args.view));
     }
     clearPersistentMessage(false);
 

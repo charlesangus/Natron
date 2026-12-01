@@ -191,7 +191,7 @@ DeepThinner::initializeKnobs()
 
     KnobStringPtr statistics = createKnob<KnobString>(tr("Statistics"));
     statistics->setName(kDeepThinnerParamStatistics);
-    statistics->setHintToolTip(tr("How many samples the last render read and wrote."));
+    statistics->setHintToolTip(tr("How many samples the last rendered frame read and wrote, summed over its tiles."));
     statistics->setAsLabel();
     statistics->setAnimationEnabled(false);
     statistics->setEvaluateOnChange(false);
@@ -203,7 +203,7 @@ DeepThinner::initializeKnobs()
 
     KnobButtonPtr update = createKnob<KnobButton>(tr("Update Statistics"));
     update->setName(kDeepThinnerParamUpdateStatistics);
-    update->setHintToolTip(tr("Show the last render's counts in Statistics now."));
+    update->setHintToolTip(tr("Show the last rendered frame's counts in Statistics now."));
     update->setEvaluateOnChange(false);
     page->addKnob(update);
     _updateStatistics = update;
@@ -290,11 +290,44 @@ DeepThinner::updateStatistics()
 }
 
 void
-DeepThinner::postStatistics(long long samplesIn,
+DeepThinner::postStatistics(const DeepRenderActionArgs& args,
+                            const RectI& window,
+                            long long samplesIn,
                             long long samplesOut)
 {
-    _samplesIn.store(samplesIn, std::memory_order_relaxed);
-    _samplesOut.store(samplesOut, std::memory_order_relaxed);
+    const U64 hash = getRenderHash();
+    {
+        std::lock_guard<std::mutex> lock(_statisticsMutex);
+        FrameStatistics& frame = _frameStatistics;
+        if (!frame.valid || (frame.hash != hash) || (frame.time != args.time) || (frame.view != (int)args.view) || (frame.mipmapLevel != args.mipmapLevel)) {
+            frame = FrameStatistics();
+            frame.valid = true;
+            frame.hash = hash;
+            frame.time = args.time;
+            frame.view = (int)args.view;
+            frame.mipmapLevel = args.mipmapLevel;
+        }
+        // The deep cache grows a frame's bounds rather than tiling it, so a later render often
+        // covers windows already counted; summing them as well would count pixels twice.
+        for (const WindowStatistics& counted : frame.windows) {
+            if (counted.window.contains(window)) {
+                return;
+            }
+        }
+        std::vector<WindowStatistics>::iterator kept = frame.windows.begin();
+        for (std::vector<WindowStatistics>::iterator it = frame.windows.begin(); it != frame.windows.end(); ++it) {
+            if (window.contains(it->window)) {
+                frame.samplesIn -= it->samplesIn;
+                frame.samplesOut -= it->samplesOut;
+            } else {
+                *kept++ = *it;
+            }
+        }
+        frame.windows.erase(kept, frame.windows.end());
+        frame.windows.push_back(WindowStatistics { window, samplesIn, samplesOut });
+        frame.samplesIn += samplesIn;
+        frame.samplesOut += samplesOut;
+    }
     // One queued update covers any number of renders finishing before the main thread gets to
     // it, so a burst of tiles does not flood the event loop.
     if (!_statisticsQueued.exchange(true)) {
@@ -533,7 +566,7 @@ DeepThinner::renderDeep(const DeepRenderActionArgs& args)
             }
         }
     }
-    postStatistics(samplesIn, (long long)args.outputDeepImage->getSampleTable().getTotalSampleCount());
+    postStatistics(args, outBounds, samplesIn, (long long)args.outputDeepImage->getSampleTable().getTotalSampleCount());
 
     return status;
 } // DeepThinner::renderDeep

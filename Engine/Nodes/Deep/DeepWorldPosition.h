@@ -59,7 +59,9 @@ inline constexpr InputSpec kDeepWorldPositionInputs[] = {
  * any further channel gets 0; a colour layer gets R, G and B, alpha being left alone. Every
  * other channel passes through.
  *
- * Without a camera the node shows an error and passes its input through unchanged.
+ * With nothing on Camera the node shows an error and passes its input through unchanged. When
+ * a connected camera does not resolve, it shows an error and passes the input through with the
+ * Output Layer channels it lacks added as zeros, since getDeepLayers() advertises them.
  **/
 class DeepWorldPosition
     : public NativeEffectBase {

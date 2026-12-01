@@ -30,12 +30,7 @@
 
 NATRON_NAMESPACE_ENTER
 
-namespace {
-
-// Returns 1 - (1 - alpha)^fraction for fraction in [0, 1], i.e. the alpha accumulated over the
-// leading `fraction` portion of a volumetric sample's depth extent (OpenEXR "Interpreting Deep
-// Pixels", the split-a-volume-sample formula). Evaluated as -expm1(fraction * log1p(-alpha))
-// rather than 1 - pow(1 - alpha, fraction): forming (1 - alpha) directly loses precision for
+// Evaluated as -expm1(fraction * log1p(-alpha)) rather than 1 - pow(1 - alpha, fraction): forming (1 - alpha) directly loses precision for
 // small alpha (log1p(-alpha) does not), and forming 1 - (something close to 1) loses precision
 // for small results (expm1 does not). fraction == 0 or 1, and alpha <= 0 or >= 1, are handled
 // directly to avoid a 0 * -inf indeterminate form when alpha == 1 makes log1p(-alpha) == -inf.
@@ -58,6 +53,8 @@ volumeAlphaOverFraction(float alpha,
 
     return -std::expm1(fraction * std::log1p(-(double)alpha));
 }
+
+namespace {
 
 void
 copySample(const DeepPixelView& src,

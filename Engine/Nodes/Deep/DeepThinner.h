@@ -29,11 +29,14 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/DeepSampleOptimizer.h"
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/RectI.h"
 
 #define PLUGINID_NATRON_DEEPTHINNER "DeepThinner"
 
@@ -68,8 +71,9 @@ inline constexpr InputSpec kDeepThinnerInputs[] = {
  * with over, spanning the nearest front to the furthest back; a sample left alone keeps every
  * value. Colours are taken as premultiplied. A source without alpha passes through.
  *
- * Statistics reports the samples the last render read and wrote; renders post it to the main
- * thread rather than setting a knob from a render thread.
+ * Statistics reports the samples the last rendered frame read and wrote, summed over the windows
+ * and tiles rendered for it; renders post it to the main thread rather than setting a knob from a
+ * render thread.
  **/
 class DeepThinner
     : public NativeEffectBase {
@@ -99,8 +103,8 @@ public:
         , _maxSamples()
         , _statistics()
         , _updateStatistics()
-        , _samplesIn(0)
-        , _samplesOut(0)
+        , _statisticsMutex()
+        , _frameStatistics()
         , _statisticsQueued(false)
     {
     }
@@ -122,20 +126,25 @@ public:
     DeepSampleOptimizer::ThinnerSettings settingsAt(double time) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The samples the last render read and wrote over the window it rendered.
+     * @brief The samples the last rendered frame read and wrote, summed over every distinct
+     * window rendered for it.
      **/
     long long lastSamplesIn() const WARN_UNUSED_RETURN
     {
-        return _samplesIn.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(_statisticsMutex);
+
+        return _frameStatistics.samplesIn;
     }
 
     long long lastSamplesOut() const WARN_UNUSED_RETURN
     {
-        return _samplesOut.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(_statisticsMutex);
+
+        return _frameStatistics.samplesOut;
     }
 
     /**
-     * @brief Writes the last render's counts into the Statistics knob. Main thread only.
+     * @brief Writes the last rendered frame's counts into the Statistics knob. Main thread only.
      **/
     void updateStatistics();
 
@@ -153,7 +162,7 @@ private:
                        "Volume Alpha Max. Merge Samples merges runs within Tolerance in depth and "
                        "Color Tolerance in colour. Max Samples keeps only the nearest samples. "
                        "Colours are taken as premultiplied, and merged samples composite with "
-                       "over. Statistics shows how many samples the last render removed.",
+                       "over. Statistics shows how many samples the last rendered frame removed.",
         .grouping = PLUGIN_GROUP_DEEP,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -177,7 +186,32 @@ private:
     virtual StatusEnum renderDeep(const DeepRenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void updateEnabled();
-    void postStatistics(long long samplesIn, long long samplesOut);
+    void postStatistics(const DeepRenderActionArgs& args,
+                        const RectI& window,
+                        long long samplesIn,
+                        long long samplesOut);
+
+    struct WindowStatistics {
+        RectI window;
+        long long samplesIn;
+        long long samplesOut;
+    };
+
+    /**
+     * @brief The counts of one frame: renders with the same hash, time, view and mipmap level add
+     * into it, any other render starts a new one. A window inside one already counted adds
+     * nothing, and a window covering counted ones replaces them.
+     **/
+    struct FrameStatistics {
+        bool valid = false;
+        U64 hash = 0;
+        double time = 0.;
+        int view = 0;
+        unsigned int mipmapLevel = 0;
+        long long samplesIn = 0;
+        long long samplesOut = 0;
+        std::vector<WindowStatistics> windows;
+    };
 
     KnobBoolWPtr _depthClip;
     KnobDoubleWPtr _zNear;
@@ -197,8 +231,8 @@ private:
     KnobIntWPtr _maxSamples;
     KnobStringWPtr _statistics;
     KnobButtonWPtr _updateStatistics;
-    std::atomic<long long> _samplesIn;
-    std::atomic<long long> _samplesOut;
+    mutable std::mutex _statisticsMutex;
+    FrameStatistics _frameStatistics;
     std::atomic<bool> _statisticsQueued;
 };
 

@@ -237,6 +237,13 @@ void sortSamplesByDepth(const DeepPixelView& pixel,
                         std::vector<int>& order);
 
 /**
+ * @brief 1 - (1 - alpha)^fraction for fraction in [0, 1]: the alpha accumulated over the leading
+ * fraction of a volumetric sample's depth extent (OpenEXR "Interpreting Deep Pixels", the
+ * split-a-volume-sample formula). Pieces whose fractions sum to 1 composite back to alpha.
+ **/
+float volumeAlphaOverFraction(float alpha, float fraction) WARN_UNUSED_RETURN;
+
+/**
  * @brief Splits one volumetric sample of pixel into two consecutive sub-samples at an absolute
  * depth strictly between its z and zback, writing them to slots frontIndex and backIndex of out,
  * such that flattening the two pieces in front-to-back order reproduces the original sample

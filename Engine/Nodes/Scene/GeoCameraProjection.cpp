@@ -149,16 +149,12 @@ cameraMatrices(const ScenePayload& scene,
     return withCamera(scene, cameraPath, frame, framesPerSecond, fitMode, usedPath, errorMessage, loadSet,
                       [aspect, cameraToWorld, cameraToFrame, errorMessage](const PXR_NS::UsdStageRefPtr& stage, const PXR_NS::SdfPath& path,
                                                                            PXR_NS::UsdTimeCode time, HydraRender::FitModeEnum fit) {
-                          PXR_NS::GfFrustum frustum;
-                          if (!HydraRender::cameraFrustum(stage, path, time, aspect, fit, &frustum, errorMessage)) {
-                              return false;
-                          }
                           PXR_NS::GfMatrix4d worldToProjector;
                           PXR_NS::GfVec4f origin;
-                          if (!SceneProjectionCameras::computeProjector(stage, path, time, aspect, fit, &worldToProjector, &origin, errorMessage)) {
+                          PXR_NS::GfMatrix4d viewInverse;
+                          if (!SceneProjectionCameras::computeProjector(stage, path, time, aspect, fit, &worldToProjector, &origin, errorMessage, &viewInverse)) {
                               return false;
                           }
-                          const PXR_NS::GfMatrix4d viewInverse = frustum.ComputeViewInverse();
                           copyMatrix(viewInverse, cameraToWorld);
                           copyMatrix(viewInverse * worldToProjector, cameraToFrame);
 

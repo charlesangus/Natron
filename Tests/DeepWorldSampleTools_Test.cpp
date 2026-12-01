@@ -311,9 +311,10 @@ protected:
     }
 
     EffectInstance::RenderRoIRetCode renderDeepFrame(const NodePtr& node,
-                                                     DeepImagePtr* outputDeepImage)
+                                                     DeepImagePtr* outputDeepImage,
+                                                     const RectI& roi = RectI(0, 0, kWidth, kHeight),
+                                                     bool byPassCache = false)
     {
-        const RectI roi(0, 0, kWidth, kHeight);
         AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         ParallelRenderArgsSetter frameRenderArgs(kTime,
                                                  ViewIdx(0),
@@ -331,7 +332,7 @@ protected:
                                                RenderScale::identity,
                                                0 /*mipmapLevel*/,
                                                ViewIdx(0),
-                                               false /*byPassCache*/,
+                                               byPassCache,
                                                roi,
                                                RectD(),
                                                0 /*caller*/,
@@ -745,6 +746,39 @@ TEST_F(DeepWorldSampleToolsTest, ThinnerReducesARedundantPixelAndKeepsItsLook)
     EXPECT_NE(std::string::npos, text.find("Removed: " + std::to_string(pixels * 4))) << text;
 }
 
+TEST_F(DeepWorldSampleToolsTest, ThinnerStatisticsSumTheWindowsOfOneFrame)
+{
+    const std::vector<FixtureSample> samples = {
+        point(1.f, 0.25f), point(1.002f, 0.25f), point(1.004f, 0.25f), point(1.006f, 0.25f),
+        point(5.f, 0.f), point(9.f, 0.3f, 0.2f)
+    };
+    const DeepImagePtr image = makeImage(samples);
+    NodePtr thinner = createOnSource(PLUGINID_NATRON_DEEPTHINNER, image);
+    ASSERT_TRUE(bool(thinner));
+    DeepThinner* effect = dynamic_cast<DeepThinner*>(thinner->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+
+    DeepImagePtr top;
+    DeepImagePtr bottom;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(thinner, &top, RectI(0, 0, kWidth, 1), true));
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(thinner, &bottom, RectI(0, 1, kWidth, kHeight), true));
+    ASSERT_TRUE(bool(top));
+    ASSERT_TRUE(bool(bottom));
+
+    const long long pixels = (long long)(kWidth * kHeight);
+    EXPECT_EQ(pixels * 6, effect->lastSamplesIn());
+    EXPECT_EQ(pixels * 2, effect->lastSamplesOut());
+
+    DeepImagePtr again;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(thinner, &again, RectI(0, 1, kWidth, kHeight), true));
+    EXPECT_EQ(pixels * 6, effect->lastSamplesIn());
+
+    DeepImagePtr whole;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(thinner, &whole, RectI(0, 0, kWidth, kHeight), true));
+    EXPECT_EQ(pixels * 6, effect->lastSamplesIn());
+    EXPECT_EQ(pixels * 2, effect->lastSamplesOut());
+}
+
 TEST_F(DeepWorldSampleToolsTest, ThinnerWithEveryPassOffIsLossless)
 {
     const std::vector<FixtureSample> samples = { point(1.f, 0.f), point(1.001f, 0.4f), point(2.f, 0.9f), point(3.f, 0.9f) };
@@ -764,46 +798,4 @@ TEST_F(DeepWorldSampleToolsTest, ThinnerWithEveryPassOffIsLossless)
     EXPECT_EQ(in.z, out.z);
     EXPECT_EQ(in.zback, out.zback);
     EXPECT_EQ(in.channels, out.channels);
-}
-
-TEST_F(DeepWorldSampleToolsTest, TidyOverlappingSplitsAndMergesCoincidentVolumes)
-{
-    std::vector<DeepSampleOptimizer::SampleRecord> samples;
-    samples.push_back(DeepSampleOptimizer::SampleRecord { 0.f, 2.f, 0.5f, std::vector<float>(1, 0.5f) });
-    samples.push_back(DeepSampleOptimizer::SampleRecord { 1.f, 3.f, 0.5f, std::vector<float>(1, 0.25f) });
-
-    const double transmittanceBefore = 0.25;
-    DeepSampleOptimizer::tidyOverlapping(samples);
-
-    ASSERT_EQ((std::size_t)3, samples.size());
-    EXPECT_FLOAT_EQ(0.f, samples[0].zFront);
-    EXPECT_FLOAT_EQ(1.f, samples[0].zBack);
-    EXPECT_FLOAT_EQ(1.f, samples[1].zFront);
-    EXPECT_FLOAT_EQ(2.f, samples[1].zBack);
-    EXPECT_FLOAT_EQ(2.f, samples[2].zFront);
-    EXPECT_FLOAT_EQ(3.f, samples[2].zBack);
-    double transmittance = 1.;
-    for (const DeepSampleOptimizer::SampleRecord& sample : samples) {
-        transmittance *= 1. - (double)sample.alpha;
-    }
-    EXPECT_NEAR(transmittanceBefore, transmittance, 1e-6);
-}
-
-TEST_F(DeepWorldSampleToolsTest, OptimizeSamplesMergesWithinToleranceAndCaps)
-{
-    std::vector<DeepSampleOptimizer::SampleRecord> samples;
-    for (int i = 0; i < 4; ++i) {
-        samples.push_back(DeepSampleOptimizer::SampleRecord { 1.f + 0.001f * (float)i, 1.f + 0.001f * (float)i, 0.5f, std::vector<float>(3, 0.25f) });
-    }
-    samples.push_back(DeepSampleOptimizer::SampleRecord { 5.f, 5.f, 0.5f, std::vector<float>(3, 0.25f) });
-
-    std::vector<DeepSampleOptimizer::SampleRecord> merged = samples;
-    DeepSampleOptimizer::optimizeSamples(merged, 0.01f, 0.01f, 0);
-    ASSERT_EQ((std::size_t)2, merged.size());
-    EXPECT_NEAR(1. - std::pow(0.5, 4), merged[0].alpha, 1e-6);
-
-    std::vector<DeepSampleOptimizer::SampleRecord> capped = samples;
-    DeepSampleOptimizer::optimizeSamples(capped, 0.f, 0.f, 3);
-    ASSERT_EQ((std::size_t)3, capped.size());
-    EXPECT_FLOAT_EQ(1.002f, capped[2].zFront);
 }

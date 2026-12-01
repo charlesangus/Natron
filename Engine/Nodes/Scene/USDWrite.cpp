@@ -51,6 +51,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/BakeCommon.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -2385,25 +2386,11 @@ USDWrite::writeFrameRange(int firstFrame,
     // naming them are written.
     QStringList bakeWarnings;
     if (!projectionBake.texture.meshes.empty()) {
-        // Read on this thread, where the render's abort state lives, and polled from the bake's pool
-        // threads too, which have none of their own; once seen, the abort stays seen.
         bool userInteraction = false;
         AbortableRenderInfoPtr abortInfo;
         EffectInstancePtr treeRoot;
         ignore_result(getAbortState(&userInteraction, &abortInfo, &treeRoot));
-        const std::shared_ptr<std::atomic<bool>> stopped = std::make_shared<std::atomic<bool>>(false);
-        const std::function<bool()> cancelled = [this, stopped, abortInfo]() {
-            if (stopped->load(std::memory_order_acquire)) {
-                return true;
-            }
-            if ((abortInfo && abortInfo->isAborted()) || isSequentialRenderBeingAborted()) {
-                stopped->store(true, std::memory_order_release);
-
-                return true;
-            }
-
-            return false;
-        };
+        const std::function<bool()> cancelled = BakeCommon::makeAbortPoll(this, abortInfo);
         const TextureBake& bake = projectionBake.texture;
         const std::size_t bakeCount = bake.varies ? std::min(textureBake.framePaths.size(), (std::size_t)(lastFrame - firstFrame + 1)) : 1;
         std::vector<std::string> warnings;

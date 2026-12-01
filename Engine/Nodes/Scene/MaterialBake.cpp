@@ -43,6 +43,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
+#include "Engine/Nodes/Scene/BakeCommon.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBakeMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -120,12 +121,6 @@ namespace {
         }
 
         return false;
-    }
-
-    int
-    threadCount()
-    {
-        return appPTR ? appPTR->getNCPUsAvailableForEffect() : QThreadPool::globalInstance()->maxThreadCount();
     }
 
     std::string
@@ -1192,7 +1187,7 @@ namespace {
             const float v0 = (float)(tileIndex / 10);
             const int size = args.size;
             const bool reads = !buffers.readerSt.empty();
-            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+            parallelForOnGlobalPool(size, BakeCommon::threadCount(), [&](int y) {
                 Texel texel;
                 for (int x = 0; x < size; ++x) {
                     const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
@@ -1263,7 +1258,7 @@ namespace {
                 return false;
             }
             std::atomic<bool> grew(false);
-            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+            parallelForOnGlobalPool(size, BakeCommon::threadCount(), [&](int y) {
                 for (int x = 0; x < size; ++x) {
                     const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
                     from[i] = -1;
@@ -1289,7 +1284,7 @@ namespace {
                 break;
             }
             // Sources are covered texels and targets uncovered ones, so no row reads what another writes.
-            parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+            parallelForOnGlobalPool(size, BakeCommon::threadCount(), [&](int y) {
                 for (int x = 0; x < size; ++x) {
                     const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
                     if (from[i] < 0) {

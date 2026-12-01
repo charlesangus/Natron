@@ -35,6 +35,7 @@
 #include <QThreadPool>
 
 #include "Engine/AppManager.h"
+#include "Engine/Nodes/Scene/BakeCommon.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
@@ -59,12 +60,6 @@ namespace {
     isCancelled(const std::function<bool()>& cancelled)
     {
         return cancelled && cancelled();
-    }
-
-    int
-    threadCount()
-    {
-        return appPTR ? appPTR->getNCPUsAvailableForEffect() : QThreadPool::globalInstance()->maxThreadCount();
     }
 
     float
@@ -255,7 +250,7 @@ OcclusionScene::build(const PXR_NS::UsdStageRefPtr& stage,
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
     });
-    const bool built = imp.tracer.update(snapshot, threadCount(), &stop);
+    const bool built = imp.tracer.update(snapshot, BakeCommon::threadCount(), &stop);
     done = true;
     watcher.join();
     if (!built) {
@@ -333,7 +328,7 @@ bakeMeshMaps(const MeshMapsArgs& args,
         PXR_NS::UsdGeomXformCache xformCache(args.time);
         const PXR_NS::UsdPrim prim = args.stage->GetPrimAtPath(args.mesh);
         const PXR_NS::GfMatrix4d toObject = xformCache.GetLocalToWorldTransform(prim).GetTranspose();
-        parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+        parallelForOnGlobalPool(size, BakeCommon::threadCount(), [&](int y) {
             for (int x = 0; x < size; ++x) {
                 const std::size_t i = (std::size_t)x + (std::size_t)y * (std::size_t)size;
                 if (!buffers.coverage[i]) {
@@ -390,7 +385,7 @@ bakeMeshMaps(const MeshMapsArgs& args,
     const float distance = (float)args.occlusionDistance;
     const float offset = scene.offset;
     std::atomic<bool> stopped(false);
-    parallelForOnGlobalPool(size, threadCount(), [&](int y) {
+    parallelForOnGlobalPool(size, BakeCommon::threadCount(), [&](int y) {
         if (stopped || isCancelled(args.cancelled)) {
             stopped = true;
 

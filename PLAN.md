@@ -281,7 +281,7 @@ future core work has solid ground to build on.
 | M693 | Deep Channel And Merge Utilities | doing | - | natron-executor-4 | E8 | F23 | | [M693-deep-channel-and-merge-utilities.md](PLAN/MILESTONES/M693-deep-channel-and-merge-utilities.md) |
 | M694 | Deep World And Sample Tools | doing | - | natron-executor-4 | E8 | F23 | | [M694-deep-world-and-sample-tools.md](PLAN/MILESTONES/M694-deep-world-and-sample-tools.md) |
 | M695 | Deep Slice And Merge Holdout | todo | M21 |  | E8 | F23 | | [M695-deep-slice-and-merge-holdout.md](PLAN/MILESTONES/M695-deep-slice-and-merge-holdout.md) |
-| M51 | Native Deep Filtering | doing | M18, M60 | natron-executor-4 | E8 | F23 | | [M51-deep-filtering-opendcx.md](PLAN/MILESTONES/M51-deep-filtering-opendcx.md) |
+| M51 | Native Deep Filtering | done | M18, M60 | natron-executor-4 | E8 | F23 | | [M51-deep-filtering-opendcx.md](PLAN/MILESTONES/M51-deep-filtering-opendcx.md) |
 | M32 | Deep Sample Node | todo | M18, M60 |  | E8 | F23 | | [M32-deep-sample-node.md](PLAN/MILESTONES/M32-deep-sample-node.md) |
 | M93 | Serialization Boundary | done | - | slate-ferret | E7 | | | [M93-serialization-boundary.md](PLAN/MILESTONES/M93-serialization-boundary.md) |
 | M100 | Content Node Hashing | done | M93 | bosley-native-nodes | E7 | | | [M100-content-node-hashing.md](PLAN/MILESTONES/M100-content-node-hashing.md) |

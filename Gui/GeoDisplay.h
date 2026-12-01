@@ -78,7 +78,8 @@ public:
 
     GeoDisplayOptions getOptions() const;
 
-    ScenePayload stagedPayload(const ScenePayload& payload) override;
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* error) override;
 
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
@@ -106,6 +107,9 @@ public:
 
     // The prims those in-place edits resynced in the stage, which a point edit never does.
     U64 getRefreshResyncCount() const;
+
+    // The point count of the detail the last sync showed, from either path; -1 for none.
+    long long getShownPointCount() const;
 
     // The frame the viewed geometry last synced was evaluated at; false before any.
     bool getRefreshFrame(int* frame) const;

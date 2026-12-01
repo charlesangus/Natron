@@ -1517,6 +1517,8 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
         std::lock_guard<std::mutex> lock(_mutex);
         _snapshot = after;
     }
+    _removedNotices += removed.size();
+    _addedNotices += added.size();
     if (!removed.empty()) {
         _SendPrimsRemoved(removed);
     }
@@ -1526,6 +1528,18 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
     if (!dirtied.empty()) {
         _SendPrimsDirtied(dirtied);
     }
+}
+
+std::size_t
+GeoSceneIndex::removedNoticeCount() const
+{
+    return _removedNotices;
+}
+
+std::size_t
+GeoSceneIndex::addedNoticeCount() const
+{
+    return _addedNotices;
 }
 
 NATRON_NAMESPACE_EXIT

@@ -1064,6 +1064,10 @@ public:
     // The renderer chosen: a delegate's id, or kRenderDelegateSceneDefaultId.
     std::string getRendererId() const;
 
+    // GeoSceneIndex::removedNoticeCount() and addedNoticeCount() of the Storm engine's native geometry.
+    void getGeometryNoticeCounts(U64* removed,
+                                 U64* added) const;
+
     // The delegate rendering: the one chosen, or for Scene Default the one the prim names as of
     // the last render.
     std::string getActiveRendererId() const;

@@ -585,6 +585,7 @@ struct GeoDisplay::Implementation {
     std::atomic<U64> refreshResyncs { 0 };
     std::atomic<int> refreshFrame { 0 };
     std::atomic<bool> hasRefreshFrame { false };
+    std::atomic<long long> shownPoints { -1 };
 
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
     // equal to one of them is that detail.
@@ -646,7 +647,8 @@ GeoDisplay::getOptions() const
 }
 
 ScenePayload
-GeoDisplay::stagedPayload(const ScenePayload& payload)
+GeoDisplay::stagedPayload(const ScenePayload& payload,
+                          std::string* error)
 {
     const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
     if (_imp->stagedGeometry && (_imp->stagedGeometry != geometry)) {
@@ -670,16 +672,22 @@ GeoDisplay::stagedPayload(const ScenePayload& payload)
         return payload;
     }
     GeoSceneIndex* const index = _imp->targetIndex();
-    ScenePayload base;
+    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>());
+    ScenePayload geometryLayer;
     if (index) {
         geometry->closeLayer();
-    } else {
-        std::string error;
-        geometry->openLayer(&base, &error);
+    } else if (!geometry->openLayer(&geometryLayer, error)) {
+        geometryLayer = ScenePayload();
+        if (error && error->empty()) {
+            *error = "The viewer could not open its geometry layer.";
+        }
+    }
+    for (const SceneLayerEntry& entry : SceneOps::getLayers(geometryLayer)) {
+        base = SceneOps::appendEntry(base, entry);
     }
     _imp->stagedGeometry = geometry;
     _imp->stagedIndex = index;
-    _imp->layerStaged = !base.isEmpty();
+    _imp->layerStaged = !geometryLayer.isEmpty();
     if (!_imp->guideLayer) {
         _imp->guideLayer = SdfLayer::CreateAnonymous("natron-geometry-display");
     }
@@ -822,6 +830,8 @@ GeoDisplay::editStage(SceneStage& stage,
         _imp->refreshFrame = frame;
         _imp->hasRefreshFrame = true;
     }
+
+    _imp->shownPoints = (convert && convert->detail()) ? (long long)convert->detail()->pointCount() : -1LL;
 
     std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
     std::vector<const GeoDetail*> details;
@@ -1029,6 +1039,12 @@ U64
 GeoDisplay::getRefreshResyncCount() const
 {
     return _imp->refreshResyncs;
+}
+
+long long
+GeoDisplay::getShownPointCount() const
+{
+    return _imp->shownPoints;
 }
 
 bool

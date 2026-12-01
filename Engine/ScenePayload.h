@@ -154,7 +154,6 @@ public:
 
     ~ScenePayload();
 
-    // No layers and no native geometry.
     bool isEmpty() const;
 
     std::size_t getNumLayers() const;

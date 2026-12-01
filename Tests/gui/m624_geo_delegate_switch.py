@@ -8,9 +8,12 @@ Checks:
   - on Storm the points are drawn (pixels in the view differ from its background) and no
     natrongeo layer is staged (natronGeoLayerStaged false);
   - picking Cycles stages the layer (natronGeoLayerStaged true) and Cycles draws the points;
-  - picking Storm again leaves the layer out and Storm draws the points again;
-  - a scatter edit made while Cycles renders is the one Storm shows after the switch back
-    (natronGeoRefreshes rises, the view settles with no error).
+  - a scatter edit made while Cycles renders refreshes the Cycles layer in place (natronGeoRefreshes
+    rises) and Cycles shows the edited detail (natronGeoShownPoints moves off the Storm count);
+  - picking Storm again leaves the layer out, draws the points again, and shows the edited detail
+    rather than the one Storm last drew (natronGeoShownPoints equals the Cycles count).
+
+The edit is a single value change between the switches, not a drag in progress across them.
 
 Skips the Cycles part (exit 0 on the Storm checks) when the Renderer submenu has no available
 Cycles entry. Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to
@@ -85,6 +88,9 @@ try:
 
     def refreshes():
         return int(prop("natronGeoRefreshes", 0) or 0)
+
+    def shown_points():
+        return int(prop("natronGeoShownPoints", -1) or 0)
 
     def main_gui():
         guis = [w for w in widgets_of("Gui") if w.isVisible()]
@@ -214,6 +220,8 @@ try:
         section("Storm")
         check(not layer_staged(), "Storm stages no natrongeo layer for the points")
         check(drawn_pixels("m624-storm-before") >= MIN_PIXELS, "Storm draws the points")
+        storm_points = shown_points()
+        check(storm_points > 0, "Storm shows the scattered detail (%d points)" % storm_points)
 
         section("Cycles")
         usable = yield from pick_renderer("Cycles")
@@ -238,6 +246,10 @@ try:
         scatter.getParam("count").setValue(COUNT // 2)
         ok = yield ("until", lambda: refreshes() > before, POLL_TIMEOUT_S)
         check(ok, "the edit reaches the Cycles layer in place (%r)" % (prop("natronGeoRefreshes"),))
+        ok = yield ("until", lambda: shown_points() not in (-1, storm_points), POLL_TIMEOUT_S)
+        cycles_points = shown_points()
+        check(ok and storm_points - cycles_points == COUNT - COUNT // 2,
+              "Cycles shows the edited detail (%d points, Storm showed %d)" % (cycles_points, storm_points))
 
         section("Storm again")
         usable = yield from pick_renderer("Storm")
@@ -247,6 +259,9 @@ try:
                 % (prop("natronSceneRenderer"), layer_staged(), prop("natronSceneError")))
         yield from repaint()
         check(drawn_pixels("m624-storm-after") >= MIN_PIXELS // 2, "Storm draws the points again")
+        check(shown_points() == cycles_points,
+              "Storm shows the detail edited under Cycles, not the one it last drew (%d points, Cycles %d, Storm before %d)"
+              % (shown_points(), cycles_points, storm_points))
         check(not prop("natronSceneRendererError"), "no renderer error back on Storm (%r)" % (prop("natronSceneRendererError"),))
 
     run(steps())

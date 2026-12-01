@@ -2553,7 +2553,7 @@ struct SceneViewportRenderer::Implementation {
             LiveTextureSceneIndex::registerSceneIndices();
             {
                 TfErrorMark mark;
-                const GeoSceneIndex::Arming arming(geoSceneIndex);
+                const GeoSceneIndex::Arming arming(RenderDelegates::isStorm(rendererId) ? geoSceneIndex : GeoSceneIndexRefPtr());
                 const SceneDrawFilter::EngineScope scope;
                 engine.reset(new SelectionEngine(parameters));
                 filterInstanceId = scope.getInstanceId();
@@ -5565,7 +5565,16 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
     const std::lock_guard<std::mutex> syncLock(_imp->syncMutex);
     // The stage composes what the editor stacks over the payload, so that is what it is synced to.
     const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
-    const ScenePayload staged = editor ? editor->stagedPayload(payload) : payload;
+    std::string stagedError;
+    const ScenePayload staged = editor ? editor->stagedPayload(payload, &stagedError) : payload;
+    if (!stagedError.empty()) {
+        _imp->shown = false;
+        if (error) {
+            *error = stagedError;
+        }
+
+        return false;
+    }
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
     bool restart = false;
@@ -8710,6 +8719,18 @@ SceneViewportRenderer::getRendererId() const
     std::lock_guard<std::mutex> lock(_imp->rendererIdMutex);
 
     return _imp->rendererChoice;
+}
+
+void
+SceneViewportRenderer::getGeometryNoticeCounts(U64* removed,
+                                               U64* added) const
+{
+    if (removed) {
+        *removed = _imp->geoSceneIndex->removedNoticeCount();
+    }
+    if (added) {
+        *added = _imp->geoSceneIndex->addedNoticeCount();
+    }
 }
 
 std::string
@@ -15939,7 +15960,8 @@ SceneViewport::paintGL()
     painter.setRenderHint(QPainter::TextAntialiasing);
     {
         // For scripts: the numbers painted, the in-place refreshes of the viewed geometry with the
-        // resyncs they caused, whether it is staged as a layer, and the frame it was evaluated at.
+        // resyncs they caused, whether it is staged as a layer, the points it shows, the prims its
+        // scene index removed and added, and the frame it was evaluated at.
         int labels = 0;
         double viewProjection[16];
         if (_imp->error.isEmpty() && rendererError.isEmpty() && !isComposing() && _imp->renderer.hasScene() && _imp->renderer.getDrawnView(viewProjection, nullptr, nullptr)) {
@@ -15949,6 +15971,12 @@ SceneViewport::paintGL()
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
         setProperty("natronGeoRefreshResyncs", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshResyncCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
+        setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
+        U64 indexRemoved = 0;
+        U64 indexAdded = 0;
+        _imp->renderer.getGeometryNoticeCounts(&indexRemoved, &indexAdded);
+        setProperty("natronGeoIndexRemoved", QVariant::fromValue<qulonglong>(indexRemoved));
+        setProperty("natronGeoIndexAdded", QVariant::fromValue<qulonglong>(indexAdded));
         int geoFrame = 0;
         setProperty("natronGeoFrame", _imp->geoDisplay->getRefreshFrame(&geoFrame) ? QVariant(geoFrame) : QVariant());
         if (property("natronGeoPublishBounds").toBool()) {

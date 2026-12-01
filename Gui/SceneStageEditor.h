@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <string>
+
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -51,8 +53,14 @@ public:
     {
     }
 
-    // The stack the stage composes for @p payload: the payload itself when the editor adds nothing.
-    virtual ScenePayload stagedPayload(const ScenePayload& payload) = 0;
+    /**
+     * @brief The stack the stage composes for @p payload: the payload itself when the editor adds
+     * nothing. Sets *error when what the editor stacks could not be made, the stack it returns
+     * then lacking it.
+     **/
+    virtual ScenePayload stagedPayload(const ScenePayload& payload,
+                                       std::string* error)
+        = 0;
 
     /**
      * @brief Edits the layers the editor owns in the stage synced to stagedPayload(). True if any

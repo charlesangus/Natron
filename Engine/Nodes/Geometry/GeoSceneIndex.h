@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 
@@ -105,7 +107,8 @@ public:
 
     /**
      * @brief While one lives, a render index built on the calling thread merges its scene index in
-     * at its prefix, upstream of every plugin of ours. Construct the engine while one is alive.
+     * at its prefix, where SceneDrawFilter sits in the chain: ahead of the draw filter and of
+     * whatever plugins follow it. Construct the engine while one is alive.
      * Armings nest; a null scene index arms nothing.
      **/
     class Arming {
@@ -157,6 +160,13 @@ public:
      **/
     void update(std::shared_ptr<GeoUsdConvert> next);
 
+    /**
+     * @brief How many prims update() has sent as removed and as added since this scene index was
+     * made. Either rising means Hydra rebuilt prims rather than editing them in place.
+     **/
+    std::size_t removedNoticeCount() const;
+    std::size_t addedNoticeCount() const;
+
     PXR_NS::HdSceneIndexPrim GetPrim(const PXR_NS::SdfPath& primPath) const override;
     PXR_NS::SdfPathVector GetChildPrimPaths(const PXR_NS::SdfPath& primPath) const override;
 
@@ -171,6 +181,8 @@ private:
     PXR_NS::SdfPath _prefix;
     mutable std::mutex _mutex;
     std::shared_ptr<const Snapshot> _snapshot;
+    std::atomic<std::size_t> _removedNotices { 0 };
+    std::atomic<std::size_t> _addedNotices { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

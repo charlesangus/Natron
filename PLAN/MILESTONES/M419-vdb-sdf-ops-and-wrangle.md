@@ -29,12 +29,12 @@ Member of F22 - Native VDB: branches off and merges into `feature/f22-native-vdb
 
 ## Phase 419.1: SDF ops
 
-- [ ] M419.P1.T1 — `VDBSmoothSDF` and `VDBReshapeSDF`
+- [x] M419.P1.T1 — `VDBSmoothSDF` and `VDBReshapeSDF`
   - files: `Engine/Nodes/Geometry/VDBSmoothSDF.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/VDBReshapeSDF.{h,cpp,reg.inc}`, `Tests/VDBSdfOps_Test.cpp`
   - approach: Thin nodes over OpenVDB `LevelSetFilter` (smooth filters, offset) and morphology, copying the grid before editing (copy-on-write), with group/name selection of grids.
   - verify: `VDBSdfOps_Test`: offset by +0.1 grows a sphere's radius by 0.1 within a voxel; mean-curvature smoothing reduces surface noise variance.
   - size: M
-- [ ] M419.P1.T2 — `VDBCombine` and `VDBAnalysis`
+- [x] M419.P1.T2 — `VDBCombine` and `VDBAnalysis`
   - files: `Engine/Nodes/Geometry/VDBCombine.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/VDBAnalysis.{h,cpp,reg.inc}`, `Tests/VDBSdfOps_Test.cpp`
   - approach: Combine by name-matching or flattening, with resample-to-match for differing transforms; analysis through `tools::Gradient`, `MeanCurvature`, `Laplacian`, `ClosestPointTransform`, writing new named grids.
   - verify: `VDBSdfOps_Test`: union of two overlapping spheres is ≤ both SDFs everywhere; difference removes the overlap; the gradient of a sphere SDF is unit length near the surface.
@@ -42,7 +42,7 @@ Member of F22 - Native VDB: branches off and merges into `feature/f22-native-vdb
 
 ## Phase 419.2: Volume wrangle
 
-- [ ] M419.P2.T1 — Volume binding for the kernel language and `VolumeWrangle`
+- [x] M419.P2.T1 — Volume binding for the kernel language and `VolumeWrangle`
   - files: `Engine/Geo/GeoVolumeKernelBinding.{h,cpp}`, `Engine/Nodes/Geometry/VolumeWrangle.{h,cpp,reg.inc}`, `Tests/VolumeWrangle_Test.cpp`
   - approach: Implement M360's binding interface over VDB grids: bind named grids as `@name`, provide `@P`/index variables, `volumesample`/`volumegradient`/`volumeindex` on input grids, iterate active voxels per leaf in parallel and write into a copied grid. Reuse `GeoWrangle`'s node UI (`ch()`, Create Parameters).
   - verify: `VolumeWrangle_Test`: `@density *= 2;` doubles every active voxel; `@density = volumesample(1, "density", @P);` copies a second input's grid; an unbound write errors with the grid name; results are identical at 1 and 8 threads.
@@ -50,7 +50,7 @@ Member of F22 - Native VDB: branches off and merges into `feature/f22-native-vdb
 
 ## Phase 419.3: Proof
 
-- [ ] M419.P3.T1 — GUI check and docs
+- [x] M419.P3.T1 — GUI check and docs
   - files: `Tests/gui/m419_vdb_sdf_ops.py`, `Engine/Nodes/Geometry/docs/*.md`
   - approach: Two meshes → SDFs → combine, smooth, reshape → `ConvertVDB` to polygons; a `VolumeWrangle` noise on a fog volume rendered in Storm. Docs written fresh.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.

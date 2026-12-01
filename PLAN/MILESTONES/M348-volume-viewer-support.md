@@ -32,12 +32,12 @@ Make volumes first-class in the 3D viewer and inspection tools: a bounds guide, 
 
 ## Phase 348.1: Viewer
 
-- [ ] M348.P1.T1 — Volume bounds guide
+- [x] M348.P1.T1 — Volume bounds guide
   - files: `Gui/SceneGuides.cpp`, `Gui/SceneGuides.h`, `Tests/gui/scene_volume_viewer.py`
   - approach: Draw a bounds box for selected `UsdVolVolume` prims, reusing the guide display settings and colours from M229 - 3D Viewer Guides And Display. Check frame selection uses the same bounds.
   - verify: A GUI test on a fixture checks that selecting the volume draws the guide and that frame selected fits its bounds.
   - size: M
-- [ ] M348.P1.T2 — Pick volumes in the viewer
+- [x] M348.P1.T2 — Pick volumes in the viewer
   - files: `Gui/SceneViewport.cpp`, `Gui/SceneViewport.h`, `Tests/gui/scene_volume_viewer.py`
   - approach: Test clicking a volume in Storm through M232 - Scene Selection To Nodes' path. If Storm's pick pass omits volumes, add a pick test against each visible volume's bounds, behind opaque-geometry hits.
   - verify: A GUI test clicks the volume and asserts its prim becomes selected, and that a mesh in front of it still wins.
@@ -45,12 +45,12 @@ Make volumes first-class in the 3D viewer and inspection tools: a bounds guide, 
 
 ## Phase 348.2: Inspection
 
-- [ ] M348.P2.T1 — Volume type in the scene graph
+- [x] M348.P2.T1 — Volume type in the scene graph
   - files: scene graph panel sources from M231 - Scene Graph Panel, `Tests/gui/scene_volume_viewer.py`
   - approach: Show a distinct type label or icon for `Volume` and `OpenVDBAsset` prims, using the panel's existing type display.
   - verify: A GUI test reads the type shown for both prims.
   - size: M
-- [ ] M348.P2.T2 — Grid details in the prim inspector
+- [x] M348.P2.T2 — Grid details in the prim inspector
   - files: prim inspector sources from M333 - Prim Inspector, `Tests/gui/scene_volume_viewer.py`
   - approach: For a selected `Volume` or `OpenVDBAsset`, show each field's name, type, voxel size, active voxels, file and memory estimate through `VolumeFields`, read off the UI thread.
   - verify: A GUI test on a fixture asserts the shown values against known grid values, and a missing file shows an error instead of blocking.
@@ -58,12 +58,12 @@ Make volumes first-class in the 3D viewer and inspection tools: a bounds guide, 
 
 ## Phase 348.3: Settings
 
-- [ ] M348.P3.T1 — Curate volume render settings
+- [x] M348.P3.T1 — Curate volume render settings
   - files: `Engine/Nodes/Scene/RenderSettingsKnobs.cpp`, `Engine/Nodes/Scene/CyclesSettings.cpp`, `Tests/Scene/RenderSettingsKnobs_Test.cpp`
   - approach: Storm's `volumeRaymarchingStepSize`, `volumeRaymarchingStepSizeLighting` and `volumeMaxTextureMemoryPerField` come through `GetRenderSettingDescriptors`; confirm they appear, and group them with clear labels. Add Cycles' volume step rate to its curated tab if missing. Keep USD's default memory limit (user, 2026-11-05).
   - verify: `RenderSettingsKnobs` tests assert the knobs exist, and changing Storm's step size changes a fixture render.
   - size: M
-- [ ] M348.P3.T2 — Tell the artist when Storm downsamples
+- [x] M348.P3.T2 — Tell the artist when Storm downsamples
   - files: `Engine/Nodes/Scene/DelegateSupport.cpp`, `Engine/Nodes/Scene/DelegateSupport.h`, `Tests/Scene/RenderDelegates_Test.cpp`
   - approach: Estimate each field's dense size from `VolumeFields` metadata and compare it with the active memory setting. When over, raise a persistent message for Storm naming the prim and the setting. Other renderers are unaffected and raise nothing.
   - verify: A test with the setting lowered below the fixture's size gets the message, and raising it clears the message.

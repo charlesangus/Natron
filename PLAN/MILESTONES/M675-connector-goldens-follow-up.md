@@ -19,12 +19,12 @@ Code:
 
 ## Phase 675.1: Goldens
 
-- [ ] M675.P1.T1 — Record the kind_geometry connector golden
+- [x] M675.P1.T1 — Record the kind_geometry connector golden
   - files: Tests/gui/graph_connector_goldens.py, the golden it writes under Tests/fixtures/
   - approach: Record in the published CI image, not natron-dev: `docker run --rm` the ghcr natron-dev image with the CI tree mounted at /__w, run the script with `--record-goldens`, and stage only the new `kind_geometry` golden (never `git add -A Tests`; check out Tests/fixtures first if the run also rewrote others). Keep it a small crop (LFS quota).
   - verify: the script passes in a remote gate with `--gui` and the golden is present.
   - size: M
-- [ ] M675.P1.T2 — Pin the rendering colour for tests and record its golden
+- [x] M675.P1.T2 — Pin the rendering colour for tests and record its golden
   - files: Gui/Edge.h, Gui/Edge.cpp, Gui/NodeGui.h, Gui/NodeGui.cpp, the GUI test Python binding that exposes it, Tests/gui/graph_connector_goldens.py
   - approach: Add a test-only override on NodeGui (e.g. `setRenderingIndicatorForced(bool)`) that `refreshRenderingIndicator()` honours before reading the real render state, so the inputs' edges stay in `turnOnRenderingColor()` until cleared. Expose it to the GUI test scripts the same way other test hooks are exposed. Add a `rendering_colour` case that forces it on one node, grabs the connector, then clears it; record its golden as in T1.
   - verify: the new case passes in a remote gate with `--gui`; clearing the override restores the normal colour (asserted in the script).

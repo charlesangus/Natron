@@ -733,7 +733,7 @@ future core work has solid ground to build on.
 | M670 | Content-Fit Render Bounds | todo | M572 |  | E9 |  | | [M670-content-fit-render-bounds.md](PLAN/MILESTONES/M670-content-fit-render-bounds.md) |
 | M673 | Connected IOR In Delegates | todo | M650 |  | E9 |  | | [M673-connected-ior-in-delegates.md](PLAN/MILESTONES/M673-connected-ior-in-delegates.md) |
 | M674 | ContentBasedFill Node | todo | M238 |  | E3 |  | | [M674-contentbasedfill-node.md](PLAN/MILESTONES/M674-contentbasedfill-node.md) |
-| M675 | Connector Goldens Follow-up | doing | M351 | bosley-executor | E9 | F2 | | [M675-connector-goldens-follow-up.md](PLAN/MILESTONES/M675-connector-goldens-follow-up.md) |
+| M675 | Connector Goldens Follow-up | done | M351 |  | E9 | F2 | | [M675-connector-goldens-follow-up.md](PLAN/MILESTONES/M675-connector-goldens-follow-up.md) |
 | M676 | USDBakeTextures Binding Follow-ups | doing | M313 | natron-executor-3 | E9 | F11 | | [M676-usdbaketextures-binding-follow-ups.md](PLAN/MILESTONES/M676-usdbaketextures-binding-follow-ups.md) |
 | M677 | Utility CPU Shade Profiling | todo | M650 |  | E19 |  | | [M677-utility-cpu-shade-profiling.md](PLAN/MILESTONES/M677-utility-cpu-shade-profiling.md) |
 | M678 | MoonRay Hang And SceneWorker Threads | todo | - |  | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |

@@ -46,7 +46,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: Edge and point bevel over the half-edge view: offset new vertices along adjacent faces, build bevel strips with N divisions on the chosen profile, patch corners, clamp offsets against neighbouring edge lengths; output groups.
   - verify: `GeoPolyBevel_Test`: bevelling all edges of a unit cube by 0.1 with 1 division gives 26 faces and the expected bounds; round profile with 4 divisions lies on the arc; clamped overlaps don't invert.
   - size: L
-- [ ] M414.P2.T3 — `GeoRemesh`
+- [x] M414.P2.T3 — `GeoRemesh`
   - files: `Engine/Nodes/Geometry/GeoRemesh.{h,cpp,reg.inc}`, `Tests/GeoRemesh_Test.cpp`
   - approach: Botsch–Kobbelt isotropic remeshing iterations (split long, collapse short, flip to valence 6, tangential relaxation, project to source), hard edges by angle or group preserved; re-sample attributes from the source by closest point through `GeoBVH` (M415 - Geometry Attribute Ops).
   - verify: `GeoRemesh_Test`: a stretched-triangle plane remeshed to length L has mean edge length within 10 % of L and minimum angle above 30°; a cube with hard edges keeps its corners.

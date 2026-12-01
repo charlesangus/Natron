@@ -33,6 +33,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -580,6 +581,59 @@ TEST_F(GeoToSceneTest, ATimeSampledCopyHasEverySampleInOrder)
         EXPECT_LT(previousWidth, width) << "at time " << time;
         previousTime = time;
         previousWidth = width;
+    }
+}
+
+TEST_F(GeoToSceneTest, IfTimeDependentGathersEachFrameOnce)
+{
+    const double first = 1.;
+    const double last = 12.;
+    buildTimeSampledGrid(first, last);
+    KnobChoice* samples = knob<KnobChoice>(_toUSD, kGeoToUSDParamAuthorTimeSamples);
+    ASSERT_TRUE(samples != NULL);
+    samples->setValueFromID("ifTimeDependent", 0);
+    std::mutex mutex;
+    std::vector<double> frames;
+    GeoToUSD::setFrameGatheredHookForTests([&mutex, &frames](double frame) {
+        std::lock_guard<std::mutex> lock(mutex);
+        frames.push_back(frame);
+    });
+
+    const ScenePayload payload = evaluate(_toUSD);
+    std::sort(frames.begin(), frames.end());
+    std::vector<double> expected;
+    for (double frame = first; frame <= last; frame += 1.) {
+        expected.push_back(frame);
+    }
+    EXPECT_EQ(expected, frames);
+
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr stage = stageOf(payload, &lease);
+    ASSERT_TRUE(stage);
+    PXR_NS::UsdGeomMesh mesh;
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        if (prim.IsA<PXR_NS::UsdGeomMesh>()) {
+            mesh = PXR_NS::UsdGeomMesh(prim);
+            break;
+        }
+    }
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    std::vector<double> times;
+    ASSERT_TRUE(mesh.GetPointsAttr().GetTimeSamples(&times));
+    ASSERT_EQ(expected.size(), times.size());
+    double previousWidth = 0.;
+    for (double time : times) {
+        PXR_NS::VtVec3fArray points;
+        ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, time));
+        ASSERT_FALSE(points.empty());
+        float low = points[0][0];
+        float high = points[0][0];
+        for (const PXR_NS::GfVec3f& point : points) {
+            low = std::min(low, point[0]);
+            high = std::max(high, point[0]);
+        }
+        EXPECT_LT(previousWidth, double(high - low)) << "at time " << time;
+        previousWidth = high - low;
     }
 }
 

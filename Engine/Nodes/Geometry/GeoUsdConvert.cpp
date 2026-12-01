@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -47,10 +48,12 @@
 #include <pxr/base/gf/quatd.h>
 #include <pxr/base/gf/quatf.h>
 #include <pxr/base/gf/quath.h>
+#include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4i.h>
 #include <pxr/base/tf/stringUtils.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
@@ -86,6 +89,9 @@ struct Tokens {
     const TfToken scope { "Scope" };
     const TfToken prototypes { "Prototypes" };
     const TfToken xformOpTransform { "xformOp:transform" };
+    const TfToken xformOpTranslate { "xformOp:translate" };
+    const TfToken xformOpRotateXYZ { "xformOp:rotateXYZ" };
+    const TfToken xformOpScale { "xformOp:scale" };
     const TfToken pathAttr { "path" };
 };
 
@@ -519,6 +525,58 @@ decomposeInstance(const GfMatrix4d& m,
     *orientation = GfQuath(rotation.ExtractRotationQuat());
 }
 
+// A shear-free USD matrix as XformCommonAPI ops, whose product scale * rotateXYZ * translate is
+// the matrix again: a reflection is a negative X scale.
+void
+decomposeCommon(const GfMatrix4d& m,
+                GfVec3d* translate,
+                GfVec3f* rotateXYZ,
+                GfVec3f* scale)
+{
+    *translate = m.ExtractTranslation();
+    const GfVec3d rows[3] = { m.GetRow3(0), m.GetRow3(1), m.GetRow3(2) };
+    double lengths[3] = { rows[0].GetLength(), rows[1].GetLength(), rows[2].GetLength() };
+    if (m.GetDeterminant3() < 0.) {
+        lengths[0] = -lengths[0];
+    }
+    *scale = GfVec3f(float(lengths[0]), float(lengths[1]), float(lengths[2]));
+    GfMatrix4d rotation(1.);
+    if ((std::abs(lengths[0]) < 1e-12) || (std::abs(lengths[1]) < 1e-12) || (std::abs(lengths[2]) < 1e-12)) {
+        rotation = m.RemoveScaleShear();
+        rotation.SetTranslateOnly(GfVec3d(0.));
+    } else {
+        for (int i = 0; i < 3; ++i) {
+            const GfVec3d row = rows[i] / lengths[i];
+            rotation.SetRow(i, GfVec4d(row[0], row[1], row[2], 0.));
+        }
+    }
+    // Decompose() takes the axes last applied first, and rotateXYZ applies X first.
+    const GfVec3d angles = rotation.ExtractRotation().Decompose(GfVec3d::ZAxis(), GfVec3d::YAxis(), GfVec3d::XAxis());
+    *rotateXYZ = GfVec3f(float(angles[2]), float(angles[1]), float(angles[0]));
+}
+
+// Writes the local transform m of the prim at primPath as one matrix op, or as the XformCommonAPI ops.
+void
+setTransformValues(GeoUsdValueMap& values,
+                   const SdfPath& primPath,
+                   const GfMatrix4d& m,
+                   bool common)
+{
+    const Tokens& tk = tokens();
+    if (!common) {
+        values[primPath.AppendProperty(tk.xformOpTransform)] = VtValue(m);
+
+        return;
+    }
+    GfVec3d translate;
+    GfVec3f rotate;
+    GfVec3f scale;
+    decomposeCommon(m, &translate, &rotate, &scale);
+    values[primPath.AppendProperty(tk.xformOpTranslate)] = VtValue(translate);
+    values[primPath.AppendProperty(tk.xformOpRotateXYZ)] = VtValue(rotate);
+    values[primPath.AppendProperty(tk.xformOpScale)] = VtValue(scale);
+}
+
 bool
 isWorldSpace(const GeoDetail& d)
 {
@@ -859,6 +917,10 @@ struct GeoUsdConvert::PropertyPlan {
     bool isIndices = false;
     // Authored once from the first time authored, not time sampled.
     bool defaultOnly = false;
+    // One element, the first, for the whole prim.
+    bool firstOnly = false;
+    // A custom attribute rather than a schema property or primvar.
+    bool custom = false;
 };
 
 struct GeoUsdConvert::SpecEntry {
@@ -917,6 +979,15 @@ struct GeoUsdConvert::Partition {
     std::vector<std::size_t> points;
     std::vector<PropertyPlan> properties;
     std::vector<std::pair<TfToken, std::string>> subsets;
+    // The face subsets options.subsetAttributes splits a mesh into, and the type of each family.
+    struct AttributeSubset {
+        TfToken name;
+        TfToken family;
+        VtValue value;
+        VtIntArray indices;
+    };
+    std::vector<AttributeSubset> attributeSubsets;
+    std::vector<std::pair<TfToken, TfToken>> subsetFamilies;
     // Materials bound from the string attributes: the whole prim's when boundMaterial is set,
     // otherwise those of the face subsets, and the Materials referenced beneath the prim.
     struct MaterialSubset {
@@ -946,6 +1017,11 @@ struct GeoUsdConvert::Partition {
     PrimState state;
     // The type a kGeoUsdPrimTypeAttr point gives its prim.
     TfToken primType;
+    // A mesh of catmullClark subdivision polygons.
+    bool subdivision = false;
+    // The prim's own transform, and each native instance's, is written as XformCommonAPI ops.
+    bool commonTransform = false;
+    std::vector<char> instanceCommon;
     // The prim holding the prototypes of an instancer or of native instances.
     SdfPath prototypesPath;
     std::vector<std::int32_t> instancePrototype;
@@ -1045,15 +1121,42 @@ GeoUsdConvert::build(bool nested)
 
         return *_partitions.back();
     };
-    auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind) -> Partition& {
-        const auto key = std::make_pair(path, int(kind));
+    // Subdivision meshes are keyed apart from polygon meshes, so a path holding both splits.
+    const int subdivisionKey = 0x100;
+    auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind, bool subdivision = false) -> Partition& {
+        const auto key = std::make_pair(path, int(kind) | (subdivision ? subdivisionKey : 0));
         const auto it = byKey.find(key);
         if (it != byKey.end()) {
             return *_partitions[it->second];
         }
         byKey.emplace(key, _partitions.size());
+        Partition& created = newPartition(path, kind);
+        created.subdivision = subdivision;
 
-        return newPartition(path, kind);
+        return created;
+    };
+    std::vector<const GeoElementGroup*> subdivisionGroups;
+    if (_options.polygonsAsSubdivision && !_options.subdivisionGroup.empty()) {
+        for (const std::string& g : d.groupNames(eGeoAttribClassPrimitive)) {
+            if (geoNameMatchesPattern(_options.subdivisionGroup, g)) {
+                subdivisionGroups.push_back(d.findGroup(eGeoAttribClassPrimitive, g));
+            }
+        }
+    }
+    const auto subdivides = [&](GeoOffset off) {
+        if (!_options.polygonsAsSubdivision) {
+            return false;
+        }
+        if (_options.subdivisionGroup.empty()) {
+            return true;
+        }
+        for (const GeoElementGroup* group : subdivisionGroups) {
+            if (group && group->contains(off)) {
+                return true;
+            }
+        }
+
+        return false;
     };
 
     forEachLive(d.primitiveMap(), [&](GeoOffset off) {
@@ -1109,7 +1212,7 @@ GeoUsdConvert::build(bool nested)
             fromUsd.insert(path);
         }
         // Each packed primitive is an Xform of its own, carrying its transform.
-        Partition& p = (kind == eGeoUsdPrimXform) ? newPartition(path, kind) : partitionFor(path, kind);
+        Partition& p = (kind == eGeoUsdPrimXform) ? newPartition(path, kind) : partitionFor(path, kind, kind == eGeoUsdPrimMesh && subdivides(off));
         p.primitives.push_back(std::size_t(off));
     });
 
@@ -1211,9 +1314,25 @@ GeoUsdConvert::build(bool nested)
     std::map<SdfPath, std::set<int>> kindsPerPath;
     for (const auto& p : _partitions) {
         if (!p->requestedPath.IsEmpty()) {
-            kindsPerPath[p->requestedPath].insert(int(p->kind));
+            kindsPerPath[p->requestedPath].insert(int(p->kind) | (p->subdivision ? subdivisionKey : 0));
         }
     }
+    const auto sharedPathWarning = [&](const std::set<int>& kinds) -> const char* {
+        bool onlyXforms = true;
+        bool onlyMeshes = true;
+        for (int kind : kinds) {
+            onlyXforms = onlyXforms && kind == int(eGeoUsdPrimXform);
+            onlyMeshes = onlyMeshes && (kind & ~subdivisionKey) == int(eGeoUsdPrimMesh);
+        }
+        if (kinds.size() == 1 && onlyXforms) {
+            return "Several packed primitives share the path ";
+        }
+        if (onlyMeshes) {
+            return "Polygons and subdivision surfaces share the path ";
+        }
+
+        return "Several prims of incompatible types share the path ";
+    };
     std::map<SdfPath, int> nextSuffix;
     std::map<int, int> nextUnpathed;
     for (const auto& p : _partitions) {
@@ -1233,9 +1352,7 @@ GeoUsdConvert::build(bool nested)
             stem = p->requestedPath.GetName();
             const auto inserted = nextSuffix.emplace(p->requestedPath, 0);
             if (inserted.second) {
-                const std::set<int>& kinds = kindsPerPath[p->requestedPath];
-                const bool onlyXforms = (kinds.size() == 1) && (*kinds.begin() == int(eGeoUsdPrimXform));
-                _warnings.push_back((onlyXforms ? "Several packed primitives share the path " : "Several prims of incompatible types share the path ") + p->requestedPath.GetString() + "; each becomes a sibling suffixed _0, _1, and so on");
+                _warnings.push_back(sharedPathWarning(kindsPerPath[p->requestedPath]) + p->requestedPath.GetString() + "; each becomes a sibling suffixed _0, _1, and so on");
             }
             next = &inserted.first->second;
         }
@@ -1364,6 +1481,7 @@ GeoUsdConvert::build(bool nested)
             p.prototypes.push_back(std::shared_ptr<const GeoUsdConvert>(new GeoUsdConvert(p.prototypeDetails.front(), nestedOptions(p.path), true)));
         }
         planProperties(p);
+        planAttributeSubsets(p);
         trimInputOverrides(p);
         planMaterials(p);
         planPrimState(p);
@@ -1377,6 +1495,10 @@ GeoUsdConvert::build(bool nested)
     }
     if (!nested) {
         authorKinds();
+        const SdfPathVector prefixes = _options.rootPath.GetPrefixes();
+        if (_options.setDefaultPrim && !prefixes.empty() && _specs.count(prefixes.front())) {
+            _specs[_topPath].set(SdfFieldKeys->DefaultPrim, VtValue(prefixes.front().GetNameToken()));
+        }
     }
     finishSpecs();
 }
@@ -1515,7 +1637,7 @@ GeoUsdConvert::addProperty(const SdfPath& primPath,
     } else {
         e.type = SdfSpecTypeAttribute;
         e.set(SdfFieldKeys->TypeName, VtValue(plan.typeName.GetAsToken()));
-        e.set(SdfFieldKeys->Custom, VtValue(false));
+        e.set(SdfFieldKeys->Custom, VtValue(plan.custom));
         e.set(SdfFieldKeys->Variability, VtValue(plan.variability));
         if (!plan.interpolation.IsEmpty()) {
             e.set(UsdGeomTokens->interpolation, VtValue(plan.interpolation));
@@ -1559,21 +1681,35 @@ GeoUsdConvert::planProperties(Partition& p)
         p.properties.push_back(std::move(plan));
     };
 
-    // A transform-only prim carries one matrix op; it replaces the input's op order, which
-    // would otherwise lose its reset.
+    // The prim's ops replace the input's op order, which would otherwise lose its reset.
     auto transformPlans = [&]() {
-        builtin(tokens().xformOpTransform, n->Matrix4d);
+        const Tokens& tk = tokens();
+        p.commonTransform = _options.useXformCommonAPI && !shears(ownTransform(p));
+        if (_options.useXformCommonAPI && !p.commonTransform) {
+            _warnings.push_back("The transform of " + p.path.GetString() + " shears, which XformCommonAPI cannot hold; it is written as a matrix");
+        }
+        VtTokenArray ops;
+        const GeoUsdInputPrim* input = inputPrim(p.path);
+        if (input && input->resetsXformStack) {
+            ops.push_back(UsdGeomXformOpTypes->resetXformStack);
+        }
+        if (p.commonTransform) {
+            builtin(tk.xformOpTranslate, n->Double3);
+            builtin(tk.xformOpRotateXYZ, n->Float3);
+            builtin(tk.xformOpScale, n->Float3);
+            ops.push_back(tk.xformOpTranslate);
+            ops.push_back(tk.xformOpRotateXYZ);
+            ops.push_back(tk.xformOpScale);
+        } else {
+            builtin(tk.xformOpTransform, n->Matrix4d);
+            ops.push_back(tk.xformOpTransform);
+        }
         PropertyPlan order;
         order.name = UsdGeomTokens->xformOpOrder;
         order.typeName = n->TokenArray;
         order.variability = SdfVariabilityUniform;
         order.source = eGeoUsdSourceStatic;
-        const GeoUsdInputPrim* input = inputPrim(p.path);
-        if (input && input->resetsXformStack) {
-            order.staticDefault = VtValue(VtTokenArray { UsdGeomXformOpTypes->resetXformStack, tokens().xformOpTransform });
-        } else {
-            order.staticDefault = VtValue(VtTokenArray { tokens().xformOpTransform });
-        }
+        order.staticDefault = VtValue(ops);
         used.insert(order.name);
         p.properties.push_back(std::move(order));
     };
@@ -1591,7 +1727,10 @@ GeoUsdConvert::planProperties(Partition& p)
         builtin(UsdGeomTokens->faceVertexCounts, n->IntArray);
         builtin(UsdGeomTokens->faceVertexIndices, n->IntArray);
         builtin(UsdGeomTokens->extent, n->Float3Array);
-        uniformToken(UsdGeomTokens->subdivisionScheme, UsdGeomTokens->none);
+        uniformToken(UsdGeomTokens->subdivisionScheme, p.subdivision ? UsdGeomTokens->catmullClark : UsdGeomTokens->none);
+        if (_options.reversePolygons) {
+            uniformToken(UsdGeomTokens->orientation, UsdGeomTokens->leftHanded);
+        }
         classes = { { eGeoAttribClassDetail, UsdGeomTokens->constant },
                     { eGeoAttribClassPrimitive, UsdGeomTokens->uniform },
                     { eGeoAttribClassPoint, UsdGeomTokens->vertex },
@@ -1694,11 +1833,7 @@ GeoUsdConvert::planProperties(Partition& p)
                 _warnings.push_back("The array attribute " + name + " is not exported");
                 continue;
             }
-            if (geoNameMatchesPattern(_options.relationshipAttributes, name)) {
-                if (a.storage() != eGeoStorageString || a.tupleSize() != 1) {
-                    _warnings.push_back("The attribute " + name + " is not a string attribute and is not exported as a relationship");
-                    continue;
-                }
+            if (a.storage() == eGeoStorageString && a.tupleSize() == 1 && geoNameMatchesPattern(_options.relationshipAttributes, name)) {
                 PropertyPlan rel;
                 rel.relationship = true;
                 rel.name = TfToken(TfMakeValidIdentifier(name));
@@ -1728,28 +1863,35 @@ GeoUsdConvert::planProperties(Partition& p)
             plan.cls = cls;
             plan.attribute = name;
             plan.interpolation = interpolation;
+            plan.custom = geoNameMatchesPattern(_options.customAttributes, name);
+            if (plan.custom) {
+                plan.interpolation = TfToken();
+            } else if (cls != eGeoAttribClassDetail && geoNameMatchesPattern(_options.constantAttributes, name)) {
+                plan.firstOnly = true;
+                plan.interpolation = UsdGeomTokens->constant;
+            }
             const bool f32 = a.storage() == eGeoStorageFloat32;
-            if (name == "N" && f32 && a.tupleSize() == 3) {
+            if (!plan.custom && name == "N" && f32 && a.tupleSize() == 3) {
                 plan.name = UsdGeomTokens->normals;
                 plan.typeName = n->Normal3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoNormal);
-            } else if (name == "uv" && f32 && (a.tupleSize() == 2 || a.tupleSize() == 3)) {
+            } else if (!plan.custom && name == "uv" && _options.translateUvToSt && f32 && (a.tupleSize() == 2 || a.tupleSize() == 3)) {
                 plan.name = TfToken("primvars:st");
                 plan.typeName = n->TexCoord2fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 2, eGeoTypeInfoNone);
                 plan.toTexCoord2 = a.tupleSize() == 3;
-            } else if (name == "Cd" && f32 && a.tupleSize() == 3) {
+            } else if (!plan.custom && name == "Cd" && f32 && a.tupleSize() == 3) {
                 plan.name = TfToken("primvars:displayColor");
                 plan.typeName = n->Color3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoColour);
-            } else if (name == "pscale" && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 1 && widthsAllowed) {
+            } else if (!plan.custom && name == "pscale" && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 1 && widthsAllowed) {
                 // Widths equal pscale with no factor of two, as common USD importers convert pscale.
                 plan.name = UsdGeomTokens->widths;
                 plan.typeName = n->FloatArray;
                 plan.type = findExportType(eGeoStorageFloat32, 1, eGeoTypeInfoNone);
                 plan.toFloat32 = !f32;
             } else {
-                plan.name = TfToken("primvars:" + TfMakeValidIdentifier(name));
+                plan.name = TfToken((plan.custom ? std::string() : std::string("primvars:")) + TfMakeValidIdentifier(name));
                 if (a.storage() == eGeoStorageString) {
                     if (a.tupleSize() != 1) {
                         _warnings.push_back("The string attribute " + name + " has several components and is not exported");
@@ -1800,7 +1942,7 @@ GeoUsdConvert::planProperties(Partition& p)
     if (attributesOnly) {
         return;
     }
-    if (p.kind == eGeoUsdPrimPoints && !used.count(UsdGeomTokens->widths)) {
+    if (p.kind == eGeoUsdPrimPoints && _options.setMissingWidths && !used.count(UsdGeomTokens->widths)) {
         // USD's fallback width of 1.0 would draw each point a unit wide.
         PropertyPlan width;
         width.name = UsdGeomTokens->widths;
@@ -1833,6 +1975,9 @@ GeoUsdConvert::planProperties(Partition& p)
         groupPlans(eGeoAttribClassPrimitive, UsdGeomTokens->uniform);
     } else if (p.kind == eGeoUsdPrimMesh) {
         for (const std::string& g : d.groupNames(eGeoAttribClassPrimitive)) {
+            if (!geoNameMatchesPattern(_options.subsetGroups, g)) {
+                continue;
+            }
             const GeoElementGroup* group = d.findGroup(eGeoAttribClassPrimitive, g);
             bool any = false;
             for (std::size_t off : p.primitives) {
@@ -1845,6 +1990,123 @@ GeoUsdConvert::planProperties(Partition& p)
                 p.subsets.emplace_back(TfToken(TfMakeValidIdentifier(g)), g);
             }
         }
+    }
+}
+
+void
+GeoUsdConvert::planAttributeSubsets(Partition& p)
+{
+    if (_options.subsetAttributes.empty() || p.transformOnly || p.kind != eGeoUsdPrimMesh) {
+        return;
+    }
+    const GeoDetail& d = *_detail;
+    std::set<TfToken> names;
+    for (const auto& subset : p.subsets) {
+        names.insert(subset.first);
+    }
+    struct Value {
+        std::string text;
+        VtValue raw;
+        VtIntArray indices;
+    };
+    for (std::size_t i = 0; i < d.attributeCount(eGeoAttribClassPrimitive); ++i) {
+        const GeoAttribute& a = d.attribute(eGeoAttribClassPrimitive, i);
+        const std::string& name = a.name();
+        if (!geoNameMatchesPattern(_options.subsetAttributes, name)) {
+            continue;
+        }
+        const bool isString = a.storage() == eGeoStorageString;
+        const bool isInteger = a.storage() == eGeoStorageInt32 || a.storage() == eGeoStorageInt64;
+        if ((!isString && !isInteger) || a.tupleSize() != 1 || a.isArray()) {
+            const std::string warning = "The attribute " + name + " is not a single string or integer and makes no subsets";
+            if (std::find(_warnings.begin(), _warnings.end(), warning) == _warnings.end()) {
+                _warnings.push_back(warning);
+            }
+            continue;
+        }
+        std::vector<Value> values;
+        std::map<std::string, std::size_t> index;
+        bool missing = false;
+        for (std::size_t k = 0; k < p.primitives.size(); ++k) {
+            const std::size_t off = p.primitives[k];
+            Value value;
+            if (isString) {
+                value.text = std::string(a.getString(off));
+                if (value.text.empty()) {
+                    missing = true;
+                    continue;
+                }
+                value.raw = VtValue(value.text);
+            } else if (a.storage() == eGeoStorageInt32) {
+                const std::int32_t v = a.get<std::int32_t>(off);
+                value.text = std::to_string(v);
+                value.raw = VtValue(int(v));
+            } else {
+                const std::int64_t v = a.get<std::int64_t>(off);
+                value.text = std::to_string(v);
+                value.raw = VtValue(v);
+            }
+            const auto it = index.emplace(value.text, values.size());
+            if (it.second) {
+                values.push_back(std::move(value));
+            }
+            values[it.first->second].indices.push_back(int(k));
+        }
+        if (values.empty()) {
+            continue;
+        }
+        const TfToken family(TfMakeValidIdentifier(name));
+        // A family that leaves faces out is not a partition of the mesh.
+        p.subsetFamilies.emplace_back(family, missing ? UsdGeomTokens->nonOverlapping : UsdGeomTokens->partition);
+        for (Value& value : values) {
+            const std::string base = TfMakeValidIdentifier((isInteger || _options.prefixSubsets) ? name + "_" + value.text : value.text);
+            TfToken subsetName(base);
+            for (std::size_t suffix = 1; !names.insert(subsetName).second; ++suffix) {
+                subsetName = TfToken(base + "_" + std::to_string(suffix));
+            }
+            p.attributeSubsets.push_back(Partition::AttributeSubset { subsetName, family, value.raw, std::move(value.indices) });
+        }
+    }
+}
+
+void
+GeoUsdConvert::authorAttributeSubsets(Partition& p,
+                                      std::size_t index)
+{
+    const Tokens& tk = tokens();
+    const std::int32_t pi = std::int32_t(index);
+    const TfToken materialBind("materialBind");
+    const auto uniformToken = [&](const SdfPath& primPath, const TfToken& name, const TfToken& value) {
+        PropertyPlan plan;
+        plan.name = name;
+        plan.typeName = SdfValueTypeNames->Token;
+        plan.variability = SdfVariabilityUniform;
+        plan.source = eGeoUsdSourceStatic;
+        plan.staticDefault = VtValue(value);
+        addProperty(primPath, plan).partition = pi;
+    };
+    for (const auto& [family, type] : p.subsetFamilies) {
+        // The material subsets join this family, and authorMaterials() writes its type.
+        if (family == materialBind && !p.materialSubsets.empty()) {
+            continue;
+        }
+        uniformToken(p.path, TfToken("subsetFamily:" + family.GetString() + ":familyType"), type);
+    }
+    for (const Partition::AttributeSubset& subset : p.attributeSubsets) {
+        const SdfPath subsetPath = p.path.AppendChild(subset.name);
+        SpecEntry& entry = ensurePrim(subsetPath, SdfSpecifierDef, tk.geomSubset);
+        entry.partition = pi;
+        VtDictionary data;
+        data["partitionValue"] = subset.value;
+        entry.set(SdfFieldKeys->CustomData, VtValue(data));
+        uniformToken(subsetPath, UsdGeomTokens->elementType, UsdGeomTokens->face);
+        uniformToken(subsetPath, UsdGeomTokens->familyName, subset.family);
+        PropertyPlan indices;
+        indices.name = UsdGeomTokens->indices;
+        indices.typeName = SdfValueTypeNames->IntArray;
+        indices.source = eGeoUsdSourceStatic;
+        indices.staticDefault = VtValue(subset.indices);
+        addProperty(subsetPath, indices).partition = pi;
     }
 }
 
@@ -1875,6 +2137,35 @@ GeoUsdConvert::planMaterials(Partition& p)
             _warnings.push_back(text);
         }
     };
+    // The child names already used beneath the prim: subsets, and the prims of other partitions
+    // or prototypes below it.
+    std::set<TfToken> names;
+    for (const auto& subset : p.subsets) {
+        names.insert(subset.first);
+    }
+    for (const Partition::AttributeSubset& subset : p.attributeSubsets) {
+        names.insert(subset.name);
+    }
+    const auto addChildName = [&](SdfPath at) {
+        if (at.IsEmpty() || at == p.path || !at.HasPrefix(p.path)) {
+            return;
+        }
+        while (at.GetParentPath() != p.path) {
+            at = at.GetParentPath();
+        }
+        names.insert(at.GetNameToken());
+    };
+    for (const auto& other : _partitions) {
+        if (other.get() != &p) {
+            addChildName(other->path);
+            addChildName(other->prototypesPath);
+        }
+    }
+    if (const SpecEntry* own = findEntry(p.path)) {
+        for (const TfToken& child : own->primChildren) {
+            names.insert(child);
+        }
+    }
     std::map<std::string, SdfPath> resolved;
     const auto resolveTarget = [&](const std::string& text) -> SdfPath {
         const auto known = resolved.find(text);
@@ -1920,7 +2211,12 @@ GeoUsdConvert::planMaterials(Partition& p)
             }
         }
         Partition::MaterialRef ref;
-        ref.name = TfToken("material_" + std::to_string(p.materialRefs.size()));
+        for (std::size_t k = p.materialRefs.size();; ++k) {
+            ref.name = TfToken("material_" + std::to_string(k));
+            if (names.insert(ref.name).second) {
+                break;
+            }
+        }
         ref.file = file;
         ref.prim = primPath;
         const SdfPath material = p.path.AppendChild(ref.name);
@@ -1974,10 +2270,6 @@ GeoUsdConvert::planMaterials(Partition& p)
         p.boundMaterial = groups.front().material;
 
         return;
-    }
-    std::set<TfToken> names;
-    for (const auto& subset : p.subsets) {
-        names.insert(subset.first);
     }
     for (Group& group : groups) {
         const std::string base = TfMakeValidIdentifier(group.material.GetName());
@@ -2249,6 +2541,9 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
         bool keep;
         if (plan.name == UsdGeomTokens->points) {
             keep = true;
+        } else if (plan.name == UsdGeomTokens->subdivisionScheme && p.subdivision) {
+            // USD's own fallback scheme subdivides too, but the input may have set another.
+            keep = true;
         } else if (isTopology(plan.name) || plan.source == eGeoUsdSourceStatic) {
             keep = !sameTopology;
         } else {
@@ -2327,6 +2622,23 @@ GeoUsdConvert::transformOnlyValue(const Partition& p) const
     }
 
     return relativeTo(GfMatrix4d(1.), adjustedFrame(p.path.GetParentPath()));
+}
+
+GfMatrix4d
+GeoUsdConvert::ownTransform(const Partition& p) const
+{
+    const GeoDetail& d = *_detail;
+    if (p.kind == eGeoUsdPrimXform) {
+        return relativeTo(geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front()))), localParent(p));
+    }
+    if (p.kind == eGeoUsdPrimTyped) {
+        return relativeTo(pointTransform(d, GeoOffset(p.points.front())), localParent(p));
+    }
+    if (p.transformOnly) {
+        return transformOnlyValue(p);
+    }
+
+    return relativeTo(geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front()))), overrideParent(p));
 }
 
 GfMatrix4d
@@ -2413,6 +2725,7 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         addProperty(subsetPath, indices).partition = pi;
     }
 
+    authorAttributeSubsets(p, index);
     authorMaterials(p, index);
     authorPrimState(p, index);
 
@@ -2469,6 +2782,15 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
     if (p.kind != eGeoUsdPrimNativeInstances) {
         return;
     }
+    const GfMatrix4d frame = adjustedFrame(p.path);
+    p.instanceCommon.assign(p.primitives.size(), 0);
+    bool warnedShear = false;
+    const auto opPlan = [&](const SdfPath& instancePath, const TfToken& name, const SdfValueTypeName& type) {
+        PropertyPlan op;
+        op.name = name;
+        op.typeName = type;
+        addProperty(instancePath, op).partition = pi;
+    };
     for (std::size_t i = 0; i < p.primitives.size(); ++i) {
         const SdfPath instancePath = p.path.AppendChild(TfToken("instance_" + std::to_string(i)));
         SpecEntry& instance = ensurePrim(instancePath, SdfSpecifierDef, tk.xform);
@@ -2477,16 +2799,30 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         SdfReferenceListOp refs;
         refs.SetPrependedItems({ SdfReference(std::string(), p.prototypes[std::size_t(p.instancePrototype[i])]->_topPath) });
         instance.set(SdfFieldKeys->References, VtValue(refs));
-        PropertyPlan xform;
-        xform.name = tk.xformOpTransform;
-        xform.typeName = SdfValueTypeNames->Matrix4d;
-        addProperty(instancePath, xform).partition = pi;
+        if (_options.useXformCommonAPI) {
+            const GfMatrix4d world = geoUsdMatrix(geoPackedTransform(*_detail, GeoOffset(p.primitives[i])));
+            p.instanceCommon[i] = !shears(relativeTo(world, frame));
+            if (!p.instanceCommon[i] && !warnedShear) {
+                _warnings.push_back("Some instances under " + p.path.GetString() + " shear, which XformCommonAPI cannot hold; they are written as matrices");
+                warnedShear = true;
+            }
+        }
+        VtTokenArray ops;
+        if (p.instanceCommon[i]) {
+            opPlan(instancePath, tk.xformOpTranslate, SdfValueTypeNames->Double3);
+            opPlan(instancePath, tk.xformOpRotateXYZ, SdfValueTypeNames->Float3);
+            opPlan(instancePath, tk.xformOpScale, SdfValueTypeNames->Float3);
+            ops = VtTokenArray { tk.xformOpTranslate, tk.xformOpRotateXYZ, tk.xformOpScale };
+        } else {
+            opPlan(instancePath, tk.xformOpTransform, SdfValueTypeNames->Matrix4d);
+            ops = VtTokenArray { tk.xformOpTransform };
+        }
         PropertyPlan order;
         order.name = UsdGeomTokens->xformOpOrder;
         order.typeName = SdfValueTypeNames->TokenArray;
         order.variability = SdfVariabilityUniform;
         order.source = eGeoUsdSourceStatic;
-        order.staticDefault = VtValue(VtTokenArray { tk.xformOpTransform });
+        order.staticDefault = VtValue(ops);
         addProperty(instancePath, order).partition = pi;
     }
 }
@@ -2660,6 +2996,12 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     h.append(U64(_options.packedUsdPrimitives));
     h.append(U64(_options.topology));
     h.append(U64(_options.bindMaterials));
+    h.append(U64(_options.useXformCommonAPI) | (U64(p.subdivision) << 1) | (U64(_options.reversePolygons) << 2) | (U64(_options.setMissingWidths) << 3) | (U64(_options.prefixSubsets) << 4) | (U64(_options.translateUvToSt) << 5) | (U64(_options.polygonsAsSubdivision) << 6) | (U64(_options.setDefaultPrim) << 7));
+    h.append(U64(std::hash<double>()(_options.defaultPointWidth)));
+    for (const Partition::AttributeSubset& subset : p.attributeSubsets) {
+        h.append(U64(TfToken::HashFunctor()(subset.name)));
+        h.append(U64(VtValue(subset.indices).GetHash()));
+    }
     h.append(U64(TfToken::HashFunctor()(p.primType)));
     h.append(U64(SdfPath::Hash()(p.boundMaterial)));
     for (const Partition::MaterialSubset& subset : p.materialSubsets) {
@@ -2671,7 +3013,7 @@ GeoUsdConvert::computeSignature(const Partition& p) const
         h.append(U64(std::hash<std::string>()(ref.file)));
         h.append(U64(SdfPath::Hash()(ref.prim)));
     }
-    for (const std::string* pattern : { &_options.attributes, &_options.indexedAttributes, &_options.booleanAttributes, &_options.assetPathAttributes, &_options.relationshipAttributes, &_options.setDefaultValueAttributes }) {
+    for (const std::string* pattern : { &_options.attributes, &_options.indexedAttributes, &_options.booleanAttributes, &_options.assetPathAttributes, &_options.relationshipAttributes, &_options.setDefaultValueAttributes, &_options.subdivisionGroup, &_options.constantAttributes, &_options.subsetAttributes, &_options.subsetGroups, &_options.customAttributes }) {
         h.append(U64(std::hash<std::string>()(*pattern)));
     }
     for (const std::string& name : _options.pathAttributes) {
@@ -2735,23 +3077,10 @@ void
 GeoUsdConvert::buildValues(const Partition& p,
                            GeoUsdValueMap& values) const
 {
-    const Tokens& tk = tokens();
     const GeoDetail& d = *_detail;
 
-    if (p.kind == eGeoUsdPrimXform) {
-        const GfMatrix4d world = geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front())));
-        values[p.path.AppendProperty(tk.xformOpTransform)] = VtValue(relativeTo(world, localParent(p)));
-
-        return;
-    }
-    if (p.kind == eGeoUsdPrimTyped) {
-        const GfMatrix4d world = pointTransform(d, GeoOffset(p.points.front()));
-        values[p.path.AppendProperty(tk.xformOpTransform)] = VtValue(relativeTo(world, localParent(p)));
-
-        return;
-    }
-    if (p.transformOnly) {
-        values[p.path.AppendProperty(tk.xformOpTransform)] = VtValue(transformOnlyValue(p));
+    if (p.kind == eGeoUsdPrimXform || p.kind == eGeoUsdPrimTyped || p.transformOnly) {
+        setTransformValues(values, p.path, ownTransform(p), p.commonTransform);
 
         return;
     }
@@ -2761,7 +3090,7 @@ GeoUsdConvert::buildValues(const Partition& p,
             for (std::size_t i = 0; i < p.primitives.size(); ++i) {
                 const SdfPath instancePath = p.path.AppendChild(TfToken("instance_" + std::to_string(i)));
                 const GfMatrix4d world = geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives[i])));
-                values[instancePath.AppendProperty(tk.xformOpTransform)] = VtValue(relativeTo(world, frame));
+                setTransformValues(values, instancePath, relativeTo(world, frame), i < p.instanceCommon.size() && p.instanceCommon[i]);
             }
 
             return;
@@ -2790,8 +3119,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     bool worldSpace = false;
     GfMatrix4d toPrim(1.);
     if (p.kind == eGeoUsdPrimOverride) {
-        const GfMatrix4d world = geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front())));
-        values[p.path.AppendProperty(tk.xformOpTransform)] = VtValue(relativeTo(world, overrideParent(p)));
+        setTransformValues(values, p.path, ownTransform(p), p.commonTransform);
         if (_options.packedUsdPrimitives != eGeoUsdPackedUsdOverlayTransformsAndAttributes) {
             return;
         }
@@ -2801,11 +3129,15 @@ GeoUsdConvert::buildValues(const Partition& p,
         }
     } else {
         VtIntArray counts;
+        const bool reverse = _options.reversePolygons && p.kind == eGeoUsdPrimMesh;
         for (std::size_t off : p.primitives) {
             const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
             counts.push_back(int(r.count));
             for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
                 vertices.push_back(std::size_t(v));
+            }
+            if (reverse) {
+                std::reverse(vertices.end() - std::ptrdiff_t(r.count), vertices.end());
             }
         }
 
@@ -2886,7 +3218,9 @@ GeoUsdConvert::buildValues(const Partition& p,
         if (!a) {
             continue;
         }
-        const std::vector<std::size_t>& elems = elementsOf(plan.cls, plan.interpolation);
+        const std::vector<std::size_t>& all = elementsOf(plan.cls, plan.interpolation);
+        const std::vector<std::size_t> first(all.begin(), all.begin() + std::ptrdiff_t(std::min<std::size_t>(all.size(), 1)));
+        const std::vector<std::size_t>& elems = plan.firstOnly ? first : all;
         const SdfPath indicesPath = p.path.AppendProperty(TfToken(plan.name.GetString() + ":indices"));
         if (a->storage() == eGeoStorageString) {
             std::vector<std::string> strings(elems.size());
@@ -3196,6 +3530,11 @@ GeoUsdConvert::authorSpec(const SdfLayerHandle& layer,
 {
     const SdfSpecType type = specType(path);
     if (type == SdfSpecTypePseudoRoot) {
+        VtValue defaultPrim;
+        if (field(path, SdfFieldKeys->DefaultPrim, &defaultPrim) && defaultPrim.IsHolding<TfToken>()) {
+            layer->SetDefaultPrim(defaultPrim.UncheckedGet<TfToken>());
+        }
+
         return true;
     }
     const SpecEntry* entry = findEntry(path);

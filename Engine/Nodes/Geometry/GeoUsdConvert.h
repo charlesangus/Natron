@@ -227,8 +227,22 @@ struct GeoUsdConvertOptions {
     // relative to the input's prims above them, so the composed result lands where the detail
     // puts it; otherwise they are written as they are.
     bool adjustTransformsForInputHierarchy = true;
-    // The width authored on UsdGeomPoints that carry no pscale; USD's own fallback is 1.0.
+    // Transforms are authored as XformCommonAPI translate, rotateXYZ and scale ops rather than
+    // one matrix op; a transform that shears, which those ops cannot hold, stays a matrix.
+    bool useXformCommonAPI = false;
+    // Meshes get the catmullClark subdivision scheme instead of none. With subdivisionGroup set,
+    // only polygons in a primitive group it matches (a geoNameMatchesPattern() pattern) do, and
+    // the others become a sibling mesh.
+    bool polygonsAsSubdivision = false;
+    std::string subdivisionGroup;
+    // Each polygon's vertices (and faceVarying values) are written in reverse order, with a
+    // leftHanded orientation, so the faces keep facing the same way.
+    bool reversePolygons = false;
+    // When set, UsdGeomPoints that carry no pscale get defaultPointWidth; USD's own fallback is 1.0.
+    bool setMissingWidths = true;
     double defaultPointWidth = 0.01;
+    // The layer's defaultPrim is the first component of rootPath, when the conversion writes it.
+    bool setDefaultPrim = false;
     GeoUsdTopologyEnum topology = eGeoUsdTopologyAnimated;
     // Binds the Materials that kGeoUsdMaterialPathAttr, kGeoUsdMaterialRefFileAttr and
     // kGeoUsdMaterialRefPrimAttr name.
@@ -244,6 +258,19 @@ struct GeoUsdConvertOptions {
     std::string assetPathAttributes;
     std::string relationshipAttributes;
     std::string setDefaultValueAttributes;
+    // Matching attributes are written as constant primvars holding one element, the first value.
+    std::string constantAttributes;
+    // Matching string or integer primitive attributes of a mesh split its faces into one
+    // GeomSubset per distinct value, in a family named after the attribute. Integer values, and
+    // string values with prefixSubsets, are prefixed with the attribute name.
+    std::string subsetAttributes;
+    bool prefixSubsets = false;
+    // The primitive groups of a mesh that become GeomSubsets named after the group.
+    std::string subsetGroups = "*";
+    // Matching attributes are written as custom attributes named after them, not as primvars.
+    std::string customAttributes;
+    // A float uv attribute is written as primvars:st; otherwise as primvars:uv.
+    bool translateUvToSt = true;
     // The stage the conversion is composed over, read for placement and transforms.
     GeoUsdInputSceneConstPtr inputScene;
 };
@@ -326,10 +353,11 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * overlaid partition on a prim the input lacks is listed by overlaysWithoutPrim().
  *
  * Attribute classes map detail -> constant, primitive -> uniform, point -> vertex and
- * vertex -> faceVarying, and names map P -> points, N -> normals, uv -> primvars:st,
- * Cd -> primvars:displayColor, pscale -> widths (points and curves), the rest to
- * primvars:<name>. `path`, `name`, kGeoUsdXformAttr, kGeoUsdMaterialPathAttr and the packed
- * intrinsics are not exported. Primitive groups
+ * vertex -> faceVarying, and names map P -> points, N -> normals, uv -> primvars:st (with
+ * options.translateUvToSt), Cd -> primvars:displayColor, pscale -> widths (points and curves),
+ * the rest to primvars:<name>, or to custom attributes <name> (options.customAttributes).
+ * `path`, `name`, kGeoUsdXformAttr, kGeoUsdMaterialPathAttr and the packed intrinsics are not
+ * exported. Primitive groups matching options.subsetGroups
  * become UsdGeomSubsets on meshes and bool uniform primvars on curves; point groups become bool
  * vertex primvars; vertex and edge groups are dropped with a warning, as are array attributes.
  *
@@ -462,6 +490,9 @@ private:
     SpecEntry& addProperty(const PXR_NS::SdfPath& primPath,
                            const PropertyPlan& plan);
     void planProperties(Partition& partition);
+    void planAttributeSubsets(Partition& partition);
+    void authorAttributeSubsets(Partition& partition,
+                                std::size_t index);
     void planMaterials(Partition& partition);
     void authorMaterials(Partition& partition,
                          std::size_t index);
@@ -476,6 +507,7 @@ private:
     PXR_NS::GfMatrix4d adjustedFrame(const PXR_NS::SdfPath& path) const;
     PXR_NS::GfMatrix4d localParent(const Partition& partition) const;
     PXR_NS::GfMatrix4d transformOnlyValue(const Partition& partition) const;
+    PXR_NS::GfMatrix4d ownTransform(const Partition& partition) const;
     PXR_NS::SdfSpecifier parentSpecifier(PXR_NS::SdfSpecifier childSpecifier) const;
     void authorKinds();
     void finishSpecs();

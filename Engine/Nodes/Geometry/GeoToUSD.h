@@ -70,6 +70,18 @@
 #define kGeoToUSDParamRelationshipAttributes "relationshipAttributes"
 #define kGeoToUSDParamSetDefaultValueAttributes "setDefaultValueAttributes"
 #define kGeoToUSDParamDefaultPointWidth "defaultPointWidth"
+#define kGeoToUSDParamUseXformCommonAPI "useXformCommonAPI"
+#define kGeoToUSDParamPolygonsAsSubdivision "polygonsAsSubdivision"
+#define kGeoToUSDParamSubdivisionGroup "subdivisionGroup"
+#define kGeoToUSDParamReversePolygons "reversePolygons"
+#define kGeoToUSDParamSetMissingWidths "setMissingWidths"
+#define kGeoToUSDParamSetDefaultPrimitive "setDefaultPrimitive"
+#define kGeoToUSDParamConstantAttributes "constantAttributes"
+#define kGeoToUSDParamSubsetAttributes "subsetAttributes"
+#define kGeoToUSDParamPrefixSubsets "prefixSubsets"
+#define kGeoToUSDParamSubsetGroups "subsetGroups"
+#define kGeoToUSDParamCustomAttributes "customAttributes"
+#define kGeoToUSDParamTranslateUvToSt "translateUvToSt"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
 
@@ -230,6 +242,18 @@ private:
     KnobStringWPtr _relationshipAttributes;
     KnobStringWPtr _setDefaultValueAttributes;
     KnobDoubleWPtr _defaultPointWidth;
+    KnobBoolWPtr _useXformCommonAPI;
+    KnobBoolWPtr _polygonsAsSubdivision;
+    KnobStringWPtr _subdivisionGroup;
+    KnobBoolWPtr _reversePolygons;
+    KnobBoolWPtr _setMissingWidths;
+    KnobBoolWPtr _setDefaultPrimitive;
+    KnobStringWPtr _constantAttributes;
+    KnobStringWPtr _subsetAttributes;
+    KnobBoolWPtr _prefixSubsets;
+    KnobStringWPtr _subsetGroups;
+    KnobStringWPtr _customAttributes;
+    KnobBoolWPtr _translateUvToSt;
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

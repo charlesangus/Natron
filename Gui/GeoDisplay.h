@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QString>
@@ -178,6 +179,13 @@ public:
      **/
     bool setComponentState(GeoComponentEnum mode,
                            const GeoComponentSelection& selection);
+
+    /**
+     * @brief Points a drag moves partly, as point numbers with the share of the move each takes,
+     * drawn coloured from blue for little to the selection colour for all of it; empty for none.
+     * True if that changes what the next sync authors.
+     **/
+    bool setFalloff(std::vector<std::pair<GeoIndex, float>> weights);
 
     /**
      * @brief The conversion of the geometry last synced when it is the only geometry viewed, which

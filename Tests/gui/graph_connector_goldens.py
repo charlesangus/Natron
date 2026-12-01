@@ -6,17 +6,19 @@ exactly against Tests/fixtures/graph_connectors/<case>.png. A mismatch fails nam
 writes <case>-actual.png next to results.txt. Edge anchors, tangents and pens must stay
 pixel-identical to these images.
 
-Recording: a case whose golden is missing is recorded instead of compared (NOTE RECORDED). Setting
-GUI_TEST_RECORD_GOLDENS=1 re-records every case; NATRON_GOLDEN_RECORD_DIR, when set, redirects the
+Recording: setting GUI_TEST_RECORD_GOLDENS=1 records every case instead of comparing (NOTE RECORDED).
+Without it a case whose golden is missing fails, naming the file, and its capture is still copied to
+graph_connectors-recorded so it can be harvested; NATRON_GOLDEN_RECORD_DIR, when set, redirects the
 recorded files to $NATRON_GOLDEN_RECORD_DIR/graph_connectors. Recorded files are always copied to
 $NATRON_GUI_TEST_OUT/graph_connectors-recorded too, for a run that cannot write the checkout. No
 other GUI script records goldens, so there is no shared helper to reuse.
 
 Cases whose state Python cannot set directly are driven through the real input path: selection
 through app.selectNode, bend points through the Control key press, and the highlight through the
-Ctrl-drag cut line (which highlights the pipes it crosses). The rendering-coloured edge is not
-covered: it is a transient state latched from a finished render's input execution counts, so it
-cannot be held still for an exact comparison. Network edges are drawn as port pipes, not classic
+Ctrl-drag cut line (which highlights the pipes it crosses). The rendering-coloured edge is a
+transient state latched from a finished render's input execution counts, so the rendering_colour
+case pins it through the NodeGraph::setNodeRenderingIndicatorForced test hook and releases it
+afterwards. Network edges are drawn as port pipes, not classic
 connectors, so they have no case here.
 """
 import os
@@ -38,9 +40,9 @@ BOTTOM_PAD = 30.0
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Q_ARG, Q_RETURN_ARG, QRectF, Qt
     from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
     from guitest import check, report
@@ -117,17 +119,49 @@ try:
 
     def compare_or_record(case, image):
         golden_path = os.path.join(GOLDEN_DIR, case + ".png")
-        if RECORD_ALL or not os.path.isfile(golden_path):
+        if not RECORD_ALL and not os.path.isfile(golden_path):
+            save_png(image, RECORDED_COPY_DIR, case)
+            check(False, "case %s: golden Tests/fixtures/graph_connectors/%s.png is missing; run with "
+                         "GUI_TEST_RECORD_GOLDENS=1 to record it (the capture is in graph_connectors-recorded)"
+                  % (case, case))
+            return
+        if RECORD_ALL:
             wrote = save_png(image, RECORD_DIR, case)
             save_png(image, RECORDED_COPY_DIR, case)
             report("NOTE RECORDED golden for case %s to %s" % (case, RECORD_DIR))
             check(wrote, "case %s: golden recorded" % case)
             return
+        compare_to_golden(case, image, "case %s: scene render matches Tests/fixtures/graph_connectors/%s.png" % (case, case))
+
+    def compare_to_golden(golden_name, image, message):
+        golden_path = os.path.join(GOLDEN_DIR, golden_name + ".png")
+        if not os.path.isfile(golden_path):
+            check(False, "%s (golden %s.png is missing)" % (message, golden_name))
+            return
         golden = QImage(golden_path).convertToFormat(QImage.Format_ARGB32)
         same = (golden.size() == image.size()) and golden == image
         if not same:
-            save_png(image, gt.OUT, case + "-actual")
-        check(same, "case %s: scene render matches Tests/fixtures/graph_connectors/%s.png" % (case, case))
+            save_png(image, gt.OUT, golden_name + "-actual")
+        check(same, message)
+
+    def edit_menu_action(prefix):
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and gt.class_name(w) == "Gui" and w.menuBar() is not None:
+                for act in w.menuBar().actions():
+                    menu = gt.menu_of(act)
+                    if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                        for a in menu.actions():
+                            if a.text().replace("&", "").lower().startswith(prefix):
+                                return a
+        return None
+
+    def trigger_edit(prefix):
+        a = edit_menu_action(prefix)
+        if not check(a is not None, "an Edit menu %s action exists" % prefix):
+            return
+        check(a.isEnabled(), "the Edit menu %s action is enabled" % prefix)
+        a.trigger()
+        QApplication.processEvents()
 
     def key_event(kind, key, mods):
         return QKeyEvent(kind, key, mods)
@@ -143,9 +177,11 @@ try:
     # its processing has quit, so its GUI can outlive the call; the names tell when it has gone.
     def clear_all(nodes):
         app.clearSelection()
-        names = [n.getScriptName() for n in nodes]
-        for n in nodes:
-            n.destroy(False)
+        names = [n.getScriptName() for n in nodes if n is not None]
+        for name in names:
+            live = app.getNode(name)
+            if live is not None:
+                live.destroy(False)
         QApplication.processEvents()
         return names
 
@@ -252,6 +288,18 @@ try:
         connect(subdivide, 0, prim)
         return [prim, subdivide], None
 
+    def build_rendering_colour():
+        src = create("Constant", "src", 0, 0)
+        grade = create("Grade", "grade", 0, ROW_STEP)
+        connect(grade, 0, src)
+        return [src, grade], ("render", grade)
+
+    def force_rendering(graph, node, forced):
+        ok = QMetaObject.invokeMethod(graph, "setNodeRenderingIndicatorForced", Qt.DirectConnection,
+                                      Q_RETURN_ARG("bool"), Q_ARG(str, node.getScriptName()), Q_ARG(bool, forced))
+        check(ok, "rendering indicator %s on %s" % ("forced" if forced else "released", node.getScriptName()))
+        QApplication.processEvents()
+
     def build_kind_polymorphic():
         dot = create("Dot", "dot", 0, 0)
         grade = create("Grade", "grade", 0, ROW_STEP)
@@ -274,6 +322,7 @@ try:
         ("kind_raw", build_kind_raw),
         ("kind_geometry", build_kind_geometry),
         ("kind_polymorphic", build_kind_polymorphic),
+        ("rendering_colour", build_rendering_colour),
     ]
 
     def steps():
@@ -295,6 +344,8 @@ try:
             cleanup = None
             if isinstance(mode, tuple) and mode[0] == "select":
                 app.selectNode(mode[1], True)
+            elif isinstance(mode, tuple) and mode[0] == "render":
+                force_rendering(graph, mode[1], True)
             elif mode == "bend":
                 QApplication.sendEvent(graph, key_event(QEvent.KeyPress, Qt.Key_Control, Qt.ControlModifier))
                 cleanup = lambda: QApplication.sendEvent(graph, key_event(QEvent.KeyRelease, Qt.Key_Control, Qt.NoModifier))
@@ -313,6 +364,29 @@ try:
             image, fits = render_scene(graph, nodes)
             check(fits, "case %s: the nodes fit the %d px crop" % (case, CROP_PX))
             compare_or_record(case, image)
+
+            if isinstance(mode, tuple) and mode[0] == "render":
+                node_name = mode[1].getScriptName()
+                node_names = [n.getScriptName() for n in nodes]
+                force_rendering(graph, mode[1], False)
+                released, _fits = render_scene(graph, nodes)
+                compare_to_golden("kind_image", released, "case %s: releasing the hook matches the normal-colour kind_image golden" % case)
+
+                force_rendering(graph, mode[1], True)
+                app.clearSelection()
+                app.selectNode(mode[1], True)
+                QMetaObject.invokeMethod(graph, "deleteSelection", Qt.DirectConnection)
+                QApplication.processEvents()
+                gone = yield ("until", lambda: app.getNode(node_name) is None, DESTROY_TIMEOUT_S)
+                check(gone, "case %s: the pinned node was deleted" % case)
+                trigger_edit("undo")
+                back = yield ("until", lambda: app.getNode(node_name) is not None, DESTROY_TIMEOUT_S)
+                check(back, "case %s: undo brought the pinned node back" % case)
+                app.clearSelection()
+                yield ("sleep", SETTLE_MS)
+                restored, _fits = render_scene(graph, nodes)
+                compare_to_golden("kind_image", restored, "case %s: the restored node's pipes are not in the rendering colour" % case)
+                nodes = [app.getNode(n) for n in node_names]
 
             if cleanup is not None:
                 cleanup()

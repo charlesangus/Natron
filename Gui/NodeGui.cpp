@@ -2798,6 +2798,13 @@ NodeGui::hideGui()
 void
 NodeGui::deactivate(bool triggerRender)
 {
+    // A trashed node is no longer reachable to release the test pin, and undo would restore it pinned.
+    if (_renderingIndicatorForced) {
+        _renderingIndicatorForced = false;
+        for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+            _inputEdges[i]->turnOffRenderingColor();
+        }
+    }
     ///first deactivate all child instance if any
     NodePtr node = getNode();
     bool isMultiInstanceChild = node ? node->getParentMultiInstance().get() != NULL : false;
@@ -3094,6 +3101,13 @@ NodeGui::onRenderingStateChanged()
 }
 
 void
+NodeGui::setRenderingIndicatorForced(bool forced)
+{
+    _renderingIndicatorForced = forced;
+    refreshRenderingIndicator();
+}
+
+void
 NodeGui::refreshRenderingIndicator()
 {
     NodePtr node = getNode();
@@ -3103,6 +3117,13 @@ NodeGui::refreshRenderingIndicator()
     }
     EffectInstancePtr effect = node->getEffectInstance();
     if (!effect) {
+        return;
+    }
+    if (_renderingIndicatorForced) {
+        refreshStateIndicator();
+        for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+            _inputEdges[i]->turnOnRenderingColor();
+        }
         return;
     }
     _ranOnCpu = node->takeExecutionCount(Node::eExecutionDeviceCpu) > 0;

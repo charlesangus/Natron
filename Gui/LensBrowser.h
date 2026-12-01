@@ -61,7 +61,13 @@ public:
     /**
      * @brief Renders a preview of lens at size with the owning node's settings, on a worker thread. It
      * returns early with any image once cancelled reads true, which happens when the selection or the
-     * context changes or the browser closes.
+     * context changes or the browser closes. An image whose "error" text (QImage::text()) is set
+     * shows why the lens could not be previewed.
+     *
+     * Each provider's tab is a QLabel named "lensPreview" followed by the provider's name without
+     * anything but letters and digits. Its "lensId" property names the lens it shows or renders and
+     * its "previewState" property reads "rendering", "ready" (the pixmap is shown) or "empty" (no
+     * lens is selected or it could not be loaded); "previewError" holds the image's error text.
      **/
     using PreviewProvider = std::function<QImage(const Optics::Prescription& lens,
                                                  const Optics::LensPreviewContext& context,
@@ -87,6 +93,11 @@ public:
     // Redraws the cross section and restarts every preview with context.
     void setContext(const Optics::LensPreviewContext& context);
 
+Q_SIGNALS:
+    // A provider's preview of lensId is shown; see PreviewProvider for its tab's properties.
+    void previewFinished(const QString& provider,
+                         const QString& lensId);
+
 public Q_SLOTS:
     void onSelectionChanged();
     void onFiltersChanged();
@@ -95,11 +106,22 @@ public Q_SLOTS:
     virtual void accept() OVERRIDE;
 
 protected:
+    virtual bool eventFilter(QObject* watched, QEvent* event) OVERRIDE;
     virtual void closeEvent(QCloseEvent* e) OVERRIDE;
 
 private:
     std::unique_ptr<LensBrowserPrivate> _imp;
 };
+
+/**
+ * @brief The bokeh of lens as a defocus node with context's settings draws it (see
+ * TracedLensPreview; defaults without them): a highlight at infinity on axis and at 0.8 of the way to
+ * the frame's corner, side by side. A PreviewProvider.
+ **/
+QImage lensBokehPreview(const Optics::Prescription& lens,
+                        const Optics::LensPreviewContext& context,
+                        const QSize& size,
+                        const std::atomic<bool>& cancelled);
 
 NATRON_NAMESPACE_EXIT
 

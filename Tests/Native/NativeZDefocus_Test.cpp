@@ -26,8 +26,10 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -35,7 +37,9 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -55,11 +59,14 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Noise.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/LensDatabase.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -193,6 +200,8 @@ protected:
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
         project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeZDefocus64x48", 1.));
+        // Fails harmlessly when another test opened the database first, from the same archive.
+        Optics::LensDatabase::setSharedArchivePath(NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz");
     }
 
     // A Constant of `color` over the canonical rectangle `extent`.
@@ -272,6 +281,26 @@ protected:
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { size }));
 
         return zdefocus;
+    }
+
+    void checkCellsBlendWithoutDoubling(bool high);
+    void checkNoCellSeams(bool high);
+
+    // Makes the project format width by height, so that a traced lens spans several cells.
+    void setFormat(int width,
+                   int height)
+    {
+        ProjectPtr project = getApp()->getProject();
+        project->setAutoSetProjectFormatEnabled(false);
+        project->setOrAddProjectFormat(Format(0, 0, width, height, "nativeZDefocusCells", 1.));
+    }
+
+    // Puts zdefocus in Lens mode with depth as distance, through the 50 mm Double-Gauss at f/2
+    // focused at 10 m, on a 32 mm film back, at Draft or High quality.
+    bool setTracedDoubleGauss(const NodePtr& zdefocus,
+                              bool high = false)
+    {
+        return setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)) && setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)) && setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }) && setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }) && setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(high ? kZDefocusParamLensQualityHigh : kZDefocusParamLensQualityDraft)) && setKnobValue(zdefocus, "lensModel", std::string("database")) && setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50"));
     }
 };
 
@@ -576,6 +605,50 @@ TEST_F(NativeZDefocusTest, BlurRadiusOutputIsTheCircleOfConfusion)
     EXPECT_FLOAT_EQ(-20.f, pixelAt(planes[0], columns[0] / 2, 12, 0));
     EXPECT_FLOAT_EQ(15.f, pixelAt(planes[0], columns[0] / 2, 12, 2));
     EXPECT_FLOAT_EQ(10.f, pixelAt(planes[0], columns[2] / 2, 12, 0));
+}
+
+// Near Gain multiplies the blur in front of the focal plane only, before Max Size caps it, and Far Gain the one
+// behind it; both default to 1, which the goldens and the other tests here run at and which changes nothing.
+TEST_F(NativeZDefocusTest, NearAndFarGainScaleTheirSideOfTheFocalPlane)
+{
+    NodePtr background = makeConstant(kWindow, { 0.25, 0., 0., 1. });
+    NodePtr middle = makeBoxOver(background, RectI(21, 0, 42, 48), { 0.5, 0., 0., 1. });
+    NodePtr source = makeBoxOver(middle, RectI(0, 0, 21, 48), { 1., 0., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputBlurRadius)));
+    const int front = 10;
+    const int focus = 31;
+    const int behind = 52;
+
+    RenderedPlane base;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &base));
+    EXPECT_FLOAT_EQ(-20.f, pixelAt(base, front, 24, 0));
+    EXPECT_FLOAT_EQ(10.f, pixelAt(base, behind, 24, 0));
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamNearGain, { 2. }));
+    RenderedPlane near;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &near));
+    EXPECT_FLOAT_EQ(-40.f, pixelAt(near, front, 24, 0));
+    EXPECT_FLOAT_EQ(0.f, pixelAt(near, focus, 24, 0));
+    EXPECT_FLOAT_EQ(pixelAt(base, behind, 24, 0), pixelAt(near, behind, 24, 0));
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamNearGain, { 1. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFarGain, { 0.5 }));
+    RenderedPlane far;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &far));
+    EXPECT_FLOAT_EQ(pixelAt(base, front, 24, 0), pixelAt(far, front, 24, 0));
+    EXPECT_FLOAT_EQ(5.f, pixelAt(far, behind, 24, 0));
+
+    // The gain comes before the cap: Max Size 30 holds the doubled front's 40 at 30.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFarGain, { 1. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamNearGain, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. }));
+    RenderedPlane capped;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &capped));
+    EXPECT_FLOAT_EQ(-40.f, pixelAt(capped, front, 24, 0));
+    EXPECT_FLOAT_EQ(30.f, pixelAt(capped, front, 24, 2));
 }
 
 // The Slices output colours each pixel by the slice the gather weighs it most in: depths at every
@@ -928,6 +1001,453 @@ TEST_F(NativeZDefocusTest, RegionIndependence)
     }
 }
 
+// A traced Double-Gauss gives the bokeh of a point at the format's centre and of one towards its
+// corner different shapes, where the procedural lens draws both alike.
+TEST_F(NativeZDefocusTest, TracedLensVariesAcrossTheField)
+{
+    const int centreX = 32;
+    const int centreY = 24;
+    const int cornerX = 52;
+    const int cornerY = 38;
+    // Everything is 0.3 m away, the 50 mm lens at f/2 focused at 10 m: about 8 pixels across.
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr centre = makeBoxOver(black, RectI(centreX, centreY, centreX + 1, centreY + 1), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(centre, RectI(cornerX, cornerY, cornerX + 1, cornerY + 1), { 1., 1., 1., 0.3 });
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+
+    // The largest difference between the two points' neighbourhoods, in red.
+    const auto difference = [&](const RenderedPlane& plane) {
+        double most = 0.;
+        for (int dy = -5; dy <= 5; ++dy) {
+            for (int dx = -5; dx <= 5; ++dx) {
+                const float a = pixelAt(plane, centreX + dx, centreY + dy, 0);
+                const float b = pixelAt(plane, cornerX + dx, cornerY + dy, 0);
+                EXPECT_TRUE(std::isfinite(a) && std::isfinite(b));
+                most = std::max(most, std::fabs((double)a - (double)b));
+            }
+        }
+
+        return most;
+    };
+
+    RenderedPlane procedural;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &procedural));
+    EXPECT_LT(pixelAt(procedural, centreX, centreY, 0), 0.5f) << "the points are defocused";
+    EXPECT_LT(difference(procedural), 1e-4);
+
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50")));
+    RenderedPlane traced;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &traced));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_GT(difference(traced), 1e-3);
+    EXPECT_LT(pixelAt(traced, centreX, centreY, 0), 0.5f) << "the traced lens defocuses too";
+}
+
+// A traced lens's kernels are kept across renders, and its output is the same whether its table
+// was already traced when the render was planned or not. Regions asked for outside a render, as the
+// user interface's thread asks for them, never trace the lens.
+TEST_F(NativeZDefocusTest, TracedKernelsAreKeptAndTheOutputDoesNotDependOnTheTableCache)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr centre = makeBoxOver(black, RectI(32, 24, 33, 25), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(centre, RectI(52, 38, 53, 39), { 1., 1., 1., 0.3 });
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50")));
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+
+    LensTrace::LensTableCache& tables = LensTrace::LensTableCache::global();
+    tables.clear();
+    const int tablesBefore = tables.buildCount();
+    const EffectInstancePtr effect = zdefocus->getEffectInstance();
+    RectD rod;
+    bool isProjectFormat = false;
+    EXPECT_NE(eStatusFailed, effect->getRegionOfDefinition_public(effect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat));
+    double inputTime = 0.;
+    ViewIdx inputView(0);
+    int inputNb = -1;
+    EXPECT_FALSE(effect->isIdentity_public(false, effect->getRenderHash(), kTime, RenderScale::identity, kWindow, ViewIdx(0), &inputTime, &inputView, &inputNb));
+    EXPECT_EQ(tablesBefore, tables.buildCount()) << "no table is traced outside a render";
+
+    const std::size_t before = cache->buildCount();
+    RenderedPlane cold;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &cold));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_EQ(tablesBefore + 1, tables.buildCount()) << "the render traces the table once, for its plan and its kernels";
+    const std::size_t built = cache->buildCount();
+    EXPECT_GT(built, before);
+
+    RenderedPlane warm;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &warm));
+    EXPECT_EQ(cache->buildCount(), built) << "the second render builds no kernel";
+    EXPECT_EQ(0u, countDiffering(cold.pixels, warm.pixels));
+
+    // A table traced again is a new table, whose kernels are built afresh.
+    tables.clear();
+    RenderedPlane retraced;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &retraced));
+    EXPECT_EQ(cache->buildCount(), 2 * built - before);
+    EXPECT_EQ(0u, countDiffering(cold.pixels, retraced.pixels));
+}
+
+// A traced lens's kernel changes from one cell to the next. A point where four cells meet takes a
+// blend of their kernels, each moved onto the same centre first: it spreads no wider than the
+// widest of the four cells' own, which a blend of kernels each about its own centre would.
+void
+NativeZDefocusTest::checkCellsBlendWithoutDoubling(bool high)
+{
+    // 128 by 96 pixels, cells centred on (64, 48): 32 pixels wide they meet at (48, 32), 16
+    // pixels wide at (56, 40). The point at the meeting, and four cell centres away from it at
+    // either size.
+    setFormat(128, 96);
+    const RectI window(0, 0, 128, 96);
+    const int h = high ? 8 : 16;
+    const int pointsXY[5][2] = { { 64 - h, 48 - h }, { 32, 16 }, { 96, 16 }, { 32, 80 }, { 96, 80 } };
+    // Points of no alpha add their colour and leave the depth 0.5 m throughout: about 10 pixels across.
+    NodePtr points = makeConstant(window, { 0., 0., 0., 0.5 });
+    for (const auto& p : pointsXY) {
+        points = makeBoxOver(points, RectI(p[0], p[1], p[0] + 1, p[1] + 1), { 1., 1., 1., 0. });
+    }
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, high));
+
+    RenderedPlane traced;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &traced));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+
+    // The radius of gyration of the green light within 9 pixels of (x, y).
+    const auto spread = [&](int x, int y) {
+        double sum = 0., sx = 0., sy = 0., sxx = 0.;
+        for (int dy = -9; dy <= 9; ++dy) {
+            for (int dx = -9; dx <= 9; ++dx) {
+                const double v = pixelAt(traced, x + dx, y + dy, 1);
+                EXPECT_TRUE(std::isfinite(v));
+                sum += v;
+                sx += v * dx;
+                sy += v * dy;
+                sxx += v * (dx * dx + dy * dy);
+            }
+        }
+        EXPECT_GT(sum, 0.5) << "the point at " << x << ", " << y << " keeps its light";
+        if (sum <= 0.) {
+            return 0.;
+        }
+        sx /= sum;
+        sy /= sum;
+
+        return std::sqrt(std::max(0., sxx / sum - sx * sx - sy * sy));
+    };
+
+    double widest = 0.;
+    for (int k = 1; k < 5; ++k) {
+        widest = std::max(widest, spread(pointsXY[k][0], pointsXY[k][1]));
+    }
+    EXPECT_GT(widest, 1.5) << "the points are defocused";
+    EXPECT_LE(spread(pointsXY[0][0], pointsXY[0][1]), widest + 0.3);
+}
+
+TEST_F(NativeZDefocusTest, TracedLensBlendsCellsWithoutDoubling)
+{
+    checkCellsBlendWithoutDoubling(false);
+}
+
+TEST_F(NativeZDefocusTest, TracedLensBlendsFineCellsWithoutDoubling)
+{
+    checkCellsBlendWithoutDoubling(true);
+}
+
+// Dense random light at one depth, through a traced lens, shows no seam along the lines where
+// cells meet: the step in luminance across them is no larger than across the lines through cells'
+// centres, give or take half.
+void
+NativeZDefocusTest::checkNoCellSeams(bool high)
+{
+    setFormat(128, 96);
+    const RectI window(0, 0, 128, 96);
+    NodePtr noise = createNode(QString::fromUtf8(PLUGINID_NATRON_NOISE), PLUGIN_MAJOR_NATRON_NOISE);
+    ASSERT_TRUE(bool(noise));
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamType, { (double)NoiseCore::kNoiseTypeWhite }));
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamSize, { 1., 1. }));
+    // Light from 0 to 4 at 0.3 m throughout: about 16 pixels across.
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamColor0, { 0., 0., 0., 0.3 }));
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamColor1, { 4., 4., 4., 0.3 }));
+    NodePtr zdefocus = makeZDefocus(noise, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, high));
+
+    RenderedPlane traced;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &traced));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    const auto luminance = [&](int x, int y) {
+        return 0.2126 * pixelAt(traced, x, y, 0) + 0.7152 * pixelAt(traced, x, y, 1) + 0.0722 * pixelAt(traced, x, y, 2);
+    };
+    // The mean step in luminance from column x - 1 to x, or from row y - 1 to y, away from the
+    // format's edges.
+    const int margin = 12;
+    const auto columnStep = [&](int x) {
+        double sum = 0.;
+        for (int y = margin; y < 96 - margin; ++y) {
+            sum += std::fabs(luminance(x, y) - luminance(x - 1, y));
+        }
+
+        return sum / (96 - 2 * margin);
+    };
+    const auto rowStep = [&](int y) {
+        double sum = 0.;
+        for (int x = margin; x < 128 - margin; ++x) {
+            sum += std::fabs(luminance(x, y) - luminance(x, y - 1));
+        }
+
+        return sum / (128 - 2 * margin);
+    };
+
+    // Cells start at the columns and rows that are half a cell from the format's centre, (64, 48),
+    // by whole cells; their centres are at the centre, by whole cells.
+    const int cell = high ? 16 : 32;
+    double seams = 0.;
+    double centres = 0.;
+    int nSeams = 0;
+    int nCentres = 0;
+    for (int x = 64 % cell; x < 128; x += cell) {
+        if ((x >= margin) && (x < 128 - margin)) {
+            centres += columnStep(x);
+            ++nCentres;
+        }
+    }
+    for (int x = (64 - cell / 2) % cell; x < 128; x += cell) {
+        if ((x >= margin) && (x < 128 - margin)) {
+            seams += columnStep(x);
+            ++nSeams;
+        }
+    }
+    for (int y = 48 % cell; y < 96; y += cell) {
+        if ((y >= margin) && (y < 96 - margin)) {
+            centres += rowStep(y);
+            ++nCentres;
+        }
+    }
+    for (int y = (48 - cell / 2) % cell; y < 96; y += cell) {
+        if ((y >= margin) && (y < 96 - margin)) {
+            seams += rowStep(y);
+            ++nSeams;
+        }
+    }
+    ASSERT_GT(nSeams, 0);
+    ASSERT_GT(nCentres, 0);
+    seams /= nSeams;
+    centres /= nCentres;
+    ASSERT_GT(centres, 0.);
+    EXPECT_LE(seams / centres, 1.5) << "seams " << seams << ", centres " << centres;
+}
+
+TEST_F(NativeZDefocusTest, TracedLensShowsNoCellSeams)
+{
+    checkNoCellSeams(false);
+}
+
+TEST_F(NativeZDefocusTest, TracedLensShowsNoFineCellSeams)
+{
+    checkNoCellSeams(true);
+}
+
+// Lens Quality sets the traced lens's cell: 32 pixels at Draft, 16 at High, and the procedural
+// lens's stays 32.
+TEST_F(NativeZDefocusTest, TracedLensCellFollowsLensQuality)
+{
+    NodePtr source = makeConstant(RectI(0, 0, 64, 64), { 0., 0., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    EXPECT_EQ(kLensCellSize, effect->getParams(kTime, ViewIdx(0)).lens.cellSize);
+
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    EXPECT_TRUE(effect->getParams(kTime, ViewIdx(0)).lens.perCell);
+    EXPECT_EQ(kLensCellSize, effect->getParams(kTime, ViewIdx(0)).lens.cellSize);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityHigh)));
+    EXPECT_EQ(kLensFineCellSize, effect->getParams(kTime, ViewIdx(0)).lens.cellSize);
+    EXPECT_EQ(16., kLensFineCellSize);
+}
+
+// Tiles asking for one traced kernel at once build it once, and all get that build.
+TEST(BokehRunCacheTraced, ConcurrentRequestsBuildEachKernelOnce)
+{
+    BokehRunCache cache;
+    BokehRunCache::TracedKey key;
+    key.table = 1;
+    key.u = -0.5;
+    key.rho = 0.9;
+    key.traced.radiusAtInfinityX = 6.;
+    key.traced.radiusAtInfinityY = 6.;
+    std::atomic<int> calls(0);
+    const auto build = [&calls]() {
+        ++calls;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        BokehRun run;
+        run.length = 1;
+        run.weight = 1.f;
+
+        return std::vector<BokehRun>(1, run);
+    };
+
+    const int count = 8;
+    std::vector<BokehRunCache::Runs> got(count);
+    std::vector<std::thread> tiles;
+    for (int t = 0; t < count; ++t) {
+        tiles.emplace_back([&, t] {
+            got[t] = cache.tracedRuns(BokehShapeParams(), 3., 3., key, build);
+        });
+    }
+    for (std::thread& t : tiles) {
+        t.join();
+    }
+    EXPECT_EQ(1, calls.load());
+    EXPECT_EQ(1u, cache.buildCount());
+    for (const BokehRunCache::Runs& runs : got) {
+        EXPECT_TRUE(bool(runs));
+        EXPECT_EQ(got[0], runs);
+    }
+
+    // Any field of the key tells kernels apart, the table's serial among them.
+    BokehRunCache::TracedKey other = key;
+    other.table = 2;
+    EXPECT_NE(cache.tracedRuns(BokehShapeParams(), 3., 3., other, build), got[0]);
+    other = key;
+    other.traced.maxHaloX = 4;
+    EXPECT_NE(cache.tracedRuns(BokehShapeParams(), 3., 3., other, build), got[0]);
+    EXPECT_NE(cache.runs(BokehShapeParams(), 3., 3.), got[0]);
+    EXPECT_EQ(cache.tracedRuns(BokehShapeParams(), 3., 3., key, build), got[0]);
+    EXPECT_EQ(3, calls.load());
+}
+
+// A build that throws leaves nothing behind, so that the next request builds again.
+TEST(BokehRunCacheTraced, AFailedBuildIsNotKept)
+{
+    BokehRunCache cache;
+    BokehRunCache::TracedKey key;
+    bool threw = false;
+    try {
+        (void)cache.tracedRuns(BokehShapeParams(), 3., 3., key, []() -> std::vector<BokehRun> {
+            throw std::bad_alloc();
+        });
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    EXPECT_TRUE(threw);
+    const BokehRunCache::Runs runs = cache.tracedRuns(BokehShapeParams(), 3., 3., key, []() {
+        return std::vector<BokehRun>();
+    });
+    EXPECT_TRUE(bool(runs));
+    EXPECT_EQ(1u, cache.buildCount());
+}
+
+// A request waiting on another's build of its kernel returns null once cancelled, while the build
+// goes on and still lands in the cache for the next request.
+TEST(BokehRunCacheTraced, AWaitingRequestReturnsWhenCancelled)
+{
+    struct Shared {
+        BokehRunCache cache;
+        BokehRunCache::TracedKey key;
+        std::atomic<bool> building { false };
+        std::atomic<bool> release { false };
+        std::atomic<bool> builderDone { false };
+        std::atomic<bool> waiterDone { false };
+        BokehRunCache::Runs built, waited;
+    };
+    const std::shared_ptr<Shared> sh = std::make_shared<Shared>();
+    sh->key.table = 3;
+
+    // Detached, holding the shared state, so that a hang fails the test instead of blocking it.
+    std::thread([sh] {
+        sh->built = sh->cache.tracedRuns(BokehShapeParams(), 3., 3., sh->key, [sh]() {
+            sh->building = true;
+            while (!sh->release.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            return std::vector<BokehRun>(1, BokehRun());
+        });
+        sh->builderDone = true;
+    }).detach();
+    const auto until = [](const std::function<bool()>& done) {
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!done() && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return done();
+    };
+    Shared* const raw = sh.get();
+    const bool building = until([raw] { return raw->building.load(); });
+    if (building) {
+        std::thread([sh] {
+            const auto rebuild = []() -> std::vector<BokehRun> {
+                ADD_FAILURE() << "a second build of a kernel already building";
+
+                return std::vector<BokehRun>();
+            };
+            sh->waited = sh->cache.tracedRuns(BokehShapeParams(), 3., 3., sh->key, rebuild, [] { return true; });
+            sh->waiterDone = true;
+        }).detach();
+    }
+    const bool returned = building && until([raw] { return raw->waiterDone.load(); });
+    sh->release = true;
+    ASSERT_TRUE(building);
+    EXPECT_TRUE(returned) << "the cancelled request still waits on the build";
+    ASSERT_TRUE(until([raw] { return raw->builderDone.load(); }));
+    EXPECT_FALSE(bool(sh->waited));
+    ASSERT_TRUE(bool(sh->built));
+    EXPECT_EQ(sh->cache.tracedRuns(BokehShapeParams(), 3., 3., sh->key, []() { return std::vector<BokehRun>(); }), sh->built);
+    EXPECT_EQ(1u, sh->cache.buildCount());
+}
+
+// A lens file that does not parse is a node error, and the image passes through unchanged.
+TEST_F(NativeZDefocusTest, BadLensFileIsIdentityWithError)
+{
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, 0, 0);
+    setParitySourceExtraLayer(source, true);
+    NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", 0.5, 12.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/bad-curvature.zmx")));
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(source, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &actual));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+    const QString message = persistentMessage(zdefocus);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("bad-curvature.zmx"))) << message.toStdString();
+
+    // The procedural lens takes the error back and defocuses again.
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string(kZDefocusParamLensModelProcedural)));
+    RenderedPlane procedural;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &procedural));
+    EXPECT_LT(0u, countDiffering(expected.pixels, procedural.pixels));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+}
+
 // Regression fixtures: the parity source defocused by its extra layer's red as inverse distance,
 // in each mode, output and lens aberration, the Image kernel being another parity source.
 TEST_F(NativeZDefocusTest, Golden)
@@ -984,6 +1504,71 @@ TEST_F(NativeZDefocusTest, Golden)
         return depth(g) && setKnobValues(g.node, kOfxMixParamName, { 0.5 }) && setKnobValues(g.node, kOfxMaskInvertParamName, { 1. });
     }));
     runGoldenCases(getApp(), spec, v);
+}
+
+// Regression fixtures for traced lenses, on the parity source with its extra layer's red as
+// inverse distance, through the 50 mm Double-Gauss, the 100 mm Petzval traced per channel and the
+// Double-Gauss with every image stage at 1. Only the colour output at render scale 1 is kept, plus
+// the Double-Gauss at 0.5, since each case's planes go to the fixtures as they are.
+TEST_F(NativeZDefocusTest, GoldenTracedLens)
+{
+    GpuPlacementOffGuard cpuOnly;
+
+    struct TracedCase {
+        std::string name;
+        std::string lens;
+        // Inverse distance, so 2 is 0.5 m away and every depth of the source lies behind it.
+        double focalPlane;
+        bool colour;
+        bool stages;
+        bool halfScale;
+    };
+    const TracedCase cases[] = {
+        { "dgauss50", "Classic Designs/dgauss50", 2., false, false, true },
+        // At 1.4 m the source's depths lie on both sides of the focus, many of them near it, where
+        // the corner's wide-open bokeh needs the traced spot meshes.
+        { "dgauss50NearFocus", "Classic Designs/dgauss50", 0.7, false, false, false },
+        { "petzval100Colour", "Classic Designs/petzval100", 2., true, false, false },
+        { "dgauss50Stages", "Classic Designs/dgauss50", 2., false, true, false },
+    };
+
+    for (const TracedCase& c : cases) {
+        SCOPED_TRACE(c.name);
+        ProjectPtr project = getApp()->getProject();
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+        NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+        ASSERT_TRUE(bool(source));
+        setParitySourceNoise(source, true);
+        setParitySourceOrigin(source, 0, 0);
+        setParitySourceExtraLayer(source, true);
+        NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", c.focalPlane, 0.);
+        ASSERT_TRUE(bool(zdefocus));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { c.lens.find("petzval100") != std::string::npos ? 100. : 50. }));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+        ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+        ASSERT_TRUE(setKnobValue(zdefocus, "lens", c.lens));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { c.colour ? 1. : 0. }));
+        if (c.stages) {
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamDistortion, { 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamBreathing, { 1., 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamLateralCA, { 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamVignetting, { 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamVignettingSpread, { 1. }));
+        }
+
+        checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s1", 0);
+        EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+        if (c.halfScale) {
+            checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s05", 1);
+        }
+    }
 }
 
 // Under Stretch bokeh far larger than the image read only the source and the window, the slice

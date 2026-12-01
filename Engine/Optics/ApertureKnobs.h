@@ -45,6 +45,13 @@ namespace Optics {
 struct ApertureKnobOptions {
     bool blades = true;
     bool rotation = true;
+    // The Shape group's size, roundness and softness; without them, and without blades and
+    // rotation, there is no Shape group.
+    bool shape = true;
+    // The scratches' and dust's parallax, for a caller with no light position.
+    bool parallax = true;
+    // The Image group, for a caller with no aperture image.
+    bool image = true;
 };
 
 /**

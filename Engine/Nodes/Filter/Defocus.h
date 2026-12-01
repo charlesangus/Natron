@@ -39,8 +39,11 @@
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Optics/ApertureKnobs.h"
 #include "Engine/RectI.h"
 
 #define PLUGINID_NATRON_DEFOCUS "Defocus"
@@ -58,6 +61,19 @@
 #define kDefocusParamKernelChannel "kernelChannel"
 #define kDefocusParamHighlightThreshold "highlightThreshold"
 #define kDefocusParamHighlightGain "highlightGain"
+#define kDefocusParamFocusSide "focusSide"
+#define kDefocusParamFocusSideBehind "behind"
+#define kDefocusParamFocusSideInFront "inFront"
+#define kDefocusParamRelativeDefocus "relativeDefocus"
+#define kDefocusParamSizeFromLens "sizeFromLens"
+#define kDefocusParamFocalLength "focalLength"
+#define kDefocusParamFStop "fStop"
+#define kDefocusParamFilmBackWidth "filmBackWidth"
+#define kDefocusParamFocusDistance "focusDistance"
+#define kDefocusParamObjectDistance "objectDistance"
+#define kDefocusParamLensModelProcedural kTracedLensModelProcedural
+#define kDefocusParamLensQuality kTracedLensParamQuality
+#define kDefocusParamLensQualityDraft kTracedLensParamQualityDraft
 
 // Input indices.
 #define kDefocusInputSource 0
@@ -73,6 +89,12 @@ struct DefocusParams {
     BokehShapeParams shape;
     BokehHighlight highlight;
     LensAberrationParams lens;
+    // A traced lens's kernels differ in front of the focus and behind it.
+    bool inFront = false;
+    // The diameter a point at infinity blurs to, which a traced lens's defocus is relative to; <= 0
+    // when unknown.
+    double cocAtInfinity = 0.;
+    TracedLensSettings traced;
 };
 
 /// An Image kernel's channel, width x height floats.
@@ -100,6 +122,9 @@ public:
 
     DefocusParams getParams(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    /// The settings the lens browser's bokeh preview renders with: a TracedLensPreview.
+    std::shared_ptr<const Optics::LensPreviewSettings> lensPreview(const KnobReader& reader) const WARN_UNUSED_RETURN;
+
     /**
      * @brief The kernel's radii in pixels at context's scale: size and its aspect ratio halved,
      * horizontally divided by the pixel aspect ratio.
@@ -116,45 +141,68 @@ public:
                       double* radiusX,
                       double* radiusY);
 
+    /// A traced lens's defocus relative to a point at infinity's, negative in front of the focus.
+    static double tracedDefocus(const DefocusParams& params) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The halo of params' kernels at context's scale: the extent of the largest channel's
+     * radii under the lens aberrations or, with a traced lens, where table puts its kernels' light,
+     * the extent of the largest radius without a table. 0 for an identity radius.
+     **/
+    static void halo(const DefocusParams& params,
+                     const PassContext& context,
+                     const LensTrace::LensTable* table,
+                     int* haloX,
+                     int* haloY);
+
     /**
      * @brief The passes for params at context's scale gathering with kernel over window, the
-     * render window; kernel's halo must not exceed the radii's extent. With no kernel, the passes
-     * have no work and only carry the halo and growth, as the region actions need, the halo of the
-     * largest channel's radii under the lens aberrations. No pass at all for an identity radius.
+     * render window; kernel's halo must not exceed halo()'s. With no kernel, the passes have no
+     * work and only carry halo() and the growth, as the region actions need. No pass at all for an
+     * identity radius.
      **/
     static PassList passes(const DefocusParams& params,
                            const PassContext& context,
                            const std::shared_ptr<const BokehKernel>& kernel,
-                           const RectI& window) WARN_UNUSED_RETURN;
+                           const RectI& window,
+                           const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
      * @brief The passes for params at context's scale over window with the lens aberrations of
-     * lens: per channel group and cell of lens's grid, the runs kernel() gives for that group's
-     * index and the cell's clip, built a row of cells at a time.
+     * lens: per channel group and cell (i, j) of lens's grid, the runs kernel() gives, built a row
+     * of cells at a time, within halo() for table. kernel() may wait on another thread's build
+     * until its cancelled answers true, when it gives null.
      **/
     static PassList lensPasses(const DefocusParams& params,
                                const PassContext& context,
                                const LensAberration& lens,
-                               const std::function<BokehRunCache::Runs(int group, const BokehClip& clip)>& kernel,
-                               const RectI& window) WARN_UNUSED_RETURN;
+                               const std::function<BokehRunCache::Runs(int group, int i, int j, const std::function<bool()>& cancelled)>& kernel,
+                               const RectI& window,
+                               const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
-     * @brief Whether the GPU records passes(): an analytic kernel whose halo, that of the largest
-     * channel's radii under the lens aberrations, is within the GPU kernels' cap.
+     * @brief Whether the GPU records passes(), before any stages' pass: an analytic kernel, or a
+     * traced lens with its table, whose halo, that of the largest channel's radii under the lens
+     * aberrations or where table puts its kernels' light, is within the GPU kernels' cap.
      **/
-    static bool fitsGpu(const DefocusParams& params, const PassList& passes) WARN_UNUSED_RETURN;
+    static bool fitsGpu(const DefocusParams& params,
+                        const PassList& passes,
+                        const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
      * @brief Records passes() for params at context's scale on the GPU over io.domain; with lens
      * aberrations over format, each group's kernel per cell of io.output, from cache when there is
-     * one. Fails, so that the CPU renders, without a GPU, for an image kernel, when a buffer
-     * exceeds the kernels' 32-bit indices, or when the lens kernels' runs exceed the upload cap.
+     * one, and with a traced lens table's kernels, blended across the cells as the CPU does. Fails,
+     * so that the CPU renders, without a GPU, for an image kernel, for a traced lens without its
+     * table, when a buffer exceeds the kernels' 32-bit indices, or when the lens kernels' runs
+     * exceed the upload cap.
      **/
     static StatusEnum recordPassesGpu(const PassGpuIO& io,
                                       const DefocusParams& params,
                                       const PassContext& context,
                                       const RectI& format,
-                                      const std::shared_ptr<BokehRunCache>& cache) WARN_UNUSED_RETURN;
+                                      const std::shared_ptr<BokehRunCache>& cache,
+                                      const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>()) WARN_UNUSED_RETURN;
 
     /**
      * @brief The texts of the warnings an Image kernel posts while the Kernel input is
@@ -189,6 +237,12 @@ protected:
                                     std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
 private:
+    /// Reads the traced lens knobs into settings, with the table's geometry for an image of imageWidth x imageHeight.
+    void readTracedLens(const KnobReader& reader,
+                        double imageWidth,
+                        double imageHeight,
+                        TracedLensSettings* settings) const;
+
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
@@ -210,6 +264,11 @@ private:
     virtual PassList opPasses(double time,
                               ViewIdx view,
                               const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Where the frame sits for the traced lens's image stages.
+    TracedStageGeometry stageGeometry(double time,
+                                      ViewIdx view,
+                                      const PassContext& context) const WARN_UNUSED_RETURN;
 
     bool isImageKernel(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
@@ -238,6 +297,9 @@ private:
     void setKernelWarning(const std::string& message);
     // Posts the warning while the kernel type is Image and the Kernel input is disconnected.
     void refreshKernelWarning();
+    void refreshLensKnobs();
+    // With Size From Lens the size and its side come from the Lens page.
+    void refreshSizeKnobs();
 
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _aspectRatio;
@@ -248,8 +310,19 @@ private:
     KnobChannelSelectWPtr _kernelChannel;
     KnobDoubleWPtr _highlightThreshold;
     KnobDoubleWPtr _highlightGain;
+    KnobChoiceWPtr _focusSide;
+    KnobDoubleWPtr _relativeDefocus;
+    KnobBoolWPtr _sizeFromLens;
+    KnobDoubleWPtr _focalLength;
+    KnobDoubleWPtr _fStop;
+    KnobDoubleWPtr _filmBackWidth;
+    KnobDoubleWPtr _focusDistance;
+    KnobDoubleWPtr _objectDistance;
+    TracedLensKnobs _tracedLensKnobs;
+    TracedLensError _lensError;
 
     BokehKnobs _bokehKnobs;
+    Optics::ApertureKnobs _apertureKnobs;
 
     struct ShapeCache;
     std::unique_ptr<ShapeCache> _shapeCache;

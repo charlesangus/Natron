@@ -57,6 +57,9 @@ struct DepthOfFieldParams {
     double size = 0.;
     // No circle of confusion exceeds this diameter.
     double maxSize = 50.;
+    // Multiply the diameter in front of and behind the in-focus slice, before maxSize caps it; 0 leaves that side sharp.
+    double nearGain = 1.;
+    double farGain = 1.;
     // Lens: in millimetres, and the f-stop.
     double focalLength = 50.;
     double fStop = 2.8;
@@ -66,6 +69,34 @@ struct DepthOfFieldParams {
     // Lens: millimetres per unit of distance in the depth channel.
     double millimetresPerUnit = 1000.;
 };
+
+/**
+ * @brief Lens mode for distances in metres: a lens of focalLength millimetres at fStop focused
+ * focusDistance metres away, its filmBackWidth millimetre film back spanning imageWidth canonical
+ * pixels, and no circle of confusion over maxSize.
+ **/
+inline DepthOfFieldParams
+lensDepthOfFieldParams(double focalLength,
+                       double fStop,
+                       double filmBackWidth,
+                       double focusDistance,
+                       double imageWidth,
+                       double maxSize)
+{
+    DepthOfFieldParams params;
+
+    params.units = DepthUnits::Distance;
+    params.mode = DepthOfFieldMode::Lens;
+    params.focalPlane = focusDistance;
+    params.focalLength = focalLength;
+    params.fStop = fStop;
+    params.filmBackWidth = filmBackWidth;
+    params.imageWidth = imageWidth;
+    params.millimetresPerUnit = 1000.;
+    params.maxSize = maxSize;
+
+    return params;
+}
 
 /**
  * @brief The distance a raw depth value stands for, +infinity for a value <= 0 or non-finite in
@@ -136,11 +167,23 @@ public:
         return _maxSize;
     }
 
+    double nearGain() const WARN_UNUSED_RETURN
+    {
+        return _nearGain;
+    }
+
+    double farGain() const WARN_UNUSED_RETURN
+    {
+        return _farGain;
+    }
+
 private:
     double uncappedCocOfDistance(double distance) const WARN_UNUSED_RETURN;
 
     DepthUnits _units = DepthUnits::InverseDistance;
     double _maxSize = 0.;
+    double _nearGain = 1.;
+    double _farGain = 1.;
     // The in-focus slice's edges, as distances; near > 0, far >= near, either may be infinite.
     double _near = 0.;
     double _far = 0.;

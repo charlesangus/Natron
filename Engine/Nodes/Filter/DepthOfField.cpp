@@ -67,6 +67,8 @@ DepthOfField::DepthOfField(const DepthOfFieldParams& params)
     : _units(params.units)
 {
     _maxSize = std::max(0., finiteOr(params.maxSize, 0.));
+    _nearGain = std::max(0., finiteOr(params.nearGain, 1.));
+    _farGain = std::max(0., finiteOr(params.farGain, 1.));
     const double focal = finiteOr(params.focalPlane, 0.);
 
     if (params.mode == DepthOfFieldMode::Manual) {
@@ -115,8 +117,8 @@ DepthOfField::DepthOfField(const DepthOfFieldParams& params)
         _frontMax = 0.;
         _backMax = 0.;
     } else {
-        _frontMax = (_near > 0.) ? _maxSize : 0.;
-        _backMax = std::isinf(_far) ? 0. : std::min(_maxSize, _scale * inverse(_far));
+        _frontMax = ((_near > 0.) && (_nearGain > 0.)) ? _maxSize : 0.;
+        _backMax = std::isinf(_far) ? 0. : std::min(_maxSize, _scale * inverse(_far) * _farGain);
     }
 }
 
@@ -127,18 +129,24 @@ DepthOfField::uncappedCocOfDistance(double distance) const
         return 0.;
     }
     if (distance < _near) {
+        if (_nearGain <= 0.) {
+            return 0.;
+        }
         if ((distance < _minDistance) || std::isinf(_scale)) {
             return -kInfinity;
         }
 
-        return -(_scale * (1. / distance - inverse(_near)));
+        return -(_scale * (1. / distance - inverse(_near)) * _nearGain);
     }
     if (distance > _far) {
+        if (_farGain <= 0.) {
+            return 0.;
+        }
         if (std::isinf(_scale)) {
             return kInfinity;
         }
 
-        return _scale * (1. / _far - inverse(distance));
+        return _scale * (1. / _far - inverse(distance)) * _farGain;
     }
 
     return 0.;

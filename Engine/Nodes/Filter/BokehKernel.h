@@ -32,6 +32,7 @@
 #include <limits>
 #include <vector>
 
+#include "Engine/Optics/Aperture.h"
 #include "Global/EdgeMode.h"
 
 NATRON_NAMESPACE_ENTER
@@ -73,6 +74,31 @@ struct BokehClip {
     }
 };
 
+/**
+ * @brief The aperture model's grating, scratches and dust, over the circumscribed circle of a Disc or
+ * Blades shape: a and b match when both have none or every value of them matches. The model's own
+ * size, shape, image and parallax play no part.
+ **/
+inline bool
+bokehApertureExtrasEqual(const Optics::ApertureParams& a,
+                         const Optics::ApertureParams& b)
+{
+    const bool aNone = !(a.gratingStrength > 0.) && !(a.scratchesStrength > 0.) && !(a.dustStrength > 0.);
+    const bool bNone = !(b.gratingStrength > 0.) && !(b.scratchesStrength > 0.) && !(b.dustStrength > 0.);
+    if (aNone || bNone) {
+        return aNone == bNone;
+    }
+
+    return (a.gratingStrength == b.gratingStrength) && (a.gratingDensity == b.gratingDensity)
+        && (a.gratingLength == b.gratingLength) && (a.gratingWidth == b.gratingWidth)
+        && (a.gratingSoftness == b.gratingSoftness) && (a.scratchesStrength == b.scratchesStrength)
+        && (a.scratchesDensity == b.scratchesDensity) && (a.scratchesLength == b.scratchesLength)
+        && (a.scratchesWidth == b.scratchesWidth) && (a.scratchesRotation == b.scratchesRotation)
+        && (a.scratchesRotationVariation == b.scratchesRotationVariation)
+        && (a.scratchesSoftness == b.scratchesSoftness) && (a.dustStrength == b.dustStrength)
+        && (a.dustDensity == b.dustDensity) && (a.dustRadius == b.dustRadius) && (a.dustSoftness == b.dustSoftness);
+}
+
 struct BokehShapeParams {
     BokehShape shape = BokehShape::Disc;
     // Blades only: the aperture's blade count (3 or more), its rotation in degrees counter-clockwise
@@ -96,6 +122,9 @@ struct BokehShapeParams {
     double catadioptricSize = 0.3;
     double sphericalAberration = 0.;
     double filterShape = 1.;
+    // The grating, scratches and dust of Disc and Blades kernels, as bokehApertureExtrasEqual()
+    // reads them; with none the kernel is exactly the shape's.
+    Optics::ApertureParams aperture;
 
     bool operator==(const BokehShapeParams& o) const
     {
@@ -103,13 +132,43 @@ struct BokehShapeParams {
             && (clip == o.clip) && (innerSize == o.innerSize) && (innerFeather == o.innerFeather)
             && (innerBrightness == o.innerBrightness) && (catadioptric == o.catadioptric)
             && (catadioptricSize == o.catadioptricSize) && (sphericalAberration == o.sphericalAberration)
-            && (filterShape == o.filterShape);
+            && (filterShape == o.filterShape) && bokehApertureExtrasEqual(aperture, o.aperture);
     }
 
     bool operator!=(const BokehShapeParams& o) const
     {
         return !(*this == o);
     }
+};
+
+namespace LensTrace {
+struct KernelLookup;
+}
+
+/**
+ * @brief Where a traced lens's kernel sits and how strongly the lens shapes it.
+ **/
+struct BokehTracedParams {
+    // Lens Character: 0 is an ideal lens, the procedural kernel of the same iris; 1 the traced lens.
+    double character = 1.;
+    // Feathers the edge of the rims' cut over this fraction of the kernel's radius; 0 cuts it
+    // hard.
+    double clipSoftness = 0.;
+    // The kernel's position from the format's centre, x right and y up, 1 at the corners; only its
+    // direction is used, and on axis the kernel's x is the image's.
+    double fieldX = 0.;
+    double fieldY = 0.;
+    // Whether the point lies beyond the focal plane (a positive relative defocus), where the stop's
+    // image is inverted: the rims then cut the opposite side of the iris.
+    bool beyondFocus = true;
+    // The thin-lens blur radius at infinity, in pixels on each axis, that a lookup's spot mesh is
+    // scaled by; 0 draws the kernel from the lookup's outline even where it has a mesh.
+    double radiusAtInfinityX = 0.;
+    double radiusAtInfinityY = 0.;
+    // The kernel is cut to offsets |dx| <= maxHaloX and |dy| <= maxHaloY before it is normalised,
+    // so that a caller's halo holds it whatever the lens.
+    int maxHaloX = std::numeric_limits<int>::max();
+    int maxHaloY = std::numeric_limits<int>::max();
 };
 
 /**
@@ -145,8 +204,9 @@ public:
      * @brief The disc or n-blade kernel of shape (Image reads as the disc) filling an ellipse of
      * radii radiusX and radiusY, in pixels: each weight is the fraction of its pixel the shape and
      * its clip cover, supersampled along their edges and weighted by the shape's texture, and the
-     * weights are normalised to sum to 1. A clip that leaves nothing gives the unclipped kernel,
-     * and a texture that leaves nothing the flat one.
+     * weights are normalised to sum to 1. The aperture's grating, scratches and dust, where it has
+     * any, then scale each weight by their transmission at its pixel's centre. A clip that leaves
+     * nothing gives the unclipped kernel, and a texture or aperture that leaves nothing the flat one.
      **/
     static BokehKernel shaped(const BokehShapeParams& shape,
                               double radiusX,
@@ -161,8 +221,11 @@ public:
      **/
     static constexpr int kTextureLevels = 32;
 
-    /// Whether shape's texture makes the weights of shaped() vary inside the shape.
+    /// Whether shape's texture or aperture extras make the weights of shaped() vary inside the shape.
     static bool isTextured(const BokehShapeParams& shape) WARN_UNUSED_RETURN;
+
+    /// Whether a Disc or Blades shape has any aperture grating, scratches or dust.
+    static bool hasApertureExtras(const BokehShapeParams& shape) WARN_UNUSED_RETURN;
 
     /**
      * @brief shaped() as the defocus filters gather it: a textured kernel quantised() to
@@ -178,6 +241,38 @@ public:
      * level becomes 0.
      **/
     BokehKernel quantised(int levels) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The kernel of a traced lens at thin-lens radii radiusX and radiusY, in pixels, as the
+     * defocus filters gather it. iris's Disc or Blades shape is the stop: it is mapped through the
+     * lens's 2x2 map, cut by its rim outline, shifted by its coma and weighted by its radial profile,
+     * then by iris's texture (inner ring, catadioptric hole, filter shape; its spherical aberration
+     * and clip are the lens's own here and are ignored) and aperture extras, normalised to sum to 1 and quantised() to
+     * kTextureLevels. traced.character blends the map, shift, rims and profile towards the ideal
+     * lens; at 0 the kernel is exactly gatherKernel() of iris without its spherical aberration or
+     * clip. A map that leaves the kernel under half a pixel gives the single tap.
+     * Where lens.useMesh and traced's radii at infinity are set, the lens's spot mesh draws the
+     * kernel instead of the map, shift and profile: the stop is splatted through it, the iris,
+     * rims, texture and extras weighting each stop point, and the character blends each point's
+     * position towards the ideal lens's.
+     * *clipped, when set, takes the fraction of the kernel's weight that traced's maxHaloX and
+     * maxHaloY cut off before it is normalised.
+     **/
+    static BokehKernel fromTraced(const LensTrace::KernelLookup& lens,
+                                  double radiusX,
+                                  double radiusY,
+                                  const BokehShapeParams& iris,
+                                  const BokehTracedParams& traced,
+                                  double* clipped = nullptr) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The halo, on an axis of thin-lens radius radius in pixels, that holds fromTraced()'s
+     * kernel when the lookup's map and shift over the stop, and its spot mesh scaled by the radius at
+     * infinity, put the light that counts within lensReach pixels of the kernel's centre, the map
+     * and shift relative to radius.
+     **/
+    static int tracedExtent(double radius,
+                            double lensReach) WARN_UNUSED_RETURN;
 
     /**
      * @brief The kernel of an image of width x height values, row 0 at the bottom, its longer side
@@ -247,7 +342,8 @@ private:
  * then writes dst[0 .. x2 - x1) for columns x1 .. x2 - 1 of row y from tables, the planes' row
  * tables one after another, and runs. A pixel outside the plane reads 0 under EdgeMode::Black
  * and the plane's nearest pixel under EdgeMode::Stretch, a run's part past either end of a row
- * adding that end's pixel once per column. acc holds x2 - x1 doubles of scratch.
+ * adding that end's pixel once per column. acc holds x2 - x1 doubles of scratch. With moveX,
+ * column x1 + i gathers as column x1 + i - moveX[i] would, its kernel moved by moveX[i] pixels.
  **/
 void bokehPrefixRow(const float* src,
                     int width,
@@ -262,7 +358,8 @@ void bokehGatherRow(const double* tables,
                     int x2,
                     EdgeMode edgeMode,
                     double* acc,
-                    float* dst);
+                    float* dst,
+                    const int* moveX = nullptr);
 
 /**
  * @brief The highlight boost: values above threshold are pushed away from it by gain, so that the

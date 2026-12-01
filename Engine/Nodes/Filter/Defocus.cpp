@@ -50,6 +50,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Filter/DepthOfField.h"
+#include "Engine/Nodes/Filter/TracedStagesGpu.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/PoolParallelFor.h"
@@ -98,6 +100,16 @@ const int kKernelTypeBlades = 1;
 const int kKernelTypeImage = 2;
 // A Kernel image larger than this many pixels is read over its image only.
 const std::size_t kMaxKernelImagePixels = (std::size_t)1 << 24;
+const int kFocusSideInFront = 1;
+
+double
+clampedKnob(double value,
+            double lo,
+            double hi,
+            double fallback)
+{
+    return std::isfinite(value) ? std::min(hi, std::max(lo, value)) : fallback;
+}
 
 /**
  * @brief What the passes of one render share: the kernel's runs, the highlight, the render
@@ -237,7 +249,7 @@ const int kMinBandRows = 32;
 /**
  * @brief What the passes of a render with lens aberrations share besides DefocusState: the lens
  * and, for the band being gathered, the runs of each group's kernel per cell, which kernel gives
- * for a group and a cell's clip.
+ * for a group and a cell.
  **/
 struct DefocusLensState {
     explicit DefocusLensState(const LensAberration& lensIn)
@@ -247,8 +259,12 @@ struct DefocusLensState {
 
     DefocusStatePtr base;
     LensAberration lens;
-    std::function<BokehRunCache::Runs(int, const BokehClip&)> kernel;
+    std::function<BokehRunCache::Runs(int, int, int, const std::function<bool()>&)> kernel;
     LensBandRuns band;
+    // With a traced lens, the halo its kernels are cropped to, which the gather keeps them
+    // within when it moves them: band.margin is then 1.
+    int capX = 0;
+    int capY = 0;
 };
 
 using DefocusLensStatePtr = std::shared_ptr<DefocusLensState>;
@@ -262,8 +278,9 @@ lensBuildWorker(const DefocusLensStatePtr& state,
         DefocusLensState* s = state.get();
         const int nLines = scratch.height;
         const unsigned used = s->lens.groupsOf(scratch.channelBits.data(), scratch.nPlanes);
+        const std::function<bool()> cancelled = passCancelled(scratch);
 
-        return [s, b, nLines, used](int line) {
+        return [s, b, nLines, used, cancelled](int line) {
             std::size_t first = 0;
             std::size_t end = 0;
             spreadItems(line, nLines, s->band.size(b), &first, &end);
@@ -272,7 +289,10 @@ lensBuildWorker(const DefocusLensStatePtr& state,
                 int i = 0;
                 int j = 0;
                 s->band.item(b, k, &group, &i, &j);
-                s->band.runs[k] = (used & (1u << group)) ? s->kernel(group, s->lens.clip(i, j)) : BokehRunCache::Runs();
+                s->band.runs[k] = (used & (1u << group)) ? s->kernel(group, i, j, cancelled) : BokehRunCache::Runs();
+                if ((s->band.margin > 0) && s->band.runs[k]) {
+                    s->band.centres[k] = lensCellCentre(*s->band.runs[k], s->capX, s->capY);
+                }
             }
         };
     };
@@ -295,8 +315,9 @@ lensGatherWorker(const DefocusLensStatePtr& state,
         const int y1 = std::clamp(b.y1 - scratch.rect.y1, 0, scratch.height);
         const int y2 = std::clamp(b.y2 - scratch.rect.y1, y1, scratch.height);
         std::shared_ptr<std::vector<double>> acc = std::make_shared<std::vector<double>>((std::size_t)std::max(1, x2 - x1));
+        std::shared_ptr<LensBlendScratch> blend = (s->band.margin > 0) ? std::make_shared<LensBlendScratch>((std::size_t)std::max(1, x2 - x1)) : std::shared_ptr<LensBlendScratch>();
 
-        return [s, b, tables, planeSize, buffers, x1, x2, y1, y2, acc](int line) {
+        return [s, b, tables, planeSize, buffers, x1, x2, y1, y2, acc, blend](int line) {
             const int width = buffers->width;
             const int height = buffers->height;
             const int rows = y2 - y1;
@@ -310,6 +331,10 @@ lensGatherWorker(const DefocusLensStatePtr& state,
                 const int j = s->lens.rowOf(buffers->rect.y1 + y);
                 const double* const planeTables = tables + (std::size_t)p * planeSize;
                 float* const dst = buffers->plane(1, p) + (std::size_t)y * width;
+                if (blend) {
+                    lensBlendGatherRow(s->lens, s->band, b, group, planeTables, width, height, buffers->rect.x1, buffers->rect.y1, y, x1, x2, s->base->edgeMode, blend.get(), dst + x1);
+                    continue;
+                }
                 s->lens.forEachSegment(buffers->rect.x1 + x1, buffers->rect.x1 + x2, [&](int xa, int xb, int i) {
                     const int a = xa - buffers->rect.x1;
                     bokehGatherRow(planeTables, width, height, s->band.at(b, group, i, j), y, a, xb - buffers->rect.x1, s->base->edgeMode, acc->data(), dst + a);
@@ -341,6 +366,7 @@ const uint32_t kGpuBlock = 256;
 const uint32_t kGpuBoost = 1;
 const uint32_t kGpuLens = 2;
 const uint32_t kGpuEdgeBlack = 4;
+const uint32_t kGpuBlend = 8;
 // The most bytes of kernel runs and cell tables the GPU uploads for a render with lens aberrations;
 // more stays on the CPU, which holds a band of cells' kernels at a time.
 const uint64_t kGpuMaxLensBytes = (uint64_t)256 << 20;
@@ -426,8 +452,8 @@ dispatchDefocus(gpu::GpuRecordContext& ctx,
 
 /**
  * @brief What the gather of a render with lens aberrations reads besides the runs: the cell
- * tables of appendLensRunTable() and appendLensCellMaps() in the run buffer, and each channel's
- * group.
+ * tables of appendLensRunTable() and appendLensCellMaps() in the run buffer, or with blend those
+ * of a traced lens and appendLensBlendMaps(), and each channel's group.
  **/
 struct DefocusGpuLens {
     uint32_t cellTable = 0;
@@ -436,6 +462,7 @@ struct DefocusGpuLens {
     uint32_t cellColumns = 1;
     uint32_t cellRows = 1;
     uint32_t channelGroups = 0;
+    bool blend = false;
 };
 
 /**
@@ -506,6 +533,9 @@ recordDefocusGpu(const PassGpuIO& io,
         base.cellColumns = lens->cellColumns;
         base.cellRows = lens->cellRows;
         base.channelGroups = lens->channelGroups;
+        if (lens->blend) {
+            base.flags |= kGpuBlend;
+        }
     }
     if (io.edgeMode == EdgeMode::Black) {
         base.flags |= kGpuEdgeBlack;
@@ -573,7 +603,7 @@ Defocus::Defocus(NodePtr node)
     , _highlightGain()
     , _bokehKnobs()
     , _shapeCache(new ShapeCache)
-    , _runCache(std::make_shared<BokehRunCache>())
+    , _runCache(BokehRunCache::shared())
 {
 }
 
@@ -698,6 +728,44 @@ Defocus::initializeKnobs()
     page->addKnob(channelKnob);
     _kernelChannel = channelKnob;
 
+    // The node's own blades and rotation shape the iris; bokeh has no light position or aperture
+    // image.
+    Optics::ApertureKnobOptions apertureOptions;
+    apertureOptions.blades = false;
+    apertureOptions.rotation = false;
+    apertureOptions.shape = false;
+    apertureOptions.parallax = false;
+    apertureOptions.image = false;
+    _apertureKnobs = Optics::ApertureKnobs::create(this, page, "aperture", "Aperture", apertureOptions);
+
+    _tracedLensKnobs.create(this, page, _apertureKnobs);
+    _tracedLensKnobs.setPreviewSettings([this](const KnobReader& reader) { return lensPreview(reader); });
+
+    KnobChoicePtr sideKnob = AppManager::createKnob<KnobChoice>(this, tr("Focus Side"));
+    sideKnob->setName(kDefocusParamFocusSide);
+    sideKnob->setHintToolTip(tr("Traced lenses: which side of the focus the image is on. A lens's bokeh differs in front of the focus and behind it."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kDefocusParamFocusSideBehind, tr("Behind").toStdString(), tr("Farther than the focus.").toStdString()));
+        options.push_back(ChoiceOption(kDefocusParamFocusSideInFront, tr("In Front").toStdString(), tr("Nearer than the focus.").toStdString()));
+        sideKnob->populateChoices(options);
+    }
+    sideKnob->setDefaultValue(0);
+    page->addKnob(sideKnob);
+    _focusSide = sideKnob;
+
+    KnobDoublePtr relativeKnob = AppManager::createKnob<KnobDouble>(this, tr("Relative Defocus"));
+    relativeKnob->setName(kDefocusParamRelativeDefocus);
+    relativeKnob->setHintToolTip(tr("Traced lenses: how far out of focus the image is, as its blur over that of a point at infinity. "
+                                    "The Size stays the blur's size; this picks the lens's bokeh at that defocus. Behind the focus, 1 is infinitely far."));
+    relativeKnob->setMinimum(0.01);
+    relativeKnob->setMaximum(100.);
+    relativeKnob->setDisplayMinimum(0.);
+    relativeKnob->setDisplayMaximum(4.);
+    relativeKnob->setDefaultValue(1.);
+    page->addKnob(relativeKnob);
+    _relativeDefocus = relativeKnob;
+
     _bokehKnobs.addLensKnobs(this, page);
 
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Threshold"));
@@ -724,6 +792,74 @@ Defocus::initializeKnobs()
 
     addStageKnobs(page);
 
+    const KnobPagePtr lensPage = createKnob<KnobPage>(tr("Lens"));
+
+    KnobBoolPtr fromLensKnob = AppManager::createKnob<KnobBool>(this, tr("Size From Lens"));
+    fromLensKnob->setName(kDefocusParamSizeFromLens);
+    fromLensKnob->setHintToolTip(tr("The Size and Focus Side follow from a thin lens of this page's Focal Length, F Stop and Film Back Width, "
+                                    "focused at the Focus Distance, imaging an object at the Object Distance. "
+                                    "A traced lens always takes its focal length, f-number, film back and focus from this page."));
+    fromLensKnob->setDefaultValue(false);
+    fromLensKnob->setAnimationEnabled(false);
+    lensPage->addKnob(fromLensKnob);
+    _sizeFromLens = fromLensKnob;
+
+    KnobDoublePtr focalLengthKnob = AppManager::createKnob<KnobDouble>(this, tr("Focal Length"));
+    focalLengthKnob->setName(kDefocusParamFocalLength);
+    focalLengthKnob->setHintToolTip(tr("The lens's focal length in millimetres."));
+    focalLengthKnob->setMinimum(1.);
+    focalLengthKnob->setMaximum(5000.);
+    focalLengthKnob->setDisplayMinimum(8.);
+    focalLengthKnob->setDisplayMaximum(300.);
+    focalLengthKnob->setDefaultValue(50.);
+    lensPage->addKnob(focalLengthKnob);
+    _focalLength = focalLengthKnob;
+
+    KnobDoublePtr fStopKnob = AppManager::createKnob<KnobDouble>(this, tr("F Stop"));
+    fStopKnob->setName(kDefocusParamFStop);
+    fStopKnob->setHintToolTip(tr("The aperture's f-number. Doubling it halves the bokeh."));
+    fStopKnob->setMinimum(0.5);
+    fStopKnob->setMaximum(128.);
+    fStopKnob->setDisplayMinimum(1.);
+    fStopKnob->setDisplayMaximum(32.);
+    fStopKnob->setDefaultValue(2.8);
+    lensPage->addKnob(fStopKnob);
+    _fStop = fStopKnob;
+
+    KnobDoublePtr filmBackKnob = AppManager::createKnob<KnobDouble>(this, tr("Film Back Width"));
+    filmBackKnob->setName(kDefocusParamFilmBackWidth);
+    filmBackKnob->setHintToolTip(tr("The width, in millimetres, of the film back or sensor the image's width spans."));
+    filmBackKnob->setMinimum(0.1);
+    filmBackKnob->setMaximum(1000.);
+    filmBackKnob->setDisplayMinimum(4.);
+    filmBackKnob->setDisplayMaximum(70.);
+    filmBackKnob->setDefaultValue(36.);
+    lensPage->addKnob(filmBackKnob);
+    _filmBackWidth = filmBackKnob;
+
+    KnobDoublePtr focusKnob = AppManager::createKnob<KnobDouble>(this, tr("Focus Distance"));
+    focusKnob->setName(kDefocusParamFocusDistance);
+    focusKnob->setHintToolTip(tr("The distance, in metres, the lens is focused at."));
+    focusKnob->setMinimum(0.);
+    focusKnob->setDisplayMinimum(0.1);
+    focusKnob->setDisplayMaximum(100.);
+    focusKnob->setDefaultValue(5.);
+    lensPage->addKnob(focusKnob);
+    _focusDistance = focusKnob;
+
+    KnobDoublePtr objectKnob = AppManager::createKnob<KnobDouble>(this, tr("Object Distance"));
+    objectKnob->setName(kDefocusParamObjectDistance);
+    objectKnob->setHintToolTip(tr("Size From Lens only: the distance, in metres, of what the image shows. Nearer than the Focus Distance it is in front of the focus."));
+    objectKnob->setMinimum(0.);
+    objectKnob->setDisplayMinimum(0.1);
+    objectKnob->setDisplayMaximum(100.);
+    objectKnob->setDefaultValue(10.);
+    lensPage->addKnob(objectKnob);
+    _objectDistance = objectKnob;
+
+    refreshLensKnobs();
+    refreshSizeKnobs();
+
     getNode()->declareLayerKnob(channelKnob, kDefocusInputKernel, LayerKnobSpec::eRoleInputBound);
 } // Defocus::initializeKnobs
 
@@ -743,6 +879,7 @@ Defocus::getParams(double time,
     params.shape.rotation = reader.value(_rotation);
     params.shape.roundness = reader.value(_roundness);
     _bokehKnobs.readTexture(reader, &params.shape);
+    params.shape.aperture = _apertureKnobs.params(reader);
     params.lens = _bokehKnobs.readLens(reader);
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
@@ -750,7 +887,121 @@ Defocus::getParams(double time,
         params.highlight = BokehHighlight();
     }
 
+    const bool sizeFromLens = reader.value(_sizeFromLens);
+    const bool traced = (params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader);
+    if (!sizeFromLens) {
+        params.inFront = (reader.value(_focusSide) == kFocusSideInFront);
+        params.cocAtInfinity = params.size / clampedKnob(reader.value(_relativeDefocus), 0.01, 100., 1.);
+    }
+    if (!sizeFromLens && !traced) {
+        return params;
+    }
+
+    const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
+    const double filmBack = clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.);
+    const double focusDistance = reader.value(_focusDistance);
+    double imageWidth = 0.;
+    double imageHeight = 0.;
+    NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    if (metadata) {
+        const double par = metadata->getPixelAspectRatio(-1);
+        const RectI format = metadata->getOutputFormat();
+        imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
+        imageHeight = (double)format.height();
+    }
+    if (sizeFromLens) {
+        const DepthOfField dof(lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize));
+        const double coc = dof.coc(reader.value(_objectDistance));
+        params.size = std::isfinite(coc) ? std::min(kMaxSize, std::abs(coc)) : 0.;
+        params.inFront = coc < 0.;
+        params.cocAtInfinity = dof.uncappedCoc(0.);
+    }
+    if (traced) {
+        readTracedLens(reader, imageWidth, imageHeight, &params.traced);
+        const LensTrace::LensTableParams& table = params.traced.table;
+        // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
+        params.lens = LensAberrationParams();
+        params.lens.perCell = true;
+        params.lens.perChannel = table.colour;
+        params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
+    }
+
     return params;
+}
+
+void
+Defocus::readTracedLens(const KnobReader& reader,
+                        double imageWidth,
+                        double imageHeight,
+                        TracedLensSettings* settings) const
+{
+    _tracedLensKnobs.read(reader, settings);
+    LensTrace::LensTableParams& table = settings->table;
+    table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
+    table.focusDistanceMm = tracedFocusDistanceMm(reader.value(_focusDistance) * 1000.);
+    table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);
+}
+
+std::shared_ptr<const Optics::LensPreviewSettings>
+Defocus::lensPreview(const KnobReader& reader) const
+{
+    const DefocusParams params = getParams(reader.time(), reader.view());
+    std::shared_ptr<TracedLensPreview> preview = std::make_shared<TracedLensPreview>();
+    preview->iris = params.shape;
+    preview->aspectRatio = params.aspectRatio;
+    double imageWidth = 0.;
+    double imageHeight = 0.;
+    NodeMetadataConstPtr metadata = getRenderMetadata(reader.time(), reader.view());
+    if (metadata) {
+        const double par = metadata->getPixelAspectRatio(-1);
+        const RectI format = metadata->getOutputFormat();
+        imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
+        imageHeight = (double)format.height();
+        if ((imageWidth > 0.) && (imageHeight > 0.)) {
+            const double diagonal = std::hypot(imageWidth, imageHeight);
+            preview->cornerX = imageWidth / diagonal;
+            preview->cornerY = imageHeight / diagonal;
+        }
+    }
+    // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
+    readTracedLens(reader, imageWidth, imageHeight, &preview->settings);
+
+    return preview;
+}
+
+double
+Defocus::tracedDefocus(const DefocusParams& params)
+{
+    return tracedRelativeDefocus(params.cocAtInfinity, params.inFront ? -params.size : params.size);
+}
+
+void
+Defocus::halo(const DefocusParams& params,
+              const PassContext& context,
+              const LensTrace::LensTable* table,
+              int* haloX,
+              int* haloY)
+{
+    *haloX = 0;
+    *haloY = 0;
+    double rx = 0.;
+    double ry = 0.;
+    radii(params, context, params.lens.maxScale(), &rx, &ry);
+    if (BokehKernel::isIdentityRadius(rx, ry)) {
+        return;
+    }
+    if (!params.traced.enabled) {
+        *haloX = BokehKernel::extent(rx);
+        *haloY = BokehKernel::extent(ry);
+
+        return;
+    }
+    double infX = 0.;
+    double infY = 0.;
+    tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+    tracedKernelCaps(table, params.traced, tracedDefocus(params), rx, ry, infX, infY, kMaxRadius, haloX, haloY);
 }
 
 void
@@ -782,7 +1033,8 @@ PassList
 Defocus::passes(const DefocusParams& params,
                 const PassContext& context,
                 const std::shared_ptr<const BokehKernel>& kernel,
-                const RectI& window)
+                const RectI& window,
+                const LensTrace::LensTable* table)
 {
     PassList list;
     list.edgeMode = context.edgeMode;
@@ -795,8 +1047,9 @@ Defocus::passes(const DefocusParams& params,
     if (BokehKernel::isIdentityRadius(rx, ry)) {
         return list;
     }
-    const int haloX = BokehKernel::extent(rx);
-    const int haloY = BokehKernel::extent(ry);
+    int haloX = 0;
+    int haloY = 0;
+    halo(params, context, table, &haloX, &haloY);
 
     DefocusStatePtr state;
     if (kernel) {
@@ -838,8 +1091,9 @@ PassList
 Defocus::lensPasses(const DefocusParams& params,
                     const PassContext& context,
                     const LensAberration& lens,
-                    const std::function<BokehRunCache::Runs(int group, const BokehClip& clip)>& kernel,
-                    const RectI& window)
+                    const std::function<BokehRunCache::Runs(int group, int i, int j, const std::function<bool()>& cancelled)>& kernel,
+                    const RectI& window,
+                    const LensTrace::LensTable* table)
 {
     PassList list;
     list.edgeMode = context.edgeMode;
@@ -852,8 +1106,9 @@ Defocus::lensPasses(const DefocusParams& params,
     if (BokehKernel::isIdentityRadius(rx, ry)) {
         return list;
     }
-    const int haloX = BokehKernel::extent(rx);
-    const int haloY = BokehKernel::extent(ry);
+    int haloX = 0;
+    int haloY = 0;
+    halo(params, context, table, &haloX, &haloY);
     using Worker = std::function<PassRowFn(const PassScratch&)>;
 
     DefocusStatePtr base = std::make_shared<DefocusState>();
@@ -865,6 +1120,11 @@ Defocus::lensPasses(const DefocusParams& params,
     state->kernel = kernel;
     state->band.cells = lens.cells(window);
     state->band.groups = lens.groupCount();
+    if (table) {
+        state->band.margin = 1;
+        state->capX = haloX;
+        state->capY = haloY;
+    }
 
     list.scratchSlots = 2;
     list.resultSlot = 1;
@@ -872,7 +1132,7 @@ Defocus::lensPasses(const DefocusParams& params,
     // The whole halo, once, as passes() gives it for the region actions.
     Pass extent = Pass::gather(haloX, haloY, true, Worker());
     extent.slot = 1;
-    extent.tapsPerSample = (std::size_t)(2 * (2 * haloY + 1));
+    extent.tapsPerSample = (std::size_t)(2 * (2 * haloY + 1)) * (table ? 2 : 1);
     list.passes.push_back(extent);
 
     Pass boost = Pass::point(true, boostWorker(base));
@@ -907,10 +1167,11 @@ Defocus::lensPasses(const DefocusParams& params,
 
 bool
 Defocus::fitsGpu(const DefocusParams& params,
-                 const PassList& passes)
+                 const PassList& passes,
+                 const LensTrace::LensTable* table)
 {
 #ifdef NATRON_HAVE_GPU
-    if (params.shape.shape == BokehShape::Image) {
+    if ((params.shape.shape == BokehShape::Image) || (params.traced.enabled && !table)) {
         return false;
     }
     for (const Pass& pass : passes.passes) {
@@ -923,6 +1184,7 @@ Defocus::fitsGpu(const DefocusParams& params,
 #else
     Q_UNUSED(params);
     Q_UNUSED(passes);
+    Q_UNUSED(table);
 
     return false;
 #endif
@@ -933,10 +1195,11 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
                          const DefocusParams& params,
                          const PassContext& context,
                          const RectI& format,
-                         const std::shared_ptr<BokehRunCache>& cache)
+                         const std::shared_ptr<BokehRunCache>& cache,
+                         const std::shared_ptr<const LensTrace::LensTable>& table)
 {
 #ifdef NATRON_HAVE_GPU
-    if (params.shape.shape == BokehShape::Image) {
+    if ((params.shape.shape == BokehShape::Image) || (params.traced.enabled && (!table || !cache))) {
         return eStatusFailed;
     }
     if (!params.lens.isActive()) {
@@ -966,17 +1229,33 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     // The lens aberrations: the runs of each group's kernel in each cell of the output.
     const OfxPointD rs = context.scale.toOfxPointD();
     const LensAberration lens(params.lens, format, context.pixelAspectRatio, rs.x, rs.y);
+    const bool traced = params.traced.enabled;
     const int groups = lens.groupCount();
     std::vector<std::pair<double, double>> groupRadii(groups);
     for (int g = 0; g < groups; ++g) {
         radii(params, context, lens.groupScale(g), &groupRadii[g].first, &groupRadii[g].second);
-        if ((BokehKernel::extent(groupRadii[g].first) > kGpuMaxHalo) || (BokehKernel::extent(groupRadii[g].second) > kGpuMaxHalo)) {
+        if (!traced && ((BokehKernel::extent(groupRadii[g].first) > kGpuMaxHalo) || (BokehKernel::extent(groupRadii[g].second) > kGpuMaxHalo))) {
+            return eStatusFailed;
+        }
+    }
+    // A traced lens's kernels, cut to the halo, as renderOp() builds them.
+    double u = 0.;
+    double infX = 0.;
+    double infY = 0.;
+    int capX = 0;
+    int capY = 0;
+    if (traced) {
+        u = tracedDefocus(params);
+        tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+        halo(params, context, table.get(), &capX, &capY);
+        if ((capX > kGpuMaxHalo) || (capY > kGpuMaxHalo)) {
             return eStatusFailed;
         }
     }
     LensBandRuns kernels;
     kernels.cells = lens.cells(io.output);
     kernels.groups = groups;
+    kernels.margin = traced ? 1 : 0;
     LensBand all;
     all.j1 = kernels.cells.j1;
     all.j2 = kernels.cells.j1 + kernels.cells.rows;
@@ -987,6 +1266,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
         return eStatusFailed;
     }
     kernels.runs.assign(count, BokehRunCache::Runs());
+    kernels.centres.assign(traced ? count : 0, LensCellCentre());
     int channelBits[4] = { 0, 0, 0, 0 };
     const int nChannels = std::clamp(io.nComps, 0, 4);
     for (int c = 0; c < nChannels; ++c) {
@@ -996,7 +1276,8 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     // The cell table and the cell maps, then the runs as they are built, so that an upload that
     // cannot fit stops the build rather than waiting for all of it.
     const uint64_t limit = std::min<uint64_t>(kGpuMaxLensBytes, io.context.maxScratchBytes());
-    LensRunTally tally(((uint64_t)2 * count + (uint64_t)io.output.width() + (uint64_t)io.output.height()) * sizeof(uint32_t), limit);
+    const uint64_t mapWords = traced ? 3 : 1;
+    LensRunTally tally(((uint64_t)lensRunTableWords(kernels) * count + mapWords * ((uint64_t)io.output.width() + (uint64_t)io.output.height())) * sizeof(uint32_t), limit);
     const BokehShapeParams shape = params.shape;
     parallelForOnGlobalPool((int)count, appPTR->getNCPUsAvailableForEffect(), [&](int k) {
         if (tally.over()) {
@@ -1009,10 +1290,17 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
         if (!(used & (1u << group))) {
             return;
         }
-        BokehShapeParams clipped = shape;
-        clipped.clip = lens.clip(i, j);
         const std::pair<double, double>& r = groupRadii[group];
-        kernels.runs[k] = cache ? cache->runs(clipped, r.first, r.second) : std::make_shared<const std::vector<BokehRun>>(BokehKernel::gatherKernel(clipped, r.first, r.second).runs());
+        if (traced) {
+            kernels.runs[k] = tracedKernelRuns(*table, params.traced, lens, shape, *cache, u, r.first, r.second, infX, infY, capX, capY, group, i, j);
+            if (kernels.runs[k]) {
+                kernels.centres[k] = lensCellCentre(*kernels.runs[k], capX, capY);
+            }
+        } else {
+            BokehShapeParams clipped = shape;
+            clipped.clip = lens.clip(i, j);
+            kernels.runs[k] = cache ? cache->runs(clipped, r.first, r.second) : std::make_shared<const std::vector<BokehRun>>(BokehKernel::gatherKernel(clipped, r.first, r.second).runs());
+        }
         tally.add(0, kernels.runs[k]);
     });
     if (tally.over()) {
@@ -1020,21 +1308,26 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     }
 
     std::vector<uint32_t> packed;
-    std::size_t table = 0;
+    std::size_t cellTable = 0;
     std::size_t columnMap = 0;
     std::size_t rowMap = 0;
-    appendLensRunTable(kernels, all, &packed, &table);
-    appendLensCellMaps(lens, kernels.cells, io.output, &packed, &columnMap, &rowMap);
+    appendLensRunTable(kernels, all, &packed, &cellTable);
+    if (traced) {
+        appendLensBlendMaps(lens, kernels.cells, io.output, &packed, &columnMap, &rowMap);
+    } else {
+        appendLensCellMaps(lens, kernels.cells, io.output, &packed, &columnMap, &rowMap);
+    }
     const uint64_t bytes = (uint64_t)packed.size() * sizeof(uint32_t);
     if ((bytes > kGpuMaxLensBytes) || (bytes > io.context.maxScratchBytes())) {
         return eStatusFailed;
     }
     DefocusGpuLens tables;
-    tables.cellTable = (uint32_t)table;
+    tables.cellTable = (uint32_t)cellTable;
     tables.columnMap = (uint32_t)columnMap;
     tables.rowMap = (uint32_t)rowMap;
-    tables.cellColumns = (uint32_t)kernels.cells.columns;
-    tables.cellRows = (uint32_t)kernels.cells.rows;
+    tables.cellColumns = (uint32_t)kernels.heldColumns();
+    tables.cellRows = (uint32_t)kernels.heldRows(all);
+    tables.blend = traced;
     for (int c = 0; c < std::min(io.nComps, 4); ++c) {
         tables.channelGroups |= (uint32_t)lens.groupOf(pixelKernelChannelBit(io.nComps, c)) << (2 * c);
     }
@@ -1047,6 +1340,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     Q_UNUSED(context);
     Q_UNUSED(format);
     Q_UNUSED(cache);
+    Q_UNUSED(table);
 
     return eStatusFailed;
 #endif
@@ -1089,6 +1383,16 @@ Defocus::resolveKernelChannel(double time,
     return knob->resolve(present, layer, channel) && (*channel >= 0);
 }
 
+TracedStageGeometry
+Defocus::stageGeometry(double time,
+                       ViewIdx view,
+                       const PassContext& context) const
+{
+    NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+
+    return TracedStageGeometry(metadata ? metadata->getOutputFormat() : RectI(), context.pixelAspectRatio, context.scale);
+}
+
 PassList
 Defocus::opPasses(double time,
                   ViewIdx view,
@@ -1099,20 +1403,40 @@ Defocus::opPasses(double time,
         return PassList();
     }
     const PassContext context = getPassContext(time, view, scale);
-    PassList list = passes(params, context, std::shared_ptr<const BokehKernel>(), RectI());
+    std::shared_ptr<const LensTrace::LensTable> table;
+    if (params.traced.enabled) {
+        table = _tracedLensKnobs.planningTable(this, time, view, params.traced.table);
+    }
+    PassList list = passes(params, context, std::shared_ptr<const BokehKernel>(), RectI(), table.get());
+    const bool defocuses = !list.empty();
+    const bool fits = fitsGpu(params, list, table.get());
+    // Without a table, the stages' pass plans for the most they move the image.
+    const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, params.traced) : std::shared_ptr<const LensTrace::LensStages>();
+    const TracedStageGeometry geometry = stageGeometry(time, view, context);
+    appendTracedStagePass(&list, params.traced, stages, geometry, RectI());
 
 #ifdef NATRON_HAVE_GPU
-    if (!list.empty() && fitsGpu(params, list)) {
+    if (!list.empty() && (fits || !defocuses)) {
         RectI format;
         if (params.lens.isActive()) {
             NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
             format = metadata ? metadata->getOutputFormat() : RectI();
         }
         const std::shared_ptr<BokehRunCache> cache = _runCache;
-        list.gpu = [params, context, format, cache](const PassGpuIO& io) -> StatusEnum {
-            return recordPassesGpu(io, params, context, format, cache);
+        PassGpuRecorder defocus;
+        if (defocuses) {
+            defocus = [params, context, format, cache, table](const PassGpuIO& io) -> StatusEnum {
+                return recordPassesGpu(io, params, context, format, cache, table);
+            };
+        }
+        const TracedLensSettings traced = params.traced;
+        list.gpu = [traced, stages, geometry, defocus](const PassGpuIO& io) -> StatusEnum {
+            return recordWithTracedStagesGpu(io, traced, stages, geometry, defocus);
         };
     }
+#else
+    Q_UNUSED(defocuses);
+    Q_UNUSED(fits);
 #endif
 
     return list;
@@ -1266,6 +1590,36 @@ Defocus::renderOp(const RenderActionArgs& args,
     }
     const DefocusParams params = getParams(args.time, args.view);
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
+    std::shared_ptr<const LensTrace::LensTable> table;
+    if (params.traced.enabled) {
+        std::string error;
+        bool cancelled = false;
+        table = _tracedLensKnobs.table(this, args.time, args.view, params.traced.table, &error, &cancelled);
+        if (cancelled) {
+            return eStatusOK;
+        }
+        _lensError.set(getNode(), table ? std::string() : error);
+        if (!table) {
+            return runPassesCpu(*this, plan, args, PassList());
+        }
+    } else {
+        _lensError.set(getNode(), std::string());
+    }
+    // The traced lens's image stages resample what the defocus computes over the window and their reach.
+    const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
+    const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, params.traced) : std::shared_ptr<const LensTrace::LensStages>();
+    int warpHaloX = 0;
+    int warpHaloY = 0;
+    if (stages && !stages->isIdentity()) {
+        tracedStageHalo(params.traced, stages.get(), geometry, &warpHaloX, &warpHaloY);
+    }
+    const RectI window(args.roi.x1 - warpHaloX, args.roi.y1 - warpHaloY, args.roi.x2 + warpHaloX, args.roi.y2 + warpHaloY);
+    const auto withStages = [&](PassList list) {
+        list.edgeMode = context.edgeMode;
+        appendTracedStagePass(&list, params.traced, stages, geometry, args.roi);
+
+        return runPassesCpu(*this, plan, args, list);
+    };
     std::shared_ptr<const BokehKernel> kernel;
     std::shared_ptr<const DefocusKernelImage> kernelImage;
     bool empty = false;
@@ -1279,15 +1633,15 @@ Defocus::renderOp(const RenderActionArgs& args,
     if (params.shape.shape == BokehShape::Image) {
         setKernelWarning(empty ? kernelEmptyMessage() : std::string());
         if (!kernelImage || empty) {
-            return runPassesCpu(*this, plan, args, PassList());
+            return withStages(PassList());
         }
     }
     if (!params.lens.isActive()) {
         if (!kernel || kernel->isIdentity()) {
-            return runPassesCpu(*this, plan, args, PassList());
+            return withStages(PassList());
         }
 
-        return runPassesCpu(*this, plan, args, passes(params, context, kernel, args.roi));
+        return withStages(passes(params, context, kernel, window));
     }
 
     // The lens aberrations: a kernel per channel group and cell.
@@ -1299,26 +1653,39 @@ Defocus::renderOp(const RenderActionArgs& args,
     for (int g = 0; g < lens.groupCount(); ++g) {
         radii(params, context, lens.groupScale(g), &groupRadii[g].first, &groupRadii[g].second);
     }
-    std::function<BokehRunCache::Runs(int, const BokehClip&)> build;
+    std::function<BokehRunCache::Runs(int, int, int, const std::function<bool()>&)> build;
     const std::shared_ptr<BokehRunCache> cache = _runCache;
-    if (params.shape.shape == BokehShape::Image) {
+    if (table) {
+        const double u = tracedDefocus(params);
+        double infX = 0.;
+        double infY = 0.;
+        tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+        int capX = 0;
+        int capY = 0;
+        halo(params, context, table.get(), &capX, &capY);
+        const TracedLensSettings traced = params.traced;
+        const BokehShapeParams shape = params.shape;
+        build = [cache, table, traced, lens, shape, groupRadii, u, infX, infY, capX, capY](int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
+            return tracedKernelRuns(*table, traced, lens, shape, *cache, u, groupRadii[group].first, groupRadii[group].second, infX, infY, capX, capY, group, i, j, cancelled);
+        };
+    } else if (params.shape.shape == BokehShape::Image) {
         const uint64_t hash = BokehRunCache::imageHash(kernelImage->values.data(), kernelImage->width, kernelImage->height);
-        build = [cache, kernelImage, hash, groupRadii](int group, const BokehClip& clip) -> BokehRunCache::Runs {
+        build = [cache, kernelImage, hash, groupRadii, lens](int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
             const DefocusKernelImage& image = *kernelImage;
 
-            return cache->imageRuns(image.values.data(), image.width, image.height, hash, groupRadii[group].first, groupRadii[group].second, clip);
+            return cache->imageRuns(image.values.data(), image.width, image.height, hash, groupRadii[group].first, groupRadii[group].second, lens.clip(i, j));
         };
     } else {
         const BokehShapeParams shape = params.shape;
-        build = [cache, shape, groupRadii](int group, const BokehClip& clip) -> BokehRunCache::Runs {
+        build = [cache, shape, groupRadii, lens](int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
             BokehShapeParams clipped = shape;
-            clipped.clip = clip;
+            clipped.clip = lens.clip(i, j);
 
             return cache->runs(clipped, groupRadii[group].first, groupRadii[group].second);
         };
     }
 
-    return runPassesCpu(*this, plan, args, lensPasses(params, context, lens, build, args.roi));
+    return withStages(lensPasses(params, context, lens, build, window, table.get()));
 }
 
 void
@@ -1355,6 +1722,8 @@ Defocus::onEffectCreated(bool /*mayCreateFileDialog*/,
                          const CreateNodeArgs& /*args*/)
 {
     refreshKernelWarning();
+    refreshLensKnobs();
+    refreshSizeKnobs();
 }
 
 void
@@ -1371,12 +1740,27 @@ Defocus::knobChanged(KnobI* k,
                      bool /*originatedFromMainThread*/)
 {
     KnobChoicePtr type = _kernelType.lock();
-    if (!type || (k != type.get())) {
-        return false;
-    }
-    refreshKernelWarning();
+    if (type && (k == type.get())) {
+        refreshKernelWarning();
+        refreshLensKnobs();
 
-    return true;
+        return true;
+    }
+    if (_tracedLensKnobs.knobChanged(k)) {
+        refreshLensKnobs();
+        // The next render posts the error again if the lens still cannot be traced.
+        _lensError.set(getNode(), std::string());
+
+        return true;
+    }
+    KnobBoolPtr fromLens = _sizeFromLens.lock();
+    if (fromLens && (k == fromLens.get())) {
+        refreshSizeKnobs();
+
+        return true;
+    }
+
+    return false;
 }
 
 void
@@ -1410,6 +1794,27 @@ Defocus::refreshKernelWarning()
     const bool image = type && (shapeOf(type->getValue()) == BokehShape::Image);
 
     setKernelWarning((image && !getInput(kDefocusInputKernel)) ? kernelNotConnectedMessage() : std::string());
+}
+
+void
+Defocus::refreshLensKnobs()
+{
+    KnobChoicePtr type = _kernelType.lock();
+
+    _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+}
+
+void
+Defocus::refreshSizeKnobs()
+{
+    KnobBoolPtr fromLens = _sizeFromLens.lock();
+    const bool enabled = !(fromLens && fromLens->getValue());
+
+    for (const KnobIPtr& knob : { KnobIPtr(_size.lock()), KnobIPtr(_focusSide.lock()), KnobIPtr(_relativeDefocus.lock()) }) {
+        if (knob) {
+            knob->setAllDimensionsEnabled(enabled);
+        }
+    }
 }
 
 NATRON_NAMESPACE_EXIT

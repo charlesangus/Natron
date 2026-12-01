@@ -246,6 +246,31 @@ TEST(LensAberration, GridScalesWithTheRender)
     }
 }
 
+TEST(LensAberration, CellSizeSetsTheGrid)
+{
+    LensAberrationParams params = catEye(1.);
+    const LensAberration standard(params, kHd, 1., 1., 1.);
+    params.cellSize = kLensFineCellSize;
+    const LensAberration fine(params, kHd, 1., 1., 1.);
+
+    EXPECT_EQ(32., standard.cellSize());
+    EXPECT_EQ(16., fine.cellSize());
+    for (int i = -5; i <= 5; ++i) {
+        EXPECT_EQ(32, standard.columnStart(i + 1) - standard.columnStart(i));
+        EXPECT_EQ(16, fine.columnStart(i + 1) - fine.columnStart(i));
+        EXPECT_EQ(i, fine.cellColumn(fine.columnStart(i)));
+    }
+    double sx = 0.;
+    double sy = 0.;
+    double fx = 0.;
+    double fy = 0.;
+    standard.cellPosition(2, 0, &sx, &sy);
+    fine.cellPosition(4, 0, &fx, &fy);
+    EXPECT_EQ(sx, fx);
+    EXPECT_EQ(sy, fy);
+    EXPECT_FALSE(LensAberrationParams() == params);
+}
+
 TEST(LensAberration, PositionIsCanonical)
 {
     // Pixels of aspect 2: 960 pixels span the canonical width of 1920.

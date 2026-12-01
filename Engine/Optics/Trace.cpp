@@ -436,7 +436,11 @@ namespace Optics {
                 result.stopX = hit.position.x / h;
                 result.stopY = hit.position.y / h;
             } else if (s.semiDiameter > 0.) {
-                result.rrel = std::max(result.rrel, std::hypot(hit.position.x, hit.position.y) / s.semiDiameter);
+                const double rrel = std::hypot(hit.position.x, hit.position.y) / s.semiDiameter;
+                result.rrel = std::max(result.rrel, rrel);
+                if (rrel > 1. && i < 64) {
+                    result.vignettedBy |= std::uint64_t(1) << i;
+                }
             }
             const bool forward = delta > 0;
             const double n1 = forward ? ior(i - 1, wavelengthIndex) : ior(i, wavelengthIndex);

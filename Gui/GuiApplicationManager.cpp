@@ -1216,6 +1216,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
     NodeCreationTrace::startFromEnvironment();
 
     Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
+    LensBrowser::addPreviewProvider(tr("Bokeh"), lensBokehPreview);
 
     return exec();
 } // GuiApplicationManager::initGui

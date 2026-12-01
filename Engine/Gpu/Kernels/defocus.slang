@@ -20,7 +20,10 @@ StructuredBuffer<uint> srcBuf;
 // runs of every channel group's kernel in every cell of the output, the cell table from
 // cellTable, two uints per kernel, by group, cell row and cell column: the index of its first run's
 // first uint and its run count; and from columnMap and rowMap, the cell column of each output
-// column and the cell row of each output row, when there are more than one.
+// column and the cell row of each output row, when there are more than one. With kBlend as well,
+// a traced lens's: eight uints per kernel, the two and its centre (x, y as float bits, loX, hiX,
+// loY, hiY), the cell table holding a ring of cells around the output's; and from columnMap and
+// rowMap three uints per output column and row, appendLensBlendMaps()'s.
 StructuredBuffer<uint> runBuf;
 RWStructuredBuffer<float> workBuf;
 // gather: outWidth x outHeight pixels at (outX1, outY1), the first at dstOffset.
@@ -69,6 +72,7 @@ static const uint kBlock = 256;
 static const uint kBoost = 1;
 static const uint kLens = 2;
 static const uint kEdgeBlackFlag = 4;
+static const uint kBlend = 8;
 
 bool isFiniteValue(float v)
 {
@@ -192,6 +196,53 @@ void gatherRuns(uint first, uint count, uint mask, int x, int y, inout float acc
     }
 }
 
+// lround(), half away from zero.
+int roundHalfAway(float v)
+{
+    const float r = floor(abs(v) + 0.5);
+    return int(v < 0.0 ? -r : r);
+}
+
+// lensBlendGatherRow() at output pixel (ox, oy), domain pixel (x, y), for the channels of mask
+// with group g's kernels: the four cells around the pixel, each moved by whole pixels to where
+// the cells' centres interpolate to, weighted by the bands across the cells' edges.
+void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout float acc[4])
+{
+    const uint colMap = params.columnMap + 3 * ox;
+    const uint rowMap = params.rowMap + 3 * oy;
+    const uint i0 = runBuf[colMap];
+    const float tx = asfloat(runBuf[colMap + 1]);
+    const float bx = asfloat(runBuf[colMap + 2]);
+    const uint j0 = runBuf[rowMap];
+    const float ty = asfloat(runBuf[rowMap + 1]);
+    const float by = asfloat(runBuf[rowMap + 2]);
+    uint entries[4];
+    float sx = 0.0;
+    float sy = 0.0;
+    for (uint q = 0; q < 4; ++q) {
+        const uint a = q & 1u;
+        const uint b = q >> 1;
+        entries[q] = params.cellTable + 8 * ((g * params.cellRows + j0 + b) * params.cellColumns + i0 + a);
+        const float w = (a != 0u ? tx : 1.0 - tx) * (b != 0u ? ty : 1.0 - ty);
+        sx += w * asfloat(runBuf[entries[q] + 2]);
+        sy += w * asfloat(runBuf[entries[q] + 3]);
+    }
+    for (uint q = 0; q < 4; ++q) {
+        const uint a = q & 1u;
+        const uint b = q >> 1;
+        const float w = (a != 0u ? bx : 1.0 - bx) * (b != 0u ? by : 1.0 - by);
+        if (!(w > 0.0))
+            continue;
+        const uint e = entries[q];
+        const int moveX = clamp(roundHalfAway(sx - asfloat(runBuf[e + 2])), int(runBuf[e + 4]), int(runBuf[e + 5]));
+        const int moveY = clamp(roundHalfAway(sy - asfloat(runBuf[e + 3])), int(runBuf[e + 6]), int(runBuf[e + 7]));
+        float part[4] = { 0.0, 0.0, 0.0, 0.0 };
+        gatherRuns(runBuf[e], runBuf[e + 1], mask, x - moveX, y - moveY, part);
+        for (uint c = 0; c < 4; ++c)
+            acc[c] += w * part[c];
+    }
+}
+
 // gatherWorker() and lensGatherWorker(), and unboostWorker(): every output pixel, 0 outside the
 // domain; with kLens each channel gathers with its group's kernel in the output pixel's cell.
 [shader("compute")]
@@ -224,6 +275,10 @@ void defocus_gather(uint3 tid : SV_DispatchThreadID)
             }
             if (mask == 0u)
                 continue;
+            if ((params.flags & kBlend) != 0u) {
+                blendGatherRuns(g, mask, tid.x, tid.y, x, y, acc);
+                continue;
+            }
             const uint entry = params.cellTable + 2 * ((g * params.cellRows + row) * params.cellColumns + col);
             gatherRuns(runBuf[entry], runBuf[entry + 1], mask, x, y, acc);
         }

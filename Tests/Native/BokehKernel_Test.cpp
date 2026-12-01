@@ -29,11 +29,18 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Filter/BokehKernel.h"
+#include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Optics/Glass.h"
+#include "Engine/Optics/Prescription.h"
 
 NATRON_NAMESPACE_USING
 
@@ -849,6 +856,562 @@ TEST(BokehKernel, TexturedRunsStayBounded)
             }
             EXPECT_LE(*std::max_element(rows.begin(), rows.end()), perRow) << "radius " << r;
             EXPECT_LE(runs.size(), (std::size_t)kernel.height() * (2 * BokehKernel::kTextureLevels + 8)) << "radius " << r;
+        }
+    }
+}
+
+namespace {
+
+const char* const kGlassJson = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json";
+
+// An ideal lens: the stop's image inverted, nothing cut, a flat profile.
+LensTrace::KernelLookup
+idealLens()
+{
+    LensTrace::KernelLookup lens = {};
+
+    lens.a[0] = -1.;
+    lens.a[3] = -1.;
+    lens.energy = 1.;
+    lens.ringS[0] = 1.;
+    lens.ringW[0] = 1.;
+    lens.nRings = 1;
+    lens.ringScale = lens.ringS;
+    lens.ringWeight = lens.ringW;
+
+    return lens;
+}
+
+LensTrace::KernelLookup
+copyLookup(const LensTrace::KernelLookup& from)
+{
+    LensTrace::KernelLookup lens = from;
+
+    lens.ringScale = lens.ringS;
+    lens.ringWeight = lens.ringW;
+
+    return lens;
+}
+
+// A double Gauss wide open, the classic cat-eye lens, traced once for every test.
+std::shared_ptr<const LensTrace::LensTable>
+doubleGauss()
+{
+    static const std::shared_ptr<const LensTrace::LensTable> table = [] {
+        static Optics::GlassCatalogue catalogue;
+        std::string error;
+        EXPECT_TRUE(catalogue.load(kGlassJson, &error)) << error;
+        Optics::Prescription lens;
+        EXPECT_TRUE(Optics::builtinLens("dgauss50", &lens));
+        LensTrace::LensTableParams p;
+        p.fNumber = 2.;
+        std::shared_ptr<const LensTrace::LensTable> built = LensTrace::LensTable::build(lens, catalogue, p, &error);
+        EXPECT_NE(built, nullptr) << error;
+
+        return built;
+    }();
+
+    return table;
+}
+
+// How far the kernel is from its own point reflection, as a fraction of its weight.
+double
+pointAsymmetry(const BokehKernel& kernel)
+{
+    double diff = 0.;
+
+    for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+        for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+            diff += std::abs(kernel.at(dx, dy) - kernel.at(-dx, -dy));
+        }
+    }
+
+    return diff / 2.;
+}
+
+double
+kernelDifference(const BokehKernel& a,
+                 const BokehKernel& b)
+{
+    const int hx = std::max(a.haloX(), b.haloX());
+    const int hy = std::max(a.haloY(), b.haloY());
+    double diff = 0.;
+
+    for (int dy = -hy; dy <= hy; ++dy) {
+        for (int dx = -hx; dx <= hx; ++dx) {
+            diff += std::abs(a.at(dx, dy) - b.at(dx, dy));
+        }
+    }
+
+    return diff;
+}
+
+int
+partialTaps(const BokehKernel& kernel)
+{
+    const float peak = maxWeight(kernel);
+    int n = 0;
+
+    for (float w : kernel.weights()) {
+        if ((w > 0.02f * peak) && (w < 0.98f * peak)) {
+            ++n;
+        }
+    }
+
+    return n;
+}
+
+// A rim outline that cuts the stop down to the disc of radius r about (cx, 0).
+LensTrace::RimOutline
+discRim(double cx,
+        double r)
+{
+    LensTrace::RimOutline rim;
+
+    rim.cx = cx;
+    rim.cuts = true;
+    std::fill(rim.r, rim.r + LensTrace::RimOutline::kSamples, (float)r);
+
+    return rim;
+}
+
+// The kernel's centre of weight along (dirX, dirY).
+double
+centroidAlong(const BokehKernel& kernel,
+              double dirX,
+              double dirY)
+{
+    double sum = 0.;
+    double moment = 0.;
+
+    for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+        for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+            const double w = kernel.at(dx, dy);
+            sum += w;
+            moment += w * (dx * dirX + dy * dirY);
+        }
+    }
+
+    return (sum > 0.) ? moment / sum : 0.;
+}
+} // anonymous namespace
+
+TEST(BokehKernel, TracedAtCharacterZeroIsTheProceduralKernel)
+{
+    LensTrace::KernelLookup lens = idealLens();
+    lens.a[0] = -1.4;
+    lens.a[1] = 0.3;
+    lens.shift = 0.2;
+    lens.rim = discRim(0.5, 1.);
+    BokehTracedParams traced;
+    traced.character = 0.;
+    traced.fieldX = 0.6;
+    traced.fieldY = -0.4;
+
+    BokehShapeParams textured = blades(6, 15., 0.2);
+    textured.innerBrightness = 0.4;
+    textured.sphericalAberration = 0.5;
+    textured.clip = clipAt(0.4, 0., 1.);
+    for (const BokehShapeParams& iris : { BokehShapeParams(), blades(5, 0., 0.), textured }) {
+        BokehShapeParams plain = iris;
+        plain.sphericalAberration = 0.;
+        plain.clip = BokehClip();
+        for (double r : { 0.3, 2.5, 11. }) {
+            const BokehKernel a = BokehKernel::fromTraced(lens, r, r * 0.7, iris, traced);
+            const BokehKernel b = BokehKernel::gatherKernel(plain, r, r * 0.7);
+            EXPECT_EQ(a.haloX(), b.haloX()) << "radius " << r;
+            EXPECT_EQ(a.haloY(), b.haloY()) << "radius " << r;
+            EXPECT_EQ(a.weights(), b.weights()) << "radius " << r;
+        }
+    }
+}
+
+TEST(BokehKernel, TracedIdealLensIsTheProceduralShape)
+{
+    const LensTrace::KernelLookup lens = idealLens();
+
+    for (const BokehShapeParams& iris : { BokehShapeParams(), blades(6, 20., 0.) }) {
+        for (double r : { 4., 15. }) {
+            const BokehKernel traced = BokehKernel::fromTraced(lens, r, r, iris, BokehTracedParams());
+            const BokehKernel procedural = BokehKernel::shaped(iris, r, r);
+            EXPECT_EQ(traced.haloX(), procedural.haloX()) << "radius " << r;
+            EXPECT_NEAR(kernelSum(traced), 1., 1e-6);
+            EXPECT_LT(kernelDifference(traced, procedural), 0.05) << "radius " << r;
+        }
+    }
+}
+
+TEST(BokehKernel, TracedRimsCutTheSideAwayFromTheFieldBeyondFocus)
+{
+    LensTrace::KernelLookup lens = idealLens();
+    lens.rim = discRim(0.6, 1.);
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.fieldY = 1.;
+
+    const double r = 12.;
+    const BokehKernel beyond = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+    traced.beyondFocus = false;
+    const BokehKernel before = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+    const double dir = std::sqrt(0.5);
+    EXPECT_NEAR(kernelSum(beyond), 1., 1e-6);
+    EXPECT_NEAR(kernelSum(before), 1., 1e-6);
+    EXPECT_LT(centroidAlong(beyond, dir, dir), -1.);
+    EXPECT_GT(centroidAlong(before, dir, dir), 1.);
+    EXPECT_NEAR(centroidAlong(beyond, dir, -dir), 0., 0.05);
+}
+
+TEST(BokehKernel, TracedClipSoftnessFeathersTheRims)
+{
+    LensTrace::KernelLookup lens = idealLens();
+    lens.rim = discRim(0.6, 1.);
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+
+    const double r = 15.;
+    const BokehKernel hard = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+    traced.clipSoftness = 0.2;
+    const BokehKernel soft = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+    EXPECT_NEAR(kernelSum(soft), 1., 1e-6);
+    EXPECT_GT(partialTaps(soft), partialTaps(hard) + 10);
+
+    // A hard cut is the disc of the iris intersected with the rim's, as a procedural clip draws it.
+    traced.clipSoftness = 0.;
+    traced.beyondFocus = false;
+    const BokehKernel cut = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+    int outside = 0;
+    for (int dy = -cut.haloY(); dy <= cut.haloY(); ++dy) {
+        for (int dx = -cut.haloX(); dx <= cut.haloX(); ++dx) {
+            const double ex = (dx - 0.6 * r) / r;
+            const double ey = dy / r;
+            const double far = std::sqrt(ex * ex + ey * ey) - 0.75 / r;
+            if ((far > 1.) && (cut.at(dx, dy) > 0.f)) {
+                ++outside;
+            }
+        }
+    }
+    EXPECT_EQ(outside, 0);
+}
+
+TEST(BokehKernel, TracedDoubleGaussIsCutAtTheCorner)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    const double rInf = 20.;
+    LensTrace::KernelLookup centre = {};
+    table->lookup(1., 0., 1, &centre);
+    const BokehKernel onAxis = BokehKernel::fromTraced(centre, rInf, rInf, BokehShapeParams(), BokehTracedParams());
+    EXPECT_NEAR(kernelSum(onAxis), 1., 1e-6);
+    EXPECT_LT(pointAsymmetry(onAxis), 0.05);
+
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0.85, 1, &corner);
+    ASSERT_TRUE(corner.rim.cuts);
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.fieldY = 0.6;
+    const BokehKernel cut = BokehKernel::fromTraced(copyLookup(corner), rInf, rInf, BokehShapeParams(), traced);
+    EXPECT_NEAR(kernelSum(cut), 1., 1e-6);
+    EXPECT_GT(pointAsymmetry(cut), 0.1);
+    EXPECT_GT(kernelDifference(cut, onAxis), 0.2);
+}
+
+TEST(BokehKernel, TracedChannelsDifferWithColour)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    ASSERT_TRUE(table->chromatic());
+
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    LensTrace::KernelLookup red = {};
+    LensTrace::KernelLookup blue = {};
+    table->lookup(0.5, 0.7, 0, &red);
+    table->lookup(0.5, 0.7, 2, &blue);
+    const BokehKernel r = BokehKernel::fromTraced(copyLookup(red), 25., 25., blades(7, 0., 0.3), traced);
+    const BokehKernel b = BokehKernel::fromTraced(copyLookup(blue), 25., 25., blades(7, 0., 0.3), traced);
+    EXPECT_NEAR(kernelSum(r), 1., 1e-6);
+    EXPECT_NEAR(kernelSum(b), 1., 1e-6);
+    EXPECT_GT(kernelDifference(r, b), 0.02);
+}
+
+TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    const double u = 0.5;
+    LensTrace::KernelLookup corner = {};
+    table->lookup(u, 1., 1, &corner);
+    ASSERT_TRUE(corner.useMesh);
+    const LensTrace::KernelLookup lens = copyLookup(corner);
+
+    const double rInf = 60.;
+    BokehTracedParams outline;
+    outline.fieldX = 1.;
+    BokehTracedParams traced = outline;
+    traced.radiusAtInfinityX = rInf;
+    traced.radiusAtInfinityY = rInf;
+    const BokehKernel affine = BokehKernel::fromTraced(lens, u * rInf, u * rInf, BokehShapeParams(), outline);
+    const BokehKernel meshed = BokehKernel::fromTraced(lens, u * rInf, u * rInf, BokehShapeParams(), traced);
+    EXPECT_NEAR(kernelSum(meshed), 1., 1e-6);
+    EXPECT_GT(kernelDifference(meshed, affine), 0.2);
+
+    LensTrace::KernelLookup noMesh = lens;
+    noMesh.useMesh = false;
+    const BokehKernel plain = BokehKernel::fromTraced(noMesh, u * rInf, u * rInf, BokehShapeParams(), traced);
+    EXPECT_EQ(plain.haloX(), affine.haloX());
+    EXPECT_EQ(plain.haloY(), affine.haloY());
+    EXPECT_EQ(plain.weights(), affine.weights());
+
+    BokehTracedParams ideal = traced;
+    ideal.character = 0.;
+    const BokehShapeParams iris = blades(6, 10., 0.3);
+    const BokehKernel zero = BokehKernel::fromTraced(lens, u * rInf, u * rInf * 0.8, iris, ideal);
+    const BokehKernel procedural = BokehKernel::gatherKernel(iris, u * rInf, u * rInf * 0.8);
+    EXPECT_EQ(zero.haloX(), procedural.haloX());
+    EXPECT_EQ(zero.haloY(), procedural.haloY());
+    EXPECT_EQ(zero.weights(), procedural.weights());
+
+    // The traced spot in the kernel's pixels: with the field along x, x tangential is the image's.
+    std::vector<double> hx, hy;
+    ASSERT_TRUE(table->tracePoint(u, 1., 1, 400, &hx, &hy));
+    const double toPx = rInf / table->thinLensRadiusAtInfinityMm();
+    // Splatted as the kernel splats the stop, and cut where the kernel's quantisation drops a tap.
+    std::map<std::pair<int, int>, double> hits;
+    for (size_t i = 0; i < hx.size(); ++i) {
+        const double x = hx[i] * toPx, y = hy[i] * toPx;
+        const double fx = std::floor(x), fy = std::floor(y);
+        for (int j = 0; j < 2; ++j) {
+            for (int k = 0; k < 2; ++k) {
+                hits[std::make_pair((int)fx + k, (int)fy + j)] += (k ? x - fx : 1. - (x - fx)) * (j ? y - fy : 1. - (y - fy));
+            }
+        }
+    }
+    double peak = 0.;
+    for (const auto& h : hits) {
+        peak = std::max(peak, h.second);
+    }
+    std::set<std::pair<int, int>> fan, taps;
+    for (const auto& h : hits) {
+        if (h.second * 2 * BokehKernel::kTextureLevels >= peak) {
+            fan.insert(h.first);
+        }
+    }
+    for (int dy = -meshed.haloY(); dy <= meshed.haloY(); ++dy) {
+        for (int dx = -meshed.haloX(); dx <= meshed.haloX(); ++dx) {
+            if (meshed.at(dx, dy) > 0.f) {
+                taps.emplace(dx, dy);
+            }
+        }
+    }
+    size_t both = 0;
+    for (const auto& t : taps) {
+        both += fan.count(t);
+    }
+    ASSERT_FALSE(fan.empty());
+    EXPECT_GE((double)both / (double)(fan.size() + taps.size() - both), 0.9);
+}
+
+TEST(BokehKernel, TracedSpotMeshKernelsSumToOne)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    BokehShapeParams textured = blades(7, 0., 0.3);
+    textured.innerBrightness = 0.5;
+    textured.filterShape = 0.6;
+    for (const double u : { -1., -0.1, 0.02, 0.5 }) {
+        for (const double rho : { 0.3, 0.9 }) {
+            LensTrace::KernelLookup k = {};
+            table->lookup(u, rho, 1, &k);
+            const LensTrace::KernelLookup lens = copyLookup(k);
+            BokehTracedParams traced;
+            traced.fieldX = -0.6;
+            traced.fieldY = 0.8;
+            traced.beyondFocus = u > 0.;
+            traced.radiusAtInfinityX = 24.;
+            traced.radiusAtInfinityY = 18.;
+            traced.clipSoftness = 0.1;
+            for (const BokehShapeParams& iris : { BokehShapeParams(), textured }) {
+                const BokehKernel kernel = BokehKernel::fromTraced(lens, std::abs(u) * 24., std::abs(u) * 18., iris, traced);
+                EXPECT_NEAR(kernelSum(kernel), 1., 1e-6) << u << " " << rho;
+            }
+        }
+    }
+}
+
+// The deepest notch in a kernel's footprint: of the empty taps inside the convex hull of its
+// non-zero taps, the largest distance to the hull's edge, in pixels.
+double
+footprintNotchDepth(const BokehKernel& kernel)
+{
+    std::vector<std::pair<double, double>> taps;
+    for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+        for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+            if (kernel.at(dx, dy) > 0.f) {
+                taps.emplace_back(dx, dy);
+            }
+        }
+    }
+    if (taps.size() < 3) {
+        return 0.;
+    }
+    const auto cross = [](const std::pair<double, double>& o, const std::pair<double, double>& a, const std::pair<double, double>& b) {
+        return (a.first - o.first) * (b.second - o.second) - (a.second - o.second) * (b.first - o.first);
+    };
+    std::sort(taps.begin(), taps.end());
+    std::vector<std::pair<double, double>> hull(2 * taps.size());
+    size_t m = 0;
+    for (size_t i = 0; i < taps.size(); ++i) {
+        while ((m >= 2) && (cross(hull[m - 2], hull[m - 1], taps[i]) <= 0.)) {
+            --m;
+        }
+        hull[m++] = taps[i];
+    }
+    for (size_t i = taps.size() - 1, lower = m + 1; i > 0; --i) {
+        while ((m >= lower) && (cross(hull[m - 2], hull[m - 1], taps[i - 1]) <= 0.)) {
+            --m;
+        }
+        hull[m++] = taps[i - 1];
+    }
+    hull.resize(m - 1);
+    double deepest = 0.;
+    for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+        for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+            if (kernel.at(dx, dy) > 0.f) {
+                continue;
+            }
+            const std::pair<double, double> p(dx, dy);
+            double depth = std::numeric_limits<double>::infinity();
+            for (size_t e = 0; e < hull.size() && depth > 0.; ++e) {
+                const std::pair<double, double>& a = hull[e];
+                const std::pair<double, double>& b = hull[(e + 1) % hull.size()];
+                depth = std::min(depth, cross(a, b, p) / std::hypot(b.first - a.first, b.second - a.second));
+            }
+            deepest = std::max(deepest, depth);
+        }
+    }
+
+    return deepest;
+}
+
+// The farthest non-zero tap from the kernel's centre of weight, in pixels.
+double
+footprintReach(const BokehKernel& kernel)
+{
+    double sx = 0., sy = 0., sum = 0.;
+    for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+        for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+            sx += kernel.at(dx, dy) * dx;
+            sy += kernel.at(dx, dy) * dy;
+            sum += kernel.at(dx, dy);
+        }
+    }
+    double reach = 0.;
+    for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+        for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+            if (kernel.at(dx, dy) > 0.f) {
+                reach = std::max(reach, std::hypot(dx - sx / sum, dy - sy / sum));
+            }
+        }
+    }
+
+    return reach;
+}
+
+// The Petzval's corners are cut to a thin cat's eye between field rows whose cuts differ widely,
+// so its spot meshes blend across a cut moving several mesh cells. The footprint must follow the
+// cut, a convex outline, rather than the mesh's cells.
+TEST(BokehKernel, TracedSpotMeshCutEdgeIsSmooth)
+{
+    static Optics::GlassCatalogue catalogue;
+    std::string error;
+    ASSERT_TRUE(catalogue.load(kGlassJson, &error)) << error;
+    Optics::Prescription prescription;
+    ASSERT_TRUE(Optics::builtinLens("petzval100", &prescription));
+    LensTrace::LensTableParams p;
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.8;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(prescription, catalogue, p, &error);
+    ASSERT_NE(table, nullptr) << error;
+
+    for (const double rho : { 0.65, 0.7, 0.75 }) {
+        LensTrace::KernelLookup k = {};
+        table->lookup(1., rho, 1, &k);
+        ASSERT_TRUE(k.useMesh);
+        ASSERT_TRUE(k.rim.cuts);
+        const LensTrace::KernelLookup lens = copyLookup(k);
+        BokehTracedParams traced;
+        traced.fieldX = rho * std::sqrt(0.5);
+        traced.fieldY = rho * std::sqrt(0.5);
+        traced.beyondFocus = true;
+        const double probe = 32.;
+        traced.radiusAtInfinityX = probe;
+        traced.radiusAtInfinityY = probe;
+        const double probeReach = footprintReach(BokehKernel::fromTraced(lens, probe, probe, BokehShapeParams(), traced));
+        ASSERT_GT(probeReach, 0.);
+        const double r = probe * 100. / probeReach;
+        traced.radiusAtInfinityX = r;
+        traced.radiusAtInfinityY = r;
+        const BokehKernel kernel = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+        EXPECT_GT(footprintReach(kernel), 90.) << rho;
+        EXPECT_LT(footprintNotchDepth(kernel), 1.5) << rho;
+    }
+}
+
+TEST(BokehKernel, ApertureWithoutExtrasChangesNothing)
+{
+    BokehShapeParams textured = blades(7, 10., 0.4);
+    textured.innerBrightness = 0.5;
+    for (const BokehShapeParams& shape : { BokehShapeParams(), blades(5, 0., 0.), textured }) {
+        BokehShapeParams withAperture = shape;
+        withAperture.aperture.blades = 3;
+        withAperture.aperture.sizeX = 0.4;
+        withAperture.aperture.gratingDensity = 0.9;
+        withAperture.aperture.dustRadius = 0.1;
+        withAperture.aperture.scratchesLength = 0.2;
+        EXPECT_FALSE(BokehKernel::hasApertureExtras(withAperture));
+        EXPECT_TRUE(withAperture == shape);
+        for (double r : { 0.7, 3., 18.5 }) {
+            const BokehKernel a = BokehKernel::gatherKernel(withAperture, r, r * 1.3);
+            const BokehKernel b = BokehKernel::gatherKernel(shape, r, r * 1.3);
+            EXPECT_EQ(a.haloX(), b.haloX());
+            EXPECT_EQ(a.haloY(), b.haloY());
+            EXPECT_EQ(a.weights(), b.weights()) << "radius " << r;
+            const BokehKernel ta = BokehKernel::fromTraced(idealLens(), r, r, withAperture, BokehTracedParams());
+            const BokehKernel tb = BokehKernel::fromTraced(idealLens(), r, r, shape, BokehTracedParams());
+            EXPECT_EQ(ta.weights(), tb.weights()) << "radius " << r;
+        }
+    }
+}
+
+TEST(BokehKernel, ApertureDustMarksTheKernel)
+{
+    for (const BokehShapeParams& shape : { BokehShapeParams(), blades(6, 0., 0.) }) {
+        BokehShapeParams dusty = shape;
+        dusty.aperture.dustStrength = 1.;
+        EXPECT_TRUE(BokehKernel::hasApertureExtras(dusty));
+        EXPECT_FALSE(dusty == shape);
+        for (double r : { 6., 20. }) {
+            const BokehKernel clean = BokehKernel::gatherKernel(shape, r, r);
+            const BokehKernel marked = BokehKernel::gatherKernel(dusty, r, r);
+            EXPECT_EQ(marked.haloX(), clean.haloX());
+            EXPECT_NEAR(kernelSum(marked), 1., 1e-6) << "radius " << r;
+            EXPECT_GT(kernelDifference(marked, clean), 0.05) << "radius " << r;
+            // Dust only takes light away inside the shape.
+            for (int dy = -clean.haloY(); dy <= clean.haloY(); ++dy) {
+                for (int dx = -clean.haloX(); dx <= clean.haloX(); ++dx) {
+                    if (clean.at(dx, dy) == 0.f) {
+                        EXPECT_EQ(marked.at(dx, dy), 0.f);
+                    }
+                }
+            }
+            BokehTracedParams traced;
+            traced.fieldX = 1.;
+            const BokehKernel tracedMarked = BokehKernel::fromTraced(idealLens(), r, r, dusty, traced);
+            EXPECT_NEAR(kernelSum(tracedMarked), 1., 1e-6) << "radius " << r;
+            EXPECT_GT(kernelDifference(tracedMarked, BokehKernel::fromTraced(idealLens(), r, r, shape, traced)), 0.05) << "radius " << r;
         }
     }
 }

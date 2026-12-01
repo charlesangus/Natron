@@ -1,0 +1,390 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+/*
+ * Bokeh tables for real camera lenses, ported from Niik-l's LensTrace (niikl/RB-2.6
+ * Engine/Dev/PostFX/LensTrace.{h,cpp}, GPL-2.0-or-later). Prescriptions, paraxial focusing,
+ * catalogue dispersion and the ray-surface intersections come from Engine/Optics instead of
+ * LensTrace's own copies.
+ *
+ * A prescription is ray traced sequentially and baked into a table: for each signed relative
+ * defocus, normalised field radius and colour channel, the bokeh kernel as
+ *   - a 2x2 map from aperture-stop coordinates to the sensor, relative to the thin-lens blur
+ *     radius (real blur size, astigmatic stretch, near/far orientation),
+ *   - the outline of the part of the stop the other elements' rims leave (the mechanical cat-eye),
+ *     traced as a polar curve in stop coordinates,
+ *   - a shift of the kernel's centre (coma) and a radial brightness profile (spherical
+ *     aberration),
+ * with each channel traced at its own wavelength (axial colour). Field maps at the focus distance
+ * hold distortion, breathing, lateral colour and relative illumination.
+ *
+ * Coordinates are mm on the optical axis z, with light travelling towards +z. Stop coordinates
+ * have the stop radius as unit, x tangential (towards the frame edge) and y sagittal.
+ */
+
+#ifndef Engine_Nodes_Filter_LensTable_h
+#define Engine_Nodes_Filter_LensTable_h
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Engine/Optics/Glass.h"
+#include "Engine/Optics/Prescription.h"
+
+namespace Natron {
+namespace LensTrace {
+
+    // The part of the stop that the rays through every rim but the stop's own reach, as a polar
+    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, r sin t), 0 <= t <= pi,
+    // passes every rim for r below radius(t). Mirror symmetric in y like the bundle. Traced out to
+    // kReach stop radii from the stop's centre, so the cut reaches past the stop's edge for clip
+    // feathering and blends smoothly where a rim comes into the stop; past it, the circle of that
+    // radius. A default outline cuts nothing.
+    struct RimOutline {
+        static constexpr int kSamples = 65;
+        static constexpr double kReach = 1.5;
+
+        double cx = 0.;
+        // False when no rim reaches within kReach; r then holds that circle.
+        bool cuts = false;
+        // radius(pi i / (kSamples - 1)).
+        float r[kSamples];
+
+        RimOutline() { std::fill(r, r + kSamples, (float)kReach); }
+
+        // Linear between the samples; t in [0, pi].
+        double radius(double t) const
+        {
+            const double f = std::clamp(t, 0., kPi) * ((kSamples - 1) / kPi);
+            const int i = std::min(kSamples - 2, (int)f);
+
+            return r[i] + (f - i) * (r[i + 1] - r[i]);
+        }
+
+        // radius() less the distance from the centre, along the stop point's own direction: positive
+        // inside, in stop radii.
+        double edge(double x,
+                    double y) const
+        {
+            const double dx = x - cx, dy = std::fabs(y);
+
+            return radius(std::atan2(dy, dx)) - std::sqrt(dx * dx + dy * dy);
+        }
+
+        // The smallest radius: every point nearer the centre is inside.
+        double inner() const { return *std::min_element(r, r + kSamples); }
+
+        // Largest rate of change of radius() with t.
+        double slope() const
+        {
+            double m = 0.;
+            for (int i = 0; i + 1 < kSamples; ++i) {
+                m = std::max(m, (double)std::fabs(r[i + 1] - r[i]));
+            }
+
+            return m * ((kSamples - 1) / kPi);
+        }
+
+    private:
+        static constexpr double kPi = 3.14159265358979323846;
+    };
+
+    struct TracedKernel {
+        static const int kRings = 8;
+        // Vertices per side of a spot mesh, by LensTableQuality.
+        static constexpr int kMeshDraft = 25;
+        static constexpr int kMeshHigh = 41;
+        static constexpr int kMeshMax = kMeshHigh;
+
+        // The map (x', y') = a (x, y) from stop coordinates, relative to the thin-lens signed blur
+        // radius, so a caller multiplies by the radius it computed from depth.
+        double a[4] = { 1., 0., 0., 1. };
+        // Centre offset along the tangential axis, relative like a.
+        double shift = 0.;
+        // Centre of the clipped, profiled outline, in stop coordinates along x.
+        double centroid = 0.;
+        // What the other rims cut out of the stop.
+        RimOutline rim;
+        // Light passed, relative to the unvignetted stop.
+        double energy = 1.;
+        // False when the fit failed: a plain thin-lens disc.
+        bool valid = false;
+        // Density in kRings equal-width annuli of the outline, mean 1 over its area.
+        double density[kRings] = { 1., 1., 1., 1., 1., 1., 1., 1. };
+        // The same profile as nested copies of the outline: scales and weights.
+        std::vector<double> ringScale, ringWeight;
+        // Area IoU of the outline above with the traced spot of the same stop and rim outline; 1 when
+        // not measured.
+        double agreement = 1.;
+        // Where rays reach the stop: the traced spot as a mesh over the stop, n = the table's
+        // meshSize() vertices a side. Vertex (i, j) is the stop point (-1 + 2 i / (n - 1),
+        // -1 + 2 j / (n - 1)) and holds its ray's sensor hit relative to the chief ray (mm, x then y),
+        // row j after row j - 1. A vertex outside the stop or the rim outline holds the value that
+        // makes its edges from inside vertices pass through the traced crossings of the nearer of
+        // the two, so the spot's edge lands where its rays do. NaN where no ray reaches, or the
+        // vertex's cells all lie outside the stop.
+        std::vector<float> mesh;
+    };
+
+    // Everything interpolated between the 4 nearest table entries, with no allocation, for per-sample
+    // use. ringScale and ringWeight point into ringS and ringW.
+    struct KernelLookup {
+        double a[4];
+        double shift;
+        double centroid;
+        double energy;
+        RimOutline rim;
+        int nRings;
+        const double* ringScale;
+        const double* ringWeight;
+        double ringS[TracedKernel::kRings], ringW[TracedKernel::kRings];
+        // Whether mesh holds the spot; when false it is left unset and the fields above draw it.
+        bool useMesh = false;
+        // Vertices a side of mesh.
+        int meshSize = 0;
+        // As TracedKernel::mesh, in thin-lens radii at infinity rather than mm, so a caller
+        // multiplies by the radius at infinity it computed; it holds the lens's own blur at focus,
+        // where the thin-lens radius is 0. Only the first 2 meshSize^2 values are set.
+        float mesh[2 * TracedKernel::kMeshMax * TracedKernel::kMeshMax];
+    };
+
+    // How finely a table samples the traced spots. Draft takes less memory and builds faster.
+    enum class LensTableQuality {
+        // kMeshDraft spot meshes, field rows every 0.1 to 0.15.
+        Draft,
+        // kMeshHigh spot meshes, and denser field rows where the spot changes fastest.
+        High,
+    };
+
+    struct LensTableParams {
+        // The prescription is scaled to this focal length.
+        double focalLengthMm = 50.;
+        double fNumber = 2.8;
+        // From the entrance pupil.
+        double focusDistanceMm = 5000.;
+        // Optical centre to the frame corner on the sensor.
+        double fieldRadiusMm = 21.6;
+        double wavelengthNm[3] = { 610., 550., 465. };
+        // False traces the green wavelength only and uses it for every channel.
+        bool colour = true;
+        std::string glassVendor = "Schott";
+        double abbeOffset = 0.;
+        // False traces aspheres as spheres of their vertex curvature.
+        bool useAspheric = true;
+        LensTableQuality quality = LensTableQuality::High;
+        // False keeps no spot meshes, every entry drawn by its outline.
+        bool spotMeshes = true;
+    };
+
+    // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
+    // gpu::traceLensGrids): one task an object point, each the sampler's chief-ray solve and, for a task
+    // with a grid, its coarse grid over the front element and its fine grid over the window whose rays
+    // reach the stop. The lens is the build's, scaled to the focal length and stopped down; z is along
+    // the axis from the first vertex, in mm.
+    struct LensGridJob {
+        enum class SurfaceKind {
+            Plane,
+            Sphere,
+            EvenAsphere,
+            OddAsphere,
+        };
+        struct Surface {
+            SurfaceKind kind = SurfaceKind::Plane;
+            bool stop = false;
+            double vertexZ = 0.;
+            double centreZ = 0.;
+            double curvature = 0.;
+            double conic = 0.;
+            double semiDiameter = 0.;
+            std::vector<double> coefficients;
+        };
+        struct Task {
+            int wavelength = 0;
+            // Signed relative defocus: the object point sits at focusDistance / (1 - u) from the
+            // entrance pupil.
+            double u = 0.;
+            // Where its chief ray lands on the sensor; 0 is on the axis.
+            double heightMm = 0.;
+            bool grid = false;
+        };
+        std::vector<Surface> surfaces;
+        int wavelengths = 1;
+        // [surface * wavelengths + wavelength]: the medium after each surface.
+        std::vector<double> ior;
+        double imagePlaneZ = 0.;
+        double sensorZ = 0.;
+        double stopRadius = 1.;
+        double entrancePupilZ = 0.;
+        double focusDistanceMm = 0.;
+        double focalLengthMm = 0.;
+        double frontSemiDiameter = 0.;
+        // The coarse grid's rays that cross the stop within reach stop radii set the fine window.
+        double reach = 1.;
+        // Rays a side of both grids.
+        int grid = 0;
+        std::vector<Task> tasks;
+    };
+
+    // One task's result. Of the fine grid only the upper half is kept, rows grid / 2 to grid - 1 in
+    // order, each grid rays; the sampler mirrors it to the lower half.
+    struct LensGridPoint {
+        // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop.
+        int status = 1;
+        double objectX = 0.;
+        double chiefX = 0.;
+        // The fine grid's centre in x and half extents on the front vertex plane.
+        double centreX = 0.;
+        double halfX = 0.;
+        double halfY = 0.;
+        // Per ray: the stop crossing in stop radii, the sensor hit minus the chief ray's (mm), the
+        // surfaces whose rims it crossed outside, and whether it got through at all.
+        std::vector<double> stopX, stopY, hitX, hitY;
+        std::vector<std::uint64_t> blocked;
+        std::vector<unsigned char> valid;
+    };
+
+    // Traces job into one point a task; false when it could not, and the build traces on its own.
+    // cancelled may be polled between batches.
+    using LensGridTracer = std::function<bool(const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled)>;
+
+    class LensTable {
+    public:
+        // Null with *error set when the lens cannot be focused or traced, is anamorphic, or
+        // cancelled() returned true. cancelled is polled from the worker threads. gridTracer, when
+        // given, traces the sampling grids; the build fits and outlines the kernels either way.
+        static std::shared_ptr<const LensTable> build(const Optics::Prescription& lens,
+                                                      const Optics::GlassCatalogue& catalogue,
+                                                      const LensTableParams& p,
+                                                      std::string* error,
+                                                      const std::function<bool()>& cancelled = {},
+                                                      const LensGridTracer& gridTracer = {});
+
+        // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
+        // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
+        // Interpolated in u and rho except the rim outline, profile, agreement and mesh, which come
+        // from the nearest entry. u never interpolates across focus. Every entry whose rays reach
+        // the stop keeps a spot mesh.
+        void kernel(double u, double rho, int channel, TracedKernel* out) const;
+        // Like kernel(), but the absolute kernel is interpolated through focus, the profile blends,
+        // and the rim outlines blend radially, centre and radius at each angle, so a cut moves and
+        // fades in across the table. Where any of the 4 entries has a spot mesh, the meshes blend
+        // too, also through focus, an entry without one taking its outline's.
+        void lookup(double u, double rho, int channel, KernelLookup* out) const;
+
+        // Reference PSF: traces a grid x grid bundle from the object point at (u, rho) and returns
+        // where the rays that pass every aperture land on the sensor, relative to the chief ray (mm,
+        // x tangential). False outside the image circle.
+        bool tracePoint(double u, double rho, int channel, int grid, std::vector<double>* hx, std::vector<double>* hy) const;
+
+        // Memory the spot meshes take.
+        size_t meshBytes() const { return _meshBytes; }
+        int meshEntries() const { return _meshEntries; }
+        // Vertices a side of every spot mesh, from params()' quality.
+        int meshSize() const { return _meshN; }
+
+        // The light a kernel may leave out past reach(): a kernel cut there keeps all but this
+        // fraction of the light its lookup() draws through a round stop, at any lens character.
+        static constexpr double kReachTail = 1e-4;
+
+        // How far from its centre any lookup() puts all but kReachTail of its light, through its map
+        // and shift or its spot mesh. A spot mesh's outlying vertices carry next to none of it, so
+        // its own extent is no bound. absMax() is in thin-lens radii at infinity, for u within the
+        // table; relEnd() is relative to the thin-lens radius, for u past its ends, where lookups
+        // hold the relative kernel.
+        double absMax() const { return _absMax; }
+        double relEnd() const { return _relEnd; }
+        // The larger of the two for a thin-lens radius and radius at infinity in one unit.
+        double reach(double radius,
+                     double radiusAtInfinity) const
+        {
+            return std::max(_absMax * std::fabs(radiusAtInfinity), _relEnd * std::fabs(radius));
+        }
+        // Unique to this table among all built in the process, unlike its address.
+        uint64_t serial() const { return _serial; }
+
+        // Field maps at the focus distance, sampled uniformly over the normalised field radius
+        // 0..mapRhoMax() with mapSize() samples:
+        // - mapScale(c): where a point at field radius rho on the sensor comes from in the pinhole
+        //   image of the same focal length, as a ratio of radii, per channel. Holds distortion, focus
+        //   breathing (the ratio at the centre) and lateral colour.
+        // - mapIllum(): relative illumination, 1 at the centre.
+        // Empty when the lens could not be traced across the field.
+        int mapSize() const { return (int)_mapIllum.size(); }
+        double mapRhoMax() const { return _mapRhoMax; }
+        const std::vector<double>& mapScale(int channel) const { return _mapScale[std::clamp(channel, 0, 2)]; }
+        const std::vector<double>& mapIllum() const { return _mapIllum; }
+        // The light the centre passes at the table's f-number, as a fraction of what the lens's widest
+        // stop passes from the same point: mapIllum() is relative to the centre, this is what
+        // stopping down takes away. 1 when the field maps are empty.
+        double mapExposure() const { return _mapExposure; }
+
+        // Clamped to the lens's widest stop.
+        double effectiveFNumber() const { return _fNumber; }
+        double widestFNumber() const { return _widestF; }
+        // Last vertex to the best-focus image plane.
+        double backFocusMm() const { return _bfd; }
+        // The thin-lens blur radius on the sensor of a point at infinity, from params()' f-number.
+        double thinLensRadiusAtInfinityMm() const { return _rInfMm; }
+        bool chromatic() const { return _chromatic; }
+        const LensTableParams& params() const { return _p; }
+        const std::vector<double>& uAxis() const { return _u; }
+        const std::vector<double>& rhoAxis() const { return _rho; }
+        // Entries that could not be traced; they hold the outermost traced field position, or a
+        // thin-lens disc.
+        int failedEntries() const { return _failChief + _failSample + _failFit; }
+        int failedChief() const { return _failChief; }
+        int failedSample() const { return _failSample; }
+        int failedFit() const { return _failFit; }
+        // Whether build()'s gridTracer traced the sampling grids, rather than the build itself.
+        bool gridsFromTracer() const { return _gridsFromTracer; }
+
+    private:
+        friend struct LensTableBuilder;
+
+        LensTableParams _p;
+        double _fNumber = 2.8, _widestF = 1., _bfd = 0., _rInfMm = 0.;
+        bool _chromatic = false;
+        int _failChief = 0, _failSample = 0, _failFit = 0;
+        bool _gridsFromTracer = false;
+        double _absMax = 0., _relEnd = 0.;
+        uint64_t _serial = 0;
+        size_t _meshBytes = 0;
+        int _meshEntries = 0;
+        int _meshN = TracedKernel::kMeshHigh;
+        // (channel, u, image height mm, grid, reach in stop radii, PointRays*) -> 0, or 1 / 2 when the
+        // chief ray or the sampling fails.
+        std::function<int(int, double, double, int, double, void*)> _sampler;
+        std::vector<double> _u, _rho;
+        // [channel][u][rho]
+        std::vector<TracedKernel> _k;
+        double _mapRhoMax = 1.;
+        std::vector<double> _mapScale[3], _mapIllum;
+        double _mapExposure = 1.;
+
+        const TracedKernel& at(int ch, int iu, int ir) const { return _k[((size_t)ch * _u.size() + iu) * _rho.size() + ir]; }
+    };
+
+} // namespace LensTrace
+} // namespace Natron
+
+#endif // Engine_Nodes_Filter_LensTable_h

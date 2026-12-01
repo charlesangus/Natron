@@ -1,0 +1,335 @@
+// Sequential ray tracing through a lens prescription in double precision: the GPU twin of
+// Optics::TraceSystem::traceSequential (Engine/Optics/Trace.cpp). Every expression keeps the CPU's
+// operand order and std::min/std::max's NaN behaviour, and the kernels that import this module build
+// with -fp-mode precise, so a ray rounds as it does on the CPU but where Vulkan's sqrt or division
+// does not round correctly, and where std::hypot is replaced by the plain square root.
+// Floating literals carry the l suffix: an unsuffixed one is a float, rounded before it meets a double.
+//
+// A lens is a run of doubles in a buffer. Each surface takes kOpticsSurfaceWords of them from
+// OpticsLens.surfaceOffset on, laid out as the kOpticsSurface* indices say; a surface's asphere
+// coefficients sit at its kOpticsSurfaceCoefStart index, and the index of the medium after surface
+// s at wavelength w at iorOffset + s * wavelengths + w. Cylinders are not traced.
+
+static const uint kOpticsPlane = 0;
+static const uint kOpticsSphere = 1;
+static const uint kOpticsEvenAsphere = 2;
+static const uint kOpticsOddAsphere = 3;
+
+static const uint kOpticsSurfaceKind = 0;
+static const uint kOpticsSurfaceIsStop = 1;
+static const uint kOpticsSurfaceVertexZ = 2;
+static const uint kOpticsSurfaceCentreZ = 3;
+static const uint kOpticsSurfaceCurvature = 4;
+static const uint kOpticsSurfaceConic = 5;
+static const uint kOpticsSurfaceSemi = 6;
+static const uint kOpticsSurfaceCoefStart = 7;
+static const uint kOpticsSurfaceCoefCount = 8;
+static const uint kOpticsSurfaceWords = 10;
+
+static const double kOpticsBehindTolerance = 1e-9l;
+static const int kOpticsAsphereIterations = 12;
+static const double kOpticsAsphereTolerance = 1e-7l;
+
+struct OpticsLens
+{
+    uint surfaces;
+    uint surfaceOffset;
+    uint wavelengths;
+    uint iorOffset;
+    double imagePlaneZ;
+};
+
+struct OpticsTraceResult
+{
+    bool valid;
+    double3 position;
+    double3 direction;
+    // Where the ray crossed the stop, in stop semi-diameters.
+    double stopX;
+    double stopY;
+    // Bit i of the 64-bit mask, low word then high: the ray crossed surface i outside its
+    // semi-diameter.
+    uint blockedLo;
+    uint blockedHi;
+};
+
+// std::max and std::min, which return the first argument when the comparison fails on a NaN.
+double opticsMax(double a, double b)
+{
+    return (a < b) ? b : a;
+}
+
+double opticsMin(double a, double b)
+{
+    return (b < a) ? b : a;
+}
+
+// dot() may be lowered to fused multiply-adds; the CPU never fuses.
+double opticsDot(double3 a, double3 b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+double3 opticsScale(double3 a, double s)
+{
+    return double3(a.x * s, a.y * s, a.z * s);
+}
+
+// Optics' normalised(): a multiply by the reciprocal, and a zero vector left alone.
+double3 opticsNormalised(double3 a)
+{
+    const double l = sqrt(opticsDot(a, a));
+    return l > 0.0l ? opticsScale(a, 1.0l / l) : a;
+}
+
+double opticsSurface(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, uint word)
+{
+    return lensBuf[lens.surfaceOffset + surface * kOpticsSurfaceWords + word];
+}
+
+// TraceSystem::ior(): surface -1 is the object-space air.
+double opticsIor(StructuredBuffer<double> lensBuf, OpticsLens lens, int surface, uint wavelength)
+{
+    if (surface < 0) {
+        return 1.0l;
+    }
+    return lensBuf[lens.iorOffset + uint(surface) * lens.wavelengths + wavelength];
+}
+
+double3 opticsFaceAgainst(double3 direction, double3 normal)
+{
+    return opticsDot(normal, direction) > 0.0l ? opticsScale(normal, -1.0l) : normal;
+}
+
+bool opticsIntersectPlane(double3 position, double3 direction, double z, out double3 hit, out double3 normal)
+{
+    hit = position;
+    normal = double3(0.0l, 0.0l, 1.0l);
+    if (direction.z == 0.0l) {
+        return false;
+    }
+    const double t = (z - position.z) / direction.z;
+    if (t < -kOpticsBehindTolerance) {
+        return false;
+    }
+    hit = position + opticsScale(direction, t);
+    normal = opticsFaceAgainst(direction, normal);
+    return true;
+}
+
+// Of the two roots, the one on the vertex's side of the centre.
+bool opticsIntersectSphere(double3 position, double3 direction, double centreZ, double radius, out double3 hit,
+                           out double3 normal)
+{
+    hit = position;
+    normal = double3(0.0l, 0.0l, 1.0l);
+    const double3 o = double3(position.x, position.y, position.z - centreZ);
+    const double a = opticsDot(direction, direction);
+    if (a < 1e-16l) {
+        return false;
+    }
+    const double b = opticsDot(o, direction) / a;
+    const double c = (opticsDot(o, o) - radius * radius) / a;
+    const double disc = b * b - c;
+    if (disc < 0.0l) {
+        return false;
+    }
+    const double root = sqrt(disc);
+    for (int k = 0; k < 2; ++k) {
+        const double t = k == 0 ? -b - root : -b + root;
+        if (t < -kOpticsBehindTolerance) {
+            continue;
+        }
+        const double3 p = position + opticsScale(direction, t);
+        if ((p.z - centreZ) * radius > 0.0l) {
+            continue;
+        }
+        hit = p;
+        normal = opticsFaceAgainst(direction, opticsNormalised(double3(p.x, p.y, p.z - centreZ)));
+        return true;
+    }
+    return false;
+}
+
+double opticsAsphereSag(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double r)
+{
+    const double c = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
+    const double conic = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceConic);
+    const double r2 = r * r;
+    double sag = 0.0l;
+    if (c != 0.0l) {
+        const double radicand = opticsMax(0.0l, 1.0l - (1.0l + conic) * c * c * r2);
+        sag = c * r2 / (1.0l + sqrt(radicand));
+    }
+    const bool odd = uint(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceKind)) == kOpticsOddAsphere;
+    const double x = odd ? r : r2;
+    const uint start = uint(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCoefStart));
+    const int count = int(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCoefCount));
+    double poly = 0.0l;
+    for (int i = count - 1; i >= 0; --i) {
+        poly = poly * x + lensBuf[start + uint(i)];
+    }
+    return sag + poly * x;
+}
+
+double opticsAsphereSlope(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double r)
+{
+    const double c = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
+    const double conic = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceConic);
+    const double r2 = r * r;
+    double slope = 0.0l;
+    if (c != 0.0l) {
+        const double root = sqrt(opticsMax(0.0l, 1.0l - (1.0l + conic) * c * c * r2));
+        slope = c * r / opticsMax(root, 1e-9l);
+    }
+    const bool odd = uint(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceKind)) == kOpticsOddAsphere;
+    const double x = odd ? r : r2;
+    const uint start = uint(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCoefStart));
+    const int count = int(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCoefCount));
+    double poly = 0.0l;
+    for (int i = count - 1; i >= 0; --i) {
+        const double power = odd ? double(i) + 1.0l : 2.0l * double(i) + 2.0l;
+        poly = poly * x + power * lensBuf[start + uint(i)];
+    }
+    return slope + (odd ? poly : poly * r);
+}
+
+// Newton's method on z(t) - (vertex + sag(r(t))), from the vertex plane.
+bool opticsIntersectAsphere(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double3 position,
+                            double3 direction, out double3 hit, out double3 normal)
+{
+    hit = position;
+    normal = double3(0.0l, 0.0l, 1.0l);
+    if (direction.z == 0.0l) {
+        return false;
+    }
+    const double vertexZ = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ);
+    double t = opticsMax(1e-6l, (vertexZ - position.z) / direction.z);
+    bool converged = false;
+    for (int iteration = 0; iteration < kOpticsAsphereIterations; ++iteration) {
+        const double3 p = position + opticsScale(direction, t);
+        const double r = sqrt(p.x * p.x + p.y * p.y);
+        const double residual = p.z - (vertexZ + opticsAsphereSag(lensBuf, lens, surface, r));
+        if (abs(residual) < kOpticsAsphereTolerance) {
+            converged = true;
+            break;
+        }
+        const double radiusRate = r > 1e-12l ? (p.x * direction.x + p.y * direction.y) / r : 0.0l;
+        const double rate = direction.z - opticsAsphereSlope(lensBuf, lens, surface, r) * radiusRate;
+        if (abs(rate) < 1e-12l) {
+            break;
+        }
+        double next = t - residual / rate;
+        // Large steps overshoot into the region where the conic is undefined.
+        if (abs(next - t) > 10.0l) {
+            next = t + (next > t ? 10.0l : -10.0l);
+        }
+        if (next < 1e-6l) {
+            break;
+        }
+        t = next;
+    }
+    if (!converged) {
+        const double3 p = position + opticsScale(direction, t);
+        converged = abs(p.z - (vertexZ + opticsAsphereSag(lensBuf, lens, surface, sqrt(p.x * p.x + p.y * p.y))))
+                    < kOpticsAsphereTolerance;
+    }
+    if (!converged) {
+        return false;
+    }
+    const double3 p = position + opticsScale(direction, t);
+    const double r = sqrt(p.x * p.x + p.y * p.y);
+    hit = p;
+    if (r >= 1e-12l) {
+        const double slope = opticsAsphereSlope(lensBuf, lens, surface, r);
+        normal = opticsNormalised(double3(-slope * p.x / r, -slope * p.y / r, 1.0l));
+    }
+    normal = opticsFaceAgainst(direction, normal);
+    return true;
+}
+
+bool opticsIntersect(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double3 position,
+                     double3 direction, out double3 hit, out double3 normal)
+{
+    const uint kind = uint(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceKind));
+    if (kind == kOpticsEvenAsphere || kind == kOpticsOddAsphere) {
+        return opticsIntersectAsphere(lensBuf, lens, surface, position, direction, hit, normal);
+    }
+    if (kind == kOpticsPlane) {
+        return opticsIntersectPlane(position, direction, opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ),
+                                    hit, normal);
+    }
+    const double radius = 1.0l / opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
+    return opticsIntersectSphere(position, direction, opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCentreZ),
+                                 radius, hit, normal);
+}
+
+// GLSL refract() for a unit d and n and eta = n1 / n2; false on total internal reflection.
+bool opticsRefract(double3 d, double3 n, double eta, out double3 refracted)
+{
+    refracted = d;
+    const double cosi = opticsDot(n, d);
+    const double k = 1.0l - eta * eta * (1.0l - cosi * cosi);
+    if (k < 0.0l) {
+        return false;
+    }
+    refracted = opticsNormalised(opticsScale(d, eta) - opticsScale(n, eta * cosi + sqrt(k)));
+    return true;
+}
+
+// From position along direction (normalised here) through every surface to the image plane.
+OpticsTraceResult opticsTraceSequential(StructuredBuffer<double> lensBuf, OpticsLens lens, double3 position,
+                                        double3 direction, uint wavelength)
+{
+    OpticsTraceResult result;
+    result.valid = false;
+    result.position = position;
+    result.direction = direction;
+    result.stopX = 0.0l;
+    result.stopY = 0.0l;
+    result.blockedLo = 0;
+    result.blockedHi = 0;
+    double3 pos = position;
+    double3 dir = opticsNormalised(direction);
+    for (uint i = 0; i < lens.surfaces; ++i) {
+        double3 hit;
+        double3 normal;
+        if (!opticsIntersect(lensBuf, lens, i, pos, dir, hit, normal)) {
+            return result;
+        }
+        pos = hit;
+        const double semi = opticsSurface(lensBuf, lens, i, kOpticsSurfaceSemi);
+        if (opticsSurface(lensBuf, lens, i, kOpticsSurfaceIsStop) != 0.0l) {
+            const double h = semi > 0.0l ? semi : 1.0l;
+            result.stopX = hit.x / h;
+            result.stopY = hit.y / h;
+        } else if (semi > 0.0l) {
+            const double rrel = sqrt(hit.x * hit.x + hit.y * hit.y) / semi;
+            if (rrel > 1.0l && i < 64) {
+                if (i < 32) {
+                    result.blockedLo |= 1u << i;
+                } else {
+                    result.blockedHi |= 1u << (i - 32);
+                }
+            }
+        }
+        const double n1 = opticsIor(lensBuf, lens, int(i) - 1, wavelength);
+        const double n2 = opticsIor(lensBuf, lens, int(i), wavelength);
+        if (n1 != n2) {
+            double3 refracted;
+            if (!opticsRefract(dir, normal, n1 / n2, refracted)) {
+                return result;
+            }
+            dir = refracted;
+        }
+    }
+    double3 image;
+    double3 imageNormal;
+    if (!opticsIntersectPlane(pos, dir, lens.imagePlaneZ, image, imageNormal)) {
+        return result;
+    }
+    result.position = image;
+    result.direction = dir;
+    result.valid = true;
+    return result;
+}

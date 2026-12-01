@@ -17,7 +17,10 @@ import edgesample;
 // cell table, two uints per kernel by group, cell row and cell column: the index of its first
 // run's first uint and its run count; the cell column of each output column and the cell row of
 // each output row are from kMetaColumnMap and kMetaRowMap, when there are more than one, and
-// from kMetaSharp, per slice, a bit per group whose kernel leaves its channels sharp. The model works in float where the CPU works in double, and the
+// from kMetaSharp, per slice, a bit per group whose kernel leaves its channels sharp. With kBlend
+// as well, a traced lens's: eight uints per kernel, the two and its centre (x, y as float bits,
+// loX, hiX, loY, hiY), the cell table holding a ring of cells around the output's, and three
+// uints per output column and row in the maps, appendLensBlendMaps()'s. The model works in float where the CPU works in double, and the
 // slices are laid over each other in order, so that a pixel's result depends on the rounding of
 // every layer before it.
 //
@@ -77,6 +80,7 @@ static const uint kHasDepth = 16;
 static const uint kLens = 32;
 static const uint kEdgeBlackFlag = 64;
 static const uint kSlicesOutput = 128;
+static const uint kBlend = 256;
 static const uint kMetaDepthX1 = 0;
 static const uint kMetaDepthY1 = 1;
 static const uint kMetaDepthX2 = 2;
@@ -101,7 +105,10 @@ static const uint kMetaSharp = 18;
 // The offset of a debug output's ZDefocusDepthClasses: invalid, first, the slice in focus, the
 // number of steps, then their starts and their values.
 static const uint kMetaClasses = 19;
-static const uint kMetaCentres = 20;
+// DepthOfField::nearGain() and farGain().
+static const uint kMetaNearGain = 20;
+static const uint kMetaFarGain = 21;
+static const uint kMetaCentres = 22;
 // ZDefocusCocClass.
 static const uint kCocInfiniteFront = 0;
 static const uint kCocFinite = 1;
@@ -184,9 +191,9 @@ float finiteCircleOfConfusion(float distance)
     if (!(scale > 0.0) || isinf(scale))
         return 0.0;
     if (distance < nearEdge)
-        return -(scale * (1.0 / distance - inverseOf(nearEdge)));
+        return -(scale * (1.0 / distance - inverseOf(nearEdge)) * metaFloat(kMetaNearGain));
     if (distance > farEdge)
-        return scale * (1.0 / farEdge - inverseOf(distance));
+        return scale * (1.0 / farEdge - inverseOf(distance)) * metaFloat(kMetaFarGain);
     return 0.0;
 }
 
@@ -202,14 +209,18 @@ float uncappedCircleOfConfusion(float raw)
     if (scale <= 0.0)
         return 0.0;
     if (distance < nearEdge) {
+        if (!(metaFloat(kMetaNearGain) > 0.0))
+            return 0.0;
         if (distance < metaFloat(kMetaMinDistance) || isinf(scale))
             return -infinity;
-        return -(scale * (1.0 / distance - inverseOf(nearEdge)));
+        return -(scale * (1.0 / distance - inverseOf(nearEdge)) * metaFloat(kMetaNearGain));
     }
     if (distance > farEdge) {
+        if (!(metaFloat(kMetaFarGain) > 0.0))
+            return 0.0;
         if (isinf(scale))
             return infinity;
-        return scale * (1.0 / farEdge - inverseOf(distance));
+        return scale * (1.0 / farEdge - inverseOf(distance)) * metaFloat(kMetaFarGain);
     }
     return 0.0;
 }
@@ -393,6 +404,55 @@ void gatherRuns(uint first, uint count, uint mask, int x, int y, inout float lay
     }
 }
 
+// lround(), half away from zero.
+int roundHalfAway(float v)
+{
+    const float r = floor(abs(v) + 0.5);
+    return int(v < 0.0 ? -r : r);
+}
+
+// lensBlendGatherRow() at output pixel (ox, oy), domain pixel (x, y), for the channels of mask
+// with group g's kernels of the slice: the four cells around the pixel, each moved by whole pixels
+// to where the cells' centres interpolate to, weighted by the bands across the cells' edges.
+void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout float layer[5])
+{
+    const uint columns = metaBuf[kMetaCellColumns];
+    const uint rows = metaBuf[kMetaCellRows];
+    const uint colMap = metaBuf[kMetaColumnMap] + 3 * ox;
+    const uint rowMap = metaBuf[kMetaRowMap] + 3 * oy;
+    const uint i0 = metaBuf[colMap];
+    const float tx = asfloat(metaBuf[colMap + 1]);
+    const float bx = asfloat(metaBuf[colMap + 2]);
+    const uint j0 = metaBuf[rowMap];
+    const float ty = asfloat(metaBuf[rowMap + 1]);
+    const float by = asfloat(metaBuf[rowMap + 2]);
+    uint entries[4];
+    float sx = 0.0;
+    float sy = 0.0;
+    for (uint q = 0; q < 4; ++q) {
+        const uint a = q & 1u;
+        const uint b = q >> 1;
+        entries[q] = params.runOffset + 8 * ((g * rows + j0 + b) * columns + i0 + a);
+        const float w = (a != 0u ? tx : 1.0 - tx) * (b != 0u ? ty : 1.0 - ty);
+        sx += w * asfloat(metaBuf[entries[q] + 2]);
+        sy += w * asfloat(metaBuf[entries[q] + 3]);
+    }
+    for (uint q = 0; q < 4; ++q) {
+        const uint a = q & 1u;
+        const uint b = q >> 1;
+        const float w = (a != 0u ? bx : 1.0 - bx) * (b != 0u ? by : 1.0 - by);
+        if (!(w > 0.0))
+            continue;
+        const uint e = entries[q];
+        const int moveX = clamp(roundHalfAway(sx - asfloat(metaBuf[e + 2])), int(metaBuf[e + 4]), int(metaBuf[e + 5]));
+        const int moveY = clamp(roundHalfAway(sy - asfloat(metaBuf[e + 3])), int(metaBuf[e + 6]), int(metaBuf[e + 7]));
+        float part[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
+        gatherRuns(metaBuf[e], metaBuf[e + 1], mask, x - moveX, y - moveY, part);
+        for (uint c = 0; c < 5; ++c)
+            layer[c] += w * part[c];
+    }
+}
+
 // compositeWorker() and lensCompositeWorker(): the slice's defocused layer over what the slices
 // behind it left, and its coverage over theirs, each channel group's on its own; with kSharp the
 // layer is its weighted source, as with kLens is that of each group the slice leaves sharp.
@@ -445,8 +505,12 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                     continue;
                 }
                 float part[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
-                const uint entry = params.runOffset + 2 * ((g * rows + row) * columns + col);
-                gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, part);
+                if ((params.flags & kBlend) != 0u) {
+                    blendGatherRuns(g, mask | (1u << n), tid.x, tid.y, x, y, part);
+                } else {
+                    const uint entry = params.runOffset + 2 * ((g * rows + row) * columns + col);
+                    gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, part);
+                }
                 for (uint c = 0; c < n && c < 4; ++c) {
                     if ((mask & (1u << c)) != 0u)
                         layer[c] = part[c];

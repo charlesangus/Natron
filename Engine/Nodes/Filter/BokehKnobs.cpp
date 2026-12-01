@@ -144,6 +144,11 @@ BokehKnobs::addLensKnobs(KnobHolder* holder,
     catEye->setMaximum(1.5);
     _catEye = catEye;
 
+    _catEyeStart = addFraction(holder, group, kBokehParamCatEyeStart, EffectInstance::tr("Cat Eye Start"),
+                               EffectInstance::tr("How far from the format's centre the cat-eye begins, 0 at the centre and 1 at the corners: "
+                                                  "inside it the bokeh stays whole, and beyond it the cut grows to Cat Eye at the corners."),
+                               0., 1., 0.);
+
     KnobChoicePtr orientation = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Cat Eye Orientation"));
     orientation->setName(kBokehParamCatEyeOrientation);
     orientation->setHintToolTip(EffectInstance::tr("Which way the second aperture is offset.").toStdString());
@@ -205,6 +210,7 @@ BokehKnobs::readLens(const KnobReader& reader) const
     LensAberrationParams lens;
 
     lens.catEye = std::clamp(finiteOr(reader.value(_catEye), 0.), 0., 1.5);
+    lens.catEyeStart = std::clamp(finiteOr(reader.value(_catEyeStart), 0.), 0., 1.);
     lens.catEyeOrientation = (reader.value(_catEyeOrientation) == kOrientationTangential) ? CatEyeOrientation::Tangential : CatEyeOrientation::Radial;
     lens.chromaticAberration = finiteOr(reader.value(_chromaticAberration), 0.);
     for (int c = 0; c < 3; ++c) {

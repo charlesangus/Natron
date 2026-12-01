@@ -165,21 +165,27 @@ ApertureKnobs::create(KnobHolder* holder,
     const Builder b(holder, prefix, labelPrefix);
     const ApertureParams defaults;
 
-    const KnobGroupPtr shape = b.group(page, "Shape", "Shape", tr("The aperture's polygon: its blades, their roundness and the edge's softness."), true);
-    k._size = b.number(shape, "Size", "Size", tr("The aperture's width and height as fractions of the mask."), kPositive, defaults.sizeX, 2);
-    if (options.blades) {
-        k._blades = b.integer(shape, "Blades", "Blades", tr("How many blades the diaphragm has, the polygon's number of sides."), 2, 12, defaults.blades);
+    if (options.shape || options.blades || options.rotation) {
+        const KnobGroupPtr shape = b.group(page, "Shape", "Shape", tr("The aperture's polygon: its blades, their roundness and the edge's softness."), true);
+        if (options.shape) {
+            k._size = b.number(shape, "Size", "Size", tr("The aperture's width and height as fractions of the mask."), kPositive, defaults.sizeX, 2);
+        }
+        if (options.blades) {
+            k._blades = b.integer(shape, "Blades", "Blades", tr("How many blades the diaphragm has, the polygon's number of sides."), 2, 12, defaults.blades);
+        }
+        if (options.shape) {
+            const Range range = { -kUnbounded, kUnbounded, -0.1, 1. };
+            k._roundness = b.number(shape, "Roundness", "Roundness", tr("Bends each blade between its corners: negative values push the blade's middle outward, rounding the polygon, and positive values pull it inward."),
+                                    range, defaults.roundness);
+        }
+        if (options.rotation) {
+            const Range range = { -kUnbounded, kUnbounded, 0., 360. };
+            k._rotation = b.number(shape, "Rotation", "Rotation", tr("The polygon's rotation, in degrees."), range, defaults.rotation);
+        }
+        if (options.shape) {
+            k._softness = b.number(shape, "Softness", "Softness", tr("How soft the polygon's edge is."), kPositive, defaults.softness);
+        }
     }
-    {
-        const Range range = { -kUnbounded, kUnbounded, -0.1, 1. };
-        k._roundness = b.number(shape, "Roundness", "Roundness", tr("Bends each blade between its corners: negative values push the blade's middle outward, rounding the polygon, and positive values pull it inward."),
-                                range, defaults.roundness);
-    }
-    if (options.rotation) {
-        const Range range = { -kUnbounded, kUnbounded, 0., 360. };
-        k._rotation = b.number(shape, "Rotation", "Rotation", tr("The polygon's rotation, in degrees."), range, defaults.rotation);
-    }
-    k._softness = b.number(shape, "Softness", "Softness", tr("How soft the polygon's edge is."), kPositive, defaults.softness);
 
     const KnobGroupPtr grating = b.group(page, "Grating", "Grating",
                                          tr("Thin radial bars from the aperture's rim towards its centre, as diffraction from the blade edges makes."), false);
@@ -204,7 +210,7 @@ ApertureKnobs::create(KnobHolder* holder,
                                              tr("How far each scratch turns from the common direction at random: 1 allows any direction."), kPositive,
                                              defaults.scratchesRotationVariation);
     k._scratchesSoftness = b.number(scratches, "ScratchesSoftness", "Scratches Softness", tr("How soft the scratches' edges are."), kPositive, defaults.scratchesSoftness);
-    {
+    if (options.parallax) {
         const Range range = { 0., kUnbounded, 0., 2. };
         k._scratchesParallax = b.number(scratches, "ScratchesParallax", "Scratches Parallax",
                                         tr("How far the scratches shift with the light's position, per axis."), range, defaults.scratchesParallaxX, 2);
@@ -215,18 +221,20 @@ ApertureKnobs::create(KnobHolder* holder,
     k._dustDensity = b.number(dust, "DustDensity", "Dust Density", tr("How many particles there are: 1 gives 1000."), kDensity, defaults.dustDensity);
     k._dustRadius = b.number(dust, "DustRadius", "Dust Radius", tr("How large the particles are."), kPositive, defaults.dustRadius);
     k._dustSoftness = b.number(dust, "DustSoftness", "Dust Softness", tr("How soft the particles' edges are."), kPositive, defaults.dustSoftness);
-    {
+    if (options.parallax) {
         const Range range = { 0., kUnbounded, 0., 2. };
         k._dustParallax = b.number(dust, "DustParallax", "Dust Parallax", tr("How far the dust shifts with the light's position, per axis."), range,
                                    defaults.dustParallaxX, 2);
     }
 
-    const KnobGroupPtr image = b.group(page, "Image", "Image", tr("An image multiplied into the aperture, read from its first channel."), false);
-    k._imageStrength = b.number(image, "ImageStrength", "Image Strength", tr("How much the image darkens the aperture where it is dark. 0 turns it off."), kPositive,
-                                defaults.imageStrength);
-    k._imageSize = b.number(image, "ImageSize", "Image Size", tr("The image's width and height as fractions of the mask."), kPositive, defaults.imageSizeX, 2);
-    k._imageBlack = b.number(image, "ImageBlack", "Image Black", tr("Image values below this count as 0."), kPositive, defaults.imageBlack);
-    k._imageWhite = b.number(image, "ImageWhite", "Image White", tr("Image values above this count as 1."), kPositive, defaults.imageWhite);
+    if (options.image) {
+        const KnobGroupPtr image = b.group(page, "Image", "Image", tr("An image multiplied into the aperture, read from its first channel."), false);
+        k._imageStrength = b.number(image, "ImageStrength", "Image Strength", tr("How much the image darkens the aperture where it is dark. 0 turns it off."), kPositive,
+                                    defaults.imageStrength);
+        k._imageSize = b.number(image, "ImageSize", "Image Size", tr("The image's width and height as fractions of the mask."), kPositive, defaults.imageSizeX, 2);
+        k._imageBlack = b.number(image, "ImageBlack", "Image Black", tr("Image values below this count as 0."), kPositive, defaults.imageBlack);
+        k._imageWhite = b.number(image, "ImageWhite", "Image White", tr("Image values above this count as 1."), kPositive, defaults.imageWhite);
+    }
 
     return k;
 } // ApertureKnobs::create

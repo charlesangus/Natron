@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <list>
 #include <map>
 #include <memory>
@@ -53,10 +54,17 @@ enum class CatEyeOrientation {
     Tangential
 };
 
+/// The side of a grid cell, in full-resolution pixels, and the finer one of a traced lens at high quality.
+constexpr double kLensCellSize = 32.;
+constexpr double kLensFineCellSize = 16.;
+
 struct LensAberrationParams {
     // How far the second aperture is offset at the format's corners, in kernel radii, and
     // proportionally nearer the centre; 0 leaves every kernel whole.
     double catEye = 0.;
+    // The distance from the centre, 0 at the centre and 1 at the corners, inside which no kernel is cut;
+    // the offset grows from 0 there to catEye at the corners. 0 starts it at the centre.
+    double catEyeStart = 0.;
     // Radial offsets narrow the bokeh across the radius, as optical vignetting does; tangential
     // ones along it, swirling the bokeh around the centre.
     CatEyeOrientation catEyeOrientation = CatEyeOrientation::Radial;
@@ -64,6 +72,12 @@ struct LensAberrationParams {
     // red, green and blue, and by no less than 0.
     double chromaticAberration = 0.;
     double chromaticOffset[3] = { 1., 0., -1. };
+    // A traced lens: every cell gets its own kernels though nothing clips them, and with
+    // perChannel every colour channel is a group of its own whatever its scale.
+    bool perCell = false;
+    bool perChannel = false;
+    // The side of a cell of the grid, in full-resolution pixels.
+    double cellSize = kLensCellSize;
 
     bool hasCatEye() const
     {
@@ -91,13 +105,13 @@ struct LensAberrationParams {
 
     bool isActive() const
     {
-        return hasCatEye() || hasChromatic();
+        return hasCatEye() || hasChromatic() || perCell || perChannel;
     }
 
     bool operator==(const LensAberrationParams& o) const
     {
-        return (catEye == o.catEye) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
-            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset);
+        return (catEye == o.catEye) && (catEyeStart == o.catEyeStart) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
+            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (cellSize == o.cellSize);
     }
 
     bool operator!=(const LensAberrationParams& o) const
@@ -157,7 +171,7 @@ spreadItems(int line,
  *
  * The cat-eye clips every kernel by a second aperture, a disc of the kernel's radius offset as a
  * function of the position in the format. The position is constant over the cells of a grid
- * anchored at the format's centre, kCellSize full-resolution pixels a side and scaled with the
+ * anchored at the format's centre, cellSize full-resolution pixels a side and scaled with the
  * render, so that a pixel's kernel depends neither on the render window nor on the scale. A
  * cell's position is its centre's offset from the format's centre in canonical coordinates over
  * the format's half-diagonal, 1 at the corners, its length clamped to 1 beyond them. The clip disc
@@ -171,8 +185,6 @@ spreadItems(int line,
  **/
 class LensAberration {
 public:
-    static constexpr double kCellSize = 32.;
-
     /**
      * @brief The aberrations of params over format, in full-resolution pixels of pixel aspect
      * ratio par, rendered at scale (scaleX, scaleY).
@@ -182,6 +194,12 @@ public:
                    double par,
                    double scaleX,
                    double scaleY);
+
+    /// The side of a cell, in full-resolution pixels.
+    double cellSize() const
+    {
+        return _cellSize;
+    }
 
     bool hasCatEye() const
     {
@@ -221,6 +239,12 @@ public:
 
     /// The cells over window.
     LensCells cells(const RectI& window) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The position of the centre of pixel (x, y) at the render's scale in the grid, in
+     * cells from the centre of cell (0, 0): cell (i, j)'s centre is at (i, j).
+     **/
+    void gridPosition(int x, int y, double* fx, double* fy) const;
 
     /**
      * @brief window's cells cut into bands of whole cell rows, bottom to top, each at least
@@ -271,12 +295,14 @@ public:
 private:
     bool _catEye = false;
     double _amount = 0.;
+    double _start = 0.;
     CatEyeOrientation _orientation = CatEyeOrientation::Radial;
     double _scales[3] = { 1., 1., 1. };
     int _groupOfChannel[3] = { 0, 0, 0 };
     double _groupScales[3] = { 1., 1., 1. };
     int _nGroups = 1;
     // The format's centre in full-resolution pixels, its canonical half-diagonal, and the scale.
+    double _cellSize = kLensCellSize;
     double _centreX = 0.;
     double _centreY = 0.;
     double _halfDiagonal = 1.;
@@ -286,10 +312,12 @@ private:
 };
 
 /**
- * @brief The runs of BokehKernel::gatherKernel() by shape, radii and clip, and of
- * BokehKernel::fromImage() by image, radii and clip, kept across renders. Past budget bytes of
- * runs it drops the least recently used, so that a frame needing more kernels than that rebuilds
- * them rather than holding them all, and renders of different shapes keep each other's.
+ * @brief The runs of BokehKernel::gatherKernel() by shape, radii and clip, of
+ * BokehKernel::fromImage() by image, radii and clip, and of BokehKernel::fromTraced() by
+ * everything that shapes them, kept across renders. Past budget bytes of runs it drops the least
+ * recently used, so that a frame needing more kernels than that rebuilds them rather than holding
+ * them all, and renders of different shapes keep each other's. Concurrent requests for one kernel
+ * build it once, the others waiting for that build.
  **/
 class BokehRunCache {
 public:
@@ -301,6 +329,9 @@ public:
         : _budget(budget)
     {
     }
+
+    /// The cache every node shares, its budget a sixteenth of the system's memory, at least kDefaultBudget.
+    static const std::shared_ptr<BokehRunCache>& shared() WARN_UNUSED_RETURN;
 
     /// The runs of shape's gatherKernel() at the radii, built on a miss outside the lock.
     Runs runs(const BokehShapeParams& shape, double radiusX, double radiusY) WARN_UNUSED_RETURN;
@@ -318,11 +349,42 @@ public:
                    double radiusY,
                    const BokehClip& clip) WARN_UNUSED_RETURN;
 
+    /// What a traced kernel is built from besides its iris and thin-lens radii, compared bit for bit.
+    struct TracedKey {
+        /// LensTrace::LensTable::serial() of the lens's table.
+        uint64_t table = 0;
+        int channel = 0;
+        /// The table lookup's relative defocus and field radius.
+        double u = 0.;
+        double rho = 0.;
+        /// The scale of the lookup's map and shift to the requested stop.
+        double stopScale = 1.;
+        BokehTracedParams traced;
+    };
+
+    /**
+     * @brief The runs of a traced kernel of iris shape at the radii, keyed by traced and built by
+     * build on a miss, outside the lock. A request that waits on another's build of the same
+     * kernel polls cancelled and returns null once it answers true.
+     **/
+    Runs tracedRuns(const BokehShapeParams& shape,
+                    double radiusX,
+                    double radiusY,
+                    const TracedKey& traced,
+                    const std::function<std::vector<BokehRun>()>& build,
+                    const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
     /// A hash of the bits of width x height values.
     static uint64_t imageHash(const float* values, int width, int height) WARN_UNUSED_RETURN;
 
     /// The bytes an entry of runs counts against the budget.
     static std::size_t entryBytes(const std::vector<BokehRun>& runs) WARN_UNUSED_RETURN;
+
+    /// Kernels built so far, on misses.
+    std::size_t buildCount() const
+    {
+        return _builds.load();
+    }
 
 private:
     struct Key {
@@ -334,6 +396,8 @@ private:
         int imageHeight = 0;
         double radiusX = 0.;
         double radiusY = 0.;
+        bool traced = false;
+        TracedKey tracedKey;
     };
 
     struct KeyLess {
@@ -346,29 +410,64 @@ private:
         std::size_t bytes = 0;
     };
 
-    Runs lookup(const Key& key, const std::function<std::vector<BokehRun>()>& build);
+    Runs lookup(const Key& key,
+                const std::function<std::vector<BokehRun>()>& build,
+                const std::function<bool()>& cancelled = {});
 
     std::mutex _mutex;
     std::size_t _budget;
     std::size_t _bytes = 0;
+    std::atomic<std::size_t> _builds { 0 };
     // Most recently used first.
     std::list<Entry> _entries;
     std::map<Key, std::list<Entry>::iterator, KeyLess> _index;
+    // The kernels being built, for the requests that arrive meanwhile.
+    std::map<Key, std::shared_future<Runs>, KeyLess> _building;
 };
+
+/**
+ * @brief Where a cell's kernel centres its light, in pixels of the kernel's offsets, and how far
+ * its runs may be moved, loX .. hiX and loY .. hiY, so that they stay within the halo they were
+ * cropped to and a render reads the same pixels whatever its window.
+ **/
+struct LensCellCentre {
+    double x = 0.;
+    double y = 0.;
+    int loX = 0;
+    int hiX = 0;
+    int loY = 0;
+    int hiY = 0;
+};
+
+/// The centre of the runs of a kernel cropped to capX x capY.
+LensCellCentre lensCellCentre(const std::vector<BokehRun>& runs, int capX, int capY) WARN_UNUSED_RETURN;
 
 /**
  * @brief The kernels' runs of one band of a window's cells at a time, by group, band cell row and
  * column: what a defocus holds while it gathers the band, so that a frame never holds all its
- * cells' kernels at once.
+ * cells' kernels at once. With a margin of 1 it also holds the ring of cells around the band, and
+ * each kernel's centre, for lensBlendGatherRow().
  **/
 struct LensBandRuns {
     LensCells cells;
     int groups = 1;
+    int margin = 0;
     std::vector<BokehRunCache::Runs> runs;
+    std::vector<LensCellCentre> centres;
+
+    int heldColumns() const
+    {
+        return cells.columns + 2 * margin;
+    }
+
+    int heldRows(const LensBand& band) const
+    {
+        return band.cellRows() + 2 * margin;
+    }
 
     std::size_t size(const LensBand& band) const
     {
-        return (std::size_t)groups * (std::size_t)band.cellRows() * (std::size_t)cells.columns;
+        return (std::size_t)groups * (std::size_t)heldRows(band) * (std::size_t)heldColumns();
     }
 
     /// Room for the largest of bands.
@@ -379,6 +478,7 @@ struct LensBandRuns {
             largest = std::max(largest, size(band));
         }
         runs.assign(largest, BokehRunCache::Runs());
+        centres.assign(margin > 0 ? largest : 0, LensCellCentre());
     }
 
     /// The group and cell of band's kernel k, k < size(band).
@@ -388,11 +488,20 @@ struct LensBandRuns {
               int* i,
               int* j) const
     {
-        const std::size_t columns = (std::size_t)cells.columns;
+        const std::size_t columns = (std::size_t)heldColumns();
+        const std::size_t rows = (std::size_t)heldRows(band);
         const std::size_t rest = k / columns;
-        *i = cells.i1 + (int)(k % columns);
-        *j = band.j1 + (int)(rest % (std::size_t)band.cellRows());
-        *group = (int)(rest / (std::size_t)band.cellRows());
+        *i = cells.i1 - margin + (int)(k % columns);
+        *j = band.j1 - margin + (int)(rest % rows);
+        *group = (int)(rest / rows);
+    }
+
+    std::size_t index(const LensBand& band,
+                      int group,
+                      int i,
+                      int j) const
+    {
+        return ((std::size_t)group * (std::size_t)heldRows(band) + (std::size_t)(j - band.j1 + margin)) * (std::size_t)heldColumns() + (std::size_t)(i - cells.i1 + margin);
     }
 
     /// The runs of group's kernel in cell (i, j) of band, built.
@@ -401,20 +510,68 @@ struct LensBandRuns {
                                     int i,
                                     int j) const
     {
-        return *runs[((std::size_t)group * (std::size_t)band.cellRows() + (std::size_t)(j - band.j1)) * (std::size_t)cells.columns + (std::size_t)(i - cells.i1)];
+        return *runs[index(band, group, i, j)];
     }
 };
 
 /**
- * @brief Appends band's kernels to words, the uint buffer a GPU gather reads: from *table, two
- * words per kernel in LensBandRuns order, the word index of its first run and its run count, 0 for
- * a null kernel; then the runs, four words each: dy, dx0, length and the weight's bits, a kernel
- * several cells share stored once. The caller checks that words stays within 32-bit indices.
+ * @brief The space lensBlendGatherRow() works in for a row of up to n pixels, kept by a worker
+ * across rows.
+ **/
+struct LensBlendScratch {
+    explicit LensBlendScratch(std::size_t n);
+
+    std::vector<double> acc;
+    std::vector<double> sum;
+    std::vector<float> gathered;
+    std::vector<float> weight;
+    std::vector<int> key;
+    std::vector<int> moveX;
+};
+
+/**
+ * @brief bokehGatherRow() of row y over [x1, x2) of the band's cells with the kernels of
+ * group, for kernels whose light moves from cell to cell: dst gets the gather of each pixel's
+ * cell kernel moved to the centre the four nearest cells' centres give at the pixel, and within
+ * kLensBlendBand cells of a cell edge a blend of the neighbouring cells' gathers so moved. runs
+ * holds a margin of 1. originX, originY is the pixel at the tables' (0, 0) at the render's scale.
+ **/
+void lensBlendGatherRow(const LensAberration& lens,
+                        const LensBandRuns& runs,
+                        const LensBand& band,
+                        int group,
+                        const double* tables,
+                        int width,
+                        int height,
+                        int originX,
+                        int originY,
+                        int y,
+                        int x1,
+                        int x2,
+                        EdgeMode edgeMode,
+                        LensBlendScratch* scratch,
+                        float* dst);
+
+/// The width, in cells, of the strip across each cell edge in which lensBlendGatherRow() blends.
+constexpr double kLensBlendBand = 0.4;
+
+/**
+ * @brief Appends band's kernels to words, the uint buffer a GPU gather reads: from *table,
+ * lensRunTableWords() words per kernel in LensBandRuns order, the word index of its first run and
+ * its run count, 0 for a null kernel, and with a margin its centre: x and y as float bits, then
+ * loX, hiX, loY and hiY; then the runs, four words each: dy, dx0, length and the weight's bits, a
+ * kernel several cells share stored once. The caller checks that words stays within 32-bit indices.
  **/
 void appendLensRunTable(const LensBandRuns& runs,
                         const LensBand& band,
                         std::vector<uint32_t>* words,
                         std::size_t* table);
+
+inline std::size_t
+lensRunTableWords(const LensBandRuns& runs)
+{
+    return (runs.margin > 0) ? 8 : 2;
+}
 
 /**
  * @brief The bytes of a GPU upload of run tables, tallied while their kernels are built on several
@@ -458,6 +615,20 @@ void appendLensCellMaps(const LensAberration& lens,
                         std::vector<uint32_t>* words,
                         std::size_t* columnMap,
                         std::size_t* rowMap);
+
+/**
+ * @brief The maps of a GPU gather that blends as lensBlendGatherRow() does, appended to words:
+ * from *columnMap, three words per pixel column of output, the held column i0 of the cell to its
+ * lower left counted from cells.i1 - 1, then the column's fraction tx of the way to the next cell
+ * and its band weight bx as float bits; from *rowMap the same per pixel row, from cells.j1 - 1.
+ * cells are those of the window output is, which runs holds with a margin of 1.
+ **/
+void appendLensBlendMaps(const LensAberration& lens,
+                         const LensCells& cells,
+                         const RectI& output,
+                         std::vector<uint32_t>* words,
+                         std::size_t* columnMap,
+                         std::size_t* rowMap);
 
 NATRON_NAMESPACE_EXIT
 

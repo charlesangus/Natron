@@ -36,6 +36,98 @@ Defocus's (see `Defocus.md`); the kernel library is `BokehKernel`.
    channel is a layer of the source, so it reads past the image the same way: 0 (infinitely far)
    under Black, its edge values under Stretch.
 
+**Traced lens.** `lensModel` picks the lens the bokeh comes from. Procedural (the default) is
+the Kernel Type's shape, changed only by the Lens Aberrations group. Database (a lens of the
+bundled database, `lens`) and From File (a `.zmx` or `.dat` prescription file, `lensFile`)
+trace a real lens: its table is traced once per lens and settings, scaled to `focalLength`, at `fStop` and
+focused at `focalPlane` (in `sceneUnit`s), over a frame whose width is `filmBackWidth`, and kept
+for later renders. The table is traced in Manual mode too, from those knobs, while `size` still
+sets the bokeh's size; only its shape and the way it changes with depth come from the lens.
+
+- Each slice's kernel is looked up at its relative defocus, its diameter over the diameter at
+  infinity, which is negative in front of the focus, where the stop's image is inverted, and at
+  the field position of each cell (32 pixels, 16 at High Lens Quality), so the bokeh is cut and swirled towards the corners as
+  the lens's own barrel and stops cut it. The Kernel Type's Disc or Blades shape is the iris, with
+  its texture and the aperture knobs.
+- `lensCharacter` blends the traced lens towards an ideal lens with the same iris: at 0 the
+  bokeh is the procedural one without its spherical aberration.
+- `lensColour` traces red, green and blue (610, 550 and 465 nm), each colour channel through its
+  own kernels; off, every channel takes green's, which traces faster.
+- A lens that cannot open to `fStop` is traced at its widest stop. `clampToLens` on shrinks the
+  blur to that stop; off, the blur keeps `fStop`'s size and only its shape is the widest stop's.
+- `lensQuality` High traces the finest spots; Draft traces faster and takes less memory.
+- `glassVendor`, `abbeOffset` and `useAspheric` set the glasses and surfaces the lens is traced
+  with.
+- The image stages resample the defocused image once per channel, after the defocus, by what the
+  traced lens does to the whole frame. `lensDistortion` (0 to 1) takes the lens's geometric
+  distortion; `lensBreathing` (x and y, -1 to 2) the growth or shrink of the image as the lens
+  focuses; `lensLateralCA` (0 to 1) scales red and blue differently from green towards the
+  corners. `lensVignetting` (0 to 1) darkens the colour towards the corners, never the alpha;
+  `lensVignettingSpread` (0 to 4) pulls that falloff in towards the centre with the corners as
+  dark as before, and `lensVignettingMode` Relative keeps the centre at the source's exposure
+  while Absolute also takes the light the iris and stopping down remove. All at 0, the default,
+  skip the pass. The region of interest grows by the farthest the stages move the image.
+
+With a traced lens the Cat Eye, Cat Eye Start, Cat Eye Orientation, Chromatic Aberration, Chromatic Offset and
+Spherical Aberration knobs are disabled: the lens has its own. The Image kernel type draws its own
+bokeh, so it disables the lens knobs. A lens that cannot be read or traced, such as a file that
+does not parse, is a node error naming it, and the image passes through unchanged until the lens
+is fixed. The table is traced while the render waits, and an aborted render stops the tracing
+soon after. The passes reserve twice each slice's radius for the traced kernels, which the table
+cannot tell before it is traced; a kernel reaching further may differ at render tile edges.
+
+**Which knobs apply.** Under Procedural the traced-lens knobs (`lensCharacter`, `lensColour`,
+`lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset`, `useAspheric` and
+the image stages) are disabled. Under Database or From File the procedural aberrations named
+above are disabled instead, while Kernel Type, Blades, Rotation, Roundness and the aperture knobs
+still draw the iris, and the highlight boost still applies. Kernel Type Image disables every lens knob, `lensModel`
+included. In Manual mode the Lens-mode knobs (`focalLength`, `fStop`, `filmBackWidth`,
+`sceneUnit`) stay in use for the table while a traced lens is selected; `size` sets the blur.
+
+**Classic Designs.** These lenses are built into Natron, so they are there without the
+database. Their ids are `Classic Designs/<id>`:
+
+| Id | Lens | Source |
+|---|---|---|
+| `dgauss50` | Double-Gauss 50mm f/2 | US patent 2,673,491 (Tronnier); W. J. Smith, *Modern Lens Design*, p. 312; scaled to 50 mm |
+| `wide22` | Wide-angle 22mm (38 deg) | Nakamura; W. J. Smith, *Modern Lens Design*, p. 360; scaled to 22 mm |
+| `tele250` | Telephoto 250mm f/5.6 | Super-achromat (Sigler); W. J. Smith, *Modern Lens Design*, p. 175; scaled to 250 mm |
+| `fisheye10` | Fisheye 10mm (156 deg) | Fisheye 16mm f/4, 155.9 deg (Muller); W. J. Smith, *Modern Lens Design*, p. 164; scaled to 10 mm |
+| `triplet50` | Cooke Triplet 50mm f/4 | Geiser, *Optical Engineering*, via J. Sasian, OPTI 517 lecture 20; LaK9 and SF5 glass, clear apertures computed |
+| `tessar50` | Tessar 50mm f/3.5 | Zeiss, CH 314381 A, example 1; data via B. Claff, PhotonsToPhotos OpticalBench |
+| `sonnar50` | Sonnar 50mm f/1.5 | Zeiss Contax, US 2,186,621, fig. 1 (Bertele), f = 100 mm halved; stop and diameters estimated by B. Claff |
+| `petzval100` | Petzval 100mm f/2.4 | M. J. Kidger, *Fundamental Optical Design*, p. 191, via the COMSOL Petzval Lens model; field flattener removed, clear apertures enlarged |
+| `planar50` | Planar 50mm f/1.4 | Zeiss Planar T, US 3,874,771, example 5; data via B. Claff |
+
+The rest of the database is the OpticsDatabase collection (MIT licence), with ids
+`<Vendor>/<file name>`.
+
+**Lens browser.** The Browse button (`lensBrowse`) opens the lens browser on the node's lens:
+vendors on the left, a searchable table of lenses, and preview tabs for the selected one. Cross
+Section draws the lens's elements and rays; Bokeh traces the bokeh at the frame's centre and at a
+corner with the node's own settings (`fStop`, `lensColour`, the iris and the rest), so lenses can
+be compared before one is picked. OK sets `lens` to the selection, which Lens Model Database
+traces.
+
+**Lens files.** From File reads `lensFile`, in either of two formats:
+
+- `.zmx`, the Zemax lens file, UTF-8 or UTF-16. `UNIT` (MM, CM, IN or METER), `NAME` and `FNUM`
+  head the file; each `SURF` block gives `TYPE` (STANDARD, EVENASPH, XASPHERE or XOSPHERE),
+  `CURV` (curvature), `DISZ` (distance to the next surface, INFINITY only for the object),
+  `GLAS` (a catalogue name, or the name followed by the index and Abbe number), `DIAM` (the
+  semi-diameter), `CONI` and the asphere's `PARM` or `XDAT` terms, and `STOP` on the aperture
+  stop, which needs a diameter. The object surface and surfaces at infinity are skipped; the last
+  surface is the image plane.
+- `.dat`, one surface per line from the front of the lens, in millimetres:
+  `radius thickness index aperture [abbe]`, where the aperture is the clear diameter, an index of
+  0 is air, and radius 0 with index 0 is the aperture stop, of which there must be exactly one
+  with a non-zero aperture. `#` starts a comment; the first comment that is not a number names
+  the lens.
+
+Each glass is traced by its index and Abbe number (the Abbe number moved by `abbeOffset`): the
+nearest glass of `glassVendor`'s catalogue lends its dispersion, and a glass far from any in the
+catalogue disperses as those two numbers give.
+
 `output` picks what the node writes:
 
 - **Result** is the defocus.
@@ -74,6 +166,8 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `depthOfField` | Depth Of Field | 0 | Manual: the width of the sharp slice of depths around the focal plane, at least 0 |
 | `size` | Size | 10 | Manual: the bokeh's diameter infinitely far behind the depth of field, 0 to 500 |
 | `maxSize` | Max Size | 50 | The largest bokeh diameter whatever the depth, 0 to 500; the slices spread over the diameters up to it |
+| `nearGain` | Near Gain | 1 | Multiplies the blur in front of the focal plane before Max Size caps it, 0 to 2; 0 leaves the foreground sharp |
+| `farGain` | Far Gain | 1 | Multiplies the blur behind the focal plane before Max Size caps it, 0 to 2; 0 leaves the background sharp |
 | `focalLength` | Focal Length | 50 | Lens: millimetres, 1 to 5000 |
 | `fStop` | F Stop | 2.8 | Lens: the f-number, 0.5 to 128 |
 | `filmBackWidth` | Film Back Width | 36 | Lens: millimetres the image's width spans, 0.1 to 1000 |
@@ -86,6 +180,25 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `rotation` | Rotation | 0 | Blades kernel: degrees counter-clockwise; at 0 a corner points up |
 | `roundness` | Roundness | 0 | Blades kernel: 0 straight blades to 1 the disc |
 | `kernelChannel` | Kernel Channel | `rgba.A` | Image kernel: the Kernel input's channel that holds the bokeh |
+| `catEye` | Cat Eye | 0 | Lens Aberrations, procedural lens: the second aperture's offset at the corners, in bokeh radii, 0 to 1.5 |
+| `catEyeStart` | Cat Eye Start | 0 | Lens Aberrations, procedural lens: how far from the centre the cat-eye begins, 0 at the centre to 1 at the corners; inside it the bokeh stays whole, and the offset grows from 0 there to Cat Eye at the corners |
+| `lensModel` | Lens Model | Procedural | Procedural, Database or From File |
+| `lens` | Lens | `Classic Designs/dgauss50` | Database: the lens's id, "vendor/name"; Lens Browse picks one |
+| `lensFile` | Lens File | | From File: a `.zmx` or `.dat` prescription file |
+| `glassVendor` | Glass Vendor | Schott | Traced lenses: the catalogue the lens's glasses are matched in |
+| `abbeOffset` | Abbe Offset | 0 | Traced lenses: added to every glass's Abbe number |
+| `useAspheric` | Use Aspheric | on | Traced lenses: off traces aspheres as spheres |
+| `lensCharacter` | Lens Character | 1 | Traced lenses: 0 an ideal lens with the same iris to 1 the traced lens |
+| `lensClipSoftness` | Lens Clip Softness | 0 | Traced lenses: feathers the edge where the lens's rims cut the bokeh, over this fraction of its radius, 0 to 1 |
+| `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
+| `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
+| `lensQuality` | Lens Quality | High | Traced lenses: High or Draft; High also uses a finer field grid, 16-pixel cells instead of 32, for smoother variation across the frame |
+| `lensDistortion` | Lens Distortion | 0 | Traced lenses: how much of the lens's geometric distortion the image takes, 0 to 1 |
+| `lensBreathing` | Lens Breathing | 0, 0 | Traced lenses: the image's growth or shrink as the lens focuses, across and up, -1 to 2 |
+| `lensLateralCA` | Lens Lateral CA | 0 | Traced lenses: the lens's lateral colour, 0 to 1 |
+| `lensVignetting` | Lens Vignetting | 0 | Traced lenses: the lens's falloff towards the corners on the colour, not the alpha, 0 to 1 |
+| `lensVignettingSpread` | Lens Vignetting Spread | 0 | Traced lenses: pulls the falloff in towards the centre, 0 to 4 |
+| `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
 | `highlightThreshold` | Highlight Threshold | 1 | Values above it are highlights |
 | `highlightGain` | Highlight Gain | 1 | Factor on the highlights' excess over the threshold, 1 to 1000 |
 | `edgeMode` | Edge Mode | Input | What the bokeh reads beyond the image: the Source's own mode (Input), black (Black) or its edge pixels (Stretch) |
@@ -109,7 +222,8 @@ Notes:
 GPU: the Focal Plane, Blur Radius and Slices outputs, and Disc and Blades kernels whose largest slice reaches at most 256
 pixels, run on the GPU in float, reading the depth as an extra layer input of the pass (the
 PassExecutor's GPU pass inputs carry extra layer inputs). A larger bokeh, an Image kernel and a
-buffer beyond the kernels' 32-bit indices render on the CPU. The GPU holds the node's own CPU render
+buffer beyond the kernels' 32-bit indices render on the CPU. A traced lens runs on the GPU when
+its kernels, cut to the halo they are traced for, reach at most 256 pixels. The GPU holds the node's own CPU render
 (`Tests/Native/NativeZDefocusGpu_Test.cpp`).
 
 Tolerance:
@@ -120,5 +234,6 @@ Tolerance:
 
 The CPU properties (all at the focal plane is bit-identical, a constant depth matches Defocus, a
 sharp foreground does not halo, the focal plane output, a stopped-down lens is sharper, the
-disconnected Kernel, region independence and the golden) are in
+disconnected Kernel, region independence, a traced lens's bokeh changing across the field, a bad
+lens file and the golden) are in
 `Tests/Native/NativeZDefocus_Test.cpp`.

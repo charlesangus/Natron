@@ -56,6 +56,17 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTrace 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTraceCost 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTraceSweepWideOpen 1200
+    LensTraceSweepStoppedDown 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTraceReachWideOpen 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTableGpu 1200
 )
 
 set(_natron_long_suites "")

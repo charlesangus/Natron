@@ -254,7 +254,7 @@ numberedTriangles(int count)
             corners.push_back(first + 3 * t + k);
         }
     }
-    const GeoOffset primitive = builder.appendPrimitives(eGeoPrimitivePolygon, counts.data(), corners.data());
+    const GeoOffset primitive = builder.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
     GeoAttribute& piece = builder.addAttribute(eGeoAttribClassPrimitive, GeoAttributeDesc { "variant", eGeoStorageInt32, 1, eGeoTypeInfoNone, false });
     for (int t = 0; t < count; ++t) {
         piece.set<std::int32_t>((std::size_t)(primitive + t), t);

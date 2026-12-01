@@ -847,6 +847,22 @@ TEST(GeoToUSDAttributes, ReversePolygonsReversesEachFaceAndFlipsTheOrientation)
     EXPECT_EQ(TfToken("leftHanded"), defaultOf<TfToken>(layer, meshProperty("orientation")));
 }
 
+TEST(GeoToUSDAttributes, ReversePolygonsDoesNothingWithoutTopology)
+{
+    GeoUsdConvertOptions options;
+    options.reversePolygons = true;
+    options.topology = eGeoUsdTopologyNone;
+    options.pathAttributes = { "path" };
+    const GeoUsdConvert convert(quadAt(0.), options);
+    EXPECT_TRUE(hasWarning(convert, "Reverse Polygon Vertex Ordering has no effect"));
+    const SdfLayerRefPtr layer = authoredBy(convert);
+    EXPECT_FALSE(layer->HasSpec(meshProperty("orientation")));
+    GeoUsdConvertOptions plain;
+    plain.topology = eGeoUsdTopologyNone;
+    plain.pathAttributes = { "path" };
+    EXPECT_EQ(authoredWith(plain, quadAt(0.))->ExportToString(), layer->ExportToString());
+}
+
 TEST(GeoToUSDAttributes, SetMissingWidthsOffLeavesPointsWithoutWidths)
 {
     GeoDetailBuilder b;

@@ -1061,6 +1061,11 @@ GeoUsdConvert::GeoUsdConvert(GeoDetailConstPtr detail,
         _warnings.push_back("The root path " + _options.rootPath.GetString() + " is not an absolute prim path; /geo is used");
         _options.rootPath = SdfPath("/geo");
     }
+    if (_options.reversePolygons && (_options.topology == eGeoUsdTopologyNone)) {
+        // Reversed vertex values without the matching face indices would disagree with the input's own indices.
+        _warnings.push_back("Reverse Polygon Vertex Ordering has no effect with Topology Attributes set to None");
+        _options.reversePolygons = false;
+    }
     build(nested);
 }
 

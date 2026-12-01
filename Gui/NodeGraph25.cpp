@@ -208,7 +208,7 @@ NodeGraph::event(QEvent* e)
     if (e->type() == QEvent::ShortcutOverride) {
         QKeyEvent* cycleKey = static_cast<QKeyEvent*>(e);
         const int key = cycleKey->key();
-        if (_imp->_portCycle && ((key == Qt::Key_Up) || (key == Qt::Key_Down) || (key == Qt::Key_Return) || (key == Qt::Key_Enter) || (key == Qt::Key_Escape))) {
+        if (_imp->_portCycle && isPortCycleLive() && ((key == Qt::Key_Up) || (key == Qt::Key_Down) || (key == Qt::Key_Return) || (key == Qt::Key_Enter) || (key == Qt::Key_Escape))) {
             cycleKey->accept();
 
             return true;

@@ -28,7 +28,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 414.1: Adjacency
 
-- [ ] M414.P1.T1 — `GeoHalfEdge` cached half-edge view
+- [x] M414.P1.T1 — `GeoHalfEdge` cached half-edge view
   - files: `Engine/Geo/GeoHalfEdge.{h,cpp}`, `Tests/GeoHalfEdge_Test.cpp`
   - approach: Build twin/next/prev and boundary flags for polygon prims from vertex lists, keyed in the detail's derived-data cache by topology hash like `GeoReverseTopology`. Non-manifold edges flagged, not asserted.
   - verify: `GeoHalfEdge_Test`: a cube has 24 half-edges all twinned; a grid's boundary half-edges are flagged; a non-manifold fan is detected.

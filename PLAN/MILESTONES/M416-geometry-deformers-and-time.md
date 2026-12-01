@@ -34,10 +34,16 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: Bend: map points into the capture frame, apply bend/twist/taper/squash per the SOP's parametrisation along the capture length, map back. Mountain: fractal noise along `N` or a direction, amplitude, frequency, octaves, seed.
   - verify: `GeoBend_Test`: bending a unit-length line by 90° gives a quarter arc of radius 2/π; twist of 180° rotates the end by 180°; mountain is deterministic per seed.
   - size: M
-- [ ] M416.P1.T2 — Capture-cached `GeoLattice` and `GeoPointDeform`
+- [x] M416.P1.T2 — Capture-cached `GeoLattice` and `GeoPointDeform`
   - files: `Engine/Nodes/Geometry/GeoLattice.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoPointDeform.{h,cpp,reg.inc}`, `Engine/Geo/GeoCaptureCache.{h,cpp}`, `Tests/GeoDeformCapture_Test.cpp`
   - approach: A small capture cache keyed by (rest-input hashes, capture knobs) holding per-point weight lists. Lattice: trilinear or Bernstein weights in the rest cage's parametric space. PointDeform: k nearest rest points within radius (point tree), inverse-distance weights, local frames for `N`/`orient`.
   - verify: `GeoDeformCapture_Test`: identical rest and deformed inputs leave geometry unchanged; translating the deformed cage translates the mesh; scrubbing the deformed input performs no recapture (counted).
+  - size: L
+
+- [ ] M416.P1.T3 — Remaining Lattice and PointDeform reference controls
+  - files: `Engine/Nodes/Geometry/GeoLattice.{h,cpp}`, `Engine/Nodes/Geometry/GeoPointDeform.{h,cpp}`, `Engine/Geo/GeoCaptureCache.{h,cpp}`, `Tests/GeoDeformCapture_Test.cpp`, the two docs
+  - approach: Port the controls M416.P1.T2 left out: Lattice's Points mode (kernel functions, rest group, normalize threshold, visualize radii); PointDeform's Pre-Separate Pieces, Recompute Affected Normals, Attributes to Transform (pattern; N and orient stay as defaults), and matching points by `id` when present; Mode / Delete Capture Attributes as the cache-backed equivalent (capture-only output with the capture attributes written, or deform).
+  - verify: `GeoDeformCapture_Test`: Points-mode lattice translation moves the mesh; pre-separated pieces deform independently; an attribute named by Attributes to Transform rotates with the points; `id` matching survives reordered rest points.
   - size: L
 
 ## Phase 416.2: Time
@@ -64,5 +70,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-11-12 — **Capture-based deformers cache rest-input weights (user):** scrubbing the deformed input only re-applies them.
 
 - 2026-12-01 — F21 lands before F19 - Particles (still open), so M416.P2.T1 adds the `v` → `velocities` bridge mapping (freshness check, PM).
+
+- 2026-12-01 — Lattice/PointDeform (implementer, M416.P1.T2): outside the cage, points follow the nearest cage motion faded by Falloff (the reference has no clamp/extrapolate choice); NURBS with Order added; mask scaling folded into Mask Attribute. Missing reference controls split into M416.P1.T3 (every-control rule, PM).
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

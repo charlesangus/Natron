@@ -153,10 +153,6 @@ public:
     // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
     // node's port attribute ends; empty when no such pipe is drawn.
     Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
-
-    // Test hook for GUI scripts: draws port groups in the style named as PortNodeGui::setGroupStyle()
-    // takes it, laying this graph's port nodes out again. False for an unknown name.
-    Q_INVOKABLE bool setPortGroupStyle(const QString& style);
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);

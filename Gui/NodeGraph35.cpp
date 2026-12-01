@@ -122,21 +122,6 @@ NodeGraph::portPipeEnd(const QString& scriptName,
     return QVariantList();
 }
 
-bool
-NodeGraph::setPortGroupStyle(const QString& style)
-{
-    if (!PortNodeGui::setGroupStyle(style)) {
-        return false;
-    }
-    for (const NodeGuiPtr& gui : _imp->_nodes) {
-        if (PortNodeGui* ports = dynamic_cast<PortNodeGui*>(gui.get())) {
-            ports->refreshPresentation();
-        }
-    }
-
-    return true;
-}
-
 NodesGuiList
 NodeGraph::getAllActiveNodes_mt_safe() const
 {

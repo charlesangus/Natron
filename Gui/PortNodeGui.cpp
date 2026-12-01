@@ -366,7 +366,7 @@ private:
                       const PortNodeRow& row,
                       const QRectF& slot) const;
 
-    // What the group style draws under the rows' text: bands, wells or guide lines.
+    // The raised bands the group rows sit on, drawn under the rows' text.
     void paintGroupBackgrounds(QPainter* painter) const;
 
     PortNodeGui* _node;
@@ -451,7 +451,7 @@ PortNodeBody::paint(QPainter* painter,
             continue;
         }
         const double top = body.top() + rowsTop + rowHeight * inputs[i].row;
-        const bool indented = (PortNodeGui::groupStyle() == PortGroupStyle::Indent) && _node->expandedGroupHolding(inputs[i].row);
+        const bool indented = _node->expandedGroupHolding(inputs[i].row);
         const double left = labelLeft + (indented ? PortNodeGui::groupIndent() : 0.);
         const QRectF labelRect(left, top, summaryLeft - left, rowHeight);
         painter->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, inputs[i].label);
@@ -481,60 +481,23 @@ PortNodeBody::paint(QPainter* painter,
 void
 PortNodeBody::paintGroupBackgrounds(QPainter* painter) const
 {
-    const PortGroupStyle style = PortNodeGui::groupStyle();
     const std::vector<PortGroupRow>& groups = _node->getGroupRows();
-    if ((style == PortGroupStyle::Plain) || groups.empty()) {
+    if (groups.empty()) {
         return;
     }
     const QRectF body = _node->bodyRect();
     const double rowsTop = body.top() + _node->getRowsTop();
     const double rowHeight = PortListLayout::rowHeight();
-    // Shades of the body's own fill, so each style holds its contrast whatever the body is.
+    // Shades of the body's own fill, so the band holds its contrast whatever the body is.
     const QColor base = PortNodeGui::bodyColor();
     const double line = TO_DPIY(1);
 
     painter->save();
     for (const PortGroupRow& group : groups) {
         const double top = rowsTop + rowHeight * group.row;
-        switch (style) {
-        case PortGroupStyle::Raised: {
-            painter->fillRect(QRectF(body.left(), top, body.width(), rowHeight), base.lighter(150));
-            painter->fillRect(QRectF(body.left(), top, body.width(), line), base.lighter(240));
-            painter->fillRect(QRectF(body.left(), top + rowHeight - line, body.width(), line), base.darker(260));
-            break;
-        }
-        case PortGroupStyle::Sunken: {
-            if (group.collapsed || (group.portCount < 1)) {
-                break;
-            }
-            const QRectF well(body.left(), top + rowHeight, body.width(), rowHeight * group.portCount);
-            painter->fillRect(well, base.darker(150));
-            const double shadow = TO_DPIY(4);
-            QLinearGradient gradient(well.topLeft(), QPointF(well.left(), well.top() + shadow));
-            QColor dark = base.darker(400);
-            gradient.setColorAt(0., dark);
-            dark.setAlpha(0);
-            gradient.setColorAt(1., dark);
-            painter->fillRect(QRectF(well.left(), well.top(), well.width(), shadow), gradient);
-            painter->fillRect(QRectF(well.left(), well.bottom() - line, well.width(), line), base.lighter(130));
-            break;
-        }
-        case PortGroupStyle::Indent: {
-            if (group.collapsed || (group.portCount < 1)) {
-                break;
-            }
-            // The ports share the triangle's column, so the guide runs just right of it, under
-            // the start of the group's text.
-            const double x = body.left() + PortNodeGui::portInset() + PortListLayout::portRadius() + textPadding() + TO_DPIX(4);
-            QPen guide(base.lighter(260));
-            guide.setWidthF(line);
-            painter->setPen(guide);
-            painter->drawLine(QPointF(x, top + rowHeight * 0.8), QPointF(x, top + rowHeight * (group.portCount + 0.8)));
-            break;
-        }
-        case PortGroupStyle::Plain:
-            break;
-        }
+        painter->fillRect(QRectF(body.left(), top, body.width(), rowHeight), base.lighter(150));
+        painter->fillRect(QRectF(body.left(), top, body.width(), line), base.lighter(240));
+        painter->fillRect(QRectF(body.left(), top + rowHeight - line, body.width(), line), base.darker(260));
     }
     painter->restore();
 } // PortNodeBody::paintGroupBackgrounds
@@ -1111,9 +1074,8 @@ PortNodeGui::refreshPorts()
     _inputLabelWidth = 0.;
     _outputLabelWidth = 0.;
     _hasSummaries = false;
-    const bool indents = (groupStyle() == PortGroupStyle::Indent);
     for (const PortNodeRow& row : _inputs) {
-        const double indent = (indents && row.drawn && expandedGroupHolding(row.row)) ? groupIndent() : 0.;
+        const double indent = (row.drawn && expandedGroupHolding(row.row)) ? groupIndent() : 0.;
         _inputLabelWidth = std::max(_inputLabelWidth, indent + metrics.horizontalAdvance(row.label));
         if (row.knob && (valueSummaryColor(row.knob, 0) || !valueSummaryText(row.knob).isEmpty())) {
             _hasSummaries = true;
@@ -1380,62 +1342,12 @@ PortNodeGui::groupRowText(const PortGroupRow& group)
     return group.collapsed ? QString::fromUtf8("%1 (%2)").arg(group.label).arg(group.portCount) : group.label;
 }
 
-static bool
-parseGroupStyle(const QString& name,
-                PortGroupStyle* style)
-{
-    const QString key = name.trimmed().toLower();
-    if (key.isEmpty() || (key == QString::fromUtf8("default"))) {
-        *style = PortGroupStyle::Plain;
-    } else if (key == QString::fromUtf8("indent")) {
-        *style = PortGroupStyle::Indent;
-    } else if (key == QString::fromUtf8("raised")) {
-        *style = PortGroupStyle::Raised;
-    } else if (key == QString::fromUtf8("sunken")) {
-        *style = PortGroupStyle::Sunken;
-    } else {
-        return false;
-    }
-
-    return true;
-}
-
-static PortGroupStyle&
-groupStyleSetting()
-{
-    static PortGroupStyle style = []() {
-        PortGroupStyle fromEnv = PortGroupStyle::Plain;
-        parseGroupStyle(QString::fromUtf8(qgetenv("NATRON_PORT_GROUP_STYLE")), &fromEnv);
-        return fromEnv;
-    }();
-
-    return style;
-}
-
-PortGroupStyle
-PortNodeGui::groupStyle()
-{
-    return groupStyleSetting();
-}
-
-bool
-PortNodeGui::setGroupStyle(const QString& name)
-{
-    PortGroupStyle style;
-    if (!parseGroupStyle(name, &style)) {
-        return false;
-    }
-    groupStyleSetting() = style;
-
-    return true;
-}
-
 QFont
 PortNodeGui::groupFont()
 {
     QFont f = textFont();
 
-    f.setBold(groupStyle() == PortGroupStyle::Raised);
+    f.setBold(true);
 
     return f;
 }

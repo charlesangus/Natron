@@ -69,7 +69,10 @@ set(Tests_SOURCES
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribPromote_Test.cpp
+    GeoAttribOps_Test.cpp
+    GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
+    GeoBVH_Test.cpp
     GeoBezier_Test.cpp
     GeoBench_Test.cpp
     GeoBoolean_Test.cpp
@@ -92,6 +95,7 @@ set(Tests_SOURCES
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
+    GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
     GeoMeshArrangement_Test.cpp
     GeoNormals_Test.cpp
@@ -100,6 +104,7 @@ set(Tests_SOURCES
     GeoPolyExtrude_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
+    GeoRay_Test.cpp
     GeoRender_Test.cpp
     GeoScatter_Test.cpp
     GeoSpreadsheet_Test.cpp

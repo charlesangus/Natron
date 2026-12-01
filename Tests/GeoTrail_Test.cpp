@@ -1,0 +1,259 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoTimeShift.h"
+#include "Engine/Nodes/Geometry/GeoTrail.h"
+
+NATRON_NAMESPACE_USING
+
+static_assert(GeoTrail::kNodeSpec.outputKind == eDataKindGeometry, "GeoTrail produces geometry");
+static_assert(GeoTimeShift::kNodeSpec.outputKind == eDataKindGeometry, "GeoTimeShift produces geometry");
+
+namespace {
+constexpr double kTolerance = 1e-4;
+
+// count points at y = 0, 1, 2..., each at x = frame.
+GeoDetailConstPtr
+movingPoints(double frame,
+             std::size_t count)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints((GeoIndex)count);
+    for (std::size_t i = 0; i < count; ++i) {
+        b.setPointPosition(first + (GeoOffset)i, frame, (double)i, 0.);
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+GeoTrailInputs
+movingInputs(const GeoTrailParams& p,
+             double time,
+             std::size_t count)
+{
+    GeoTrailInputs inputs;
+    for (double f : geoTrailFrames(p, time)) {
+        inputs[f] = movingPoints(f, count);
+    }
+
+    return inputs;
+}
+
+std::array<float, 3>
+vectorAt(const GeoAttribute& a,
+         std::size_t offset)
+{
+    std::array<float, 3> v;
+    a.getTuple<float>(offset, std::span<float>(v.data(), 3));
+
+    return v;
+}
+} // anonymous namespace
+
+TEST(GeoTrail, CentralDifferenceVelocityIsUnitsPerSecond)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultComputeVelocity;
+    p.velocityApproximation = eGeoTrailVelocityCentral;
+    const std::vector<double> frames = geoTrailFrames(p, 10.);
+    ASSERT_EQ(frames, (std::vector<double> { 9., 10., 11. }));
+
+    GeoDetailConstPtr out;
+    std::vector<std::string> warnings;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 10., 24., movingInputs(p, 10., 3), &out, &warnings, &error)) << error;
+    ASSERT_NE(out, nullptr);
+    EXPECT_TRUE(warnings.empty());
+    ASSERT_EQ(out->pointCount(), (GeoIndex)3);
+    const GeoAttribute* v = out->findAttribute(eGeoAttribClassPoint, "v");
+    ASSERT_NE(v, nullptr);
+    EXPECT_EQ(v->storage(), eGeoStorageFloat32);
+    EXPECT_EQ(v->tupleSize(), 3);
+    EXPECT_EQ(v->typeInfo(), eGeoTypeInfoVector);
+    for (std::size_t off : geoLiveOffsets(out->pointMap())) {
+        const std::array<float, 3> vel = vectorAt(*v, off);
+        EXPECT_NEAR(vel[0], 24., kTolerance);
+        EXPECT_NEAR(vel[1], 0., kTolerance);
+        EXPECT_NEAR(vel[2], 0., kTolerance);
+    }
+}
+
+TEST(GeoTrail, BackwardDifferenceAndScale)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultComputeVelocity;
+    p.velocityApproximation = eGeoTrailVelocityBackward;
+    p.velocityScale = 0.5;
+    EXPECT_EQ(geoTrailFrames(p, 5.), (std::vector<double> { 4., 5. }));
+
+    GeoDetailConstPtr out;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 5., 30., movingInputs(p, 5., 2), &out, nullptr, &error)) << error;
+    const GeoAttribute* v = out->findAttribute(eGeoAttribClassPoint, "v");
+    ASSERT_NE(v, nullptr);
+    for (std::size_t off : geoLiveOffsets(out->pointMap())) {
+        EXPECT_NEAR(vectorAt(*v, off)[0], 15., kTolerance);
+    }
+}
+
+TEST(GeoTrail, PreserveOriginalKeepsCopiesWithTrailFrame)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultPreserveOriginal;
+    p.trailLength = 3;
+    EXPECT_EQ(geoTrailFrames(p, 10.), (std::vector<double> { 7., 8., 9., 10. }));
+
+    GeoDetailConstPtr out;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 10., 24., movingInputs(p, 10., 5), &out, nullptr, &error)) << error;
+    ASSERT_NE(out, nullptr);
+    ASSERT_EQ(out->pointCount(), (GeoIndex)20);
+    const GeoAttribute* trailFrame = out->findAttribute(eGeoAttribClassPoint, kGeoTrailFrameAttr);
+    ASSERT_NE(trailFrame, nullptr);
+    ASSERT_EQ(trailFrame->storage(), eGeoStorageInt32);
+    const std::vector<std::array<double, 3>> positions = geoPointPositions(*out);
+    std::array<int, 4> perCopy = { 0, 0, 0, 0 };
+    for (std::size_t off : geoLiveOffsets(out->pointMap())) {
+        const std::int32_t k = trailFrame->get<std::int32_t>(off);
+        ASSERT_GE(k, 0);
+        ASSERT_LE(k, 3);
+        ++perCopy[(std::size_t)k];
+        EXPECT_NEAR(positions[off][0], 10. - (double)k, kTolerance);
+    }
+    EXPECT_EQ(perCopy, (std::array<int, 4> { 5, 5, 5, 5 }));
+}
+
+TEST(GeoTrail, ConnectMakesOnePolylinePerPoint)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultConnectAsPolylines;
+    p.trailLength = 3;
+
+    GeoDetailConstPtr out;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 10., 24., movingInputs(p, 10., 4), &out, nullptr, &error)) << error;
+    ASSERT_NE(out, nullptr);
+    EXPECT_EQ(out->primitiveCount(), (GeoIndex)4);
+    EXPECT_EQ(out->pointCount(), (GeoIndex)16);
+    for (std::size_t prim : geoLiveOffsets(out->primitiveMap())) {
+        EXPECT_EQ(out->primitiveType((GeoOffset)prim), eGeoPrimitivePolyline);
+        EXPECT_EQ(out->primitiveVertices((GeoOffset)prim).count, (GeoOffset)4);
+    }
+}
+
+TEST(GeoTrail, ChangingPointCountWithoutIdWarnsAndZeroesUnmatched)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultComputeVelocity;
+    p.velocityApproximation = eGeoTrailVelocityBackward;
+    GeoTrailInputs inputs;
+    inputs[4.] = movingPoints(4., 2);
+    inputs[5.] = movingPoints(5., 3);
+
+    GeoDetailConstPtr out;
+    std::vector<std::string> warnings;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 5., 24., inputs, &out, &warnings, &error)) << error;
+    ASSERT_EQ(warnings.size(), (std::size_t)1);
+    EXPECT_NE(warnings[0].find("point number"), std::string::npos);
+    const GeoAttribute* v = out->findAttribute(eGeoAttribClassPoint, "v");
+    ASSERT_NE(v, nullptr);
+    const std::vector<std::size_t> live = geoLiveOffsets(out->pointMap());
+    ASSERT_EQ(live.size(), (std::size_t)3);
+    EXPECT_NEAR(vectorAt(*v, live[0])[0], 24., kTolerance);
+    EXPECT_NEAR(vectorAt(*v, live[1])[0], 24., kTolerance);
+    const std::array<float, 3> unmatched = vectorAt(*v, live[2]);
+    EXPECT_EQ(unmatched[0], 0.f);
+    EXPECT_EQ(unmatched[1], 0.f);
+    EXPECT_EQ(unmatched[2], 0.f);
+}
+
+TEST(GeoTrail, MissingInputFrameFails)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultComputeVelocity;
+    GeoTrailInputs inputs;
+    inputs[5.] = movingPoints(5., 1);
+    GeoDetailConstPtr out;
+    std::string error;
+    EXPECT_FALSE(geoTrail(p, 5., 24., inputs, &out, nullptr, &error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST(GeoTimeShift, OffsetMinusOneReadsThePreviousFrame)
+{
+    GeoTimeShiftParams p;
+    p.method = eGeoTimeShiftMethodByOffset;
+    p.offset = -1.;
+    EXPECT_EQ(geoTimeShiftFrame(p, 10., 24.), 9.);
+    EXPECT_EQ(geoTimeShiftFrame(p, 1., 24.), 0.);
+}
+
+TEST(GeoTimeShift, ClampHoldsTheBoundaryFrame)
+{
+    GeoTimeShiftParams p;
+    p.method = eGeoTimeShiftMethodByOffset;
+    p.offset = 0.;
+    p.startFrame = 5.;
+    p.endFrame = 20.;
+    p.clamp = eGeoTimeShiftClampBoth;
+    EXPECT_EQ(geoTimeShiftFrame(p, 1., 24.), 5.);
+    EXPECT_EQ(geoTimeShiftFrame(p, 12., 24.), 12.);
+    EXPECT_EQ(geoTimeShiftFrame(p, 30., 24.), 20.);
+    p.clamp = eGeoTimeShiftClampFirst;
+    EXPECT_EQ(geoTimeShiftFrame(p, 30., 24.), 30.);
+    p.clamp = eGeoTimeShiftClampLast;
+    EXPECT_EQ(geoTimeShiftFrame(p, 1., 24.), 1.);
+}
+
+TEST(GeoTimeShift, ByFrameRoundsAndByTimeUsesTheFrameRate)
+{
+    GeoTimeShiftParams p;
+    p.method = eGeoTimeShiftMethodByFrame;
+    p.frame = 7.4;
+    EXPECT_EQ(geoTimeShiftFrame(p, 100., 24.), 7.);
+    p.integerFrame = false;
+    EXPECT_DOUBLE_EQ(geoTimeShiftFrame(p, 100., 24.), 7.4);
+    p.method = eGeoTimeShiftMethodByTime;
+    p.time = 2.;
+    EXPECT_DOUBLE_EQ(geoTimeShiftFrame(p, 100., 25.), 50.);
+    p.clamp = eGeoTimeShiftClampLast;
+    p.endTime = 1.;
+    EXPECT_DOUBLE_EQ(geoTimeShiftFrame(p, 100., 25.), 25.);
+}

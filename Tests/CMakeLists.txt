@@ -111,6 +111,7 @@ set(Tests_SOURCES
     GeoScatter_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoTrail_Test.cpp
     GeoTransform_Test.cpp
     GeoUVProject_Test.cpp
     GeoWrangleParams_Test.cpp

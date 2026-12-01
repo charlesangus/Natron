@@ -1483,6 +1483,12 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.name = UsdGeomTokens->normals;
                 plan.typeName = n->Normal3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoNormal);
+            } else if (name == "v" && cls == eGeoAttribClassPoint && f32 && a.tupleSize() == 3) {
+                // Point-based velocities, which motion blur reads, carry no interpolation.
+                plan.name = UsdGeomTokens->velocities;
+                plan.typeName = n->Vector3fArray;
+                plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoVector);
+                plan.interpolation = TfToken();
             } else if (name == "uv" && f32 && (a.tupleSize() == 2 || a.tupleSize() == 3)) {
                 plan.name = TfToken("primvars:st");
                 plan.typeName = n->TexCoord2fArray;
@@ -3189,6 +3195,12 @@ geoUsdReadPrim(const UsdPrim& prim,
             }
         }
     }
+    const UsdAttribute velocities = pointBased.GetVelocitiesAttr();
+    if (velocities.HasAuthoredValue()) {
+        VtValue value;
+        velocities.Get(&value, time);
+        readValue(target, eGeoAttribClassPoint, "v", velocities.GetTypeName(), 1, value, pointOffsets);
+    }
     if (worldTransform) {
         // The detail element is shared by every prim read, so only what this prim wrote to it moves.
         const std::pair<GeoAttribClassEnum, const std::vector<std::size_t>*> classes[] = {
@@ -3425,7 +3437,7 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         }
         GeoUsdInputPrim& input = capture(prim);
         for (const TfToken& name : { UsdGeomTokens->points, UsdGeomTokens->extent, UsdGeomTokens->normals, UsdGeomTokens->widths,
-                                     UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts }) {
+                                     UsdGeomTokens->velocities, UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts }) {
             const UsdAttribute attribute = prim.GetAttribute(name);
             VtValue value;
             if (attribute && attribute.Get(&value, time)) {

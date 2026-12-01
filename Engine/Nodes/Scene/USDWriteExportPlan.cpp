@@ -134,6 +134,23 @@ appendSublayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
         appendSublayerClosure(PXR_NS::SdfLayer::FindOrOpenRelativeToLayer(layer, path), seen, layers);
     }
 }
+
+PXR_NS::SdfPath
+rerootedPath(const PXR_NS::SdfPath& path,
+             const PXR_NS::SdfPath& prefix)
+{
+    if (!path.IsAbsolutePath() || (path == PXR_NS::SdfPath::AbsoluteRootPath())) {
+        return path;
+    }
+
+    return prefix.AppendPath(path.MakeRelativePath(PXR_NS::SdfPath::AbsoluteRootPath()));
+}
+
+PXR_NS::SdfPath
+inlinedStackPrefix(std::size_t stack)
+{
+    return PXR_NS::SdfPath("/_references").AppendChild(PXR_NS::TfToken("stack" + std::to_string(stack)));
+}
 } // namespace UsdExportLayout
 
 using namespace UsdExportLayout;
@@ -217,10 +234,15 @@ scaleArcOffsets(const PXR_NS::SdfLayerRefPtr& layer,
     }
 }
 
-// A reference or payload to an anonymous layer, and the layer offset it maps the layer's times by.
+/**
+ * @brief A reference or payload to an anonymous layer, the layer offset it maps the layer's times
+ * by, the spec path holding it and the prim it names, empty for the layer's default prim.
+ **/
 struct AnonymousArc {
     std::string identifier;
     PXR_NS::SdfLayerOffset offset;
+    PXR_NS::SdfPath holder;
+    PXR_NS::SdfPath primPath;
 };
 
 // The references and payloads layer authors to anonymous layers, in traversal order.
@@ -234,7 +256,7 @@ anonymousArcs(const PXR_NS::SdfLayerRefPtr& layer)
         if (layer->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
             for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
                 if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(reference.GetAssetPath())) {
-                    arcs.push_back(AnonymousArc { reference.GetAssetPath(), reference.GetLayerOffset() });
+                    arcs.push_back(AnonymousArc { reference.GetAssetPath(), reference.GetLayerOffset(), path, reference.GetPrimPath() });
                 }
             }
         }
@@ -242,7 +264,7 @@ anonymousArcs(const PXR_NS::SdfLayerRefPtr& layer)
         if (layer->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
             for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
                 if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(payload.GetAssetPath())) {
-                    arcs.push_back(AnonymousArc { payload.GetAssetPath(), payload.GetLayerOffset() });
+                    arcs.push_back(AnonymousArc { payload.GetAssetPath(), payload.GetLayerOffset(), path, payload.GetPrimPath() });
                 }
             }
         }
@@ -809,6 +831,7 @@ planExport(const ScenePayload& scene,
            const ExportSettings& settings)
 {
     ExportPlan plan;
+    plan.exportMode = settings.exportMode;
     // The error plan.errors lists, the nodes it names once each, those of an equal error merged in.
     const auto addError = [&plan](const QString& message,
                                   const std::vector<ExportPlanNode>& nodes) {
@@ -1359,24 +1382,37 @@ anonymousClosure(const PXR_NS::SdfLayerRefPtr& layer)
     return layers;
 }
 
-/**
- * @brief The layers whose prims an entry's row specs come from: a written entry's own, since the
- * files it reads stay external sublayers; all a context entry brings in, read files included,
- * since nothing of it is written and its prims show greyed.
- **/
+// layer and every layer its sublayers bring in, read files included, each once.
 std::vector<PXR_NS::SdfLayerRefPtr>
-describedClosure(const PXR_NS::SdfLayerRefPtr& layer,
-                 bool written)
+sublayerClosure(const PXR_NS::SdfLayerRefPtr& layer)
 {
-    if (written) {
-        return anonymousClosure(layer);
-    }
     std::vector<PXR_NS::SdfLayerRefPtr> layers;
     std::set<std::string> seen;
     UsdExportLayout::appendSublayerClosure(layer, &seen, &layers);
 
     return layers;
 }
+
+/**
+ * @brief The layers whose prims an entry's row specs come from: a written entry's own when the
+ * files it reads stay external sublayers; all it brings in, read files included, when the export
+ * flattens them in (flattensFiles) or the entry is context, nothing of it written and its prims
+ * greyed.
+ **/
+std::vector<PXR_NS::SdfLayerRefPtr>
+describedClosure(const PXR_NS::SdfLayerRefPtr& layer,
+                 bool written,
+                 bool flattensFiles)
+{
+    if (written && !flattensFiles) {
+        return anonymousClosure(layer);
+    }
+
+    return sublayerClosure(layer);
+}
+
+// Where a spec path of a described layer lands in the written file; empty for one written nowhere.
+typedef std::function<PXR_NS::SdfPath(const PXR_NS::SdfPath&)> SpecPlacement;
 
 /**
  * @brief Maps the identifier of each stack layer the dependencies of entries hold, and of those
@@ -1400,13 +1436,17 @@ collectReferencedPayloads(const std::vector<SceneLayerEntry>& entries,
     }
 }
 
-// Adds to *rows what layers author, by author, written to files.
+/**
+ * @brief Adds to *rows what layers author, by author, written to files, each prim at the path
+ * place gives it, or its own without one.
+ **/
 void
 describeLayers(const std::vector<PXR_NS::SdfLayerRefPtr>& layers,
                const NodeWPtr& author,
                const std::string& authorName,
                const std::vector<QString>& files,
-               std::map<PXR_NS::SdfPath, ExportPreviewRow>* rows)
+               std::map<PXR_NS::SdfPath, ExportPreviewRow>* rows,
+               const SpecPlacement& place = SpecPlacement())
 {
     // A prim's specifier in these layers: def when any of its specs defines it.
     std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier> specifiers;
@@ -1416,7 +1456,10 @@ describeLayers(const std::vector<PXR_NS::SdfLayerRefPtr>& layers,
             if (!spec) {
                 continue;
             }
-            const PXR_NS::SdfPath path = specPath.StripAllVariantSelections();
+            const PXR_NS::SdfPath path = place ? place(specPath.StripAllVariantSelections()) : specPath.StripAllVariantSelections();
+            if (path.IsEmpty()) {
+                continue;
+            }
             const std::pair<std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier>::iterator, bool> inserted = specifiers.insert(std::make_pair(path, spec->GetSpecifier()));
             if (!inserted.second && (spec->GetSpecifier() == PXR_NS::SdfSpecifierDef)) {
                 inserted.first->second = PXR_NS::SdfSpecifierDef;
@@ -1437,6 +1480,85 @@ describeLayers(const std::vector<PXR_NS::SdfLayerRefPtr>& layers,
         row.specs.push_back(spec);
     }
 }
+
+// What the flatten modes add to a description: the files they flatten in, and the rows.
+struct FlattenedDescription {
+    // The output file, which holds every written spec.
+    std::vector<QString> files;
+    // The stacks of anonymous layers the dependencies name, by the identifier of the layer.
+    const std::map<std::string, ScenePayload>* payloads = nullptr;
+    std::map<PXR_NS::SdfPath, ExportPreviewRow>* rows = nullptr;
+    std::set<std::string>* seenFiles = nullptr;
+    std::vector<std::string>* flattenedFiles = nullptr;
+    const std::function<bool()>* cancelled = nullptr;
+
+    // Describes layers, which the output holds, and lists the files among them.
+    void describe(const std::vector<PXR_NS::SdfLayerRefPtr>& layers,
+                  const NodeWPtr& author,
+                  const std::string& authorName,
+                  const SpecPlacement& place) const
+    {
+        for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
+            if (layer && !layer->IsAnonymous() && seenFiles->insert(layer->GetIdentifier()).second) {
+                flattenedFiles->push_back(layer->GetIdentifier());
+            }
+        }
+        describeLayers(layers, author, authorName, files, rows, place);
+    }
+};
+
+/**
+ * @brief Describes the stack of each anonymous layer that layers, placed by place, reference or
+ * load as a payload, where Flattened mode bakes it: the prim the arc names, or the stack's default
+ * prim, and what lies under it, at the prim holding the arc. The stack's own layers stand as its
+ * authors when a dependency names it, the referrer, author, otherwise. Those layers' own arcs are
+ * baked in turn; chain holds the stacks being baked, which an arc back to one skips.
+ **/
+void
+describeBakedArcs(const std::vector<PXR_NS::SdfLayerRefPtr>& layers,
+                  const SpecPlacement& place,
+                  const NodeWPtr& author,
+                  const std::string& authorName,
+                  const FlattenedDescription& description,
+                  std::vector<std::string>* chain)
+{
+    for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
+        for (const AnonymousArc& arc : anonymousArcs(layer)) {
+            if ((*description.cancelled)() || (std::find(chain->begin(), chain->end(), arc.identifier) != chain->end())) {
+                continue;
+            }
+            const PXR_NS::SdfLayerHandle referenced = PXR_NS::SdfLayer::Find(arc.identifier);
+            if (!referenced) {
+                continue;
+            }
+            const PXR_NS::SdfPath target = !arc.primPath.IsEmpty() ? arc.primPath
+                                                                   : (referenced->HasDefaultPrim() ? PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(referenced->GetDefaultPrim()) : PXR_NS::SdfPath());
+            const PXR_NS::SdfPath holder = place ? place(arc.holder.StripAllVariantSelections()) : arc.holder.StripAllVariantSelections();
+            if (target.IsEmpty() || holder.IsEmpty()) {
+                continue;
+            }
+            const SpecPlacement baked = [target, holder](const PXR_NS::SdfPath& path) {
+                return path.HasPrefix(target) ? path.ReplacePrefix(target, holder) : PXR_NS::SdfPath();
+            };
+            chain->push_back(arc.identifier);
+            const std::map<std::string, ScenePayload>::const_iterator payload = description.payloads->find(arc.identifier);
+            if (payload == description.payloads->end()) {
+                const std::vector<PXR_NS::SdfLayerRefPtr> stack = sublayerClosure(PXR_NS::SdfLayerRefPtr(referenced));
+                description.describe(stack, author, authorName, baked);
+                describeBakedArcs(stack, baked, author, authorName, description, chain);
+            } else {
+                std::vector<SceneLayerEntry> entries = SceneOps::getLayers(payload->second);
+                std::reverse(entries.begin(), entries.end());
+                for (const SceneLayerEntry& entry : entries) {
+                    const std::vector<PXR_NS::SdfLayerRefPtr> stack = sublayerClosure(entry.layer);
+                    description.describe(stack, entry.author, entry.authorName, baked);
+                    describeBakedArcs(stack, baked, entry.author, entry.authorName, description, chain);
+                }
+            }
+            chain->pop_back();
+        }
+    }
+} // describeBakedArcs
 } // anonymous namespace
 
 ExportPreview
@@ -1463,6 +1585,22 @@ describeExport(const ScenePayload& scene,
     std::vector<SceneLayerEntry> entries = SceneOps::getLayers(scene);
     std::reverse(entries.begin(), entries.end());
     std::map<PXR_NS::SdfPath, ExportPreviewRow> rows;
+    const bool flattened = (plan.exportMode == USDWrite::eExportModeFlattened);
+    const bool flattenLayers = (plan.exportMode == USDWrite::eExportModeFlattenLayers);
+    std::map<std::string, ScenePayload> referencedPayloads;
+    if (flattened || flattenLayers) {
+        collectReferencedPayloads(entries, &referencedPayloads);
+    }
+    const std::function<bool()> cancelledFunc = cancelled;
+    FlattenedDescription flattenedDescription;
+    if (!plan.files.empty()) {
+        flattenedDescription.files.push_back(plan.files.front().path);
+    }
+    flattenedDescription.payloads = &referencedPayloads;
+    flattenedDescription.rows = &rows;
+    flattenedDescription.seenFiles = &seenExternal;
+    flattenedDescription.flattenedFiles = &preview.externalFiles;
+    flattenedDescription.cancelled = &cancelledFunc;
     for (const SceneLayerEntry& entry : entries) {
         if (cancelled()) {
             break;
@@ -1480,7 +1618,46 @@ describeExport(const ScenePayload& scene,
                 files.push_back(file.path);
             }
         }
-        describeLayers(describedClosure(entry.layer, !files.empty()), entry.author, entry.authorName, files, &rows);
+        const bool written = !files.empty();
+        const std::vector<PXR_NS::SdfLayerRefPtr> layers = describedClosure(entry.layer, written, flattened || flattenLayers);
+        if (written && (flattened || flattenLayers)) {
+            flattenedDescription.describe(layers, entry.author, entry.authorName, SpecPlacement());
+        } else {
+            describeLayers(layers, entry.author, entry.authorName, files, &rows);
+        }
+        if (written && flattened) {
+            std::vector<std::string> chain;
+            describeBakedArcs(layers, SpecPlacement(), entry.author, entry.authorName, flattenedDescription, &chain);
+        }
+    }
+
+    // Flatten Layers copies each referenced stack, flattened with the files it reads, under its
+    // class in the one file.
+    if (flattenLayers && plan.layout) {
+        for (const std::pair<const std::string, std::size_t>& stack : plan.layout->stackOfLayer) {
+            if (cancelled()) {
+                break;
+            }
+            const PXR_NS::SdfLayerRefPtr source = (stack.second < plan.layout->stacks.size()) ? plan.layout->stacks[stack.second].source : PXR_NS::SdfLayerRefPtr();
+            if (!source) {
+                continue;
+            }
+            const PXR_NS::SdfPath prefix = inlinedStackPrefix(stack.second);
+            const SpecPlacement inlined = [prefix](const PXR_NS::SdfPath& path) {
+                return rerootedPath(path, prefix);
+            };
+            const std::map<std::string, ScenePayload>::const_iterator payload = referencedPayloads.find(stack.first);
+            if (payload == referencedPayloads.end()) {
+                // A stack no dependency names: no node stands as its author.
+                flattenedDescription.describe(sublayerClosure(source), NodeWPtr(), std::string(), inlined);
+                continue;
+            }
+            std::vector<SceneLayerEntry> stackEntries = SceneOps::getLayers(payload->second);
+            std::reverse(stackEntries.begin(), stackEntries.end());
+            for (const SceneLayerEntry& entry : stackEntries) {
+                flattenedDescription.describe(sublayerClosure(entry.layer), entry.author, entry.authorName, inlined);
+            }
+        }
     }
 
     // The referenced stacks written to files of their own, in the order the write lays them out.
@@ -1496,8 +1673,7 @@ describeExport(const ScenePayload& scene,
         }
         files.push_back(&file);
     }
-    std::map<std::string, ScenePayload> referencedPayloads;
-    if (!referencedOrder.empty()) {
+    if (!referencedOrder.empty() && referencedPayloads.empty()) {
         collectReferencedPayloads(entries, &referencedPayloads);
     }
     for (const std::string& referenced : referencedOrder) {

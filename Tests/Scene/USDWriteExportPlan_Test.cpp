@@ -49,6 +49,7 @@
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDReference.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -57,6 +58,7 @@ NATRON_NAMESPACE_USING
 
 namespace {
 const char* const kLayerStackScene = NATRON_TESTS_FIXTURES_DIR "/m52-layer-stack.usda";
+const char* const kReferencedScene = NATRON_TESTS_FIXTURES_DIR "/m52-referenced.usda";
 }
 
 // The lighting-over-landscape graph: Read -> Break -> Prune /World/Cam, merged with a light.
@@ -99,16 +101,80 @@ protected:
     ExportPlan plan(const QString& path,
                     ScenePayload* scene)
     {
+        return planFor(merged, path, USDWrite::eExportModeLayered, true, scene);
+    }
+
+    static ExportPlan planFor(const NodePtr& node,
+                              const QString& path,
+                              USDWrite::ExportModeEnum mode,
+                              bool stripLayerBreaks,
+                              ScenePayload* scene)
+    {
         std::string error;
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
-                  merged->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), scene, &error))
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), scene, &error))
             << error;
         ExportSettings settings;
         settings.outputPath = path;
-        settings.exportMode = USDWrite::eExportModeLayered;
-        settings.stripLayerBreaks = true;
+        settings.exportMode = mode;
+        settings.stripLayerBreaks = stripLayerBreaks;
 
         return planExport(*scene, settings);
+    }
+
+    NodePtr readFile(const char* path)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        EXPECT_TRUE(bool(node));
+        KnobFile* file = node ? dynamic_cast<KnobFile*>(node->getKnobByName(kUSDReadParamFile).get()) : NULL;
+        EXPECT_TRUE(file != NULL);
+        if (!file) {
+            return NodePtr();
+        }
+        file->setValue(std::string(path));
+
+        return node;
+    }
+
+    // A USDReference at /Ext over a read of the layer-stack fixture, referencing its Source input:
+    // the referenced fixture under a prune, an in-memory stack.
+    NodePtr referenceGraph()
+    {
+        NodePtr main = readFile(kLayerStackScene);
+        NodePtr marker = readFile(kReferencedScene);
+        NodePtr source = marker ? connected(PLUGINID_NATRON_USDPRUNE, marker) : NodePtr();
+        NodePtr reference = main ? connected(PLUGINID_NATRON_USDREFERENCE, main) : NodePtr();
+        if (!source || !reference) {
+            ADD_FAILURE() << "the reference graph could not be built";
+
+            return NodePtr();
+        }
+        KnobString* pattern = dynamic_cast<KnobString*>(source->getKnobByName(kUSDPruneParamPrimPattern).get());
+        KnobString* primPath = dynamic_cast<KnobString*>(reference->getKnobByName(kSceneParamPrimPath).get());
+        KnobChoice* sourceKnob = dynamic_cast<KnobChoice*>(reference->getKnobByName(kUSDReferenceParamSource).get());
+        if (!pattern || !primPath || !sourceKnob) {
+            ADD_FAILURE() << "a knob of the reference graph is missing";
+
+            return NodePtr();
+        }
+        pattern->setValue(std::string("/Root/Nothing"));
+        primPath->setValue(std::string("/Ext"));
+        sourceKnob->setValueFromID("input", 0);
+        EXPECT_TRUE(reference->connectInput(source, 1));
+
+        return reference;
+    }
+
+    static bool listsFile(const ExportPreview& preview,
+                          const char* name)
+    {
+        for (const std::string& file : preview.externalFiles) {
+            if (QString::fromStdString(file).endsWith(QString::fromUtf8(name))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     static const ExportPreviewRow* find(const ExportPreview& preview,
@@ -235,4 +301,81 @@ TEST_F(USDWriteExportPlanTest, DescribeListsAWrittenReadFileWithoutWalkingIt)
     for (const ExportPreviewSpec& spec : cam->specs) {
         EXPECT_TRUE(spec.author.lock() != reader) << "the reader authors nothing written";
     }
+}
+
+// Flattened mode writes the read file's prims into the output: the preview walks the file and
+// lists it.
+TEST_F(USDWriteExportPlanTest, DescribeFlattenedWalksTheReadFile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    reader = readFile(kLayerStackScene);
+    ASSERT_TRUE(bool(reader));
+    ScenePayload scene;
+    const ExportPlan exportPlan = planFor(reader, tmp.path() + QString::fromUtf8("/flat.usda"), USDWrite::eExportModeFlattened, false, &scene);
+    ASSERT_TRUE(exportPlan.errors.empty());
+    ASSERT_EQ((std::size_t)1, exportPlan.files.size());
+
+    const std::atomic<bool> cancel(false);
+    const ExportPreview preview = describeExport(scene, exportPlan, &cancel);
+    EXPECT_TRUE(listsFile(preview, "m52-layer-stack.usda"));
+    const ExportPreviewRow* geo = find(preview, "/World/Asset/Geo");
+    ASSERT_TRUE(geo != NULL);
+    EXPECT_FALSE(geo->contextOnly);
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, geo->specifier);
+    ASSERT_EQ((std::size_t)1, geo->files.size());
+    EXPECT_EQ(exportPlan.files[0].path, geo->files[0]);
+    const ExportPreviewSpec* spec = writtenSpec(*geo);
+    ASSERT_TRUE(spec != NULL);
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, spec->specifier);
+    EXPECT_TRUE(spec->author.lock() == reader);
+}
+
+// Flattened mode bakes an in-memory referenced stack at the prim holding the arc.
+TEST_F(USDWriteExportPlanTest, DescribeFlattenedShowsAReferencedStackWhereItIsBaked)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reference = referenceGraph();
+    ASSERT_TRUE(bool(reference));
+    ScenePayload scene;
+    const ExportPlan exportPlan = planFor(reference, tmp.path() + QString::fromUtf8("/flat.usda"), USDWrite::eExportModeFlattened, false, &scene);
+    ASSERT_TRUE(exportPlan.errors.empty());
+
+    const std::atomic<bool> cancel(false);
+    const ExportPreview preview = describeExport(scene, exportPlan, &cancel);
+    const ExportPreviewRow* marker = find(preview, "/Ext/Marker");
+    ASSERT_TRUE(marker != NULL);
+    EXPECT_FALSE(marker->contextOnly);
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, marker->specifier);
+    EXPECT_TRUE(find(preview, "/Root/Marker") == NULL) << "the referenced stack's own paths are not written";
+    EXPECT_TRUE(listsFile(preview, "m52-referenced.usda"));
+}
+
+// Flatten Layers copies an in-memory referenced stack under its class in the one file.
+TEST_F(USDWriteExportPlanTest, DescribeFlattenLayersShowsAReferencedStackWhereItIsInlined)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reference = referenceGraph();
+    ASSERT_TRUE(bool(reference));
+    ScenePayload scene;
+    const ExportPlan exportPlan = planFor(reference, tmp.path() + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeFlattenLayers, false, &scene);
+    ASSERT_TRUE(exportPlan.errors.empty());
+    ASSERT_TRUE(exportPlan.layout.get() != NULL);
+    ASSERT_EQ((std::size_t)1, exportPlan.layout->stackOfLayer.size());
+    const std::size_t stack = exportPlan.layout->stackOfLayer.begin()->second;
+
+    const std::atomic<bool> cancel(false);
+    const ExportPreview preview = describeExport(scene, exportPlan, &cancel);
+    const std::string inlined = UsdExportLayout::inlinedStackPrefix(stack).AppendPath(PXR_NS::SdfPath("Root/Marker")).GetString();
+    EXPECT_EQ(std::string("/_references/stack") + std::to_string(stack) + "/Root/Marker", inlined);
+    const ExportPreviewRow* marker = find(preview, inlined.c_str());
+    ASSERT_TRUE(marker != NULL);
+    EXPECT_FALSE(marker->contextOnly);
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, marker->specifier);
+    ASSERT_EQ((std::size_t)1, marker->files.size());
+    EXPECT_EQ(exportPlan.files[0].path, marker->files[0]);
+    EXPECT_TRUE(listsFile(preview, "m52-referenced.usda"));
+    EXPECT_TRUE(find(preview, "/World/Asset/Geo") != NULL) << "the main read file is flattened in too";
 }

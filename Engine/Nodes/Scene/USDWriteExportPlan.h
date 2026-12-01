@@ -198,6 +198,16 @@ void appendSublayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
                            std::set<std::string>* seen,
                            std::vector<PXR_NS::SdfLayerRefPtr>* layers);
 
+// path, absolute in a layer whose root prims are copied under prefix, as it reads there.
+PXR_NS::SdfPath rerootedPath(const PXR_NS::SdfPath& path,
+                             const PXR_NS::SdfPath& prefix);
+
+/**
+ * @brief Where Flatten Layers copies the referenced stack it lays out as stacks[stack] of a
+ * Layout: a class prim under /_references, which the arcs to the stack point to.
+ **/
+PXR_NS::SdfPath inlinedStackPrefix(std::size_t stack);
+
 /**
  * @brief The scene laid out into written stacks, in memory. stacks[0] is the output's; in layered
  * mode the region files follow it, then the stacks of the anonymous layers the written layers
@@ -267,6 +277,8 @@ struct ExportPlanError {
  * write authors the files from. Valid while the scene planned is.
  **/
 struct ExportPlan {
+    // The mode the plan lays the scene out for.
+    USDWrite::ExportModeEnum exportMode = USDWrite::eExportModeLayered;
     std::vector<ExportPlanFile> files;
     std::vector<ExportPlanError> errors;
     std::shared_ptr<UsdExportLayout::Layout> layout;
@@ -306,7 +318,8 @@ struct ExportPreviewRow {
 struct ExportPreview {
     // Sorted by path, so that a parent precedes its children.
     std::vector<ExportPreviewRow> rows;
-    // The files the written ones keep as sublayers, which the export does not write.
+    // The files the export reads and does not write: those the written ones keep as sublayers
+    // and, in the flatten modes, those it flattens into them.
     std::vector<std::string> externalFiles;
     // The pass stopped on the cancel flag: rows holds what it had reached.
     bool cancelled = false;
@@ -315,8 +328,12 @@ struct ExportPreview {
 /**
  * @brief Attributes the prim specs of every entry of scene's layer stack, written or not, to the
  * files plan writes them to, and those of each referenced stack written to its own files, under
- * their own paths, to those files. Files the layers read are listed, not walked. cancel, when
- * given, is checked before each entry.
+ * their own paths, to those files. In layered mode the files the written layers read are listed,
+ * not walked. The flatten modes walk and list the files they flatten in, and show the stacks of
+ * the anonymous layers the written layers reference where they put them: Flattened mode at the
+ * prims holding the arcs, Flatten Layers under inlinedStackPrefix(). Payloads are never loaded:
+ * only layers already in memory or sublayered are walked. cancel, when given, is checked before
+ * each entry.
  **/
 ExportPreview describeExport(const ScenePayload& scene,
                              const ExportPlan& plan,

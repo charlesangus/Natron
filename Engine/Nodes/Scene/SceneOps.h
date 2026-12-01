@@ -453,6 +453,8 @@ bool parseCustomDatum(const std::string& name,
                       const std::string& text,
                       SceneLayerCustomDatum* datum,
                       std::string* error);
+
+/**
  * @brief A digest of what in the payload decides which prims its stage composes and what a prim
  * pattern or a binding walk reads of them: prim paths and order, specifiers, types, applied
  * schemas, kinds, activation, instancing, variant selections and material binding properties,

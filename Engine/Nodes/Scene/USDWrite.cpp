@@ -1070,18 +1070,6 @@ authorRegionMetadata(const PXR_NS::SdfLayerRefPtr& layer,
     }
 } // authorRegionMetadata
 
-// path, absolute in a layer whose root prims are copied under prefix, as it reads there.
-PXR_NS::SdfPath
-rerootedPath(const PXR_NS::SdfPath& path,
-             const PXR_NS::SdfPath& prefix)
-{
-    if (!path.IsAbsolutePath() || (path == PXR_NS::SdfPath::AbsoluteRootPath())) {
-        return path;
-    }
-
-    return prefix.AppendPath(path.MakeRelativePath(PXR_NS::SdfPath::AbsoluteRootPath()));
-}
-
 /**
  * @brief Re-roots under prefix the paths layer's specs author into its own namespace, before its
  * root prims are copied there: relationship targets, attribute connections, inherits,
@@ -2088,7 +2076,7 @@ USDWrite::writeFrameRange(int firstFrame,
             std::vector<PXR_NS::SdfPath> prefixes(stacks.size());
             for (const std::pair<const std::string, std::size_t>& stack : stackOfLayer) {
                 const std::size_t i = stack.second;
-                prefixes[i] = PXR_NS::SdfPath("/_references").AppendChild(PXR_NS::TfToken("stack" + std::to_string(i)));
+                prefixes[i] = inlinedStackPrefix(i);
                 InlinedStack target;
                 target.prefix = prefixes[i];
                 if (stacks[i].source->HasDefaultPrim()) {

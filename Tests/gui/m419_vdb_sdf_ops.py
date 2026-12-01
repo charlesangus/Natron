@@ -50,7 +50,8 @@ FOG_ISOVALUE = 0.1
 WRANGLE_SNIPPET = "@density *= fit(noise(@P*2), 0.45, 0.55, 0, 1);"
 # The Viewer's displayChannels entry that shows the alpha channel.
 DISPLAY_ALPHA = 5
-RENDER_SETTLE_MS = 3000
+# How long the USDRender may take to reach the viewer: its first render also cooks the volume upstream.
+RENDER_TIMEOUT_S = 120.0
 # Pointing back past the free camera's default view, from +X +Y +Z towards the origin.
 LIGHT_ROTATE = (-35.0, 45.0, 0.0)
 # The black silhouettes of an unlit mesh covered 5% of the view.
@@ -307,9 +308,17 @@ try:
         require(ok, "the image viewer is up")
         # Without scene lights Storm's default volume only absorbs, so the volume shows in the alpha.
         param(viewer, "displayChannels").set(DISPLAY_ALPHA)
-        yield ("sleep", RENDER_SETTLE_MS)
-        check(cooks_clean(render), "USDRender cooks without an error (%r)" % (message(render),))
         gl = [w for w in widgets_of("ViewerGL") if w.isVisible()][0]
+
+        def volume_shown():
+            shown = grab(gl)
+            return differs(rgb(shown, shown.width() // 2, shown.height() // 2),
+                           rgb(shown, shown.width() // 2 + shown.width() // 4, shown.height() // 2 + shown.height() // 3))
+
+        ok = yield ("until", volume_shown, RENDER_TIMEOUT_S)
+        report("NOTE the render %s the viewer within %.0f s" % ("reached" if ok else "did not reach", RENDER_TIMEOUT_S))
+        yield ("sleep", SETTLE_MS)
+        check(cooks_clean(render), "USDRender cooks without an error (%r)" % (message(render),))
         image = save(gl, "m419-volume-wrangle")
         mid = rgb(image, image.width() // 2, image.height() // 2)
         corner = rgb(image, image.width() // 2 + image.width() // 4, image.height() // 2 + image.height() // 3)

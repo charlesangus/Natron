@@ -43,8 +43,9 @@ COPY_ROWS = 1
 COPY_POSITIONS_X = COPY_COLUMNS + 1
 COPY_SPACING = 6.0
 COPY_DEPTH = 0.1
-# The heads-up text ("Shaded | Free camera ...") occupies the top rows of the view and is not scene content.
-HUD_ROWS = 32
+# The heads-up text occupies the top rows of the view and is not scene content: under Storm, a second
+# line ("Budget: ...", the polygon budget a new Viewer starts with) follows "Shaded | Free camera ...".
+HUD_ROWS = 48
 # Columns with no copy pixels narrower than this do not split a copy, so a guide line drawn over a copy
 # cannot make two of it; the copies themselves are tens of pixels apart.
 SPAN_GAP = 8

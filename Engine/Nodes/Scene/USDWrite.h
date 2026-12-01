@@ -35,6 +35,7 @@
 #include <QStringList>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/KnobExportPreview.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -52,6 +53,7 @@
 #define kUSDWriteParamExportLiveTextures "exportLiveTextures"
 #define kUSDWriteParamStripLayersAboveBreaks "stripLayersAboveBreaks"
 #define kUSDWriteParamSaveCollisions "saveCollisions"
+#define kUSDWriteParamPreview "preview"
 
 NATRON_NAMESPACE_ENTER
 
@@ -82,6 +84,9 @@ struct ExportSettings;
  * Whenever its input, anything upstream or a control the export plan reads changes, the node plans
  * the export off the main thread, without writing, and shows why it would fail as its error before
  * anyone renders it.
+ *
+ * Its Preview page lists the prims the export writes, by file and by authoring node, computed off
+ * the main thread from the same plan while the page shows.
  **/
 class USDWrite
     : public NativeEffectBase {
@@ -182,6 +187,17 @@ private:
                               ViewIdx view,
                               ExportSettings* settings) const;
 
+    /**
+     * @brief Main thread: the controls' settings for a check or a preview of the export, over the
+     * frame range a render would write. False, with nothing to check, while File is empty; *error
+     * is why File names nothing USDWrite can write.
+     **/
+    bool getPlannedExportSettings(ExportSettings* settings,
+                                  QString* error) WARN_UNUSED_RETURN;
+
+    // Main thread: the Preview knob's job, over the controls as they are now.
+    KnobExportPreview::Job makeExportPreviewJob();
+
     // Any thread: (re)starts the debounce of the export check.
     void scheduleExportCheck();
     // Main thread.
@@ -203,6 +219,7 @@ private:
     KnobChoiceWPtr _frameRange;
     KnobIntWPtr _firstFrame;
     KnobIntWPtr _lastFrame;
+    KnobExportPreviewWPtr _preview;
     std::atomic<U64> _writeCount;
 
     // Bumped by every request and by a quit: a check started under an older value is stale.

@@ -118,6 +118,25 @@ the node warns, naming the material.
 A layer already open on a written file, such as a USDRead of it, is reloaded in
 place, so every viewer and node reading it shows the new content.
 
+The Preview page shows what a render would write, without writing anything. Its
+tree lists the prims of the written files, nested by path, in four columns.
+Prim is the prim's name. Spec is `def` when a written file defines the prim,
+`over` when the written files only edit it, and `none` when no written file
+holds it. File(s) names the files that hold it, relative to File's folder and
+strongest first. Node Layer(s) names the nodes whose layers author it. Prims
+that only the context above a USDLayerBreak authors are greyed, with an empty
+File(s) cell; they show where the written prims sit in the scene. The menu above
+the tree narrows it to one written file: the output, its sidecars, the region
+files and the files written for referenced scenes. The files the export reads
+and keeps as sublayers are listed in the menu, greyed: they are not written, and
+their prims are not shown. When the export would fail, the reasons head the
+tree in red, naming the nodes involved, whose cells are red too. While the
+page shows, the tree follows every change to the input and to the node's
+parameters. It is computed in the background, a newer change cancelling the
+computation under way, and the last tree stays up, marked Updating…, until the
+new one is ready. Nothing is computed while the page is hidden. A large scene's
+prims are listed as their parents are expanded.
+
 The node sets an error, and the render fails, when File is empty or does not end
 in a USD extension, when the input scene fails, when Layered mode would
 overwrite a file the scene reads, when a write that strips breaks would

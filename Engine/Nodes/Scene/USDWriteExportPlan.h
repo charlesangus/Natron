@@ -305,6 +305,16 @@ ExportPreview describeExport(const ScenePayload& scene,
                              const ExportPlan& plan,
                              const std::atomic<bool>* cancel);
 
+// What an export preview shows: a plan and its description, standing on their own.
+struct ExportPreviewResult {
+    // Why there is nothing to plan: no File, a name USDWrite cannot write, or a failing input.
+    QString message;
+    // The files the export writes, in the order the write lays them out: the output first.
+    std::vector<QString> files;
+    std::vector<ExportPlanError> errors;
+    ExportPreview preview;
+};
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Scene_USDWriteExportPlan_h

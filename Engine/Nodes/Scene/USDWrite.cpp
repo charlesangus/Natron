@@ -50,6 +50,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/KnobExportPreview.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -1396,6 +1397,18 @@ USDWrite::initializeKnobs()
     page->addKnob(lastFrame);
     _lastFrame = lastFrame;
 
+    KnobPagePtr previewPage = createKnob<KnobPage>(tr("Preview"));
+    KnobExportPreviewPtr preview = createKnob<KnobExportPreview>(tr("Preview"));
+    preview->setName(kUSDWriteParamPreview);
+    preview->setHintToolTip(tr("The prims the export writes, by file and by the nodes that author them, refreshed while "
+                               "this page shows. Greyed prims are only in the layers the export leaves out; File(s) "
+                               "filters the tree to one written file. Why the export would fail heads the tree."));
+    preview->setJobFactory([this]() {
+        return makeExportPreviewJob();
+    });
+    previewPage->addKnob(preview);
+    _preview = preview;
+
     refreshFrameRangeKnobs();
 } // USDWrite::initializeKnobs
 
@@ -1504,6 +1517,10 @@ void
 USDWrite::quitBackgroundWork(bool blocking)
 {
     ++_checkGeneration;
+    KnobExportPreviewPtr preview = _preview.lock();
+    if (preview) {
+        preview->quitPreviews(blocking);
+    }
     if (blocking) {
         _checkFuture.waitForFinished();
     }
@@ -1555,6 +1572,76 @@ USDWrite::getExportSettings(int firstFrame,
     return QString();
 } // USDWrite::getExportSettings
 
+bool
+USDWrite::getPlannedExportSettings(ExportSettings* settings,
+                                   QString* error)
+{
+    KnobOutputFilePtr filename = _filename.lock();
+    if (!filename || filename->getValue().empty()) {
+        return false;
+    }
+    double first = 1.;
+    double last = 1.;
+    getFrameRange(&first, &last);
+    const int firstFrame = (int)std::floor(first);
+    const int lastFrame = std::max(firstFrame, (int)std::floor(last));
+    *error = getExportSettings(firstFrame, lastFrame, ViewIdx(0), settings);
+
+    return true;
+}
+
+KnobExportPreview::Job
+USDWrite::makeExportPreviewJob()
+{
+    std::shared_ptr<ExportPreviewResult> early = std::make_shared<ExportPreviewResult>();
+    NodePtr node = getNode();
+    ExportSettings settings;
+    QString settingsError;
+    if (!node || !node->isActivated()) {
+        early->message = tr("The node is not in the graph.");
+    } else if (!getPlannedExportSettings(&settings, &settingsError)) {
+        early->message = tr("Set File to preview the export.");
+    } else if (!settingsError.isEmpty()) {
+        early->message = settingsError;
+    }
+    if (!early->message.isEmpty()) {
+        return [early](const std::atomic<bool>&) {
+            return ExportPreviewResultPtr(early);
+        };
+    }
+
+    // quitBackgroundWork() waits for the job, so the node outlives it.
+    return [this, settings](const std::atomic<bool>& cancel) {
+        std::shared_ptr<ExportPreviewResult> result = std::make_shared<ExportPreviewResult>();
+        // A quit waiting on a job that had not started runs it on the waiting thread, whose
+        // thread-local state is not the job's to clean.
+        if (cancel.load()) {
+            result->preview.cancelled = true;
+
+            return ExportPreviewResultPtr(result);
+        }
+        {
+            ScenePayload scene;
+            std::string sceneError;
+            if (evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError) != eRenderRoIRetCodeOk) {
+                result->message = sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError);
+            } else if (cancel.load()) {
+                result->preview.cancelled = true;
+            } else {
+                const ExportPlan plan = planExport(scene, settings);
+                for (const ExportPlanFile& file : plan.files) {
+                    result->files.push_back(file.path);
+                }
+                result->errors = plan.errors;
+                result->preview = describeExport(scene, plan, &cancel);
+            }
+        }
+        appPTR->getAppTLS()->cleanupTLSForThread();
+
+        return ExportPreviewResultPtr(result);
+    };
+} // USDWrite::makeExportPreviewJob
+
 void
 USDWrite::scheduleExportCheck()
 {
@@ -1569,6 +1656,10 @@ USDWrite::scheduleExportCheck()
         QTimer::singleShot(kExportCheckDelayMs, this, [this, generation]() {
             if (generation == _checkGeneration.load()) {
                 launchExportCheck();
+                KnobExportPreviewPtr preview = _preview.lock();
+                if (preview) {
+                    preview->notifyStale();
+                }
             }
         }); }, Qt::QueuedConnection);
 }
@@ -1585,20 +1676,14 @@ USDWrite::launchExportCheck()
     if (!node || !node->isActivated()) {
         return;
     }
-    double first = 1.;
-    double last = 1.;
-    getFrameRange(&first, &last);
-    const int firstFrame = (int)std::floor(first);
-    const int lastFrame = std::max(firstFrame, (int)std::floor(last));
-    KnobOutputFilePtr filename = _filename.lock();
+    ExportSettings settings;
+    QString settingsError;
     // A File not set yet is no error until a render asks for one.
-    if (!filename || filename->getValue().empty()) {
+    if (!getPlannedExportSettings(&settings, &settingsError)) {
         applyExportCheck(_checkGeneration.load(), QStringList());
 
         return;
     }
-    ExportSettings settings;
-    const QString settingsError = getExportSettings(firstFrame, lastFrame, ViewIdx(0), &settings);
     if (!settingsError.isEmpty()) {
         applyExportCheck(_checkGeneration.load(), QStringList(settingsError));
 

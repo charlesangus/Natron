@@ -48,6 +48,7 @@
 #include "Gui/KnobGuiChoice.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/KnobGuiColorWheelGrid.h"
+#include "Gui/KnobGuiExportPreview.h"
 #include "Gui/KnobGuiFile.h"
 #include "Gui/KnobGuiGroup.h"
 #include "Gui/KnobGuiLayerCustomData.h"
@@ -122,6 +123,7 @@ KnobGuiFactory::loadBultinKnobs()
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobChannelSelect, KnobGuiChannelSelect>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobShuffleMap, KnobGuiShuffleMap>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobLayerCustomData, KnobGuiLayerCustomData>());
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobExportPreview, KnobGuiExportPreview>());
 }
 
 KnobGui *

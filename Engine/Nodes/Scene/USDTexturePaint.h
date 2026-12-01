@@ -39,6 +39,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -845,6 +846,15 @@ private:
     // Brings every view in step after a change to the scene input or a knob they copy.
     void syncSessionViews();
 
+    NodePtr findThroughView(const RotoLayer* session, int inputNb) const WARN_UNUSED_RETURN;
+
+    void syncThroughView(const RotoLayerPtr& session, int inputNb, const NodePtr& viewNode);
+
+    // Gives every session a paint-through view for each connected Bg input and drops the views
+    // of inputs that are no longer connected or sessions that are gone. Returns whether any view
+    // was created or removed. Main thread.
+    bool reconcileThroughViews();
+
     // The plane strokes paint: the Layer knob's, or the colour plane when it selects none.
     ImageLayerDesc getPaintedPlane(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
@@ -1046,6 +1056,7 @@ private:
     // Views are looked up from render threads while the main thread creates them.
     mutable std::mutex _viewsMutex;
     std::map<const RotoLayer*, SessionView> _views;
+    std::map<std::pair<const RotoLayer*, int>, SessionView> _throughViews;
 
     struct TileBuild {
         U64 key = 0;

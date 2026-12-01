@@ -5036,3 +5036,101 @@ TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
         EXPECT_EQ(0.f, offQuad[c]) << "no mesh, channel " << c;
     }
 }
+
+TEST_F(USDTexturePaintTest, RevealFromBg2PaintsTheInputIntoTheBuffer)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+    KnobColorPtr color = getKnob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+    for (int c = 0; c < 4; ++c) {
+        color->setValue((c == 0 || c == 3) ? 1. : 0., ViewSpec::all(), c);
+    }
+    connectNodes(constant, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    EXPECT_TRUE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+
+    USDTexturePaint::SessionBuffer buffer;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    const BufferPixel revealed = pixelAt(buffer, kBlueU, 0.5);
+    expectColor(revealed, 1.f, 0.f, 0.f, 1.f, "Bg2 revealed over the blue quad");
+    EXPECT_TRUE(revealed.touched);
+    expectColor(pixelAt(buffer, kRedU, 0.5), 1.f, 0.f, 0.f, 1.f, "the base where no stroke lands");
+    EXPECT_FALSE(pixelAt(buffer, kRedU, 0.5).touched);
+}
+
+TEST_F(USDTexturePaintTest, RevealFromAnUnconnectedInputPaintsNothing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    EXPECT_FALSE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+
+    USDTexturePaint::SessionBuffer buffer;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    const BufferPixel pixel = pixelAt(buffer, kBlueU, 0.5);
+    expectColor(pixel, 0.f, 0.f, 1.f, 1.f, "the base under the stroke");
+    EXPECT_FALSE(pixel.touched);
+}
+
+TEST_F(USDTexturePaintTest, RevealThroughCameraLandsTheProjectedPlateInTheTile)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+
+    // A horizontal ramp, so the value of a plate pixel tells where across the plate it lies.
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    const RectD region = readRegion(getApp(), ramp, 1.);
+    ASSERT_FALSE(region.isNull());
+    const double middleY = (region.y1 + region.y2) / 2.;
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);
+    ASSERT_TRUE(point0 && point1 && color0 && color1);
+    point0->setValue(region.x1, ViewSpec::all(), 0);
+    point0->setValue(middleY, ViewSpec::all(), 1);
+    point1->setValue(region.x2, ViewSpec::all(), 0);
+    point1->setValue(middleY, ViewSpec::all(), 1);
+    for (int c = 0; c < 4; ++c) {
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
+        color1->setValue(1., ViewSpec::all(), c);
+    }
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    USDTexturePaint::SessionBuffer buffer;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    // viewCamera() looks at the quad's centre from straight ahead, which the projector sees at its plate's centre.
+    const BufferPixel centre = pixelAt(buffer, 0.5, 0.5);
+    EXPECT_TRUE(centre.touched);
+    EXPECT_NEAR(0.5f, centre.rgba[0], 0.05) << "the plate's centre lands on the quad's centre";
+    EXPECT_NEAR(1.f, centre.rgba[3], 1e-3);
+}

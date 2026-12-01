@@ -95,6 +95,7 @@
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Scene/USDTexturePaintCache.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
+#include "Engine/Nodes/Scene/USDTexturePaintThroughView.h"
 #include "Engine/Nodes/Scene/USDTexturePaintUndo.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -885,6 +886,7 @@ USDTexturePaint::onEffectCreated(bool /*mayCreateFileDialog*/,
         (void)ensureSessionView(session, &made);
         created = created || made;
     }
+    created = reconcileThroughViews() || created;
     if (created) {
         RotoContextPtr context = getNode()->getRotoContext();
         if (context) {
@@ -4894,10 +4896,129 @@ USDTexturePaint::getPaintTreeSourceFor(const RotoDrawableItem& item) const
 
 NodePtr
 USDTexturePaint::getPaintTreeRevealSource(const RotoDrawableItem& item,
-                                          int /*inputNb*/) const
+                                          int inputNb) const
 {
-    return getPaintTreeSourceFor(item);
+    if (inputNb == 0) {
+        return getPaintTreeSourceFor(item);
+    }
+    const RotoLayerPtr session = getSessionOf(item);
+
+    return session ? findThroughView(session.get(), inputNb) : NodePtr();
 }
+
+NodePtr
+USDTexturePaint::findThroughView(const RotoLayer* session,
+                                 int inputNb) const
+{
+    std::lock_guard<std::mutex> lock(_viewsMutex);
+    std::map<std::pair<const RotoLayer*, int>, SessionView>::const_iterator found = _throughViews.find(std::make_pair(session, inputNb));
+
+    return ((found != _throughViews.end()) && !found->second.session.expired()) ? found->second.node : NodePtr();
+}
+
+void
+USDTexturePaint::syncThroughView(const RotoLayerPtr& session,
+                                 int inputNb,
+                                 const NodePtr& viewNode)
+{
+    USDTexturePaintThroughView* view = viewNode ? dynamic_cast<USDTexturePaintThroughView*>(viewNode->getEffectInstance().get()) : 0;
+    SceneRaster::ExplicitCamera camera;
+
+    if (!view || !getSessionCamera(session, &camera)) {
+        return;
+    }
+    const PaintThrough::Knobs through = getPaintThroughKnobs(inputNb);
+    view->beginChanges();
+    view->setCamera(camera);
+    view->setPrimPattern(_primPattern.getExpression());
+    view->setMode(through.getMode());
+    view->setCameraPath(through.camera.getPath());
+    view->setFitMode(through.getFitMode());
+    view->endChanges();
+
+    const NodePtr scene = getNode()->getInput(0);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputScene) != scene) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputScene);
+        if (scene) {
+            viewNode->connectInputBase(scene, kUSDTexturePaintThroughViewInputScene);
+        }
+    }
+    const NodePtr image = getNode()->getInput(inputNb);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputImage) != image) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputImage);
+        if (image) {
+            viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
+        }
+    }
+}
+
+bool
+USDTexturePaint::reconcileThroughViews()
+{
+    AppInstancePtr app = getApp();
+    if (!app) {
+        return false;
+    }
+    bool changed = false;
+    std::vector<NodePtr> doomed;
+    std::vector<std::tuple<RotoLayerPtr, int, NodePtr>> live;
+    const std::vector<RotoLayerPtr> sessions = getSessions();
+
+    {
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        for (std::map<std::pair<const RotoLayer*, int>, SessionView>::iterator it = _throughViews.begin(); it != _throughViews.end();) {
+            if (it->second.session.expired() || !getNode()->getInput(it->first.second)) {
+                doomed.push_back(it->second.node);
+                _throughViews.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (const NodePtr& node : doomed) {
+        node->destroyNode(false, false);
+        changed = true;
+    }
+    for (const RotoLayerPtr& session : sessions) {
+        if (!sessionKnob<KnobBool>(session, kUSDTexturePaintSessionParamFrozen)) {
+            continue;
+        }
+        for (int i = 0; i < kPaintThroughInputCount; ++i) {
+            const int inputNb = kFirstPaintThroughInput + i;
+            if (!getNode()->getInput(inputNb)) {
+                continue;
+            }
+            NodePtr viewNode = findThroughView(session.get(), inputNb);
+            if (!viewNode) {
+                CreateNodeArgs args(PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW, NodeCollectionPtr());
+                args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+                args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+                args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
+                args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
+                                              getNode()->getScriptName_mt_safe() + "_" + session->getScriptName() + "_Bg" + std::to_string(inputNb + 1) + "View");
+                args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+                viewNode = app->createNode(args);
+                if (!viewNode) {
+                    continue;
+                }
+                SessionView entry;
+                entry.session = session;
+                entry.node = viewNode;
+                {
+                    std::lock_guard<std::mutex> lock(_viewsMutex);
+                    _throughViews[std::make_pair(session.get(), inputNb)] = entry;
+                }
+                changed = true;
+            }
+            live.push_back(std::make_tuple(session, inputNb, viewNode));
+        }
+    }
+    for (const std::tuple<RotoLayerPtr, int, NodePtr>& view : live) {
+        syncThroughView(std::get<0>(view), std::get<1>(view), std::get<2>(view));
+    }
+
+    return changed;
+} // USDTexturePaint::reconcileThroughViews
 
 void
 USDTexturePaint::syncSessionView(const RotoLayerPtr& session,
@@ -4980,6 +5101,7 @@ USDTexturePaint::getSessionView(const RotoLayerPtr& session)
     NodePtr viewNode = ensureSessionView(session, &created);
 
     if (created) {
+        (void)reconcileThroughViews();
         RotoContextPtr context = getNode()->getRotoContext();
         if (context) {
             context->refreshRotoPaintTree();
@@ -5004,6 +5126,20 @@ USDTexturePaint::syncSessionViews()
     }
     for (const std::pair<RotoLayerPtr, NodePtr>& view : views) {
         syncSessionView(view.first, view.second);
+    }
+
+    std::vector<std::tuple<RotoLayerPtr, int, NodePtr>> throughViews;
+    {
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        for (std::map<std::pair<const RotoLayer*, int>, SessionView>::const_iterator it = _throughViews.begin(); it != _throughViews.end(); ++it) {
+            RotoLayerPtr session = it->second.session.lock();
+            if (session) {
+                throughViews.push_back(std::make_tuple(session, it->first.second, it->second.node));
+            }
+        }
+    }
+    for (const std::tuple<RotoLayerPtr, int, NodePtr>& view : throughViews) {
+        syncThroughView(std::get<0>(view), std::get<1>(view), std::get<2>(view));
     }
 }
 
@@ -5046,6 +5182,12 @@ USDTexturePaint::setUndoCommandSinkForTesting(const std::function<void(const Und
 void
 USDTexturePaint::onInputChanged(int inputNo)
 {
+    if (reconcileThroughViews()) {
+        RotoContextPtr context = getNode()->getRotoContext();
+        if (context) {
+            context->refreshRotoPaintTree();
+        }
+    }
     syncSessionViews();
     NativeEffectBase::onInputChanged(inputNo);
     scheduleCameraMenuRefresh();
@@ -5145,6 +5287,13 @@ USDTexturePaint::knobChanged(KnobI* k,
               })
               != std::end(viewKnobs))) {
         syncSessionViews();
+    }
+    for (int i = 0; k && (i < kPaintThroughInputCount); ++i) {
+        const PaintThrough::Knobs& through = _paintThrough[i];
+        if ((k == through.mode.lock().get()) || (k == through.camera.path.lock().get()) || (k == through.fitMode.lock().get())) {
+            syncSessionViews();
+            break;
+        }
     }
     for (int i = 0; i < kPaintThroughInputCount; ++i) {
         bool menuStale = false;

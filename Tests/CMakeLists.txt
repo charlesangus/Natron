@@ -73,6 +73,7 @@ set(Tests_SOURCES
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
     GeoBVH_Test.cpp
+    GeoBend_Test.cpp
     GeoBezier_Test.cpp
     GeoBench_Test.cpp
     GeoBoolean_Test.cpp

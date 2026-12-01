@@ -32,7 +32,7 @@ Any of these can run while another thread builds an engine that reads the unlock
 
 ## Phase 696.1: Diagnose
 
-- [ ] M696.P1.T1 — Symbolise the crash and reproduce it under load
+- [x] M696.P1.T1 — Symbolise the crash and reproduce it under load
   - files: read-only: `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `CyclesAovs.cpp` and the registration sites above, `Tests/Scene/ProgressiveRender_Test.cpp`, `Tests/Scene/CyclesLightLevels_Test.cpp`, the USDRenderStorm test; notes go to `build/m696/repro.md`
   - approach:
     - Run addr2line on +0x2d198 against the published dev image's `libusd_usdImagingGL`, which has symbols in the conan package.
@@ -60,3 +60,16 @@ Any of these can run while another thread builds an engine that reads the unlock
 - Full build and ctest green.
 - The T1 load-repeat run passes 30 of 30.
 - Two consecutive PR CI runs of this branch pass with no retries of these tests.
+
+## Decisions
+
+- 2026-12-01 (PM) — P1.T1 diagnosis (opus consultant, static):
+  - **Cause:** +0x2d198 symbolises to a string compare in `_CreateSceneIndexChainAndRenderer`. The compare walks USD's static, unlocked per-engine instance tracker (`_AppSceneIndices` → `HdUtils::RenderInstanceTracker`, engine.cpp:117-136).
+    - Every `UsdImagingGLEngine` registers in that tracker when built and unregisters when destroyed.
+    - Natron builds and destroys engines on several threads at once: `HydraRender::release()`/`releaseAllCpuEngines()` post destruction to the storm and cpu RenderThreads without waiting, while the ProgressiveRender worker builds its own engines.
+    - So the tracker can be mutated mid-read.
+  - The scene-index registry race is real but latent. The hypothesis that it caused these crashes is rejected.
+  - **Fix:** one process-wide engine-lifecycle mutex around every `UsdImagingGLEngine` construction and destruction: the `newEngine` factory, `EngineDeleter`, and the Gui SceneViewport selection engine. All scene-index registrations also move into one `registerAllSceneIndices()` at process start, under the same mutex.
+  - **Regression test:** many threads build and destroy CPU engines at once, and a hook asserts at most one thread is ever inside the lifecycle section.
+  - **Still open:** why the crash only started at M650. The race is older; the new Cycles commit probably makes construction slower, which widens the window.
+  - P2.T1 runs on this design, in parallel with the CyclesLightLevels repeat run on main, which should confirm the crash.

@@ -1483,12 +1483,13 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.name = UsdGeomTokens->normals;
                 plan.typeName = n->Normal3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoNormal);
-            } else if (name == "v" && cls == eGeoAttribClassPoint && f32 && a.tupleSize() == 3) {
+            } else if (name == "v" && cls == eGeoAttribClassPoint && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 3) {
                 // Point-based velocities, which motion blur reads, carry no interpolation.
                 plan.name = UsdGeomTokens->velocities;
                 plan.typeName = n->Vector3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoVector);
                 plan.interpolation = TfToken();
+                plan.toFloat32 = !f32;
             } else if (name == "uv" && f32 && (a.tupleSize() == 2 || a.tupleSize() == 3)) {
                 plan.name = TfToken("primvars:st");
                 plan.typeName = n->TexCoord2fArray;
@@ -2177,7 +2178,18 @@ GeoUsdConvert::buildValues(const Partition& p,
         std::vector<std::uint64_t> flat = gatherComponents(*a, elems);
         const std::size_t tuple = std::size_t(a->tupleSize());
         if (plan.toFloat32) {
+            if (worldSpace && tuple == 3 && isDirection(plan.type->typeInfo)) {
+                carryDirections(flat.data(), a->storage(), elems.size(), directionMatrix(toPrim, plan.type->typeInfo), plan.type->typeInfo);
+            }
             const double* src = reinterpret_cast<const double*>(flat.data());
+            if (tuple == 3) {
+                VtVec3fArray narrowed(elems.size());
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    narrowed[i] = GfVec3f(float(src[i * 3]), float(src[i * 3 + 1]), float(src[i * 3 + 2]));
+                }
+                values[path] = VtValue(narrowed);
+                continue;
+            }
             VtFloatArray narrowed(elems.size());
             for (std::size_t i = 0; i < elems.size(); ++i) {
                 narrowed[i] = float(src[i]);

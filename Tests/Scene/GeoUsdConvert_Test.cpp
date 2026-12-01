@@ -714,3 +714,32 @@ TEST(GeoUsdConvert, PointVBecomesVelocitiesAndReadsBack)
     }
     EXPECT_EQ(xs, (std::multiset<float> { 0.f, 1.f, 2.f, 3.f, 4.f, 5.f, 6.f }));
 }
+
+TEST(GeoUsdConvert, Float64PointVBecomesFloat32Velocities)
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0.);
+    GeoAttributeDesc desc;
+    desc.name = "v";
+    desc.storage = eGeoStorageFloat64;
+    desc.tupleSize = 3;
+    desc.typeInfo = eGeoTypeInfoVector;
+    GeoAttribute& v = b.addAttribute(eGeoAttribClassPoint, desc);
+    for (GeoOffset p = 0; p < 4; ++p) {
+        const double value[3] = { double(p), 24.5, -1. };
+        v.setTuple<double>((std::size_t)p, std::span<const double>(value, 3));
+    }
+    const GeoDetailConstPtr detail = std::make_shared<const GeoDetail>(b.finish());
+
+    const UsdStageRefPtr stage = UsdStage::Open(authored(GeoUsdConvert(detail, GeoUsdConvertOptions())));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdGeomPointBased pointBased(stage->GetPrimAtPath(SdfPath("/geo/mesh_0")));
+    ASSERT_TRUE(static_cast<bool>(pointBased));
+    VtVec3fArray velocities;
+    EXPECT_TRUE(pointBased.GetVelocitiesAttr().Get(&velocities));
+    ASSERT_EQ(velocities.size(), std::size_t(4));
+    EXPECT_EQ(velocities[3][0], 3.f);
+    EXPECT_EQ(velocities[3][1], 24.5f);
+    EXPECT_EQ(velocities[3][2], -1.f);
+    EXPECT_FALSE(pointBased.GetPrim().HasProperty(TfToken("primvars:v")));
+}

@@ -10,7 +10,7 @@ GeoTimeShift outputs its input geometry as it is at another frame. Use it to fre
 
 - **By Frame** reads the input at **Frame**. Animate Frame to retime the input freely.
 - **By Offset** reads the input at the current frame plus **Offset**. An offset of -1 outputs the input of the previous frame. This is the default, and with an offset of 0 the node passes its input through.
-- **By Time** reads the input at **Time**, in seconds, converted to a frame with the project frame rate.
+- **By Time** reads the input at **Time**, in seconds, converted to a frame with the project frame rate. Changing the project frame rate recomputes the node.
 
 **Integer Frame** rounds the frame of By Frame and By Offset to the nearest whole frame, so the input is never read between frames. By Time always allows fractional frames.
 

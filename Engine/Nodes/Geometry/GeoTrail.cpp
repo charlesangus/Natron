@@ -34,6 +34,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <span>
 #include <string>
@@ -253,6 +254,47 @@ sampleOf(const GeoDetailConstPtr& detail,
     return s;
 }
 
+} // anonymous namespace
+
+struct GeoTrailFrameEntry {
+    GeoDetailConstPtr source;
+    std::mutex mutex;
+    std::shared_ptr<const FrameSample> sample;
+    bool sampleHasNormals = false;
+    GeoDetailConstPtr stripped;
+};
+
+namespace {
+std::shared_ptr<const FrameSample>
+entrySample(GeoTrailFrameEntry& entry,
+            bool wantNormals)
+{
+    std::lock_guard<std::mutex> lock(entry.mutex);
+    if (!entry.sample || (wantNormals && !entry.sampleHasNormals)) {
+        entry.sample = std::make_shared<const FrameSample>(sampleOf(entry.source, wantNormals));
+        entry.sampleHasNormals = wantNormals;
+    }
+
+    return entry.sample;
+}
+
+GeoDetailConstPtr
+entryWithoutPrimitives(GeoTrailFrameEntry& entry)
+{
+    std::lock_guard<std::mutex> lock(entry.mutex);
+    if (!entry.stripped) {
+        GeoDetailBuilder b(*entry.source);
+        std::vector<GeoOffset> prims;
+        for (std::size_t off : geoLiveOffsets(b.detail().primitiveMap())) {
+            prims.push_back((GeoOffset)off);
+        }
+        b.deletePrimitives(prims, false);
+        entry.stripped = std::make_shared<const GeoDetail>(b.finish());
+    }
+
+    return entry.stripped;
+}
+
 GeoAttribute&
 replaceAttribute(GeoDetailBuilder& b,
                  const GeoAttributeDesc& desc)
@@ -352,7 +394,7 @@ bool
 computeVelocity(const GeoTrailParams& p,
                 double time,
                 double fps,
-                const std::function<GeoDetailConstPtr(double)>& at,
+                const std::function<std::shared_ptr<const FrameSample>(double, bool)>& sampleAt,
                 GeoDetailConstPtr* output,
                 std::vector<std::string>* warnings,
                 std::string* error)
@@ -368,9 +410,12 @@ computeVelocity(const GeoTrailParams& p,
         return false;
     }
     const VelocityFrames frames = velocityFrames(p, time);
-    const FrameSample current = sampleOf(at(time), p.computeAngularVelocity);
-    const FrameSample prev = frames.prev == time ? current : sampleOf(at(frames.prev), p.computeAngularVelocity);
-    const FrameSample next = frames.next == time ? current : sampleOf(at(frames.next), p.computeAngularVelocity);
+    const std::shared_ptr<const FrameSample> currentHolder = sampleAt(time, p.computeAngularVelocity);
+    const std::shared_ptr<const FrameSample> prevHolder = frames.prev == time ? currentHolder : sampleAt(frames.prev, p.computeAngularVelocity);
+    const std::shared_ptr<const FrameSample> nextHolder = frames.next == time ? currentHolder : sampleAt(frames.next, p.computeAngularVelocity);
+    const FrameSample& current = *currentHolder;
+    const FrameSample& prev = *prevHolder;
+    const FrameSample& next = *nextHolder;
 
     const PointMatcher matcher(*current.detail, p);
     const std::vector<std::ptrdiff_t> prevMatch = frames.prev == time ? matcher.identity() : matcher.match(*prev.detail);
@@ -441,88 +486,156 @@ computeVelocity(const GeoTrailParams& p,
 } // computeVelocity
 
 bool
+isMeshConnectivity(GeoTrailConnectivityEnum c)
+{
+    return c == eGeoTrailConnectivityQuads || c == eGeoTrailConnectivityTriangles;
+}
+
+bool
 buildTrail(const GeoTrailParams& p,
            double time,
            const std::function<GeoDetailConstPtr(double)>& at,
+           const std::function<GeoDetailConstPtr(double)>& withoutPrimitives,
            GeoDetailConstPtr* output,
            std::vector<std::string>* warnings)
 {
-    const bool connect = p.resultType == eGeoTrailResultConnectAsPolylines;
+    const bool connect = p.resultType == eGeoTrailResultConnectAsPolylines || p.resultType == eGeoTrailResultConnectAsMesh;
     const std::vector<double> frames = copyFrames(p, time);
     const GeoDetailConstPtr current = at(time);
+
+    std::vector<GeoDetailConstPtr> copies;
+    copies.reserve(frames.size());
+    for (double f : frames) {
+        copies.push_back(connect ? withoutPrimitives(f) : at(f));
+    }
+    std::vector<std::size_t> liveCounts;
+    for (const GeoDetailConstPtr& copy : copies) {
+        liveCounts.push_back(geoLiveOffsets(copy->pointMap()).size());
+    }
+
+    GeoDetail merged = GeoMerge::merge(copies, warnings);
+    const std::vector<std::size_t> mergedLive = geoLiveOffsets(merged.pointMap());
+    GeoDetailBuilder b(std::move(merged));
 
     GeoAttributeDesc frameDesc;
     frameDesc.name = kGeoTrailFrameAttr;
     frameDesc.storage = eGeoStorageInt32;
-
-    std::vector<GeoDetailConstPtr> copies;
-    copies.reserve(frames.size());
-    std::vector<std::size_t> liveCounts;
+    GeoAttribute* frameAttr = &replaceAttribute(b, frameDesc);
+    std::vector<std::size_t> starts(frames.size(), 0);
     for (std::size_t k = 0; k < frames.size(); ++k) {
-        GeoDetailBuilder b(*at(frames[k]));
-        if (connect) {
-            std::vector<GeoOffset> prims;
-            for (std::size_t off : geoLiveOffsets(b.detail().primitiveMap())) {
-                prims.push_back((GeoOffset)off);
-            }
-            b.deletePrimitives(prims, false);
+        starts[k] = k == 0 ? 0 : starts[k - 1] + liveCounts[k - 1];
+        for (std::size_t j = 0; j < liveCounts[k]; ++j) {
+            frameAttr->set<std::int32_t>(mergedLive[starts[k] + j], (std::int32_t)k);
         }
-        GeoAttribute* frameAttr = &replaceAttribute(b, frameDesc);
-        const std::vector<std::size_t> live = geoLiveOffsets(b.detail().pointMap());
-        for (std::size_t off : live) {
-            frameAttr->set<std::int32_t>(off, (std::int32_t)k);
-        }
-        liveCounts.push_back(live.size());
-        copies.push_back(std::make_shared<const GeoDetail>(b.finish()));
     }
-
-    GeoDetail merged = GeoMerge::merge(copies, warnings);
     if (!connect) {
-        *output = std::make_shared<const GeoDetail>(std::move(merged));
+        *output = std::make_shared<const GeoDetail>(b.finish());
 
         return true;
     }
 
     const PointMatcher matcher(*current, p);
     std::vector<std::vector<std::ptrdiff_t>> matches(frames.size());
-    std::vector<std::size_t> starts(frames.size(), 0);
     bool countChanges = false;
     for (std::size_t k = 0; k < frames.size(); ++k) {
         matches[k] = k == 0 ? matcher.identity() : matcher.match(*at(frames[k]));
-        starts[k] = k == 0 ? 0 : starts[k - 1] + liveCounts[k - 1];
         countChanges = countChanges || liveCounts[k] != liveCounts[0];
     }
 
-    const std::vector<std::size_t> mergedLive = geoLiveOffsets(merged.pointMap());
-    GeoDetailBuilder b(std::move(merged));
+    const std::size_t rows = frames.size();
+    const std::size_t columns = matcher.count();
+    constexpr std::size_t kNone = (std::size_t)-1;
+    // Index into the merged live points of the grid cell: row 0 is the oldest frame.
+    const auto cell = [&](std::size_t r, std::size_t i) {
+        const std::size_t k = rows - 1 - r;
+        const std::ptrdiff_t j = matches[k][i];
+
+        return j < 0 ? kNone : starts[k] + (std::size_t)j;
+    };
+
     std::vector<char> used(mergedLive.size(), 0);
     std::size_t unmatched = 0;
     std::vector<GeoOffset> line;
-    std::vector<std::size_t> lineIndices;
-    for (std::size_t i = 0; i < matcher.count(); ++i) {
+    const auto emit = [&](GeoPrimitiveTypeEnum type, std::initializer_list<std::size_t> indices) {
         line.clear();
-        lineIndices.clear();
-        bool missing = false;
-        for (std::size_t k = frames.size(); k-- > 0;) {
-            const std::ptrdiff_t j = matches[k][i];
-            if (j < 0) {
-                missing = true;
-                continue;
-            }
-            const std::size_t index = starts[k] + (std::size_t)j;
+        for (std::size_t index : indices) {
             line.push_back((GeoOffset)mergedLive[index]);
-            lineIndices.push_back(index);
+            used[index] = 1;
         }
-        if (missing) {
-            ++unmatched;
+        b.appendPrimitive(type, line);
+    };
+    const auto flushLine = [&](const std::vector<std::size_t>& indices, bool close) {
+        if (indices.size() < 2) {
+            return;
         }
-        if (line.size() >= 2) {
-            b.appendPrimitive(eGeoPrimitivePolyline, line);
-            for (std::size_t index : lineIndices) {
-                used[index] = 1;
+        line.clear();
+        for (std::size_t index : indices) {
+            line.push_back((GeoOffset)mergedLive[index]);
+            used[index] = 1;
+        }
+        if (close && indices.size() >= 3) {
+            line.push_back(line.front());
+        }
+        b.appendPrimitive(eGeoPrimitivePolyline, line);
+    };
+
+    for (std::size_t i = 0; i < columns; ++i) {
+        for (std::size_t r = 0; r < rows; ++r) {
+            if (cell(r, i) == kNone) {
+                ++unmatched;
+                break;
             }
         }
     }
+
+    const bool meshMode = p.resultType == eGeoTrailResultConnectAsMesh;
+    const GeoTrailConnectivityEnum connectivity = meshMode ? p.connectivity : eGeoTrailConnectivityColumns;
+    std::vector<std::size_t> indices;
+    if (connectivity == eGeoTrailConnectivityColumns || connectivity == eGeoTrailConnectivityRowsAndColumns) {
+        for (std::size_t i = 0; i < columns; ++i) {
+            indices.clear();
+            for (std::size_t r = 0; r < rows; ++r) {
+                if (cell(r, i) != kNone) {
+                    indices.push_back(cell(r, i));
+                }
+            }
+            flushLine(indices, false);
+        }
+    }
+    if (connectivity == eGeoTrailConnectivityRows || connectivity == eGeoTrailConnectivityRowsAndColumns) {
+        for (std::size_t r = 0; r < rows; ++r) {
+            indices.clear();
+            for (std::size_t i = 0; i < columns; ++i) {
+                if (cell(r, i) != kNone) {
+                    indices.push_back(cell(r, i));
+                }
+            }
+            flushLine(indices, p.closeRows);
+        }
+    }
+    if (isMeshConnectivity(connectivity)) {
+        const bool wrap = p.closeRows && columns >= 3;
+        const std::size_t cellsPerRow = wrap ? columns : (columns > 0 ? columns - 1 : 0);
+        for (std::size_t r = 0; r + 1 < rows; ++r) {
+            for (std::size_t i = 0; i < cellsPerRow; ++i) {
+                const std::size_t i2 = (i + 1) % columns;
+                const std::size_t a = cell(r, i);
+                const std::size_t bb = cell(r, i2);
+                const std::size_t c = cell(r + 1, i2);
+                const std::size_t d = cell(r + 1, i);
+                if (a == kNone || bb == kNone || c == kNone || d == kNone) {
+                    continue;
+                }
+                if (connectivity == eGeoTrailConnectivityQuads) {
+                    emit(eGeoPrimitivePolygon, { a, bb, c, d });
+                } else {
+                    emit(eGeoPrimitivePolygon, { a, bb, c });
+                    emit(eGeoPrimitivePolygon, { a, c, d });
+                }
+            }
+        }
+    }
+
     std::vector<GeoOffset> unused;
     for (std::size_t index = 0; index < mergedLive.size(); ++index) {
         if (!used[index]) {
@@ -533,7 +646,7 @@ buildTrail(const GeoTrailParams& p,
         b.deletePoints(unused);
     }
 
-    const std::string warning = unmatchedWarning(matcher, p.attributeToMatch.empty() ? std::string("id") : p.attributeToMatch, unmatched, countChanges, "leave gaps in their polylines");
+    const std::string warning = unmatchedWarning(matcher, p.attributeToMatch.empty() ? std::string("id") : p.attributeToMatch, unmatched, countChanges, "leave gaps in their lines and cells");
     if (!warning.empty()) {
         warnings->push_back(warning);
     }
@@ -550,8 +663,28 @@ resultTypeOptions()
                                    QObject::tr("The current geometry merged with copies of the geometry at earlier frames.").toStdString()));
     options.push_back(ChoiceOption("connectAsPolylines", QObject::tr("Connect as Polylines").toStdString(),
                                    QObject::tr("One polyline per point through its positions at the trail frames.").toStdString()));
+    options.push_back(ChoiceOption("connectAsMesh", QObject::tr("Connect as Mesh").toStdString(),
+                                   QObject::tr("The trail points joined across points and frames as a mesh, as set by Connectivity.").toStdString()));
     options.push_back(ChoiceOption("computeVelocity", QObject::tr("Compute Velocity").toStdString(),
                                    QObject::tr("The current geometry with a velocity point attribute from the neighbouring frames.").toStdString()));
+
+    return options;
+}
+
+std::vector<ChoiceOption>
+connectivityOptions()
+{
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("rows", QObject::tr("Rows").toStdString(),
+                                   QObject::tr("One polyline per frame through all the points.").toStdString()));
+    options.push_back(ChoiceOption("columns", QObject::tr("Columns").toStdString(),
+                                   QObject::tr("One polyline per point through the frames.").toStdString()));
+    options.push_back(ChoiceOption("rowsAndColumns", QObject::tr("Rows and Columns").toStdString(),
+                                   QObject::tr("Both the row and the column polylines.").toStdString()));
+    options.push_back(ChoiceOption("quads", QObject::tr("Quads").toStdString(),
+                                   QObject::tr("One quadrilateral between every two neighbouring points and frames.").toStdString()));
+    options.push_back(ChoiceOption("triangles", QObject::tr("Triangles").toStdString(),
+                                   QObject::tr("Two triangles between every two neighbouring points and frames.").toStdString()));
 
     return options;
 }
@@ -570,6 +703,72 @@ approximationOptions()
     return options;
 }
 } // anonymous namespace
+
+void
+GeoTrailFrameStore::setCapacity(std::size_t frames)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _capacity = frames;
+    while (_entries.size() > _capacity) {
+        _entries.erase(_entries.begin());
+    }
+}
+
+std::size_t
+GeoTrailFrameStore::capacity() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _capacity;
+}
+
+void
+GeoTrailFrameStore::clear()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _entries.clear();
+}
+
+std::size_t
+GeoTrailFrameStore::size() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _entries.size();
+}
+
+std::shared_ptr<GeoTrailFrameEntry>
+GeoTrailFrameStore::acquire(double frame,
+                            const GeoDetailConstPtr& source)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const auto it = _entries.find(frame);
+    if (it != _entries.end() && it->second->source == source) {
+        return it->second;
+    }
+    std::shared_ptr<GeoTrailFrameEntry> entry = std::make_shared<GeoTrailFrameEntry>();
+    entry->source = source;
+    if (_capacity > 0) {
+        _entries[frame] = entry;
+    }
+
+    return entry;
+}
+
+void
+GeoTrailFrameStore::trim(double time)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    while (_entries.size() > _capacity) {
+        auto farthest = _entries.begin();
+        for (auto it = _entries.begin(); it != _entries.end(); ++it) {
+            if (std::abs(it->first - time) > std::abs(farthest->first - time)) {
+                farthest = it;
+            }
+        }
+        _entries.erase(farthest);
+    }
+}
 
 std::vector<double>
 geoTrailFrames(const GeoTrailParams& params,
@@ -597,7 +796,8 @@ geoTrail(const GeoTrailParams& params,
          const GeoTrailInputs& inputs,
          GeoDetailConstPtr* output,
          std::vector<std::string>* warnings,
-         std::string* errorMessage)
+         std::string* errorMessage,
+         GeoTrailFrameStore* store)
 {
     std::string error;
     std::vector<std::string> localWarnings;
@@ -615,13 +815,19 @@ geoTrail(const GeoTrailParams& params,
                 return false;
             }
         }
+        GeoTrailFrameStore scratch;
+        GeoTrailFrameStore& frameStore = store ? *store : scratch;
+        const auto entryAt = [&](double f) { return frameStore.acquire(f, inputs.at(f)); };
         const std::function<GeoDetailConstPtr(double)> at = [&inputs](double f) { return inputs.at(f); };
+        const std::function<GeoDetailConstPtr(double)> withoutPrimitives = [&](double f) { return entryWithoutPrimitives(*entryAt(f)); };
+        const std::function<std::shared_ptr<const FrameSample>(double, bool)> sampleAt = [&](double f, bool normals) { return entrySample(*entryAt(f), normals); };
         bool ok;
         if (params.resultType == eGeoTrailResultComputeVelocity) {
-            ok = computeVelocity(params, time, fps, at, output, w, &error);
+            ok = computeVelocity(params, time, fps, sampleAt, output, w, &error);
         } else {
-            ok = buildTrail(params, time, at, output, w);
+            ok = buildTrail(params, time, at, withoutPrimitives, output, w);
         }
+        frameStore.trim(time);
         if (!ok && errorMessage) {
             *errorMessage = error;
         }
@@ -659,17 +865,33 @@ GeoTrail::initializeKnobs()
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     _resultType = geoOpsAddChoiceKnob(this, page, tr("Result Type"), kGeoTrailParamResultType,
-                                      tr("Keep copies of earlier frames, connect each point's earlier positions into a polyline, or compute "
-                                         "velocities."),
+                                      tr("Keep copies of earlier frames, connect each point's earlier positions into a polyline or a "
+                                         "mesh, or compute velocities."),
                                       resultTypeOptions(), (int)eGeoTrailResultPreserveOriginal);
     _trailLength = geoOpsAddIntKnob(this, page, tr("Trail Length"), kGeoTrailParamTrailLength,
                                     tr("How many copies of earlier frames follow the current frame's geometry."), 10, 0, INT_MAX, 100);
     _trailIncrement = geoOpsAddIntKnob(this, page, tr("Trail Increment"), kGeoTrailParamTrailIncrement,
                                        tr("Frames between successive copies."), 1, 1, INT_MAX, 10);
+    _cacheSize = geoOpsAddIntKnob(this, page, tr("Cache Size"), kGeoTrailParamCacheSize,
+                                  tr("How many input frames the node keeps the prepared points and geometry of between renders, so "
+                                     "stepping through frames only prepares the new ones. The frames farthest from the current one "
+                                     "are dropped first; 0 keeps none."),
+                                  100, 0, INT_MAX, 1000);
+    KnobButtonPtr resetCache = createKnob<KnobButton>(tr("Reset Cache").toStdString());
+    resetCache->setName(kGeoTrailParamResetCache);
+    resetCache->setHintToolTip(tr("Drops every frame the node keeps between renders.").toStdString());
+    page->addKnob(resetCache);
+    _resetCache = resetCache;
     _evaluateWithinFrameRange = geoOpsAddBoolKnob(this, page, tr("Evaluate Within Frame Range"), kGeoTrailParamEvaluateWithinFrameRange,
                                                   tr("Never read the input outside the project frame range: frames before its start or after "
                                                      "its end read the start or the end instead."),
                                                   false);
+    _connectivity = geoOpsAddChoiceKnob(this, page, tr("Connectivity"), kGeoTrailParamConnectivity,
+                                        tr("How Connect as Mesh joins the points: polylines along the rows (one frame's points) or the "
+                                           "columns (one point's frames), or quads or triangles between them."),
+                                        connectivityOptions(), (int)eGeoTrailConnectivityQuads);
+    _closeRows = geoOpsAddBoolKnob(this, page, tr("Close Rows"), kGeoTrailParamCloseRows,
+                                   tr("Also join each row's last point to its first, in rows of at least three points."), false);
     _velocityScale = geoOpsAddDoubleKnob(this, page, tr("Velocity Scale"), kGeoTrailParamVelocityScale,
                                          tr("Multiplies the velocity. The change over a frame is already scaled by the project frame "
                                             "rate, so velocities are in units per second."),
@@ -709,6 +931,9 @@ GeoTrail::updateEnabled()
         return;
     }
     const bool velocity = result->getValue() == (int)eGeoTrailResultComputeVelocity;
+    const bool mesh = result->getValue() == (int)eGeoTrailResultConnectAsMesh;
+    const KnobChoicePtr connectivity = _connectivity.lock();
+    const int connectivityValue = connectivity ? connectivity->getValue() : (int)eGeoTrailConnectivityQuads;
     const KnobBoolPtr acceleration = _computeAcceleration.lock();
     const KnobBoolPtr match = _matchByAttribute.lock();
     const auto enable = [](const KnobIPtr& knob, bool enabled) {
@@ -718,6 +943,9 @@ GeoTrail::updateEnabled()
     };
     enable(_trailLength.lock(), !velocity);
     enable(_trailIncrement.lock(), !velocity);
+    enable(_cacheSize.lock(), true);
+    enable(_connectivity.lock(), mesh);
+    enable(_closeRows.lock(), mesh && connectivityValue != (int)eGeoTrailConnectivityColumns);
     enable(_velocityScale.lock(), velocity);
     enable(_velocityApproximation.lock(), velocity);
     enable(_velocityAttribute.lock(), velocity);
@@ -743,7 +971,14 @@ GeoTrail::knobChanged(KnobI* k,
     const KnobChoicePtr result = _resultType.lock();
     const KnobBoolPtr acceleration = _computeAcceleration.lock();
     const KnobBoolPtr match = _matchByAttribute.lock();
-    if ((result && k == result.get()) || (acceleration && k == acceleration.get()) || (match && k == match.get())) {
+    const KnobButtonPtr reset = _resetCache.lock();
+    const KnobChoicePtr connectivity = _connectivity.lock();
+    if (reset && k == reset.get()) {
+        _frameStore.clear();
+
+        return true;
+    }
+    if ((result && k == result.get()) || (connectivity && k == connectivity.get()) || (acceleration && k == acceleration.get()) || (match && k == match.get())) {
         updateEnabled();
 
         return true;
@@ -768,6 +1003,9 @@ GeoTrail::readParams(double time,
     GeoTrailParams p;
     p.resultType = (GeoTrailResultEnum)std::clamp(valueAt<KnobChoice, int>(_resultType, (int)p.resultType, time, view),
                                                   (int)eGeoTrailResultPreserveOriginal, (int)eGeoTrailResultComputeVelocity);
+    p.connectivity = (GeoTrailConnectivityEnum)std::clamp(valueAt<KnobChoice, int>(_connectivity, (int)p.connectivity, time, view),
+                                                          (int)eGeoTrailConnectivityRows, (int)eGeoTrailConnectivityTriangles);
+    p.closeRows = valueAt<KnobBool, bool>(_closeRows, p.closeRows, time, view);
     p.trailLength = valueAt<KnobInt, int>(_trailLength, p.trailLength, time, view);
     p.trailIncrement = valueAt<KnobInt, int>(_trailIncrement, p.trailIncrement, time, view);
     p.evaluateWithinFrameRange = valueAt<KnobBool, bool>(_evaluateWithinFrameRange, p.evaluateWithinFrameRange, time, view);
@@ -820,7 +1058,8 @@ GeoTrail::renderGeometry(const GeoRenderActionArgs& args,
     }
     const double fps = getApp() ? getApp()->getProjectFrameRate() : kDefaultFramesPerSecond;
     std::vector<std::string> warnings;
-    if (!geoTrail(params, args.time, fps, inputs, outputDetail, &warnings, errorMessage)) {
+    _frameStore.setCapacity((std::size_t)std::max(0, GeoAttribOps::valueAt<KnobInt, int>(_cacheSize, 100, args.time, args.view)));
+    if (!geoTrail(params, args.time, fps, inputs, outputDetail, &warnings, errorMessage, &_frameStore)) {
         return eStatusFailed;
     }
     if (warnings.empty()) {

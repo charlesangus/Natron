@@ -257,3 +257,131 @@ TEST(GeoTimeShift, ByFrameRoundsAndByTimeUsesTheFrameRate)
     p.endTime = 1.;
     EXPECT_DOUBLE_EQ(geoTimeShiftFrame(p, 100., 25.), 25.);
 }
+
+namespace {
+GeoDetailConstPtr
+trailMesh(GeoTrailParams p,
+          std::size_t count,
+          double time = 10.)
+{
+    p.resultType = eGeoTrailResultConnectAsMesh;
+    GeoDetailConstPtr out;
+    std::vector<std::string> warnings;
+    std::string error;
+    EXPECT_TRUE(geoTrail(p, time, 24., movingInputs(p, time, count), &out, &warnings, &error)) << error;
+
+    return out;
+}
+
+std::size_t
+countPrimitives(const GeoDetail& d,
+                GeoPrimitiveTypeEnum type)
+{
+    std::size_t n = 0;
+    for (std::size_t off : geoLiveOffsets(d.primitiveMap())) {
+        if (d.primitiveType((GeoOffset)off) == type) {
+            ++n;
+        }
+    }
+
+    return n;
+}
+} // namespace
+
+TEST(GeoTrail, MeshQuadsCoverEveryPointAndFrameCell)
+{
+    GeoTrailParams p;
+    p.trailLength = 3;
+    p.connectivity = eGeoTrailConnectivityQuads;
+    const GeoDetailConstPtr out = trailMesh(p, 5);
+    ASSERT_TRUE(static_cast<bool>(out));
+    EXPECT_EQ(countPrimitives(*out, eGeoPrimitivePolygon), std::size_t(4 * 3));
+    EXPECT_EQ(out->pointCount(), (GeoIndex)(5 * 4));
+}
+
+TEST(GeoTrail, MeshTrianglesDoubleTheCells)
+{
+    GeoTrailParams p;
+    p.trailLength = 3;
+    p.connectivity = eGeoTrailConnectivityTriangles;
+    const GeoDetailConstPtr out = trailMesh(p, 5);
+    ASSERT_TRUE(static_cast<bool>(out));
+    EXPECT_EQ(countPrimitives(*out, eGeoPrimitivePolygon), std::size_t(4 * 3 * 2));
+}
+
+TEST(GeoTrail, CloseRowsAddsTheWrapAroundCells)
+{
+    GeoTrailParams p;
+    p.trailLength = 3;
+    p.connectivity = eGeoTrailConnectivityQuads;
+    p.closeRows = true;
+    const GeoDetailConstPtr out = trailMesh(p, 5);
+    ASSERT_TRUE(static_cast<bool>(out));
+    EXPECT_EQ(countPrimitives(*out, eGeoPrimitivePolygon), std::size_t(5 * 3));
+}
+
+TEST(GeoTrail, MeshRowsAndColumnsMakePolylines)
+{
+    GeoTrailParams p;
+    p.trailLength = 3;
+    p.connectivity = eGeoTrailConnectivityRowsAndColumns;
+    GeoDetailConstPtr out = trailMesh(p, 5);
+    ASSERT_TRUE(static_cast<bool>(out));
+    EXPECT_EQ(countPrimitives(*out, eGeoPrimitivePolyline), std::size_t(4 + 5));
+    EXPECT_EQ(countPrimitives(*out, eGeoPrimitivePolygon), std::size_t(0));
+
+    p.connectivity = eGeoTrailConnectivityRows;
+    out = trailMesh(p, 5);
+    EXPECT_EQ(countPrimitives(*out, eGeoPrimitivePolyline), std::size_t(4));
+
+    p.connectivity = eGeoTrailConnectivityColumns;
+    out = trailMesh(p, 5);
+    EXPECT_EQ(countPrimitives(*out, eGeoPrimitivePolyline), std::size_t(5));
+}
+
+TEST(GeoTrail, VelocityScalesWithTheFrameRate)
+{
+    GeoTrailParams p;
+    p.resultType = eGeoTrailResultComputeVelocity;
+    const GeoTrailInputs inputs = movingInputs(p, 10., 2);
+    float vx[2] = { 0.f, 0.f };
+    const double rates[2] = { 24., 48. };
+    for (int i = 0; i < 2; ++i) {
+        GeoDetailConstPtr out;
+        std::vector<std::string> warnings;
+        std::string error;
+        ASSERT_TRUE(geoTrail(p, 10., rates[i], inputs, &out, &warnings, &error)) << error;
+        const GeoAttribute* v = out->findAttribute(eGeoAttribClassPoint, "v");
+        ASSERT_NE(v, nullptr);
+        vx[i] = vectorAt(*v, geoLiveOffsets(out->pointMap())[0])[0];
+    }
+    EXPECT_NEAR(vx[1], 2.f * vx[0], kTolerance);
+    EXPECT_GT(vx[0], 0.f);
+}
+
+TEST(GeoTrail, FrameStoreKeepsOnlyItsCapacityAndMatchesUncachedOutput)
+{
+    GeoTrailParams p;
+    p.trailLength = 6;
+    p.connectivity = eGeoTrailConnectivityQuads;
+    p.resultType = eGeoTrailResultConnectAsMesh;
+    const GeoTrailInputs inputs = movingInputs(p, 10., 4);
+    GeoTrailFrameStore store;
+    store.setCapacity(3);
+
+    GeoDetailConstPtr cached;
+    GeoDetailConstPtr plain;
+    std::vector<std::string> warnings;
+    std::string error;
+    ASSERT_TRUE(geoTrail(p, 10., 24., inputs, &cached, &warnings, &error, &store)) << error;
+    EXPECT_EQ(store.size(), std::size_t(3));
+    ASSERT_TRUE(geoTrail(p, 10., 24., inputs, &plain, &warnings, &error)) << error;
+    EXPECT_EQ(cached->primitiveCount(), plain->primitiveCount());
+    EXPECT_EQ(cached->pointCount(), plain->pointCount());
+
+    store.clear();
+    EXPECT_EQ(store.size(), std::size_t(0));
+    store.setCapacity(0);
+    ASSERT_TRUE(geoTrail(p, 10., 24., inputs, &cached, &warnings, &error, &store)) << error;
+    EXPECT_EQ(store.size(), std::size_t(0));
+}

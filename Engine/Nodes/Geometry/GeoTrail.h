@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -41,7 +43,11 @@
 #define kGeoTrailParamResultType "resultType"
 #define kGeoTrailParamTrailLength "trailLength"
 #define kGeoTrailParamTrailIncrement "trailIncrement"
+#define kGeoTrailParamCacheSize "cacheSize"
+#define kGeoTrailParamResetCache "resetCache"
 #define kGeoTrailParamEvaluateWithinFrameRange "evaluateWithinFrameRange"
+#define kGeoTrailParamConnectivity "connectivity"
+#define kGeoTrailParamCloseRows "closeRows"
 #define kGeoTrailParamVelocityScale "velocityScale"
 #define kGeoTrailParamVelocityApproximation "velocityApproximation"
 #define kGeoTrailParamVelocityAttribute "velocityAttribute"
@@ -61,7 +67,18 @@ NATRON_NAMESPACE_ENTER
 enum GeoTrailResultEnum {
     eGeoTrailResultPreserveOriginal = 0,
     eGeoTrailResultConnectAsPolylines,
+    eGeoTrailResultConnectAsMesh,
     eGeoTrailResultComputeVelocity,
+};
+
+// How Connect as Mesh joins the points of the trail grid: a row is one frame's points in point
+// order, a column is one point's positions over the frames, oldest first.
+enum GeoTrailConnectivityEnum {
+    eGeoTrailConnectivityRows = 0,
+    eGeoTrailConnectivityColumns,
+    eGeoTrailConnectivityRowsAndColumns,
+    eGeoTrailConnectivityQuads,
+    eGeoTrailConnectivityTriangles,
 };
 
 enum GeoTrailVelocityApproximationEnum {
@@ -72,6 +89,9 @@ enum GeoTrailVelocityApproximationEnum {
 
 struct GeoTrailParams {
     GeoTrailResultEnum resultType = eGeoTrailResultPreserveOriginal;
+    GeoTrailConnectivityEnum connectivity = eGeoTrailConnectivityQuads;
+    // Joins the last point of every row to its first.
+    bool closeRows = false;
     // Copies at earlier frames, besides the current frame's.
     int trailLength = 10;
     // Frames between successive copies.
@@ -95,6 +115,35 @@ struct GeoTrailParams {
 /** @brief The input geometry by frame. */
 typedef std::map<double, GeoDetailConstPtr> GeoTrailInputs;
 
+struct GeoTrailFrameEntry;
+
+/**
+ * @brief The per-frame work of a trail kept between renders: the point positions, normals and
+ * match keys of an input frame and its detail without primitives.
+ *
+ * An entry is only reused while the input still hands out the very same detail for its frame, so
+ * the store never serves stale geometry. It holds at most capacity() frames, dropping those
+ * farthest from the frame last rendered; a capacity of 0 keeps none.
+ **/
+class GeoTrailFrameStore {
+public:
+    void setCapacity(std::size_t frames);
+    std::size_t capacity() const;
+    void clear();
+    std::size_t size() const;
+
+    /** @brief The entry for @p frame of @p source, a new one when it holds another detail. **/
+    std::shared_ptr<GeoTrailFrameEntry> acquire(double frame,
+                                                const GeoDetailConstPtr& source);
+    /** @brief Drops the entries farthest from @p time beyond the capacity. **/
+    void trim(double time);
+
+private:
+    mutable std::mutex _mutex;
+    std::size_t _capacity = 0;
+    std::map<double, std::shared_ptr<GeoTrailFrameEntry>> _entries;
+};
+
 /** @brief Every frame geoTrail() reads at @p time, ascending, each once. */
 std::vector<double> geoTrailFrames(const GeoTrailParams& params,
                                    double time);
@@ -115,6 +164,14 @@ std::vector<double> geoTrailFrames(const GeoTrailParams& params,
  * and joins each current point's matches into one polyline, oldest first; points no polyline
  * uses are deleted.
  *
+ * Connect as Mesh arranges the points as a grid, one row per trail frame, oldest first, one
+ * column per current point, and joins it as the connectivity says: polylines along the rows,
+ * the columns or both, or a quad or two triangles per cell. Close Rows also joins each row's last
+ * point to its first, in rows of at least three points. Cells and lines skip points without a
+ * match.
+ *
+ * @p store, when given, keeps per-frame work for the next call.
+ *
  * Fails, with *errorMessage set, for a missing input frame or an invalid attribute name.
  **/
 bool geoTrail(const GeoTrailParams& params,
@@ -123,7 +180,8 @@ bool geoTrail(const GeoTrailParams& params,
               const GeoTrailInputs& inputs,
               GeoDetailConstPtr* output,
               std::vector<std::string>* warnings,
-              std::string* errorMessage);
+              std::string* errorMessage,
+              GeoTrailFrameStore* store = nullptr);
 
 /**
  * @brief Computes velocities from neighbouring frames or keeps copies of earlier frames as a trail.
@@ -180,7 +238,11 @@ private:
     KnobChoiceWPtr _resultType;
     KnobIntWPtr _trailLength;
     KnobIntWPtr _trailIncrement;
+    KnobIntWPtr _cacheSize;
+    KnobButtonWPtr _resetCache;
     KnobBoolWPtr _evaluateWithinFrameRange;
+    KnobChoiceWPtr _connectivity;
+    KnobBoolWPtr _closeRows;
     KnobDoubleWPtr _velocityScale;
     KnobChoiceWPtr _velocityApproximation;
     KnobStringWPtr _velocityAttribute;
@@ -189,6 +251,7 @@ private:
     KnobBoolWPtr _computeAngularVelocity;
     KnobBoolWPtr _matchByAttribute;
     KnobStringWPtr _attributeToMatch;
+    GeoTrailFrameStore _frameStore;
 };
 
 NATRON_NAMESPACE_EXIT

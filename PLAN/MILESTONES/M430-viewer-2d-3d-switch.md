@@ -50,12 +50,12 @@ Acceptance sketch:
 
 ## Phase 430.1: Hook and viewer engine route
 
-- [ ] M430.P1.T1 — Add the USD-free `SceneDisplaySource` hook
+- [x] M430.P1.T1 — Add the USD-free `SceneDisplaySource` hook
   - files: `Engine/SceneDisplaySource.h` (new), `Engine/EffectInstance.h`, `Engine/EffectInstance.cpp`, `Engine/CMakeLists.txt`, `Tests/Scene/ViewerScene_Test.cpp`
   - approach: define the struct and `OutputBinding` as in Scope, with comments: `sceneInput` names an input of Scene kind (Geometry is reserved for M427); `cameraPath` is the camera the node renders through, empty for none; `textures` maps an image layer to a UsdPreviewSurface input (`diffuseColor`, `roughness`, `metallic`, `normal`, `emissiveColor`). Add the virtual next to `producesSceneData` (`EffectInstance.h:1072`), with a default that returns false. Document it as cheap, any-thread and non-evaluating.
   - verify: gtest `SceneDisplaySourceTest.PlainImageNodeHasNone`: a Blur returns false and leaves the struct untouched.
   - size: M
-- [ ] M430.P1.T2 — `USDRender` declares its Scene input and render camera
+- [x] M430.P1.T2 — `USDRender` declares its Scene input and render camera
   - files: `Engine/Nodes/Scene/USDRender.{h,cpp}`, `Tests/Scene/USDRender_Test.cpp`
   - approach: add `cameraPath` to `SettingsSummary` (`USDRender.h:232-248`, including `operator==`). Fill it in `summarizeSettings` with the same rule `prepareRender` uses (`USDRender.cpp:1227-1234`): the settings prim's camera, else the first camera. Override the hook: `sceneInput = 0`, `cameraPath` from `getSettingsSummary(time, view)`, no binding.
   - verify: gtests. With a settings prim naming `/World/Cam2`, the hook returns that path. Without a settings prim it returns the first camera. With no scene it returns true, with input 0 and an empty path.
@@ -131,3 +131,4 @@ Acceptance sketch:
 - 2026-11-30 — The 3D view keeps its free camera and its own renderer. The render camera is the first Look Through entry and is never entered automatically, as a scene viewport lists the render settings camera without switching to it. Showing USDRender's renderer output is the 2D view's job. (user confirmed 2026-12-01)
 - 2026-11-30 — The output binding overrides the matched meshes' own materials in the Viewer only, from a viewer-private layer that is never authored into the graph: the paint target nearly always has a material, so binding only unmaterialled meshes would hide the paint being checked. (user confirmed 2026-12-01)
 - 2026-11-30 — In image-with-scene mode the scene tools act on the node feeding the source's scene input: selection and edits belong to the scene, and an image node cannot take scene edits downstream of itself. (user confirmed 2026-12-01)
+- 2026-12-01 — USDRender's display camera comes from its settings summary, which reads only the settings prim's payloads: a first camera inside an unopened payload is not offered until loaded, matching the viewer's never-load-payloads rule; the UV-unwrap bake camera exception is not mirrored.

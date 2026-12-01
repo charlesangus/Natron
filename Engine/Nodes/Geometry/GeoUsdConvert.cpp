@@ -51,6 +51,7 @@
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/vt/dictionary.h>
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/curves.h>
 #include <pxr/usd/usdGeom/pointBased.h>
@@ -250,6 +251,29 @@ findReadType(const SdfValueTypeName& scalar)
     }
 
     return nullptr;
+}
+
+// USD draws boxes and origins itself; the other displays draw the geometry and leave the rest
+// to the primvar.
+TfToken
+drawModeForViewportLod(const std::string& lod)
+{
+    if (lod == "box") {
+        return UsdGeomTokens->bounds;
+    }
+    if (lod == "centroid") {
+        return UsdGeomTokens->origin;
+    }
+
+    return UsdGeomTokens->default_;
+}
+
+const GeoAttribute*
+viewportLodAttribute(const GeoDetail& d)
+{
+    const GeoAttribute* a = d.findAttribute(eGeoAttribClassPrimitive, kGeoViewportLodAttr);
+
+    return (a && (a->storage() == eGeoStorageString) && !a->isArray()) ? a : nullptr;
 }
 
 bool
@@ -993,6 +1017,9 @@ GeoUsdConvert::build(bool nested)
         root.set(SdfFieldKeys->Specifier, VtValue(SdfSpecifierDef));
         root.set(SdfFieldKeys->TypeName, VtValue(tk.xform));
         _specs.emplace(_topPath, std::move(root));
+        if (!_options.prototypeViewportLod.empty()) {
+            addViewportLod(_topPath, _options.prototypeViewportLod, -1);
+        }
     } else {
         _topPath = SdfPath::AbsoluteRootPath();
         SpecEntry root;
@@ -1244,9 +1271,15 @@ GeoUsdConvert::build(bool nested)
                 }
                 p.instancePrototype.push_back(it->second);
             }
+            const GeoAttribute* lod = p.kind == eGeoUsdPrimInstancer ? viewportLodAttribute(d) : nullptr;
             for (std::size_t k = 0; k < p.prototypeDetails.size(); ++k) {
                 GeoUsdConvertOptions sub = _options;
                 sub.inputScene.reset();
+                sub.prototypeViewportLod.clear();
+                if (lod) {
+                    const auto first = std::find(p.instancePrototype.begin(), p.instancePrototype.end(), std::int32_t(k));
+                    sub.prototypeViewportLod = std::string(lod->getString(p.primitives[std::size_t(first - p.instancePrototype.begin())]));
+                }
                 sub.rootPath = p.path.AppendChild(tk.prototypes).AppendChild(TfToken("proto_" + std::to_string(k)));
                 p.prototypes.push_back(std::shared_ptr<const GeoUsdConvert>(new GeoUsdConvert(p.prototypeDetails[k], sub, true)));
             }
@@ -1787,6 +1820,7 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
     if (p.kind != eGeoUsdPrimNativeInstances) {
         return;
     }
+    const GeoAttribute* lod = viewportLodAttribute(*_detail);
     for (std::size_t i = 0; i < p.primitives.size(); ++i) {
         const SdfPath instancePath = p.path.AppendChild(TfToken("instance_" + std::to_string(i)));
         SpecEntry& instance = ensurePrim(instancePath, SdfSpecifierDef, tk.xform);
@@ -1806,7 +1840,40 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         order.source = eGeoUsdSourceStatic;
         order.staticDefault = VtValue(VtTokenArray { tk.xformOpTransform });
         addProperty(instancePath, order).partition = pi;
+        if (lod) {
+            addViewportLod(instancePath, std::string(lod->getString(p.primitives[i])), pi);
+        }
     }
+}
+
+void
+GeoUsdConvert::addViewportLod(const SdfPath& primPath,
+                              const std::string& lod,
+                              std::int32_t partition)
+{
+    SdfTokenListOp schemas;
+    schemas.SetPrependedItems({ UsdGeomTokens->GeomModelAPI });
+    _specs[primPath].set(UsdTokens->apiSchemas, VtValue(schemas));
+    const auto uniform = [](const TfToken& name, const SdfValueTypeName& type, VtValue value) {
+        PropertyPlan plan;
+        plan.name = name;
+        plan.typeName = type;
+        plan.variability = SdfVariabilityUniform;
+        plan.source = eGeoUsdSourceStatic;
+        plan.staticDefault = std::move(value);
+
+        return plan;
+    };
+    addProperty(primPath, uniform(UsdGeomTokens->modelDrawMode, SdfValueTypeNames->Token, VtValue(drawModeForViewportLod(lod)))).partition = partition;
+    // Prims without a model kind draw their mode only when asked to.
+    addProperty(primPath, uniform(UsdGeomTokens->modelApplyDrawMode, SdfValueTypeNames->Bool, VtValue(true))).partition = partition;
+    PropertyPlan primvar;
+    primvar.name = TfToken(std::string("primvars:") + kGeoViewportLodAttr);
+    primvar.typeName = SdfValueTypeNames->String;
+    primvar.interpolation = UsdGeomTokens->constant;
+    primvar.source = eGeoUsdSourceStatic;
+    primvar.staticDefault = VtValue(lod);
+    addProperty(primPath, primvar).partition = partition;
 }
 
 void

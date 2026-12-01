@@ -43,7 +43,7 @@ Ships on its own under E9 - USD And 3D.
   - approach: Filter exported attributes through `attributes`, plus the typed patterns that change how a match is authored (indexed primvar, bool, asset path, relationship, default value). Use `geoNameMatchesPattern` for globs and `^`. Honour the audit's special tokens.
   - verify: gtest: `* ^Cd` drops displayColor; `assetPathAttributes=tex` authors `tex` as an asset; `indexedAttributes=name` authors an indexed primvar.
   - size: M
-- [ ] M610.P1.T3 — Material binding from attributes
+- [x] M610.P1.T3 — Material binding from attributes
   - files: `Engine/Nodes/Geometry/GeoUsdConvert.cpp`, `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}`, `Tests/Geometry/GeoToUSDAttributes_Test.cpp`
   - approach: With `bindMaterials` on, a primitive string `usdmaterialpath` binds the partition (or a per-value GeomSubset when values differ within a partition) via `UsdShadeMaterialBindingAPI`. A non-Material target copies that prim's binding. `usdmaterialreffile`/`usdmaterialrefprim` author a referenced Material under the partition. Unbound partitions keep whatever the input composes.
   - verify: gtest: two primitives with different `usdmaterialpath` values in one partition give two GeomSubsets bound to the two materials.
@@ -60,3 +60,4 @@ Ships on its own under E9 - USD And 3D.
 - 2026-11-25 — Split from M609 - GeoToUSD Path And Placement for size; together they cover the full SOP Import audit (user chose full coverage, grill).
 - 2026-12-01 — Task verifies run in one remote gate for Phase 610.1 (one build per phase; Docker unavailable this session), so tasks are checked off on commit and the gate proves them together. The new test lives at `Tests/Scene/GeoToUSDAttributes_Test.cpp`: `Tests/Geometry/` does not exist and `Tests/CMakeLists.txt` globs `Scene/*_Test.cpp`.
 - 2026-12-01 — Attribute patterns (M610.P1.T2): the M609 audit names no special tokens beyond `*`/`?` and `^`, so `geoNameMatchesPattern` is used as is. Relationship attributes author a relationship named after the attribute (not under `primvars:`), targets read at plan time (not time sampled). Indexed authoring applies to `primvars:*` only. Excluding `P` drops `points` and `extent`; topology still authors.
+- 2026-12-01 — Material binding (M610.P1.T3): authored at Sdf level like the rest of the converter. Mixed values give one `materialBind` GeomSubset per material (named after the material prim); curves and points can't bind per element, so the first material wins with a warning. The GeomSubset-name assumption holds (group subsets are `TfMakeValidIdentifier(groupName)`). A missing target warns only when an input scene exists to check against.

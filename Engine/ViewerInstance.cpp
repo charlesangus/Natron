@@ -4308,7 +4308,11 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
     const int textureIndex = inArgs.params->textureIndex;
     // Read before evaluating, so an edit made during the evaluation leaves the detail outdated.
     const NodePtr sourceNode = inArgs.activeInputToRender->getNode();
-    const U64 sourceHash = sourceNode ? sourceNode->getHashValue() : 0;
+    U64 sourceHash = sourceNode ? sourceNode->getHashValue() : 0;
+    // The display revision tells the served detail apart from the node's plain output.
+    if (const U64 revision = inArgs.activeInputToRender->getViewerDisplayRevision()) {
+        sourceHash = (sourceHash ^ revision) * 0x9E3779B97F4A7C15ULL + 0x632BE59BD9B4E019ULL;
+    }
     GeoDetailConstPtr detail;
     EffectInstance::RenderRoIRetCode code;
     try {
@@ -4323,6 +4327,7 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
     if ((code != EffectInstance::eRenderRoIRetCodeOk) || ((textureIndex != 0) && (textureIndex != 1))) {
         return false;
     }
+    detail = inArgs.activeInputToRender->getViewerDisplayDetail(detail);
 
     std::shared_ptr<GeoViewerLayer> layer;
     {

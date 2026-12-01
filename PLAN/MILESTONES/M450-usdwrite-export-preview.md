@@ -64,7 +64,7 @@ Both the preview and the write run on one **export plan**: `writeFrameRange`'s l
   - verify: test. Wiring two regions to the same save path under Error sets USDWrite's persistent error without a render, and fixing the path clears it.
   - size: L
 
-- [ ] M450.P2.T2 — Preview knob and tree widget
+- [x] M450.P2.T2 — Preview knob and tree widget
   - files: `Engine/KnobTypes.h`/`.cpp` (or a new `Engine/KnobExportPreview.h`/`.cpp`), `Engine/KnobFactory.cpp`, `Gui/KnobGuiExportPreview.h`/`.cpp` (new), `Gui/ExportPreviewModel.h`/`.cpp` (new), `Gui/KnobGuiFactory.cpp`, `Gui/CMakeLists.txt`/`Engine/CMakeLists.txt` as needed, `Engine/Nodes/Scene/USDWrite.cpp` (adds the knob on its own "Preview" page), `Engine/Nodes/Scene/docs/USDWrite.md`
   - approach: a value-less, unserialized knob whose GUI is a `QTreeView` over a lazy `QAbstractItemModel` built from `ExportPreview`. It has columns Prim, Spec, File(s) and Node Layer(s). Context-only rows are greyed. A file combo above the tree ("All Files", each written file, external files greyed) filters it. Error rows from the plan head the tree, and the offending node cells show red. While the widget is visible, upstream or knob changes trigger `planExport` plus `describeExport` off the UI thread (`QtConcurrent` with a `QFutureWatcher`, as `Gui/GuiApplicationManager.cpp` uses). A superseded run is cancelled, and the old tree stays up, marked "Updating…", until the new result arrives. Hidden widgets compute nothing. The widget fits a 1920×1080 property panel.
   - verify: a Gui unit test or GUI-script assertion that the model built from the M448 lighting graph has the expected rows, columns and greyed rows, and that the filter narrows to one file. Manual: no UI stall while a heavy scene recomputes (checked at UAT).

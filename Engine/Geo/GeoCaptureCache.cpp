@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 
 NATRON_NAMESPACE_ENTER
 
@@ -41,6 +42,43 @@ mix(U64 x)
     return x ^ (x >> 31);
 }
 } // anonymous namespace
+
+double
+geoCaptureKernel(GeoCaptureKernelEnum kernel,
+                 double t)
+{
+    t = std::abs(t);
+    if (!(t < 1.)) {
+        return 0.;
+    }
+    const double t2 = t * t;
+    switch (kernel) {
+    case eGeoCaptureKernelElendt: {
+        const double u = 1. - t2;
+
+        return u * u;
+    }
+    case eGeoCaptureKernelBlinn: {
+        constexpr double k = 4.;
+        const double floor = std::exp(-k);
+
+        return (std::exp(-k * t2) - floor) / (1. - floor);
+    }
+    case eGeoCaptureKernelLinks:
+        if (t < 1. / 3.) {
+            return 1. - 3. * t2;
+        }
+
+        return 1.5 * (1. - t) * (1. - t);
+    case eGeoCaptureKernelRenderMan:
+        return 1. - 3. * t2 + 3. * t2 * t2 - t2 * t2 * t2;
+    case eGeoCaptureKernelHart:
+        return 1. - 6. * t2 * t2 * t + 15. * t2 * t2 - 10. * t2 * t;
+    case eGeoCaptureKernelWyvill:
+    default:
+        return std::max(0., 1. - (4. / 9.) * t2 * t2 * t2 + (17. / 9.) * t2 * t2 - (22. / 9.) * t2);
+    }
+}
 
 GeoCaptureCache::GeoCaptureCache(std::size_t maxEntries)
     : _maxEntries(std::max<std::size_t>(maxEntries, 1))

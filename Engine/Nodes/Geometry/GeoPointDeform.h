@@ -47,21 +47,38 @@
 #define kGeoPointDeformParamEnableMask "enableMask"
 #define kGeoPointDeformParamMask "mask"
 #define kGeoPointDeformParamMaskAttribute "maskAttribute"
-#define kGeoPointDeformParamDeformNormals "deformNormals"
-#define kGeoPointDeformParamDeformOrient "deformOrient"
+#define kGeoPointDeformParamMode "mode"
+#define kGeoPointDeformParamPreSeparatePieces "preSeparatePieces"
+#define kGeoPointDeformParamRecomputeAffectedNormals "recomputeAffectedNormals"
+#define kGeoPointDeformParamAttributesToTransform "attributesToTransform"
+#define kGeoPointDeformParamDeleteCaptureAttributes "deleteCaptureAttributes"
+
+// The capture as point attributes: per point, an integer array of the capturing rest points (their
+// id when both point inputs have one, else their point numbers) and a float array of their weights.
+#define kGeoPointDeformCapturePointsAttribute "capturePoints"
+#define kGeoPointDeformCaptureWeightsAttribute "captureWeights"
 
 NATRON_NAMESPACE_ENTER
+
+enum GeoPointDeformModeEnum {
+    eGeoPointDeformModeCaptureAndDeform = 0,
+    // Writes the capture attributes and leaves the geometry where it is.
+    eGeoPointDeformModeCapture,
+    // Deforms by the capture attributes on the geometry, capturing as the other modes do when it has none.
+    eGeoPointDeformModeDeform,
+};
 
 enum GeoPointDeformFalloffEnum {
     // Weight 1 / distance squared.
     eGeoPointDeformFalloffInverseDistance = 0,
-    // The Elendt metaball kernel over the capture radius, smooth to zero at its edge.
+    // The Elendt metaball kernel (see geoCaptureKernel()) over the capture radius, smooth to zero at its edge.
     eGeoPointDeformFalloffElendt,
 };
 
 struct GeoPointDeformParams {
     // A point group pattern (see geoSelectElements()); empty selects every point.
     std::string group;
+    GeoPointDeformModeEnum mode = eGeoPointDeformModeCaptureAndDeform;
     double radius = 1.;
     // Points captured by fewer rest points within the radius take this many nearest ones regardless.
     int minPoints = 1;
@@ -69,35 +86,50 @@ struct GeoPointDeformParams {
     GeoPointDeformFalloffEnum falloff = eGeoPointDeformFalloffInverseDistance;
     // A point string or integer attribute on the geometry and the rest points; when set, points capture only rest points of the same value.
     std::string pieceAttribute;
+    // Points capture only rest points of their own piece: the piece attribute's value when one is
+    // set, else the geometry's connected piece, which each rest point joins through its nearest geometry point.
+    bool preSeparatePieces = false;
     // Local transforms are rotations only; off, they are the best-fitting linear transforms, with shear and scale.
     bool rigidProjection = true;
     bool enableMask = false;
     double mask = 1.;
     // A numeric point attribute scaling the mask per point; empty for none.
     std::string maskAttribute;
-    bool deformNormals = true;
-    bool deformOrient = true;
+    // Recomputes the N point attribute of the points of polygons with both deformed and undeformed points.
+    bool recomputeAffectedNormals = true;
+    // A pattern (see geoNameMatchesPattern()) of the point and vertex attributes transformed along with P.
+    std::string attributesToTransform = "*";
+    // Leaves the capture attributes out of a deformed output; a capture-only output always has them.
+    bool deleteCaptureAttributes = true;
 };
 
 /**
  * @brief Deforms the selected points of @p builder by how the point cloud moved from @p rest to @p deformed.
  *
  * Each selected point captures the nearest maxPoints rest points within radius (at least
- * minPoints, past the radius if need be), weighted by the falloff. Each rest point has a local
- * transform: the one that best carries the offsets to its own nearest rest points onto their
- * deformed offsets. A point moves to the weighted blend of its capture points' deformed
- * positions plus their local transforms applied to its offset from them, so rigid motion of the
- * points, rotation included, moves it rigidly. N rotates by the blended transforms, and orient
- * (a quaternion x y z w) by the blended rotations. With the mask, the result blends back
- * toward the input by 1 - mask.
+ * minPoints, past the radius if need be), weighted by the falloff. Rest and deformed points
+ * correspond by their integer id point attribute when both have one, else by point number. Each
+ * rest point has a local transform: the one that best carries the offsets to its own nearest
+ * rest points onto their deformed offsets. A point moves to the weighted blend of its capture
+ * points' deformed positions plus their local transforms applied to its offset from them, so
+ * rigid motion of the points, rotation included, moves it rigidly. The float point and vertex
+ * attributes attributesToTransform names move with it by their type: points like P, vectors by
+ * the blended transforms, normals by their inverse transpose keeping their length, and
+ * quaternions (x y z w) by the blended rotations; an untyped N counts as a normal and an untyped
+ * 4-component orient as a quaternion. With the mask, the result blends back toward the input by
+ * 1 - mask.
  *
- * Weights depend only on the selected points' positions, the piece attribute, @p rest and the
- * capture settings, so they are captured once into @p cache (when not null) and re-applied
- * while only @p deformed changes.
+ * Weights depend only on the selected points' positions, the pieces, @p rest and the capture
+ * settings, so they are captured once into @p cache (when not null) and re-applied while only
+ * @p deformed changes. In capture mode the weights are written as the kGeoPointDeformCapture*
+ * attributes and nothing moves; in deform mode those attributes, when the geometry has them,
+ * are used instead of capturing.
  *
  * Fails, with *errorMessage set, for a malformed group pattern, rest and deformed points with
  * different point counts (naming both), a non-positive radius or maximum, a piece attribute
- * missing from either input or a mask attribute that is not numeric.
+ * missing from either input, a mask attribute that is not numeric, an id repeated or missing
+ * from one of the point inputs, or capture attributes that are malformed or name a rest point
+ * that does not exist.
  **/
 bool geoPointDeform(GeoDetailBuilder& builder,
                     const GeoDetail& rest,
@@ -123,7 +155,7 @@ public:
         .label = "GeoPointDeform",
         .description = "Deform geometry by the motion of a point cloud: each point is captured by nearby Rest "
                        "Points and follows their Deformed Points, rotating with them. Weights are captured "
-                       "once from the rest points.",
+                       "once from the rest points, and can be written out as attributes to deform with later.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -170,8 +202,11 @@ private:
     KnobBoolWPtr _enableMask;
     KnobDoubleWPtr _mask;
     KnobStringWPtr _maskAttribute;
-    KnobBoolWPtr _deformNormals;
-    KnobBoolWPtr _deformOrient;
+    KnobChoiceWPtr _mode;
+    KnobBoolWPtr _preSeparatePieces;
+    KnobBoolWPtr _recomputeAffectedNormals;
+    KnobStringWPtr _attributesToTransform;
+    KnobBoolWPtr _deleteCaptureAttributes;
     GeoCaptureCache _captureCache;
 };
 

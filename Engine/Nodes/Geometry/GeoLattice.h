@@ -43,8 +43,24 @@
 #define kGeoLatticeParamInterpolation "interpolation"
 #define kGeoLatticeParamOrder "order"
 #define kGeoLatticeParamFalloff "falloff"
+#define kGeoLatticeParamMode "mode"
+#define kGeoLatticeParamRestGroup "restGroup"
+#define kGeoLatticeParamKernelFunction "kernelFunction"
+#define kGeoLatticeParamRadius "radius"
+#define kGeoLatticeParamNormalizeThreshold "normalizeThreshold"
+#define kGeoLatticeParamVisualizeRadii "visualizeRadii"
+
+// The primitive group holding the circles Visualize Radii adds.
+#define kGeoLatticeRadiiGroup "latticeRadii"
 
 NATRON_NAMESPACE_ENTER
+
+enum GeoLatticeModeEnum {
+    // A box lattice of divisions.
+    eGeoLatticeModeLattice = 0,
+    // Any point cloud, each rest point capturing the points within a radius.
+    eGeoLatticeModePoints,
+};
 
 enum GeoLatticeInterpolationEnum {
     eGeoLatticeInterpolationLinear = 0,
@@ -55,6 +71,7 @@ enum GeoLatticeInterpolationEnum {
 struct GeoLatticeParams {
     // A point group pattern (see geoSelectElements()); empty selects every point.
     std::string group;
+    GeoLatticeModeEnum mode = eGeoLatticeModeLattice;
     // Cells of the lattice along x, y and z; it has divisions + 1 points along each.
     std::array<int, 3> divisions = { 2, 2, 2 };
     GeoLatticeInterpolationEnum interpolation = eGeoLatticeInterpolationBezier;
@@ -62,6 +79,14 @@ struct GeoLatticeParams {
     std::array<int, 3> order = { 3, 3, 3 };
     // How far outside the rest lattice the deformation fades out; 0 leaves outside points alone, negative deforms every point.
     double falloff = 0.;
+    // Points mode: a point group pattern over the rest points that capture; empty selects every point.
+    std::string restGroup;
+    GeoCaptureKernelEnum kernel = eGeoCaptureKernelWyvill;
+    double radius = 1.;
+    // Points mode: a point whose capture weights sum to more than this has them divided by their sum.
+    double normalizeThreshold = 1.;
+    // Points mode: adds three circles of the radius around each capturing rest point to the output.
+    bool visualizeRadii = false;
 };
 
 /**
@@ -74,12 +99,19 @@ struct GeoLatticeParams {
  * interpolated at its place in the box, so identical rest and deformed lattices change nothing.
  * Points outside the box take the motion at the nearest place on it, faded by falloff.
  *
+ * In Points mode any rest point cloud works instead: each rest point in restGroup captures the
+ * points within radius, weighted by the kernel of their distance over the radius. A point whose
+ * weights sum to more than normalizeThreshold has them divided by their sum, so it follows the
+ * blended motion fully; below it, the weights are kept and the motion fades out. A point moves
+ * by the weighted motion of its capturing rest points. With visualizeRadii, three circles of the
+ * radius around each capturing rest point, at its rest position, are added in kGeoLatticeRadiiGroup.
+ *
  * Weights depend only on the selected points' rest positions, @p rest and @p params, so they
  * are captured once into @p cache (when not null) and re-applied while only @p deformed changes.
  *
  * Fails, with *errorMessage set, for a malformed group pattern, rest and deformed lattices with
  * different point counts (naming both), a flat rest lattice, a rest point off the grid or a
- * surface grid point without a rest point.
+ * surface grid point without a rest point; in Points mode, for a non-positive radius.
  **/
 bool geoLattice(GeoDetailBuilder& builder,
                 const GeoDetail& rest,
@@ -89,7 +121,7 @@ bool geoLattice(GeoDetailBuilder& builder,
                 std::string* errorMessage);
 
 /**
- * @brief Deforms geometry by the motion of a box lattice from its rest to its deformed shape.
+ * @brief Deforms geometry by the motion of a box lattice or a point cloud from its rest to its deformed shape.
  **/
 class GeoLattice
     : public NativeEffectBase {
@@ -103,9 +135,10 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOLATTICE,
         .label = "GeoLattice",
-        .description = "Deform geometry with a box lattice: the motion from the Rest Lattice to the Deformed "
-                       "Lattice is interpolated linearly, as a Bezier volume or as a NURBS volume over the "
-                       "points inside. Weights are captured once from the rest lattice.",
+        .description = "Deform geometry with a box lattice or any point cloud: the motion from the Rest Lattice "
+                       "to the Deformed Lattice is interpolated linearly, as a Bezier volume or as a NURBS "
+                       "volume over the points inside, or, in Points mode, blended from the rest points whose "
+                       "radius reaches each point. Weights are captured once from the rest lattice.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -147,6 +180,12 @@ private:
     KnobChoiceWPtr _interpolation;
     KnobIntWPtr _order;
     KnobDoubleWPtr _falloff;
+    KnobChoiceWPtr _mode;
+    KnobStringWPtr _restGroup;
+    KnobChoiceWPtr _kernelFunction;
+    KnobDoubleWPtr _radius;
+    KnobDoubleWPtr _normalizeThreshold;
+    KnobBoolWPtr _visualizeRadii;
     GeoCaptureCache _captureCache;
 };
 

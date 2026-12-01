@@ -42,6 +42,7 @@
 #include <QString>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoPointTree.h"
@@ -311,6 +312,7 @@ localTransform(std::size_t restPoint,
     return t;
 }
 
+// The piece of each geometry point, by storage offset, and of each rest point, by point number.
 struct PieceKeys {
     bool used = false;
     std::vector<std::string> geometry;
@@ -371,6 +373,95 @@ densePositions(const GeoDetail& detail,
     return out;
 }
 
+bool
+buildPieces(const GeoDetail& geometry,
+            const GeoDetail& rest,
+            const std::vector<Vec3>& restPositions,
+            const std::vector<GeoOffset>& restOffsets,
+            const GeoPointDeformParams& params,
+            PieceKeys* pieces,
+            std::string* error)
+{
+    if (!params.pieceAttribute.empty()) {
+        pieces->used = true;
+        std::vector<std::string> restByOffset;
+        if (!readPieceKeys(geometry, params.pieceAttribute, "Geometry", &pieces->geometry, error)
+            || !readPieceKeys(rest, params.pieceAttribute, "Rest Points", &restByOffset, error)) {
+            return false;
+        }
+        pieces->rest.reserve(restOffsets.size());
+        for (GeoOffset offset : restOffsets) {
+            pieces->rest.push_back(restByOffset[(std::size_t)offset]);
+        }
+
+        return true;
+    }
+    if (!params.preSeparatePieces) {
+        return true;
+    }
+    pieces->used = true;
+    const GeoConnectivity connectivity = geoPointConnectivity(geometry);
+    pieces->geometry.assign(connectivity.labels.size(), std::string());
+    for (std::size_t offset = 0; offset < connectivity.labels.size(); ++offset) {
+        if (connectivity.labels[offset] >= 0) {
+            pieces->geometry[offset] = std::to_string(connectivity.labels[offset]);
+        }
+    }
+    // A rest point carries no connectivity of its own, so it joins the piece it lies nearest to.
+    const std::vector<std::size_t> live = geoLiveOffsets(geometry.pointMap());
+    const std::shared_ptr<const GeoPointTree> tree = geometry.pointTree();
+    pieces->rest.assign(restPositions.size(), std::string());
+    geoParallelFor(restPositions.size(), [&](std::size_t n) {
+        const GeoIndex nearest = tree ? tree->nearest(restPositions[n]) : (GeoIndex)-1;
+        if (nearest >= 0 && (std::size_t)nearest < live.size()) {
+            pieces->rest[n] = pieces->geometry[live[(std::size_t)nearest]];
+        }
+    });
+
+    return true;
+}
+
+// The point attribute "id" of every point, by point number; false when there is no integer one.
+bool
+readIds(const GeoDetail& detail,
+        std::vector<std::int64_t>* ids)
+{
+    const GeoAttribute* attribute = detail.findAttribute(eGeoAttribClassPoint, "id");
+    if (!attribute || attribute->desc().isArray || attribute->tupleSize() != 1) {
+        return false;
+    }
+    if (attribute->desc().storage != eGeoStorageInt32 && attribute->desc().storage != eGeoStorageInt64) {
+        return false;
+    }
+    std::vector<double> values;
+    GeoAttribOps::readAll(*attribute, values);
+    ids->clear();
+    ids->reserve(static_cast<std::size_t>(detail.pointCount()));
+    detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        ids->push_back((std::size_t)offset < values.size() ? (std::int64_t)std::llround(values[(std::size_t)offset]) : 0);
+    });
+
+    return true;
+}
+
+bool
+indexIds(const std::vector<std::int64_t>& ids,
+         const char* inputLabel,
+         std::map<std::int64_t, GeoIndex>* out,
+         std::string* error)
+{
+    out->clear();
+    for (std::size_t n = 0; n < ids.size(); ++n) {
+        if (!out->emplace(ids[n], (GeoIndex)n).second) {
+            *error = std::string("GeoPointDeform's ") + inputLabel + " have id " + std::to_string(ids[n]) + " more than once.";
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
 void
 weigh(const GeoPointDeformParams& params,
       const Vec3& x,
@@ -398,8 +489,7 @@ weigh(const GeoPointDeformParams& params,
         // Min Points can capture past the radius; widen the kernel so those keep some weight.
         const double reach = std::max(params.radius, farthest * (1. + 1e-6));
         for (std::size_t i = 0; i < n; ++i) {
-            const double a2 = (distances[i] / reach) * (distances[i] / reach);
-            weights[i] = std::max(0., 1. - (4. / 9.) * a2 * a2 * a2 + (17. / 9.) * a2 * a2 - (22. / 9.) * a2);
+            weights[i] = geoCaptureKernel(eGeoCaptureKernelElendt, distances[i] / reach);
         }
     } else {
         for (std::size_t i = 0; i < n; ++i) {
@@ -426,6 +516,8 @@ struct Trees {
     // One tree over every rest point, or one per piece value.
     std::shared_ptr<const GeoPointTree> all;
     std::map<std::string, std::shared_ptr<const GeoPointTree>> pieces;
+    // The piece of each rest point, pointing into pieces' keys; null without pieces.
+    std::vector<const std::string*> restPiece;
 
     const GeoPointTree* find(const std::string* piece) const
     {
@@ -437,6 +529,37 @@ struct Trees {
         return it == pieces.end() ? nullptr : it->second.get();
     }
 };
+
+Trees
+buildTrees(const GeoDetail& restDetail,
+           const std::vector<Vec3>& rest,
+           const PieceKeys& pieces)
+{
+    Trees trees;
+    trees.restPiece.assign(rest.size(), nullptr);
+    if (!pieces.used) {
+        trees.all = restDetail.pointTree();
+
+        return trees;
+    }
+    std::map<std::string, std::vector<GeoIndex>> members;
+    for (std::size_t n = 0; n < rest.size(); ++n) {
+        members[pieces.rest[n]].push_back((GeoIndex)n);
+    }
+    for (const auto& [key, indices] : members) {
+        std::vector<std::array<double, 3>> at;
+        at.reserve(indices.size());
+        for (GeoIndex n : indices) {
+            at.push_back(rest[(std::size_t)n]);
+        }
+        trees.pieces.emplace(key, std::make_shared<GeoPointTree>(std::span<const std::array<double, 3>>(at), std::span<const GeoIndex>(indices)));
+    }
+    for (std::size_t n = 0; n < rest.size(); ++n) {
+        trees.restPiece[n] = &trees.pieces.find(pieces.rest[n])->first;
+    }
+
+    return trees;
+}
 
 void
 query(const GeoPointTree& tree,
@@ -452,38 +575,54 @@ query(const GeoPointTree& tree,
     }
 }
 
+// Fills the capture's local frames: for each rest point it uses, its nearest rest points of the same piece.
+void
+addFrames(GeoCapture& capture,
+          const Trees& trees,
+          const std::vector<Vec3>& rest,
+          const GeoPointDeformParams& params)
+{
+    std::vector<char> used(rest.size(), 0);
+    for (GeoIndex n : capture.restPoints) {
+        used[(std::size_t)n] = 1;
+    }
+    // The query finds the rest point itself too, so it asks for one more than the frame uses.
+    const int frameMax = std::max(params.maxPoints, kFrameNeighbours) + 1;
+    const int frameMin = std::max(params.minPoints, kFrameNeighbours) + 1;
+    std::vector<std::vector<GeoIndex>> neighboursOf(rest.size());
+    geoParallelFor(rest.size(), [&](std::size_t n) {
+        if (!used[n]) {
+            return;
+        }
+        const GeoPointTree* tree = trees.find(trees.restPiece[n]);
+        if (!tree) {
+            return;
+        }
+        std::vector<GeoIndex>& out = neighboursOf[n];
+        query(*tree, rest[n], params.radius, frameMin, frameMax, out);
+        out.erase(std::remove(out.begin(), out.end(), (GeoIndex)n), out.end());
+    });
+    capture.frameStarts.assign(rest.size() + 1, 0);
+    std::size_t frameTotal = 0;
+    for (std::size_t n = 0; n < rest.size(); ++n) {
+        capture.frameStarts[n] = frameTotal;
+        frameTotal += neighboursOf[n].size();
+    }
+    capture.frameStarts[rest.size()] = frameTotal;
+    capture.frameNeighbours.reserve(frameTotal);
+    for (const std::vector<GeoIndex>& list : neighboursOf) {
+        capture.frameNeighbours.insert(capture.frameNeighbours.end(), list.begin(), list.end());
+    }
+}
+
 GeoCaptureConstPtr
 capturePoints(const std::vector<Vec3>& positions,
               const GeoElementMask& mask,
-              const GeoDetail& restDetail,
+              const Trees& trees,
               const std::vector<Vec3>& rest,
-              const std::vector<GeoOffset>& restOffsets,
               const PieceKeys& pieces,
               const GeoPointDeformParams& params)
 {
-    Trees trees;
-    std::vector<const std::string*> restPiece(rest.size(), nullptr);
-    if (pieces.used) {
-        std::map<std::string, std::vector<GeoIndex>> members;
-        for (std::size_t n = 0; n < rest.size(); ++n) {
-            const std::string& key = pieces.rest[(std::size_t)restOffsets[n]];
-            members[key].push_back((GeoIndex)n);
-        }
-        for (const auto& [key, indices] : members) {
-            std::vector<std::array<double, 3>> at;
-            at.reserve(indices.size());
-            for (GeoIndex n : indices) {
-                at.push_back(rest[(std::size_t)n]);
-            }
-            trees.pieces.emplace(key, std::make_shared<GeoPointTree>(std::span<const std::array<double, 3>>(at), std::span<const GeoIndex>(indices)));
-        }
-        for (std::size_t n = 0; n < rest.size(); ++n) {
-            restPiece[n] = &trees.pieces.find(pieces.rest[(std::size_t)restOffsets[n]])->first;
-        }
-    } else {
-        trees.all = restDetail.pointTree();
-    }
-
     std::vector<std::vector<GeoIndex>> capturedOf(mask.size());
     std::vector<std::vector<double>> weightsOf(mask.size());
     geoParallelFor(mask.size(), [&](std::size_t offset) {
@@ -502,7 +641,6 @@ capturePoints(const std::vector<Vec3>& positions,
 
     auto capture = std::make_shared<GeoCapture>();
     capture->starts.assign(mask.size() + 1, 0);
-    std::vector<char> used(rest.size(), 0);
     std::size_t total = 0;
     for (std::size_t offset = 0; offset < mask.size(); ++offset) {
         capture->starts[offset] = total;
@@ -515,39 +653,168 @@ capturePoints(const std::vector<Vec3>& positions,
         for (std::size_t i = 0; i < capturedOf[offset].size(); ++i) {
             capture->restPoints.push_back(capturedOf[offset][i]);
             capture->weights.push_back(weightsOf[offset][i]);
-            used[(std::size_t)capturedOf[offset][i]] = 1;
         }
     }
-
-    // The query finds the rest point itself too, so it asks for one more than the frame uses.
-    const int frameMax = std::max(params.maxPoints, kFrameNeighbours) + 1;
-    const int frameMin = std::max(params.minPoints, kFrameNeighbours) + 1;
-    std::vector<std::vector<GeoIndex>> neighboursOf(rest.size());
-    geoParallelFor(rest.size(), [&](std::size_t n) {
-        if (!used[n]) {
-            return;
-        }
-        const GeoPointTree* tree = trees.find(restPiece[n]);
-        if (!tree) {
-            return;
-        }
-        std::vector<GeoIndex>& out = neighboursOf[n];
-        query(*tree, rest[n], params.radius, frameMin, frameMax, out);
-        out.erase(std::remove(out.begin(), out.end(), (GeoIndex)n), out.end());
-    });
-    capture->frameStarts.assign(rest.size() + 1, 0);
-    std::size_t frameTotal = 0;
-    for (std::size_t n = 0; n < rest.size(); ++n) {
-        capture->frameStarts[n] = frameTotal;
-        frameTotal += neighboursOf[n].size();
-    }
-    capture->frameStarts[rest.size()] = frameTotal;
-    capture->frameNeighbours.reserve(frameTotal);
-    for (const std::vector<GeoIndex>& list : neighboursOf) {
-        capture->frameNeighbours.insert(capture->frameNeighbours.end(), list.begin(), list.end());
-    }
+    addFrames(*capture, trees, rest, params);
 
     return capture;
+}
+
+// An array attribute's element as doubles, whatever its numeric storage.
+void
+readArray(const GeoAttribute& attribute,
+          std::size_t offset,
+          std::vector<double>& out)
+{
+    out.clear();
+    switch (attribute.desc().storage) {
+    case eGeoStorageInt32: {
+        std::vector<std::int32_t> v;
+        attribute.getArray<std::int32_t>(offset, v);
+        out.assign(v.begin(), v.end());
+        break;
+    }
+    case eGeoStorageInt64: {
+        std::vector<std::int64_t> v;
+        attribute.getArray<std::int64_t>(offset, v);
+        for (std::int64_t x : v) {
+            out.push_back((double)x);
+        }
+        break;
+    }
+    case eGeoStorageFloat32: {
+        std::vector<float> v;
+        attribute.getArray<float>(offset, v);
+        out.assign(v.begin(), v.end());
+        break;
+    }
+    case eGeoStorageFloat64:
+        attribute.getArray<double>(offset, out);
+        break;
+    default:
+        break;
+    }
+}
+
+bool
+isNumericArray(const GeoAttribute& attribute,
+               bool integer)
+{
+    const GeoStorageEnum s = attribute.desc().storage;
+    if (!attribute.desc().isArray || attribute.tupleSize() != 1) {
+        return false;
+    }
+
+    return integer ? (s == eGeoStorageInt32 || s == eGeoStorageInt64) : (s == eGeoStorageFloat32 || s == eGeoStorageFloat64);
+}
+
+// The capture the geometry's capture attributes hold, entries naming rest points by id when
+// restIndexOfId is given and by point number otherwise.
+GeoCaptureConstPtr
+captureFromAttributes(const GeoAttribute& points,
+                      const GeoAttribute& weights,
+                      const GeoElementMask& mask,
+                      std::size_t restCount,
+                      const std::map<std::int64_t, GeoIndex>* restIndexOfId,
+                      std::string* error)
+{
+    if (!isNumericArray(points, true) || !isNumericArray(weights, false)) {
+        *error = "GeoPointDeform's capture attributes must be an integer array (" kGeoPointDeformCapturePointsAttribute
+                 ") and a float array (" kGeoPointDeformCaptureWeightsAttribute ") with one component.";
+
+        return GeoCaptureConstPtr();
+    }
+    auto capture = std::make_shared<GeoCapture>();
+    capture->starts.assign(mask.size() + 1, 0);
+    std::vector<double> entries;
+    std::vector<double> values;
+    for (std::size_t offset = 0; offset < mask.size(); ++offset) {
+        capture->starts[offset] = capture->restPoints.size();
+        if (!mask[offset] || offset >= points.size() || offset >= weights.size()) {
+            continue;
+        }
+        readArray(points, offset, entries);
+        readArray(weights, offset, values);
+        if (entries.size() != values.size()) {
+            *error = "GeoPointDeform's capture attributes of point offset " + std::to_string(offset) + " have " + std::to_string(entries.size())
+                + " rest points but " + std::to_string(values.size()) + " weights.";
+
+            return GeoCaptureConstPtr();
+        }
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const std::int64_t entry = std::llround(entries[i]);
+            GeoIndex n = -1;
+            if (restIndexOfId) {
+                const auto it = restIndexOfId->find(entry);
+                if (it != restIndexOfId->end()) {
+                    n = it->second;
+                }
+            } else if (entry >= 0 && (std::uint64_t)entry < (std::uint64_t)restCount) {
+                n = (GeoIndex)entry;
+            }
+            if (n < 0) {
+                *error = std::string("GeoPointDeform's capture attributes name rest point ") + (restIndexOfId ? "id " : "") + std::to_string(entry)
+                    + ", which the Rest Points do not have.";
+
+                return GeoCaptureConstPtr();
+            }
+            capture->restPoints.push_back(n);
+            capture->weights.push_back(values[i]);
+        }
+    }
+    capture->starts[mask.size()] = capture->restPoints.size();
+
+    return capture;
+}
+
+void
+writeCaptureAttributes(GeoDetailBuilder& builder,
+                       const GeoCapture& capture,
+                       const GeoElementMask& mask,
+                       const std::vector<std::int64_t>* restIds)
+{
+    builder.removeAttribute(eGeoAttribClassPoint, kGeoPointDeformCapturePointsAttribute);
+    builder.removeAttribute(eGeoAttribClassPoint, kGeoPointDeformCaptureWeightsAttribute);
+    builder.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { kGeoPointDeformCapturePointsAttribute, eGeoStorageInt64, 1, eGeoTypeInfoNone, true });
+    builder.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { kGeoPointDeformCaptureWeightsAttribute, eGeoStorageFloat64, 1, eGeoTypeInfoNone, true });
+    std::vector<std::int64_t> entries;
+    if (GeoAttribute* points = builder.attributeForWriting(eGeoAttribClassPoint, kGeoPointDeformCapturePointsAttribute)) {
+        for (std::size_t offset = 0; offset < mask.size(); ++offset) {
+            const std::size_t begin = capture.starts[offset];
+            const std::size_t end = capture.starts[offset + 1];
+            if (!mask[offset] || begin == end) {
+                continue;
+            }
+            entries.clear();
+            for (std::size_t e = begin; e < end; ++e) {
+                const std::size_t n = (std::size_t)capture.restPoints[e];
+                entries.push_back(restIds ? (*restIds)[n] : (std::int64_t)n);
+            }
+            points->setArray<std::int64_t>(offset, std::span<const std::int64_t>(entries));
+        }
+    }
+    if (GeoAttribute* weights = builder.attributeForWriting(eGeoAttribClassPoint, kGeoPointDeformCaptureWeightsAttribute)) {
+        for (std::size_t offset = 0; offset < mask.size(); ++offset) {
+            const std::size_t begin = capture.starts[offset];
+            const std::size_t end = capture.starts[offset + 1];
+            if (!mask[offset] || begin == end) {
+                continue;
+            }
+            weights->setArray<double>(offset, std::span<const double>(capture.weights.data() + begin, end - begin));
+        }
+    }
+}
+
+U64
+hashString(U64 h,
+           const std::string& s)
+{
+    h = GeoCaptureCache::combine(h, (U64)s.size());
+    for (char c : s) {
+        h = GeoCaptureCache::combine(h, (U64)(unsigned char)c);
+    }
+
+    return h;
 }
 
 U64
@@ -558,10 +825,8 @@ paramsKey(const GeoPointDeformParams& params,
     h = GeoCaptureCache::combine(h, (U64)(std::int64_t)params.minPoints);
     h = GeoCaptureCache::combine(h, (U64)(std::int64_t)params.maxPoints);
     h = GeoCaptureCache::combine(h, (U64)params.falloff);
-    h = GeoCaptureCache::combine(h, (U64)params.pieceAttribute.size());
-    for (char c : params.pieceAttribute) {
-        h = GeoCaptureCache::combine(h, (U64)(unsigned char)c);
-    }
+    h = GeoCaptureCache::combine(h, params.preSeparatePieces ? 1 : 0);
+    h = hashString(h, params.pieceAttribute);
     if (!params.pieceAttribute.empty()) {
         if (const GeoAttribute* piece = geometry.findAttribute(eGeoAttribClassPoint, params.pieceAttribute)) {
             h = GeoCaptureCache::combine(h, piece->contentHash());
@@ -571,20 +836,154 @@ paramsKey(const GeoPointDeformParams& params,
     return h;
 }
 
-bool
-vectorAttribute(const GeoDetail& detail,
-                const char* name,
-                int tupleSize,
-                GeoAttributeDesc* desc)
+enum TransformKindEnum {
+    eTransformPoint = 0,
+    eTransformVector,
+    eTransformNormal,
+    eTransformQuaternion,
+};
+
+struct TransformTarget {
+    GeoAttribClassEnum cls;
+    GeoAttributeDesc desc;
+    TransformKindEnum kind;
+};
+
+// The float point and vertex attributes the pattern names that transform, P aside.
+std::vector<TransformTarget>
+transformTargets(const GeoDetail& geometry,
+                 const std::string& pattern)
 {
-    const GeoAttribute* attribute = detail.findAttribute(eGeoAttribClassPoint, name);
-    if (!attribute || attribute->desc().isArray || attribute->tupleSize() != tupleSize) {
+    std::vector<TransformTarget> out;
+    if (pattern.find_first_not_of(" \t\r\n") == std::string::npos) {
+        return out;
+    }
+    for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex }) {
+        for (std::size_t i = 0; i < geometry.attributeCount(cls); ++i) {
+            const GeoAttribute& attribute = geometry.attribute(cls, i);
+            const GeoAttributeDesc& desc = attribute.desc();
+            if (desc.isArray || (desc.storage != eGeoStorageFloat32 && desc.storage != eGeoStorageFloat64)) {
+                continue;
+            }
+            if (cls == eGeoAttribClassPoint && desc.name == "P") {
+                continue;
+            }
+            if (!geoNameMatchesPattern(pattern, desc.name)) {
+                continue;
+            }
+            TransformKindEnum kind;
+            if (desc.tupleSize == 3 && desc.typeInfo == eGeoTypeInfoPoint) {
+                kind = eTransformPoint;
+            } else if (desc.tupleSize == 3 && desc.typeInfo == eGeoTypeInfoVector) {
+                kind = eTransformVector;
+            } else if (desc.tupleSize == 3 && (desc.typeInfo == eGeoTypeInfoNormal || (desc.typeInfo == eGeoTypeInfoNone && desc.name == "N"))) {
+                kind = eTransformNormal;
+            } else if (desc.tupleSize == 4 && (desc.typeInfo == eGeoTypeInfoQuaternion || (desc.typeInfo == eGeoTypeInfoNone && desc.name == "orient"))) {
+                kind = eTransformQuaternion;
+            } else {
+                continue;
+            }
+            out.push_back(TransformTarget { cls, desc, kind });
+        }
+    }
+
+    return out;
+}
+
+// Twice the polygon's area along its normal (Newell's method).
+Vec3
+polygonNormal(const GeoDetail& detail,
+              GeoOffset primitive)
+{
+    const GeoVertexRange range = detail.primitiveVertices(primitive);
+    Vec3 n = { 0., 0., 0. };
+    for (GeoOffset i = 0; i < range.count; ++i) {
+        const Vec3 a = detail.pointPosition(detail.vertexPoint(range.start + i));
+        const Vec3 b = detail.pointPosition(detail.vertexPoint(range.start + (i + 1) % range.count));
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+
+    return n;
+}
+
+// Recomputes N on the points of polygons with both moved and unmoved points, as the unit sum of
+// the area-weighted normals of the polygons around each.
+bool
+recomputeAffectedNormals(GeoDetailBuilder& builder,
+                         const std::vector<char>& moved,
+                         std::string* error)
+{
+    const GeoDetail& detail = builder.detail();
+    const GeoAttribute* normals = detail.findAttribute(eGeoAttribClassPoint, "N");
+    if (!normals || normals->desc().isArray || normals->tupleSize() != 3
+        || (normals->desc().storage != eGeoStorageFloat32 && normals->desc().storage != eGeoStorageFloat64)) {
+        return true;
+    }
+    GeoElementMask affected(detail.elementOffsetSize(eGeoAttribClassPoint), 0);
+    bool any = false;
+    detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+        if (detail.primitiveType(primitive) != eGeoPrimitivePolygon) {
+            return;
+        }
+        const GeoVertexRange range = detail.primitiveVertices(primitive);
+        bool someMoved = false;
+        bool someStill = false;
+        for (GeoOffset i = 0; i < range.count; ++i) {
+            const std::size_t point = (std::size_t)detail.vertexPoint(range.start + i);
+            if (point < moved.size() && moved[point]) {
+                someMoved = true;
+            } else {
+                someStill = true;
+            }
+        }
+        if (someMoved && someStill) {
+            for (GeoOffset i = 0; i < range.count; ++i) {
+                affected[(std::size_t)detail.vertexPoint(range.start + i)] = 1;
+            }
+            any = true;
+        }
+    });
+    if (!any) {
+        return true;
+    }
+    const std::shared_ptr<const GeoReverseTopology> reverse = detail.reverseTopology();
+    std::vector<Vec3> recomputed(affected.size(), Vec3 { 0., 0., 0. });
+    std::vector<GeoOffset> primitives;
+    for (std::size_t point = 0; point < affected.size(); ++point) {
+        if (!affected[point]) {
+            continue;
+        }
+        primitives.clear();
+        reverse->pointPrimitives((GeoOffset)point, detail.topology(), primitives);
+        Vec3 sum = { 0., 0., 0. };
+        for (GeoOffset primitive : primitives) {
+            if (detail.primitiveType(primitive) != eGeoPrimitivePolygon) {
+                continue;
+            }
+            const Vec3 n = polygonNormal(detail, primitive);
+            for (std::size_t c = 0; c < 3; ++c) {
+                sum[c] += n[c];
+            }
+        }
+        const double length = std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+        if (length > 0. && std::isfinite(length)) {
+            recomputed[point] = { sum[0] / length, sum[1] / length, sum[2] / length };
+        } else {
+            affected[point] = 0;
+        }
+    }
+    const GeoAttributeDesc desc = normals->desc();
+    GeoAttribute* writable = GeoAttribOps::writableNumericAttribute(builder, eGeoAttribClassPoint, desc, error);
+    if (!writable) {
         return false;
     }
-    if (attribute->desc().storage != eGeoStorageFloat32 && attribute->desc().storage != eGeoStorageFloat64) {
-        return false;
-    }
-    *desc = attribute->desc();
+    GeoAttribOps::editSelected(*writable, affected, [&](std::size_t offset, double* tuple) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            tuple[c] = recomputed[offset][c];
+        }
+    });
 
     return true;
 }
@@ -622,17 +1021,38 @@ geoPointDeform(GeoDetailBuilder& builder,
         if (!geoSelectElements(geometry, eGeoAttribClassPoint, params.group, &mask, &error)) {
             return fail(error);
         }
-        PieceKeys pieces;
-        if (!params.pieceAttribute.empty()) {
-            pieces.used = true;
-            if (!readPieceKeys(geometry, params.pieceAttribute, "Geometry", &pieces.geometry, &error)
-                || !readPieceKeys(rest, params.pieceAttribute, "Rest Points", &pieces.rest, &error)) {
+
+        std::vector<GeoOffset> restOffsets;
+        const std::vector<Vec3> restPositions = densePositions(rest, &restOffsets);
+        std::vector<Vec3> deformedPositions = densePositions(deformed);
+
+        std::vector<std::int64_t> restIds;
+        std::vector<std::int64_t> deformedIds;
+        const bool useIds = readIds(rest, &restIds) && readIds(deformed, &deformedIds);
+        std::map<std::int64_t, GeoIndex> restIndexOfId;
+        if (useIds) {
+            std::map<std::int64_t, GeoIndex> deformedIndexOfId;
+            if (!indexIds(restIds, "Rest Points", &restIndexOfId, &error) || !indexIds(deformedIds, "Deformed Points", &deformedIndexOfId, &error)) {
                 return fail(error);
             }
+            std::vector<Vec3> matched(restPositions.size());
+            for (std::size_t n = 0; n < restIds.size(); ++n) {
+                const auto it = deformedIndexOfId.find(restIds[n]);
+                if (it == deformedIndexOfId.end()) {
+                    return fail("GeoPointDeform's Rest Points have id " + std::to_string(restIds[n]) + " but its Deformed Points do not.");
+                }
+                matched[n] = deformedPositions[(std::size_t)it->second];
+            }
+            deformedPositions = std::move(matched);
+        }
+
+        PieceKeys pieces;
+        if (!buildPieces(geometry, rest, restPositions, restOffsets, params, &pieces, &error)) {
+            return fail(error);
         }
         std::vector<double> maskValues;
         int maskStride = 0;
-        if (params.enableMask && !params.maskAttribute.empty()) {
+        if (params.enableMask && !params.maskAttribute.empty() && params.mode != eGeoPointDeformModeCapture) {
             const GeoAttribute* attribute = geometry.findAttribute(eGeoAttribClassPoint, params.maskAttribute);
             if (!attribute) {
                 return fail("GeoPointDeform's mask attribute '" + params.maskAttribute + "' is not a point attribute of the Geometry.");
@@ -645,22 +1065,48 @@ geoPointDeform(GeoDetailBuilder& builder,
         }
 
         const std::vector<Vec3> positions = geoPointPositions(geometry);
-        std::vector<GeoOffset> restOffsets;
-        const std::vector<Vec3> restPositions = densePositions(rest, &restOffsets);
-        const std::vector<Vec3> deformedPositions = densePositions(deformed);
+        const GeoAttribute* capturedPoints = geometry.findAttribute(eGeoAttribClassPoint, kGeoPointDeformCapturePointsAttribute);
+        const GeoAttribute* capturedWeights = geometry.findAttribute(eGeoAttribClassPoint, kGeoPointDeformCaptureWeightsAttribute);
+        const bool fromAttributes = params.mode == eGeoPointDeformModeDeform && (capturedPoints || capturedWeights);
+        if (fromAttributes && (!capturedPoints || !capturedWeights)) {
+            return fail("GeoPointDeform's Geometry has only one of the capture attributes " kGeoPointDeformCapturePointsAttribute
+                        " and " kGeoPointDeformCaptureWeightsAttribute ".");
+        }
 
-        auto compute = [&](std::string*) {
-            return capturePoints(positions, mask, rest, restPositions, restOffsets, pieces, params);
+        auto compute = [&](std::string* captureError) -> GeoCaptureConstPtr {
+            const Trees trees = buildTrees(rest, restPositions, pieces);
+            if (!fromAttributes) {
+                return capturePoints(positions, mask, trees, restPositions, pieces, params);
+            }
+            GeoCaptureConstPtr read = captureFromAttributes(*capturedPoints, *capturedWeights, mask, restPositions.size(),
+                                                            useIds ? &restIndexOfId : nullptr, captureError);
+            if (!read) {
+                return read;
+            }
+            auto withFrames = std::make_shared<GeoCapture>(*read);
+            addFrames(*withFrames, trees, restPositions, params);
+
+            return withFrames;
         };
         GeoCaptureConstPtr capture;
         if (cache) {
-            const GeoCaptureKey key { GeoCaptureCache::geometryKey(geometry, mask), rest.contentHash(), paramsKey(params, geometry) };
+            GeoCaptureKey key { GeoCaptureCache::geometryKey(geometry, mask), rest.contentHash(), paramsKey(params, geometry) };
+            if (fromAttributes) {
+                key.geometry = GeoCaptureCache::combine(GeoCaptureCache::combine(key.geometry, capturedPoints->contentHash()), capturedWeights->contentHash());
+                key.params = GeoCaptureCache::combine(GeoCaptureCache::combine(key.params, 0x4174747269627321ULL), useIds ? 1 : 0);
+            }
             capture = cache->findOrCapture(key, compute, &error);
         } else {
             capture = compute(&error);
         }
         if (!capture) {
             return fail(error);
+        }
+
+        if (params.mode == eGeoPointDeformModeCapture) {
+            writeCaptureAttributes(builder, *capture, mask, useIds ? &restIds : nullptr);
+
+            return true;
         }
 
         std::vector<char> used(restPositions.size(), 0);
@@ -689,18 +1135,13 @@ geoPointDeform(GeoDetailBuilder& builder,
 
             return m;
         };
-
-        std::vector<Vec3> moved(mask.size());
-        geoParallelFor(mask.size(), [&](std::size_t offset) {
-            const std::size_t begin = capture->starts[offset];
-            const std::size_t end = capture->starts[offset + 1];
-            const Vec3& x = positions[offset];
-            moved[offset] = x;
-            if (!mask[offset] || begin == end) {
-                return;
-            }
+        auto captured = [&](std::size_t offset) {
+            return offset < mask.size() && mask[offset] && capture->starts[offset] != capture->starts[offset + 1];
+        };
+        // Where the deformation carries a point-like position x captured as the point at offset.
+        auto carry = [&](std::size_t offset, const Vec3& x) {
             Vec3 sum = { 0., 0., 0. };
-            for (std::size_t e = begin; e < end; ++e) {
+            for (std::size_t e = capture->starts[offset]; e < capture->starts[offset + 1]; ++e) {
                 const std::size_t j = (std::size_t)capture->restPoints[e];
                 const Vec3& r = restPositions[j];
                 const Vec3& d = deformedPositions[j];
@@ -710,95 +1151,137 @@ geoPointDeform(GeoDetailBuilder& builder,
                     sum[c] += w * (d[c] + local[c]);
                 }
             }
+
+            return sum;
+        };
+
+        std::vector<Vec3> moved(mask.size());
+        geoParallelFor(mask.size(), [&](std::size_t offset) {
+            const Vec3& x = positions[offset];
+            moved[offset] = x;
+            if (!captured(offset)) {
+                return;
+            }
+            const Vec3 sum = carry(offset, x);
             const double m = maskAt(offset);
             for (std::size_t c = 0; c < 3; ++c) {
                 moved[offset][c] = x[c] + m * (sum[c] - x[c]);
             }
         });
 
-        GeoAttributeDesc normalDesc;
-        if (params.deformNormals && vectorAttribute(geometry, "N", 3, &normalDesc)) {
-            GeoAttribute* normals = GeoAttribOps::writableNumericAttribute(builder, eGeoAttribClassPoint, normalDesc, &error);
-            if (!normals) {
-                return fail(error);
-            }
-            GeoAttribOps::editSelected(*normals, mask, [&](std::size_t offset, double* tuple) {
-                const std::size_t begin = capture->starts[offset];
-                const std::size_t end = capture->starts[offset + 1];
-                if (begin == end) {
-                    return;
+        for (const TransformTarget& target : transformTargets(geometry, params.attributesToTransform)) {
+            const bool vertices = target.cls == eGeoAttribClassVertex;
+            GeoElementMask targetMask;
+            if (vertices) {
+                targetMask.assign(geometry.elementOffsetSize(eGeoAttribClassVertex), 0);
+                geometry.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) {
+                    targetMask[(std::size_t)vertex] = captured((std::size_t)geometry.vertexPoint(vertex)) ? 1 : 0;
+                });
+            } else {
+                targetMask.assign(mask.size(), 0);
+                for (std::size_t offset = 0; offset < mask.size(); ++offset) {
+                    targetMask[offset] = captured(offset) ? 1 : 0;
                 }
-                const Vec3 n = { tuple[0], tuple[1], tuple[2] };
-                const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-                Vec3 sum = { 0., 0., 0. };
-                for (std::size_t e = begin; e < end; ++e) {
-                    const Vec3 t = apply3(transforms[(std::size_t)capture->restPoints[e]].normal, n);
-                    for (std::size_t c = 0; c < 3; ++c) {
-                        sum[c] += capture->weights[e] * t[c];
+            }
+            std::vector<GeoOffset> pointOf;
+            if (vertices) {
+                pointOf.assign(targetMask.size(), 0);
+                for (std::size_t vertex = 0; vertex < targetMask.size(); ++vertex) {
+                    if (targetMask[vertex]) {
+                        pointOf[vertex] = geometry.vertexPoint((GeoOffset)vertex);
                     }
                 }
+            }
+            GeoAttribute* attribute = GeoAttribOps::writableNumericAttribute(builder, target.cls, target.desc, &error);
+            if (!attribute) {
+                return fail(error);
+            }
+            GeoAttribOps::editSelected(*attribute, targetMask, [&](std::size_t element, double* tuple) {
+                const std::size_t offset = vertices ? (std::size_t)pointOf[element] : element;
+                const std::size_t begin = capture->starts[offset];
+                const std::size_t end = capture->starts[offset + 1];
                 const double m = maskAt(offset);
+                if (target.kind == eTransformQuaternion) {
+                    const Quat& first = transforms[(std::size_t)capture->restPoints[begin]].rotation;
+                    Quat blend = { 0., 0., 0., 0. };
+                    for (std::size_t e = begin; e < end; ++e) {
+                        const Quat& q = transforms[(std::size_t)capture->restPoints[e]].rotation;
+                        const double sign = (q[0] * first[0] + q[1] * first[1] + q[2] * first[2] + q[3] * first[3]) < 0. ? -1. : 1.;
+                        for (std::size_t c = 0; c < 4; ++c) {
+                            blend[c] += sign * capture->weights[e] * q[c];
+                        }
+                    }
+                    if (!normalizeQuat(blend)) {
+                        return;
+                    }
+                    const Quat original = { tuple[3], tuple[0], tuple[1], tuple[2] };
+                    const Quat rotated = quaternionMultiply(blend, original);
+                    const double sign = (rotated[0] * original[0] + rotated[1] * original[1] + rotated[2] * original[2] + rotated[3] * original[3]) < 0.
+                        ? -1.
+                        : 1.;
+                    Quat out;
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        out[c] = original[c] + m * (sign * rotated[c] - original[c]);
+                    }
+                    if (!normalizeQuat(out)) {
+                        return;
+                    }
+                    tuple[0] = out[1];
+                    tuple[1] = out[2];
+                    tuple[2] = out[3];
+                    tuple[3] = out[0];
+
+                    return;
+                }
+                const Vec3 v = { tuple[0], tuple[1], tuple[2] };
+                Vec3 sum = { 0., 0., 0. };
+                if (target.kind == eTransformPoint) {
+                    sum = carry(offset, v);
+                } else {
+                    for (std::size_t e = begin; e < end; ++e) {
+                        const LocalTransform& t = transforms[(std::size_t)capture->restPoints[e]];
+                        const Vec3 r = apply3(target.kind == eTransformNormal ? t.normal : t.position, v);
+                        for (std::size_t c = 0; c < 3; ++c) {
+                            sum[c] += capture->weights[e] * r[c];
+                        }
+                    }
+                }
                 Vec3 out;
                 for (std::size_t c = 0; c < 3; ++c) {
-                    out[c] = n[c] + m * (sum[c] - n[c]);
+                    out[c] = v[c] + m * (sum[c] - v[c]);
                 }
-                const double outLength = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
-                if (outLength > 0. && std::isfinite(outLength)) {
+                if (target.kind == eTransformNormal) {
+                    const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    const double outLength = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+                    if (!(outLength > 0.) || !std::isfinite(outLength)) {
+                        return;
+                    }
                     for (std::size_t c = 0; c < 3; ++c) {
-                        tuple[c] = out[c] * (length / outLength);
+                        out[c] *= length / outLength;
                     }
+                }
+                for (std::size_t c = 0; c < 3; ++c) {
+                    tuple[c] = out[c];
                 }
             });
         }
 
-        GeoAttributeDesc orientDesc;
-        if (params.deformOrient && vectorAttribute(geometry, "orient", 4, &orientDesc)) {
-            GeoAttribute* orient = GeoAttribOps::writableNumericAttribute(builder, eGeoAttribClassPoint, orientDesc, &error);
-            if (!orient) {
-                return fail(error);
-            }
-            GeoAttribOps::editSelected(*orient, mask, [&](std::size_t offset, double* tuple) {
-                const std::size_t begin = capture->starts[offset];
-                const std::size_t end = capture->starts[offset + 1];
-                if (begin == end) {
-                    return;
-                }
-                const Quat& first = transforms[(std::size_t)capture->restPoints[begin]].rotation;
-                Quat blend = { 0., 0., 0., 0. };
-                for (std::size_t e = begin; e < end; ++e) {
-                    const Quat& q = transforms[(std::size_t)capture->restPoints[e]].rotation;
-                    const double sign = (q[0] * first[0] + q[1] * first[1] + q[2] * first[2] + q[3] * first[3]) < 0. ? -1. : 1.;
-                    for (std::size_t c = 0; c < 4; ++c) {
-                        blend[c] += sign * capture->weights[e] * q[c];
-                    }
-                }
-                if (!normalizeQuat(blend)) {
-                    return;
-                }
-                const Quat original = { tuple[3], tuple[0], tuple[1], tuple[2] };
-                Quat rotated = quaternionMultiply(blend, original);
-                const double m = maskAt(offset);
-                const double sign = (rotated[0] * original[0] + rotated[1] * original[1] + rotated[2] * original[2] + rotated[3] * original[3]) < 0.
-                    ? -1.
-                    : 1.;
-                Quat out;
-                for (std::size_t c = 0; c < 4; ++c) {
-                    out[c] = original[c] + m * (sign * rotated[c] - original[c]);
-                }
-                if (!normalizeQuat(out)) {
-                    return;
-                }
-                tuple[0] = out[1];
-                tuple[1] = out[2];
-                tuple[2] = out[3];
-                tuple[3] = out[0];
-            });
-        }
-
+        std::vector<char> movedPoints(mask.size(), 0);
         for (std::size_t offset = 0; offset < mask.size(); ++offset) {
-            if (mask[offset] && capture->starts[offset] != capture->starts[offset + 1]) {
+            if (captured(offset)) {
                 builder.setPointPosition((GeoOffset)offset, moved[offset][0], moved[offset][1], moved[offset][2]);
+                movedPoints[offset] = 1;
             }
+        }
+        if (params.recomputeAffectedNormals && !recomputeAffectedNormals(builder, movedPoints, &error)) {
+            return fail(error);
+        }
+
+        if (params.deleteCaptureAttributes) {
+            builder.removeAttribute(eGeoAttribClassPoint, kGeoPointDeformCapturePointsAttribute);
+            builder.removeAttribute(eGeoAttribClassPoint, kGeoPointDeformCaptureWeightsAttribute);
+        } else if (!fromAttributes) {
+            writeCaptureAttributes(builder, *capture, mask, useIds ? &restIds : nullptr);
         }
     } catch (const std::exception& e) {
         return fail(e.what());
@@ -833,6 +1316,21 @@ GeoPointDeform::initializeKnobs()
                                  tr("The points to capture and deform: a group pattern read over the points (group names, globs, point "
                                     "numbers, @attr comparisons, ! and ^). Empty is every point."),
                                  std::string());
+    std::vector<ChoiceOption> modes;
+    modes.push_back(ChoiceOption("captureAndDeform", tr("Capture And Deform").toStdString(),
+                                 tr("Capture the points and deform them.").toStdString()));
+    modes.push_back(ChoiceOption("capture", tr("Capture").toStdString(),
+                                 tr("Only capture: write the capture attributes and leave the points where they are, for a later "
+                                    "GeoPointDeform in Deform mode.")
+                                     .toStdString()));
+    modes.push_back(ChoiceOption("deform", tr("Deform").toStdString(),
+                                 tr("Only deform, by the capture attributes on the Geometry; without them the points are captured as "
+                                    "in the other modes.")
+                                     .toStdString()));
+    _mode = geoOpsAddChoiceKnob(this, page, tr("Mode"), kGeoPointDeformParamMode,
+                                tr("Whether to capture the points, deform them, or both. Capturing and deforming in two nodes gives the same "
+                                   "result as one, with the capture attributes in between to inspect or edit."),
+                                modes, (int)eGeoPointDeformModeCaptureAndDeform);
     _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kGeoPointDeformParamRadius,
                                   tr("How far from each point to look for rest points to capture it."), 1, 1., 0., 10.);
     _minPoints = geoOpsAddIntKnob(this, page, tr("Min Points"), kGeoPointDeformParamMinPoints,
@@ -856,6 +1354,12 @@ GeoPointDeform::initializeKnobs()
                                              "only by rest points with the same value, so separate pieces deform independently. Empty "
                                              "captures across everything."),
                                           std::string());
+    _preSeparatePieces = geoOpsAddBoolKnob(this, page, tr("Pre-Separate Pieces"), kGeoPointDeformParamPreSeparatePieces,
+                                           tr("Capture each piece of the Geometry only by rest points of its own piece, so close pieces "
+                                              "deform independently. Pieces are the Piece Attribute's values when it is set; otherwise "
+                                              "they are the Geometry's connected pieces, and each rest point belongs to the piece of the "
+                                              "Geometry point nearest it."),
+                                           false);
     _rigidProjection = geoOpsAddBoolKnob(this, page, tr("Rigid Projection"), kGeoPointDeformParamRigidProjection,
                                          tr("Each rest point carries its captured points with a rotation only. Off, with the linear transform "
                                             "that best fits its neighbours' motion, including stretch and shear."),
@@ -869,10 +1373,23 @@ GeoPointDeform::initializeKnobs()
                                          tr("A numeric point attribute whose first component scales the Mask per point. Empty uses the Mask "
                                             "alone."),
                                          std::string());
-    _deformNormals = geoOpsAddBoolKnob(this, page, tr("Deform Normals"), kGeoPointDeformParamDeformNormals,
-                                       tr("Transform the N point attribute with the deformation, keeping its length."), true);
-    _deformOrient = geoOpsAddBoolKnob(this, page, tr("Deform Orient"), kGeoPointDeformParamDeformOrient,
-                                      tr("Rotate the orient point attribute (a quaternion x y z w) by the rotation of the deformation."), true);
+    _recomputeAffectedNormals = geoOpsAddBoolKnob(this, page, tr("Recompute Affected Normals"), kGeoPointDeformParamRecomputeAffectedNormals,
+                                                  tr("Recompute the N point attribute of the points of polygons that have both deformed and "
+                                                     "undeformed points, from the polygons around each. It changes nothing when whole pieces "
+                                                     "deform, since their normals are transformed."),
+                                                  true);
+    _attributesToTransform = geoOpsAddStringKnob(this, page, tr("Attributes To Transform"), kGeoPointDeformParamAttributesToTransform,
+                                                 tr("The float point and vertex attributes that move with the deformation, as names separated by "
+                                                    "spaces; * and ? are wildcards and a name starting with ^ is left out. Each moves by its "
+                                                    "type: points like P, vectors by the local transforms, normals by their inverse transpose "
+                                                    "keeping their length, quaternions (x y z w) by the blended rotations. N counts as a normal "
+                                                    "and a 4-component orient as a quaternion even without a type. P always moves; empty "
+                                                    "moves only P."),
+                                                 std::string("*"));
+    _deleteCaptureAttributes = geoOpsAddBoolKnob(this, page, tr("Delete Capture Attributes"), kGeoPointDeformParamDeleteCaptureAttributes,
+                                                 tr("Leave the capture attributes (capturePoints and captureWeights) out of the deformed output. Off, they are kept "
+                                                    "for use downstream, at the cost of a larger geometry. A Capture output always has them."),
+                                                 true);
 
     updateEnabled();
 }
@@ -880,13 +1397,31 @@ GeoPointDeform::initializeKnobs()
 void
 GeoPointDeform::updateEnabled()
 {
+    const KnobChoicePtr mode = _mode.lock();
+    const int m = mode ? mode->getValue() : (int)eGeoPointDeformModeCaptureAndDeform;
+    const bool deforms = m != (int)eGeoPointDeformModeCapture;
     const KnobBoolPtr enable = _enableMask.lock();
-    const bool on = enable && enable->getValue();
+    if (enable) {
+        enable->setAllDimensionsEnabled(deforms);
+    }
+    const bool on = deforms && enable && enable->getValue();
     if (const KnobDoublePtr mask = _mask.lock()) {
         mask->setAllDimensionsEnabled(on);
     }
     if (const KnobStringPtr attribute = _maskAttribute.lock()) {
         attribute->setAllDimensionsEnabled(on);
+    }
+    if (const KnobBoolPtr k = _rigidProjection.lock()) {
+        k->setAllDimensionsEnabled(deforms);
+    }
+    if (const KnobBoolPtr k = _recomputeAffectedNormals.lock()) {
+        k->setAllDimensionsEnabled(deforms);
+    }
+    if (const KnobStringPtr k = _attributesToTransform.lock()) {
+        k->setAllDimensionsEnabled(deforms);
+    }
+    if (const KnobBoolPtr k = _deleteCaptureAttributes.lock()) {
+        k->setAllDimensionsEnabled(deforms);
     }
 }
 
@@ -904,7 +1439,8 @@ GeoPointDeform::knobChanged(KnobI* k,
                             bool /*originatedFromMainThread*/)
 {
     const KnobBoolPtr enable = _enableMask.lock();
-    if (enable && k == enable.get()) {
+    const KnobChoicePtr mode = _mode.lock();
+    if ((enable && k == enable.get()) || (mode && k == mode.get())) {
         updateEnabled();
 
         return true;
@@ -932,8 +1468,14 @@ GeoPointDeform::readParams(double time,
     p.enableMask = valueAt<KnobBool, bool>(_enableMask, p.enableMask, time, view);
     p.mask = valueAt<KnobDouble, double>(_mask, p.mask, time, view);
     p.maskAttribute = valueAt<KnobString, std::string>(_maskAttribute, p.maskAttribute, time, view);
-    p.deformNormals = valueAt<KnobBool, bool>(_deformNormals, p.deformNormals, time, view);
-    p.deformOrient = valueAt<KnobBool, bool>(_deformOrient, p.deformOrient, time, view);
+    const int mode = valueAt<KnobChoice, int>(_mode, (int)p.mode, time, view);
+    if (mode >= (int)eGeoPointDeformModeCaptureAndDeform && mode <= (int)eGeoPointDeformModeDeform) {
+        p.mode = (GeoPointDeformModeEnum)mode;
+    }
+    p.preSeparatePieces = valueAt<KnobBool, bool>(_preSeparatePieces, p.preSeparatePieces, time, view);
+    p.recomputeAffectedNormals = valueAt<KnobBool, bool>(_recomputeAffectedNormals, p.recomputeAffectedNormals, time, view);
+    p.attributesToTransform = valueAt<KnobString, std::string>(_attributesToTransform, p.attributesToTransform, time, view);
+    p.deleteCaptureAttributes = valueAt<KnobBool, bool>(_deleteCaptureAttributes, p.deleteCaptureAttributes, time, view);
 
     return p;
 }

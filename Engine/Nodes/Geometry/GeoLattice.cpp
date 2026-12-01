@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,6 +43,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
+#include "Engine/Geo/GeoPointTree.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
@@ -55,16 +57,45 @@ constexpr double kGridTolerance = 0.01;
 
 typedef std::vector<std::pair<GeoIndex, double>> WeightList;
 
+constexpr int kRadiiCircleSegments = 24;
+
 std::vector<Vec3>
-densePositions(const GeoDetail& detail)
+densePositions(const GeoDetail& detail,
+               std::vector<GeoOffset>* offsets = nullptr)
 {
     std::vector<Vec3> out;
     out.reserve(static_cast<std::size_t>(detail.pointCount()));
     detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
         out.push_back(detail.pointPosition(offset));
+        if (offsets) {
+            offsets->push_back(offset);
+        }
     });
 
     return out;
+}
+
+// The rest points (by point number) that restGroup selects.
+bool
+selectRestPoints(const GeoDetail& rest,
+                 const std::vector<GeoOffset>& restOffsets,
+                 const std::string& restGroup,
+                 std::vector<GeoIndex>* selected,
+                 std::string* error)
+{
+    GeoElementMask restMask;
+    if (!geoSelectElements(rest, eGeoAttribClassPoint, restGroup, &restMask, error)) {
+        return false;
+    }
+    selected->clear();
+    for (std::size_t n = 0; n < restOffsets.size(); ++n) {
+        const std::size_t offset = (std::size_t)restOffsets[n];
+        if (offset < restMask.size() && restMask[offset]) {
+            selected->push_back((GeoIndex)n);
+        }
+    }
+
+    return true;
 }
 
 // Sums the weights of repeated points; the order of the result is by point number.
@@ -415,9 +446,121 @@ captureLattice(const std::vector<Vec3>& positions,
     return capture;
 }
 
+GeoCaptureConstPtr
+captureRestPoints(const std::vector<Vec3>& positions,
+                  const GeoElementMask& mask,
+                  const std::vector<Vec3>& rest,
+                  const std::vector<GeoIndex>& selected,
+                  const GeoLatticeParams& params)
+{
+    std::vector<std::array<double, 3>> at;
+    at.reserve(selected.size());
+    for (GeoIndex n : selected) {
+        at.push_back(rest[(std::size_t)n]);
+    }
+    const GeoPointTree tree { std::span<const std::array<double, 3>>(at), std::span<const GeoIndex>(selected) };
+
+    std::vector<WeightList> perPoint(mask.size());
+    geoParallelFor(mask.size(), [&](std::size_t offset) {
+        if (!mask[offset] || tree.size() == 0) {
+            return;
+        }
+        const Vec3& p = positions[offset];
+        std::vector<GeoIndex> found;
+        tree.within(p, params.radius, 0, found);
+        WeightList& list = perPoint[offset];
+        double sum = 0.;
+        for (GeoIndex n : found) {
+            const Vec3& r = rest[(std::size_t)n];
+            const double dx = p[0] - r[0], dy = p[1] - r[1], dz = p[2] - r[2];
+            const double w = geoCaptureKernel(params.kernel, std::sqrt(dx * dx + dy * dy + dz * dz) / params.radius);
+            if (w > 0.) {
+                list.emplace_back(n, w);
+                sum += w;
+            }
+        }
+        if (sum > params.normalizeThreshold && sum > 0.) {
+            for (auto& e : list) {
+                e.second /= sum;
+            }
+        }
+        mergeWeights(list);
+    });
+
+    auto capture = std::make_shared<GeoCapture>();
+    capture->starts.assign(mask.size() + 1, 0);
+    std::size_t total = 0;
+    for (std::size_t offset = 0; offset < perPoint.size(); ++offset) {
+        capture->starts[offset] = total;
+        total += perPoint[offset].size();
+    }
+    capture->starts[perPoint.size()] = total;
+    capture->restPoints.reserve(total);
+    capture->weights.reserve(total);
+    for (const WeightList& list : perPoint) {
+        for (const auto& e : list) {
+            capture->restPoints.push_back(e.first);
+            capture->weights.push_back(e.second);
+        }
+    }
+
+    return capture;
+}
+
+void
+appendRadiiCircles(GeoDetailBuilder& builder,
+                   const std::vector<Vec3>& rest,
+                   const std::vector<GeoIndex>& selected,
+                   double radius)
+{
+    if (selected.empty()) {
+        return;
+    }
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const std::size_t perPoint = 3 * (std::size_t)kRadiiCircleSegments;
+    const GeoOffset first = builder.appendPoints((GeoIndex)(selected.size() * perPoint));
+    std::vector<GeoOffset> primitives;
+    primitives.reserve(selected.size() * 3);
+    std::vector<GeoOffset> loop((std::size_t)kRadiiCircleSegments + 1);
+    for (std::size_t s = 0; s < selected.size(); ++s) {
+        const Vec3& c = rest[(std::size_t)selected[s]];
+        for (std::size_t plane = 0; plane < 3; ++plane) {
+            const std::size_t a = plane;
+            const std::size_t b = (plane + 1) % 3;
+            const GeoOffset base = first + (GeoOffset)(s * perPoint + plane * (std::size_t)kRadiiCircleSegments);
+            for (int i = 0; i < kRadiiCircleSegments; ++i) {
+                const double angle = kTwoPi * i / kRadiiCircleSegments;
+                Vec3 p = c;
+                p[a] += radius * std::cos(angle);
+                p[b] += radius * std::sin(angle);
+                builder.setPointPosition(base + i, p[0], p[1], p[2]);
+                loop[(std::size_t)i] = base + i;
+            }
+            loop[(std::size_t)kRadiiCircleSegments] = base;
+            primitives.push_back(builder.appendPrimitive(eGeoPrimitivePolyline, std::span<const GeoOffset>(loop)));
+        }
+    }
+    GeoElementGroup* group = builder.groupForWriting(eGeoAttribClassPrimitive, kGeoLatticeRadiiGroup);
+    if (!group) {
+        group = &builder.addGroup(eGeoAttribClassPrimitive, kGeoLatticeRadiiGroup);
+    }
+    group->add(std::span<const GeoOffset>(primitives));
+}
+
 U64
 paramsKey(const GeoLatticeParams& params)
 {
+    if (params.mode == eGeoLatticeModePoints) {
+        U64 h = GeoCaptureCache::combine(0x4c6174506f696e74ULL, (U64)params.kernel);
+        h = GeoCaptureCache::combineDouble(h, params.radius);
+        h = GeoCaptureCache::combineDouble(h, params.normalizeThreshold);
+        h = GeoCaptureCache::combine(h, (U64)params.restGroup.size());
+        for (char c : params.restGroup) {
+            h = GeoCaptureCache::combine(h, (U64)(unsigned char)c);
+        }
+
+        return h;
+    }
     U64 h = GeoCaptureCache::combine(0x4c61747469636521ULL, (U64)params.interpolation);
     for (std::size_t a = 0; a < 3; ++a) {
         h = GeoCaptureCache::combine(h, (U64)(std::int64_t)params.divisions[a]);
@@ -449,16 +592,29 @@ geoLattice(GeoDetailBuilder& builder,
             return fail("GeoLattice's Rest Lattice has " + std::to_string(rest.pointCount()) + " points but its Deformed Lattice has "
                         + std::to_string(deformed.pointCount()) + "; they must have the same points.");
         }
+        const bool pointsMode = params.mode == eGeoLatticeModePoints;
+        if (pointsMode && (!(params.radius > 0.) || !std::isfinite(params.radius))) {
+            return fail("GeoLattice needs a positive Radius in Points mode.");
+        }
         std::string error;
         GeoElementMask mask;
         if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.group, &mask, &error)) {
             return fail(error);
         }
         const std::vector<Vec3> positions = geoPointPositions(builder.detail());
-        const std::vector<Vec3> restPositions = densePositions(rest);
+        std::vector<GeoOffset> restOffsets;
+        const std::vector<Vec3> restPositions = densePositions(rest, &restOffsets);
         const std::vector<Vec3> deformedPositions = densePositions(deformed);
+        std::vector<GeoIndex> selectedRest;
+        if (pointsMode && !selectRestPoints(rest, restOffsets, params.restGroup, &selectedRest, &error)) {
+            return fail(error);
+        }
 
         auto compute = [&](std::string* captureError) {
+            if (pointsMode) {
+                return captureRestPoints(positions, mask, restPositions, selectedRest, params);
+            }
+
             return captureLattice(positions, mask, restPositions, params, captureError);
         };
         GeoCaptureConstPtr capture;
@@ -493,6 +649,9 @@ geoLattice(GeoDetailBuilder& builder,
                 }
             }
             builder.setPointPosition((GeoOffset)offset, p[0], p[1], p[2]);
+        }
+        if (pointsMode && params.visualizeRadii) {
+            appendRadiiCircles(builder, restPositions, selectedRest, params.radius);
         }
     } catch (const std::exception& e) {
         return fail(e.what());
@@ -554,6 +713,15 @@ GeoLattice::initializeKnobs()
                                  tr("The points to deform: a group pattern read over the points (group names, globs, point numbers, "
                                     "@attr comparisons, ! and ^). Empty is every point."),
                                  std::string());
+    std::vector<ChoiceOption> modes;
+    modes.push_back(ChoiceOption("lattice", tr("Lattice").toStdString(),
+                                 tr("The rest and deformed inputs are a box lattice of Divisions, as a subdivided box makes.").toStdString()));
+    modes.push_back(ChoiceOption("points", tr("Points").toStdString(),
+                                 tr("The rest and deformed inputs are any point cloud with the same points; each rest point captures the "
+                                    "points within the Radius.")
+                                     .toStdString()));
+    _mode = geoOpsAddChoiceKnob(this, page, tr("Mode"), kGeoLatticeParamMode, tr("What the rest and deformed inputs are."), modes,
+                                (int)eGeoLatticeModeLattice);
     _divisions = addIntTripleKnob(this, page, tr("Divisions"), kGeoLatticeParamDivisions,
                                   tr("The number of cells of the lattice along X, Y and Z. It must match the lattice on the Rest Lattice "
                                      "input, which has one more point than this along each axis."),
@@ -580,6 +748,40 @@ GeoLattice::initializeKnobs()
                                       "this far away do not move, and the motion fades linearly between. 0 leaves every point outside alone; "
                                       "a negative value deforms every point, those outside by the motion at the nearest place on the lattice."),
                                    1, 0., -1., 10.);
+    _restGroup = geoOpsAddStringKnob(this, page, tr("Rest Group"), kGeoLatticeParamRestGroup,
+                                     tr("The rest points that capture, a group pattern read over the Rest Lattice's points; the deformed "
+                                        "points with the same numbers drive them. Empty is every point."),
+                                     std::string());
+    std::vector<ChoiceOption> kernels;
+    kernels.push_back(ChoiceOption("wyvill", tr("Wyvill").toStdString(),
+                                   tr("1 - 4/9 t^6 + 17/9 t^4 - 22/9 t^2, with t the distance over the Radius.").toStdString()));
+    kernels.push_back(ChoiceOption("elendt", tr("Elendt").toStdString(),
+                                   tr("(1 - t^2)^2: close to Wyvill, the simplest and fastest.").toStdString()));
+    kernels.push_back(ChoiceOption("blinn", tr("Blinn").toStdString(),
+                                   tr("A Gaussian brought to zero at the Radius: the strongest core.").toStdString()));
+    kernels.push_back(ChoiceOption("links", tr("Links").toStdString(),
+                                   tr("1 - 3 t^2 up to t = 1/3, then 1.5 (1 - t)^2.").toStdString()));
+    kernels.push_back(ChoiceOption("renderman", tr("RenderMan").toStdString(),
+                                   tr("1 - 3 t^2 + 3 t^4 - t^6.").toStdString()));
+    kernels.push_back(ChoiceOption("hart", tr("Hart").toStdString(),
+                                   tr("1 - 6 t^5 + 15 t^4 - 10 t^3.").toStdString()));
+    _kernelFunction = geoOpsAddChoiceKnob(this, page, tr("Kernel Function"), kGeoLatticeParamKernelFunction,
+                                          tr("How a rest point's influence falls off from 1 at its position to 0 at the Radius."), kernels,
+                                          (int)eGeoCaptureKernelWyvill);
+    _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kGeoLatticeParamRadius,
+                                  tr("How far each rest point's influence reaches. Larger radii average more rest points and deform "
+                                     "more smoothly; smaller ones give sharper, more local deformations."),
+                                  1, 1., 0., 10.);
+    _normalizeThreshold = geoOpsAddDoubleKnob(this, page, tr("Normalize Threshold"), kGeoLatticeParamNormalizeThreshold,
+                                              tr("A point whose capture weights sum to more than this has them divided by their sum, so it "
+                                                 "follows the rest points fully; below it the weights are kept and the motion fades out "
+                                                 "toward the edge of the capture regions. 0 gives a steep transition at that edge, larger "
+                                                 "values a smoother one."),
+                                              1, 1., 0., 4.);
+    _visualizeRadii = geoOpsAddBoolKnob(this, page, tr("Visualize Radii"), kGeoLatticeParamVisualizeRadii,
+                                        tr("Add three circles of the Radius around each capturing rest point, at its rest position, to the "
+                                           "output, in the primitive group latticeRadii."),
+                                        false);
 
     updateEnabled();
 }
@@ -587,10 +789,36 @@ GeoLattice::initializeKnobs()
 void
 GeoLattice::updateEnabled()
 {
+    const KnobChoicePtr mode = _mode.lock();
+    const bool points = mode && mode->getValue() == (int)eGeoLatticeModePoints;
     const KnobChoicePtr interpolation = _interpolation.lock();
-    const KnobIntPtr order = _order.lock();
-    if (interpolation && order) {
-        order->setAllDimensionsEnabled(interpolation->getValue() == (int)eGeoLatticeInterpolationNurbs);
+    const bool nurbs = interpolation && interpolation->getValue() == (int)eGeoLatticeInterpolationNurbs;
+    if (const KnobIntPtr k = _divisions.lock()) {
+        k->setAllDimensionsEnabled(!points);
+    }
+    if (interpolation) {
+        interpolation->setAllDimensionsEnabled(!points);
+    }
+    if (const KnobIntPtr k = _order.lock()) {
+        k->setAllDimensionsEnabled(!points && nurbs);
+    }
+    if (const KnobDoublePtr k = _falloff.lock()) {
+        k->setAllDimensionsEnabled(!points);
+    }
+    if (const KnobStringPtr k = _restGroup.lock()) {
+        k->setAllDimensionsEnabled(points);
+    }
+    if (const KnobChoicePtr k = _kernelFunction.lock()) {
+        k->setAllDimensionsEnabled(points);
+    }
+    if (const KnobDoublePtr k = _radius.lock()) {
+        k->setAllDimensionsEnabled(points);
+    }
+    if (const KnobDoublePtr k = _normalizeThreshold.lock()) {
+        k->setAllDimensionsEnabled(points);
+    }
+    if (const KnobBoolPtr k = _visualizeRadii.lock()) {
+        k->setAllDimensionsEnabled(points);
     }
 }
 
@@ -608,7 +836,8 @@ GeoLattice::knobChanged(KnobI* k,
                         bool /*originatedFromMainThread*/)
 {
     const KnobChoicePtr interpolation = _interpolation.lock();
-    if (interpolation && k == interpolation.get()) {
+    const KnobChoicePtr mode = _mode.lock();
+    if ((interpolation && k == interpolation.get()) || (mode && k == mode.get())) {
         updateEnabled();
 
         return true;
@@ -634,6 +863,18 @@ GeoLattice::readParams(double time,
         p.interpolation = (GeoLatticeInterpolationEnum)interpolation;
     }
     p.falloff = valueAt<KnobDouble, double>(_falloff, p.falloff, time, view);
+    const int mode = valueAt<KnobChoice, int>(_mode, (int)p.mode, time, view);
+    if (mode >= (int)eGeoLatticeModeLattice && mode <= (int)eGeoLatticeModePoints) {
+        p.mode = (GeoLatticeModeEnum)mode;
+    }
+    p.restGroup = valueAt<KnobString, std::string>(_restGroup, p.restGroup, time, view);
+    const int kernel = valueAt<KnobChoice, int>(_kernelFunction, (int)p.kernel, time, view);
+    if (kernel >= (int)eGeoCaptureKernelWyvill && kernel <= (int)eGeoCaptureKernelHart) {
+        p.kernel = (GeoCaptureKernelEnum)kernel;
+    }
+    p.radius = valueAt<KnobDouble, double>(_radius, p.radius, time, view);
+    p.normalizeThreshold = valueAt<KnobDouble, double>(_normalizeThreshold, p.normalizeThreshold, time, view);
+    p.visualizeRadii = valueAt<KnobBool, bool>(_visualizeRadii, p.visualizeRadii, time, view);
 
     return p;
 }

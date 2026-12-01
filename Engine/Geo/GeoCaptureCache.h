@@ -44,6 +44,26 @@
 
 NATRON_NAMESPACE_ENTER
 
+/** @brief Metaball kernels: how a capture region's influence falls from 1 at its centre to 0 at its radius. */
+enum GeoCaptureKernelEnum {
+    // 1 - 4/9 t^6 + 17/9 t^4 - 22/9 t^2.
+    eGeoCaptureKernelWyvill = 0,
+    // (1 - t^2)^2.
+    eGeoCaptureKernelElendt,
+    // A Gaussian, shifted and scaled to fall from 1 to 0 over the radius.
+    eGeoCaptureKernelBlinn,
+    // 1 - 3 t^2 below t = 1/3, 1.5 (1 - t)^2 above.
+    eGeoCaptureKernelLinks,
+    // 1 - 3 t^2 + 3 t^4 - t^6.
+    eGeoCaptureKernelRenderMan,
+    // 1 - 6 t^5 + 15 t^4 - 10 t^3.
+    eGeoCaptureKernelHart,
+};
+
+/** @brief The kernel's weight at @p t, the distance over the radius; 0 from t = 1 on. */
+double geoCaptureKernel(GeoCaptureKernelEnum kernel,
+                        double t);
+
 /**
  * @brief What a capture depends on: the geometry being deformed (its positions and the points
  * selected), the rest input, and the capture settings. The deformed input is never part of it.

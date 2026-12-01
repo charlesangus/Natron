@@ -25,9 +25,12 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -267,6 +270,64 @@ cloudPoints()
 
     return out;
 }
+// Points with an integer id point attribute, ids[i] on points[i].
+GeoDetail
+idPointsDetail(const std::vector<V3>& points,
+               const std::vector<int>& ids)
+{
+    const GeoDetail base = pointsDetail(points);
+    GeoDetailBuilder b(base);
+    GeoAttribute& id = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "id", eGeoStorageInt32, 1, eGeoTypeInfoNone, false });
+    std::size_t i = 0;
+    b.detail().pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        id.set<std::int32_t>((std::size_t)p, (std::int32_t)ids[i++]);
+    });
+
+    return b.finish();
+}
+
+// A unit square polygon in z = 0 centred on (x, 0, 0), its corners in one piece.
+void
+appendSquare(GeoDetailBuilder& b,
+             double x)
+{
+    const GeoOffset first = b.appendPoints(4);
+    const V3 corners[4] = { { x - 0.5, -0.5, 0. }, { x + 0.5, -0.5, 0. }, { x + 0.5, 0.5, 0. }, { x - 0.5, 0.5, 0. } };
+    std::vector<GeoOffset> square;
+    for (GeoOffset i = 0; i < 4; ++i) {
+        b.setPointPosition(first + i, corners[i][0], corners[i][1], corners[i][2]);
+        square.push_back(first + i);
+    }
+    b.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(square));
+}
+
+// Five rest points around (x, 0, 0), spread in three dimensions so they fix a frame.
+std::vector<V3>
+driversAround(double x)
+{
+    return { { x, 0., 0. }, { x + 0.7, 0.1, 0.3 }, { x - 0.6, 0.5, -0.2 }, { x + 0.1, -0.7, 0.4 }, { x - 0.2, 0.2, -0.8 } };
+}
+
+GeoLatticeParams
+pointsLatticeParams(GeoCaptureKernelEnum kernel)
+{
+    GeoLatticeParams p;
+    p.mode = eGeoLatticeModePoints;
+    p.kernel = kernel;
+    p.radius = 10.;
+    p.normalizeThreshold = 0.;
+
+    return p;
+}
+
+const GeoCaptureKernelEnum kKernels[] = {
+    eGeoCaptureKernelWyvill,
+    eGeoCaptureKernelElendt,
+    eGeoCaptureKernelBlinn,
+    eGeoCaptureKernelLinks,
+    eGeoCaptureKernelRenderMan,
+    eGeoCaptureKernelHart,
+};
 } // anonymous namespace
 
 TEST(GeoDeformCaptureTest, LatticeIdenticalInputsLeaveGeometryUnchanged)
@@ -435,4 +496,193 @@ TEST(GeoDeformCaptureTest, PointDeformMismatchedCountsNameBoth)
     EXPECT_FALSE(ok);
     EXPECT_NE(error.find("11"), std::string::npos) << error;
     EXPECT_NE(error.find("12"), std::string::npos) << error;
+}
+
+TEST(GeoDeformCaptureTest, LatticePointsModeIdenticalInputsLeaveGeometryUnchanged)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail cloud = pointsDetail(cloudPoints());
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = latticed(source, cloud, cloud, pointsLatticeParams(eGeoCaptureKernelWyvill), nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), positionsOf(source));
+}
+
+TEST(GeoDeformCaptureTest, LatticePointsModeTranslationTranslatesGeometry)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const V3 offset = { 0.5, -0.25, 1.25 };
+    for (GeoCaptureKernelEnum kernel : kKernels) {
+        SCOPED_TRACE((int)kernel);
+        bool ok = false;
+        std::string error;
+        const GeoDetail out = latticed(source, pointsDetail(cloudPoints()), pointsDetail(translated(cloudPoints(), offset)), pointsLatticeParams(kernel),
+                                       nullptr, &ok, &error);
+        ASSERT_TRUE(ok) << error;
+        expectNear(positionsOf(out), translated(positionsOf(source), offset));
+    }
+}
+
+TEST(GeoDeformCaptureTest, LatticePointsModeVisualizesRadii)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail cloud = pointsDetail(cloudPoints());
+    GeoLatticeParams p = pointsLatticeParams(eGeoCaptureKernelWyvill);
+    p.visualizeRadii = true;
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = latticed(source, cloud, cloud, p, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    EXPECT_EQ(out.primitiveCount(), (GeoIndex)(3 * cloudPoints().size()));
+    EXPECT_GT(out.pointCount(), source.pointCount());
+}
+
+TEST(GeoDeformCaptureTest, PointDeformPreSeparatedPiecesDeformIndependently)
+{
+    GeoDetailBuilder b;
+    appendSquare(b, -3.);
+    appendSquare(b, 3.);
+    const GeoDetail source = b.finish();
+    std::vector<V3> rest = driversAround(-3.);
+    const std::vector<V3> restB = driversAround(3.);
+    rest.insert(rest.end(), restB.begin(), restB.end());
+    const V3 offset = { 0., 0.5, 0.25 };
+    std::vector<V3> deformed = translated(driversAround(-3.), offset);
+    deformed.insert(deformed.end(), restB.begin(), restB.end());
+    const std::vector<V3> before = positionsOf(source);
+    std::vector<V3> expected = before;
+    for (std::size_t i = 0; i < 4; ++i) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            expected[i][c] += offset[c];
+        }
+    }
+
+    GeoPointDeformParams p = pointDeformParams();
+    p.preSeparatePieces = true;
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = pointDeformed(source, pointsDetail(rest), pointsDetail(deformed), p, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), expected);
+
+    p.preSeparatePieces = false;
+    const GeoDetail together = pointDeformed(source, pointsDetail(rest), pointsDetail(deformed), p, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    const std::vector<V3> moved = positionsOf(together);
+    double farthest = 0.;
+    for (std::size_t i = 4; i < 8; ++i) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            farthest = std::max(farthest, std::abs(moved[i][c] - before[i][c]));
+        }
+    }
+    EXPECT_GT(farthest, 1e-3);
+}
+
+TEST(GeoDeformCaptureTest, PointDeformTransformsTheNamedAttributes)
+{
+    const GeoDetail base = pointsDetail(interiorPoints());
+    GeoDetailBuilder b(base);
+    GeoAttribute& dir = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "dir", eGeoStorageFloat32, 3, eGeoTypeInfoVector, false });
+    std::vector<V3> dirs;
+    b.detail().pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        dir.set<float>((std::size_t)p, 1.f, 0);
+        dirs.push_back({ 1., 0., 0. });
+    });
+    const GeoDetail source = b.finish();
+    auto dirsOf = [](const GeoDetail& detail) {
+        std::vector<V3> out;
+        const GeoAttribute* a = detail.findAttribute(eGeoAttribClassPoint, "dir");
+        if (!a) {
+            return out;
+        }
+        detail.pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+            out.push_back({ (double)a->get<float>((std::size_t)p, 0), (double)a->get<float>((std::size_t)p, 1), (double)a->get<float>((std::size_t)p, 2) });
+        });
+
+        return out;
+    };
+    const std::array<double, 9> m = rotation({ 0., 0., 1. }, 40. * kPi / 180.);
+    const GeoDetail rest = pointsDetail(cloudPoints());
+    const GeoDetail deformed = pointsDetail(rotated(cloudPoints(), m));
+    GeoPointDeformParams p = pointDeformParams();
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = pointDeformed(source, rest, deformed, p, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(dirsOf(out), rotated(dirs, m));
+
+    p.attributesToTransform = "N";
+    const GeoDetail onlyNormals = pointDeformed(source, rest, deformed, p, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(dirsOf(onlyNormals), dirs);
+    expectNear(positionsOf(onlyNormals), rotated(positionsOf(source), m));
+}
+
+TEST(GeoDeformCaptureTest, PointDeformMatchesReorderedPointsById)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const std::vector<V3> cloud = cloudPoints();
+    std::vector<int> ids;
+    for (std::size_t i = 0; i < cloud.size(); ++i) {
+        ids.push_back(100 + 7 * (int)i);
+    }
+    const std::array<double, 9> m = rotation({ 0., 1., 0. }, 30. * kPi / 180.);
+    const V3 offset = { 0.25, -0.5, 0.75 };
+    const std::vector<V3> moved = translated(rotated(cloud, m), offset);
+    const std::vector<V3> reversed(moved.rbegin(), moved.rend());
+    const std::vector<int> reversedIds(ids.rbegin(), ids.rend());
+
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = pointDeformed(source, idPointsDetail(cloud, ids), idPointsDetail(reversed, reversedIds), pointDeformParams(), nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), translated(rotated(positionsOf(source), m), offset));
+
+    std::vector<int> missing = reversedIds;
+    missing[0] = 1;
+    (void)pointDeformed(source, idPointsDetail(cloud, ids), idPointsDetail(reversed, missing), pointDeformParams(), nullptr, &ok, &error);
+    EXPECT_FALSE(ok);
+}
+
+TEST(GeoDeformCaptureTest, PointDeformCaptureOnlyFeedsALaterDeformOnly)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail rest = pointsDetail(cloudPoints());
+    const V3 offset = { -0.5, 0.25, 0.5 };
+    const GeoDetail deformed = pointsDetail(translated(cloudPoints(), offset));
+
+    GeoPointDeformParams capture = pointDeformParams();
+    capture.mode = eGeoPointDeformModeCapture;
+    bool ok = false;
+    std::string error;
+    const GeoDetail captured = pointDeformed(source, rest, deformed, capture, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(captured), positionsOf(source));
+    const GeoAttribute* points = captured.findAttribute(eGeoAttribClassPoint, kGeoPointDeformCapturePointsAttribute);
+    const GeoAttribute* weights = captured.findAttribute(eGeoAttribClassPoint, kGeoPointDeformCaptureWeightsAttribute);
+    ASSERT_TRUE(points != nullptr);
+    ASSERT_TRUE(weights != nullptr);
+    EXPECT_TRUE(points->isArray());
+    EXPECT_TRUE(weights->isArray());
+
+    // So small a Radius captures nothing afresh, so any motion comes from the capture attributes.
+    GeoPointDeformParams deform = pointDeformParams();
+    deform.mode = eGeoPointDeformModeDeform;
+    deform.radius = 1e-3;
+    deform.minPoints = 0;
+    const GeoDetail out = pointDeformed(captured, rest, deformed, deform, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), translated(positionsOf(source), offset));
+    EXPECT_TRUE(out.findAttribute(eGeoAttribClassPoint, kGeoPointDeformCapturePointsAttribute) == nullptr);
+    EXPECT_TRUE(out.findAttribute(eGeoAttribClassPoint, kGeoPointDeformCaptureWeightsAttribute) == nullptr);
+
+    deform.deleteCaptureAttributes = false;
+    const GeoDetail kept = pointDeformed(captured, rest, deformed, deform, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    EXPECT_TRUE(kept.findAttribute(eGeoAttribClassPoint, kGeoPointDeformCapturePointsAttribute) != nullptr);
+
+    const GeoDetail fresh = pointDeformed(source, rest, deformed, deform, nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(fresh), positionsOf(source));
 }

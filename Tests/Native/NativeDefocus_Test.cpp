@@ -716,6 +716,57 @@ TEST_F(NativeDefocusTest, Golden)
     runGoldenCases(getApp(), spec, v);
 }
 
+// Regression fixtures for traced lenses, on the parity source: the 50 mm Double-Gauss, the 100 mm
+// Petzval traced per channel and the Double-Gauss with every image stage at 1, each at f/2 focused
+// at 10 m with a point at infinity behind the focus. Only the colour output at render scale 1 is
+// kept, plus the Double-Gauss at 0.5, since each case's planes go to the fixtures as they are.
+TEST_F(NativeDefocusTest, TracedLensGolden)
+{
+    GpuPlacementOffGuard cpuOnly;
+
+    struct TracedCase {
+        std::string name;
+        std::string lens;
+        double focalLength;
+        bool colour;
+        bool stages;
+        bool halfScale;
+    };
+    const TracedCase cases[] = {
+        { "dgauss50", "Classic Designs/dgauss50", 50., false, false, true },
+        { "petzval100Colour", "Classic Designs/petzval100", 100., true, false, false },
+        { "dgauss50Stages", "Classic Designs/dgauss50", 50., false, true, false },
+    };
+
+    for (const TracedCase& c : cases) {
+        SCOPED_TRACE(c.name);
+        resetFormat(kGoldenWidth, kGoldenHeight);
+        NodePtr source = makeParitySource();
+        ASSERT_TRUE(bool(source));
+        setParitySourceNoise(source, true);
+        NodePtr defocus = makeTracedDefocus(source, 9., c.lens);
+        ASSERT_TRUE(bool(defocus));
+        ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { c.focalLength }));
+        ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2. }));
+        ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmBackWidth, { 32. }));
+        ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 10. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { c.colour ? 1. : 0. }));
+        if (c.stages) {
+            ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+            ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+            ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+            ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+            ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignettingSpread, { 1. }));
+        }
+
+        checkGolden(defocus, "Defocus", "Defocus_traced_" + c.name + "_rgba_s1", 0);
+        EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+        if (c.halfScale) {
+            checkGolden(defocus, "Defocus", "Defocus_traced_" + c.name + "_rgba_s05", 1);
+        }
+    }
+}
+
 // A constant filling the window keeps its value up to the border under Stretch, and darkens there
 // under Black, where the bokeh reaches past the image.
 TEST_F(NativeDefocusTest, EdgeModeDecidesTheBorder)

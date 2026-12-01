@@ -76,6 +76,58 @@ is fixed. The table is traced while the render waits, and an aborted render stop
 soon after. The passes reserve twice each slice's radius for the traced kernels, which the table
 cannot tell before it is traced; a kernel reaching further may differ at render tile edges.
 
+**Which knobs apply.** Under Procedural the traced-lens knobs (`lensCharacter`, `lensColour`,
+`lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset`, `useAspheric` and
+the image stages) are disabled. Under Database or From File the procedural aberrations named
+above are disabled instead, while Kernel Type, Blades, Rotation, Roundness and the aperture knobs
+still draw the iris, and the highlight boost still applies. Kernel Type Image disables every lens knob, `lensModel`
+included. In Manual mode the Lens-mode knobs (`focalLength`, `fStop`, `filmBackWidth`,
+`sceneUnit`) stay in use for the table while a traced lens is selected; `size` sets the blur.
+
+**Classic Designs.** These lenses are built into Natron, so they are there without the
+database. Their ids are `Classic Designs/<id>`:
+
+| Id | Lens | Source |
+|---|---|---|
+| `dgauss50` | Double-Gauss 50mm f/2 | US patent 2,673,491 (Tronnier); W. J. Smith, *Modern Lens Design*, p. 312; scaled to 50 mm |
+| `wide22` | Wide-angle 22mm (38 deg) | Nakamura; W. J. Smith, *Modern Lens Design*, p. 360; scaled to 22 mm |
+| `tele250` | Telephoto 250mm f/5.6 | Super-achromat (Sigler); W. J. Smith, *Modern Lens Design*, p. 175; scaled to 250 mm |
+| `fisheye10` | Fisheye 10mm (156 deg) | Fisheye 16mm f/4, 155.9 deg (Muller); W. J. Smith, *Modern Lens Design*, p. 164; scaled to 10 mm |
+| `triplet50` | Cooke Triplet 50mm f/4 | Geiser, *Optical Engineering*, via J. Sasian, OPTI 517 lecture 20; LaK9 and SF5 glass, clear apertures computed |
+| `tessar50` | Tessar 50mm f/3.5 | Zeiss, CH 314381 A, example 1; data via B. Claff, PhotonsToPhotos OpticalBench |
+| `sonnar50` | Sonnar 50mm f/1.5 | Zeiss Contax, US 2,186,621, fig. 1 (Bertele), f = 100 mm halved; stop and diameters estimated by B. Claff |
+| `petzval100` | Petzval 100mm f/2.4 | M. J. Kidger, *Fundamental Optical Design*, p. 191, via the COMSOL Petzval Lens model; field flattener removed, clear apertures enlarged |
+| `planar50` | Planar 50mm f/1.4 | Zeiss Planar T, US 3,874,771, example 5; data via B. Claff |
+
+The rest of the database is the OpticsDatabase collection (MIT licence), with ids
+`<Vendor>/<file name>`.
+
+**Lens browser.** The Browse button (`lensBrowse`) opens the lens browser on the node's lens:
+vendors on the left, a searchable table of lenses, and preview tabs for the selected one. Cross
+Section draws the lens's elements and rays; Bokeh traces the bokeh at the frame's centre and at a
+corner with the node's own settings (`fStop`, `lensColour`, the iris and the rest), so lenses can
+be compared before one is picked. OK sets `lens` to the selection, which Lens Model Database
+traces.
+
+**Lens files.** From File reads `lensFile`, in either of two formats:
+
+- `.zmx`, the Zemax lens file, UTF-8 or UTF-16. `UNIT` (MM, CM, IN or METER), `NAME` and `FNUM`
+  head the file; each `SURF` block gives `TYPE` (STANDARD, EVENASPH, XASPHERE or XOSPHERE),
+  `CURV` (curvature), `DISZ` (distance to the next surface, INFINITY only for the object),
+  `GLAS` (a catalogue name, or the name followed by the index and Abbe number), `DIAM` (the
+  semi-diameter), `CONI` and the asphere's `PARM` or `XDAT` terms, and `STOP` on the aperture
+  stop, which needs a diameter. The object surface and surfaces at infinity are skipped; the last
+  surface is the image plane.
+- `.dat`, one surface per line from the front of the lens, in millimetres:
+  `radius thickness index aperture [abbe]`, where the aperture is the clear diameter, an index of
+  0 is air, and radius 0 with index 0 is the aperture stop, of which there must be exactly one
+  with a non-zero aperture. `#` starts a comment; the first comment that is not a number names
+  the lens.
+
+Each glass is traced by its index and Abbe number (the Abbe number moved by `abbeOffset`): the
+nearest glass of `glassVendor`'s catalogue lends its dispersion, and a glass far from any in the
+catalogue disperses as those two numbers give.
+
 `output` picks what the node writes:
 
 - **Result** is the defocus.
@@ -169,8 +221,9 @@ Notes:
 
 GPU: the Focal Plane, Blur Radius and Slices outputs, and Disc and Blades kernels whose largest slice reaches at most 256
 pixels, run on the GPU in float, reading the depth as an extra layer input of the pass (the
-PassExecutor's GPU pass inputs carry extra layer inputs). A larger bokeh, an Image kernel, a
-traced lens and a buffer beyond the kernels' 32-bit indices render on the CPU. The GPU holds the node's own CPU render
+PassExecutor's GPU pass inputs carry extra layer inputs). A larger bokeh, an Image kernel and a
+buffer beyond the kernels' 32-bit indices render on the CPU. A traced lens runs on the GPU when
+its kernels, cut to the halo they are traced for, reach at most 256 pixels. The GPU holds the node's own CPU render
 (`Tests/Native/NativeZDefocusGpu_Test.cpp`).
 
 Tolerance:

@@ -28,6 +28,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <list>
 #include <map>
@@ -124,6 +126,37 @@ namespace LensTrace {
             append(&key, p.spotMeshes);
 
             return key;
+        }
+
+        // The file NATRON_LENS_TABLE_LOG names, or empty: a debugging aid for timing focus racks,
+        // read once.
+        const std::string& buildLogPath()
+        {
+            static const std::string path = [] {
+                const char* env = std::getenv("NATRON_LENS_TABLE_LOG");
+
+                return (env && *env) ? std::string(env) : std::string();
+            }();
+
+            return path;
+        }
+
+        // One line per trace: its wall time, whether the device traced its sampling grids, and how it ended.
+        void logBuild(double milliseconds,
+                      bool onDevice,
+                      bool built,
+                      bool cancelled,
+                      const LensTableParams& p)
+        {
+            static std::mutex mutex;
+            std::lock_guard<std::mutex> lock(mutex);
+            std::FILE* file = std::fopen(buildLogPath().c_str(), "a");
+            if (!file) {
+                return;
+            }
+            std::fprintf(file, "lens-table build_ms=%.3f device=%d ok=%d cancelled=%d focus_mm=%.6g f_number=%.6g colour=%d quality=%d\n",
+                         milliseconds, onDevice ? 1 : 0, built ? 1 : 0, cancelled ? 1 : 0, p.focusDistanceMm, p.fNumber, p.colour ? 1 : 0, (int)p.quality);
+            std::fclose(file);
         }
 
     } // namespace
@@ -228,8 +261,27 @@ namespace LensTrace {
             if (build) {
                 ++_builds;
                 std::string buildError;
-                std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &buildError, cancelled, deviceTracer());
+                LensGridTracer tracer = deviceTracer();
+                const bool logging = !buildLogPath().empty();
+                std::shared_ptr<std::atomic<bool>> onDevice;
+                if (logging && tracer) {
+                    onDevice = std::make_shared<std::atomic<bool>>(false);
+                    tracer = [inner = tracer, onDevice](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& isCancelled) {
+                        const bool traced = inner(job, points, isCancelled);
+                        if (traced) {
+                            *onDevice = true;
+                        }
+
+                        return traced;
+                    };
+                }
+                const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+                std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &buildError, cancelled, tracer);
                 const bool wasCancelled = !table && cancelled && cancelled();
+                if (logging) {
+                    const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
+                    logBuild(elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p);
+                }
                 if (wasCancelled) {
                     // Out of the map before the waiters wake, so that their retry traces again.
                     std::lock_guard<std::mutex> lock(_s->mutex);

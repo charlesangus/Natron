@@ -1446,6 +1446,71 @@ TEST_F(NativeZDefocusTest, Golden)
     runGoldenCases(getApp(), spec, v);
 }
 
+// Regression fixtures for traced lenses, on the parity source with its extra layer's red as
+// inverse distance, through the 50 mm Double-Gauss, the 100 mm Petzval traced per channel and the
+// Double-Gauss with every image stage at 1. Only the colour output at render scale 1 is kept, plus
+// the Double-Gauss at 0.5, since each case's planes go to the fixtures as they are.
+TEST_F(NativeZDefocusTest, TracedLensGolden)
+{
+    GpuPlacementOffGuard cpuOnly;
+
+    struct TracedCase {
+        std::string name;
+        std::string lens;
+        // Inverse distance, so 2 is 0.5 m away and every depth of the source lies behind it.
+        double focalPlane;
+        bool colour;
+        bool stages;
+        bool halfScale;
+    };
+    const TracedCase cases[] = {
+        { "dgauss50", "Classic Designs/dgauss50", 2., false, false, true },
+        // At 1.4 m the source's depths lie on both sides of the focus, many of them near it, where
+        // the corner's wide-open bokeh needs the traced spot meshes.
+        { "dgauss50NearFocus", "Classic Designs/dgauss50", 0.7, false, false, false },
+        { "petzval100Colour", "Classic Designs/petzval100", 2., true, false, false },
+        { "dgauss50Stages", "Classic Designs/dgauss50", 2., false, true, false },
+    };
+
+    for (const TracedCase& c : cases) {
+        SCOPED_TRACE(c.name);
+        ProjectPtr project = getApp()->getProject();
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+        NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+        ASSERT_TRUE(bool(source));
+        setParitySourceNoise(source, true);
+        setParitySourceOrigin(source, 0, 0);
+        setParitySourceExtraLayer(source, true);
+        NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", c.focalPlane, 0.);
+        ASSERT_TRUE(bool(zdefocus));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { c.lens.find("petzval100") != std::string::npos ? 100. : 50. }));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+        ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+        ASSERT_TRUE(setKnobValue(zdefocus, "lens", c.lens));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { c.colour ? 1. : 0. }));
+        if (c.stages) {
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamDistortion, { 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamBreathing, { 1., 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamLateralCA, { 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamVignetting, { 1. }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamVignettingSpread, { 1. }));
+        }
+
+        checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s1", 0);
+        EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+        if (c.halfScale) {
+            checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s05", 1);
+        }
+    }
+}
+
 // Under Stretch bokeh far larger than the image read only the source and the window, the slice
 // planes covering that much, and match the same bokeh under Black over a source whose edge is
 // laid out explicitly past every pixel they reach.

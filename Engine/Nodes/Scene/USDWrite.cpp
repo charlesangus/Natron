@@ -1468,6 +1468,9 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         ownPath = materialPath.GetParentPath().AppendChild(PXR_NS::TfToken(base + std::to_string(n)));
                     }
                     target = PXR_NS::UsdShadeMaterial::Define(out, ownPath);
+                    // The baked meshes under an ancestor that binds the material directly and strongerThanDescendants,
+                    // by that ancestor and purpose.
+                    std::map<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::vector<PXR_NS::SdfPath>> overridden;
                     for (const PXR_NS::UsdPrim& prim : group.meshes) {
                         const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>>::const_iterator shown = purposes.find(prim.GetPath());
                         const PXR_NS::UsdPrim over = target ? out->OverridePrim(prim.GetPath()) : PXR_NS::UsdPrim();
@@ -1496,7 +1499,35 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         const PXR_NS::UsdShadeMaterialBindingAPI binding = PXR_NS::UsdShadeMaterialBindingAPI::Apply(over);
                         for (const PXR_NS::TfToken& purpose : shown->second) {
                             ok = ok && binding.Bind(target, PXR_NS::UsdShadeTokens->fallbackStrength, purpose);
+                            // An ancestor's strongerThanDescendants direct binding beats the mesh's own, and the topmost
+                            // such ancestor wins, so a collection binding on it, which beats its direct one, takes the mesh.
+                            PXR_NS::SdfPath strongest;
+                            for (PXR_NS::UsdPrim holder = prim.GetParent(); holder && !holder.IsPseudoRoot(); holder = holder.GetParent()) {
+                                const PXR_NS::UsdShadeMaterialBindingAPI holderBinding(holder);
+                                const PXR_NS::UsdRelationship rel = holderBinding.GetDirectBindingRel(purpose);
+                                if (rel && (holderBinding.GetDirectBinding(purpose).GetMaterialPath() == materialPath)
+                                    && (PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(rel) == PXR_NS::UsdShadeTokens->strongerThanDescendants)) {
+                                    strongest = holder.GetPath();
+                                }
+                            }
+                            if (!strongest.IsEmpty()) {
+                                overridden[std::make_pair(strongest, purpose)].push_back(prim.GetPath());
+                            }
                         }
+                    }
+                    for (const std::pair<const std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::vector<PXR_NS::SdfPath>>& holder : overridden) {
+                        const PXR_NS::UsdPrim holderOver = ok ? out->OverridePrim(holder.first.first) : PXR_NS::UsdPrim();
+                        if (!holderOver) {
+                            ok = false;
+                            break;
+                        }
+                        const PXR_NS::TfToken& purpose = holder.first.second;
+                        const PXR_NS::TfToken name(purpose == PXR_NS::UsdShadeTokens->allPurpose ? target.GetPath().GetName() : target.GetPath().GetName() + "_" + purpose.GetString());
+                        PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(holderOver, name);
+                        for (const PXR_NS::SdfPath& meshPath : holder.second) {
+                            ok = ok && collection && collection.CreateIncludesRel().AddTarget(meshPath);
+                        }
+                        ok = ok && collection && PXR_NS::UsdShadeMaterialBindingAPI::Apply(holderOver).Bind(collection, target, name, PXR_NS::UsdShadeTokens->strongerThanDescendants, purpose);
                     }
                     if (!ok) {
                         break;

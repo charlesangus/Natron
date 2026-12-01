@@ -2386,6 +2386,44 @@ TEST_F(USDWriteProjectionTest, BakeGroupingBakesEachMeshOrEachMaterialIntoFilesO
     }
 }
 
+// An ancestor binding the projection's material strongerThanDescendants would still win over the
+// baked mesh's own binding, so the baked mesh is taken by a collection binding on that ancestor,
+// and its sibling without UVs of its own keeps the ancestor's binding.
+TEST_F(USDWriteProjectionTest, ABakedMeshBeatsAnAncestorBindingStrongerThanItsDescendants)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        PXR_NS::UsdGeomXform::Define(file, PXR_NS::SdfPath("/Group"));
+        defineUdimBox(file, "/Group/Box");
+        defineFrameQuad(file, "/Group/Quad").CreatePointsAttr().Set(framePoints(0.f));
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Group");
+    ASSERT_TRUE(bool(assign));
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture)->setValue(true);
+    getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution)->setValue(64);
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial group = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group"))).ComputeBoundMaterial();
+    const PXR_NS::UsdShadeMaterial box = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group/Box"))).ComputeBoundMaterial();
+    const PXR_NS::UsdShadeMaterial quad = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group/Quad"))).ComputeBoundMaterial();
+    ASSERT_TRUE(bool(group));
+    ASSERT_TRUE(bool(box));
+    ASSERT_TRUE(bool(quad));
+    EXPECT_NE(group.GetPath(), box.GetPath());
+    EXPECT_NE(std::string::npos, box.GetPath().GetName().find("_bakedTexture")) << box.GetPath().GetString();
+    EXPECT_EQ(group.GetPath(), quad.GetPath());
+}
+
 // A relative Bake Texture Path is relative to File's folder, and the exported scene refers to the
 // files relative to itself or by their absolute path as Asset Paths says.
 TEST_F(USDWriteProjectionTest, BakedTexturesFollowAssetPaths)

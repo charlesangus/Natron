@@ -50,7 +50,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: compiled at P1.T5; save and load are covered by P1.T4.
   - size: M
 
-- [ ] M561.P1.T2 — Refuse a display name already in the session
+- [x] M561.P1.T2 — Refuse a display name already in the session
   - files: `Engine/LiveSession/SessionHost.cpp`
   - approach: in `handleHello`, before giving out a `userId`, compare `hello.name` (exact, trimmed) with the host's `displayName` and every joined peer's `name`. On a match, `drop(peer, "The name '<n>' is already in this session: join with another Display Name.")`. An empty name is refused the same way. The protocol does not change, so there is no version bump.
   - verify: compiled at P1.T5; covered by P1.T4's `ADuplicateDisplayNameIsRefused`.

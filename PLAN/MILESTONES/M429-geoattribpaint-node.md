@@ -172,7 +172,7 @@ Acceptance sketch:
 
 ## Phase 429.3: Viewer GUI
 
-- [ ] M429.P3.T1 — Route viewport pens to `GeoAttribPaint`
+- [x] M429.P3.T1 — Route viewport pens to `GeoAttribPaint`
   - files: `Gui/GeoAttribPaintTool.{h,cpp}` (new), `Gui/SceneViewport.{h,cpp}`, `Gui/ViewerTab.cpp`
   - approach:
     - Tool: a `GeoAttribPaintTool` owned by `SceneViewport` holds the target node. It builds the `ExplicitCamera` from `SceneViewportRenderer::getViewPose` as `beginPaint` does (`SceneViewport.cpp:17224-17256`), and forwards mouse and tablet events to the interact.
@@ -182,7 +182,7 @@ Acceptance sketch:
     - Isolation: the `USDTexturePaint` paths are left as they are, with only the added branch and member in `SceneViewport`.
   - verify: covered by the P3.T3 GUI script. Also check by hand that `USDTexturePaint` painting and component picking behave as before.
   - size: L
-- [ ] M429.P3.T2 — Brush cursor, brush path and HUD
+- [x] M429.P3.T2 — Brush cursor, brush path and HUD
   - files: `Gui/GeoAttribPaintTool.{h,cpp}`, `Gui/SceneViewport.cpp` (one call in the paint-overlay pass, `:16279`)
   - approach:
     - Cursor: on hover, `GeoAttribPaintTool::drawOverlay(QPainter&, pose)` draws the brush from `brushPreview`. Volume and Surface get an ellipse, the projected circle of `radius` in the hit's tangent plane. Screen gets a `spraySize` px circle. Fill gets a crosshair. Nearest Point gets a dot on the corner. The inner core radius is dashed.
@@ -191,7 +191,7 @@ Acceptance sketch:
     - Hover hits are computed at most once per frame.
   - verify: covered by the P3.T3 GUI script's cursor and path shots.
   - size: M
-- [ ] M429.P3.T3 — Xvfb GUI script for attribute painting
+- [x] M429.P3.T3 — Xvfb GUI script for attribute painting
   - files: `Tests/gui/m429_geo_attrib_paint.py` (new)
   - approach: at 1920x1080 with one PNG per screenshot, following `m361_geo_pick.py` and `m53_usd_texture_paint.py` for driving the 3D view, and `m337_spreadsheet_geo.py` for reading point values. Set 2D and 3D knobs with `.set(x, y[, z])`.
     - (a) GeoPrimitive grid → GeoAttribPaint → Viewer, open the panel, hover [shot: cursor]. LMB-drag across the grid gives red `Cd` on the points under the path and white away from it [shot], read back from the spreadsheet.

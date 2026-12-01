@@ -3072,7 +3072,9 @@ TEST_F(USDWriteSaveCollisionTest, SharedSavePathsFailUnderError)
 }
 
 // The node checks its export off the main thread whenever its input or controls change: the
-// collision is its error before anything renders it, and goes once the Save Paths differ.
+// collision is its error before anything renders it. A change upstream leaves that error as it is
+// until a viewer render or an open settings panel reports the node's hash; the check then clears
+// it once the Save Paths differ.
 TEST_F(USDWriteSaveCollisionTest, ACollisionIsTheNodesErrorBeforeARender)
 {
     QTemporaryDir tmp;
@@ -3104,6 +3106,14 @@ TEST_F(USDWriteSaveCollisionTest, ACollisionIsTheNodesErrorBeforeARender)
     EXPECT_FALSE(QFileInfo::exists(outDir));
 
     setString(second, kUSDConfigureLayerParamSavePath, "key.usda");
+    const std::chrono::steady_clock::time_point settled = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (std::chrono::steady_clock::now() < settled) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(writer->hasPersistentMessage());
+
+    writer->getEffectInstance()->onNodeHashChanged(writer->getHashValue());
     EXPECT_TRUE(pumpUntil([&writer]() { return !writer->hasPersistentMessage(); })) << message(writer).toStdString();
     EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
 }

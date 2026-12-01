@@ -84,3 +84,57 @@ The viewer half — drawing packed copies through Hydra instancers and honouring
 
 - 2026-11-30 — Full 2.0 parity, 2.0 only, shipped in F21 (user): every parameter and instance-attribute rule; the old Copy to Points and stamping stay out; the viewer half (Hydra instancers, Display As in the viewer) is M623's.
 - 2026-11-30 — Display As as `viewportlod` + USD drawMode (user): other Hydra viewers honour what drawMode can express.
+
+- 2026-12-01 (PM) — All tasks implemented in e8ab19017e (opus). Judgement calls:
+  - `rot` turns the copy in world space after N/up/orient; a 4x4 `transform` drops its translation.
+  - The implicit normal outranks `v`; a zero `up` falls back to the shortest rotation.
+  - Expanded velocity = source v + target v + w × (p − (P + trans)).
+  - The last enabled matching rule wins; material paths always go to primitives unless excluded with `^`.
+  - drawMode: box → bounds, centroid → origin, the rest → default, with `model:applyDrawMode` set and a `viewportlod` primvar.
+  - In an instancer, each prototype takes the first instance's Display As.
+
+### P4.T1 params→knob audit
+
+# M680 - CopyToPoints 2.0 Parity: parameter audit
+
+Reference: .local/docs/houdini/nodes/sop/copytopoints.md, copy/instanceattrs.md, copy/copytopoints.md.
+Reference defaults the docs do not state are from the shipped node's defaults as known; flagged "(known)".
+
+| Reference parameter | Knob (script name) / rule | Reference default | Our default | Status |
+|---|---|---|---|---|
+| Source Group | sourceGroup (String) | empty | empty | ported |
+| Source Group Type | sourceGroupType (Choice guess/points/primitives) | Guess from Group | guess | ported; ambiguous guess falls back to primitives as documented |
+| Target Points | targetGroup (String) | empty | empty | ported (label "Target Group" kept = script name) |
+| Use Piece Attribute (toggle beside Piece Attribute) | usePieceAttribute (Bool) | off (known) | off | ported |
+| Piece Attribute | pieceAttribute (String) | variant (known) | variant | ported; int/string target; source prim attr, else point attr, else int = primitive number |
+| Pack and Instance | packAndInstance (Bool) | off | off | ported; one packed detail per piece |
+| Pivot Location | pivot (Choice origin/centroid) | Centroid (known) | centroid | ported; per-piece centroid |
+| Display As | displayAs (Choice full/points/box/centroid/hidden) | Full Geometry (known) | full | ported; written as primitive string `viewportlod`; USD drawMode default/bounds/origin + primvars:viewportlod |
+| Transform Using Point Orientations | useTargetOrientations (Bool) | on | on | ported; transform > orient > N/implicit N/v + up rules; rot after alignment; 4x4 translation ignored |
+| Use Implicit N (instanceattrs) | useImplicitNormal (Bool) | on (known) | on | ported; vertex N average, else polygon normals |
+| Reset Attributes from Target | resetAttributes (Button) | - | - | ported; restores the default rule row |
+| Attributes from Target (multiparm) | targetAttributes (KnobAttributeRules table) | 1 row | 1 row | ported; replaces old targetAttributes string + applyTo choice (no migration) |
+| row: enable | column Enabled | on | on | ported |
+| row: Attributes | column Attributes | `*,^v,^Alpha,^N,^up,^pscale,^scale,^orient,^rot,^pivot,^trans,^transform` (known) | `* ^v ^Alpha ^N ^up ^pscale ^scale ^orient ^rot ^pivot ^trans ^transform` | ported; same set, space- or comma-separated |
+| row: Apply to | column Apply To (points/vertices/primitives) | Points | points | ported |
+| row: by | column Apply Method (copy/multiply/add/subtract/nothing) | Copy | copy | ported; groups: copy/intersect/union/subtract |
+
+## Instance attributes (instanceattrs.md)
+
+| Attribute | Status |
+|---|---|
+| transform (3x3/4x4) | ported; overrides orient, N, v, up, rot, scale, pscale; 4x4 translation ignored |
+| orient | ported |
+| N, up | ported; zero up falls back to the shortest rotation |
+| v (orientation fallback) | ported; implicit N ranks above v (judgement call) |
+| rot | ported; applied after alignment/orient |
+| scale, pscale | ported |
+| trans | ported; also the velocity spin centre |
+| pivot | ported |
+| v, w (motion) | ported; expanded: v_src + v + w x (p - (P+trans)); packed: primitive v, w |
+| shop_materialpath, usdmaterialpath, material_override | ported; always to primitives unless a rule excludes them |
+
+## Not ported / differences
+
+- Display As "Point Cloud" and "Hidden" have no USD draw mode; exported as drawMode default plus the primvar.
+- No reference parameter left unported.

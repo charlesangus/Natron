@@ -74,3 +74,7 @@ Any of these can run while another thread builds an engine that reads the unlock
   - **Still open:** why the crash only started at M650. The race is older; the new Cycles commit probably makes construction slower, which widens the window.
   - P2.T1 runs on this design, in parallel with the CyclesLightLevels repeat run on main, which should confirm the crash.
 - 2026-12-01 (PM) — Baseline repeat on main (run 46671331258, debug): CyclesLightLevels passed 40/40 under load, so the crash did not reproduce with one suite per process. It needs other suites' async engine releases in the same process, as in full PR CI. The full debug ctest hit the 75-min step limit at 1126/1130 with no failures. The decision rests on the new EngineLifecycle test plus the two-PR-CI gate.
+- 2026-12-01 (user) — Review round 1, finding 2:
+  - **Remaining hold:** a Cycles or MoonRay render delegate's destructor, which ends its session, has to stay under the engine-lifecycle lock. USD's engine destructor deletes the renderer and unregisters from the tracker in one private step, and it also changes HfPluginRegistry's unlocked plug-in reference counts. So the viewport's engine build can wait behind another thread's Cycles teardown.
+  - **User decision:** ship M696 as is, and file a follow-up so the viewer never blocks paint on an engine build.
+  - Round-1 fixes are in b5f9924a22.

@@ -73,3 +73,11 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 ### 2026-12-01T16:05:29Z — change-request
 - refs: M430
 - Follow-up found in M430 - Viewer 2D/3D Switch: in a narrow 3D viewer pane (~200 px), the top-right "Updating scene" stale cue (SceneStaleCueOverlay, placed by SceneViewport::placeStaleCue) draws over the left-aligned HUD mode line. This predates M430; the cue came from M481 - Viewer Polygon Budgets. Fix: move the cue below the HUD block, or clip it to the free width. Small; no Feature.
+
+### 2026-12-01T18:30:00Z — change-request — Viewer never blocks paint on an engine build
+- refs: M696
+- from: bosley-executor-2 (user decision 2026-12-01 on M696 - Cycles Engine Construction Race, review round 1)
+
+M696 serialises every `UsdImagingGLEngine` construction and destruction under one process-wide lock (`EngineLifecycle`), because USD's per-engine tracker and HfPluginRegistry's reference counts are unlocked. A Cycles or MoonRay delegate's destructor, which ends its session, runs under that lock. So the 3D viewer's engine build (`SceneViewport` `ensureEngine` on its render thread) can wait behind another thread's Cycles teardown, and the GUI paint waits on that render thread.
+
+New milestone, E14: build the viewport engine without blocking paint. Do the build asynchronously, keep showing the last frame (or an empty viewport) until the engine is ready, and have paint never wait on a thread that may hold or wait for the lifecycle lock. Add a test that holds the lifecycle lock from another thread and checks that the viewer still paints within a frame budget. Depends on M696.

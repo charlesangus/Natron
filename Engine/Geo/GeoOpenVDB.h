@@ -28,6 +28,7 @@
 #undef foreach
 #undef emit
 #include <openvdb/Grid.h>
+#include <openvdb/io/Stream.h>
 #include <openvdb/io/io.h>
 #include <openvdb/openvdb.h>
 #include <openvdb/tools/LevelSetSphere.h>

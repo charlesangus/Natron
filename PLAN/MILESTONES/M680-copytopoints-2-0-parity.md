@@ -28,17 +28,17 @@ The viewer half — drawing packed copies through Hydra instancers and honouring
 
 ## Phase 680.1: Instance attribute rules
 
-- [ ] M680.P1.T1 — Match the transform and pivot rules of the docs
+- [x] M680.P1.T1 — Match the transform and pivot rules of the docs
   - files: Engine/Nodes/Geometry/GeoCopyToPoints.cpp, Tests/GeoCopyToPoints_Test.cpp
   - approach: Read instanceattrs.md, then fix `TargetOrientation::matrix`: `transform` (3x3 or 4x4) replaces the orientation and scale but its translation is not applied; translation comes from `P`, `pivot` and `trans` only. Check `pivot` against the documented order (translate by −pivot before rotate/scale) and fix if it differs.
   - verify: gtests: a 4x4 `transform` with a translation column places the copy at P, not P+translation; a `transform` overrides a present `orient` and `pscale`; a `pivot` of (1,0,0) with a 90° `orient` places a source point at the documented position.
   - size: M
-- [ ] M680.P1.T2 — Implicit N from vertex normals and Source Group Type
+- [x] M680.P1.T2 — Implicit N from vertex normals and Source Group Type
   - files: Engine/Nodes/Geometry/GeoCopyToPoints.cpp, Engine/Nodes/Geometry/GeoCopyToPoints.h, Tests/GeoCopyToPoints_Test.cpp
   - approach: Add the docs' vertex-normal implicit N option beside today's polygon one (average of the vertex `N` values on the point's vertices, used when the point has no `N`). Add `sourceGroupType` (guess/points/primitives) with the docs' semantics for `sourceGroup`. Knob labels are the readable script names.
   - verify: gtests: target points with only vertex normals orient copies along them; a source group of primitives copies only those primitives.
   - size: M
-- [ ] M680.P1.T3 — Motion-blur velocity on copies
+- [x] M680.P1.T3 — Motion-blur velocity on copies
   - files: Engine/Nodes/Geometry/GeoCopyToPoints.cpp, Tests/GeoCopyToPoints_Test.cpp
   - approach: Implement what the docs specify for `v` (and `w`, angular velocity) on target points: expanded copies get per-point `v` from the target's `v` plus `w` × offset from the target point; packed copies carry `v`/`w` on the packed primitive.
   - verify: gtests: expanded copy point velocities equal v + w × r for a known setup; packed copies carry v and w.
@@ -46,17 +46,17 @@ The viewer half — drawing packed copies through Hydra instancers and honouring
 
 ## Phase 680.2: Pieces and attributes
 
-- [ ] M680.P2.T1 — Piece Attribute matching
+- [x] M680.P2.T1 — Piece Attribute matching
   - files: Engine/Nodes/Geometry/GeoCopyToPoints.cpp, Engine/Nodes/Geometry/GeoCopyToPoints.h, Tests/GeoCopyToPoints_Test.cpp
   - approach: Add `usePieceAttribute` (off) and `pieceAttribute` (default `variant`, as in the docs). When on, split the source into pieces by the primitive (or point) attribute value, and copy onto each target point only the piece whose value equals the target point's value (integer or string). With Pack and Instance, build one shared packed detail per piece value.
   - verify: gtests: three source pieces with `variant` 0/1/2 and five target points with values 2,0,1,1,9 give four copies of the right pieces, the 9 none; packed mode shares one detail per piece.
   - size: L
-- [ ] M680.P2.T2 — Attribute table with Apply To and Apply Method, and Reset Attributes
+- [x] M680.P2.T2 — Attribute table with Apply To and Apply Method, and Reset Attributes
   - files: Engine/Nodes/Geometry/GeoCopyToPoints.cpp, Engine/Nodes/Geometry/GeoCopyToPoints.h, Engine/KnobTypes.h and Gui table-knob code only if a choice column is missing, Tests/GeoCopyToPoints_Test.cpp
   - approach: Replace `targetAttributes`/`applyTo` with a table knob `targetAttributes` whose rows are enabled, attribute pattern, apply to (points/vertices/primitives) and apply method (copy/multiply/add/subtract/nothing). The default is one row with today's pattern, copy, points. Add a `resetAttributes` button that restores the default rows, and the docs' Reset Attributes behaviour. No compatibility path for the old knobs.
   - verify: gtests: a `Cd` row with multiply onto points multiplies the copies' Cd by the target's; two rows apply in order; the reset button restores the default rows.
   - size: L
-- [ ] M680.P2.T3 — Material attributes on copies
+- [x] M680.P2.T3 — Material attributes on copies
   - files: Engine/Nodes/Geometry/GeoCopyToPoints.cpp, Tests/GeoCopyToPoints_Test.cpp
   - approach: Per the docs, a target point's material path (`shop_materialpath`, and our `usdmaterialpath` used by M610) and `material_override` become primitive attributes on expanded copies and attributes of the packed primitive on packed copies, regardless of the table's pattern unless a row excludes them.
   - verify: gtests: two target points with different `usdmaterialpath` give copies whose primitives carry the matching values, in both modes.
@@ -64,7 +64,7 @@ The viewer half — drawing packed copies through Hydra instancers and honouring
 
 ## Phase 680.3: Display As
 
-- [ ] M680.P3.T1 — Display As writes viewportlod; GeoToUSD writes drawMode
+- [x] M680.P3.T1 — Display As writes viewportlod; GeoToUSD writes drawMode
   - files: Engine/Nodes/Geometry/GeoCopyToPoints.cpp, Engine/Nodes/Geometry/GeoUsdConvert.cpp, Tests/GeoCopyToPoints_Test.cpp, Tests/Scene/GeoUsdConvert_Test.cpp
   - approach: Add `displayAs` (full/points/box/centroid/hidden, the docs' list), enabled only with Pack and Instance, writing a primitive string `viewportlod` on each packed primitive. In GeoUsdConvert, author `UsdGeomModelAPI` drawMode from `viewportlod` (full→default, box→bounds, centroid→origin; points and hidden → default plus a `primvars:viewportlod` string) on the prim or prototype that represents the packed copy.
   - verify: gtests: each displayAs value lands on the packed prims; GeoUsdConvert_Test reads back the drawMode and primvar for each value.
@@ -72,7 +72,7 @@ The viewer half — drawing packed copies through Hydra instancers and honouring
 
 ## Phase 680.4: Audit and docs
 
-- [ ] M680.P4.T1 — Params→knob audit and node docs
+- [x] M680.P4.T1 — Params→knob audit and node docs
   - files: Engine/Nodes/Geometry/docs/GeoCopyToPoints.md (new or updated), Decisions section of this file
   - approach: Walk every parameter on the 2.0 docs page and every rule in instanceattrs.md, and record a table (parameter → knob/rule → status, defaults compared) in `## Decisions`. Any gap found becomes a fix in this task if trivial, or a struck note with its reason. Write the node docs (what each knob does, the attribute rules) without naming any other application.
   - verify: the audit table shows every parameter present with matching defaults; the docs page renders in the node help.
@@ -138,3 +138,4 @@ Reference defaults the docs do not state are from the shipped node's defaults as
 
 - Display As "Point Cloud" and "Hidden" have no USD draw mode; exported as drawMode default plus the primvar.
 - No reference parameter left unported.
+- 2026-12-01 (PM) — Review round 1 (opus): 2 major (GUI checks read the node's persistent message, but geometry errors go only to the viewer's natronSceneError), 4 minor (new row defaulted to '*'; missing verify fixtures; combo editor untested), 1 nit (non-vector v dropped). All fixed in 31acf7715e and deb014e47f; gate green, GUI 66/66; PR CI green. Merged into F21 as #459 (ea87b1a306).

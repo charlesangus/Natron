@@ -230,6 +230,11 @@ qt_add_resources(NatronEngine AiModelManifest
 set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoWrangle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeWrangle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBSmoothSDF.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBReshapeSDF.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBCombine.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBAnalysis.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPython.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoEdit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoToUSD.md

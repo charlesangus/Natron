@@ -42,12 +42,12 @@ Registered in the `PLUGIN_GROUP_USD_*` Edit submenu (PLAN.md context, M520 - USD
 
 ## Phase 612.1: Node
 
-- [ ] M612.P1.T1 — Group node with scene-to-geometry Input and geometry-to-scene Output
+- [x] M612.P1.T1 — Group node with scene-to-geometry Input and geometry-to-scene Output
   - files: new `Engine/Nodes/Scene/USDGeoModify.{h,cpp,reg.inc}`, `Engine/NodeGroup.{h,cpp}` (only if a hook is missing), `Engine/Nodes/Geometry/USDToGeo.h`, `Engine/Nodes/Geometry/GeoToUSD.h`, `Engine/CMakeLists.txt`, `Tests/Scene/USDGeoModify_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: Subclass the group node, which is kind-agnostic since M159. The inner Input node wraps a USDToGeo on the group's Scene input, with `primPattern` linked to the outer `primitives`. The inner Output wraps a GeoToUSD whose Scene input is the outer Scene input, fixed to Overlay with Adjust Transforms For Input Hierarchy on. The output scene is the input plus GeoToUSD's layer. Re-expose the listed knobs as links on the outer node. Register in the Edit submenu.
   - verify: gtest: a USDGeoModify with no inner nodes outputs a stage equal to its input (round trip, as in `GeoRoundTrip_Test`); with a GeoTransform inside moving +1 in X, the matched prim's points move and its parent xform and material binding are unchanged.
   - size: L
-- [ ] M612.P1.T2 — Removed prims and new geometry placement
+- [x] M612.P1.T2 — Removed prims and new geometry placement
   - files: `Engine/Nodes/Scene/USDGeoModify.cpp`, `Engine/Nodes/Geometry/GeoUsdConvert.cpp`, `Tests/Scene/USDGeoModify_Test.cpp`
   - approach: After the inner cook, compare the matched set with the paths present in the output detail. With `deactivateRemovedPrimitives`, author `active=false` overs on the missing ones. For partitions with relative paths, resolve each against its source prim's parent, taken from the primitive's source-path attribute. With no source, use `pathPrefix`.
   - verify: gtest: GeoDelete of one of two matched prims deactivates it (and leaves it alone with the toggle off); a GeoScatter whose points keep the source path lands beside the source prim; a GeoPrimitive with no path lands under `/<node name>`.
@@ -57,7 +57,7 @@ Registered in the `PLUGIN_GROUP_USD_*` Edit submenu (PLAN.md context, M520 - USD
   - approach: When the viewed node is inside a USDGeoModify with `showStageInGeometry` on, the 3D view also loads the group's input stage with the matched prims hidden (a session-layer deactivation in the viewer's private layer). It is non-selectable, drawn as context, and its cameras are offered in Look Through. The geometry display and picking stay on the viewed detail.
   - verify: Xvfb script `Tests/gui/m612_usdgeomodify.py`: dive in, view the inner GeoTransform; the rest of the stage draws, a scene camera is listed in Look Through, and clicking a context prim selects nothing.
   - size: M
-- [ ] M612.P1.T4 — Create from selection, docs and the params→knob audit
+- [x] M612.P1.T4 — Create from selection, docs and the params→knob audit
   - files: `Engine/Nodes/Scene/USDGeoModify.cpp`, `Gui/SceneSelectionActions.cpp`, `Engine/Nodes/Scene/docs/USDGeoModify.md`, `Tests/gui/m612_usdgeomodify.py`, this file's `## Decisions`
   - approach: Creating the node with prims selected in the viewer fills `primitives`, using the same hook as USDRestructure (M575). Write the docs without naming other applications. Audit every control of the reference SOP Modify (`.local/docs/houdini/nodes/lop/sopmodify.md`) as In or Out with a reason, and record the audit in `## Decisions`.
   - verify: the GUI script creates the node from a selection, dives in, adds a GeoTransform through the handle, and checks the output prim moved at its original path.
@@ -70,3 +70,24 @@ Registered in the `PLUGIN_GROUP_USD_*` Edit submenu (PLAN.md context, M520 - USD
 - 2026-11-25 — Prims whose geometry is removed inside are deactivated, under a toggle that defaults on (user, grill).
 - 2026-11-25 — New geometry with a relative or empty path goes beside its source prim, and under Path Prefix when it has no source (user, grill).
 - 2026-11-25 — While inside, the rest of the stage shows as non-selectable context, under a toggle that defaults on (user, grill).
+- 2026-12-01 — P1.T4 params→knob audit against the reference SOP Modify (`lop/sopmodify.md`), implementer. "Outer" is a knob on USDGeoModify, linked to the inner node's knob. "Inside" is a control left on the fixed inner Input (USDToGeo) or Output (GeoToUSD), reachable by going inside; the outer node re-exposes only the controls this milestone's Scope lists.
+  - Primitives — In, outer `primitives` (pattern), linked to Input `primPattern`. Filled by creation from a scene selection through the plugin's prim-path knob.
+  - Unpack USD Primitives to Polygons — In, outer `unpackToPolygons`, default off, linked to Input `unpack`.
+  - Import Primvars, Import Attributes — In, outer `importPrimvars` (`*`) and `importAttributes` (blank), linked to Input.
+  - Time Sample — In, outer `timeSample`, default Animated, linked to Input.
+  - Apply Inverse USD Transform to Unpacked Geometry — In, outer `applyInverseUsdTransform`, default on (the Input's own default stays off).
+  - Topology Attributes — In, outer `topologyAttributes`, default Animated, linked to Output.
+  - Import Path Prefix — In, outer `pathPrefix`, default `/<node name>`, follows renames, linked to Output.
+  - Show LOP Stage in SOPs — In, outer `showStageInGeometry`, default on. Its viewer behaviour (P1.T3) is not implemented yet.
+  - Deactivate removed prims — In, outer `deactivateRemovedPrimitives`, default on (a user decision above, no reference control).
+  - Path Attribute, Name Attribute, Static Import Frame, Traversal, Pivot Location, Purpose, Import Inherited Primvars, Non-transforming Primvars, Translate ST primvar to UV — In, inside on the Input (`pathAttribute`, `nameAttribute`, `importFrame`, `traversal`, `pivotLocation`, `purpose`, `importInheritedPrimvars`, `nonTransformingPrimvars`, `translateStToUv`). Import Frame (animated) is folded into Animated as in M611 - USDToGeo Source Controls.
+  - Create Path Attribute, Create Name Attribute (unpack) — Folded into the Input's `pathAttribute`/`nameAttribute`, which apply packed or unpacked.
+  - Display As, Transfer Attributes — Out, as in M611 - USDToGeo Source Controls: packed primitives draw from their bounds, and each read is fresh.
+  - Perform Layer Break Before Import — Out: F27 - USD Layer Authoring owns layer breaks (milestone Out).
+  - Load As Reference, Sublayer Style, Reference Type, Reference Primitive, Reference Primitive Path, Make Instanceable, Bind Materials, Parent Primitive Kind, Parent Primitive Type, Import Group, Import Group Type, Packed USD Primitives, Packed Primitives, Define Only Leaf Primitives, Kind Authoring, Path Attributes, Prefix Absolute Paths, Use XformCommonAPI, Treat Polygons as Subdivision Surfaces, Subdivision Group, Reverse Polygon Vertex Ordering, Set Missing Widths, Author Time Samples, Set Default Primitive, Attributes, Indexed Attributes, Import as Single Element Array, Import as Single Value, Boolean Attributes, Asset Path Attributes, Relationship Attributes, Set Default Values, Subset Attributes, Prefix Subsets with Attribute Name, Subset Groups, USD Custom Attributes, Translate UV Attribute to ST — In, inside on the Output under the GeoToUSD knob of the same name (M609/M610 audits).
+  - Other Primitives, Adjust Transforms for Input Hierarchy — In, fixed on the Output to Overlay and on (milestone Scope); left editable inside.
+  - Primitive Path — Out: the edit writes at the matched prims' own paths; new geometry goes beside its source or under `pathPrefix`.
+  - Layer Save Path — Out: the USD writer decides where layers are saved (as in M609).
+  - Unsigned 32-bit Attributes, Unsigned 64-bit Attributes — Out: geometry attributes store only signed integers, floats and strings, so there is nothing to tag as unsigned.
+  - Agents, NURBS Curves, NURBS Surfaces, Import HeightFields as Mesh, Capture Weights — Out, as in M609: Natron geometry has no such primitives and no skinning.
+  - The per-control Enable toggles — Out, as in M609: knobs can be expression-driven.

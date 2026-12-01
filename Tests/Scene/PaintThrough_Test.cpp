@@ -30,6 +30,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Scene/PaintThrough.h"
+#include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 
 NATRON_NAMESPACE_USING
@@ -143,4 +144,100 @@ TEST(PaintThroughTest, RotatedAndScaledPlacementAgreesAcrossAspects)
         EXPECT_NEAR(1. + 0.1, (p.x - (bounds.x1 + bounds.x2) / 2.) / h, 1e-3);
         EXPECT_NEAR(1. - 0.2, (p.y - (bounds.y1 + bounds.y2) / 2.) / h, 1e-3);
     }
+}
+
+namespace {
+const char* const kProjectorFixture = NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda";
+const char* const kProjectorPath = "/World/Projector";
+
+PXR_NS::UsdStageRefPtr
+openProjectorStage()
+{
+    return PXR_NS::UsdStage::Open(kProjectorFixture);
+}
+}
+
+TEST(PaintThroughProjectionTest, QuadCentreMapsToInputCentreAtFrameOne)
+{
+    const PXR_NS::UsdStageRefPtr stage = openProjectorStage();
+    PaintThrough::Projector projector;
+    std::string error;
+    ASSERT_TRUE(projector.resolve(stage, kProjectorPath, PXR_NS::UsdTimeCode(1.), 1., PaintThrough::eFitModeFill, &error)) << error;
+    const double centre[3] = { 0., 0., 0. };
+    double u = -1., v = -1.;
+    ASSERT_TRUE(projector.toInput(centre, &u, &v));
+    EXPECT_NEAR(0.5, u, 1e-5);
+    EXPECT_NEAR(0.5, v, 1e-5);
+}
+
+TEST(PaintThroughProjectionTest, MovingCameraMovesTheProjection)
+{
+    const PXR_NS::UsdStageRefPtr stage = openProjectorStage();
+    PaintThrough::Projector projector;
+    std::string error;
+    ASSERT_TRUE(projector.resolve(stage, kProjectorPath, PXR_NS::UsdTimeCode(10.), 1., PaintThrough::eFitModeFill, &error)) << error;
+    const double centre[3] = { 0., 0., 0. };
+    double u = -1., v = -1.;
+    ASSERT_TRUE(projector.toInput(centre, &u, &v));
+    EXPECT_GT(std::abs(u - 0.5), 0.05);
+    EXPECT_NEAR(0.5, v, 1e-5);
+}
+
+TEST(PaintThroughProjectionTest, PointBehindCameraIsRejected)
+{
+    const PXR_NS::UsdStageRefPtr stage = openProjectorStage();
+    PaintThrough::Projector projector;
+    std::string error;
+    ASSERT_TRUE(projector.resolve(stage, kProjectorPath, PXR_NS::UsdTimeCode(1.), 1., PaintThrough::eFitModeFill, &error)) << error;
+    const double behind[3] = { 0., 0., 20. };
+    double u = 0., v = 0.;
+    EXPECT_FALSE(projector.toInput(behind, &u, &v));
+}
+
+TEST(PaintThroughProjectionTest, PointOutsideInputIsRejected)
+{
+    const PXR_NS::UsdStageRefPtr stage = openProjectorStage();
+    PaintThrough::Projector projector;
+    std::string error;
+    ASSERT_TRUE(projector.resolve(stage, kProjectorPath, PXR_NS::UsdTimeCode(1.), 1., PaintThrough::eFitModeFill, &error)) << error;
+    const double far[3] = { 100., 0., 0. };
+    double u = 0., v = 0.;
+    EXPECT_FALSE(projector.toInput(far, &u, &v));
+}
+
+TEST(PaintThroughProjectionTest, MissingCameraNamesThePath)
+{
+    const PXR_NS::UsdStageRefPtr stage = openProjectorStage();
+    PaintThrough::Projector projector;
+    std::string error;
+    EXPECT_FALSE(projector.resolve(stage, "/World/NoSuchCamera", PXR_NS::UsdTimeCode(1.), 1., PaintThrough::eFitModeFill, &error));
+    EXPECT_NE(std::string::npos, error.find("/World/NoSuchCamera"));
+    error.clear();
+    EXPECT_FALSE(projector.resolve(stage, "not a path", PXR_NS::UsdTimeCode(1.), 1., PaintThrough::eFitModeFill, &error));
+    EXPECT_NE(std::string::npos, error.find("not a path"));
+}
+
+TEST(PaintThroughProjectionTest, BilinearSamplingIsExactAtTexelCentresAndAveragesBetween)
+{
+    // 2x2: row 0 is (1, 2), row 1 is (3, 4) in the red channel.
+    const float image[16] = {
+        1.f, 0.f, 0.f, 1.f, 2.f, 0.f, 0.f, 1.f,
+        3.f, 0.f, 0.f, 1.f, 4.f, 0.f, 0.f, 1.f
+    };
+    float out[4];
+    PaintThrough::sampleBilinear(image, 2, 2, 0.25f, 0.25f, out);
+    EXPECT_FLOAT_EQ(1.f, out[0]);
+    PaintThrough::sampleBilinear(image, 2, 2, 0.75f, 0.25f, out);
+    EXPECT_FLOAT_EQ(2.f, out[0]);
+    PaintThrough::sampleBilinear(image, 2, 2, 0.25f, 0.75f, out);
+    EXPECT_FLOAT_EQ(3.f, out[0]);
+    PaintThrough::sampleBilinear(image, 2, 2, 0.75f, 0.75f, out);
+    EXPECT_FLOAT_EQ(4.f, out[0]);
+    PaintThrough::sampleBilinear(image, 2, 2, 0.5f, 0.5f, out);
+    EXPECT_FLOAT_EQ(2.5f, out[0]);
+    EXPECT_FLOAT_EQ(1.f, out[3]);
+    PaintThrough::sampleBilinear(image, 2, 2, 0.f, 0.f, out);
+    EXPECT_FLOAT_EQ(1.f, out[0]);
+    PaintThrough::sampleBilinear(image, 2, 2, 1.f, 1.f, out);
+    EXPECT_FLOAT_EQ(4.f, out[0]);
 }

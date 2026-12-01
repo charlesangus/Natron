@@ -33,6 +33,7 @@
 
 #include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoBVH.h"
+#include "Engine/Geo/GeoHalfEdge.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoPointTree.h"
 
@@ -82,6 +83,10 @@ struct GeoDetail::Cache {
     std::shared_ptr<const GeoBVH> bvh;
     // Hash of the topology, the primitive numbering, P and its precision the BVH was built from.
     U64 bvhKey = 0;
+    std::mutex halfEdgeMutex;
+    std::shared_ptr<const GeoHalfEdge> halfEdge;
+    // Hash of the topology and the primitive numbering the half-edge view was built from.
+    U64 halfEdgeKey = 0;
 
     void inheritSpatialTrees(Cache& from)
     {
@@ -90,9 +95,14 @@ struct GeoDetail::Cache {
             pointTree = from.pointTree;
             pointTreeKey = from.pointTreeKey;
         }
-        std::lock_guard<std::mutex> lock(from.bvhMutex);
-        bvh = from.bvh;
-        bvhKey = from.bvhKey;
+        {
+            std::lock_guard<std::mutex> lock(from.bvhMutex);
+            bvh = from.bvh;
+            bvhKey = from.bvhKey;
+        }
+        std::lock_guard<std::mutex> lock(from.halfEdgeMutex);
+        halfEdge = from.halfEdge;
+        halfEdgeKey = from.halfEdgeKey;
     }
 };
 
@@ -390,6 +400,27 @@ GeoDetail::bvh() const
     }
 
     return tree;
+}
+
+std::shared_ptr<const GeoHalfEdge>
+GeoDetail::halfEdges() const
+{
+    ContentHasher hasher;
+    hashIndexMap(hasher, primitiveMap());
+    hasher.appendU64(_topology.contentHash());
+    const U64 key = hasher.finalize();
+
+    std::lock_guard<std::mutex> lock(_cache->halfEdgeMutex);
+    if (_cache->halfEdge && _cache->halfEdgeKey == key) {
+        return _cache->halfEdge;
+    }
+    std::shared_ptr<const GeoHalfEdge> view = std::make_shared<const GeoHalfEdge>(*this);
+    if (!_building) {
+        _cache->halfEdge = view;
+        _cache->halfEdgeKey = key;
+    }
+
+    return view;
 }
 
 void

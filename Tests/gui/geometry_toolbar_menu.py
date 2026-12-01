@@ -32,9 +32,10 @@ GEOMETRY_IDS = [
     "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoCarve", "GeoClean", "GeoConnectivity",
     "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoDivide", "GeoEdit", "GeoFuse", "GeoGroup",
     "GeoImportOBJ", "GeoLattice", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",
-    "GeoPointDeform", "GeoPolyExtrude", "GeoPrimitive", "GeoPython", "GeoRay", "GeoResample",
-    "GeoRevolve", "GeoScatter", "GeoSmooth", "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTimeShift",
-    "GeoToUSD", "GeoTrail", "GeoTransform", "GeoTriangulate", "GeoUVProject", "GeoWrangle",
+    "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
+    "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth",
+    "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTimeShift", "GeoToUSD", "GeoTrail", "GeoTransform",
+    "GeoTriangulate", "GeoUVProject", "GeoWrangle",
     "USDToGeo",
 ]
 

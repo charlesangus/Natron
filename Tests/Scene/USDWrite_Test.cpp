@@ -34,7 +34,9 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <functional>
 #include <list>
 #include <map>
 #include <string>
@@ -44,6 +46,7 @@
 #include <gtest/gtest.h>
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -3066,6 +3069,43 @@ TEST_F(USDWriteSaveCollisionTest, SharedSavePathsFailUnderError)
     EXPECT_TRUE(text.contains(QString::fromStdString(first->getFullyQualifiedName()))) << text.toStdString();
     EXPECT_TRUE(text.contains(QString::fromStdString(second->getFullyQualifiedName()))) << text.toStdString();
     EXPECT_TRUE(fileNames(outDir).isEmpty());
+}
+
+// The node checks its export off the main thread whenever its input or controls change: the
+// collision is its error before anything renders it, and goes once the Save Paths differ.
+TEST_F(USDWriteSaveCollisionTest, ACollisionIsTheNodesErrorBeforeARender)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr first;
+    NodePtr second;
+    NodePtr graph = createCollidingGraph(&first, &second);
+    ASSERT_TRUE(bool(graph));
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    NodePtr writer = createWriter(graph, outDir + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, 1, 2);
+    ASSERT_TRUE(writer && getWriter(writer));
+    setSaveCollisions(writer, USDWrite::eSaveCollisionsError);
+
+    const auto pumpUntil = [](const std::function<bool()>& condition) {
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!condition() && (std::chrono::steady_clock::now() < end)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        return condition();
+    };
+    ASSERT_TRUE(pumpUntil([&writer]() { return writer->hasPersistentMessage(); }));
+    const QString text = message(writer);
+    EXPECT_TRUE(text.contains(QString::fromStdString(first->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromStdString(second->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
+    EXPECT_FALSE(QFileInfo::exists(outDir));
+
+    setString(second, kUSDConfigureLayerParamSavePath, "key.usda");
+    EXPECT_TRUE(pumpUntil([&writer]() { return !writer->hasPersistentMessage(); })) << message(writer).toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
 }
 
 TEST_F(USDWriteSaveCollisionTest, SharedSavePathsMergeIntoOneFile)

@@ -40,11 +40,15 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
+#include <QtConcurrentRun>
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -59,6 +63,7 @@
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
+#include "Engine/TLSHolder.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
@@ -71,6 +76,9 @@ NATRON_NAMESPACE_ENTER
 using namespace UsdExportLayout;
 
 namespace {
+// Long enough to fold a slider drag into one check, short enough to read as immediate.
+const int kExportCheckDelayMs = 150;
+
 void
 setSecretAndDisabled(const KnobIPtr& knob,
                      bool secret)
@@ -1223,11 +1231,16 @@ copyUnderClass(const PXR_NS::SdfLayerRefPtr& source,
 USDWrite::USDWrite(NodePtr node)
     : NativeEffectBase(node)
     , _writeCount(0)
+    , _checkGeneration(0)
+    , _checkRequestPending(false)
+    , _checkRunning(false)
+    , _checkRerun(false)
 {
 }
 
 USDWrite::~USDWrite()
 {
+    quitBackgroundWork(true);
 }
 
 const NodeSpec*
@@ -1390,6 +1403,7 @@ void
 USDWrite::onKnobsLoaded()
 {
     refreshFrameRangeKnobs();
+    scheduleExportCheck();
 }
 
 void
@@ -1413,8 +1427,15 @@ USDWrite::knobChanged(KnobI* k,
         return false;
     }
     KnobChoicePtr frameRange = _frameRange.lock();
+    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), frameRange, _firstFrame.lock(), _lastFrame.lock() };
+    const bool readByPlan = std::any_of(std::begin(planned), std::end(planned), [k](const KnobIPtr& knob) {
+        return knob && (knob.get() == k);
+    });
+    if (readByPlan) {
+        scheduleExportCheck();
+    }
     if (!frameRange || (k != frameRange.get())) {
-        return false;
+        return readByPlan;
     }
     KnobIntPtr firstFrame = _firstFrame.lock();
     KnobIntPtr lastFrame = _lastFrame.lock();
@@ -1465,6 +1486,198 @@ USDWrite::renderScene(const SceneRenderActionArgs& args,
     return eStatusOK;
 }
 
+void
+USDWrite::onInputChanged(int inputNo)
+{
+    NativeEffectBase::onInputChanged(inputNo);
+    scheduleExportCheck();
+}
+
+void
+USDWrite::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    scheduleExportCheck();
+}
+
+void
+USDWrite::quitBackgroundWork(bool blocking)
+{
+    ++_checkGeneration;
+    if (blocking) {
+        _checkFuture.waitForFinished();
+    }
+}
+
+QString
+USDWrite::getExportSettings(int firstFrame,
+                            int lastFrame,
+                            ViewIdx view,
+                            ExportSettings* settings) const
+{
+    KnobOutputFilePtr filename = _filename.lock();
+    const QString pattern = filename ? filename->generateFileNameAtTime(firstFrame, view) : QString();
+    if (pattern.isEmpty()) {
+        return tr("No file to write: set File.");
+    }
+    const QFileInfo outputInfo(QDir::current().absoluteFilePath(pattern));
+    const QString outputPath = QDir::cleanPath(outputInfo.absoluteFilePath());
+    const QString extension = outputInfo.suffix().toLower();
+    if ((extension != QString::fromUtf8("usd")) && (extension != QString::fromUtf8("usda")) && (extension != QString::fromUtf8("usdc"))) {
+        return tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(outputPath);
+    }
+
+    KnobChoicePtr exportModeKnob = _exportMode.lock();
+    KnobChoicePtr pathModeKnob = _pathMode.lock();
+    KnobChoicePtr saveCollisionsKnob = _saveCollisions.lock();
+    KnobBoolPtr stripLayersAboveBreaksKnob = _stripLayersAboveBreaks.lock();
+    const int exportModeValue = exportModeKnob ? exportModeKnob->getValue() : (int)eExportModeLayered;
+    settings->exportMode = eExportModeLayered;
+    if (exportModeValue == (int)eExportModeFlattened) {
+        settings->exportMode = eExportModeFlattened;
+    } else if (exportModeValue == (int)eExportModeFlattenLayers) {
+        settings->exportMode = eExportModeFlattenLayers;
+    }
+    AppInstancePtr app = getApp();
+    settings->outputPath = outputInfo.filePath();
+    settings->pathMode = (pathModeKnob && (pathModeKnob->getValue() == (int)ePathModeAbsolute)) ? ePathModeAbsolute : ePathModeRelative;
+    settings->stripLayerBreaks = stripLayersAboveBreaksKnob && stripLayersAboveBreaksKnob->getValue();
+    settings->saveCollisions = (saveCollisionsKnob && (saveCollisionsKnob->getValue() == (int)eSaveCollisionsMerge)) ? eSaveCollisionsMerge : eSaveCollisionsError;
+    settings->firstFrame = firstFrame;
+    settings->lastFrame = lastFrame;
+    settings->view = view;
+    settings->fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    if (app && app->getProject()) {
+        settings->views = app->getProject()->getProjectViewNames();
+        app->getProject()->getEnvironmentVariables(settings->env);
+    }
+
+    return QString();
+} // USDWrite::getExportSettings
+
+void
+USDWrite::scheduleExportCheck()
+{
+    if (_checkRequestPending.exchange(true)) {
+        return;
+    }
+    // The hooks that call this fire from any thread, some mid-recompute of a hash.
+    QMetaObject::invokeMethod(this, [this]() {
+        _checkRequestPending = false;
+        const U64 generation = ++_checkGeneration;
+        // A drag or a burst of upstream edits asks many times: only the last request plans.
+        QTimer::singleShot(kExportCheckDelayMs, this, [this, generation]() {
+            if (generation == _checkGeneration.load()) {
+                launchExportCheck();
+            }
+        }); }, Qt::QueuedConnection);
+}
+
+void
+USDWrite::launchExportCheck()
+{
+    if (_checkRunning) {
+        _checkRerun = true;
+
+        return;
+    }
+    NodePtr node = getNode();
+    if (!node || !node->isActivated()) {
+        return;
+    }
+    double first = 1.;
+    double last = 1.;
+    getFrameRange(&first, &last);
+    const int firstFrame = (int)std::floor(first);
+    const int lastFrame = std::max(firstFrame, (int)std::floor(last));
+    KnobOutputFilePtr filename = _filename.lock();
+    // A File not set yet is no error until a render asks for one.
+    if (!filename || filename->getValue().empty()) {
+        applyExportCheck(_checkGeneration.load(), QStringList());
+
+        return;
+    }
+    ExportSettings settings;
+    const QString settingsError = getExportSettings(firstFrame, lastFrame, ViewIdx(0), &settings);
+    if (!settingsError.isEmpty()) {
+        applyExportCheck(_checkGeneration.load(), QStringList(settingsError));
+
+        return;
+    }
+    const U64 generation = _checkGeneration.load();
+    _checkRunning = true;
+    _checkFuture = QtConcurrent::run([this, generation, settings]() {
+        runExportCheck(generation, settings);
+    });
+}
+
+bool
+USDWrite::isExportCheckSuperseded(U64 generation) const
+{
+    return generation != _checkGeneration.load();
+}
+
+void
+USDWrite::runExportCheck(U64 generation,
+                         const ExportSettings& settings)
+{
+    QStringList errors;
+    // A quit waiting on a check that had not started runs it on the waiting thread, whose
+    // thread-local state is not the check's to clean.
+    if (!isExportCheckSuperseded(generation)) {
+        ScenePayload scene;
+        std::string sceneError;
+        // An input that fails to evaluate shows its own error; the plan has nothing to add.
+        if ((evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError) == eRenderRoIRetCodeOk) && !isExportCheckSuperseded(generation)) {
+            const ExportPlan plan = planExport(scene, settings);
+            for (const ExportPlanError& error : plan.errors) {
+                errors.push_back(error.message);
+            }
+        }
+        appPTR->getAppTLS()->cleanupTLSForThread();
+    }
+    QMetaObject::invokeMethod(this, [this, generation, errors]() {
+        _checkRunning = false;
+        if (_checkRerun) {
+            _checkRerun = false;
+            launchExportCheck();
+
+            return;
+        }
+        applyExportCheck(generation, errors); }, Qt::QueuedConnection);
+}
+
+void
+USDWrite::applyExportCheck(U64 generation,
+                           const QStringList& errors)
+{
+    NodePtr node = getNode();
+    if (isExportCheckSuperseded(generation) || !node || !node->isActivated()) {
+        return;
+    }
+    QString shown;
+    int type = 0;
+    if (node->hasPersistentMessage()) {
+        node->getPersistentMessage(&shown, &type, false);
+    }
+    const QString message = errors.join(QString::fromUtf8("\n"));
+    if (!errors.isEmpty()) {
+        _checkErrors = errors;
+        if ((type != (int)eMessageTypeError) || (shown != message)) {
+            setPersistentMessage(eMessageTypeError, message.toStdString());
+        }
+
+        return;
+    }
+    // A render that failed on the same errors posted only the first, and any other message, a
+    // write's warning or another failure, is not the check's to clear.
+    const bool ours = (type == (int)eMessageTypeError) && !_checkErrors.isEmpty() && ((shown == _checkErrors.join(QString::fromUtf8("\n"))) || _checkErrors.contains(shown));
+    _checkErrors.clear();
+    if (ours) {
+        clearPersistentMessage(false);
+    }
+} // USDWrite::applyExportCheck
+
 StatusEnum
 USDWrite::writeFrameRange(int firstFrame,
                           int lastFrame,
@@ -1484,17 +1697,13 @@ USDWrite::writeFrameRange(int firstFrame,
         return fail(tr("The frame range is empty: the first frame, %1, is after the last, %2.").arg(firstFrame).arg(lastFrame));
     }
 
-    KnobOutputFilePtr filename = _filename.lock();
-    const QString pattern = filename ? filename->generateFileNameAtTime(firstFrame, view) : QString();
-    if (pattern.isEmpty()) {
-        return fail(tr("No file to write: set File."));
+    ExportSettings settings;
+    const QString settingsError = getExportSettings(firstFrame, lastFrame, view, &settings);
+    if (!settingsError.isEmpty()) {
+        return fail(settingsError);
     }
-    const QFileInfo outputInfo(QDir::current().absoluteFilePath(pattern));
+    const QFileInfo outputInfo(settings.outputPath);
     const QString outputPath = QDir::cleanPath(outputInfo.absoluteFilePath());
-    const QString extension = outputInfo.suffix().toLower();
-    if ((extension != QString::fromUtf8("usd")) && (extension != QString::fromUtf8("usda")) && (extension != QString::fromUtf8("usdc"))) {
-        return fail(tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(outputPath));
-    }
     const QString outputDir = outputInfo.absolutePath();
     if (!QDir().mkpath(outputDir)) {
         return fail(tr("Cannot create the directory %1.").arg(outputDir));
@@ -1506,37 +1715,12 @@ USDWrite::writeFrameRange(int firstFrame,
         return fail(sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError));
     }
 
-    KnobChoicePtr exportModeKnob = _exportMode.lock();
-    KnobChoicePtr pathModeKnob = _pathMode.lock();
-    const int exportModeValue = exportModeKnob ? exportModeKnob->getValue() : (int)eExportModeLayered;
-    ExportModeEnum exportMode = eExportModeLayered;
-    if (exportModeValue == (int)eExportModeFlattened) {
-        exportMode = eExportModeFlattened;
-    } else if (exportModeValue == (int)eExportModeFlattenLayers) {
-        exportMode = eExportModeFlattenLayers;
-    }
-    KnobChoicePtr saveCollisionsKnob = _saveCollisions.lock();
-    const PathModeEnum pathMode = (pathModeKnob && (pathModeKnob->getValue() == (int)ePathModeAbsolute)) ? ePathModeAbsolute : ePathModeRelative;
-    KnobBoolPtr stripLayersAboveBreaksKnob = _stripLayersAboveBreaks.lock();
-    AppInstancePtr app = getApp();
-    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    const ExportModeEnum exportMode = settings.exportMode;
+    const PathModeEnum pathMode = settings.pathMode;
+    const double fps = settings.fps;
     const SceneMetadata& metadata = scene.getMetadata();
     const double startTime = SceneOps::frameToTimeCode(scene, firstFrame, fps);
     const double endTime = SceneOps::frameToTimeCode(scene, lastFrame, fps);
-    ExportSettings settings;
-    settings.outputPath = outputInfo.filePath();
-    settings.exportMode = exportMode;
-    settings.pathMode = pathMode;
-    settings.stripLayerBreaks = stripLayersAboveBreaksKnob && stripLayersAboveBreaksKnob->getValue();
-    settings.saveCollisions = (saveCollisionsKnob && (saveCollisionsKnob->getValue() == (int)eSaveCollisionsMerge)) ? eSaveCollisionsMerge : eSaveCollisionsError;
-    settings.firstFrame = firstFrame;
-    settings.lastFrame = lastFrame;
-    settings.view = view;
-    settings.fps = fps;
-    if (app && app->getProject()) {
-        settings.views = app->getProject()->getProjectViewNames();
-        app->getProject()->getEnvironmentVariables(settings.env);
-    }
 
     KnobBoolPtr exportLiveTexturesKnob = _exportLiveTextures.lock();
     const bool exportLiveTextures = exportLiveTexturesKnob && exportLiveTexturesKnob->getValue();

@@ -30,6 +30,10 @@
 
 #include <atomic>
 
+#include <QFuture>
+#include <QString>
+#include <QStringList>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
@@ -50,6 +54,8 @@
 #define kUSDWriteParamSaveCollisions "saveCollisions"
 
 NATRON_NAMESPACE_ENTER
+
+struct ExportSettings;
 
 /**
  * @brief Writes its input scene to one .usd, .usda or .usdc file per render, whatever the frame
@@ -72,6 +78,10 @@ NATRON_NAMESPACE_ENTER
  * Live Textures, to OpenEXR files in <file's base name>_textures beside it, one per frame for an
  * image that changes over time, and the paths point at them; without it they are written as they
  * are, with a warning that only the Natron session that wrote them can read them.
+ *
+ * Whenever its input, anything upstream or a control the export plan reads changes, the node plans
+ * the export off the main thread, without writing, and shows why it would fail as its error before
+ * anyone renders it.
  **/
 class USDWrite
     : public NativeEffectBase {
@@ -157,8 +167,32 @@ private:
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
     void refreshFrameRangeKnobs();
+
+    /**
+     * @brief Fills *settings from the controls and the project for a write of [firstFrame,
+     * lastFrame], returning why File names nothing USDWrite can write, or an empty string.
+     **/
+    QString getExportSettings(int firstFrame,
+                              int lastFrame,
+                              ViewIdx view,
+                              ExportSettings* settings) const;
+
+    // Any thread: (re)starts the debounce of the export check.
+    void scheduleExportCheck();
+    // Main thread.
+    void launchExportCheck();
+    // On a pool thread.
+    void runExportCheck(U64 generation,
+                        const ExportSettings& settings);
+    // Main thread.
+    void applyExportCheck(U64 generation,
+                          const QStringList& errors);
+    bool isExportCheckSuperseded(U64 generation) const WARN_UNUSED_RETURN;
 
     KnobOutputFileWPtr _filename;
     KnobChoiceWPtr _exportMode;
@@ -170,6 +204,17 @@ private:
     KnobIntWPtr _firstFrame;
     KnobIntWPtr _lastFrame;
     std::atomic<U64> _writeCount;
+
+    // Bumped by every request and by a quit: a check started under an older value is stale.
+    std::atomic<U64> _checkGeneration;
+    std::atomic<bool> _checkRequestPending;
+    // Main thread only, as is everything below.
+    bool _checkRunning;
+    // A debounced request came due while a check ran: it starts once that one is done.
+    bool _checkRerun;
+    QFuture<void> _checkFuture;
+    // The errors the check last posted, so that it only ever clears its own message.
+    QStringList _checkErrors;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -98,7 +98,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: compiled at P2.T4; covered by P2.T3.
   - size: M
 
-- [ ] M561.P2.T3 — Two-process personal-viewer GUI test
+- [x] M561.P2.T3 — Two-process personal-viewer GUI test
   - files: new `Tests/gui/m561_personal_viewers.py`
   - approach: use the host/client file-sync scheme of `Tests/gui/m99_presence_follow.py`, host project with Read (or Constant), Blur1 and Viewer1. Steps: (1) host as "host": Viewer1 owner "host", active tab Viewer1; (2) join as "alice": client active tab `Viewer_alice`, host's active tab still Viewer1, host has a `Viewer_alice` tab, node sits right of Viewer1; (3) alice sets her viewer's `displayChannels` to R through the channel combo: host's `Viewer_alice` shows R, Viewer1 unchanged; (4) alice Ctrl+Z: `Viewer_alice` still exists; (5) alice follows host: client pane shows Viewer1; (6) alice leaves: the host's `Viewer_alice` node and tab are gone; alice rejoins: one `Viewer_alice`, current; (7) a second "alice" is refused. Save Xvfb screenshots of both windows after step 2.
   - verify: passes under the remote `--gui` run at P2.T4.

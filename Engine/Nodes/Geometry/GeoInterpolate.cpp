@@ -25,6 +25,8 @@
 
 #include "GeoInterpolate.h"
 
+#include "Engine/Geo/GeoOpUtils.h"
+
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -220,6 +222,67 @@ geoBlendElement(GeoAttribute& destination,
         }
     }
     geoWriteNumeric(destination, destinationOffset, std::span<const double>(sum, (std::size_t)n));
+}
+
+void
+geoTransferBlended(GeoAttribute& destination,
+                   std::size_t destinationOffset,
+                   const GeoAttribute& source,
+                   std::span<const GeoOffset> sourceOffsets,
+                   std::span<const double> weights,
+                   double fade)
+{
+    if (sourceOffsets.empty()) {
+        return;
+    }
+    if (geoIsNumeric(source) && geoIsNumeric(destination)) {
+        const int sourceTuple = source.tupleSize();
+        const int destinationTuple = destination.tupleSize();
+        double sum[kMaxTuple] = {};
+        double value[kMaxTuple];
+        for (std::size_t i = 0; i < sourceOffsets.size(); ++i) {
+            geoReadNumeric(source, (std::size_t)sourceOffsets[i], std::span<double>(value, (std::size_t)sourceTuple));
+            for (int c = 0; c < sourceTuple; ++c) {
+                sum[c] += weights[i] * value[c];
+            }
+        }
+        const GeoTypeInfoEnum info = source.typeInfo();
+        if ((info == eGeoTypeInfoNormal) || (info == eGeoTypeInfoQuaternion)) {
+            double length = 0.;
+            for (int c = 0; c < sourceTuple; ++c) {
+                length += sum[c] * sum[c];
+            }
+            length = std::sqrt(length);
+            if (length > 0.) {
+                for (int c = 0; c < sourceTuple; ++c) {
+                    sum[c] /= length;
+                }
+            }
+        }
+        double out[kMaxTuple] = {};
+        double current[kMaxTuple] = {};
+        if (fade < 1.) {
+            geoReadNumeric(destination, destinationOffset, std::span<double>(current, (std::size_t)destinationTuple));
+        }
+        for (int c = 0; c < destinationTuple; ++c) {
+            const double transferred = c < sourceTuple ? sum[c] : 0.;
+            out[c] = fade < 1. ? current[c] + (transferred - current[c]) * fade : transferred;
+        }
+        geoWriteNumeric(destination, destinationOffset, std::span<const double>(out, (std::size_t)destinationTuple));
+
+        return;
+    }
+    if (fade < 0.5) {
+        return;
+    }
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < weights.size(); ++i) {
+        if (weights[i] > weights[best]) {
+            best = i;
+        }
+    }
+    const std::size_t from = (std::size_t)sourceOffsets[best];
+    geoCopyAttributeElements(source, std::span<const std::size_t>(&from, 1), destination, std::span<const std::size_t>(&destinationOffset, 1));
 }
 
 std::vector<std::pair<const GeoAttribute*, GeoAttribute*>>

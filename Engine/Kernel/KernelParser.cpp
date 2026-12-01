@@ -2500,6 +2500,15 @@ private:
                     for (const ExprPtr& a : e.args) {
                         note(*a);
                     }
+                } else {
+                    std::vector<KernelFunctionSignature> overloads;
+                    _binding.functions(e.text, overloads);
+                    const std::vector<bool> outputs = outputArguments(e, overloads);
+                    for (std::size_t i = 0; i < outputs.size(); ++i) {
+                        if (outputs[i]) {
+                            note(lvalueRoot(*e.args[i]));
+                        }
+                    }
                 }
             }
         };
@@ -3115,12 +3124,17 @@ private:
         return static_cast<std::int32_t>(_p.functions.size() - 1);
     }
 
+    // An output parameter's argument is not passed: a temporary of its type receives the output
+    // and is appended to outputs, for the caller to write back.
     Value emitCall(KernelFunctionProvider provider, const KernelFunctionSignature& sig, const std::vector<Value>& args,
-                   const std::vector<Loc>& locs)
+                   const std::vector<Loc>& locs, std::vector<Value>* outputs = nullptr)
     {
         std::vector<Value> converted;
         for (std::size_t i = 0; i < args.size(); ++i) {
             if (i < sig.params.size()) {
+                if (sig.params[i].output) {
+                    continue;
+                }
                 converted.push_back(convert(args[i], sig.params[i].type, locs[i]));
             } else {
                 if (args[i].type.isVoid()) {
@@ -3135,11 +3149,23 @@ private:
             out = tempValue(sig.result);
         }
         std::vector<KernelOperand> operands = operandsOf(out);
+        for (const KernelParameter& p : sig.params) {
+            if (!p.output) {
+                continue;
+            }
+            const Value t = tempValue(p.type);
+            const std::vector<KernelOperand> more = operandsOf(t);
+            operands.insert(operands.end(), more.begin(), more.end());
+            if (outputs) {
+                outputs->push_back(t);
+            }
+        }
+        const std::size_t resultCount = operands.size();
         for (const Value& v : converted) {
             const std::vector<KernelOperand> more = operandsOf(v);
             operands.insert(operands.end(), more.begin(), more.end());
         }
-        const std::size_t at = emit(KernelOp::eCall, 0, maskRegister(), out.count());
+        const std::size_t at = emit(KernelOp::eCall, 0, maskRegister(), static_cast<std::int32_t>(resultCount));
         _code[at].imm = index;
         attachOperands(at, operands);
         return out;
@@ -3246,9 +3272,11 @@ private:
         return emitCall(KernelFunctionProvider::eCore, sig, args, locs);
     }
 
+    // places[i] is set when argument i was taken as a writable place rather than a value; only
+    // such an argument, of exactly the parameter's type, can match an output parameter.
     template <class Signature>
     const Signature* resolve(const std::vector<Signature>& overloads, const std::vector<Value>& args,
-                             KernelType expected, const Expr& e)
+                             KernelType expected, const Expr& e, const std::vector<bool>& places = {})
     {
         const Signature* best = nullptr;
         int bestCost = INT_MAX;
@@ -3259,7 +3287,9 @@ private:
             }
             int cost = 0;
             for (std::size_t i = 0; i < params.size() && cost >= 0; ++i) {
-                const int c = conversionCost(args[i].type, params[i]);
+                const bool place = i < places.size() && places[i];
+                const int c = isOutput(sig, i) ? (place && args[i].type == params[i] ? 0 : -1)
+                                               : conversionCost(args[i].type, params[i]);
                 cost = c < 0 ? -1 : cost + c;
             }
             if (cost < 0) {
@@ -3300,6 +3330,8 @@ private:
         return out;
     }
 
+    static bool isOutput(const KernelFunctionSignature& sig, std::size_t i) { return sig.params[i].output; }
+    static bool isOutput(const Function*, std::size_t) { return false; }
     static bool isVariadic(const KernelFunctionSignature& sig) { return sig.variadic; }
     static bool isVariadic(const Function*) { return false; }
     static KernelType resultOf(const KernelFunctionSignature& sig) { return sig.result; }
@@ -3337,33 +3369,135 @@ private:
         std::vector<KernelFunctionSignature> overloads;
         _binding.functions(e.text, overloads);
         if (!overloads.empty()) {
-            const std::vector<Value> args = lowerArgs(e);
-            const KernelFunctionSignature& sig = *resolve(overloads, args, expected, e);
-            for (std::size_t i = 0; i < sig.params.size(); ++i) {
-                if (!sig.params[i].constant) {
-                    continue;
-                }
-                const Expr& arg = *e.args[i];
-                if (!isLiteral(arg)) {
-                    fail(arg.loc, "argument " + std::to_string(i + 1) + " of '" + e.text + "' must be a literal");
-                }
-                KernelLiteral literal;
-                literal.type = arg.kind == ExprKind::eInt ? B::eInt : arg.kind == ExprKind::eFloat ? B::eFloat
-                                                                                                   : B::eString;
-                literal.intValue = arg.intValue;
-                literal.floatValue = arg.floatValue;
-                literal.text = arg.text;
-                const std::string error = _binding.checkLiteralArgument(sig, i, literal);
-                if (!error.empty()) {
-                    fail(arg.loc, error);
-                }
-            }
-            return emitCall(KernelFunctionProvider::eBinding, sig, args, argLocs(e));
+            return bindingCall(e, overloads, expected);
         }
         if (isUnsupportedFunction(e.text)) {
             fail(e.loc, "function '" + e.text + "' is not supported");
         }
         fail(e.loc, "unknown function '" + e.text + "'");
+    }
+
+    static bool isPlace(const Expr& e)
+    {
+        return e.kind == ExprKind::eVariable || e.kind == ExprKind::eBinding || e.kind == ExprKind::eMember
+            || e.kind == ExprKind::eIndex;
+    }
+
+    // The overloads a call's argument count and literal arguments leave possible. It looks at the
+    // source alone, so the pass finding written attributes, which runs before anything is
+    // compiled, sees the same output arguments as the call.
+    static std::vector<const KernelFunctionSignature*> plausibleOverloads(const Expr& e,
+                                                                          const std::vector<KernelFunctionSignature>& overloads)
+    {
+        std::vector<const KernelFunctionSignature*> out;
+        const std::size_t n = e.args.size();
+        for (const KernelFunctionSignature& sig : overloads) {
+            if (n < sig.params.size() || (n > sig.params.size() && !sig.variadic)) {
+                continue;
+            }
+            bool ok = true;
+            for (std::size_t i = 0; i < sig.params.size() && ok; ++i) {
+                const Expr& a = *e.args[i];
+                const KernelParameter& p = sig.params[i];
+                ok = (!p.constant || isLiteral(a)) && (a.kind != ExprKind::eString || p.type.is(B::eString));
+            }
+            if (ok) {
+                out.push_back(&sig);
+            }
+        }
+        return out;
+    }
+
+    // The arguments a possible overload of the call writes to.
+    static std::vector<bool> outputArguments(const Expr& e, const std::vector<KernelFunctionSignature>& overloads)
+    {
+        std::vector<bool> out(e.args.size(), false);
+        for (const KernelFunctionSignature* sig : plausibleOverloads(e, overloads)) {
+            for (std::size_t i = 0; i < sig->params.size(); ++i) {
+                out[i] = out[i] || sig->params[i].output;
+            }
+        }
+        return out;
+    }
+
+    Value bindingCall(const Expr& e, const std::vector<KernelFunctionSignature>& overloads, KernelType expected)
+    {
+        const std::vector<const KernelFunctionSignature*> plausible = plausibleOverloads(e, overloads);
+        const std::vector<bool> outputs = outputArguments(e, overloads);
+        std::vector<Value> args;
+        std::vector<bool> places(e.args.size(), false);
+        std::vector<LValue> lvalues(e.args.size());
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& a = *e.args[i];
+            if (!outputs[i]) {
+                args.push_back(expr(a));
+                continue;
+            }
+            // When every possible overload writes the argument, say what is wrong with it rather than
+            // finding no match.
+            bool always = true;
+            bool oneType = true;
+            KernelType written;
+            for (const KernelFunctionSignature* sig : plausible) {
+                const KernelParameter& p = sig->params[i];
+                always = always && p.output;
+                if (p.output) {
+                    oneType = oneType && (written.isVoid() || written == p.type);
+                    written = p.type;
+                }
+            }
+            const std::string which = "argument " + std::to_string(i + 1) + " of '" + e.text + "'";
+            if (!isPlace(a)) {
+                if (always) {
+                    fail(a.loc, which + " is written to, so it must be a variable or an attribute");
+                }
+                args.push_back(expr(a));
+                continue;
+            }
+            lvalues[i] = lvalue(a);
+            if (always && oneType && lvalues[i].type != written) {
+                fail(a.loc, which + " is written to as " + article(written) + ", so it cannot be " + article(lvalues[i].type));
+            }
+            places[i] = true;
+            Value shape;
+            shape.type = lvalues[i].type;
+            args.push_back(shape);
+        }
+        const KernelFunctionSignature& sig = *resolve(overloads, args, expected, e, places);
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (places[i] && (i >= sig.params.size() || !sig.params[i].output)) {
+                args[i] = readLValue(lvalues[i]);
+            }
+        }
+        for (std::size_t i = 0; i < sig.params.size(); ++i) {
+            if (!sig.params[i].constant) {
+                continue;
+            }
+            const Expr& arg = *e.args[i];
+            if (!isLiteral(arg)) {
+                fail(arg.loc, "argument " + std::to_string(i + 1) + " of '" + e.text + "' must be a literal");
+            }
+            KernelLiteral literal;
+            literal.type = arg.kind == ExprKind::eInt ? B::eInt : arg.kind == ExprKind::eFloat ? B::eFloat
+                                                                                               : B::eString;
+            literal.intValue = arg.intValue;
+            literal.floatValue = arg.floatValue;
+            literal.text = arg.text;
+            const std::string error = _binding.checkLiteralArgument(sig, i, literal);
+            if (!error.empty()) {
+                fail(arg.loc, error);
+            }
+        }
+        const std::vector<Loc> locs = argLocs(e);
+        std::vector<Value> results;
+        const Value out = emitCall(KernelFunctionProvider::eBinding, sig, args, locs, &results);
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < sig.params.size(); ++i) {
+            if (sig.params[i].output) {
+                writeLValue(lvalues[i], results[k++], locs[i]);
+            }
+        }
+        return out;
     }
 
     std::optional<Value> builtin(const Expr& e, KernelType expected)

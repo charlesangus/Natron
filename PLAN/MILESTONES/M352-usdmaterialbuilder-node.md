@@ -74,7 +74,7 @@ Make `USDMaterialBuilder` author real materials. In the main graph it is one ord
 
 ## Phase 352.3: Together
 
-- [ ] M352.P3.T1 — Check the workflow end to end
+- [x] M352.P3.T1 — Check the workflow end to end
   - files: `Tests/gui/material_builder_workflow.py`, `Tests/Scene/USDMaterialBuilderExport_Test.cpp`
   - approach: create a builder from the main graph, dive in, wire a preview network and a Principled BSDF, feed a Read, connect to `USDAssignMaterial` on a card, and view in Storm. Export the stage and read back the material.
   - verify: an Xvfb script at 1920x1080 passes, with main-graph, inner-graph and viewer screenshots to the user; gtest — the exported layer holds the expected outputs and shaders.

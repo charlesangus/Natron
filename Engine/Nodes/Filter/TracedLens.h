@@ -28,9 +28,12 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/BokehKernel.h"
@@ -45,6 +48,7 @@
 #define kTracedLensModelProcedural "procedural"
 #define kTracedLensParamCharacter "lensCharacter"
 #define kTracedLensParamColour "lensColour"
+#define kTracedLensParamClipSoftness "lensClipSoftness"
 #define kTracedLensParamClampToLens "clampToLens"
 #define kTracedLensParamQuality "lensQuality"
 #define kTracedLensParamQualityHigh "high"
@@ -70,6 +74,8 @@ struct TracedLensSettings {
     bool enabled = false;
     LensTrace::LensTableParams table;
     double character = 1.;
+    // Feathers the rims' cut over this fraction of the kernel's radius; 0 cuts it hard.
+    double clipSoftness = 0.;
     bool clampToLens = false;
     // The image stages' amounts, applied after the defocus.
     LensTrace::LensStageAmounts stages;
@@ -77,7 +83,7 @@ struct TracedLensSettings {
 
 /**
  * @brief The traced lens controls of a defocus node: the shared lens selection with a Procedural
- * model first, then Lens Character, Lens Colour, Clamp To Lens and Lens Quality, and the image
+ * model first, then Lens Character, Lens Clip Softness, Lens Colour, Clamp To Lens and Lens Quality, and the image
  * stages' Lens Distortion, Lens Breathing, Lens Lateral CA, Lens Vignetting, Lens Vignetting Spread
  * and Lens Vignetting Mode.
  **/
@@ -103,6 +109,12 @@ public:
      **/
     void refresh(KnobHolder* holder,
                  bool imageKernel) const;
+
+    /// Lets the lens browser's previews read the node's settings; see TracedLensPreview.
+    void setPreviewSettings(const Optics::LensKnobs::PreviewSettingsSource& source)
+    {
+        _lensKnobs.setPreviewSettings(source);
+    }
 
     /// Forwards to the lens selection's knobChanged(); true when k is one of its knobs.
     bool knobChanged(KnobI* k) const;
@@ -132,6 +144,7 @@ public:
 private:
     Optics::LensKnobs _lensKnobs;
     KnobDoubleWPtr _character;
+    KnobDoubleWPtr _clipSoftness;
     KnobBoolWPtr _colour;
     KnobBoolWPtr _clampToLens;
     KnobChoiceWPtr _quality;
@@ -288,6 +301,38 @@ BokehRunCache::Runs tracedKernelRuns(const LensTrace::LensTable& table,
                                      int group,
                                      int i,
                                      int j) WARN_UNUSED_RETURN;
+
+/**
+ * @brief A defocus node's settings as the lens browser's bokeh preview reads them: its traced lens
+ * settings, the table's focal length, f-number, focus distance and field radius filled in whatever
+ * the Lens Model, and its iris and aspect ratio.
+ **/
+struct TracedLensPreview
+    : Optics::LensPreviewSettings {
+    TracedLensSettings settings;
+    BokehShapeParams iris;
+    double aspectRatio = 1.;
+    // The unit direction from the frame's centre to its top-right corner.
+    double cornerX = 0.70710678118654752;
+    double cornerY = 0.70710678118654752;
+};
+
+/**
+ * @brief The red, green and blue kernels of a highlight at infinity seen through lens with
+ * preview's settings, one triple per field radius in rhos (0 on axis, 1 at the corner), drawn as
+ * tracedKernelRuns() draws them at a thin-lens radius of radius pixels and cut to maxHalo pixels
+ * from the centre. The table is traced at Draft quality whatever the node's Lens Quality, so that
+ * the preview comes quickly. Without Lens Colour the three kernels are the same. False with
+ * *error set when the lens cannot be traced, and with *error empty when cancelled() returned true.
+ **/
+bool tracedPreviewKernels(const Optics::Prescription& lens,
+                          const TracedLensPreview& preview,
+                          const std::vector<double>& rhos,
+                          double radius,
+                          int maxHalo,
+                          const std::function<bool()>& cancelled,
+                          std::vector<std::array<BokehKernel, 3>>* kernels,
+                          std::string* error);
 
 NATRON_NAMESPACE_EXIT
 

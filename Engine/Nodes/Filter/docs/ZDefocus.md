@@ -68,7 +68,7 @@ sets the bokeh's size; only its shape and the way it changes with depth come fro
   while Absolute also takes the light the iris and stopping down remove. All at 0, the default,
   skip the pass. The region of interest grows by the farthest the stages move the image.
 
-With a traced lens the Cat Eye, Cat Eye Orientation, Chromatic Aberration, Chromatic Offset and
+With a traced lens the Cat Eye, Cat Eye Start, Cat Eye Orientation, Chromatic Aberration, Chromatic Offset and
 Spherical Aberration knobs are disabled: the lens has its own. The Image kernel type draws its own
 bokeh, so it disables the lens knobs. A lens that cannot be read or traced, such as a file that
 does not parse, is a node error naming it, and the image passes through unchanged until the lens
@@ -114,6 +114,8 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `depthOfField` | Depth Of Field | 0 | Manual: the width of the sharp slice of depths around the focal plane, at least 0 |
 | `size` | Size | 10 | Manual: the bokeh's diameter infinitely far behind the depth of field, 0 to 500 |
 | `maxSize` | Max Size | 50 | The largest bokeh diameter whatever the depth, 0 to 500; the slices spread over the diameters up to it |
+| `nearGain` | Near Gain | 1 | Multiplies the blur in front of the focal plane before Max Size caps it, 0 to 2; 0 leaves the foreground sharp |
+| `farGain` | Far Gain | 1 | Multiplies the blur behind the focal plane before Max Size caps it, 0 to 2; 0 leaves the background sharp |
 | `focalLength` | Focal Length | 50 | Lens: millimetres, 1 to 5000 |
 | `fStop` | F Stop | 2.8 | Lens: the f-number, 0.5 to 128 |
 | `filmBackWidth` | Film Back Width | 36 | Lens: millimetres the image's width spans, 0.1 to 1000 |
@@ -126,6 +128,8 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `rotation` | Rotation | 0 | Blades kernel: degrees counter-clockwise; at 0 a corner points up |
 | `roundness` | Roundness | 0 | Blades kernel: 0 straight blades to 1 the disc |
 | `kernelChannel` | Kernel Channel | `rgba.A` | Image kernel: the Kernel input's channel that holds the bokeh |
+| `catEye` | Cat Eye | 0 | Lens Aberrations, procedural lens: the second aperture's offset at the corners, in bokeh radii, 0 to 1.5 |
+| `catEyeStart` | Cat Eye Start | 0 | Lens Aberrations, procedural lens: how far from the centre the cat-eye begins, 0 at the centre to 1 at the corners; inside it the bokeh stays whole, and the offset grows from 0 there to Cat Eye at the corners |
 | `lensModel` | Lens Model | Procedural | Procedural, Database or From File |
 | `lens` | Lens | `Classic Designs/dgauss50` | Database: the lens's id, "vendor/name"; Lens Browse picks one |
 | `lensFile` | Lens File | | From File: a `.zmx` or `.dat` prescription file |
@@ -133,6 +137,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `abbeOffset` | Abbe Offset | 0 | Traced lenses: added to every glass's Abbe number |
 | `useAspheric` | Use Aspheric | on | Traced lenses: off traces aspheres as spheres |
 | `lensCharacter` | Lens Character | 1 | Traced lenses: 0 an ideal lens with the same iris to 1 the traced lens |
+| `lensClipSoftness` | Lens Clip Softness | 0 | Traced lenses: feathers the edge where the lens's rims cut the bokeh, over this fraction of its radius, 0 to 1 |
 | `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
 | `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
 | `lensQuality` | Lens Quality | High | Traced lenses: High or Draft; High also uses a finer field grid, 16-pixel cells instead of 32, for smoother variation across the frame |

@@ -26,6 +26,7 @@
 #include "TracedLens.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -97,6 +98,18 @@ TracedLensKnobs::create(KnobHolder* holder,
     characterKnob->setDefaultValue(1.);
     page->addKnob(characterKnob);
     _character = characterKnob;
+
+    KnobDoublePtr softnessKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Lens Clip Softness"));
+    softnessKnob->setName(kTracedLensParamClipSoftness);
+    softnessKnob->setHintToolTip(EffectInstance::tr("Traced lenses: feathers the edge where the lens's rims cut the bokeh over this fraction of the "
+                                                    "bokeh's radius. 0 cuts it hard."));
+    softnessKnob->setMinimum(0.);
+    softnessKnob->setMaximum(1.);
+    softnessKnob->setDisplayMinimum(0.);
+    softnessKnob->setDisplayMaximum(1.);
+    softnessKnob->setDefaultValue(0.);
+    page->addKnob(softnessKnob);
+    _clipSoftness = softnessKnob;
 
     KnobBoolPtr colourKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Lens Colour"));
     colourKnob->setName(kTracedLensParamColour);
@@ -226,6 +239,7 @@ TracedLensKnobs::read(const KnobReader& reader,
 
     settings->enabled = true;
     settings->character = clampedKnob(reader.value(_character), 0., 1., 1.);
+    settings->clipSoftness = clampedKnob(reader.value(_clipSoftness), 0., 1., 0.);
     settings->clampToLens = reader.value(_clampToLens);
     table.colour = reader.value(_colour);
     table.glassVendor = _lensKnobs.glassVendor(reader);
@@ -260,11 +274,11 @@ TracedLensKnobs::refresh(KnobHolder* holder,
     }
     for (const char* name : { kTracedLensParamCharacter, kTracedLensParamColour, kTracedLensParamClampToLens, kTracedLensParamQuality, "glassVendor", "abbeOffset",
                               "useAspheric", kTracedLensParamDistortion, kTracedLensParamBreathing, kTracedLensParamLateralCA, kTracedLensParamVignetting,
-                              kTracedLensParamVignettingSpread, kTracedLensParamVignettingMode }) {
+                              kTracedLensParamVignettingSpread, kTracedLensParamVignettingMode, kTracedLensParamClipSoftness }) {
         enable(name, traced);
     }
     // The traced lens has its own cat-eye, colour fringes and spherical aberration.
-    for (const char* name : { kBokehParamCatEye, kBokehParamCatEyeOrientation, kBokehParamChromaticAberration, kBokehParamChromaticOffset,
+    for (const char* name : { kBokehParamCatEye, kBokehParamCatEyeStart, kBokehParamCatEyeOrientation, kBokehParamChromaticAberration, kBokehParamChromaticOffset,
                               kBokehParamSphericalAberration }) {
         enable(name, !traced);
     }
@@ -488,6 +502,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     key.stopScale = stopScale;
     BokehTracedParams& traced = key.traced;
     traced.character = settings.character;
+    traced.clipSoftness = settings.clipSoftness;
     traced.fieldX = px;
     traced.fieldY = py;
     traced.beyondFocus = u > 0.;
@@ -719,5 +734,82 @@ tracedStagesOnlyPasses(const TracedLensSettings& settings,
 
     return list.passes.empty() ? PassList() : list;
 }
+
+bool
+tracedPreviewKernels(const Optics::Prescription& lens,
+                     const TracedLensPreview& preview,
+                     const std::vector<double>& rhos,
+                     double radius,
+                     int maxHalo,
+                     const std::function<bool()>& cancelled,
+                     std::vector<std::array<BokehKernel, 3>>* kernels,
+                     std::string* error)
+{
+    kernels->clear();
+    error->clear();
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    if (catalogue.glasses().empty()) {
+        *error = catalogueError.empty() ? std::string("No glass catalogue") : catalogueError;
+
+        return false;
+    }
+    LensTrace::LensTableParams params = preview.settings.table;
+    params.quality = LensTrace::LensTableQuality::Draft;
+    std::string buildError;
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().get(lens, catalogue, params, &buildError, cancelled);
+    if (!table) {
+        if (!(cancelled && cancelled())) {
+            *error = buildError.empty() ? std::string("The lens cannot be traced") : buildError;
+        }
+
+        return false;
+    }
+
+    const double stopScale = tracedStopScale(*table, preview.settings);
+    const double aspect = (std::isfinite(preview.aspectRatio) && (preview.aspectRatio > 0.)) ? preview.aspectRatio : 1.;
+    const double radiusX = radius * aspect;
+    const double radiusY = radius;
+    const bool colour = table->params().colour;
+    // Some tens of kilobytes of mesh, too much for a pool thread's stack.
+    std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+    for (double rho : rhos) {
+        if (cancelled && cancelled()) {
+            kernels->clear();
+
+            return false;
+        }
+        const double field = std::clamp(rho, 0., 1.);
+        BokehTracedParams traced;
+        traced.character = preview.settings.character;
+        traced.clipSoftness = preview.settings.clipSoftness;
+        traced.fieldX = field * preview.cornerX;
+        traced.fieldY = field * preview.cornerY;
+        traced.beyondFocus = true;
+        traced.radiusAtInfinityX = stopScale * radiusX;
+        traced.radiusAtInfinityY = stopScale * radiusY;
+        traced.maxHaloX = maxHalo;
+        traced.maxHaloY = maxHalo;
+        std::array<BokehKernel, 3> rgb;
+        for (int channel = 0; channel < 3; ++channel) {
+            if (!colour && (channel != 1)) {
+                continue;
+            }
+            table->lookup(1., field, channel, lookup.get());
+            for (double& a : lookup->a) {
+                a *= stopScale;
+            }
+            lookup->shift *= stopScale;
+            rgb[channel] = BokehKernel::fromTraced(*lookup, radiusX, radiusY, preview.iris, traced);
+        }
+        if (!colour) {
+            rgb[0] = rgb[1];
+            rgb[2] = rgb[1];
+        }
+        kernels->push_back(rgb);
+    }
+
+    return true;
+} // tracedPreviewKernels
 
 NATRON_NAMESPACE_EXIT

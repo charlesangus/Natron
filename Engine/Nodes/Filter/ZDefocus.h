@@ -63,6 +63,8 @@
 #define kZDefocusParamDepthOfField "depthOfField"
 #define kZDefocusParamSize "size"
 #define kZDefocusParamMaxSize "maxSize"
+#define kZDefocusParamNearGain "nearGain"
+#define kZDefocusParamFarGain "farGain"
 #define kZDefocusParamFocalLength "focalLength"
 #define kZDefocusParamFStop "fStop"
 #define kZDefocusParamFilmBackWidth "filmBackWidth"
@@ -193,6 +195,9 @@ public:
      * output format in canonical pixels.
      **/
     ZDefocusParams getParams(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /// The settings the lens browser's bokeh preview renders with: a TracedLensPreview.
+    std::shared_ptr<const Optics::LensPreviewSettings> lensPreview(const KnobReader& reader) const WARN_UNUSED_RETURN;
 
     /// The radii, in pixels at context's scale, of a kernel for circle of confusion coc.
     static void radii(const ZDefocusParams& params,
@@ -438,6 +443,8 @@ private:
     KnobDoubleWPtr _depthOfField;
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _maxSize;
+    KnobDoubleWPtr _nearGain;
+    KnobDoubleWPtr _farGain;
     KnobDoubleWPtr _focalLength;
     KnobDoubleWPtr _fStop;
     KnobDoubleWPtr _filmBackWidth;

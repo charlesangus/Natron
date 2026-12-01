@@ -583,6 +583,36 @@ TEST_F(NativeDefocusTest, CatEyeSwirls)
     expectPointSpreadsInto(defocus, 6, 3, BokehKernel::gatherKernel(shape, 3.5, 3.5));
 }
 
+// With Cat Eye Start the cut begins at that distance from the centre and grows to Cat Eye at the corners: a
+// point of the left edge cells, 0.8 of the way out, stays a round disc under a start of 0.9, and a start of 0.5
+// cuts it by a quarter of what no start does. Start 0 is the cat-eye without a start radius.
+TEST_F(NativeDefocusTest, CatEyeStartLeavesTheInnerFieldRound)
+{
+    LensAberrationParams lens;
+    lens.catEye = 1.;
+    const BokehClip whole = lensClipAt(lens, 12, 24);
+    ASSERT_TRUE(whole != BokehClip());
+
+    lens.catEyeStart = 0.9;
+    EXPECT_TRUE(lensClipAt(lens, 12, 24) == BokehClip());
+    EXPECT_TRUE(lensClipAt(lens, 6, 3) != BokehClip()) << "the corner is past the start";
+
+    lens.catEyeStart = 0.5;
+    const BokehClip partial = lensClipAt(lens, 12, 24);
+    EXPECT_NEAR(whole.offsetX * 0.6, partial.offsetX, 1e-12);
+
+    NodePtr source = makeBoxOverBlack(RectI(12, 24, 13, 25), { 1., 1., 1., 1. });
+    NodePtr defocus = makeDefocus(source, NodePtr(), 7.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kBokehParamCatEye, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kBokehParamCatEyeStart, { 0. }));
+    BokehShapeParams clipped;
+    clipped.clip = whole;
+    expectPointSpreadsInto(defocus, 12, 24, BokehKernel::gatherKernel(clipped, 3.5, 3.5));
+    ASSERT_TRUE(setKnobValues(defocus, kBokehParamCatEyeStart, { 0.9 }));
+    expectPointSpreadsInto(defocus, 12, 24, BokehKernel::gatherKernel(BokehShapeParams(), 3.5, 3.5));
+}
+
 // Chromatic aberration scales each colour channel's kernel on its own; the alpha keeps green's.
 TEST_F(NativeDefocusTest, ChromaticAberrationScalesEachChannel)
 {
@@ -837,6 +867,33 @@ TEST_F(NativeDefocusTest, TracedCornerCellShowsTheCatEye)
     EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
     EXPECT_LT(pixelAt(traced, centreX, centreY, 0), 0.5f) << "the traced lens defocuses too";
     EXPECT_GT(neighbourhoodDifference(traced, centreX, centreY, traced, cornerX, cornerY, 5), 1e-3);
+}
+
+// Lens Clip Softness feathers the edge where a traced lens's rims cut a corner cell's bokeh, so it changes the
+// corner's pixels; at its default 0 the cut stays hard.
+TEST_F(NativeDefocusTest, TracedLensClipSoftnessChangesTheCutEdge)
+{
+    const int cornerX = 52;
+    const int cornerY = 38;
+    NodePtr corner = makeBoxOverBlack(RectI(cornerX, cornerY, cornerX + 1, cornerY + 1), { 1., 1., 1., 1. });
+    NodePtr defocus = makeDefocus(corner, NodePtr(), 8.);
+    ASSERT_TRUE(bool(corner) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 10. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusSide, std::string(kDefocusParamFocusSideInFront)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamRelativeDefocus, { 32. }));
+    ASSERT_TRUE(setKnobValue(defocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(defocus, "lens", std::string("Classic Designs/dgauss50")));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamLensQuality, std::string(kDefocusParamLensQualityDraft)));
+
+    RenderedPlane hard;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &hard));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    ASSERT_TRUE(setKnobValues(defocus, "lensClipSoftness", { 0.3 }));
+    RenderedPlane soft;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &soft));
+    EXPECT_GT(neighbourhoodDifference(hard, cornerX, cornerY, soft, cornerX, cornerY, 6), 1e-4);
 }
 
 // A lens file that does not parse is a node error, and the image passes through unchanged.

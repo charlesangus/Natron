@@ -43,7 +43,7 @@ lens. `size` still sets the bokeh's size; only its shape comes from the lens.
   inverted), and at the field position of each cell (32 pixels, 16 at High Lens Quality), so the bokeh is cut and swirled
   towards the corners as the lens's own barrel and stops cut it. The Kernel Type's Disc or Blades
   shape is the iris, with its texture and the aperture knobs.
-- `lensCharacter`, `lensColour`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset` and
+- `lensCharacter`, `lensColour`, `lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset` and
   `useAspheric` are ZDefocus's.
 - The image stages resample the defocused image once per channel, after the defocus, by what the
   traced lens does to the whole frame. `lensDistortion` (0 to 1) takes the lens's geometric
@@ -55,7 +55,7 @@ lens. `size` still sets the bokeh's size; only its shape comes from the lens.
   while Absolute also takes the light the iris and stopping down remove. All at 0, the default,
   skip the pass. The region of interest grows by the farthest the stages move the image.
 
-With a traced lens the Cat Eye, Cat Eye Orientation, Chromatic Aberration, Chromatic Offset and
+With a traced lens the Cat Eye, Cat Eye Start, Cat Eye Orientation, Chromatic Aberration, Chromatic Offset and
 Spherical Aberration knobs are disabled: the lens has its own. The Image kernel type disables the
 lens knobs. A lens that cannot be read or traced is a node error naming it, and the image passes
 through unchanged until the lens is fixed. A traced lens renders on the CPU.
@@ -78,6 +78,8 @@ node is as above. The Lens page's knobs set a traced lens's table either way.
 | `rotation` | Rotation | 0 | Blades kernel: degrees counter-clockwise; at 0 a corner points up |
 | `roundness` | Roundness | 0 | Blades kernel: 0 straight blades to 1 the disc |
 | `kernelChannel` | Kernel Channel | `rgba.A` | Image kernel: the Kernel input's channel that holds the bokeh; a channel it lacks, or None, reads 0 |
+| `catEye` | Cat Eye | 0 | Lens Aberrations, procedural lens: the second aperture's offset at the corners, in bokeh radii, 0 to 1.5 |
+| `catEyeStart` | Cat Eye Start | 0 | Lens Aberrations, procedural lens: how far from the centre the cat-eye begins, 0 at the centre to 1 at the corners; inside it the bokeh stays whole, and the offset grows from 0 there to Cat Eye at the corners |
 | `lensModel` | Lens Model | Procedural | Procedural, Database or From File |
 | `lens` | Lens | `Classic Designs/dgauss50` | Database: the lens's id, "vendor/name"; Lens Browse picks one |
 | `lensFile` | Lens File | | From File: a `.zmx` or `.dat` prescription file |
@@ -85,6 +87,7 @@ node is as above. The Lens page's knobs set a traced lens's table either way.
 | `abbeOffset` | Abbe Offset | 0 | Traced lenses: added to every glass's Abbe number |
 | `useAspheric` | Use Aspheric | on | Traced lenses: off traces aspheres as spheres |
 | `lensCharacter` | Lens Character | 1 | Traced lenses: 0 an ideal lens with the same iris to 1 the traced lens |
+| `lensClipSoftness` | Lens Clip Softness | 0 | Traced lenses: feathers the edge where the lens's rims cut the bokeh, over this fraction of its radius, 0 to 1 |
 | `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
 | `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
 | `lensQuality` | Lens Quality | High | Traced lenses: High or Draft; High also uses a finer field grid, 16-pixel cells instead of 32, for smoother variation across the frame |

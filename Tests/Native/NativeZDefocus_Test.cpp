@@ -607,6 +607,50 @@ TEST_F(NativeZDefocusTest, BlurRadiusOutputIsTheCircleOfConfusion)
     EXPECT_FLOAT_EQ(10.f, pixelAt(planes[0], columns[2] / 2, 12, 0));
 }
 
+// Near Gain multiplies the blur in front of the focal plane only, before Max Size caps it, and Far Gain the one
+// behind it; both default to 1, which the goldens and the other tests here run at and which changes nothing.
+TEST_F(NativeZDefocusTest, NearAndFarGainScaleTheirSideOfTheFocalPlane)
+{
+    NodePtr background = makeConstant(kWindow, { 0.25, 0., 0., 1. });
+    NodePtr middle = makeBoxOver(background, RectI(21, 0, 42, 48), { 0.5, 0., 0., 1. });
+    NodePtr source = makeBoxOver(middle, RectI(0, 0, 21, 48), { 1., 0., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputBlurRadius)));
+    const int front = 10;
+    const int focus = 31;
+    const int behind = 52;
+
+    RenderedPlane base;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &base));
+    EXPECT_FLOAT_EQ(-20.f, pixelAt(base, front, 24, 0));
+    EXPECT_FLOAT_EQ(10.f, pixelAt(base, behind, 24, 0));
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamNearGain, { 2. }));
+    RenderedPlane near;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &near));
+    EXPECT_FLOAT_EQ(-40.f, pixelAt(near, front, 24, 0));
+    EXPECT_FLOAT_EQ(0.f, pixelAt(near, focus, 24, 0));
+    EXPECT_FLOAT_EQ(pixelAt(base, behind, 24, 0), pixelAt(near, behind, 24, 0));
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamNearGain, { 1. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFarGain, { 0.5 }));
+    RenderedPlane far;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &far));
+    EXPECT_FLOAT_EQ(pixelAt(base, front, 24, 0), pixelAt(far, front, 24, 0));
+    EXPECT_FLOAT_EQ(5.f, pixelAt(far, behind, 24, 0));
+
+    // The gain comes before the cap: Max Size 30 holds the doubled front's 40 at 30.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFarGain, { 1. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamNearGain, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. }));
+    RenderedPlane capped;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &capped));
+    EXPECT_FLOAT_EQ(-40.f, pixelAt(capped, front, 24, 0));
+    EXPECT_FLOAT_EQ(30.f, pixelAt(capped, front, 24, 2));
+}
+
 // The Slices output colours each pixel by the slice the gather weighs it most in: depths at every
 // slice's centre, left to right from the nearest, each read as its own slice, white in focus and
 // every slice unlike its neighbours.

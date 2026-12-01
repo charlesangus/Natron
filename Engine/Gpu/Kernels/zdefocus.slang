@@ -105,7 +105,10 @@ static const uint kMetaSharp = 18;
 // The offset of a debug output's ZDefocusDepthClasses: invalid, first, the slice in focus, the
 // number of steps, then their starts and their values.
 static const uint kMetaClasses = 19;
-static const uint kMetaCentres = 20;
+// DepthOfField::nearGain() and farGain().
+static const uint kMetaNearGain = 20;
+static const uint kMetaFarGain = 21;
+static const uint kMetaCentres = 22;
 // ZDefocusCocClass.
 static const uint kCocInfiniteFront = 0;
 static const uint kCocFinite = 1;
@@ -188,9 +191,9 @@ float finiteCircleOfConfusion(float distance)
     if (!(scale > 0.0) || isinf(scale))
         return 0.0;
     if (distance < nearEdge)
-        return -(scale * (1.0 / distance - inverseOf(nearEdge)));
+        return -(scale * (1.0 / distance - inverseOf(nearEdge)) * metaFloat(kMetaNearGain));
     if (distance > farEdge)
-        return scale * (1.0 / farEdge - inverseOf(distance));
+        return scale * (1.0 / farEdge - inverseOf(distance)) * metaFloat(kMetaFarGain);
     return 0.0;
 }
 
@@ -206,14 +209,18 @@ float uncappedCircleOfConfusion(float raw)
     if (scale <= 0.0)
         return 0.0;
     if (distance < nearEdge) {
+        if (!(metaFloat(kMetaNearGain) > 0.0))
+            return 0.0;
         if (distance < metaFloat(kMetaMinDistance) || isinf(scale))
             return -infinity;
-        return -(scale * (1.0 / distance - inverseOf(nearEdge)));
+        return -(scale * (1.0 / distance - inverseOf(nearEdge)) * metaFloat(kMetaNearGain));
     }
     if (distance > farEdge) {
+        if (!(metaFloat(kMetaFarGain) > 0.0))
+            return 0.0;
         if (isinf(scale))
             return infinity;
-        return scale * (1.0 / farEdge - inverseOf(distance));
+        return scale * (1.0 / farEdge - inverseOf(distance)) * metaFloat(kMetaFarGain);
     }
     return 0.0;
 }

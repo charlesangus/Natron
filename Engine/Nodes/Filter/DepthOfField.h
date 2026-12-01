@@ -57,6 +57,9 @@ struct DepthOfFieldParams {
     double size = 0.;
     // No circle of confusion exceeds this diameter.
     double maxSize = 50.;
+    // Multiply the diameter in front of and behind the in-focus slice, before maxSize caps it; 0 leaves that side sharp.
+    double nearGain = 1.;
+    double farGain = 1.;
     // Lens: in millimetres, and the f-stop.
     double focalLength = 50.;
     double fStop = 2.8;
@@ -164,11 +167,23 @@ public:
         return _maxSize;
     }
 
+    double nearGain() const WARN_UNUSED_RETURN
+    {
+        return _nearGain;
+    }
+
+    double farGain() const WARN_UNUSED_RETURN
+    {
+        return _farGain;
+    }
+
 private:
     double uncappedCocOfDistance(double distance) const WARN_UNUSED_RETURN;
 
     DepthUnits _units = DepthUnits::InverseDistance;
     double _maxSize = 0.;
+    double _nearGain = 1.;
+    double _farGain = 1.;
     // The in-focus slice's edges, as distances; near > 0, far >= near, either may be infinite.
     double _near = 0.;
     double _far = 0.;

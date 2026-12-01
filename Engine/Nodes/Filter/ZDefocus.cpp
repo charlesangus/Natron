@@ -773,7 +773,9 @@ const std::size_t kGpuMetaColumnMap = 16;
 const std::size_t kGpuMetaRowMap = 17;
 const std::size_t kGpuMetaSharp = 18;
 const std::size_t kGpuMetaClasses = 19;
-const std::size_t kGpuMetaCentres = 20;
+const std::size_t kGpuMetaNearGain = 20;
+const std::size_t kGpuMetaFarGain = 21;
+const std::size_t kGpuMetaCentres = 22;
 // The most bytes of metadata, kernel runs and cell tables, the GPU uploads for a render with lens
 // aberrations; more stays on the CPU, which holds a band of cells' kernels at a time.
 const uint64_t kGpuMaxLensBytes = (uint64_t)256 << 20;
@@ -884,6 +886,8 @@ ZDefocus::ZDefocus(NodePtr node)
     , _depthOfField()
     , _size()
     , _maxSize()
+    , _nearGain()
+    , _farGain()
     , _focalLength()
     , _fStop()
     , _filmBackWidth()
@@ -1027,6 +1031,28 @@ ZDefocus::initializeKnobs()
     maxSizeKnob->setDefaultValue(50.);
     page->addKnob(maxSizeKnob);
     _maxSize = maxSizeKnob;
+
+    KnobDoublePtr nearGainKnob = AppManager::createKnob<KnobDouble>(this, tr("Near Gain"));
+    nearGainKnob->setName(kZDefocusParamNearGain);
+    nearGainKnob->setHintToolTip(tr("Multiplies the blur in front of the focal plane, before Max Size caps it. 0 leaves the foreground sharp."));
+    nearGainKnob->setMinimum(0.);
+    nearGainKnob->setMaximum(2.);
+    nearGainKnob->setDisplayMinimum(0.);
+    nearGainKnob->setDisplayMaximum(2.);
+    nearGainKnob->setDefaultValue(1.);
+    page->addKnob(nearGainKnob);
+    _nearGain = nearGainKnob;
+
+    KnobDoublePtr farGainKnob = AppManager::createKnob<KnobDouble>(this, tr("Far Gain"));
+    farGainKnob->setName(kZDefocusParamFarGain);
+    farGainKnob->setHintToolTip(tr("Multiplies the blur behind the focal plane, before Max Size caps it. 0 leaves the background sharp."));
+    farGainKnob->setMinimum(0.);
+    farGainKnob->setMaximum(2.);
+    farGainKnob->setDisplayMinimum(0.);
+    farGainKnob->setDisplayMaximum(2.);
+    farGainKnob->setDefaultValue(1.);
+    page->addKnob(farGainKnob);
+    _farGain = farGainKnob;
 
     KnobDoublePtr focalLengthKnob = AppManager::createKnob<KnobDouble>(this, tr("Focal Length"));
     focalLengthKnob->setName(kZDefocusParamFocalLength);
@@ -1189,6 +1215,7 @@ ZDefocus::initializeKnobs()
     _apertureKnobs = Optics::ApertureKnobs::create(this, page, "aperture", "Aperture", apertureOptions);
 
     _tracedLensKnobs.create(this, page, _apertureKnobs);
+    _tracedLensKnobs.setPreviewSettings([this](const KnobReader& reader) { return lensPreview(reader); });
 
     _bokehKnobs.addLensKnobs(this, page);
     refreshLensKnobs();
@@ -1245,6 +1272,21 @@ ZDefocus::initializeKnobs()
     getNode()->declareLayerKnob(channelKnob, kZDefocusInputKernel, LayerKnobSpec::eRoleInputBound);
 } // ZDefocus::initializeKnobs
 
+namespace {
+
+void
+tracedTableGeometry(const DepthOfFieldParams& dof,
+                    double diagonal,
+                    LensTrace::LensTableParams* table)
+{
+    table->focalLengthMm = dof.focalLength;
+    table->fNumber = dof.fStop;
+    table->focusDistanceMm = tracedFocusDistanceMm(depthDistance(dof.focalPlane, dof.units) * dof.millimetresPerUnit);
+    table->fieldRadiusMm = dof.filmBackWidth / 2. * diagonal;
+}
+
+} // anon namespace
+
 ZDefocusParams
 ZDefocus::getParams(double time,
                     ViewIdx view) const
@@ -1259,6 +1301,8 @@ ZDefocus::getParams(double time,
     dof.depthOfField = clampedKnob(reader.value(_depthOfField), 0., DBL_MAX, 0.);
     dof.size = clampedKnob(reader.value(_size), 0., kMaxSize, 0.);
     dof.maxSize = clampedKnob(reader.value(_maxSize), 0., kMaxSize, 0.);
+    dof.nearGain = clampedKnob(reader.value(_nearGain), 0., 2., 1.);
+    dof.farGain = clampedKnob(reader.value(_farGain), 0., 2., 1.);
     dof.focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
     dof.fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
     dof.filmBackWidth = clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.);
@@ -1288,10 +1332,7 @@ ZDefocus::getParams(double time,
     if ((params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader)) {
         _tracedLensKnobs.read(reader, &params.traced);
         LensTrace::LensTableParams& table = params.traced.table;
-        table.focalLengthMm = dof.focalLength;
-        table.fNumber = dof.fStop;
-        table.focusDistanceMm = tracedFocusDistanceMm(depthDistance(dof.focalPlane, dof.units) * dof.millimetresPerUnit);
-        table.fieldRadiusMm = dof.filmBackWidth / 2. * diagonal;
+        tracedTableGeometry(dof, diagonal, &table);
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         params.lens = LensAberrationParams();
         params.lens.perCell = true;
@@ -1307,6 +1348,32 @@ ZDefocus::getParams(double time,
 
     return params;
 } // ZDefocus::getParams
+
+std::shared_ptr<const Optics::LensPreviewSettings>
+ZDefocus::lensPreview(const KnobReader& reader) const
+{
+    const ZDefocusParams params = getParams(reader.time(), reader.view());
+    std::shared_ptr<TracedLensPreview> preview = std::make_shared<TracedLensPreview>();
+    preview->iris = params.shape;
+    preview->aspectRatio = params.aspectRatio;
+    double diagonal = 1.;
+    NodeMetadataConstPtr metadata = getRenderMetadata(reader.time(), reader.view());
+    if (metadata) {
+        const double par = metadata->getPixelAspectRatio(-1);
+        const RectI format = metadata->getOutputFormat();
+        const double width = (double)format.width() * ((par > 0.) ? par : 1.);
+        if ((width > 0.) && (format.height() > 0)) {
+            diagonal = std::hypot(1., (double)format.height() / width);
+            preview->cornerX = 1. / diagonal;
+            preview->cornerY = (double)format.height() / width / diagonal;
+        }
+    }
+    // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
+    _tracedLensKnobs.read(reader, &preview->settings);
+    tracedTableGeometry(params.dof, diagonal, &preview->settings.table);
+
+    return preview;
+}
 
 void
 ZDefocus::radii(const ZDefocusParams& params,
@@ -1771,6 +1838,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     meta[9] = floatBits(snapX);
     meta[10] = floatBits(snapY);
     meta[11] = (uint32_t)sliceList.size();
+    meta[kGpuMetaNearGain] = floatBits(dof.nearGain());
+    meta[kGpuMetaFarGain] = floatBits(dof.farGain());
     meta[kGpuMetaCocScale] = floatBits(params.lens.maxScale());
     meta[kGpuMetaGroups] = (uint32_t)groups << 8;
     for (int c = 0; c < std::min(nComps, 4); ++c) {

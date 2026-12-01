@@ -129,6 +129,7 @@ LensAberration::LensAberration(const LensAberrationParams& params,
     const double halfDiagonal = std::hypot(std::max(0, format.x2 - format.x1) * _par / 2., std::max(0, format.y2 - format.y1) / 2.);
     _halfDiagonal = (halfDiagonal > 0.) ? halfDiagonal : 1.;
     _amount = std::max(0., finiteOr(params.catEye, 0.));
+    _start = std::clamp(finiteOr(params.catEyeStart, 0.), 0., 0.99);
     // Without a format no position is known, and every cell but the centre would be past the corners.
     _catEye = ((_amount > 0.) || params.perCell) && (halfDiagonal > 0.);
     _orientation = params.catEyeOrientation;
@@ -315,12 +316,20 @@ LensAberration::clip(int i,
     double px = 0.;
     double py = 0.;
     cellPosition(i, j, &px, &py);
+    double amount = _amount;
+    if (_start > 0.) {
+        const double rho = std::hypot(px, py);
+        if (rho <= _start) {
+            return clip;
+        }
+        amount *= (rho - _start) / (1. - _start);
+    }
     if (_orientation == CatEyeOrientation::Radial) {
-        clip.offsetX = -_amount * px;
-        clip.offsetY = -_amount * py;
+        clip.offsetX = -amount * px;
+        clip.offsetY = -amount * py;
     } else {
-        clip.offsetX = _amount * py;
-        clip.offsetY = -_amount * px;
+        clip.offsetX = amount * py;
+        clip.offsetY = -amount * px;
     }
     clip.radius = 1.;
 

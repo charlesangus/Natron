@@ -62,6 +62,9 @@ struct LensAberrationParams {
     // How far the second aperture is offset at the format's corners, in kernel radii, and
     // proportionally nearer the centre; 0 leaves every kernel whole.
     double catEye = 0.;
+    // The distance from the centre, 0 at the centre and 1 at the corners, inside which no kernel is cut;
+    // the offset grows from 0 there to catEye at the corners. 0 starts it at the centre.
+    double catEyeStart = 0.;
     // Radial offsets narrow the bokeh across the radius, as optical vignetting does; tangential
     // ones along it, swirling the bokeh around the centre.
     CatEyeOrientation catEyeOrientation = CatEyeOrientation::Radial;
@@ -107,7 +110,7 @@ struct LensAberrationParams {
 
     bool operator==(const LensAberrationParams& o) const
     {
-        return (catEye == o.catEye) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
+        return (catEye == o.catEye) && (catEyeStart == o.catEyeStart) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
             && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (cellSize == o.cellSize);
     }
 
@@ -292,6 +295,7 @@ public:
 private:
     bool _catEye = false;
     double _amount = 0.;
+    double _start = 0.;
     CatEyeOrientation _orientation = CatEyeOrientation::Radial;
     double _scales[3] = { 1., 1., 1. };
     int _groupOfChannel[3] = { 0, 0, 0 };

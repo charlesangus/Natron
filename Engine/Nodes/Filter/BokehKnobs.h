@@ -42,6 +42,7 @@
 #define kBokehParamCatadioptricSize "catadioptricSize"
 #define kBokehParamSphericalAberration "sphericalAberration"
 #define kBokehParamCatEye "catEye"
+#define kBokehParamCatEyeStart "catEyeStart"
 #define kBokehParamCatEyeOrientation "catEyeOrientation"
 #define kBokehParamCatEyeOrientationRadial "radial"
 #define kBokehParamCatEyeOrientationTangential "tangential"
@@ -78,6 +79,7 @@ private:
     KnobDoubleWPtr _catadioptricSize;
     KnobDoubleWPtr _sphericalAberration;
     KnobDoubleWPtr _catEye;
+    KnobDoubleWPtr _catEyeStart;
     KnobChoiceWPtr _catEyeOrientation;
     KnobDoubleWPtr _chromaticAberration;
     KnobColorWPtr _chromaticOffset;

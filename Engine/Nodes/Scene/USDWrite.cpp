@@ -1469,8 +1469,6 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         ownPath = materialPath.GetParentPath().AppendChild(PXR_NS::TfToken(base + std::to_string(n)));
                     }
                     target = PXR_NS::UsdShadeMaterial::Define(out, ownPath);
-                    // The baked meshes under an ancestor that binds the material directly and strongerThanDescendants,
-                    // by that ancestor and purpose.
                     std::map<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::vector<PXR_NS::SdfPath>> overridden;
                     for (const PXR_NS::UsdPrim& prim : group.meshes) {
                         const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>>::const_iterator shown = purposes.find(prim.GetPath());
@@ -1523,7 +1521,25 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                             break;
                         }
                         const PXR_NS::TfToken& purpose = holder.first.second;
-                        const PXR_NS::TfToken name(purpose == PXR_NS::UsdShadeTokens->allPurpose ? target.GetPath().GetName() : target.GetPath().GetName() + "_" + purpose.GetString());
+                        const std::string stem = (purpose == PXR_NS::UsdShadeTokens->allPurpose) ? target.GetPath().GetName() : target.GetPath().GetName() + "_" + purpose.GetString();
+                        // A name already used for a collection or collection binding on the ancestor would keep that
+                        // collection's members, which include meshes that are not baked.
+                        const auto nameTaken = [&holder, &purpose, &scene, &out](const PXR_NS::TfToken& candidate) {
+                            for (const PXR_NS::UsdPrim& existing : { scene->GetPrimAtPath(holder.first.first), out->GetPrimAtPath(holder.first.first) }) {
+                                if (existing
+                                    && (existing.HasAPI<PXR_NS::UsdCollectionAPI>(candidate)
+                                        || existing.HasRelationship(PXR_NS::TfToken("collection:" + candidate.GetString() + ":includes"))
+                                        || PXR_NS::UsdShadeMaterialBindingAPI(existing).GetCollectionBindingRel(candidate, purpose))) {
+                                    return true;
+                                }
+                            }
+
+                            return false;
+                        };
+                        PXR_NS::TfToken name(stem);
+                        for (int n = 2; nameTaken(name); ++n) {
+                            name = PXR_NS::TfToken(stem + std::to_string(n));
+                        }
                         PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(holderOver, name);
                         for (const PXR_NS::SdfPath& meshPath : holder.second) {
                             ok = ok && collection && collection.CreateIncludesRel().AddTarget(meshPath);

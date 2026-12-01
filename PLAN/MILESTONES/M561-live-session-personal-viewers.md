@@ -66,7 +66,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: compiled at P1.T5; behaviour in P1.T4.
   - size: L
 
-- [ ] M561.P1.T4 — Headless personal-viewer tests
+- [x] M561.P1.T4 — Headless personal-viewer tests
   - files: new `Tests/LiveSessionPersonalViewer_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: reuse the child-process peer pattern of `Tests/LiveSessionPresence_Test.cpp`, `TEST_F` only (old gtest: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`; use `ASSERT_NE(..., nullptr)`). Cases: `PositionGoesRightOfTheRightMostViewer`, `PositionWithoutViewersIsBelowTheGraph` (pure function); `TheHostClaimsItsUnownedViewer` (Viewer1 + Blur1 hosted as "host" → Viewer1 owner "host", no new node); `AJoiningUserGetsAViewerOnEveryPeer` (client "alice" → `Viewer_alice`, owner "alice", on both sides, wired like Viewer1, canonical `project.yaml` equal); `LeavingDeletesTheViewerOnEveryPeer`; `ADroppedPeerLosesItsViewer`; `RejoiningMakesAFreshViewer` (one `Viewer_alice` after leave and rejoin); `ADuplicateDisplayNameIsRefused`; `TheOwnerSurvivesSaveAndLoad`; `ADuplicateOwnerPicksTheFirst`.
   - verify: compiled and run at P1.T5.

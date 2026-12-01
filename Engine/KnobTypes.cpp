@@ -3312,7 +3312,7 @@ KnobAttributeRules::getColumnChoices(int col) const
 std::vector<std::string>
 KnobAttributeRules::defaultRow()
 {
-    return { "on", "*", "points", "copy" };
+    return { "on", "", "points", "copy" };
 }
 
 const std::string KnobLayers::_typeNameStr("Layers");

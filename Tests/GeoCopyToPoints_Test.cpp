@@ -237,6 +237,42 @@ sourcePoint(const std::array<double, 3>& position,
         b.addGroup(eGeoAttribClassPoint, "g").add(point);
     }));
 }
+
+// Triangles numbered 0..count-1 by the primitive integer attribute "variant", 10 higher on Y each.
+GeoDetailConstPtr
+numberedTriangles(int count)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(3 * count);
+    std::vector<std::int32_t> counts((std::size_t)count, 3);
+    std::vector<GeoOffset> corners;
+    for (int t = 0; t < count; ++t) {
+        builder.setPointPosition(first + 3 * t, 0., 10. * t, 0.);
+        builder.setPointPosition(first + 3 * t + 1, 1., 10. * t, 0.);
+        builder.setPointPosition(first + 3 * t + 2, 0., 10. * t + 1., 0.);
+        for (int k = 0; k < 3; ++k) {
+            corners.push_back(first + 3 * t + k);
+        }
+    }
+    const GeoOffset primitive = builder.appendPrimitives(eGeoPrimitivePolygon, counts.data(), corners.data());
+    GeoAttribute& piece = builder.addAttribute(eGeoAttribClassPrimitive, GeoAttributeDesc { "variant", eGeoStorageInt32, 1, eGeoTypeInfoNone, false });
+    for (int t = 0; t < count; ++t) {
+        piece.set<std::int32_t>((std::size_t)(primitive + t), t);
+    }
+
+    return shared(builder.finish());
+}
+
+// Two target points, 5 apart on X, with their own usdmaterialpath.
+GeoDetail
+materialTargets()
+{
+    return pointsAt({ { 0., 0., 0. }, { 5., 0., 0. } }, [](GeoDetailBuilder& b, GeoOffset first) {
+        GeoAttribute& material = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "usdmaterialpath", eGeoStorageString, 1, eGeoTypeInfoNone, false });
+        material.setString((std::size_t)first, "/materials/red");
+        material.setString((std::size_t)(first + 1), "/materials/blue");
+    });
+}
 } // anonymous namespace
 
 TEST(GeoCopyToPoints, ExpandedCopiesAreOrientedAndScaled)
@@ -480,6 +516,114 @@ TEST(GeoCopyToPoints, PackedCopiesCarryVelocityAndDisplayMode)
         EXPECT_FLOAT_EQ(1.f, w->get<float>((std::size_t)primitive, 2));
         EXPECT_EQ("box", std::string(lod->getString((std::size_t)primitive)));
     });
+}
+
+TEST(GeoCopyToPoints, PivotIsRemovedBeforeTheOrientTurns)
+{
+    const GeoDetail target = pointsAt({ { 0., 0., 0. } }, [](GeoDetailBuilder& b, GeoOffset p) {
+        setFloats(addFloats(b, eGeoAttribClassPoint, "pivot", 3), p, { 1.f, 0.f, 0.f });
+        setFloats(addFloats(b, eGeoAttribClassPoint, "orient", 4), p, { 0.f, 0.f, 0.70710678f, 0.70710678f });
+    });
+    expectNear({ 0., 0., 0. }, moved(target, { 1., 0., 0. }));
+    expectNear({ 0., -1., 0. }, moved(target, { 0., 0., 0. }));
+    expectNear({ -1., 0., 0. }, moved(target, { 1., 1., 0. }));
+}
+
+TEST(GeoCopyToPoints, PieceAttributeSkipsTargetsWithoutAPiece)
+{
+    const GeoDetail target = variantTargets({ 2, 0, 1, 1, 9 });
+    GeoCopyToPointsParams params;
+    params.usePieceAttribute = true;
+    const GeoDetail out = copy(numberedTriangles(3), target, params);
+    ASSERT_EQ(4, (int)out.primitiveCount());
+    ASSERT_EQ(12, (int)out.pointCount());
+    const double pieceOfCopy[4] = { 2., 0., 1., 1. };
+    for (int c = 0; c < 4; ++c) {
+        expectNear({ 100. * c, 10. * pieceOfCopy[c], 0. }, out.pointPosition(out.pointMap().offsetFromIndex(3 * c)));
+    }
+
+    params.packAndInstance = true;
+    params.pivot = eGeoCopyPivotOrigin;
+    const GeoDetail packed = copy(numberedTriangles(3), target, params);
+    EXPECT_EQ(4, (int)packed.primitiveCount());
+    ASSERT_EQ(3u, packed.sharedDetails().size());
+    for (const GeoDetailConstPtr& piece : packed.sharedDetails()) {
+        EXPECT_EQ(1, (int)piece->primitiveCount());
+    }
+}
+
+TEST(GeoCopyToPoints, MaterialPathsFollowTheirTargetPoint)
+{
+    const GeoDetail target = materialTargets();
+    const std::vector<std::string> expected = { "/materials/red", "/materials/blue" };
+    for (bool packed : { false, true }) {
+        GeoCopyToPointsParams params;
+        params.packAndInstance = packed;
+        const GeoDetail out = copy(unitCube(), target, params);
+        const GeoAttribute* material = out.findAttribute(eGeoAttribClassPrimitive, "usdmaterialpath");
+        ASSERT_TRUE(material != nullptr) << "packed " << packed;
+        ASSERT_EQ(packed ? 2 : 2 * (int)unitCube()->primitiveCount(), (int)out.primitiveCount());
+        const int perCopy = (int)out.primitiveCount() / 2;
+        for (int k = 0; k < (int)out.primitiveCount(); ++k) {
+            const GeoOffset primitive = out.primitiveMap().offsetFromIndex(k);
+            EXPECT_EQ(expected[(std::size_t)(k / perCopy)], std::string(material->getString((std::size_t)primitive))) << "packed " << packed << " primitive " << k;
+        }
+    }
+}
+
+TEST(GeoCopyToPoints, EveryDisplayAsValueLandsOnThePackedPrimitives)
+{
+    const GeoDetail target = targetPoints();
+    const std::pair<GeoCopyDisplayAsEnum, const char*> modes[] = {
+        { eGeoCopyDisplayAsFull, "full" },
+        { eGeoCopyDisplayAsPoints, "points" },
+        { eGeoCopyDisplayAsBox, "box" },
+        { eGeoCopyDisplayAsCentroid, "centroid" },
+        { eGeoCopyDisplayAsHidden, "hidden" },
+    };
+    for (const auto& mode : modes) {
+        GeoCopyToPointsParams params;
+        params.packAndInstance = true;
+        params.displayAs = mode.first;
+        const GeoDetail out = copy(unitCube(), target, params);
+        ASSERT_EQ(kTargets, (int)out.primitiveCount());
+        const GeoAttribute* lod = out.findAttribute(eGeoAttribClassPrimitive, kGeoViewportLodAttr);
+        ASSERT_TRUE(lod != nullptr) << mode.second;
+        out.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+            EXPECT_EQ(mode.second, std::string(lod->getString((std::size_t)primitive)));
+        });
+    }
+}
+
+TEST(GeoCopyToPoints, AnEmptyPatternSelectsNothing)
+{
+    const GeoDetail target = targetPoints();
+    GeoCopyToPointsParams params;
+    params.targetAttributes = { GeoCopyAttributeRule { true, "", eGeoCopyApplyToPoints, eGeoCopyApplyMethodCopy } };
+    const GeoDetail out = copy(unitCube(), target, params);
+    EXPECT_TRUE(out.findAttribute(eGeoAttribClassPoint, "Cd") == nullptr);
+
+    params.targetAttributes = { GeoCopyAttributeRule { true, "Cd", eGeoCopyApplyToPoints, eGeoCopyApplyMethodCopy },
+                                GeoCopyAttributeRule { true, "", eGeoCopyApplyToPoints, eGeoCopyApplyMethodCopy } };
+    EXPECT_TRUE(copy(unitCube(), target, params).findAttribute(eGeoAttribClassPoint, "Cd") != nullptr);
+
+    const std::vector<GeoCopyAttributeRule> fresh = geoCopyAttributeRulesFromTable({ KnobAttributeRules::defaultRow() });
+    ASSERT_EQ(1u, fresh.size());
+    params.targetAttributes = fresh;
+    EXPECT_TRUE(copy(unitCube(), target, params).findAttribute(eGeoAttribClassPoint, "Cd") == nullptr);
+}
+
+TEST(GeoCopyToPoints, ATargetVThatIsNotAVectorStaysWithTheRules)
+{
+    const GeoDetail target = pointsAt({ { 0., 0., 0. } }, [](GeoDetailBuilder& b, GeoOffset p) {
+        setFloats(addFloats(b, eGeoAttribClassPoint, "v", 1), p, { 7.f });
+    });
+    GeoCopyToPointsParams params;
+    params.targetAttributes = { GeoCopyAttributeRule { true, "*", eGeoCopyApplyToPoints, eGeoCopyApplyMethodCopy } };
+    const GeoDetail out = copy(unitCube(), target, params);
+    const GeoAttribute* v = out.findAttribute(eGeoAttribClassPoint, "v");
+    ASSERT_TRUE(v != nullptr);
+    EXPECT_FLOAT_EQ(7.f, v->get<float>((std::size_t)out.pointMap().offsetFromIndex(0), 0));
 }
 
 TEST(GeoCopyToPoints, DisplayAsNamesEveryMode)

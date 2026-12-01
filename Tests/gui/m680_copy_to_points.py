@@ -8,8 +8,10 @@ Checks:
     points, apply method copy, under the headers Enabled, Attributes, Apply To and Apply Method;
   - a rule added through the knob API (pattern Cd, apply method multiply) shows in the table widget and reads back;
   - the Reset Attributes button puts the table, and the knob, back to the default row;
-  - Pack And Instance with each Display As and the Pivot choices cook without a persistent error message and keep
-    the scene drawn;
+  - the Apply Method cell of a row opened in the table's editor offers the five methods, picking multiply and
+    committing sets the knob, and one undo puts copy back;
+  - Pack And Instance with each Display As and the Pivot choices cook without a scene error and keep the scene
+    drawn (Display As hidden draws nothing, so only the absence of an error is checked);
   - Use Piece Attribute with a piece attribute the points lack shows an error, and cooks cleanly again once two
     GeoAttribCreate nodes add that attribute to the target points and the source primitives.
 
@@ -42,9 +44,9 @@ PIVOT = (("origin", 0), ("centroid", 1))
 SHOT_NAME = "m680-copy-to-points-table.png"
 
 try:
-    from PySide6.QtCore import QMetaObject, QRect, Qt
-    from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QScrollArea, QTreeView
+    from PySide6.QtCore import QEvent, QMetaObject, QRect, Qt
+    from PySide6.QtGui import QGuiApplication, QKeyEvent
+    from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QMainWindow, QLineEdit, QScrollArea, QTreeView
 
     import guitest as gt
     from guitest import check, finish, plugin_problem, report, require, run, section, widgets_of
@@ -179,13 +181,30 @@ try:
         return (len(rows) == 1 and rows[0][0] == "on" and rows[0][1].startswith("*")
                 and rows[0][2] == "points" and rows[0][3] == "copy")
 
+    def scene_error():
+        v = view()
+        return str(v.property("natronSceneError") or "") if v is not None else None
+
+    def undo_edit():
+        win = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMainWindow) and gt.class_name(w) == "Gui"]
+        if not win or win[0].menuBar() is None:
+            return False
+        for act in win[0].menuBar().actions():
+            menu = gt.menu_of(act)
+            if menu is not None and act.text().lower().startswith("edit"):
+                for a in menu.actions():
+                    if a.text().lower().startswith("undo") and a.isEnabled():
+                        a.trigger()
+                        QApplication.processEvents()
+                        return True
+        return False
+
     def cooks(label):
-        """Steps that wait for the scene to show the node's output and check the node reports no error."""
+        """Steps that wait for the scene to show the node's output and check the scene reports no error."""
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "%s: the output geometry is drawn (%r)" % (label, view().property("natronSceneError") if view() else None))
-        message = copy.getPersistentMessage() or ""
-        check(not message, "%s: no error on the node (%r)" % (label, message))
+        check(scene_error() == "", "%s: no scene error (%r)" % (label, scene_error()))
 
     def steps():
         ok = yield ("until", lambda: graph_view() is not None and (viewer_ready()), STARTUP_TIMEOUT_S)
@@ -233,6 +252,28 @@ try:
         check(is_default(widget_rows() or []), "the table shows the default rule again (%r)" % (widget_rows(),))
         check(is_default(decode(rules.getValue())), "the knob holds the default rule again (%r)" % (rules.getValue(),))
 
+        section("apply method editor")
+        t = table_view()
+        require(t is not None, "the table view is up")
+        index = t.model().index(0, 3)
+        t.edit(index)
+        QApplication.processEvents()
+        combos = [c for c in t.findChildren(QComboBox) if c.isVisible()]
+        require(len(combos) == 1, "editing an Apply Method cell opens one combo box (%d)" % len(combos))
+        combo = hold(combos[0])
+        methods = [combo.itemText(i) for i in range(combo.count())]
+        check(methods == ["copy", "multiply", "add", "subtract", "nothing"], "the editor offers the five methods (%r)" % (methods,))
+        combo.setCurrentText("multiply")
+        QApplication.sendEvent(combo, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
+        QApplication.processEvents()
+        ok = yield ("until", lambda: decode(rules.getValue())[0][3] == "multiply", POLL_TIMEOUT_S)
+        check(ok, "committing the editor sets the knob to multiply (%r)" % (rules.getValue(),))
+        check((widget_rows() or [[]])[0][3:] == ["multiply"], "the table shows multiply (%r)" % (widget_rows(),))
+        check(undo_edit(), "an enabled Undo is in the Edit menu after the cell edit")
+        ok = yield ("until", lambda: is_default(decode(rules.getValue())), POLL_TIMEOUT_S)
+        check(ok, "one undo restores copy in the knob (%r)" % (rules.getValue(),))
+        check(is_default(widget_rows() or []), "one undo restores copy in the table (%r)" % (widget_rows(),))
+
         section("pack and instance")
         copy.getParam("packAndInstance").setValue(True)
         check(copy.getParam("packAndInstance").getValue() is True, "Pack And Instance reads back on")
@@ -241,8 +282,9 @@ try:
             check(copy.getParam("displayAs").getValue() == index, "Display As %s reads back" % name)
             if name == "hidden":
                 yield ("sleep", SETTLE_MS)
-                message = copy.getPersistentMessage() or ""
-                check(not message, "Display As hidden: no error on the node (%r)" % (message,))
+                ok = yield ("until", lambda: view() is not None and bool(view().property("natronSceneSynced")), POLL_TIMEOUT_S)
+                check(ok, "Display As hidden: the scene view is synced")
+                check(scene_error() == "", "Display As hidden: no scene error (%r)" % (scene_error(),))
             else:
                 yield from cooks("Pack And Instance, Display As " + name)
         copy.getParam("displayAs").setValue(0)

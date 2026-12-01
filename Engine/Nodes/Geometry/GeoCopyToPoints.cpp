@@ -1370,9 +1370,13 @@ copyGeometryToPoints(const GeoDetailConstPtr& source,
             rules.push_back(CompiledRule { applyClass(rule.applyTo), rule.method, patternTokens(rule.attributes) });
         }
     }
-    // v, and w on packed copies, are already applied above.
-    auto handledAbove = [&params](const std::string& name) {
-        return (name == "v") || (params.packAndInstance && (name == "w"));
+    // A v or w of another shape is no motion and stays with the rules.
+    auto handledAbove = [&params, targetVelocity, targetAngular](const std::string& name) {
+        if (name == "v") {
+            return (targetVelocity != nullptr) || (!params.packAndInstance && (targetAngular != nullptr));
+        }
+
+        return (name == "w") && params.packAndInstance && (targetAngular != nullptr);
     };
     for (std::size_t i = 0; i < target.attributeCount(eGeoAttribClassPoint); ++i) {
         const GeoAttribute& a = target.attribute(eGeoAttribClassPoint, i);

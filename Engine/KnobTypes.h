@@ -1933,7 +1933,7 @@ public:
         return false;
     }
 
-    /** @brief The row a new rule starts as: enabled, every attribute, points, copy. */
+    /** @brief The row a new rule starts as: enabled, no attribute selected, points, copy. */
     static std::vector<std::string> defaultRow();
 
     static const std::string& typeNameStatic() WARN_UNUSED_RETURN;

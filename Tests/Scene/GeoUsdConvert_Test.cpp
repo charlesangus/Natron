@@ -522,6 +522,30 @@ TEST(GeoUsdConvert, NativeInstancesCarryTheirViewportDisplay)
     expectViewportLod(stage, "/geo/instances_0/instance_1", UsdGeomTokens->default_, "hidden");
 }
 
+TEST(GeoUsdConvert, EveryDisplayAsValueReadsBackAsDrawModePlusPrimvar)
+{
+    const struct {
+        const char* lod;
+        const TfToken& drawMode;
+    } cases[] = {
+        { "full", UsdGeomTokens->default_ },
+        { "points", UsdGeomTokens->default_ },
+        { "box", UsdGeomTokens->bounds },
+        { "centroid", UsdGeomTokens->origin },
+        { "hidden", UsdGeomTokens->default_ },
+    };
+    GfMatrix4d sheared(1.);
+    sheared.SetRow(1, GfVec4d(0.5, 1., 0., 0.));
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.lod);
+        const GeoUsdConvert convert(withViewportLod(makePacked({ GfMatrix4d(1.), sheared }), { c.lod, c.lod }), GeoUsdConvertOptions());
+        const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+        ASSERT_TRUE(static_cast<bool>(stage));
+        expectViewportLod(stage, "/geo/instances_0/instance_0", c.drawMode, c.lod);
+        expectViewportLod(stage, "/geo/instances_0/instance_1", c.drawMode, c.lod);
+    }
+}
+
 TEST(GeoUsdConvert, InstancerPrototypesTakeTheFirstInstanceViewportDisplay)
 {
     GfMatrix4d moved(1.);

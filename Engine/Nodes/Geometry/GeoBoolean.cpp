@@ -685,6 +685,9 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     } else {
         keepPolygons(inputA, maskA, &maskB);
     }
+    if (passThrough > 0 && notes) {
+        notes->push_back(std::to_string(passThrough) + (seamMode || detectMode ? " selected primitives are not polygons and were skipped." : " primitives that are not polygons pass through unchanged."));
+    }
     const bool bIsA = !twoInputs && maskA == maskB;
     // One set cut by itself must not meet a copy of itself.
     const bool singleOperand = bIsA && (seamMode || detectMode || resolveMode);
@@ -770,7 +773,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     }
 
     if (detectMode) {
-        // Pairs of primitives that cross: A with A, and A with B (merged offsets).
+        // Pairs of primitives that cross: A with A, and A with B (merged offsets); with one input B's side is in the output too.
         std::map<GeoOffset, std::set<GeoOffset>> crossesA;
         std::map<GeoOffset, std::set<GeoOffset>> crossesB;
         std::vector<std::int32_t> sources;
@@ -780,10 +783,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
             }
             sources.clear();
             for (std::int32_t i = 0; i < edge.triangleCount; ++i) {
-                const std::int32_t s = arr.triangles[std::size_t(arr.edgeTriangles[std::size_t(edge.firstTriangle + i)])].sourceTriangle;
-                if (s >= 0) {
-                    sources.push_back(s);
-                }
+                sources.push_back(arr.triangles[std::size_t(arr.edgeTriangles[std::size_t(edge.firstTriangle + i)])].sourceTriangle);
             }
             std::sort(sources.begin(), sources.end());
             sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
@@ -802,6 +802,9 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
                         const GeoMeshArrangementInput::Triangle& inA = sx.operand == 0 ? sx : sy;
                         const GeoMeshArrangementInput::Triangle& inB = sx.operand == 0 ? sy : sx;
                         crossesB[inA.primitive].insert(inB.primitive);
+                        if (!twoInputs) {
+                            crossesB[inB.primitive].insert(inA.primitive);
+                        }
                     }
                 }
             }
@@ -1088,9 +1091,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     std::vector<std::int32_t> sourceUse(arr.sourceTriangles.size(), 0);
     for (const GeoMeshArrangement::Triangle& tri : arr.triangles) {
         ++primTriangleCount[{ tri.operand, tri.primitive }];
-        if (tri.sourceTriangle >= 0) {
-            ++sourceUse[std::size_t(tri.sourceTriangle)];
-        }
+        ++sourceUse[std::size_t(tri.sourceTriangle)];
     }
 
     std::vector<OutPolygon> polygons;
@@ -1121,7 +1122,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
         std::unordered_map<GeoOffset, std::pair<std::int32_t, int>> cornerOfVertex;
         for (const Emission& e : run) {
             const GeoMeshArrangement::Triangle& tri = arr.triangles[std::size_t(e.triangle)];
-            if (e.flip != run[0].flip || e.groups != run[0].groups || tri.sourceTriangle < 0 || sourceUse[std::size_t(tri.sourceTriangle)] != 1 || !hasIdentityWeights(tri)) {
+            if (e.flip != run[0].flip || e.groups != run[0].groups || sourceUse[std::size_t(tri.sourceTriangle)] != 1 || !hasIdentityWeights(tri)) {
                 return false;
             }
             const GeoMeshArrangementInput::Triangle& src = arr.sourceTriangles[std::size_t(tri.sourceTriangle)];
@@ -1534,10 +1535,6 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     builder.defragment();
     *out = builder.finish();
 
-    if (passThrough > 0 && notes) {
-        notes->push_back(std::to_string(passThrough) + " primitives that are not polygons pass through unchanged.");
-    }
-
     return true;
 }
 
@@ -1732,11 +1729,11 @@ GeoBoolean::initializeKnobs()
 
     _axaPolygons = addBool(tr("AxA Polygons"), kGeoBooleanParamAxAPolygons, tr("Groups the polygons of A that cross A."), true);
     _axaPolygonsName = addString(tr("AxA Polygons Name"), kGeoBooleanParamAxAPolygonsName, tr("The name of the AxA Polygons group."), "axapolys");
-    _axbPolygons = addBool(tr("AxB Polygons"), kGeoBooleanParamAxBPolygons, tr("Groups the polygons of A and B that cross each other."), true);
+    _axbPolygons = addBool(tr("AxB Polygons"), kGeoBooleanParamAxBPolygons, tr("Groups the polygons of A and B that cross each other. With B on the second input, only A's polygons are in the output, so only they are grouped."), true);
     _axbPolygonsName = addString(tr("AxB Polygons Name"), kGeoBooleanParamAxBPolygonsName, tr("The name of the AxB Polygons group."), "axbpolys");
     _axaList = addBool(tr("AxA List"), kGeoBooleanParamAxAList, tr("Stores, per polygon of A, the polygons of A it crosses."), false);
     _axaListName = addString(tr("AxA List Name"), kGeoBooleanParamAxAListName, tr("The name of the AxA List attribute."), "axalist");
-    _axbList = addBool(tr("AxB List"), kGeoBooleanParamAxBList, tr("Stores, per polygon, the polygons of the other set it crosses."), false);
+    _axbList = addBool(tr("AxB List"), kGeoBooleanParamAxBList, tr("Stores, per polygon, the polygons of the other set it crosses. With B on the second input, only A's polygons are in the output and hold a list."), false);
     _axbListName = addString(tr("AxB List Name"), kGeoBooleanParamAxBListName, tr("The name of the AxB List attribute."), "axblist");
 
     page = createKnob<KnobPage>(tr("Output Groups").toStdString());
@@ -1939,12 +1936,15 @@ GeoBoolean::renderGeometry(const GeoRenderActionArgs& args,
     GeoDetail result;
     try {
         if (!apply(args.getInputDetail(0), args.getInputDetail(1), p, &result, errorMessage, &warnings, &notes)) {
+            clearPersistentMessage(false);
+
             return eStatusFailed;
         }
     } catch (const std::exception& e) {
         if (errorMessage) {
             *errorMessage = e.what();
         }
+        clearPersistentMessage(false);
 
         return eStatusFailed;
     }

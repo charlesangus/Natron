@@ -167,10 +167,18 @@ TEST(GeoDictTest, JsonErrorsReportTheOffset)
     }
 }
 
-TEST(GeoDictTest, NonFiniteFloatsDoNotWrite)
+TEST(GeoDictTest, NonFiniteFloatsAreRefusedOnEntry)
 {
-    const GeoDictConstPtr d = GeoDict::make({ { "v", GeoDictValue(std::numeric_limits<double>::infinity()) } });
-    EXPECT_THROW(geoDictToJson(*d), std::invalid_argument);
+    EXPECT_THROW(GeoDict::make({ { "v", GeoDictValue(std::numeric_limits<double>::infinity()) } }), std::invalid_argument);
+    EXPECT_THROW(GeoDict::make({ { "v", GeoDictValue(std::vector<double> { 1., std::numeric_limits<double>::quiet_NaN() }) } }), std::invalid_argument);
+    try {
+        GeoDict::make({ { "weight", GeoDictValue(std::numeric_limits<double>::quiet_NaN()) } });
+        ADD_FAILURE() << "expected a non-finite error";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string::npos, std::string(e.what()).find("'weight'"));
+    }
+    const GeoDictConstPtr d = GeoDict::make({ { "v", GeoDictValue(1.) } });
+    EXPECT_THROW(d->withValue("w", GeoDictValue(-std::numeric_limits<double>::infinity())), std::invalid_argument);
 }
 
 TEST(GeoDictTest, MakeRejectsRepeatedKeysAndSortsEntries)

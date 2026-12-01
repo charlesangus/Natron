@@ -149,7 +149,7 @@ public:
     /** @brief The shared empty dict. */
     static const GeoDictConstPtr& emptyDict();
 
-    /** @brief Sorts @p entries by key; throws std::invalid_argument on a repeated key. */
+    /** @brief Sorts @p entries by key; throws std::invalid_argument on a repeated key or a NaN or infinite float. */
     static GeoDictConstPtr make(std::vector<Entry> entries);
 
     std::size_t size() const noexcept
@@ -171,7 +171,7 @@ public:
     /** @brief nullptr when absent. */
     const GeoDictValue* find(std::string_view key) const;
 
-    /** @brief A copy with @p key set to @p value. */
+    /** @brief A copy with @p key set to @p value; throws std::invalid_argument on a NaN or infinite float. */
     GeoDictConstPtr withValue(std::string key, GeoDictValue value) const;
 
     /** @brief A copy without @p key. */

@@ -449,11 +449,17 @@ buildSpecifiedClusters(const GeoAttribute& snapTo,
     clusters.target = clusters.dest;
 }
 
+/**
+ * @brief Writes each cluster's reduced attribute values to its members. With @p writable set,
+ * only members it marks take the value, matching which points had their positions moved; every
+ * cluster holds at least one writable member, the snapped point that formed it.
+ **/
 bool
 snapAttributes(GeoDetailBuilder& builder,
                const GeoDetail& input,
                const std::vector<std::size_t>& offsets,
                const Clusters& clusters,
+               const std::vector<char>* writable,
                const GeoFuseParams& params,
                std::string* error,
                std::vector<std::string>* warnings)
@@ -466,9 +472,12 @@ snapAttributes(GeoDetailBuilder& builder,
         return false;
     };
 
+    const auto canWrite = [&](GeoIndex m) {
+        return !writable || (*writable)[std::size_t(m)];
+    };
     std::vector<char> clustered(offsets.size(), 0);
     for (const GeoIndex m : clusters.members) {
-        clustered[std::size_t(m)] = 1;
+        clustered[std::size_t(m)] = canWrite(m) ? 1 : 0;
     }
     std::vector<std::size_t> sources;
     std::vector<double> weights;
@@ -525,12 +534,21 @@ snapAttributes(GeoDetailBuilder& builder,
                 }
             }
             for (std::size_t c = 0; c < clusters.count(); ++c) {
-                const std::size_t destination = offsets[std::size_t(clusters.dest[c])];
-                if (!reduce(clusters.of(c), destination)) {
+                const std::span<const GeoIndex> members = clusters.of(c);
+                GeoIndex slot = clusters.dest[c];
+                if (!canWrite(slot)) {
+                    const auto first = std::find_if(members.begin(), members.end(), canWrite);
+                    if (first == members.end()) {
+                        continue;
+                    }
+                    slot = *first;
+                }
+                const std::size_t destination = offsets[std::size_t(slot)];
+                if (!reduce(members, destination)) {
                     return false;
                 }
-                for (const GeoIndex m : clusters.of(c)) {
-                    if (m != clusters.dest[c]) {
+                for (const GeoIndex m : members) {
+                    if (m != slot && canWrite(m)) {
                         dst->copyElement(offsets[std::size_t(m)], destination);
                     }
                 }
@@ -546,6 +564,7 @@ snapGroups(GeoDetailBuilder& builder,
            const GeoDetail& input,
            const std::vector<std::size_t>& offsets,
            const Clusters& clusters,
+           const std::vector<char>* writable,
            const GeoFuseParams& params)
 {
     for (const GeoFuseGroupSnap& entry : params.groupsToSnap) {
@@ -583,7 +602,9 @@ snapGroups(GeoDetailBuilder& builder,
                     break;
                 }
                 for (const GeoIndex m : members) {
-                    group->set(GeoOffset(offsets[std::size_t(m)]), result);
+                    if (!writable || (*writable)[std::size_t(m)]) {
+                        group->set(GeoOffset(offsets[std::size_t(m)]), result);
+                    }
                 }
             }
         }
@@ -936,11 +957,18 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
         }
     }
 
-    if (clusterCount > 0 && !snapAttributes(builder, input, offsets, clusters, params, error, warnings)) {
+    std::vector<char> writable;
+    if (nearMode && sameGeometry && !params.modifyTarget) {
+        writable.resize(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            writable[i] = snapMask[offsets[i]];
+        }
+    }
+    if (clusterCount > 0 && !snapAttributes(builder, input, offsets, clusters, writable.empty() ? nullptr : &writable, params, error, warnings)) {
         return false;
     }
     if (clusterCount > 0) {
-        snapGroups(builder, input, offsets, clusters, params);
+        snapGroups(builder, input, offsets, clusters, writable.empty() ? nullptr : &writable, params);
     }
 
     if (params.fuseSnappedPoints && clusterCount > 0) {
@@ -1308,8 +1336,8 @@ GeoFuse::initializeKnobs()
                                 "over the Source otherwise. Empty for every point."),
                              "");
     _modifyTarget = addBool(tr("Modify Target"), kGeoFuseParamModifyTarget,
-                            tr("Moves the target points outside the Group to the combined position too. Ignored with a target geometry, "
-                               "which is never changed."),
+                            tr("Gives the target points outside the Group the combined position, snapped attributes and snapped groups too. "
+                               "Ignored with a target geometry, which is never changed."),
                             false);
     _positionAttribute = addString(tr("Position Attribute"), kGeoFuseParamPositionAttribute,
                                    tr("The point attribute, a float vector of three components, that distances are measured with and "
@@ -1445,7 +1473,10 @@ GeoFuse::updateVisibility()
         }
     }
     enable(_useTargetGroup, _targetGroup.lock());
-    enable(_useTargetGroup, _modifyTarget.lock());
+    if (const KnobBoolPtr modifyTarget = _modifyTarget.lock()) {
+        const KnobBoolPtr useTargetGroup = _useTargetGroup.lock();
+        modifyTarget->setAllDimensionsEnabled(useTargetGroup && useTargetGroup->getValue() && !getInput(1));
+    }
     enable(_useRadius, _radius.lock());
     enable(_useMatch, _match.lock());
     enable(_useMatch, _matchCondition.lock());
@@ -1454,6 +1485,13 @@ GeoFuse::updateVisibility()
     enable(_removeDegenerate, _removeDegenerateUnused.lock());
     enable(_useSnappedGroup, _snappedGroup.lock());
     enable(_useSnappedDestination, _snappedDestination.lock());
+}
+
+void
+GeoFuse::onInputChanged(int inputNo)
+{
+    NativeEffectBase::onInputChanged(inputNo);
+    updateVisibility();
 }
 
 void
@@ -1587,16 +1625,14 @@ GeoFuse::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
-    if (status == eStatusOK) {
-        if (warnings.empty()) {
-            clearPersistentMessage(false);
-        } else {
-            std::string text;
-            for (const std::string& w : warnings) {
-                text += (text.empty() ? "" : "\n") + w;
-            }
-            setPersistentMessage(eMessageTypeWarning, text);
+    if (status != eStatusOK || warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        std::string text;
+        for (const std::string& w : warnings) {
+            text += (text.empty() ? "" : "\n") + w;
         }
+        setPersistentMessage(eMessageTypeWarning, text);
     }
 
     return status;

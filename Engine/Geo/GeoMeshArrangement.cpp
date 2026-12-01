@@ -219,9 +219,6 @@ pairKey(std::int32_t a,
     return (std::uint64_t(std::uint32_t(a)) << 32) | std::uint64_t(std::uint32_t(b));
 }
 
-// ---------------------------------------------------------------------------------------------
-// Input preparation
-
 struct Tri {
     std::array<std::int32_t, 3> v = { 0, 0, 0 };
     std::array<std::int32_t, 3> e = { -1, -1, -1 };
@@ -447,9 +444,6 @@ prepareTriangles(const GeoMeshArrangementInput& input,
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Candidate pairs
-
 struct Box {
     Vec3 lo = { 0., 0., 0. };
     Vec3 hi = { 0., 0., 0. };
@@ -637,9 +631,6 @@ candidatePairs(const Context& ctx,
     return pairs;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Implicit point evaluation
-
 Vec3
 edgePlanePoint(const Context& ctx,
                std::int32_t edge,
@@ -766,9 +757,6 @@ planesKey(std::int32_t a,
 
     return k;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Triangle pairs
 
 // Whether p lies in the closed triangle c (counterclockwise when orient > 0), and where.
 bool
@@ -1142,9 +1130,6 @@ private:
     PairResult _r;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Global point table and per-triangle constraints
-
 struct Arrangement {
     std::vector<Vec3> points;
     std::vector<Key> keys;
@@ -1441,7 +1426,11 @@ conform(const Context& ctx,
         int threads)
 {
     const std::size_t triCount = ctx.tris.size();
-    for (int iteration = 0; iteration < 16; ++iteration) {
+    // Runs to a fixed point without an iteration cap: every change adds a point to an edge or a
+    // segment's splits, or adds a point to a triangle interior that does not yet hold it (where it
+    // can only leave by moving onto one of that triangle's edges, after which it is never missing
+    // again), so the number of changes is bounded by the points times the triangles and segments.
+    for (;;) {
         std::vector<std::int32_t> active;
         for (std::size_t t = 0; t < triCount; ++t) {
             if (isActive(ctx, arr, std::int32_t(t))) {
@@ -1525,9 +1514,6 @@ conform(const Context& ctx,
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Re-triangulation
 
 struct TriOutput {
     // Point ids; a negative value -k - 1 is the triangle's k-th Steiner point.
@@ -1687,6 +1673,19 @@ retriangulate(const Context& ctx,
     };
 
     for (const CDT::Triangle& t : cdt.triangles) {
+        // Resolving crossing constraints adds rounded Steiner points, which can fold or flatten
+        // triangles without CDT noticing; projection only drops an axis, so this check is exact.
+        std::array<Vec2, 3> corners;
+        for (int k = 0; k < 3; ++k) {
+            const CDT::V2d<double>& v = cdt.vertices[std::size_t(t.vertices[std::size_t(k)])];
+            corners[std::size_t(k)] = { v.x, v.y };
+        }
+        if (orient2dSign(corners[0], corners[1], corners[2]) <= 0) {
+            out = TriOutput();
+            out.failed = true;
+
+            return out;
+        }
         std::array<std::int32_t, 3> ids3;
         std::array<Vec3, 3> w3;
         for (int k = 0; k < 3; ++k) {

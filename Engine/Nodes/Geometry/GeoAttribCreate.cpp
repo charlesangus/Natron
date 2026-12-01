@@ -56,12 +56,6 @@ isBlank(const std::string& text)
 }
 
 bool
-isFloatStorage(GeoStorageEnum storage)
-{
-    return storage == eGeoStorageFloat32 || storage == eGeoStorageFloat64;
-}
-
-bool
 qualifierFits(GeoTypeInfoEnum info,
               int tupleSize)
 {
@@ -152,21 +146,18 @@ requestedDesc(const GeoAttribCreateEntry& entry,
         break;
     }
     desc->typeInfo = eGeoTypeInfoNone;
-    const bool carriesInfo = isFloatStorage(desc->storage) && !desc->isArray;
+    // The Type Qualifier is hidden for every other type, so a value left over from a type switch must not count.
+    const bool carriesInfo = entry.type == eGeoAttribCreateTypeFloat || entry.type == eGeoAttribCreateTypeVector;
+    if (!carriesInfo) {
+        return true;
+    }
     if (entry.qualifier == eGeoAttribCreateQualifierGuess) {
-        if (carriesInfo) {
-            desc->typeInfo = GeoAttribCreate::guessTypeInfo(name, desc->tupleSize);
-            if (desc->typeInfo == eGeoTypeInfoNone && entry.type == eGeoAttribCreateTypeVector) {
-                desc->typeInfo = eGeoTypeInfoVector;
-            }
+        desc->typeInfo = GeoAttribCreate::guessTypeInfo(name, desc->tupleSize);
+        if (desc->typeInfo == eGeoTypeInfoNone && entry.type == eGeoAttribCreateTypeVector) {
+            desc->typeInfo = eGeoTypeInfoVector;
         }
     } else if (entry.qualifier != eGeoAttribCreateQualifierNone) {
         const GeoTypeInfoEnum info = explicitTypeInfo(entry.qualifier);
-        if (!carriesInfo) {
-            *error = "The attribute \"" + name + "\" cannot have a type qualifier: only float attributes that are not arrays can.";
-
-            return false;
-        }
         if (!qualifierFits(info, desc->tupleSize)) {
             *error = "The attribute \"" + name + "\" has " + std::to_string(desc->tupleSize) + " components, which its type qualifier does not allow.";
 
@@ -505,7 +496,10 @@ GeoAttribCreate::createAttributes(GeoDetailBuilder& builder,
             try {
                 dict = geoDictFromJson(entry.dictionary);
             } catch (const GeoDictJsonError& e) {
-                *error = entryError(name, std::string("has invalid dictionary text at character ") + std::to_string(e.offset()) + ": " + e.what());
+                const std::size_t bytes = std::min(e.offset(), entry.dictionary.size());
+                const std::size_t character = std::size_t(std::count_if(entry.dictionary.begin(), entry.dictionary.begin() + std::ptrdiff_t(bytes),
+                                                                        [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
+                *error = entryError(name, "has invalid dictionary text at character " + std::to_string(character) + ": " + e.message());
 
                 return false;
             }
@@ -933,16 +927,14 @@ GeoAttribCreate::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
-    if (status == eStatusOK) {
-        if (warnings.empty()) {
-            clearPersistentMessage(false);
-        } else {
-            std::string text;
-            for (const std::string& w : warnings) {
-                text += (text.empty() ? "" : "\n") + w;
-            }
-            setPersistentMessage(eMessageTypeWarning, text);
+    if (status != eStatusOK || warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        std::string text;
+        for (const std::string& w : warnings) {
+            text += (text.empty() ? "" : "\n") + w;
         }
+        setPersistentMessage(eMessageTypeWarning, text);
     }
 
     return status;

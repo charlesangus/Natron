@@ -284,6 +284,50 @@ TEST(GeoPythonTest, ADictAttributeTheScriptOnlyReadsStaysShared)
     EXPECT_EQ(nullptr, outMeta->getDict(0)->find("edited"));
 }
 
+TEST(GeoPythonTest, ReplacingADictElementWritesItBack)
+{
+    const RunOutcome out = run(makeGridWithDicts(),
+                               "d = geo.prims['meta']\n"
+                               "d[3] = {'a': 1}\n"
+                               "d[0]['edited'] = 1\n");
+    ASSERT_EQ(eGeoPythonRunOK, out.result) << out.error;
+    const GeoAttribute* meta = out.detail.findAttribute(eGeoAttribClassPrimitive, "meta");
+    ASSERT_NE(nullptr, meta);
+    const GeoDictConstPtr replaced = meta->getDict(3);
+    ASSERT_NE(nullptr, replaced->find("a"));
+    EXPECT_EQ(std::int64_t(1), replaced->find("a")->asInt());
+    EXPECT_EQ(nullptr, replaced->find("id"));
+    ASSERT_NE(nullptr, meta->getDict(2)->find("id"));
+    EXPECT_EQ(std::int64_t(2), meta->getDict(2)->find("id")->asInt());
+}
+
+TEST(GeoPythonTest, AppendingToADictListFailsWithItsLength)
+{
+    const RunOutcome out = run(makeGridWithDicts(),
+                               "d = geo.prims['meta']\n"
+                               "d.append({'a': 1})\n");
+    EXPECT_EQ(eGeoPythonRunFailed, out.result);
+    EXPECT_NE(std::string::npos, out.error.find("meta")) << out.error;
+}
+
+TEST(GeoPythonTest, ANonFiniteFloatInADictFailsTheScriptNamingTheKey)
+{
+    const RunOutcome out = run(makeGridWithDicts(),
+                               "d = geo.prims['meta']\n"
+                               "d[0]['w'] = float('nan')\n"
+                               "geo.prims['meta'] = d\n");
+    EXPECT_EQ(eGeoPythonRunFailed, out.result);
+    EXPECT_NE(std::string::npos, out.error.find("ValueError")) << out.error;
+    EXPECT_NE(std::string::npos, out.error.find("'w'")) << out.error;
+
+    const RunOutcome list = run(makeGridWithDicts(),
+                                "d = geo.prims['meta']\n"
+                                "d[1]['ws'] = [1.0, float('inf')]\n"
+                                "geo.prims['meta'] = d\n");
+    EXPECT_EQ(eGeoPythonRunFailed, list.result);
+    EXPECT_NE(std::string::npos, list.error.find("'ws'")) << list.error;
+}
+
 TEST(GeoPythonTest, AListHoldingASetInADictFailsTheScript)
 {
     const RunOutcome out = run(makeGridWithDicts(),

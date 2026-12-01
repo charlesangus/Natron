@@ -580,3 +580,81 @@ TEST(GeoAttribPromoteTest, AMethodAStringCannotTakeIsAnError)
     EXPECT_FALSE(r.ok);
     EXPECT_FALSE(r.error.empty());
 }
+
+TEST(GeoAttribPromoteTest, AnIndexNameEqualToAPromotedNameIsAnError)
+{
+    GeoAttribPromoteParams p = pointToPrimitive("index", eGeoReduceMaximum);
+    p.useIndexAttribute = true;
+    const Result single = run(withFloatAttribute(smallGrid(), eGeoAttribClassPoint, "index", { 1.f, 2.f }), p);
+    EXPECT_FALSE(single.ok);
+    EXPECT_NE(std::string::npos, single.error.find("index"));
+
+    GeoDetail input = withFloatAttribute(smallGrid(), eGeoAttribClassPoint, "a", { 1.f });
+    input = withFloatAttribute(input, eGeoAttribClassPoint, "id_a", { 2.f });
+    p = pointToPrimitive("a id_a", eGeoReduceMaximum);
+    p.useIndexAttribute = true;
+    p.indexAttribute = "id";
+    const Result several = run(input, p);
+    EXPECT_FALSE(several.ok);
+    EXPECT_NE(std::string::npos, several.error.find("id_a"));
+
+    p.indexAttribute = "winner";
+    const Result apart = run(input, p);
+    ASSERT_TRUE(apart.ok) << apart.error;
+    EXPECT_NE(nullptr, apart.detail.findAttribute(eGeoAttribClassPrimitive, "a"));
+    EXPECT_NE(nullptr, apart.detail.findAttribute(eGeoAttribClassPrimitive, "id_a"));
+    EXPECT_NE(nullptr, apart.detail.findAttribute(eGeoAttribClassPrimitive, "winner_a"));
+    EXPECT_NE(nullptr, apart.detail.findAttribute(eGeoAttribClassPrimitive, "winner_id_a"));
+}
+
+TEST(GeoAttribPromoteTest, AnIndexNameEqualToThePieceAttributeIsAnError)
+{
+    GeoDetailBuilder builder(withFloatAttribute(smallGrid(), eGeoAttribClassPoint, "v", { 1.f }));
+    GeoAttributeDesc desc;
+    desc.name = "piece";
+    desc.storage = eGeoStorageInt32;
+    builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    GeoAttribPromoteParams p = pointToPrimitive("v", eGeoReduceMaximum);
+    p.usePieceAttribute = true;
+    p.pieceAttribute = "piece";
+    p.useIndexAttribute = true;
+    p.indexAttribute = "piece";
+    const Result r = run(builder.finish(), p);
+    EXPECT_FALSE(r.ok);
+    EXPECT_FALSE(r.error.empty());
+}
+
+TEST(GeoAttribPromoteTest, TombstonedPointsKeepHolesAndIndexInDenseOrder)
+{
+    const GeoDetail grid = smallGrid();
+    std::vector<float> values;
+    for (int i = 0; i < 9; ++i) {
+        values.push_back(float(i));
+    }
+    GeoDetailBuilder builder(withFloatAttribute(grid, eGeoAttribClassPoint, "v", values));
+    const GeoOffset firstPrim = grid.primitiveMap().offsetFromIndex(0);
+    const std::vector<GeoOffset> deleted = { firstPrim };
+    builder.deletePrimitives(deleted, true);
+    const GeoDetail holed = builder.finish();
+    ASSERT_LT(GeoOffset(0), holed.pointMap().tombstoneCount());
+
+    GeoAttribPromoteParams p = pointToPrimitive("v", eGeoReduceMaximum);
+    p.useIndexAttribute = true;
+    const Result r = run(holed, p);
+    ASSERT_TRUE(r.ok) << r.error;
+    const GeoAttribute* out = r.detail.findAttribute(eGeoAttribClassPrimitive, "v");
+    const GeoAttribute* index = r.detail.findAttribute(eGeoAttribClassPrimitive, "index");
+    ASSERT_NE(nullptr, out);
+    ASSERT_NE(nullptr, index);
+    EXPECT_EQ(holed.primitiveMap().offsetSize(), r.detail.primitiveMap().offsetSize());
+    holed.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        GeoOffset best = -1;
+        for (const GeoOffset point : primitivePoints(holed, prim)) {
+            if (best < 0 || values[std::size_t(point)] > values[std::size_t(best)]) {
+                best = point;
+            }
+        }
+        EXPECT_EQ(std::int32_t(holed.pointMap().indexFromOffset(best)), index->get<std::int32_t>(std::size_t(prim)));
+        EXPECT_FLOAT_EQ(values[std::size_t(best)], out->get<float>(std::size_t(prim)));
+    });
+}

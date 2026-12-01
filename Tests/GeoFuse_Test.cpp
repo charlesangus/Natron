@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -542,6 +543,134 @@ TEST(GeoFuse, GroupPropagationIntersectDiffersFromUnion)
         EXPECT_EQ(group->contains(GeoOffset(offsets[0])), c.expected) << int(c.propagation);
         EXPECT_FALSE(group->contains(GeoOffset(offsets[1])));
     }
+}
+
+namespace {
+GeoDetail
+taggedPair()
+{
+    GeoDetail detail = pointsAndPolygons({ { 0., 0., 0. }, { 0.0005, 0., 0. } }, {});
+    GeoDetailBuilder builder(detail);
+    GeoAttributeDesc tagDesc;
+    tagDesc.name = "tag";
+    tagDesc.storage = eGeoStorageFloat32;
+    GeoAttribute& tag = builder.addAttribute(eGeoAttribClassPoint, tagDesc);
+    const std::vector<std::size_t> offsets = geoLiveOffsets(builder.detail().pointMap());
+    tag.set<float>(offsets[0], 1.f);
+    tag.set<float>(offsets[1], 3.f);
+    builder.addGroup(eGeoAttribClassPoint, "g").add(GeoOffset(offsets[1]));
+
+    return builder.finish();
+}
+
+GeoFuseParams
+snapSecondOntoFirst(bool modifyTarget)
+{
+    GeoFuseParams params;
+    params.group = "1";
+    params.useTargetGroup = true;
+    params.targetGroup = "0";
+    params.modifyTarget = modifyTarget;
+    params.fuseSnappedPoints = false;
+    GeoFuseAttributeSnap average;
+    average.pointAttributes = "tag";
+    params.attributesToSnap.push_back(average);
+    GeoFuseGroupSnap groups;
+    groups.propagation = eGeoFuseGroupUnion;
+    groups.pointGroupNames = "g";
+    params.groupsToSnap.push_back(groups);
+
+    return params;
+}
+
+float
+tagOf(const GeoDetail& detail,
+      std::size_t number)
+{
+    const GeoAttribute* tag = detail.findAttribute(eGeoAttribClassPoint, "tag");
+    EXPECT_TRUE(tag != nullptr);
+
+    return tag ? tag->get<float>(geoLiveOffsets(detail.pointMap())[number]) : -1.f;
+}
+
+bool
+inGroupG(const GeoDetail& detail,
+         std::size_t number)
+{
+    const GeoElementGroup* g = detail.findGroup(eGeoAttribClassPoint, "g");
+    EXPECT_TRUE(g != nullptr);
+
+    return g && g->contains(GeoOffset(geoLiveOffsets(detail.pointMap())[number]));
+}
+} // anonymous namespace
+
+TEST(GeoFuse, ModifyTargetOffLeavesTheTargetsAttributesAndGroups)
+{
+    GeoDetail detail = taggedPair();
+    ASSERT_TRUE(fuse(detail, snapSecondOntoFirst(false)));
+    ASSERT_EQ(detail.pointCount(), 2);
+    EXPECT_EQ(positionOf(detail, 0)[0], 0.);
+    EXPECT_EQ(tagOf(detail, 0), 1.f);
+    EXPECT_EQ(tagOf(detail, 1), 2.f);
+    EXPECT_FALSE(inGroupG(detail, 0));
+    EXPECT_TRUE(inGroupG(detail, 1));
+}
+
+TEST(GeoFuse, ModifyTargetOnGivesTheTargetTheSnappedValues)
+{
+    GeoDetail detail = taggedPair();
+    ASSERT_TRUE(fuse(detail, snapSecondOntoFirst(true)));
+    ASSERT_EQ(detail.pointCount(), 2);
+    EXPECT_EQ(tagOf(detail, 0), 2.f);
+    EXPECT_EQ(tagOf(detail, 1), 2.f);
+    EXPECT_TRUE(inGroupG(detail, 0));
+    EXPECT_TRUE(inGroupG(detail, 1));
+}
+
+TEST(GeoFuse, ModifyTargetIsIgnoredWithATargetGeometry)
+{
+    const GeoDetail target = pointsAndPolygons({ { 0., 0., 0. } }, {});
+    const GeoDetail source = pointsAndPolygons({ { 0.0005, 0., 0. }, { 5., 0., 0. } }, {});
+    GeoFuseParams off;
+    off.useSnappedDestinationAttribute = true;
+    GeoFuseParams on = off;
+    on.modifyTarget = true;
+    GeoDetail withOff = source;
+    GeoDetail withOn = source;
+    ASSERT_TRUE(fuse(withOff, off, &target));
+    ASSERT_TRUE(fuse(withOn, on, &target));
+    ASSERT_EQ(withOff.pointCount(), withOn.pointCount());
+    for (std::size_t i = 0; i < std::size_t(withOff.pointCount()); ++i) {
+        EXPECT_EQ(positionOf(withOff, i), positionOf(withOn, i)) << i;
+        EXPECT_EQ(intAttribute(withOff, "snapped_to", i), intAttribute(withOn, "snapped_to", i)) << i;
+    }
+    EXPECT_EQ(positionOf(withOn, 0)[0], 0.);
+    EXPECT_EQ(intAttribute(withOn, "snapped_to", 0), 0);
+    EXPECT_EQ(target.pointCount(), 1);
+    EXPECT_EQ(positionOf(target, 0)[0], 0.);
+}
+
+TEST(GeoFuse, TombstonedPointsKeepDenseNumbers)
+{
+    GeoDetail detail = pointsAndPolygons({ { 9., 0., 0. }, { 0., 0., 0. }, { 5., 0., 0. }, { 0., 0., 0. } }, {});
+    {
+        GeoDetailBuilder builder(detail);
+        const GeoOffset first = GeoOffset(geoLiveOffsets(builder.detail().pointMap())[0]);
+        builder.deletePoints(std::span<const GeoOffset>(&first, 1));
+        detail = builder.finish();
+    }
+    ASSERT_GT(detail.pointMap().tombstoneCount(), GeoOffset(0));
+    ASSERT_EQ(detail.pointCount(), 3);
+
+    GeoFuseParams params;
+    params.fuseSnappedPoints = false;
+    params.useSnappedDestinationAttribute = true;
+    ASSERT_TRUE(fuse(detail, params));
+    ASSERT_EQ(detail.pointCount(), 3);
+    EXPECT_EQ(positionOf(detail, 1)[0], 5.);
+    EXPECT_EQ(intAttribute(detail, "snapped_to", 0), 0);
+    EXPECT_EQ(intAttribute(detail, "snapped_to", 1), -1);
+    EXPECT_EQ(intAttribute(detail, "snapped_to", 2), 0);
 }
 
 TEST(GeoFuse, MillionPointCloudIsThreadCountIndependent)

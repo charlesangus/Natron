@@ -607,6 +607,7 @@ writeDict(std::string& out,
 GeoDictJsonError::GeoDictJsonError(const std::string& message,
                                    std::size_t offset)
     : std::runtime_error("GeoDict JSON: " + message + " at offset " + std::to_string(offset))
+    , _message(message)
     , _offset(offset)
 {
 }

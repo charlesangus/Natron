@@ -42,12 +42,20 @@ class GeoDictJsonError : public std::runtime_error {
 public:
     GeoDictJsonError(const std::string& message, std::size_t offset);
 
+    /** @brief A byte offset into the parsed text. */
     std::size_t offset() const noexcept
     {
         return _offset;
     }
 
+    /** @brief What is wrong, without the offset or the prefix what() adds. */
+    const std::string& message() const noexcept
+    {
+        return _message;
+    }
+
 private:
+    std::string _message;
     std::size_t _offset;
 };
 

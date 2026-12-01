@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <stdexcept>
 
 #include "Engine/ContentHasher.h"
@@ -47,6 +48,23 @@ sameDict(const GeoDictConstPtr& a,
          const GeoDictConstPtr& b)
 {
     return a == b || *a == *b;
+}
+
+/** @brief JSON, and so every geometry file, has no NaN or infinity, so a dict refuses them on entry rather than at the next write. */
+void
+checkFinite(const std::string& key,
+            const GeoDictValue& value)
+{
+    bool finite = true;
+    if (value.type() == eGeoDictValueTypeFloat) {
+        finite = std::isfinite(value.asFloat());
+    } else if (value.type() == eGeoDictValueTypeFloatArray) {
+        const std::vector<double>& values = value.asFloatArray();
+        finite = std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });
+    }
+    if (!finite) {
+        throw std::invalid_argument("the dict value '" + key + "' is NaN or infinite, which a dict cannot hold");
+    }
 }
 
 void
@@ -319,6 +337,9 @@ GeoDict::make(std::vector<Entry> entries)
     if (repeated != entries.end()) {
         throw std::invalid_argument("GeoDict: repeated key '" + repeated->first + "'");
     }
+    for (const Entry& entry : entries) {
+        checkFinite(entry.first, entry.second);
+    }
 
     return std::make_shared<GeoDict>(PrivateTag(), std::move(entries));
 }
@@ -338,6 +359,7 @@ GeoDictConstPtr
 GeoDict::withValue(std::string key,
                    GeoDictValue value) const
 {
+    checkFinite(key, value);
     std::vector<Entry> entries = _entries;
     const auto it = std::lower_bound(entries.begin(), entries.end(), std::string_view(key), EntryKeyLess());
     if (it != entries.end() && it->first == key) {

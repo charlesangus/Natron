@@ -772,7 +772,11 @@ geoDictFromVt(const VtDictionary& in,
         }
         entries.emplace_back(kv.first, std::move(value));
     }
-    *out = GeoDict::make(std::move(entries));
+    try {
+        *out = GeoDict::make(std::move(entries));
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
 
     return true;
 }

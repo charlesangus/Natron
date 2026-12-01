@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -192,6 +193,26 @@ TEST(GeoAttribCreateTest, AQualifierTheSizeCannotCarryIsAnError)
     EXPECT_FALSE(r.error.empty());
 }
 
+TEST(GeoAttribCreateTest, AQualifierLeftOverFromAFloatTypeIsIgnored)
+{
+    GeoAttribCreateParams p;
+    GeoAttribCreateEntry integer = entry("count", eGeoAttribCreateTypeInteger);
+    integer.size = 3;
+    integer.qualifier = eGeoAttribCreateQualifierPosition;
+    p.entries.push_back(integer);
+    GeoAttribCreateEntry floats = entry("samples", eGeoAttribCreateTypeFloatArray);
+    floats.qualifier = eGeoAttribCreateQualifierColor;
+    p.entries.push_back(floats);
+    const Result r = run(gridWithLeftGroup(), p);
+    ASSERT_TRUE(r.ok) << r.error;
+    const GeoAttribute* count = r.detail.findAttribute(eGeoAttribClassPoint, "count");
+    ASSERT_NE(nullptr, count);
+    EXPECT_EQ(eGeoTypeInfoNone, count->typeInfo());
+    const GeoAttribute* samples = r.detail.findAttribute(eGeoAttribClassPoint, "samples");
+    ASSERT_NE(nullptr, samples);
+    EXPECT_EQ(eGeoTypeInfoNone, samples->typeInfo());
+}
+
 TEST(GeoAttribCreateTest, ExistingNameBetterWidensAndKeepsValues)
 {
     const GeoDetail input = gridWithIntAttribute();
@@ -286,6 +307,41 @@ TEST(GeoAttribCreateTest, InvalidJsonIsAnErrorWithTheOffset)
     const Result r = run(gridWithLeftGroup(), p);
     EXPECT_FALSE(r.ok);
     EXPECT_NE(std::string::npos, r.error.find("character " + std::to_string(offset))) << r.error;
+    EXPECT_EQ(std::string::npos, r.error.find("GeoDict JSON")) << r.error;
+    EXPECT_EQ(std::string::npos, r.error.find("at offset")) << r.error;
+
+    GeoAttribCreateParams wide;
+    GeoAttribCreateEntry accented = entry("meta", eGeoAttribCreateTypeDictionary);
+    accented.dictionary = "{\"\xc3\xa9\": }";
+    wide.entries.push_back(accented);
+    const Result w = run(gridWithLeftGroup(), wide);
+    EXPECT_FALSE(w.ok);
+    EXPECT_NE(std::string::npos, w.error.find("character 6")) << w.error;
+}
+
+TEST(GeoAttribCreateTest, GroupNumbersSkipTombstonedPoints)
+{
+    GeoDetailBuilder holed;
+    const GeoOffset first = holed.appendPoints(4);
+    const GeoOffset dead = first + 1;
+    holed.deletePoints(std::span<const GeoOffset>(&dead, 1));
+    const GeoDetail input = holed.finish();
+    ASSERT_LT(GeoOffset(0), input.pointMap().tombstoneCount());
+
+    GeoAttribCreateParams p;
+    p.group = "1";
+    p.groupType = eGeoAttribCreateGroupPoints;
+    GeoAttribCreateEntry e = entry("w", eGeoAttribCreateTypeFloat);
+    e.value = { 7., 0., 0., 0. };
+    p.entries.push_back(e);
+    const Result r = run(input, p);
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_EQ(input.pointMap().offsetSize(), r.detail.pointMap().offsetSize());
+    const GeoAttribute* w = r.detail.findAttribute(eGeoAttribClassPoint, "w");
+    ASSERT_NE(nullptr, w);
+    EXPECT_FLOAT_EQ(0.f, w->get<float>(std::size_t(first)));
+    EXPECT_FLOAT_EQ(7.f, w->get<float>(std::size_t(first + 2)));
+    EXPECT_FLOAT_EQ(0.f, w->get<float>(std::size_t(first + 3)));
 }
 
 TEST(GeoAttribCreateTest, ArraysGetNoValues)

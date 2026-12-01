@@ -1629,8 +1629,10 @@ struct GeoPySession::Impl {
     bool offsetsReady[3] = { false, false, false };
     // Owned references: an array for numeric attributes and groups, a list for strings and dicts.
     std::map<Key, PyObject*> values;
-    // Dict attributes the script assigned; the rest are only read and are never written back.
+    // Dict attributes the script assigned; the rest are written back only when an element was replaced.
     std::set<Key> assignedDicts;
+    // Owned tuples of the elements each dict list held when read, a dict array's element as a tuple of its dicts.
+    std::map<Key, PyObject*> dictSnapshots;
 
     std::vector<double> newPositions;
     std::vector<PrimBatch> newPrims;
@@ -1807,6 +1809,34 @@ struct GeoPySession::Impl {
         return list;
     }
 
+    bool snapshotDicts(const Key& key,
+                       const GeoAttribute& a,
+                       PyObject* list)
+    {
+        const Py_ssize_t n = PyList_GET_SIZE(list);
+        PyObject* snapshot = PyTuple_New(n);
+        if (!snapshot) {
+            return false;
+        }
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            PyObject* item = PyList_GET_ITEM(list, i);
+            PyObject* entry = a.isArray() ? PyList_AsTuple(item) : item;
+            if (!entry) {
+                Py_DECREF(snapshot);
+
+                return false;
+            }
+            if (!a.isArray()) {
+                Py_INCREF(entry);
+            }
+            PyTuple_SET_ITEM(snapshot, i, entry);
+        }
+        dropDictSnapshot(key);
+        dictSnapshots.emplace(key, snapshot);
+
+        return true;
+    }
+
     PyObject* getAttribute(int cls,
                            const std::string& name)
     {
@@ -1832,6 +1862,9 @@ struct GeoPySession::Impl {
             value = readStrings(*a, cls);
         } else if (a->storage() == eGeoStorageDict) {
             value = readDicts(*a, cls);
+            if (value && !snapshotDicts(key, *a, value)) {
+                Py_CLEAR(value);
+            }
         } else {
             std::unique_ptr<ArrayData> d(new ArrayData);
             d->allocate(kindOfStorage(a->storage()), Py_ssize_t(counts[cls]), a->tupleSize());
@@ -2025,6 +2058,7 @@ struct GeoPySession::Impl {
         }
         dropValue(Key { eValueAttribute, cls, name });
         assignedDicts.erase(Key { eValueAttribute, cls, name });
+        dropDictSnapshot(Key { eValueAttribute, cls, name });
 
         return true;
     }
@@ -2141,6 +2175,55 @@ struct GeoPySession::Impl {
         writeDense<std::int32_t>(*a, cls, std::span<const std::int32_t>(indices));
 
         return true;
+    }
+
+    /**
+     * @brief Whether a script replaced, added or removed an element of a dict list it only read.
+     * Editing a dict in place is not a change: that needs the attribute assigned.
+     **/
+    bool dictItemsReplaced(const Key& key,
+                           bool isArray,
+                           PyObject* list) const
+    {
+        const std::map<Key, PyObject*>::const_iterator found = dictSnapshots.find(key);
+        if (found == dictSnapshots.end()) {
+            return false;
+        }
+        PyObject* snapshot = found->second;
+        const Py_ssize_t n = PyTuple_GET_SIZE(snapshot);
+        if (PyList_GET_SIZE(list) != n) {
+            return true;
+        }
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            PyObject* item = PyList_GET_ITEM(list, i);
+            PyObject* before = PyTuple_GET_ITEM(snapshot, i);
+            if (!isArray) {
+                if (item != before) {
+                    return true;
+                }
+                continue;
+            }
+            if (!PyList_Check(item) || PyList_GET_SIZE(item) != PyTuple_GET_SIZE(before)) {
+                return true;
+            }
+            for (Py_ssize_t k = 0; k < PyTuple_GET_SIZE(before); ++k) {
+                if (PyList_GET_ITEM(item, k) != PyTuple_GET_ITEM(before, k)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    void dropDictSnapshot(const Key& key)
+    {
+        const std::map<Key, PyObject*>::iterator found = dictSnapshots.find(key);
+        if (found != dictSnapshots.end()) {
+            PyObject* old = found->second;
+            dictSnapshots.erase(found);
+            Py_DECREF(old);
+        }
     }
 
     bool commitDicts(int cls,
@@ -2294,7 +2377,8 @@ struct GeoPySession::Impl {
             } else if (PyList_Check(entry.second)) {
                 const GeoAttribute* current = detail().findAttribute(GeoAttribClassEnum(key.cls), key.name);
                 if (current && current->storage() == eGeoStorageDict) {
-                    if (assignedDicts.count(key) && !commitDicts(key.cls, key.name, entry.second, error)) {
+                    const bool changed = assignedDicts.count(key) || dictItemsReplaced(key, current->isArray(), entry.second);
+                    if (changed && !commitDicts(key.cls, key.name, entry.second, error)) {
                         return false;
                     }
                     continue;
@@ -3453,6 +3537,11 @@ GeoPySession::~GeoPySession()
     std::map<Impl::Key, PyObject*> values;
     values.swap(s.values);
     for (std::pair<const Impl::Key, PyObject*>& entry : values) {
+        Py_DECREF(entry.second);
+    }
+    std::map<Impl::Key, PyObject*> snapshots;
+    snapshots.swap(s.dictSnapshots);
+    for (std::pair<const Impl::Key, PyObject*>& entry : snapshots) {
         Py_DECREF(entry.second);
     }
 }

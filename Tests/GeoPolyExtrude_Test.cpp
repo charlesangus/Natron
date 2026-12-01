@@ -424,6 +424,32 @@ TEST(GeoPolyExtrudeTest, MissingGroupIsAnErrorNamingIt)
     EXPECT_NE(std::string::npos, error.find("nowhere"));
 }
 
+TEST(GeoPolyExtrudeTest, NonPolygonsInGroupAreSkippedWithAWarning)
+{
+    GeoDetailBuilder input(grid(1, 1));
+    const std::int32_t counts[] = { 2 };
+    const GeoOffset line[] = { 0, 1 };
+    const GeoOffset polyline = input.appendPrimitives(eGeoPrimitivePolyline, counts, line);
+    GeoElementGroup& picked = input.addGroup(eGeoAttribClassPrimitive, "picked");
+    picked.add(0);
+    picked.add(polyline);
+    const GeoDetail withLine = input.finish();
+    GeoPolyExtrudeParams p;
+    p.group = "picked";
+    GeoDetailBuilder builder(withLine);
+    std::string error;
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(GeoPolyExtrude::extrude(builder, nullptr, p, &error, &warnings)) << error;
+    ASSERT_EQ(std::size_t(1), warnings.size());
+    EXPECT_NE(std::string::npos, warnings[0].find("skipped: 1")) << warnings[0];
+
+    GeoPolyExtrudeParams all;
+    GeoDetailBuilder blank(withLine);
+    warnings.clear();
+    ASSERT_TRUE(GeoPolyExtrude::extrude(blank, nullptr, all, &error, &warnings)) << error;
+    EXPECT_TRUE(warnings.empty());
+}
+
 TEST(GeoPolyExtrudeTest, BoundaryEdgeExtrudesInTheFacePlane)
 {
     const GeoDetail g = grid(1, 1);

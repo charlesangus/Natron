@@ -370,17 +370,39 @@ GeoAttribPromote::promoteAttributes(GeoDetailBuilder& builder,
     }
 
     const bool writeIndex = params.useIndexAttribute && geoReduceHasWinner(params.method);
+    std::vector<std::string> indexNames;
     if (writeIndex) {
         if (!geoIsValidAttribName(params.indexAttribute)) {
             return fail("'" + params.indexAttribute + "' is not a valid attribute name.");
         }
+        for (const Promotion& p : promotions) {
+            indexNames.push_back(promotions.size() == 1 ? params.indexAttribute : params.indexAttribute + "_" + p.name);
+        }
+        // Each output is created by erasing any attribute of its name first, so an index name equal to
+        // another output would erase that output, or the attribute about to be written through.
+        for (const std::string& indexName : indexNames) {
+            if (!geoIsValidAttribName(indexName)) {
+                return fail("'" + indexName + "' is not a valid attribute name.");
+            }
+            for (const Promotion& p : promotions) {
+                if (p.name == indexName) {
+                    return fail("The index attribute '" + indexName + "' has the name of a promoted attribute; choose another Index Attribute.");
+                }
+            }
+            if (usePiece && indexName == params.pieceAttribute) {
+                return fail("The index attribute '" + indexName + "' has the name of the piece attribute; choose another Index Attribute.");
+            }
+            if (to == eGeoAttribClassPoint && indexName == GeoDetail::kPositionName) {
+                return fail("The point position P cannot be the index attribute.");
+            }
+        }
     }
-    for (const Promotion& p : promotions) {
+    for (std::size_t i = 0; i < promotions.size(); ++i) {
+        const Promotion& p = promotions[i];
         builder.removeAttribute(to, p.name);
-        GeoAttribute& dst = builder.addAttribute(to, p.desc);
         GeoAttribute* indexAttribute = nullptr;
         if (writeIndex) {
-            const std::string indexName = promotions.size() == 1 ? params.indexAttribute : params.indexAttribute + "_" + p.name;
+            const std::string& indexName = indexNames[i];
             builder.removeAttribute(to, indexName);
             GeoAttributeDesc indexDesc;
             indexDesc.name = indexName;
@@ -389,6 +411,7 @@ GeoAttribPromote::promoteAttributes(GeoDetailBuilder& builder,
             const std::int32_t none = -1;
             indexAttribute->fill<std::int32_t>(0, indexAttribute->size(), std::span<const std::int32_t>(&none, 1));
         }
+        GeoAttribute& dst = builder.addAttribute(to, p.desc);
         for (const Group& g : groups) {
             std::size_t winner = kGeoReduceNoWinner;
             if (!geoReduceInto(p.source, g.sources, {}, params.method, dst, g.destinations.front(), &winner, error)) {
@@ -643,16 +666,14 @@ GeoAttribPromote::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
-    if (status == eStatusOK) {
-        if (warnings.empty()) {
-            clearPersistentMessage(false);
-        } else {
-            std::string text;
-            for (const std::string& w : warnings) {
-                text += (text.empty() ? "" : "\n") + w;
-            }
-            setPersistentMessage(eMessageTypeWarning, text);
+    if (status != eStatusOK || warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        std::string text;
+        for (const std::string& w : warnings) {
+            text += (text.empty() ? "" : "\n") + w;
         }
+        setPersistentMessage(eMessageTypeWarning, text);
     }
 
     return status;

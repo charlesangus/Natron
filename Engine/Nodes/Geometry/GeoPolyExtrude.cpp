@@ -325,16 +325,15 @@ struct FrontPlan {
     double distance = 0.;
     double twistDegrees = 0.;
     int divisions = 1;
-    // The local X axis attribute's value, zero when there is none.
+    // Zero when the front has no local X axis attribute.
     Vec3 xAxis = { 0., 0., 0. };
-    // Per point: the unit direction Distance moves it along.
+    // Unit length, per point.
     std::vector<Vec3> direction;
-    // Per row, 0 to divisions: how far along the spine it sits, 0 to 1.
+    // Indexed by row, 0 to divisions; each value runs 0 to 1 along the spine.
     std::vector<double> fraction;
-    // Per row: the thickness scale and the twist in radians.
     std::vector<double> thickness;
+    // Radians, per row.
     std::vector<double> twist;
-    // Per row: the front transform, when there is one.
     std::vector<GeoMatrix4> rowTransform;
     // Per row, for a curved spine only: where the straight extrusion would put the front's centre
     // and axes, and where the spine puts them instead.
@@ -699,6 +698,22 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
             warnings->push_back(why);
         }
     };
+    if (!edgeMode && !isBlank(params.group)) {
+        GeoElementMask skipped(mask.size(), 0);
+        bool anySkipped = false;
+        input.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            const std::size_t off = std::size_t(prim);
+            if (off < mask.size() && mask[off]
+                && (input.primitiveType(prim) != eGeoPrimitivePolygon || input.primitiveVertices(prim).count < 3)) {
+                skipped[off] = 1;
+                anySkipped = true;
+            }
+        });
+        if (anySkipped) {
+            warn("Only polygons with three or more points extrude; these primitives in Group were skipped: "
+                 + geoEncodePattern(input, eGeoAttribClassPrimitive, skipped));
+        }
+    }
 
     std::vector<FrontPlan> plans(fronts.size());
     for (std::size_t f = 0; f < fronts.size(); ++f) {
@@ -1503,7 +1518,9 @@ GeoPolyExtrude::initializeKnobs()
     inset->setDisplayMaximum(1.);
     _inset = inset;
     KnobDoublePtr twist = addDouble(tr("Twist"), kGeoPolyExtrudeParamTwist,
-                                    tr("Turns the front about its normal through its centre, in degrees."), 1, 0.);
+                                    tr("Turns the front about its average normal through its centre, in degrees. In Point Normal mode the axis "
+                                       "stays the average normal while each point moves along its own normal."),
+                                    1, 0.);
     twist->setDisplayMinimum(-180.);
     twist->setDisplayMaximum(180.);
     _twist = twist;
@@ -1916,16 +1933,14 @@ GeoPolyExtrude::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
-    if (status == eStatusOK) {
-        if (warnings.empty()) {
-            clearPersistentMessage(false);
-        } else {
-            std::string text;
-            for (const std::string& w : warnings) {
-                text += (text.empty() ? "" : "\n") + w;
-            }
-            setPersistentMessage(eMessageTypeWarning, text);
+    if (status != eStatusOK || warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        std::string text;
+        for (const std::string& w : warnings) {
+            text += (text.empty() ? "" : "\n") + w;
         }
+        setPersistentMessage(eMessageTypeWarning, text);
     }
 
     return status;

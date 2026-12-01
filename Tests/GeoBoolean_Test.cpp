@@ -520,6 +520,59 @@ TEST(GeoBoolean, DetectGroupsAndListsTheCrossingFaces)
     }
 }
 
+TEST(GeoBoolean, DetectOnOneInputGroupsBothSides)
+{
+    GeoDetailBuilder builder;
+    appendBox(builder, { 0., 0., 0. }, { 1., 1., 1. });
+    appendBox(builder, { 0.5, 0.5, 0.5 }, { 1.5, 1.5, 1.5 });
+    const GeoDetailConstPtr both = std::make_shared<const GeoDetail>(builder.finish());
+    GeoBooleanParams p = operation(eGeoBooleanOperationDetect);
+    p.aGroup = "0-5";
+    p.bGroup = "6-11";
+    p.axbList = true;
+    const GeoDetail out = run(both, nullptr, p);
+    const GeoElementGroup* axb = out.findGroup(eGeoAttribClassPrimitive, p.axbPolygonsName);
+    ASSERT_TRUE(axb != nullptr);
+    const GeoAttribute* list = out.findAttribute(eGeoAttribClassPrimitive, p.axbListName);
+    ASSERT_TRUE(list != nullptr);
+    // A's high-end faces 1, 3, 5 cross B's low-end faces 6 + 0, 6 + 2, 6 + 4.
+    const std::map<GeoOffset, std::vector<std::int32_t>> expected = {
+        { 1, { 8, 10 } },
+        { 3, { 6, 10 } },
+        { 5, { 6, 8 } },
+        { 6, { 3, 5 } },
+        { 8, { 1, 5 } },
+        { 10, { 1, 3 } },
+    };
+    for (GeoOffset prim = 0; prim < 12; ++prim) {
+        std::vector<std::int32_t> numbers;
+        list->getArray<std::int32_t>(std::size_t(prim), numbers);
+        const auto found = expected.find(prim);
+        EXPECT_EQ(axb->contains(prim), found != expected.end()) << prim;
+        EXPECT_EQ(numbers, found != expected.end() ? found->second : std::vector<std::int32_t>()) << prim;
+    }
+}
+
+TEST(GeoBoolean, EveryModeNotesTheNonPolygons)
+{
+    GeoDetailBuilder builder;
+    appendBox(builder, { 0., 0., 0. }, { 1., 1., 1. });
+    const std::int32_t counts[] = { 2 };
+    const GeoOffset line[] = { 0, 7 };
+    builder.appendPrimitives(eGeoPrimitivePolyline, counts, line);
+    const GeoDetailConstPtr withLine = std::make_shared<const GeoDetail>(builder.finish());
+    const GeoBooleanOperationEnum operations[] = { eGeoBooleanOperationUnion, eGeoBooleanOperationSeam, eGeoBooleanOperationDetect };
+    for (const GeoBooleanOperationEnum op : operations) {
+        GeoDetail out;
+        std::string error;
+        std::vector<std::string> warnings;
+        std::vector<std::string> notes;
+        EXPECT_TRUE(GeoBoolean::apply(withLine, offsetCube(), operation(op), &out, &error, &warnings, &notes)) << error;
+        const bool noted = std::any_of(notes.begin(), notes.end(), [](const std::string& n) { return n.find("not polygons") != std::string::npos; });
+        EXPECT_TRUE(noted) << int(op);
+    }
+}
+
 TEST(GeoBoolean, ResolveKeepsEveryCutFace)
 {
     GeoBooleanParams p = operation(eGeoBooleanOperationResolve);

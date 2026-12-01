@@ -214,6 +214,7 @@ set(Tests_SOURCES
     QueuedInputEdit_Test.cpp
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
+    ViewerMarkerCategories_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     ProjectOCIODefaults_Test.cpp

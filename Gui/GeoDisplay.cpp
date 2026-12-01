@@ -29,11 +29,14 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <map>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include <QColor>
 #include <QFont>
+#include <QFontMetrics>
 #include <QPainter>
 #include <QPointF>
 #include <QString>
@@ -53,13 +56,13 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 const char* const kRootName = "NatronGeometryDisplay";
-const char* const kPointMarkersName = "PointMarkers";
-const char* const kNormalsName = "Normals";
 const char* const kHighlightPointsName = "HighlightPoints";
 const char* const kHighlightEdgesName = "HighlightEdges";
 const char* const kPackedBoundsName = "PackedBounds";
 const char* const kSelectedPointsName = "SelectedPoints";
 const char* const kSelectedPrimitivesName = "SelectedPrimitives";
+// The prim of a marker guide holding the selected components' share, when their settings differ.
+const char* const kSelectedSuffix = "Selected";
 const GfVec3f kSelectionColour(1.f, 0.8f, 0.1f);
 
 // The layer's content changes in place, so one hash stands for it whatever it holds.
@@ -74,9 +77,114 @@ const int kMaxLabelGridDivisions = 16;
 // About this many anchors a cell before the grid divides further.
 const std::size_t kLabelsPerCell = 256;
 
+// How far towards its primitive's centre a vertex marker or label is moved, so that the vertices
+// sharing a point stand apart and each can be picked.
+const double kVertexInset = 0.15;
+
+// The guides drawn from the viewed details' own data, one per marker.
+enum MarkerGuideEnum {
+    eGuidePointMarkers = 0,
+    eGuideNormals,
+    eGuideVertexMarkers,
+    eGuidePrimitiveNormals,
+    eGuideHulls,
+    eGuideBackfaces,
+    eGuideCount
+};
+
+enum GuideShapeEnum {
+    eGuideShapePoints,
+    // Lines of two points each.
+    eGuideShapeSegments,
+    // Lines of as many points as each count says.
+    eGuideShapeCurves,
+    // Faces of as many points as each count says, each point its own.
+    eGuideShapeMesh,
+};
+
+struct MarkerGuideInfo {
+    const char* name;
+    ViewerMarkerEnum marker;
+    GuideShapeEnum shape;
+    float colour[3];
+};
+
+const MarkerGuideInfo kMarkerGuides[eGuideCount] = {
+    { "PointMarkers", eViewerMarkerPointMarkers, eGuideShapePoints, { 0.95f, 0.8f, 0.2f } },
+    { "Normals", eViewerMarkerPointNormals, eGuideShapeSegments, { 0.25f, 0.6f, 1.f } },
+    { "VertexMarkers", eViewerMarkerVertexMarkers, eGuideShapePoints, { 0.75f, 0.55f, 1.f } },
+    { "PrimitiveNormals", eViewerMarkerPrimitiveNormals, eGuideShapeSegments, { 0.3f, 0.9f, 0.8f } },
+    { "Hulls", eViewerMarkerHulls, eGuideShapeCurves, { 0.85f, 0.85f, 0.9f } },
+    { "BackfaceTint", eViewerMarkerTintBackfaces, eGuideShapeMesh, { 0.85f, 0.3f, 0.55f } },
+};
+
+// The label kinds, in the order a paint spends its budget on them.
+enum LabelKindEnum {
+    eLabelPrimitiveNumbers = 0,
+    eLabelPointNumbers,
+    eLabelVertexNumbers,
+    eLabelPointUVs,
+    eLabelPointPositions,
+    eLabelCount
+};
+
+struct LabelKindInfo {
+    ViewerMarkerEnum marker;
+    int colour[3];
+};
+
+const LabelKindInfo kLabelKinds[eLabelCount] = {
+    { eViewerMarkerPrimitiveNumbers, { 240, 210, 90 } },
+    { eViewerMarkerPointNumbers, { 120, 220, 240 } },
+    { eViewerMarkerVertexNumbers, { 200, 165, 255 } },
+    { eViewerMarkerPointUVs, { 140, 235, 140 } },
+    { eViewerMarkerPointPositions, { 225, 225, 225 } },
+};
+
+// The guides and labels of the components not selected, then of those selected.
+const int kBucketCount = 2;
+
+bool
+isGuideMarker(ViewerMarkerEnum marker)
+{
+    for (const MarkerGuideInfo& guide : kMarkerGuides) {
+        if (guide.marker == marker) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+const ViewerMarkerSettings&
+bucketSettings(const ViewerMarkerOptions& markers,
+               int bucket)
+{
+    return markers.resolved(bucket ? eViewerMarkerCategorySelected : eViewerMarkerCategoryDisplayed);
+}
+
+// Whether a marker turned on in a category that has geometry is drawn near the pointer only.
+bool
+usesNearPointer(const ViewerMarkerOptions& markers,
+                bool labels)
+{
+    for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+        const ViewerMarkerSettings& settings = bucketSettings(markers, bucket);
+        for (int m = 0; m < eViewerMarkerCount; ++m) {
+            if (settings.shown[m] && (settings.visibility[m] == eViewerMarkerVisibilityNearPointer) && (labels || isGuideMarker(ViewerMarkerEnum(m)))) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 struct LabelAnchor {
     float position[3];
     GeoIndex number;
+    // The uv or position a coordinate label writes.
+    float value[3];
 };
 
 // The anchors of a kind bucketed by a coarse grid over them, each cell's anchors contiguous, with
@@ -98,17 +206,30 @@ struct LabelSet {
     }
 };
 
-// Which of the guides drawn from the viewed details' own data a collect pass builds.
-enum GuideKindFlags {
-    eGuideMarkers = 1,
-    eGuideNormals = 2,
-    eGuideHighlight = 4,
-    eGuidePacked = 8,
+typedef std::array<std::array<LabelSet, kBucketCount>, eLabelCount> LabelSets;
+
+struct GuideBuffer {
+    VtVec3fArray points;
+    // Per curve or face, its point count; none for points and segments.
+    VtIntArray counts;
+
+    int elementCount(GuideShapeEnum shape) const
+    {
+        switch (shape) {
+        case eGuideShapePoints:
+            return int(points.size());
+        case eGuideShapeSegments:
+            return int(points.size() / 2);
+        default:
+            return int(counts.size());
+        }
+    }
 };
 
-struct Guides {
-    VtVec3fArray markers;
-    VtVec3fArray normals;
+typedef std::array<std::array<GuideBuffer, kBucketCount>, eGuideCount> MarkerGuides;
+
+// The guides of the highlighted group, packed primitives and picked components.
+struct ExtraGuides {
     VtVec3fArray highlightPoints;
     VtVec3fArray highlightEdges;
     VtVec3fArray packedBounds;
@@ -157,48 +278,285 @@ readComponent(const GeoAttribute& attribute,
 }
 
 bool
+isFloatTuple(const GeoAttribute* attribute,
+             int minSize)
+{
+    return attribute && (attribute->tupleSize() >= minSize) && ((attribute->storage() == eGeoStorageFloat32) || (attribute->storage() == eGeoStorageFloat64));
+}
+
+bool
 hasPackedUSD(const GeoDetail& detail)
 {
     return detail.findAttribute(eGeoAttribClassPrimitive, kGeoPackedUSDPathAttr) != nullptr;
 }
 
+std::array<double, 3>
+primitiveCentre(const GeoDetail& detail,
+                const GeoVertexRange& vertices)
+{
+    std::array<double, 3> sum { 0., 0., 0. };
+    for (GeoOffset i = 0; i < vertices.count; ++i) {
+        const std::array<double, 3> p = detail.pointPosition(detail.vertexPoint(vertices.start + i));
+        sum[0] += p[0];
+        sum[1] += p[1];
+        sum[2] += p[2];
+    }
+    const double n = double(std::max<GeoOffset>(vertices.count, 1));
+
+    return { sum[0] / n, sum[1] / n, sum[2] / n };
+}
+
+// The unit normal of a polygon by Newell's method, which a non-planar polygon still has; false
+// for a degenerate one.
+bool
+polygonNormal(const GeoDetail& detail,
+              const GeoVertexRange& vertices,
+              std::array<double, 3>* normal)
+{
+    std::array<double, 3> n { 0., 0., 0. };
+    for (GeoOffset i = 0; i < vertices.count; ++i) {
+        const std::array<double, 3> a = detail.pointPosition(detail.vertexPoint(vertices.start + i));
+        const std::array<double, 3> b = detail.pointPosition(detail.vertexPoint(vertices.start + ((i + 1) % vertices.count)));
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(length > 0.) || !std::isfinite(length)) {
+        return false;
+    }
+    *normal = { n[0] / length, n[1] / length, n[2] / length };
+
+    return true;
+}
+
+std::array<double, 3>
+inset(const std::array<double, 3>& p,
+      const std::array<double, 3>& centre)
+{
+    return { p[0] + (centre[0] - p[0]) * kVertexInset, p[1] + (centre[1] - p[1]) * kVertexInset, p[2] + (centre[2] - p[2]) * kVertexInset };
+}
+
+/**
+ * @brief Which of the viewed details' components a marker is drawn on: the category each takes
+ * its settings from, its visibility mode, and the pointer those near it are measured against.
+ * The selection is by number in the one detail viewed, so it is empty while several are.
+ **/
+struct MarkerContext {
+    const ViewerMarkerSettings* settings[kBucketCount] = { nullptr, nullptr };
+    // The selected components get guide prims of their own.
+    bool split = false;
+    std::vector<GeoIndex> selectedPoints;
+    std::vector<GeoIndex> selectedPrimitives;
+    bool pointer = false;
+    double pointerX = 0.;
+    double pointerY = 0.;
+    double view[16] = {};
+    int width = 0;
+    int height = 0;
+    // How far behind a face its back face tint is drawn.
+    double backfaceOffset = 0.;
+
+    bool pointSelected(GeoIndex index) const
+    {
+        return std::binary_search(selectedPoints.begin(), selectedPoints.end(), index);
+    }
+
+    bool primitiveSelected(GeoIndex index) const
+    {
+        return std::binary_search(selectedPrimitives.begin(), selectedPrimitives.end(), index);
+    }
+
+    const ViewerMarkerSettings& settingsOf(bool selected) const
+    {
+        return *settings[selected ? 1 : 0];
+    }
+
+    int guideBucket(bool selected) const
+    {
+        return (split && selected) ? 1 : 0;
+    }
+
+    bool nearPointer(const std::array<double, 3>& p) const
+    {
+        if (!pointer || (width <= 0) || (height <= 0)) {
+            return false;
+        }
+        double clip[4];
+        for (int j = 0; j < 4; ++j) {
+            clip[j] = p[0] * view[j] + p[1] * view[4 + j] + p[2] * view[8 + j] + view[12 + j];
+        }
+        if (clip[3] <= 0.) {
+            return false;
+        }
+        const double dx = (clip[0] / clip[3] + 1.) * 0.5 * width - pointerX;
+        const double dy = (1. - clip[1] / clip[3]) * 0.5 * height - pointerY;
+
+        return dx * dx + dy * dy <= kViewerMarkerNearPointerRadius * kViewerMarkerNearPointerRadius;
+    }
+
+    // Whether marker's guide is drawn on a component at p.
+    bool drawn(ViewerMarkerEnum marker,
+               bool selected,
+               const std::array<double, 3>& p) const
+    {
+        const ViewerMarkerSettings& s = settingsOf(selected);
+        if (!s.shown[marker]) {
+            return false;
+        }
+        switch (s.visibility[marker]) {
+        case eViewerMarkerVisibilitySelectedOnly:
+            return selected;
+        case eViewerMarkerVisibilityNearPointer:
+            return nearPointer(p);
+        default:
+            return true;
+        }
+    }
+
+    // Whether a component gets marker's label; those near the pointer are told apart at paint.
+    bool labelled(ViewerMarkerEnum marker,
+                  bool selected) const
+    {
+        const ViewerMarkerSettings& s = settingsOf(selected);
+
+        return s.shown[marker] && ((s.visibility[marker] != eViewerMarkerVisibilitySelectedOnly) || selected);
+    }
+};
+
+/**
+ * @brief Adds to @p guides the marker guides of @p detail that @p owed asks for. Picking points
+ * marks every point, in number order, which the point picks rely on.
+ **/
 void
-collectGuides(const GeoDetail& detail,
-              const GeoDisplayOptions& options,
-              int kinds,
-              Guides* guides)
+collectMarkerGuides(const GeoDetail& detail,
+                    const MarkerContext& ctx,
+                    const std::array<bool, eGuideCount>& owed,
+                    bool markAllPoints,
+                    MarkerGuides* guides)
 {
     const GeoIndexMap& points = detail.pointMap();
-    if (kinds & eGuideMarkers) {
-        points.forEachLive([&](GeoIndex, GeoOffset offset) {
-            guides->markers.push_back(toVec(detail.pointPosition(offset)));
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    if (owed[eGuidePointMarkers]) {
+        points.forEachLive([&](GeoIndex index, GeoOffset offset) {
+            const std::array<double, 3> p = detail.pointPosition(offset);
+            if (markAllPoints) {
+                (*guides)[eGuidePointMarkers][0].points.push_back(toVec(p));
+
+                return;
+            }
+            const bool selected = ctx.pointSelected(index);
+            if (ctx.drawn(eViewerMarkerPointMarkers, selected, p)) {
+                (*guides)[eGuidePointMarkers][ctx.guideBucket(selected)].points.push_back(toVec(p));
+            }
         });
     }
-    if ((kinds & eGuideNormals) && options.normals) {
-        const auto usable = [](const GeoAttribute* n) {
-            return n && (n->tupleSize() == 3) && ((n->storage() == eGeoStorageFloat32) || (n->storage() == eGeoStorageFloat64));
-        };
-        const double scale = options.normalScale;
+    if (owed[eGuideNormals]) {
         const auto addNormal = [&](const GeoAttribute& n,
                                    GeoOffset element,
-                                   GeoOffset point) {
+                                   GeoOffset point,
+                                   bool selected) {
             const std::array<double, 3> p = detail.pointPosition(point);
+            if (!ctx.drawn(eViewerMarkerPointNormals, selected, p)) {
+                return;
+            }
+            const double scale = ctx.settingsOf(selected).normalScale;
             const std::array<double, 3> tip { p[0] + readComponent(n, element, 0) * scale,
                                               p[1] + readComponent(n, element, 1) * scale,
                                               p[2] + readComponent(n, element, 2) * scale };
-            addSegment(&guides->normals, toVec(p), toVec(tip));
+            addSegment(&(*guides)[eGuideNormals][ctx.guideBucket(selected)].points, toVec(p), toVec(tip));
         };
         const GeoAttribute* pointN = detail.findAttribute(eGeoAttribClassPoint, "N");
         const GeoAttribute* vertexN = detail.findAttribute(eGeoAttribClassVertex, "N");
-        if (usable(pointN)) {
-            points.forEachLive([&](GeoIndex, GeoOffset offset) { addNormal(*pointN, offset, offset); });
-        } else if (usable(vertexN)) {
+        if (isFloatTuple(pointN, 3)) {
+            points.forEachLive([&](GeoIndex index, GeoOffset offset) { addNormal(*pointN, offset, offset, ctx.pointSelected(index)); });
+        } else if (isFloatTuple(vertexN, 3)) {
             // Each corner's normal from its point, so a hard edge shows one line per face.
-            detail.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) { addNormal(*vertexN, vertex, detail.vertexPoint(vertex)); });
+            primitives.forEachLive([&](GeoIndex index, GeoOffset primitive) {
+                const bool primitiveSelected = ctx.primitiveSelected(index);
+                const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+                for (GeoOffset i = 0; i < vertices.count; ++i) {
+                    const GeoOffset point = detail.vertexPoint(vertices.start + i);
+                    addNormal(*vertexN, vertices.start + i, point, primitiveSelected || ctx.pointSelected(points.indexFromOffset(point)));
+                }
+            });
         }
     }
+    if (!owed[eGuideVertexMarkers] && !owed[eGuidePrimitiveNormals] && !owed[eGuideHulls] && !owed[eGuideBackfaces]) {
+        return;
+    }
+    const GeoAttribute* primitiveN = detail.findAttribute(eGeoAttribClassPrimitive, "N");
+    if (!isFloatTuple(primitiveN, 3)) {
+        primitiveN = nullptr;
+    }
+    primitives.forEachLive([&](GeoIndex index, GeoOffset primitive) {
+        const GeoPrimitiveTypeEnum type = detail.primitiveType(primitive);
+        const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+        if (geoPrimitiveIsPacked(type) || (vertices.count <= 0)) {
+            return;
+        }
+        const bool selected = ctx.primitiveSelected(index);
+        const std::array<double, 3> centre = primitiveCentre(detail, vertices);
+        const bool polygon = (type == eGeoPrimitivePolygon) && (vertices.count >= 3);
+        if (owed[eGuideVertexMarkers]) {
+            for (GeoOffset i = 0; i < vertices.count; ++i) {
+                const GeoOffset point = detail.vertexPoint(vertices.start + i);
+                const bool vertexSelected = selected || ctx.pointSelected(points.indexFromOffset(point));
+                const std::array<double, 3> at = inset(detail.pointPosition(point), centre);
+                if (ctx.drawn(eViewerMarkerVertexMarkers, vertexSelected, at)) {
+                    (*guides)[eGuideVertexMarkers][ctx.guideBucket(vertexSelected)].points.push_back(toVec(at));
+                }
+            }
+        }
+        std::array<double, 3> normal { 0., 0., 0. };
+        const bool hasNormal = polygon && polygonNormal(detail, vertices, &normal);
+        if (owed[eGuidePrimitiveNormals] && ctx.drawn(eViewerMarkerPrimitiveNormals, selected, centre)) {
+            std::array<double, 3> n = normal;
+            bool usable = hasNormal;
+            if (primitiveN) {
+                n = { readComponent(*primitiveN, primitive, 0), readComponent(*primitiveN, primitive, 1), readComponent(*primitiveN, primitive, 2) };
+                usable = true;
+            }
+            if (usable) {
+                const double scale = ctx.settingsOf(selected).normalScale;
+                const std::array<double, 3> tip { centre[0] + n[0] * scale, centre[1] + n[1] * scale, centre[2] + n[2] * scale };
+                addSegment(&(*guides)[eGuidePrimitiveNormals][ctx.guideBucket(selected)].points, toVec(centre), toVec(tip));
+            }
+        }
+        const bool line = (type == eGeoPrimitivePolyline) && (vertices.count >= 2);
+        if (owed[eGuideHulls] && (polygon || line) && ctx.drawn(eViewerMarkerHulls, selected, centre)) {
+            GuideBuffer& hull = (*guides)[eGuideHulls][ctx.guideBucket(selected)];
+            for (GeoOffset i = 0; i < vertices.count; ++i) {
+                hull.points.push_back(toVec(detail.pointPosition(detail.vertexPoint(vertices.start + i))));
+            }
+            if (polygon) {
+                hull.points.push_back(toVec(detail.pointPosition(detail.vertexPoint(vertices.start))));
+            }
+            hull.counts.push_back(int(vertices.count + (polygon ? 1 : 0)));
+        }
+        // The face again, wound the other way and set back behind it, so it shows only from behind.
+        if (owed[eGuideBackfaces] && hasNormal && ctx.drawn(eViewerMarkerTintBackfaces, selected, centre)) {
+            GuideBuffer& tint = (*guides)[eGuideBackfaces][ctx.guideBucket(selected)];
+            const double d = ctx.backfaceOffset;
+            for (GeoOffset i = vertices.count - 1; i >= 0; --i) {
+                const std::array<double, 3> p = detail.pointPosition(detail.vertexPoint(vertices.start + i));
+                tint.points.push_back(toVec({ p[0] - normal[0] * d, p[1] - normal[1] * d, p[2] - normal[2] * d }));
+            }
+            tint.counts.push_back(int(vertices.count));
+        }
+    });
+} // collectMarkerGuides
+
+void
+collectExtraGuides(const GeoDetail& detail,
+                   const GeoDisplayOptions& options,
+                   bool highlight,
+                   bool packed,
+                   ExtraGuides* guides)
+{
+    const GeoIndexMap& points = detail.pointMap();
     const GeoIndexMap& primitives = detail.primitiveMap();
-    if ((kinds & eGuideHighlight) && !options.highlightGroup.empty()) {
+    if (highlight && !options.highlightGroup.empty()) {
         if (const GeoElementGroup* group = detail.findGroup(eGeoAttribClassPoint, options.highlightGroup)) {
             points.forEachLive([&](GeoIndex, GeoOffset offset) {
                 if (group->contains(offset)) {
@@ -228,7 +586,7 @@ collectGuides(const GeoDetail& detail,
     }
     // A packed USD primitive's source is not in the viewer's stage, so its bounds stand in for it.
     // Every one carries its source path, so a detail without that attribute has none to scan for.
-    if ((kinds & eGuidePacked) && hasPackedUSD(detail)) {
+    if (packed && hasPackedUSD(detail)) {
         primitives.forEachLive([&](GeoIndex, GeoOffset primitive) {
             if (detail.primitiveType(primitive) == eGeoPrimitivePackedUSD) {
                 addBox(&guides->packedBounds, geoPackedWorldBounds(detail, primitive));
@@ -333,46 +691,6 @@ cellInView(const LabelCell& cell,
     return outside == 0;
 }
 
-void
-collectLabels(const GeoDetail& detail,
-              const GeoDisplayOptions& options,
-              std::vector<LabelAnchor>* pointLabels,
-              std::vector<LabelAnchor>* primitiveLabels)
-{
-    const auto anchor = [](const std::array<double, 3>& p,
-                           GeoIndex number) {
-        LabelAnchor a;
-        a.position[0] = float(p[0]);
-        a.position[1] = float(p[1]);
-        a.position[2] = float(p[2]);
-        a.number = number;
-
-        return a;
-    };
-    if (options.pointNumbers) {
-        detail.pointMap().forEachLive([&](GeoIndex index, GeoOffset offset) {
-            pointLabels->push_back(anchor(detail.pointPosition(offset), index));
-        });
-    }
-    if (options.primitiveNumbers) {
-        detail.primitiveMap().forEachLive([&](GeoIndex index, GeoOffset primitive) {
-            const GeoVertexRange vertices = detail.primitiveVertices(primitive);
-            if (vertices.count <= 0) {
-                return;
-            }
-            std::array<double, 3> sum { 0., 0., 0. };
-            for (GeoOffset i = 0; i < vertices.count; ++i) {
-                const std::array<double, 3> p = detail.pointPosition(detail.vertexPoint(vertices.start + i));
-                sum[0] += p[0];
-                sum[1] += p[1];
-                sum[2] += p[2];
-            }
-            const double n = double(vertices.count);
-            primitiveLabels->push_back(anchor({ sum[0] / n, sum[1] / n, sum[2] / n }, index));
-        });
-    }
-}
-
 SdfPrimSpecHandle
 ensurePrim(const SdfLayerHandle& layer,
            const SdfPrimSpecHandle& parent,
@@ -414,30 +732,6 @@ setAttribute(const SdfPrimSpecHandle& prim,
 }
 
 void
-authorGuide(const SdfLayerHandle& layer,
-            const SdfPrimSpecHandle& root,
-            const char* name,
-            bool curves,
-            const VtVec3fArray& points,
-            float width,
-            const GfVec3f& colour)
-{
-    const SdfPrimSpecHandle prim = ensurePrim(layer, root, name, curves ? "BasisCurves" : "Points");
-    if (!prim) {
-        return;
-    }
-    setAttribute(prim, "purpose", SdfValueTypeNames->Token, VtValue(TfToken("guide")), SdfVariabilityUniform);
-    if (curves) {
-        setAttribute(prim, "type", SdfValueTypeNames->Token, VtValue(TfToken("linear")), SdfVariabilityUniform);
-        setAttribute(prim, "wrap", SdfValueTypeNames->Token, VtValue(TfToken("nonperiodic")), SdfVariabilityUniform);
-        setAttribute(prim, "curveVertexCounts", SdfValueTypeNames->IntArray, VtValue(VtIntArray(points.size() / 2, 2)));
-    }
-    setAttribute(prim, "points", SdfValueTypeNames->Point3fArray, VtValue(points));
-    setAttribute(prim, "widths", SdfValueTypeNames->FloatArray, VtValue(VtFloatArray(1, width)), SdfVariabilityVarying, true);
-    setAttribute(prim, "primvars:displayColor", SdfValueTypeNames->Color3fArray, VtValue(VtVec3fArray(1, colour)), SdfVariabilityVarying, true);
-}
-
-void
 removeGuide(const SdfPrimSpecHandle& root,
             const char* name)
 {
@@ -447,20 +741,131 @@ removeGuide(const SdfPrimSpecHandle& root,
     }
 }
 
+LabelAnchor
+makeAnchor(const std::array<double, 3>& p,
+           GeoIndex number,
+           double v0 = 0.,
+           double v1 = 0.,
+           double v2 = 0.)
+{
+    LabelAnchor a;
+    a.position[0] = float(p[0]);
+    a.position[1] = float(p[1]);
+    a.position[2] = float(p[2]);
+    a.number = number;
+    a.value[0] = float(v0);
+    a.value[1] = float(v1);
+    a.value[2] = float(v2);
+
+    return a;
+}
+
+typedef std::array<std::array<std::vector<LabelAnchor>, kBucketCount>, eLabelCount> LabelAnchors;
+
+// Adds to @p anchors the labels of @p detail that @p owed asks for, each in its category's bucket.
+void
+collectLabels(const GeoDetail& detail,
+              const MarkerContext& ctx,
+              const std::array<bool, eLabelCount>& owed,
+              LabelAnchors* anchors)
+{
+    const GeoIndexMap& points = detail.pointMap();
+    const GeoAttribute* pointUV = detail.findAttribute(eGeoAttribClassPoint, "uv");
+    if (!isFloatTuple(pointUV, 2)) {
+        pointUV = nullptr;
+    }
+    const bool pointKinds = owed[eLabelPointNumbers] || owed[eLabelPointPositions] || (owed[eLabelPointUVs] && pointUV);
+    if (pointKinds) {
+        points.forEachLive([&](GeoIndex index, GeoOffset offset) {
+            const bool selected = ctx.pointSelected(index);
+            const int bucket = selected ? 1 : 0;
+            const std::array<double, 3> p = detail.pointPosition(offset);
+            if (owed[eLabelPointNumbers] && ctx.labelled(eViewerMarkerPointNumbers, selected)) {
+                (*anchors)[eLabelPointNumbers][bucket].push_back(makeAnchor(p, index));
+            }
+            if (owed[eLabelPointPositions] && ctx.labelled(eViewerMarkerPointPositions, selected)) {
+                (*anchors)[eLabelPointPositions][bucket].push_back(makeAnchor(p, index, p[0], p[1], p[2]));
+            }
+            if (owed[eLabelPointUVs] && pointUV && ctx.labelled(eViewerMarkerPointUVs, selected)) {
+                (*anchors)[eLabelPointUVs][bucket].push_back(makeAnchor(p, index, readComponent(*pointUV, offset, 0), readComponent(*pointUV, offset, 1)));
+            }
+        });
+    }
+    // Without a point uv, each corner's own uv is written where its vertex marker sits.
+    const GeoAttribute* vertexUV = pointUV ? nullptr : detail.findAttribute(eGeoAttribClassVertex, "uv");
+    if (!isFloatTuple(vertexUV, 2)) {
+        vertexUV = nullptr;
+    }
+    const bool vertexUVs = owed[eLabelPointUVs] && vertexUV;
+    if (!owed[eLabelPrimitiveNumbers] && !owed[eLabelVertexNumbers] && !vertexUVs) {
+        return;
+    }
+    detail.primitiveMap().forEachLive([&](GeoIndex index, GeoOffset primitive) {
+        const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+        if (vertices.count <= 0) {
+            return;
+        }
+        const bool selected = ctx.primitiveSelected(index);
+        const std::array<double, 3> centre = primitiveCentre(detail, vertices);
+        if (owed[eLabelPrimitiveNumbers] && ctx.labelled(eViewerMarkerPrimitiveNumbers, selected)) {
+            (*anchors)[eLabelPrimitiveNumbers][selected ? 1 : 0].push_back(makeAnchor(centre, index));
+        }
+        if ((!owed[eLabelVertexNumbers] && !vertexUVs) || geoPrimitiveIsPacked(detail.primitiveType(primitive))) {
+            return;
+        }
+        for (GeoOffset i = 0; i < vertices.count; ++i) {
+            const GeoOffset vertex = vertices.start + i;
+            const GeoOffset point = detail.vertexPoint(vertex);
+            const bool vertexSelected = selected || ctx.pointSelected(points.indexFromOffset(point));
+            const int bucket = vertexSelected ? 1 : 0;
+            const std::array<double, 3> at = inset(detail.pointPosition(point), centre);
+            if (owed[eLabelVertexNumbers] && ctx.labelled(eViewerMarkerVertexNumbers, vertexSelected)) {
+                (*anchors)[eLabelVertexNumbers][bucket].push_back(makeAnchor(at, GeoIndex(i)));
+            }
+            if (vertexUVs && ctx.labelled(eViewerMarkerPointUVs, vertexSelected)) {
+                (*anchors)[eLabelPointUVs][bucket].push_back(makeAnchor(at, GeoIndex(i), readComponent(*vertexUV, vertex, 0), readComponent(*vertexUV, vertex, 1)));
+            }
+        }
+    });
+} // collectLabels
+
+QString
+labelText(LabelKindEnum kind,
+          const LabelAnchor& anchor)
+{
+    switch (kind) {
+    case eLabelPointUVs:
+        return QString::fromUtf8("%1, %2").arg(anchor.value[0], 0, 'f', 3).arg(anchor.value[1], 0, 'f', 3);
+    case eLabelPointPositions:
+        return QString::fromUtf8("%1, %2, %3").arg(anchor.value[0], 0, 'f', 3).arg(anchor.value[1], 0, 'f', 3).arg(anchor.value[2], 0, 'f', 3);
+    default:
+        return QString::number(anchor.number);
+    }
+}
+
+// Where labels are kept to, near the pointer, in logical pixels; null for anywhere.
+struct PointerFilter {
+    double x;
+    double y;
+};
+
 void
 paintAnchors(QPainter& painter,
              const LabelSet& set,
+             LabelKindEnum kind,
              const double m[16],
              int width,
              int height,
-             const QColor& colour,
+             const PointerFilter* pointer,
              int* budget,
-             std::size_t* scanned)
+             std::size_t* scanned,
+             GeoLabelPaint* paint)
 {
     if (set.empty() || (*budget <= 0)) {
         return;
     }
-    painter.setPen(colour);
+    const int* rgb = kLabelKinds[kind].colour;
+    painter.setPen(QColor(rgb[0], rgb[1], rgb[2]));
     // The cells in view take turns, an anchor each, so a budget spent before the scan ends still
     // spreads its labels over the view.
     std::vector<std::pair<std::size_t, std::size_t>> ranges;
@@ -469,6 +874,7 @@ paintAnchors(QPainter& painter,
             ranges.emplace_back(cell.begin, cell.end);
         }
     }
+    const double radius2 = kViewerMarkerNearPointerRadius * kViewerMarkerNearPointerRadius;
     while (!ranges.empty() && (*budget > 0) && (*scanned < kMaxLabelsScanned)) {
         std::size_t kept = 0;
         for (std::size_t r = 0; (r < ranges.size()) && (*budget > 0) && (*scanned < kMaxLabelsScanned); ++r) {
@@ -492,15 +898,29 @@ paintAnchors(QPainter& painter,
             if ((x < -1.) || (x > 1.) || (y < -1.) || (y > 1.) || (z < -1.) || (z > 1.)) {
                 continue;
             }
-            const QPointF at((x + 1.) * 0.5 * width + 3., (1. - y) * 0.5 * height - 3.);
-            painter.drawText(at, QString::number(anchor.number));
+            const double px = (x + 1.) * 0.5 * width;
+            const double py = (1. - y) * 0.5 * height;
+            if (pointer && ((px - pointer->x) * (px - pointer->x) + (py - pointer->y) * (py - pointer->y) > radius2)) {
+                continue;
+            }
+            const QPointF at(px + 3., py - 3.);
+            const QString text = labelText(kind, anchor);
+            painter.drawText(at, text);
             --*budget;
+            if (paint && paint->keepLabels) {
+                GeoLabelPaint::Label label;
+                label.kind = viewerMarkerName(kLabelKinds[kind].marker);
+                label.text = text;
+                label.x = px;
+                label.y = py;
+                paint->labels.push_back(label);
+            }
         }
         if ((*budget > 0) && (*scanned < kMaxLabelsScanned)) {
             ranges.resize(kept);
         }
     }
-}
+} // paintAnchors
 
 // The picked points, which the point guide drawn over the markers holds in this order, and the
 // bounds of the picked packed primitives.
@@ -508,7 +928,7 @@ void
 collectSelectionGuides(const GeoDetail& detail,
                        const GeoComponentSelection& selection,
                        std::vector<GeoIndex>* selectedPoints,
-                       Guides* guides)
+                       ExtraGuides* guides)
 {
     if (selection.type == eGeoComponentPoints) {
         for (GeoIndex index : selection.elements) {
@@ -526,6 +946,139 @@ collectSelectionGuides(const GeoDetail& detail,
             }
         }
     }
+}
+
+void
+authorGuide(const SdfLayerHandle& layer,
+            const SdfPrimSpecHandle& root,
+            const std::string& name,
+            GuideShapeEnum shape,
+            const GuideBuffer& buffer,
+            float width,
+            const GfVec3f& colour)
+{
+    const char* typeName = (shape == eGuideShapePoints) ? "Points" : (shape == eGuideShapeMesh) ? "Mesh"
+                                                                                                : "BasisCurves";
+    const SdfPrimSpecHandle prim = ensurePrim(layer, root, name.c_str(), typeName);
+    if (!prim) {
+        return;
+    }
+    setAttribute(prim, "purpose", SdfValueTypeNames->Token, VtValue(TfToken("guide")), SdfVariabilityUniform);
+    if ((shape == eGuideShapeSegments) || (shape == eGuideShapeCurves)) {
+        setAttribute(prim, "type", SdfValueTypeNames->Token, VtValue(TfToken("linear")), SdfVariabilityUniform);
+        setAttribute(prim, "wrap", SdfValueTypeNames->Token, VtValue(TfToken("nonperiodic")), SdfVariabilityUniform);
+        const VtIntArray counts = (shape == eGuideShapeSegments) ? VtIntArray(buffer.points.size() / 2, 2) : buffer.counts;
+        setAttribute(prim, "curveVertexCounts", SdfValueTypeNames->IntArray, VtValue(counts));
+    }
+    if (shape == eGuideShapeMesh) {
+        VtIntArray indices(buffer.points.size());
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            indices[i] = int(i);
+        }
+        setAttribute(prim, "faceVertexCounts", SdfValueTypeNames->IntArray, VtValue(buffer.counts));
+        setAttribute(prim, "faceVertexIndices", SdfValueTypeNames->IntArray, VtValue(indices));
+        setAttribute(prim, "doubleSided", SdfValueTypeNames->Bool, VtValue(false), SdfVariabilityUniform);
+    }
+    setAttribute(prim, "points", SdfValueTypeNames->Point3fArray, VtValue(buffer.points));
+    if (shape != eGuideShapeMesh) {
+        setAttribute(prim, "widths", SdfValueTypeNames->FloatArray, VtValue(VtFloatArray(1, width)), SdfVariabilityVarying, true);
+    }
+    setAttribute(prim, "primvars:displayColor", SdfValueTypeNames->Color3fArray, VtValue(VtVec3fArray(1, colour)), SdfVariabilityVarying, true);
+}
+
+void
+authorGuide(const SdfLayerHandle& layer,
+            const SdfPrimSpecHandle& root,
+            const char* name,
+            bool curves,
+            const VtVec3fArray& points,
+            float width,
+            const GfVec3f& colour)
+{
+    GuideBuffer buffer;
+    buffer.points = points;
+    authorGuide(layer, root, name, curves ? eGuideShapeSegments : eGuideShapePoints, buffer, width, colour);
+}
+
+// Sets the width of the guide named @p name, if it is authored, leaving its points as they are.
+bool
+setGuideWidth(const SdfPrimSpecHandle& root,
+              const std::string& name,
+              float width)
+{
+    const SdfPrimSpecHandle prim = root->GetLayer()->GetPrimAtPath(root->GetPath().AppendChild(TfToken(name)));
+    if (!prim) {
+        return false;
+    }
+    setAttribute(prim, "widths", SdfValueTypeNames->FloatArray, VtValue(VtFloatArray(1, width)), SdfVariabilityVarying, true);
+
+    return true;
+}
+
+std::string
+guideName(MarkerGuideEnum guide,
+          int bucket)
+{
+    return std::string(kMarkerGuides[guide].name) + (bucket ? kSelectedSuffix : "");
+}
+
+/**
+ * @brief What a marker guide is built from besides the details, so that it is rebuilt only when
+ * that changes: a size alone changes its width, never its points.
+ **/
+std::vector<double>
+guideKey(MarkerGuideEnum guide,
+         const MarkerContext& ctx,
+         bool markAllPoints,
+         U64 selectionVersion,
+         U64 pointerVersion)
+{
+    const ViewerMarkerEnum marker = kMarkerGuides[guide].marker;
+    std::vector<double> key { (markAllPoints && (guide == eGuidePointMarkers)) ? 1. : 0., ctx.split ? 1. : 0. };
+    bool shown = false, selection = ctx.split, pointer = false;
+    for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+        const ViewerMarkerSettings& s = *ctx.settings[bucket];
+        key.push_back(s.shown[marker] ? 1. : 0.);
+        key.push_back(double(s.visibility[marker]));
+        if ((guide == eGuideNormals) || (guide == eGuidePrimitiveNormals)) {
+            key.push_back(s.normalScale);
+        }
+        if (s.shown[marker]) {
+            shown = true;
+            selection = selection || (s.visibility[marker] == eViewerMarkerVisibilitySelectedOnly);
+            pointer = pointer || (s.visibility[marker] == eViewerMarkerVisibilityNearPointer);
+        }
+    }
+    if (shown && selection) {
+        key.push_back(double(selectionVersion));
+    }
+    if (shown && pointer) {
+        key.push_back(double(pointerVersion));
+    }
+
+    return key;
+}
+
+std::vector<double>
+labelKey(LabelKindEnum kind,
+         const MarkerContext& ctx,
+         U64 selectionVersion)
+{
+    const ViewerMarkerEnum marker = kLabelKinds[kind].marker;
+    std::vector<double> key;
+    bool shown = false;
+    for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+        const ViewerMarkerSettings& s = *ctx.settings[bucket];
+        key.push_back(s.shown[marker] ? 1. : 0.);
+        key.push_back((s.visibility[marker] == eViewerMarkerVisibilitySelectedOnly) ? 1. : 0.);
+        shown = shown || s.shown[marker];
+    }
+    // Labels are kept by category, so a pick moves them between their sets.
+    if (shown) {
+        key.push_back(double(selectionVersion));
+    }
+
+    return key;
 }
 
 } // namespace
@@ -569,19 +1122,30 @@ struct GeoDisplay::Implementation {
     // Under mutex.
     GeoDisplayOptions options;
     std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
-    LabelSet pointLabels;
-    LabelSet primitiveLabels;
+    LabelSets labels;
     GeoComponentEnum componentMode = eGeoComponentObjects;
     GeoComponentSelection componentSelection;
     U64 componentVersion = 0;
     // The points the selected point guide was last authored with, in its order.
     std::vector<GeoIndex> selectedPoints;
+    // The pointer over the view, and the view the last paint drew, in logical pixels.
+    bool pointerInside = false;
+    double pointerX = 0.;
+    double pointerY = 0.;
+    bool hasView = false;
+    double view[16] = {};
+    int viewWidth = 0;
+    int viewHeight = 0;
+    // Bumped when the pointer or view moves while a guide is shown near the pointer.
+    U64 pointerVersion = 0;
+    std::map<std::string, GeoGuideSummary> guideSummary;
 
     std::atomic<bool> staged { false };
     std::atomic<U64> refreshes { 0 };
     std::atomic<U64> refreshResyncs { 0 };
     std::atomic<int> refreshFrame { 0 };
     std::atomic<bool> hasRefreshFrame { false };
+    std::atomic<U64> authoredPointerVersion { 0 };
 
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
     // equal to one of them is that detail.
@@ -590,12 +1154,19 @@ struct GeoDisplay::Implementation {
     bool authored = false;
     std::vector<const GeoDetail*> authoredDetails;
     GeoDisplayOptions authoredOptions;
-    bool authoredMarkers = false;
     U64 authoredComponentVersion = 0;
+    std::array<std::vector<double>, eGuideCount> authoredGuideKeys;
+    std::array<std::vector<double>, eLabelCount> authoredLabelKeys;
+    std::map<std::string, GeoGuideSummary> summary;
     // The guides' widths, sized by the details' bounds, which only a drawn guide needs.
     bool widthsValid = false;
     float markerWidth = 0.f;
     float lineWidth = 0.f;
+
+    bool nearPointerOwed() const
+    {
+        return usesNearPointer(options.markers, false) && (pointerVersion != authoredPointerVersion);
+    }
 };
 
 GeoDisplay::GeoDisplay()
@@ -635,12 +1206,13 @@ GeoDisplay::stagedPayload(const ScenePayload& payload)
             _imp->stagedSource = ScenePayload();
             _imp->authored = false;
             _imp->authoredDetails.clear();
+            _imp->summary.clear();
             _imp->widthsValid = false;
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
             _imp->selectedPoints.clear();
-            _imp->pointLabels = LabelSet();
-            _imp->primitiveLabels = LabelSet();
+            _imp->labels = LabelSets();
+            _imp->guideSummary.clear();
         }
 
         return payload;
@@ -697,7 +1269,7 @@ GeoDisplay::hasPendingEdits() const
     }
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
-        if (!(_imp->options == _imp->authoredOptions) || (_imp->componentVersion != _imp->authoredComponentVersion)) {
+        if (!(_imp->options == _imp->authoredOptions) || (_imp->componentVersion != _imp->authoredComponentVersion) || _imp->nearPointerOwed()) {
             return true;
         }
     }
@@ -762,80 +1334,89 @@ GeoDisplay::editStage(SceneStage& stage,
     GeoComponentEnum componentMode;
     GeoComponentSelection componentSelection;
     U64 componentVersion;
+    U64 pointerVersion;
+    MarkerContext ctx;
+    bool convertsChanged = false;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         options = _imp->options;
         componentMode = _imp->componentMode;
         componentSelection = _imp->componentSelection;
         componentVersion = _imp->componentVersion;
-    }
-
-    // Picking points shows every point as a marker, so that what can be picked is seen.
-    const bool markers = options.pointMarkers || ((componentMode == eGeoComponentPoints) && (converts.size() == 1));
-    // Each guide is rebuilt only for a change of what it is drawn from: a pick touches the
-    // selection's guides alone, which on a dense mesh leaves every point's marker as it is.
-    const GeoDisplayOptions& was = _imp->authoredOptions;
-    const bool detailsChanged = !_imp->authored || (details != _imp->authoredDetails);
-    const bool markersOwed = detailsChanged || (markers != _imp->authoredMarkers);
-    const bool normalsOwed = detailsChanged || (options.normals != was.normals) || (options.normals && (options.normalScale != was.normalScale));
-    const bool highlightOwed = detailsChanged || (options.highlightGroup != was.highlightGroup);
-    const bool labelsOwed = detailsChanged || (options.pointNumbers != was.pointNumbers) || (options.primitiveNumbers != was.primitiveNumbers);
-    const bool selectionOwed = detailsChanged || (componentVersion != _imp->authoredComponentVersion);
-    bool convertsChanged = false;
-    {
-        std::lock_guard<std::mutex> lock(_imp->mutex);
+        pointerVersion = _imp->pointerVersion;
+        ctx.pointer = _imp->pointerInside && _imp->hasView;
+        ctx.pointerX = _imp->pointerX;
+        ctx.pointerY = _imp->pointerY;
+        std::copy(_imp->view, _imp->view + 16, ctx.view);
+        ctx.width = _imp->viewWidth;
+        ctx.height = _imp->viewHeight;
         convertsChanged = (converts != _imp->converts);
     }
+
+    const ViewerMarkerOptions& markers = options.markers;
+    const ViewerMarkerSettings& displayed = markers.resolved(eViewerMarkerCategoryDisplayed);
+    const ViewerMarkerSettings& selected = markers.resolved(eViewerMarkerCategorySelected);
+    ctx.settings[0] = &displayed;
+    ctx.settings[1] = &selected;
+    // Components are numbered, and so selected, in the one detail viewed only.
+    const bool single = (converts.size() == 1);
+    if (single) {
+        if ((componentSelection.type == eGeoComponentPoints) || (componentSelection.type == eGeoComponentPrimitives)) {
+            ((componentSelection.type == eGeoComponentPoints) ? ctx.selectedPoints : ctx.selectedPrimitives) = componentSelection.elements;
+        } else if (componentSelection.type == eGeoComponentEdges) {
+            for (const GeoEdge& edge : componentSelection.edges) {
+                ctx.selectedPoints.push_back(GeoIndex(edge.p0));
+                ctx.selectedPoints.push_back(GeoIndex(edge.p1));
+            }
+        }
+        std::sort(ctx.selectedPoints.begin(), ctx.selectedPoints.end());
+        ctx.selectedPoints.erase(std::unique(ctx.selectedPoints.begin(), ctx.selectedPoints.end()), ctx.selectedPoints.end());
+        std::sort(ctx.selectedPrimitives.begin(), ctx.selectedPrimitives.end());
+    }
+    ctx.split = (!ctx.selectedPoints.empty() || !ctx.selectedPrimitives.empty()) && !(displayed == selected);
+    // Picking points shows every point as a marker, so that what can be picked is seen.
+    const bool markAllPoints = (componentMode == eGeoComponentPoints) && single;
+
+    // Each guide is rebuilt only for a change of what it is drawn from: a pick touches the
+    // selection's guides alone, which on a dense mesh leaves every point's marker as it is.
+    const bool detailsChanged = !_imp->authored || (details != _imp->authoredDetails);
+    std::array<bool, eGuideCount> guideOwed;
+    std::array<std::vector<double>, eGuideCount> guideKeys;
+    bool anyGuideOwed = false, anyGuideShown = markAllPoints;
+    for (int g = 0; g < eGuideCount; ++g) {
+        guideKeys[g] = guideKey(MarkerGuideEnum(g), ctx, markAllPoints, componentVersion, pointerVersion);
+        guideOwed[g] = detailsChanged || (guideKeys[g] != _imp->authoredGuideKeys[g]);
+        anyGuideOwed = anyGuideOwed || guideOwed[g];
+        const ViewerMarkerEnum marker = kMarkerGuides[g].marker;
+        anyGuideShown = anyGuideShown || displayed.shown[marker] || selected.shown[marker];
+    }
+    std::array<bool, eLabelCount> labelOwed;
+    std::array<std::vector<double>, eLabelCount> labelKeys;
+    bool anyLabelOwed = false;
+    for (int k = 0; k < eLabelCount; ++k) {
+        labelKeys[k] = labelKey(LabelKindEnum(k), ctx, componentVersion);
+        labelOwed[k] = detailsChanged || (labelKeys[k] != _imp->authoredLabelKeys[k]);
+        anyLabelOwed = anyLabelOwed || labelOwed[k];
+    }
+    const bool highlightOwed = detailsChanged || (options.highlightGroup != _imp->authoredOptions.highlightGroup);
+    const bool selectionOwed = detailsChanged || (componentVersion != _imp->authoredComponentVersion);
+    const bool optionsChanged = !(options == _imp->authoredOptions);
     _imp->authoredOptions = options;
-    _imp->authoredMarkers = markers;
     _imp->authoredComponentVersion = componentVersion;
-    if (!markersOwed && !normalsOwed && !highlightOwed && !labelsOwed && !selectionOwed && !convertsChanged) {
+    _imp->authoredPointerVersion = pointerVersion;
+    if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !convertsChanged && !optionsChanged) {
         return edited;
     }
 
-    int kinds = 0;
-    if (markersOwed && markers) {
-        kinds |= eGuideMarkers;
-    }
-    if (normalsOwed) {
-        kinds |= eGuideNormals;
-    }
-    if (highlightOwed) {
-        kinds |= eGuideHighlight;
-    }
-    if (detailsChanged) {
-        kinds |= eGuidePacked;
-    }
-    Guides guides;
-    LabelSet pointLabels, primitiveLabels;
-    std::vector<GeoIndex> selectedPoints;
     bool packed = false;
-    {
-        std::vector<LabelAnchor> pointAnchors, primitiveAnchors;
-        for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
-            const GeoDetail& detail = *convert->detail();
-            packed = packed || hasPackedUSD(detail);
-            if (kinds) {
-                collectGuides(detail, options, kinds, &guides);
-            }
-            if (labelsOwed) {
-                collectLabels(detail, options, &pointAnchors, &primitiveAnchors);
-            }
-        }
-        if (labelsOwed) {
-            pointLabels = bucketLabels(std::move(pointAnchors));
-            primitiveLabels = bucketLabels(std::move(primitiveAnchors));
-        }
-    }
-    if (selectionOwed && (converts.size() == 1)) {
-        collectSelectionGuides(*converts.front()->detail(), componentSelection, &selectedPoints, &guides);
+    for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
+        packed = packed || hasPackedUSD(*convert->detail());
     }
     if (detailsChanged) {
         _imp->widthsValid = false;
     }
     // The bounds only size guides: playing a frame with none draws no pass over its points.
-    const bool anyGuide = markers || options.normals || !options.highlightGroup.empty() || packed || !guides.selectedPoints.empty()
-        || !guides.selectedPrimitives.empty();
+    const bool anyGuide = anyGuideShown || !options.highlightGroup.empty() || packed || !componentSelection.empty();
     if (!_imp->widthsValid && anyGuide) {
         GeoBounds bounds;
         bool hasBounds = false;
@@ -864,7 +1445,66 @@ GeoDisplay::editStage(SceneStage& stage,
     }
     const float markerWidth = _imp->markerWidth;
     const float lineWidth = _imp->lineWidth;
+    ctx.backfaceOffset = markerWidth * 0.25;
 
+    std::array<bool, eGuideCount> guideBuilt;
+    for (int g = 0; g < eGuideCount; ++g) {
+        const ViewerMarkerEnum marker = kMarkerGuides[g].marker;
+        const bool shown = displayed.shown[marker] || selected.shown[marker] || (markAllPoints && (g == eGuidePointMarkers));
+        guideBuilt[g] = guideOwed[g] && shown;
+    }
+    MarkerGuides guides;
+    ExtraGuides extras;
+    LabelSets labels;
+    std::vector<GeoIndex> selectedPoints;
+    {
+        const bool anyBuilt = std::find(guideBuilt.begin(), guideBuilt.end(), true) != guideBuilt.end();
+        LabelAnchors anchors;
+        for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
+            const GeoDetail& detail = *convert->detail();
+            if (anyBuilt) {
+                collectMarkerGuides(detail, ctx, guideBuilt, markAllPoints, &guides);
+            }
+            if (highlightOwed || detailsChanged) {
+                collectExtraGuides(detail, options, highlightOwed, detailsChanged, &extras);
+            }
+            if (anyLabelOwed) {
+                collectLabels(detail, ctx, labelOwed, &anchors);
+            }
+        }
+        for (int k = 0; k < eLabelCount; ++k) {
+            if (labelOwed[k]) {
+                for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+                    labels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
+                }
+            }
+        }
+    }
+    if (selectionOwed && single) {
+        collectSelectionGuides(*converts.front()->detail(), componentSelection, &selectedPoints, &extras);
+    }
+
+    std::map<std::string, GeoGuideSummary>& summary = _imp->summary;
+    const auto authored = [&summary](const std::string& name,
+                                     int count,
+                                     float width) {
+        GeoGuideSummary& entry = summary[name];
+        entry.count = count;
+        entry.width = width;
+        ++entry.version;
+    };
+    const auto removed = [&summary](const SdfPrimSpecHandle& root,
+                                    const std::string& name) {
+        removeGuide(root, name.c_str());
+        summary.erase(name);
+    };
+    const auto resized = [&summary](const SdfPrimSpecHandle& root,
+                                    const std::string& name,
+                                    float width) {
+        if (setGuideWidth(root, name, width)) {
+            summary[name].width = width;
+        }
+    };
     {
         SdfChangeBlock block;
         const SdfLayerHandle layer = _imp->guideLayer;
@@ -875,62 +1515,98 @@ GeoDisplay::editStage(SceneStage& stage,
         }
         if (root) {
             setAttribute(root, "purpose", SdfValueTypeNames->Token, VtValue(TfToken("guide")), SdfVariabilityUniform);
-            if (markersOwed) {
-                if (markers) {
-                    authorGuide(layer, root, kPointMarkersName, false, guides.markers, markerWidth, GfVec3f(0.95f, 0.8f, 0.2f));
-                } else {
-                    removeGuide(root, kPointMarkersName);
+            for (int g = 0; g < eGuideCount; ++g) {
+                const MarkerGuideInfo& info = kMarkerGuides[g];
+                for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+                    const std::string name = guideName(MarkerGuideEnum(g), bucket);
+                    const ViewerMarkerSettings& settings = bucketSettings(markers, bucket);
+                    float width = 0.f;
+                    if (info.shape == eGuideShapePoints) {
+                        width = viewerMarkerPointWidth(settings, markerWidth, false) * ((g == eGuideVertexMarkers) ? 0.75f : 1.f);
+                    } else if (info.shape != eGuideShapeMesh) {
+                        width = viewerMarkerLineWidth(settings, lineWidth, false);
+                    }
+                    if (!guideOwed[g]) {
+                        if (info.shape != eGuideShapeMesh) {
+                            resized(root, name, width);
+                        }
+                        continue;
+                    }
+                    const GuideBuffer& buffer = guides[g][bucket];
+                    // The point picks look the markers up by number, so they are authored even empty.
+                    const bool keep = (g == eGuidePointMarkers) && markAllPoints && (bucket == 0);
+                    if (guideBuilt[g] && (keep || !buffer.points.empty())) {
+                        authorGuide(layer, root, name, info.shape, buffer, width, GfVec3f(info.colour[0], info.colour[1], info.colour[2]));
+                        authored(name, buffer.elementCount(info.shape), width);
+                    } else {
+                        removed(root, name);
+                    }
                 }
             }
-            if (normalsOwed) {
-                if (options.normals) {
-                    authorGuide(layer, root, kNormalsName, true, guides.normals, lineWidth, GfVec3f(0.25f, 0.6f, 1.f));
-                } else {
-                    removeGuide(root, kNormalsName);
-                }
-            }
+            const float highlightPoint = viewerMarkerPointWidth(displayed, markerWidth, true);
+            const float highlightLine = viewerMarkerLineWidth(displayed, lineWidth, true);
             if (highlightOwed) {
                 if (!options.highlightGroup.empty()) {
-                    authorGuide(layer, root, kHighlightPointsName, false, guides.highlightPoints, markerWidth * 2.f, GfVec3f(1.f, 0.4f, 0.1f));
-                    authorGuide(layer, root, kHighlightEdgesName, true, guides.highlightEdges, lineWidth * 2.f, GfVec3f(1.f, 0.4f, 0.1f));
+                    authorGuide(layer, root, kHighlightPointsName, false, extras.highlightPoints, highlightPoint, GfVec3f(1.f, 0.4f, 0.1f));
+                    authorGuide(layer, root, kHighlightEdgesName, true, extras.highlightEdges, highlightLine, GfVec3f(1.f, 0.4f, 0.1f));
+                    authored(kHighlightPointsName, int(extras.highlightPoints.size()), highlightPoint);
+                    authored(kHighlightEdgesName, int(extras.highlightEdges.size() / 2), highlightLine);
                 } else {
-                    removeGuide(root, kHighlightPointsName);
-                    removeGuide(root, kHighlightEdgesName);
+                    removed(root, kHighlightPointsName);
+                    removed(root, kHighlightEdgesName);
                 }
+            } else {
+                resized(root, kHighlightPointsName, highlightPoint);
+                resized(root, kHighlightEdgesName, highlightLine);
             }
+            const float packedLine = viewerMarkerLineWidth(displayed, lineWidth, false);
             if (detailsChanged) {
-                if (!guides.packedBounds.empty()) {
-                    authorGuide(layer, root, kPackedBoundsName, true, guides.packedBounds, lineWidth, GfVec3f(0.35f, 0.9f, 0.45f));
+                if (!extras.packedBounds.empty()) {
+                    authorGuide(layer, root, kPackedBoundsName, true, extras.packedBounds, packedLine, GfVec3f(0.35f, 0.9f, 0.45f));
+                    authored(kPackedBoundsName, int(extras.packedBounds.size() / 2), packedLine);
                 } else {
-                    removeGuide(root, kPackedBoundsName);
+                    removed(root, kPackedBoundsName);
                 }
+            } else {
+                resized(root, kPackedBoundsName, packedLine);
             }
+            const float selectedPoint = viewerMarkerPointWidth(selected, markerWidth, true);
+            const float selectedLine = viewerMarkerLineWidth(selected, lineWidth, true);
             if (selectionOwed) {
-                if (!guides.selectedPoints.empty()) {
-                    authorGuide(layer, root, kSelectedPointsName, false, guides.selectedPoints, markerWidth * 2.f, kSelectionColour);
+                if (!extras.selectedPoints.empty()) {
+                    authorGuide(layer, root, kSelectedPointsName, false, extras.selectedPoints, selectedPoint, kSelectionColour);
+                    authored(kSelectedPointsName, int(extras.selectedPoints.size()), selectedPoint);
                 } else {
-                    removeGuide(root, kSelectedPointsName);
+                    removed(root, kSelectedPointsName);
                 }
-                if (!guides.selectedPrimitives.empty()) {
-                    authorGuide(layer, root, kSelectedPrimitivesName, true, guides.selectedPrimitives, lineWidth * 2.f, kSelectionColour);
+                if (!extras.selectedPrimitives.empty()) {
+                    authorGuide(layer, root, kSelectedPrimitivesName, true, extras.selectedPrimitives, selectedLine, kSelectionColour);
+                    authored(kSelectedPrimitivesName, int(extras.selectedPrimitives.size() / 2), selectedLine);
                 } else {
-                    removeGuide(root, kSelectedPrimitivesName);
+                    removed(root, kSelectedPrimitivesName);
                 }
+            } else {
+                resized(root, kSelectedPointsName, selectedPoint);
+                resized(root, kSelectedPrimitivesName, selectedLine);
             }
         }
     }
     _imp->authored = true;
     _imp->authoredDetails = details;
+    _imp->authoredGuideKeys = guideKeys;
+    _imp->authoredLabelKeys = labelKeys;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         _imp->converts.swap(converts);
         if (selectionOwed) {
             _imp->selectedPoints.swap(selectedPoints);
         }
-        if (labelsOwed) {
-            _imp->pointLabels = std::move(pointLabels);
-            _imp->primitiveLabels = std::move(primitiveLabels);
+        for (int k = 0; k < eLabelCount; ++k) {
+            if (labelOwed[k]) {
+                _imp->labels[k] = std::move(labels[k]);
+            }
         }
+        _imp->guideSummary = summary;
     }
 
     return true;
@@ -968,23 +1644,92 @@ int
 GeoDisplay::paintLabels(QPainter& painter,
                         const double viewProjection[16],
                         int width,
-                        int height) const
+                        int height,
+                        GeoLabelPaint* paint) const
 {
     std::lock_guard<std::mutex> lock(_imp->mutex);
-    if ((_imp->pointLabels.empty() && _imp->primitiveLabels.empty()) || (width <= 0) || (height <= 0)) {
+    if (!_imp->hasView || (width != _imp->viewWidth) || (height != _imp->viewHeight) || !std::equal(viewProjection, viewProjection + 16, _imp->view)) {
+        std::copy(viewProjection, viewProjection + 16, _imp->view);
+        _imp->viewWidth = width;
+        _imp->viewHeight = height;
+        _imp->hasView = true;
+        if (usesNearPointer(_imp->options.markers, false)) {
+            ++_imp->pointerVersion;
+        }
+    }
+    if ((width <= 0) || (height <= 0)) {
         return 0;
     }
+    const ViewerMarkerOptions& markers = _imp->options.markers;
     painter.save();
     QFont font = painter.font();
-    font.setPointSizeF(std::max(6., font.pointSizeF() * 0.85));
-    painter.setFont(font);
     int budget = kMaxLabelsPerPaint;
     std::size_t scanned = 0;
-    paintAnchors(painter, _imp->primitiveLabels, viewProjection, width, height, QColor(240, 210, 90), &budget, &scanned);
-    paintAnchors(painter, _imp->pointLabels, viewProjection, width, height, QColor(120, 220, 240), &budget, &scanned);
+    const PointerFilter pointer { _imp->pointerX, _imp->pointerY };
+    for (int k = 0; k < eLabelCount; ++k) {
+        const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+        // The selected components' labels first, so a spent budget leaves them painted.
+        for (int bucket = kBucketCount - 1; bucket >= 0; --bucket) {
+            const LabelSet& set = _imp->labels[k][bucket];
+            const ViewerMarkerSettings& settings = bucketSettings(markers, bucket);
+            const bool near = (settings.visibility[marker] == eViewerMarkerVisibilityNearPointer);
+            if (set.empty() || !settings.shown[marker] || (near && !_imp->pointerInside)) {
+                continue;
+            }
+            font.setPixelSize(std::max(1, settings.labelSize));
+            painter.setFont(font);
+            const int before = budget;
+            paintAnchors(painter, set, LabelKindEnum(k), viewProjection, width, height, near ? &pointer : nullptr, &budget, &scanned, paint);
+            if (paint && (budget != before)) {
+                paint->kinds[viewerMarkerName(marker)] += before - budget;
+                paint->height = std::max(paint->height, QFontMetrics(font).height());
+            }
+        }
+    }
     painter.restore();
+    if (paint) {
+        paint->painted = kMaxLabelsPerPaint - budget;
+    }
 
     return kMaxLabelsPerPaint - budget;
+} // GeoDisplay::paintLabels
+
+bool
+GeoDisplay::setPointer(bool inside,
+                       double x,
+                       double y)
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    if ((inside == _imp->pointerInside) && (!inside || ((x == _imp->pointerX) && (y == _imp->pointerY)))) {
+        return false;
+    }
+    _imp->pointerInside = inside;
+    _imp->pointerX = x;
+    _imp->pointerY = y;
+    if (usesNearPointer(_imp->options.markers, false)) {
+        ++_imp->pointerVersion;
+    }
+
+    return usesNearPointer(_imp->options.markers, true);
+}
+
+bool
+GeoDisplay::nearPointerEditOwed() const
+{
+    if (!_imp->staged) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->nearPointerOwed();
+}
+
+std::map<std::string, GeoGuideSummary>
+GeoDisplay::getGuideSummary() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->guideSummary;
 }
 
 bool
@@ -1018,12 +1763,9 @@ GeoDisplay::setComponentState(GeoComponentEnum mode,
                               const GeoComponentSelection& selection)
 {
     std::lock_guard<std::mutex> lock(_imp->mutex);
-    const bool markersChange = ((mode == eGeoComponentPoints) != (_imp->componentMode == eGeoComponentPoints)) && !_imp->options.pointMarkers;
-    // Only picked points and packed primitives have guides; the renderer highlights the rest.
-    const auto guided = [](const GeoComponentSelection& s) {
-        return ((s.type == eGeoComponentPoints) || (s.type == eGeoComponentPrimitives)) && !s.elements.empty();
-    };
-    const bool selectionChange = (guided(selection) || guided(_imp->componentSelection)) && !(selection == _imp->componentSelection);
+    // Picking points marks every point; any pick may move components between categories.
+    const bool markersChange = ((mode == eGeoComponentPoints) != (_imp->componentMode == eGeoComponentPoints));
+    const bool selectionChange = !(selection == _imp->componentSelection);
     _imp->componentMode = mode;
     _imp->componentSelection = selection;
     if (!markersChange && !selectionChange) {
@@ -1065,7 +1807,7 @@ GeoDisplay::mapComponentHits(const std::vector<GeoViewerLayer::ComponentHit>& hi
         return;
     }
     const SdfPath root = SdfPath::AbsoluteRootPath().AppendChild(TfToken(kRootName));
-    const std::string markersPath = root.AppendChild(TfToken(kPointMarkersName)).GetString();
+    const std::string markersPath = root.AppendChild(TfToken(kMarkerGuides[eGuidePointMarkers].name)).GetString();
     const std::string selectedPath = root.AppendChild(TfToken(kSelectedPointsName)).GetString();
     const GeoIndex pointCount = convert->detail()->pointCount();
     for (const GeoViewerLayer::ComponentHit& hit : hits) {

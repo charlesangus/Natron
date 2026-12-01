@@ -67,12 +67,12 @@ Acceptance sketch:
 
 ## Phase 429.1: Engine core
 
-- [ ] M429.P1.T1 — Triangulate a `GeoDetail` into a paint mesh index
+- [x] M429.P1.T1 — Triangulate a `GeoDetail` into a paint mesh index
   - files: `Engine/Nodes/Geometry/GeoPaintMesh.{h,cpp}` (new), `Tests/Scene/GeoPaintMesh_Test.cpp` (new)
   - approach: `struct GeoPaintMesh { SceneRaster::TriangulatedMesh mesh; std::vector<GeoIndex> trianglePrimitive; std::vector<std::array<GeoIndex,3>> cornerPoints; std::vector<std::array<GeoIndex,3>> cornerVertices; std::shared_ptr<PaintMeshIndex> index; std::shared_ptr<const GeoPointTree> points; GeoConnectivity pieces; std::vector<std::vector<GeoIndex>> pointNeighbours; }`. Build it with `buildGeoPaintMesh(const GeoDetail&, const std::function<bool()>& aborted, GeoPaintMesh*, std::string* error)`. `worldPoints` are the live points in dense point order, so triangle corners are point numbers. Polygons are fan-triangulated as `GeoUsdConvert` triangulates. `faceIndices` hold primitive numbers. `st` comes from `uv` of any class (vertex, then point), using the first two components. `pointNeighbours` come from polygon edges, and `pieces` from `geoPointConnectivity`. Polylines and packed primitives give no triangles. Build the index with `PaintMeshIndex::build(targets={mesh}, occluders={}, 0, error)`. This is pxr-typed, so it lives in `Engine/Nodes/Geometry`, not `Engine/Geo`. If M427 - Native Geometry Texture Painting has landed a `GeoDetail` adapter under SceneRaster by then, build `mesh` with it instead and keep the extra fields here.
   - verify: gtests. On a 2x2-quad grid, a ray down the middle hits primitive 0 with barycentrics summing to 1, `cornerPoints` name the right points, and `uv` is read at the hit. A grid plus a separate box gives two pieces. A point-only detail gives an empty mesh and a valid point tree. An abort mid-build returns false.
   - size: M
-- [ ] M429.P1.T2 — Stroke records and their `.ngeo` encoding
+- [x] M429.P1.T2 — Stroke records and their `.ngeo` encoding
   - files: `Engine/Nodes/Geometry/GeoAttribPaintStroke.{h,cpp}` (new), `Tests/Scene/GeoAttribPaintStroke_Test.cpp` (new)
   - approach:
     - Enums: `GeoPaintOperationEnum` (PaintFG, Smooth, Erase, SampleFG, PaintBG, SampleBG), `GeoPaintModeEnum`, `GeoPaintShapeEnum`, `GeoPaintRecacheEnum`, `GeoPaintAttribTypeEnum` (Color, Float, Integer).
@@ -81,7 +81,7 @@ Acceptance sketch:
     - Encoding: `encodeStrokes(const std::vector<GeoPaintStroke>&) -> std::string` writes one polyline primitive per stroke. Stroke fields become primitive attributes, and string fields go in string attributes. Each sample is a point, with `P` the hit position and other fields as point attributes. The result is `geoFileEncode`d and base64'd (`QByteArray::toBase64`). `decodeStrokes` reverses it, and `strokesHash` hashes the encoded bytes. Empty encodes to "".
   - verify: gtests. A round trip of three strokes (one mirrored, one without hits, one integer) is bit-exact. Corrupt text gives false with an error. The hash changes when one sample changes.
   - size: M
-- [ ] M429.P1.T3 — Brush stencil for every shape and restriction
+- [x] M429.P1.T3 — Brush stencil for every shape and restriction
   - files: `Engine/Nodes/Geometry/GeoAttribPaintBrush.{h,cpp}` (new), `Tests/Scene/GeoAttribPaintBrush_Test.cpp` (new)
   - approach:
     - Function: `void geoPaintStencil(const GeoDetail&, const GeoPaintMesh&, const GeoPaintStroke&, const GeoPaintSample&, const GeoElementMask& paintable, bool mirrored, std::vector<float>* weights)`, which takes the max into `weights` per point.
@@ -97,7 +97,7 @@ Acceptance sketch:
     - Point-cloud fallback (see Edge cases): `geoPaintHitFallback(detail, mesh, camera, u, v, spraySize, &sample)`.
   - verify: gtests on a 10x10 grid. Each shape touches the expected point set. Soft edge 0 gives a hard 0/1 edge, and 1 falls off smoothly. Pressure 0.5 with Radius Pressure 1 halves the radius. Two disjoint grids with Connected Only paint one. A folded grid with Front Face Only and Visible Only excludes the back. A mirrored stencil on a symmetric grid matches the reflected point set. The group mask excludes points.
   - size: L
-- [ ] M429.P1.T4 — Paint layers and the paint, smooth and erase operations
+- [x] M429.P1.T4 — Paint layers and the paint, smooth and erase operations
   - files: `Engine/Nodes/Geometry/GeoAttribPaintOps.{h,cpp}` (new), `Tests/Scene/GeoAttribPaintOps_Test.cpp` (new)
   - approach:
     - `GeoPaintLayer`: per point, a value (1 or 3 floats, or an int) and a mask. `composite(input, layer, p) = lerp(input, value, mask)`.
@@ -109,7 +109,7 @@ Acceptance sketch:
     - The cache detail is a `GeoDetail` with N points and, per attribute, `<name>` and `__mask_<name>` point attributes, encoded like the strokes.
   - verify: gtests with hand-computed values for each mode on float and color. Erase at w=1 restores the input exactly. Smooth flattens a spike. Integer Add at w=0.4 is a no-op and at 0.6 adds. When the input value changes after Over at w=0.5, the output follows `lerp(newInput, v, m)`. A cache round trip is exact.
   - size: M
-- [ ] M429.P1.T5 — Recache: place recorded samples on the current input
+- [x] M429.P1.T5 — Recache: place recorded samples on the current input
   - files: `Engine/Nodes/Geometry/GeoAttribPaintStroke.{h,cpp}`, `Tests/Scene/GeoAttribPaintStroke_Test.cpp`
   - approach: `bool geoPaintPlaceSample(const GeoDetail&, const GeoPaintMesh&, GeoPaintRecacheEnum, const GeoPaintSample& recorded, GeoPaintSample* placed)`.
     - Original Values: keeps the recorded hit.

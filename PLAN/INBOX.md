@@ -20,12 +20,14 @@ On `feature/f21-geometry-operators` (from M420 - Spline Curve Primitive), when `
 
 ### 2026-11-30T23:59:00Z — change-request — Cheaper motion blur for Utility raster mode
 - refs: M514
-- from: bosley-executor (M514 - Utility Raster Mode UAT, user 2026-11-30: approved as-is, motion blur as a follow-up)
+- from: bosley-executor (M514 - Utility Raster Mode UAT, user 2026-11-30: approved as-is, motion blur as a follow-up; approach chosen by the user 2026-11-30)
 
-New milestone, E19: "Utility Raster Motion Blur". Utility raster mode's motion blur renders one full pass per time sample, so cost is linear in samples: fine at 1, slow at the 32 fast-moving objects need. Investigate and implement what real-time engines do. Options:
-- a per-pixel motion-vector pass with a velocity reconstruction filter, the tile-max and neighbour-max approach;
-- a hybrid: a few true time samples (2–4), each blurred by the reconstruction filter over its sub-interval;
-- per-object adaptive sample counts by screen-space velocity, so static and slow objects take one sample;
-- emitting a motion-vector AOV for downstream use.
+New milestone, E19: "Utility Raster Motion Blur". Utility raster mode's motion blur renders one full pass per time sample, so cost is linear in samples. It is fine at 1 sample and slow at the 32 that fast-moving objects need. The blur must be done in the shader so overlapping edges are correct, not as a post effect.
 
-Measure quality against 32-sample ground truth, and cost, before choosing. Depends on M514.
+- **Lead option (user): stochastic rasterization.** Draw each moving triangle once as its swept hull over the shutter. Give each pixel sub-sample its own time, using sample-rate shading at 8× or 16× MSAA, so 32 samples take 2–4 passes over moving prims only. The fragment shader tests coverage and computes depth and attributes at that sample's time, so the depth test resolves overlaps per sample. Static prims draw once as usual. Add per-object sample counts by screen-space velocity.
+  - References: Akenine-Möller et al. 2007, "Stochastic Rasterization using Time-Continuous Triangles"; McGuire et al. 2010, "Real-Time Stochastic Rasterization on Conventional GPU Architectures".
+- **Worth exploring (user): analytic time coverage.** Compute the exact time interval each triangle covers each pixel, keep the intervals in per-pixel lists in the style of order-independent transparency, and resolve visibility by depth over time. This could be exact and free of noise, but per-pixel memory is unbounded and the resolve is complex.
+  - Reference: Gribel et al. 2011, "Analytical Motion Blur Rasterization with Compression".
+- Out of scope: post-process velocity blur, which cannot get overlaps right. Ray-traced time belongs to the GPU path tracer, not this mode.
+
+Measure quality against 32-sample ground truth, and cost, before committing to an approach. Depends on M514.

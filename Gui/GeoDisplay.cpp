@@ -63,9 +63,11 @@ const char* const kHighlightEdgesName = "HighlightEdges";
 const char* const kPackedBoundsName = "PackedBounds";
 const char* const kSelectedPointsName = "SelectedPoints";
 const char* const kSelectedPrimitivesName = "SelectedPrimitives";
+const char* const kFalloffPointsName = "FalloffPoints";
 // The prim of a marker guide holding the selected components' share, when their settings differ.
 const char* const kSelectedSuffix = "Selected";
 const GfVec3f kSelectionColour(1.f, 0.8f, 0.1f);
+const GfVec3f kNoFalloffColour(0.1f, 0.25f, 1.f);
 
 // The layer's content changes in place, so one hash stands for it whatever it holds.
 const U64 kGuideLayerHash = 0x4e47656f44697370ULL;
@@ -1179,6 +1181,50 @@ setAttribute(const SdfPrimSpecHandle& prim,
     }
 }
 
+// Points with a colour each.
+void
+authorColouredPoints(const SdfLayerHandle& layer,
+                     const SdfPrimSpecHandle& root,
+                     const char* name,
+                     const VtVec3fArray& points,
+                     const VtVec3fArray& colours,
+                     float width)
+{
+    const SdfPrimSpecHandle prim = ensurePrim(layer, root, name, "Points");
+    if (!prim) {
+        return;
+    }
+    setAttribute(prim, "purpose", SdfValueTypeNames->Token, VtValue(TfToken("guide")), SdfVariabilityUniform);
+    setAttribute(prim, "points", SdfValueTypeNames->Point3fArray, VtValue(points));
+    setAttribute(prim, "widths", SdfValueTypeNames->FloatArray, VtValue(VtFloatArray(1, width)), SdfVariabilityVarying, true);
+    const char* colourName = "primvars:displayColor";
+    if (!layer->GetAttributeAtPath(prim->GetPath().AppendProperty(TfToken(colourName)))) {
+        const SdfAttributeSpecHandle attribute = SdfAttributeSpec::New(prim, colourName, SdfValueTypeNames->Color3fArray);
+        if (attribute) {
+            attribute->SetInfo(TfToken("interpolation"), VtValue(TfToken("vertex")));
+        }
+    }
+    setAttribute(prim, colourName, SdfValueTypeNames->Color3fArray, VtValue(colours));
+}
+
+// The falloff guide's points and colours, for the points of @p weights in @p detail.
+void
+collectFalloffGuide(const GeoDetail& detail,
+                    const std::vector<std::pair<GeoIndex, float>>& weights,
+                    VtVec3fArray* points,
+                    VtVec3fArray* colours)
+{
+    for (const auto& [point, weight] : weights) {
+        const GeoOffset o = ((point >= 0) && (point < detail.pointCount())) ? detail.pointMap().offsetFromIndex(point) : GeoOffset(-1);
+        if (o < 0) {
+            continue;
+        }
+        const float w = std::clamp(weight, 0.f, 1.f);
+        points->push_back(toVec(detail.pointPosition(o)));
+        colours->push_back(kNoFalloffColour * (1.f - w) + kSelectionColour * w);
+    }
+}
+
 void
 removeGuide(const SdfPrimSpecHandle& root,
             const char* name)
@@ -1594,6 +1640,8 @@ struct GeoDisplay::Implementation {
     GeoComponentEnum componentMode = eGeoComponentObjects;
     GeoComponentSelection componentSelection;
     U64 componentVersion = 0;
+    std::vector<std::pair<GeoIndex, float>> falloff;
+    U64 falloffVersion = 0;
     // The points the selected point guide was last authored with, in its order.
     std::vector<GeoIndex> selectedPoints;
     // The pointer over the view, and the view the last paint drew, in logical pixels.
@@ -1623,6 +1671,7 @@ struct GeoDisplay::Implementation {
     std::vector<const GeoDetail*> authoredDetails;
     GeoDisplayOptions authoredOptions;
     U64 authoredComponentVersion = 0;
+    U64 authoredFalloffVersion = 0;
     std::array<std::vector<double>, eGuideCount> authoredGuideKeys;
     std::array<std::vector<double>, eLabelCount> authoredLabelKeys;
     // Per detail of authoredDetails, what its guides near the pointer are found through.
@@ -1740,7 +1789,8 @@ GeoDisplay::hasPendingEdits() const
     }
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
-        if (!(_imp->options == _imp->authoredOptions) || (_imp->componentVersion != _imp->authoredComponentVersion) || _imp->nearPointerOwed()) {
+        if (!(_imp->options == _imp->authoredOptions) || (_imp->componentVersion != _imp->authoredComponentVersion)
+            || (_imp->falloffVersion != _imp->authoredFalloffVersion) || _imp->nearPointerOwed()) {
             return true;
         }
     }
@@ -1805,6 +1855,8 @@ GeoDisplay::editStage(SceneStage& stage,
     GeoComponentEnum componentMode;
     GeoComponentSelection componentSelection;
     U64 componentVersion;
+    std::vector<std::pair<GeoIndex, float>> falloff;
+    U64 falloffVersion;
     U64 pointerVersion;
     MarkerContext ctx;
     bool convertsChanged = false;
@@ -1814,6 +1866,8 @@ GeoDisplay::editStage(SceneStage& stage,
         componentMode = _imp->componentMode;
         componentSelection = _imp->componentSelection;
         componentVersion = _imp->componentVersion;
+        falloff = _imp->falloff;
+        falloffVersion = _imp->falloffVersion;
         pointerVersion = _imp->pointerVersion;
         ctx.pointer = _imp->pointerInside && _imp->hasView;
         ctx.pointerX = _imp->pointerX;
@@ -1880,11 +1934,13 @@ GeoDisplay::editStage(SceneStage& stage,
     }
     const bool highlightOwed = detailsChanged || (options.highlightGroup != _imp->authoredOptions.highlightGroup);
     const bool selectionOwed = detailsChanged || (componentVersion != _imp->authoredComponentVersion);
+    const bool falloffOwed = (detailsChanged && !falloff.empty()) || (falloffVersion != _imp->authoredFalloffVersion);
     const bool optionsChanged = !(options == _imp->authoredOptions);
     _imp->authoredOptions = options;
     _imp->authoredComponentVersion = componentVersion;
+    _imp->authoredFalloffVersion = falloffVersion;
     _imp->authoredPointerVersion = pointerVersion;
-    if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !convertsChanged && !optionsChanged) {
+    if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !convertsChanged && !optionsChanged) {
         return edited;
     }
 
@@ -1892,12 +1948,16 @@ GeoDisplay::editStage(SceneStage& stage,
     for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
         packed = packed || hasPackedUSD(*convert->detail());
     }
+    VtVec3fArray falloffPoints, falloffColours;
+    if (falloffOwed && (converts.size() == 1)) {
+        collectFalloffGuide(*converts.front()->detail(), falloff, &falloffPoints, &falloffColours);
+    }
     if (detailsChanged) {
         _imp->widthsValid = false;
         _imp->guideAnchors.clear();
     }
     // The bounds only size guides: playing a frame with none draws no pass over its points.
-    const bool anyGuide = anyGuideShown || !options.highlightGroup.empty() || packed || !componentSelection.empty();
+    const bool anyGuide = anyGuideShown || !options.highlightGroup.empty() || packed || !componentSelection.empty() || !falloffPoints.empty();
     if (!_imp->widthsValid && anyGuide) {
         GeoBounds bounds;
         bool hasBounds = false;
@@ -2078,6 +2138,13 @@ GeoDisplay::editStage(SceneStage& stage,
             } else {
                 resized(root, kSelectedPointsName, selectedPoint);
                 resized(root, kSelectedPrimitivesName, selectedLine);
+            }
+            if (falloffOwed) {
+                if (!falloffPoints.empty()) {
+                    authorColouredPoints(layer, root, kFalloffPointsName, falloffPoints, falloffColours, markerWidth * 2.5f);
+                } else {
+                    removeGuide(root, kFalloffPointsName);
+                }
             }
         }
     }
@@ -2262,6 +2329,19 @@ GeoDisplay::setComponentState(GeoComponentEnum mode,
         return false;
     }
     ++_imp->componentVersion;
+
+    return true;
+}
+
+bool
+GeoDisplay::setFalloff(std::vector<std::pair<GeoIndex, float>> weights)
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    if (weights == _imp->falloff) {
+        return false;
+    }
+    _imp->falloff = std::move(weights);
+    ++_imp->falloffVersion;
 
     return true;
 }

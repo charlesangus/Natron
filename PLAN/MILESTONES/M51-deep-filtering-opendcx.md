@@ -57,13 +57,13 @@ and efficient deep-data transformations.
     correct depth ordering and no sample loss at boundaries. Verify subpixel
     accuracy via a test with fractional transforms.
   - size: L
-- [ ] M51.P2.T2 — Register DeepTransform as a native node
+- [x] M51.P2.T2 — Register DeepTransform as a native node
   - files: `Engine/Nodes/Deep/DeepTransform.reg.inc`, `Tests/Native/NativePluginList_Test.cpp`
   - approach: as M51.P1.T3 — a `.reg.inc` beside the node and a native plugin list test entry.
   - verify: Menu presence, load/render verification as above.
   - size: M
 
-- [ ] M51.P2.T3 — Remove OpenDCX and share the deep contribution merge
+- [x] M51.P2.T3 — Remove OpenDCX and share the deep contribution merge
   - files: `libs/OpenDCX/` (delete), `libs/CMakeLists.txt`, `Engine/CMakeLists.txt`, `Tests/OpenDCX_Test.cpp` (delete), `Tests/CMakeLists.txt`, `Engine/Nodes/Deep/DeepBlur.cpp`, `Engine/Nodes/Deep/DeepTransform.cpp`, a shared helper (e.g. `Engine/DeepPixelOps.{h,cpp}`)
   - approach: drop the vendored OpenDCX library, its CMake wiring, its link from NatronEngine and its test (user, 2026-12-01: both nodes are native, so it is dead weight). Move the contribution-based sample merge (cut volumes, sum matching depth ranges, drop zero contributions, rebuild front to back) that DeepBlur and DeepTransform each carry into one shared helper and call it from both.
   - verify: no OpenDCX references remain (`git grep -i opendcx` outside docs/decisions is empty); DeepBlur_Test and DeepTransform_Test pass unchanged.
@@ -108,3 +108,4 @@ filtering/transformation. Example projects demonstrating both exist. No OpenDCX 
 - 2026-12-01 — DeepBlur reuses DeepC (user): one node covering every DeepCBlur and DeepCBlur2 control (DeepC `2ac3550d26`, `src/DeepCBlur*.cpp`, `src/DeepSampleOptimizer.h`), plus Channels, Filter and Edge Handling. Samples are blurred as contributions (value × transmittance in front), so the result flattens exactly to a flat blur of the flattened input; DeepC's tolerance merging and Max Samples are kept (Max Samples folds, not truncates). Alpha Correction defaults **on** (coverage-correct), unlike DeepC's off.
 - 2026-12-01 — DeepTransform is native (M51.P2.T1): `Dcx::DeepTransform` needs subpixel masks our deep format can't store and merges by depth/colour thresholds, so flattening would not commute with the transform. It supersamples each output pixel into the input (Impulse/Box/Bilinear only — negative-lobe filters would give negative deep contributions) and merges with DeepBlur's contribution rule; whole-pixel moves copy samples verbatim. Controls match the 2D Transform node.
 - 2026-12-01 — OpenDCX removed (user): with DeepBlur and DeepTransform both native, the vendored library is unused, so M51.P2.T3 deletes it and the milestone is renamed from "Deep Filtering OpenDCX" to "Native Deep Filtering". Supersedes the 2026-09-18 "OpenDCX chosen" decision.
+- 2026-12-01 — The shared contribution merge lives in `Engine/Nodes/Deep/DeepContribution.{h,cpp}` (`DeepContribution::mergeCoincident`); DeepBlur keeps its tolerance grouping and Max Samples folding on top.

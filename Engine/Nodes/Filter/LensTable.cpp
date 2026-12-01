@@ -767,12 +767,14 @@ namespace LensTrace {
             // where the nearer of the two crosses them, so its value is set for the edges from inside
             // neighbours to reach the traced crossing there. Holding the crossing's hit itself would
             // pull the outermost ring of the spot in wherever the edge cuts a cell rather than passing
-            // through a vertex.
+            // through a vertex. Only the inside neighbour's ray is aimed, so a vertex whose own ray
+            // cannot be traced, as past a heavy vignetting cut, is set all the same: left missing, its
+            // cells would drop out whole and the spot's edge would step along the mesh.
             std::vector<float> rimmed(*mesh);
             for (int v = half * meshN; v < nV; ++v) {
                 const int i = v % meshN, j = v / meshN;
                 const double vx = -1. + i * meshStep, vy = -1. + j * meshStep;
-                if (insideStop(rim, vx, vy) || std::isnan(front[2 * v])) {
+                if (std::isnan(tgt[2 * v]) || insideStop(rim, vx, vy)) {
                     continue;
                 }
                 const int nb[4] = { i > 0 ? v - 1 : -1, i + 1 < meshN ? v + 1 : -1, j > 0 ? v - meshN : -1, j + 1 < meshN ? v + meshN : -1 };
@@ -820,6 +822,83 @@ namespace LensTrace {
             }
             mirror(&rimmed, nullptr);
             mesh->swap(rimmed);
+        }
+
+        // Continues a spot mesh past its own cut, one ring of vertices at a time, each the mean of its
+        // neighbours' linear extrapolations. Its light is cut away here, but lookup() blends the entry
+        // with neighbours whose cut lies further out; were these vertices missing, the blend would
+        // take the neighbour's vertex alone and fold the spot along a staircase of cells. Only
+        // vertices within two of one inside an outline in lit are set, so the far stop stays missing
+        // and the kernel's window doesn't grow with it.
+        void
+        extendMesh(std::vector<float>* mesh,
+                   int meshN,
+                   const RimOutline& own,
+                   const std::vector<const RimOutline*>& lit)
+        {
+            const double meshStep = 2. / (meshN - 1);
+            const double reach = 1. + std::sqrt(2.) * meshStep;
+            const int nV = meshN * meshN;
+            std::vector<unsigned char> open(nV, 0);
+            bool any = false;
+            for (int v = 0; v < nV; ++v) {
+                const double x = -1. + (v % meshN) * meshStep, y = -1. + (v / meshN) * meshStep;
+                if (!std::isnan((*mesh)[2 * v]) || (std::hypot(x, y) > reach) || insideStop(own, x, y)) {
+                    continue;
+                }
+                const int i = v % meshN, j = v / meshN;
+                for (int dj = -2; dj <= 2 && !open[v]; ++dj) {
+                    for (int di = -2; di <= 2 && !open[v]; ++di) {
+                        const int a = i + di, b = j + dj;
+                        if ((a < 0) || (a >= meshN) || (b < 0) || (b >= meshN)) {
+                            continue;
+                        }
+                        const double ax = -1. + a * meshStep, ay = -1. + b * meshStep;
+                        for (const RimOutline* r : lit) {
+                            if (insideStop(*r, ax, ay)) {
+                                open[v] = 1;
+                                any = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!any) {
+                return;
+            }
+            const int dir[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+            std::vector<float> grown(*mesh);
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (int v = 0; v < nV; ++v) {
+                    if (!open[v]) {
+                        continue;
+                    }
+                    const int i = v % meshN, j = v / meshN;
+                    double sum[2] = { 0., 0. };
+                    int n = 0;
+                    for (const auto& d : dir) {
+                        const int i1 = i + d[0], j1 = j + d[1], i2 = i + 2 * d[0], j2 = j + 2 * d[1];
+                        if ((i1 < 0) || (i1 >= meshN) || (j1 < 0) || (j1 >= meshN) || std::isnan((*mesh)[2 * (j1 * meshN + i1)])) {
+                            continue;
+                        }
+                        const float* near = &(*mesh)[2 * (j1 * meshN + i1)];
+                        const bool far = (i2 >= 0) && (i2 < meshN) && (j2 >= 0) && (j2 < meshN) && !std::isnan((*mesh)[2 * (j2 * meshN + i2)]);
+                        for (int c = 0; c < 2; ++c) {
+                            sum[c] += far ? 2. * near[c] - (*mesh)[2 * (j2 * meshN + i2) + c] : near[c];
+                        }
+                        ++n;
+                    }
+                    if (n > 0) {
+                        grown[2 * v] = (float)(sum[0] / n);
+                        grown[2 * v + 1] = (float)(sum[1] / n);
+                        open[v] = 0;
+                        grew = true;
+                    }
+                }
+                *mesh = grown;
+            }
         }
 
         // Area IoU, on a 64 x 64 grid over both, of where the stop inside the rim outline lands through
@@ -1791,6 +1870,42 @@ namespace LensTrace {
                     } else if (lastGood >= 0) {
                         k = tab->at(c, (int)iu, lastGood);
                     }
+                }
+            }
+        }
+        {
+            std::vector<std::vector<float>> extended(tab->_k.size());
+            std::atomic<size_t> nextEntry(0);
+            const auto extend = [&]() {
+                for (size_t e = nextEntry++; e < tab->_k.size(); e = nextEntry++) {
+                    const TracedKernel& k = tab->_k[e];
+                    if (k.mesh.empty()) {
+                        continue;
+                    }
+                    const size_t c = e / (nU * nR), iu = (e / nR) % nU, ir = e % nR;
+                    std::vector<const RimOutline*> lit;
+                    for (size_t ju = (iu > 0 ? iu - 1 : 0); ju <= std::min(nU - 1, iu + 1); ++ju) {
+                        for (size_t jr = (ir > 0 ? ir - 1 : 0); jr <= std::min(nR - 1, ir + 1); ++jr) {
+                            const TracedKernel& n = tab->at((int)c, (int)ju, (int)jr);
+                            if (!n.mesh.empty()) {
+                                lit.push_back(&n.rim);
+                            }
+                        }
+                    }
+                    extended[e] = k.mesh;
+                    extendMesh(&extended[e], meshN, k.rim, lit);
+                }
+            };
+            std::vector<std::thread> extendPool;
+            for (int t = 0; t < nT; ++t) {
+                extendPool.emplace_back(extend);
+            }
+            for (std::thread& t : extendPool) {
+                t.join();
+            }
+            for (size_t e = 0; e < tab->_k.size(); ++e) {
+                if (!tab->_k[e].mesh.empty()) {
+                    tab->_k[e].mesh.swap(extended[e]);
                 }
             }
         }

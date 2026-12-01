@@ -23,12 +23,12 @@ Four tests depend on timing or on stray background work, and fail on loaded CI r
 
 ## Phase 697.1: Fix
 
-- [ ] M697.P1.T1 — Make the raster batching join deterministic
+- [x] M697.P1.T1 — Make the raster batching join deterministic
   - files: `Tests/Scene/NatronUtilityRaster_Test.cpp` (~2040–2090); the batch executor in the Utility raster code (find it from `batchesJoined`)
   - approach: hold the batch open with a test hook until the waiting passes are queued, then release it. Assert on the join, never on timing.
   - verify: `ctest -R NatronUtilityRaster --repeat until-fail:20 -j8` passes under CPU load
   - size: M
-- [ ] M697.P1.T2 — Find and remove the stray settings-summary evaluation
+- [x] M697.P1.T2 — Find and remove the stray settings-summary evaluation
   - files: `Tests/Scene/USDRender_Test.cpp` (~1000–1040), `Engine/Nodes/Scene/USDRender*.cpp` (the settings-summary counters)
   - approach:
     - Find which call produces the extra evaluation and read: a scene-worker job, a background hash refresh, or a previous test's late work.
@@ -36,12 +36,12 @@ Four tests depend on timing or on stray background work, and fail on loaded CI r
     - Otherwise wait for the node to be idle before taking the baseline.
   - verify: `ctest -R USDRenderNodeTest --repeat until-fail:20 -j8` passes under load
   - size: M
-- [ ] M697.P1.T3 — Make NatronUtilityCancelLatency measure cancel latency, not load
+- [x] M697.P1.T3 — Make NatronUtilityCancelLatency measure cancel latency, not load
   - files: the NatronUtilityCancelLatency test (find it with grep), and the cancel check it measures
   - approach: measure from the cancel to the renderer's next cancel check or exit, using timestamps the renderer records, instead of wall time that includes scheduling delay. Keep a bound that still catches a renderer that stops checking.
   - verify: passes 20 of 20 under load, and still fails when a cancel check is disabled by hand
   - size: M
-- [ ] M697.P1.T4 — Close GenericSchedulerThread's start window
+- [x] M697.P1.T4 — Close GenericSchedulerThread's start window
   - files: `Engine/GenericSchedulerThread.cpp` (`run()`), the SchedulerAbortLatency test
   - approach: mark the thread active under `enqueuedTasksMutex` in the same critical section that takes the task, so a stop either sees it working or finds the queue empty. Add a test that drives a stop into that window with a test hook.
   - verify: `ctest -R SchedulerAbortLatency --repeat until-fail:50 -j8` passes under load, and the new test passes
@@ -59,3 +59,4 @@ Four tests depend on timing or on stray background work, and fail on loaded CI r
   - `quitThread` swaps the queue and reads the state in one locked section.
   - Added a learned-pass-time check, a stop latency of -1 when nothing was measured, one settle deadline, and the `ForTesting` rename.
   - **Declined:** the fixer's change to `RenderEngine::abortRenderingInternal` for non-viewers. It dropped renders queued behind a failed or aborted render on the same writer, which is a product behaviour change outside this milestone. The narrower race there (abort reads Idle while the thread takes a queued task) is filed in the inbox.
+- 2026-12-01 (PM) — Merged as #455 (4384b5a1b9) after two consecutive green PR CI runs (46724849103 attempts 1 and 2). Round-1 gate: debug ctest green, SchedulerAbortLatencyStopWindow 50/50 in parallel.

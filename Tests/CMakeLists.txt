@@ -75,6 +75,7 @@ set(Tests_SOURCES
     GeoBVH_Test.cpp
     GeoBezier_Test.cpp
     GeoBench_Test.cpp
+    GeoClean_Test.cpp
     GeoBoolean_Test.cpp
     GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
@@ -84,6 +85,7 @@ set(Tests_SOURCES
     GeoDictOps_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
+    GeoDivide_Test.cpp
     GeoFileFormat_Test.cpp
     GeoFileCache_Test.cpp
     GeoFile_Test.cpp
@@ -106,10 +108,14 @@ set(Tests_SOURCES
     GeoPython_Test.cpp
     GeoRay_Test.cpp
     GeoRender_Test.cpp
+    GeoResample_Test.cpp
     GeoScatter_Test.cpp
+    GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoSweep_Test.cpp
     GeoTransform_Test.cpp
+    GeoTriangulate_Test.cpp
     GeoUVProject_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp

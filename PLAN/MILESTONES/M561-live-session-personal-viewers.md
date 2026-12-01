@@ -78,7 +78,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
   - verify: compiled at P1.T5; P1.T4's `LeavingDeletesTheViewerOnEveryPeer` (alice joins then leaves: `Viewer_alice` gone on host and the remaining peer; Viewer1 untouched) and `ADroppedPeerLosesItsViewer`.
   - size: M
 
-- [ ] M561.P1.T5 — Phase 561.1 build and test checkpoint
+- [x] M561.P1.T5 — Phase 561.1 build and test checkpoint
   - files: none
   - approach: remote build with `--ctest-regex` covering `LiveSessionPersonalViewer` and the LiveSession suites.
   - verify: green, including `LiveSessionPersonalViewer_Test` and the existing LiveSession suites.

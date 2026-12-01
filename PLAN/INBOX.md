@@ -17,3 +17,15 @@ New milestone, E9 - USD And 3D: "Kernel Dict Attributes". Give the kernel langua
 - from: bosley-executor-2 (found while merging F21 - Geometry Operators into M362 - Geometry Operators II)
 
 On `feature/f21-geometry-operators` (from M420 - Spline Curve Primitive), when `Engine/Nodes/Geometry/GeoUsdConvert.cpp` unpacks packed geometry for export, Bezier primitives inside the packed detail are dropped with the "Packed USD primitives ... dropped" warning, which names the wrong primitive type. Bezier curves inside packed geometry should export as bezier `BasisCurves` like top-level ones (or convert with an accurate message). Small fix; best landed before F21 ships, e.g. as a task in a remaining F21 member such as M413 - Geometry Modeling Ops, or a small new member.
+
+### 2026-11-30T23:59:00Z — change-request — Cheaper motion blur for Utility raster mode
+- refs: M514
+- from: bosley-executor (M514 - Utility Raster Mode UAT, user 2026-11-30: approved as-is, motion blur as a follow-up)
+
+New milestone, E19: "Utility Raster Motion Blur". Utility raster mode's motion blur renders one full pass per time sample, so cost is linear in samples: fine at 1, slow at the 32 fast-moving objects need. Investigate and implement what real-time engines do. Options:
+- a per-pixel motion-vector pass with a velocity reconstruction filter, the tile-max and neighbour-max approach;
+- a hybrid: a few true time samples (2–4), each blurred by the reconstruction filter over its sub-interval;
+- per-object adaptive sample counts by screen-space velocity, so static and slow objects take one sample;
+- emitting a motion-vector AOV for downstream use.
+
+Measure quality against 32-sample ground truth, and cost, before choosing. Depends on M514.

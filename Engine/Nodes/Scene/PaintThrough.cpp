@@ -29,11 +29,14 @@
 #include <cmath>
 #include <vector>
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
+#include "Engine/Project.h"
 #include "Engine/RectD.h"
 
 NATRON_NAMESPACE_ENTER
@@ -288,6 +291,68 @@ invertAffine(const Matrix3& matrix,
     *inverse = inv;
 
     return true;
+}
+
+namespace {
+    RectD
+    projectFormatRegion(const EffectInstancePtr& effect)
+    {
+        const AppInstancePtr app = effect ? effect->getApp() : AppInstancePtr();
+        Format format;
+
+        if (app && app->getProject()) {
+            app->getProject()->getProjectDefaultFormat(&format);
+        }
+
+        return format.toCanonicalFormat();
+    }
+} // anon namespace
+
+bool
+inputRegion(const EffectInstancePtr& input,
+            double time,
+            ViewIdx view,
+            RectD* region,
+            bool* infiniteWithoutFormat)
+{
+    bool isProjectFormat = false;
+
+    if (infiniteWithoutFormat) {
+        *infiniteWithoutFormat = false;
+    }
+    if (!input || (input->getRegionOfDefinition_public(input->getRenderHash(), time, RenderScale::identity, view, region, &isProjectFormat) == eStatusFailed)) {
+        return false;
+    }
+    if (region->isInfinite()) {
+        *region = projectFormatRegion(input);
+        if (region->isNull() && infiniteWithoutFormat) {
+            *infiniteWithoutFormat = true;
+        }
+    }
+
+    return true;
+}
+
+double
+projectFormatAspect(const EffectInstancePtr& effect)
+{
+    const RectD region = projectFormatRegion(effect);
+
+    return (region.isNull() || !(region.height() > 0.)) ? 0. : region.width() / region.height();
+}
+
+double
+inputAspect(const EffectInstancePtr& input,
+            double time,
+            ViewIdx view)
+{
+    RectD region;
+
+    if (!inputRegion(input, time, view, &region) || region.isNull() || !(region.height() > 0.)) {
+        return 0.;
+    }
+
+    return region.width() / region.height();
 }
 } // namespace PaintThrough
 

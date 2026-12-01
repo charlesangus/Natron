@@ -4504,24 +4504,15 @@ USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
         return true;
     }
 
-    const EffectInstancePtr effect = input->getEffectInstance();
     RectD region;
-    bool isProjectFormat = false;
-    if (!effect || (effect->getRegionOfDefinition_public(effect->getRenderHash(), frame, RenderScale::identity, direct.view, &region, &isProjectFormat) == eStatusFailed)) {
+    bool infiniteWithoutFormat = false;
+    if (!PaintThrough::inputRegion(input->getEffectInstance(), frame, direct.view, &region, &infiniteWithoutFormat)) {
         region = RectD();
     }
-    if (region.isInfinite()) {
-        const AppInstancePtr app = getApp();
-        Format format;
-        if (app && app->getProject()) {
-            app->getProject()->getProjectDefaultFormat(&format);
-        }
-        region = format.toCanonicalFormat();
-        if (region.isNull()) {
-            *error = tr("The input %1 is infinite and the project has no format to read it over.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
+    if (infiniteWithoutFormat) {
+        *error = tr("The input %1 is infinite and the project has no format to read it over.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
 
-            return false;
-        }
+        return false;
     }
     if (region.isNull()) {
         direct.throughSamplers[key] = emptyThroughSampler();
@@ -5557,7 +5548,7 @@ USDTexturePaint::reconcileThroughViews()
     bool changed = false;
     std::vector<NodePtr> doomed;
     std::vector<std::tuple<RotoLayerPtr, int, NodePtr>> live;
-    const std::vector<RotoLayerPtr> sessions = getSessions();
+    const std::list<RotoLayerPtr> sessions = getSessions();
 
     {
         std::lock_guard<std::mutex> lock(_viewsMutex);

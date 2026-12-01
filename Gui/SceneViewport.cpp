@@ -16420,30 +16420,6 @@ throughPreviewImage(const std::vector<float>& rgba,
     return image;
 }
 
-// The width over the height of what input renders at time, an infinite one over the project
-// format as the paint-through view reads it; 0 when it has none.
-double
-throughInputAspect(const NodePtr& input,
-                   double time)
-{
-    const EffectInstancePtr effect = input ? input->getEffectInstance() : EffectInstancePtr();
-    RectD region;
-    bool isProjectFormat = false;
-
-    if (!effect || (effect->getRegionOfDefinition_public(effect->getRenderHash(), time, RenderScale::identity, ViewIdx(0), &region, &isProjectFormat) == eStatusFailed)) {
-        return 0.;
-    }
-    if (region.isInfinite()) {
-        const AppInstancePtr app = effect->getApp();
-        Format format;
-        if (app && app->getProject()) {
-            app->getProject()->getProjectDefaultFormat(&format);
-        }
-        region = format.toCanonicalFormat();
-    }
-
-    return (region.isNull() || !(region.height() > 0.)) ? 0. : region.width() / region.height();
-}
 } // anon namespace
 
 void
@@ -16462,7 +16438,7 @@ SceneViewport::Implementation::renderThroughPreview(const NodeWPtr& weakNode,
         USDTexturePaint* usdTexturePaint = dynamic_cast<USDTexturePaint*>(effect.get());
         NodePtr input = paintNode ? paintNode->getInput(request.input) : NodePtr();
         if (usdTexturePaint && !abortInfo->isAborted() && !throughAbort->isAborted()) {
-            aspect = throughInputAspect(input, request.time);
+            aspect = PaintThrough::inputAspect(input ? input->getEffectInstance() : EffectInstancePtr(), request.time, ViewIdx(0));
             ok = usdTexturePaint->renderPaintThroughPreview(request.input, request.camera, request.width, request.height, request.time, throughAbort, &rgba);
         }
         releaseOnMainThread(std::move(input));

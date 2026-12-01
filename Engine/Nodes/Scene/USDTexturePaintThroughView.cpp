@@ -339,24 +339,16 @@ USDTexturePaintThroughView::inputRegion(double time,
 
         return false;
     }
-    bool isProjectFormat = false;
-    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, RenderScale::identity, view, region, &isProjectFormat) == eStatusFailed) {
+    bool infiniteWithoutFormat = false;
+    if (!PaintThrough::inputRegion(input, time, view, region, &infiniteWithoutFormat)) {
         *error = tr("The Image input has no region of definition.").toStdString();
 
         return false;
     }
-    if (region->isInfinite()) {
-        AppInstancePtr app = getApp();
-        Format format;
-        if (app && app->getProject()) {
-            app->getProject()->getProjectDefaultFormat(&format);
-        }
-        *region = format.toCanonicalFormat();
-        if (region->isNull()) {
-            *error = tr("The Image input is infinite and the project has no format to read it over.").toStdString();
+    if (infiniteWithoutFormat) {
+        *error = tr("The Image input is infinite and the project has no format to read it over.").toStdString();
 
-            return false;
-        }
+        return false;
     }
     if (region->isNull()) {
         *error = tr("The Image input is empty.").toStdString();

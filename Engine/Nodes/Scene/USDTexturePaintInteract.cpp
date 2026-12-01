@@ -107,13 +107,14 @@ paintThroughSourceFor(const USDTexturePaint& node,
     const PaintThrough::Knobs through = node.getPaintThroughKnobs(input);
     over.placed = true;
     if (through.getMode() == PaintThrough::eModeScreen) {
-        double inputAspect = sessionAspect;
         const NodePtr bg = node.getNode()->getInput(input);
         const EffectInstancePtr effect = bg ? bg->getEffectInstance() : EffectInstancePtr();
-        RectD region;
-        bool isProjectFormat = false;
-        if (effect && (effect->getRegionOfDefinition_public(effect->getRenderHash(), time, RenderScale::identity, ViewIdx(0), &region, &isProjectFormat) != eStatusFailed) && !region.isNull() && !region.isInfinite()) {
-            inputAspect = region.width() / region.height();
+        double inputAspect = PaintThrough::inputAspect(effect, time, ViewIdx(0));
+        if (!(inputAspect > 0.)) {
+            inputAspect = PaintThrough::projectFormatAspect(effect ? effect : node.getNode()->getEffectInstance());
+        }
+        if (!(inputAspect > 0.)) {
+            inputAspect = sessionAspect;
         }
         const PaintThrough::Matrix3 identityPlaced = PaintThrough::placementToPaintSpace(PaintThrough::Placement(), inputAspect, sessionAspect);
         const PaintThrough::Matrix3 placed = PaintThrough::placementToPaintSpace(through.getPlacement(time), inputAspect, sessionAspect);

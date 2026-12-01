@@ -121,6 +121,30 @@ void applyMatrix(const Matrix3& matrix,
  **/
 bool invertAffine(const Matrix3& matrix,
                   Matrix3* inverse) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The region input renders at time, an infinite one replaced by the project format.
+ * False when input has no region of definition. The region is null when the input is empty or
+ * infinite with no project format, and infiniteWithoutFormat is then set for the latter.
+ **/
+bool inputRegion(const EffectInstancePtr& input,
+                 double time,
+                 ViewIdx view,
+                 RectD* region,
+                 bool* infiniteWithoutFormat = nullptr) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The width over the height of the project format, pixel aspect ratio included; 0 when
+ * the project has none.
+ **/
+double projectFormatAspect(const EffectInstancePtr& effect) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The width over the height of inputRegion; 0 when input has no usable region.
+ **/
+double inputAspect(const EffectInstancePtr& input,
+                   double time,
+                   ViewIdx view) WARN_UNUSED_RETURN;
 } // namespace PaintThrough
 
 NATRON_NAMESPACE_EXIT

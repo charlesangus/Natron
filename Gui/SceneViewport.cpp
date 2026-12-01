@@ -105,6 +105,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -10510,6 +10511,7 @@ struct SceneViewport::Implementation {
     U64 paintHeldUntilSerial = 0;
     QString requestedError;
     QStringList hudMessages;
+    QString renderCameraPath;
     ScenePayload requestedPayload;
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
@@ -13539,6 +13541,12 @@ SceneViewport::setHudMessages(const QStringList& messages)
 }
 
 void
+SceneViewport::setRenderCameraPath(const QString& path)
+{
+    _imp->renderCameraPath = path;
+}
+
+void
 SceneViewport::clearScene()
 {
     _imp->error.clear();
@@ -14096,6 +14104,17 @@ SceneViewport::pickMustWait()
     return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
 }
 
+namespace {
+// The viewer's display binding authors its preview materials under this root; they are no part of the scene.
+bool
+isUnderPreviewRoot(const std::string& path)
+{
+    const std::string root = kSceneDisplayBindingRootPath;
+
+    return (path.compare(0, root.size(), root) == 0) && ((path.size() == root.size()) || (path[root.size()] == '/'));
+}
+} // namespace
+
 QString
 SceneViewport::pickPrimAt(const QPoint& pos,
                           bool* busy)
@@ -14116,6 +14135,9 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
+    }
+    if (isUnderPreviewRoot(path)) {
+        return QString();
     }
 
     return QString::fromStdString(path);
@@ -14145,6 +14167,8 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
+
+    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return isUnderPreviewRoot(path); }), paths.end());
 
     return toStringList(paths);
 }
@@ -17499,9 +17523,25 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     QMenu* lookThrough = menu.addMenu(tr("Look Through"));
     QActionGroup* cameras = new QActionGroup(lookThrough);
     std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    std::string renderCamera;
+    if (!_imp->renderCameraPath.isEmpty()) {
+        const std::string candidate = _imp->renderCameraPath.toStdString();
+        if (std::find(paths.begin(), paths.end(), candidate) != paths.end()) {
+            renderCamera = candidate;
+            paths.erase(std::find(paths.begin(), paths.end(), candidate));
+        }
+    }
+    const bool hasRenderCamera = !renderCamera.empty();
+    if (hasRenderCamera) {
+        paths.insert(paths.begin(), renderCamera);
+    }
     paths.insert(paths.begin(), std::string());
     for (const std::string& path : paths) {
-        QAction* action = lookThrough->addAction(path.empty() ? tr("Free Camera") : QString::fromStdString(path));
+        QString label = path.empty() ? tr("Free Camera") : QString::fromStdString(path);
+        if (hasRenderCamera && (path == renderCamera)) {
+            label = tr("Render Camera (%1)").arg(label);
+        }
+        QAction* action = lookThrough->addAction(label);
         action->setCheckable(true);
         action->setChecked(_imp->renderer.getLookThroughCamera() == path);
         action->setActionGroup(cameras);

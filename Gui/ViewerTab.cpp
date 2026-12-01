@@ -1925,6 +1925,13 @@ ViewerTab::showEvaluatedScene(int frame,
     SceneLoadSetPtr loadSet;
     SceneLoadReachPtr reach;
     const bool ok = _imp->viewerNode->getLastEvaluatedScene(0, &scene, &error, &loadSet, &reach);
+    {
+        std::string renderCamera;
+        if (_imp->viewerNode->getActiveInputDisplay() == ViewerInstance::eActiveDisplayImageScene) {
+            _imp->viewerNode->getLastEvaluatedSceneDisplay(0, &renderCamera, NULL);
+        }
+        _imp->sceneViewport->setRenderCameraPath(QString::fromStdString(renderCamera));
+    }
     if (!ok && error.empty()) {
         // Not evaluated yet: the evaluation the kind change started reports back here.
         return;

@@ -81,13 +81,16 @@
 #include "Engine/LogEntry.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
+#include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Metadata/EffectMetadata.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Metadata/MetadataView.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
+#include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -101,6 +104,7 @@
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Scene/USDTexturePaintCache.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
+#include "Engine/Nodes/Scene/USDTexturePaintThroughView.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -4814,4 +4818,221 @@ TEST_F(USDTexturePaintTest, ChangingBg2ChangesTheTileKeyOnlyWhileALiveStrokeRead
     const U64 frozen = effect->getTileCacheKeyForTesting(1.);
     color->setValue(0.9, ViewSpec::all(), 0);
     EXPECT_EQ(frozen, effect->getTileCacheKeyForTesting(1.)) << "the session is frozen";
+}
+
+namespace {
+NodePtr
+createPaintThroughView(const AppInstancePtr& app)
+{
+    CreateNodeArgs args(PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW, NodeCollectionPtr());
+
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+
+    return app->createNode(args);
+}
+
+USDTexturePaintThroughView*
+getPaintThroughView(const NodePtr& node)
+{
+    return node ? dynamic_cast<USDTexturePaintThroughView*>(node->getEffectInstance().get()) : nullptr;
+}
+
+// The canonical region the view reads of node: its region of definition, or the project format.
+RectD
+readRegion(const AppInstancePtr& app,
+           const NodePtr& node,
+           double time)
+{
+    EffectInstancePtr effect = node->getEffectInstance();
+    RectD rod;
+    bool isProjectFormat = false;
+
+    if ((effect->getRegionOfDefinition_public(effect->getRenderHash(), time, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat) == eStatusFailed) || rod.isInfinite()) {
+        Format format;
+        app->getProject()->getProjectDefaultFormat(&format);
+        rod = format.toCanonicalFormat();
+    }
+
+    return rod;
+}
+
+// node's colour plane over pixels at mipmapLevel, 4 floats per pixel, bottom-up; empty on failure.
+std::vector<float>
+renderPixels(const NodePtr& node,
+             double time,
+             unsigned int mipmapLevel,
+             const RectI& pixels)
+{
+    RectI rendered;
+    ImagePtr image = renderNodeImage(node, time, ViewIdx(0), mipmapLevel, pixels, ImageLayerDesc::getRGBAComponents(), &rendered);
+    std::vector<float> rgba;
+
+    if (!image || (image->getBitDepth() != eImageBitDepthFloat)) {
+        return rgba;
+    }
+    const int nComps = (int)image->getComponentsCount();
+    const RectI bounds = image->getBounds();
+    rgba.assign((std::size_t)pixels.width() * (std::size_t)pixels.height() * 4, 0.f);
+    Image::ReadAccess access(image.get());
+    for (int y = pixels.y1; y < pixels.y2; ++y) {
+        for (int x = pixels.x1; x < pixels.x2; ++x) {
+            if (!bounds.contains(x, y)) {
+                continue;
+            }
+            const float* in = reinterpret_cast<const float*>(access.pixelAt(x, y));
+            float* out = rgba.data() + ((std::size_t)(y - pixels.y1) * (std::size_t)pixels.width() + (std::size_t)(x - pixels.x1)) * 4;
+            for (int c = 0; c < std::min(nComps, 4); ++c) {
+                out[c] = in[c];
+            }
+        }
+    }
+
+    return rgba;
+}
+
+const float*
+pixelOf(const std::vector<float>& rgba,
+        const RectI& pixels,
+        int x,
+        int y)
+{
+    return rgba.data() + ((std::size_t)(y - pixels.y1) * (std::size_t)pixels.width() + (std::size_t)(x - pixels.x1)) * 4;
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, PaintThroughViewScreenFitsTheInput)
+{
+    NodePtr view = createPaintThroughView(getApp());
+    USDTexturePaintThroughView* effect = getPaintThroughView(view);
+    ASSERT_TRUE(effect);
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view->connectInputBase(checker, kUSDTexturePaintThroughViewInputImage));
+
+    // Wider than the input, so the fitted input leaves transparent margins on both sides.
+    SceneRaster::ExplicitCamera camera = viewCamera();
+    camera.aspect = 2.5;
+    effect->setCamera(camera);
+    effect->setMode(PaintThrough::eModeScreen);
+
+    const unsigned int level = 3;
+    const double pixelSize = 8.;
+    const RectD paintSpace = USDTexturePaintView::paintSpaceBounds(camera.aspect);
+    const RectI viewPixels = paintSpace.toPixelEnclosing(level, 1.);
+    const std::vector<float> rendered = renderPixels(view, 1., level, viewPixels);
+    ASSERT_FALSE(rendered.empty());
+
+    const RectD region = readRegion(getApp(), checker, 1.);
+    ASSERT_FALSE(region.isNull());
+    const double inputAspect = region.width() / region.height();
+    ASSERT_LT(inputAspect, camera.aspect);
+    const RectI inputPixels = region.toPixelEnclosing(level, 1.);
+    const std::vector<float> plate = renderPixels(checker, 1., level, inputPixels);
+    ASSERT_FALSE(plate.empty());
+
+    const double height = paintSpace.height();
+    const double centreX = (paintSpace.x1 + paintSpace.x2) / 2.;
+    const double centreY = (paintSpace.y1 + paintSpace.y2) / 2.;
+    const double points[][2] = { { 0.5, 0.5 }, { 0.2, 0.3 }, { 0.8, 0.7 }, { 0.1, 0.9 }, { 0.93, 0.06 } };
+    for (const auto& point : points) {
+        const int x = (int)std::floor((centreX + (point[0] - 0.5) * inputAspect * height) / pixelSize);
+        const int y = (int)std::floor((centreY + (point[1] - 0.5) * height) / pixelSize);
+        const double u = ((x + 0.5) * pixelSize - centreX) / (inputAspect * height) + 0.5;
+        const double v = ((y + 0.5) * pixelSize - centreY) / height + 0.5;
+        float expected[4];
+        PaintThrough::sampleBilinear(plate.data(), inputPixels.width(), inputPixels.height(), (float)u, (float)v, expected);
+        const float* actual = pixelOf(rendered, viewPixels, x, y);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(expected[c], actual[c], 1e-3) << "input (" << point[0] << ", " << point[1] << ") channel " << c;
+        }
+        EXPECT_NEAR(1.f, actual[3], 1e-3) << "the checker is opaque";
+    }
+
+    const int middle = viewPixels.y1 + viewPixels.height() / 2;
+    for (int x : { viewPixels.x1 + 2, viewPixels.x2 - 3 }) {
+        const float* margin = pixelOf(rendered, viewPixels, x, middle);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_EQ(0.f, margin[c]) << "margin at x " << x << " channel " << c;
+        }
+    }
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.path() + QString::fromUtf8("/projector.usda");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(usda.size(), file.write(usda));
+    file.close();
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    ASSERT_TRUE(bool(reader));
+    getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(path.toStdString());
+
+    // A horizontal ramp, so the value of a plate pixel tells where across the plate it lies.
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    const RectD region = readRegion(getApp(), ramp, 1.);
+    ASSERT_FALSE(region.isNull());
+    const double middleY = (region.y1 + region.y2) / 2.;
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);
+    ASSERT_TRUE(point0 && point1 && color0 && color1);
+    point0->setValue(region.x1, ViewSpec::all(), 0);
+    point0->setValue(middleY, ViewSpec::all(), 1);
+    point1->setValue(region.x2, ViewSpec::all(), 0);
+    point1->setValue(middleY, ViewSpec::all(), 1);
+    for (int c = 0; c < 4; ++c) {
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
+        color1->setValue(1., ViewSpec::all(), c);
+    }
+
+    NodePtr view = createPaintThroughView(getApp());
+    USDTexturePaintThroughView* effect = getPaintThroughView(view);
+    ASSERT_TRUE(effect);
+    ASSERT_TRUE(view->connectInputBase(reader, kUSDTexturePaintThroughViewInputScene));
+    ASSERT_TRUE(view->connectInputBase(ramp, kUSDTexturePaintThroughViewInputImage));
+    effect->setCamera(viewCamera());
+    effect->setPrimPattern("//*");
+    effect->setMode(PaintThrough::eModeCamera);
+    effect->setCameraPath("/World/Projector");
+    effect->setFitMode(PaintThrough::eFitModeFill);
+
+    const unsigned int level = 3;
+    const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(viewCamera().aspect).toPixelEnclosing(level, 1.);
+    const std::vector<float> atOne = renderPixels(view, 1., level, viewPixels);
+    const std::vector<float> atTen = renderPixels(view, 10., level, viewPixels);
+    ASSERT_FALSE(atOne.empty());
+    ASSERT_FALSE(atTen.empty());
+
+    const RectI inputPixels = region.toPixelEnclosing(level, 1.);
+    const std::vector<float> plate = renderPixels(ramp, 1., level, inputPixels);
+    ASSERT_FALSE(plate.empty());
+    float plateCentre[4];
+    PaintThrough::sampleBilinear(plate.data(), inputPixels.width(), inputPixels.height(), 0.5f, 0.5f, plateCentre);
+
+    // viewCamera() looks at the quad's centre from straight ahead, so it lies at the view's centre.
+    const int centreX = viewPixels.x1 + viewPixels.width() / 2;
+    const int centreY = viewPixels.y1 + viewPixels.height() / 2;
+    const float* one = pixelOf(atOne, viewPixels, centreX, centreY);
+    const float* ten = pixelOf(atTen, viewPixels, centreX, centreY);
+    EXPECT_NEAR(plateCentre[0], one[0], 0.02) << "the quad's centre takes the plate's centre at frame 1";
+    EXPECT_NEAR(1.f, one[3], 1e-3);
+    EXPECT_GT(std::abs(one[0] - ten[0]), 0.1f) << "the projector moved between frames 1 and 10";
+
+    const float* offQuad = pixelOf(atOne, viewPixels, viewPixels.x1 + viewPixels.width() / 20, centreY);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_EQ(0.f, offQuad[c]) << "no mesh, channel " << c;
+    }
 }

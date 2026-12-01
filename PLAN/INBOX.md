@@ -87,3 +87,9 @@ New milestone, E14: build the viewport engine without blocking paint. Do the bui
 - from: bosley-executor-2 (M697 - Render Test Determinism review round 1; the fix was declined as out of scope)
 
 `RenderEngine::abortRenderingInternal` (`Engine/OutputSchedulerThread.cpp` ~3091) calls `scheduler->isWorking()` and then `abortThreadedTask()`. If the scheduler thread takes a queued task between those two calls, the abort sees Idle and that task renders unaborted. Closing the gap with `dropPendingTasks(&working)` would also drop the renders queued behind a failed or aborted render on the same writer. Decide which behaviour is intended for writers (render queue, failure path), then fix it atomically with a test. `GenericSchedulerThread::dropPendingTasks(bool* working)` and the stop-window test hooks from M697 make this testable. Small, E14.
+
+### 2026-12-01T21:40:00Z — change-request — Flaky USDRender camera-only-edit test
+- refs: none
+- from: natron-executor-4 (seen on M21 - Deep Tier-2 Nodes and M624 - Native Geometry Viewer Cutover gates, 2026-12-01)
+
+`USDRenderNodeTest.ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatingTheScene` (Tests/Scene/USDRender_Test.cpp:1037-1038) failed on two unrelated lanes' remote gates today and passed on ctest's rerun each time; the failing run also logged "The file's meters per unit is 0.01; the project's is 1. Match Project Units converts it." (Persistent variant). Small bug-fix milestone under the render/USD epic: find the ordering/state dependency and make it deterministic.

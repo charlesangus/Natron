@@ -285,6 +285,7 @@ try:
             yield settle()
 
         # A million points.
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, grid), "connect the Viewer to the grid")
         set_knob("pointMarkers", True)
         ok = yield ("until", lambda: scene_drawn() and guide("PointMarkers") is not None

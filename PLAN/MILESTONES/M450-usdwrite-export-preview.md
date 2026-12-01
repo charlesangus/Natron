@@ -76,7 +76,7 @@ Both the preview and the write run on one **export plan**: `writeFrameRange`'s l
   - verify: covered by P2.T4's GUI script.
   - size: M
 
-- [ ] M450.P2.T4 — GUI script and screenshots
+- [x] M450.P2.T4 — GUI script and screenshots
   - files: `Tests/gui/m450_export_preview.py`, GUI test registration
   - approach: under Xvfb at 1920×1080, build M449.P2.T1's graph plus a break, and open USDWrite's panel. Wait for the preview, then assert the row count and the File(s) cells for three known prims. Click a node cell and assert that node is selected. Select a prim row and assert the viewer's selected prims. Make a collision and assert the error row and the node error. Save screenshots of the preview in normal and error states.
   - verify: the script passes in the remote `--gui` gate, and the screenshots go to the user before sign-off.

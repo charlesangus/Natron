@@ -40,13 +40,13 @@ Make `USDMaterialBuilder` author real materials. In the main graph it is one ord
   - verify: gtest — surface terminals accept their renderer's surface shader and refuse the other renderer's and a map; a second Output is refused; a save and load round trip keeps terminals and connections.
   - size: M
 
-- [ ] M352.P1.T2 — Author the network into USD
+- [x] M352.P1.T2 — Author the network into USD
   - files: `Engine/Nodes/Scene/USDMaterialBuilder.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.{h,cpp}`, `Tests/Scene/USDMaterialBuilder_Test.cpp`
   - approach: walk from each terminal, author as in Scope, and emit through `emitSceneLayer`. Types come from the manifest via `SdfValueTypeNames`. Output names on connections follow M349 - Shader Node Spike's mechanism. Follow `USDPreviewSurface.cpp:255-293` for stage and output handling.
   - verify: gtest — a builder with Cycles and MoonRay networks authors the expected prims, `info:id`s, values and both render-context outputs, read back through `UsdShadeMaterial`; an unreachable shader is absent; default values aren't authored.
   - size: L
 
-- [ ] M352.P1.T3 — Re-author on inner edits
+- [x] M352.P1.T3 — Re-author on inner edits
   - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Tests/Scene/USDMaterialBuilderHash_Test.cpp`
   - approach: inner knob and connection edits change the builder's scene hash, so downstream nodes and viewers refresh. Animated knobs change per frame, static ones don't. Edits to Backdrops don't change it.
   - verify: gtest — inner knob edit changes the hash; moving a node doesn't; an animated knob differs between frames 1 and 10 and a static network doesn't.
@@ -54,19 +54,19 @@ Make `USDMaterialBuilder` author real materials. In the main graph it is one ord
 
 ## Phase 352.2: Comp connections
 
-- [ ] M352.P2.T1 — Feed images in through Inputs
+- [x] M352.P2.T1 — Feed images in through Inputs
   - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.cpp`, `Tests/Scene/USDMaterialBuilderTexture_Test.cpp`
   - approach: an Image input on the builder, through an inner Input, connects to an image shader's file input. Author `natron://` as `USDPreviewSurface`'s texture path does, with linear colour space. Make sure M233 - Live Node Textures' pre-render finds it.
   - verify: gtest — the authored `file` is a `natron://` URI with the source's hash; changing the source changes it; a Storm render of a builder using a preview network with a Constant input shows that colour.
   - size: M
 
-- [ ] M352.P2.T2 — Promote knobs to the builder panel
+- [x] M352.P2.T2 — Promote knobs to the builder panel
   - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.{h,cpp}`, `Gui/KnobGui.cpp`, `Tests/gui/material_builder_promote.py`
   - approach: promoting an inner shader knob exposes it on the builder and authors it as a typed `UsdShadeMaterial` interface input (`inputs:<name>`), with the shader input connected to it rather than given a copied value (M621 decision, user 2026-11-30). A second inner parameter, in the same or another renderer's network, can connect to the same promoted input. Promoted controls save with the builder and can be animated (time samples on the interface input). Reuse Natron's knob-link and group parameter handling for the panel side. Check that Storm, hdCycles and hdMoonRay resolve interface-input connections; if one doesn't, report it before working around it.
   - verify: an Xvfb script promotes Roughness from a Principled BSDF, connects a `DwaBaseMaterial` parameter to it, edits it on the builder and asserts the material's interface input value changes and both shader inputs connect to it after save and reload; a screenshot goes to the user.
   - size: M
 
-- [ ] M352.P2.T3 — Start from a useful network
+- [x] M352.P2.T3 — Start from a useful network
   - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Gui/Resources/PyPlugs/initGui.py`, `Engine/Nodes/Scene/docs/USDMaterialBuilder.md`, `Tests/Scene/USDMaterialBuilderStarter_Test.cpp`
   - approach: on user creation only, not on load, a plain builder gets the Output node alone. Add the two native presets in Scope **In** as menu items in `Gui/Resources/PyPlugs/initGui.py` that create `USDMaterialBuilder` and add their surface shader wired to its terminal, laid out left to right, the way the Merge presets set `operation`. Projects only ever hold `USDMaterialBuilder`. Write docs and the icon.
   - verify: gtest — a new plain builder holds only the Output; each preset holds its shader wired and authors that renderer's surface output; a loaded project with nodes removed stays as saved.

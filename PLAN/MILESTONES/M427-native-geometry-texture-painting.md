@@ -163,3 +163,4 @@ Acceptance sketch:
 - 2026-12-01 — Parity is measured in Output Mode Paint Only, because the bases differ by design (`Cd`/Base image against the bound material). (PM default)
 - 2026-12-01 — The panel-open preview applies when the viewed geometry node is `GeoTexturePaint`'s Geometry input or downstream of it. Primitives are matched by evaluating Group on the viewed detail. (PM default)
 - 2026-12-01 — `GeoTexturePaint` lives in `Engine/Nodes/Scene` beside the shared base, which is built on SceneRaster. Its header stays USD-free, it appears in the Geometry menu, and its docs are under `Engine/Nodes/Geometry/docs`. (PM default)
+- 2026-12-01 — M429 - GeoAttribPaint Node lands first; the GeoDetail mesh adapter (P2) builds on its `GeoPaintMesh` instead of a second triangulation (PM default).

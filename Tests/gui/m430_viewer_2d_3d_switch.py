@@ -5,10 +5,13 @@ Checks, in order:
   - Viewing the USDRender, the toolbar's 3D button (viewer3DButton) is enabled and unchecked, and the
     viewer shows the 2D image, not the scene view.
   - Clicking it shows the scene view with the USDRead's scene. The Look Through menu's first entry is
-    "Render Camera (/World/Cam)", picking it looks through that camera, and the Scene Graph panel lists
+    "Render Camera (/World/Cam)", picking it looks through that camera (Free Camera is picked again
+    after), and the Scene Graph panel lists
     the USDRead's prims and nothing of the viewer's private preview root.
+  - Both toolbar rows fit the default viewer pane in 2D and in 3D, measured before the Scene Graph
+    panel is split in beside the viewer.
   - A USDRead of texture-paint-quad.usda on A has the button checked and disabled (a scene is always
-    3D), and both toolbar rows fit the viewer pane. A red stroke is painted and baked into a
+    3D). A red stroke is painted and baked into a
     USDTexturePaint on that USDRead as m53_usd_texture_paint.py does. Viewing the USDTexturePaint shows
     the quad in 3D with red pixels from the stroke and others from the rest of the texture, and the
     Scene Graph panel still has no __NatronViewerPreview.
@@ -22,6 +25,7 @@ go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if 
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -35,14 +39,15 @@ MIN_RED_PIXELS = 20
 CAMERA_PATH = "/World/Cam"
 RENDER_CAMERA_LABEL = "Render Camera (%s)" % CAMERA_PATH
 PREVIEW_ROOT = "__NatronViewerPreview"
-PROJECT_NAME = "m430_viewer_2d_3d_switch.ntp"
+PROJECT_NAME = "m430_viewer_2d_3d_switch.ntpz"
+DIALOG_POLL_MS = 200
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QModelIndex, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QTreeView, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QTreeView, QWidget
 
     from guitest import (FIXTURES, OUT, check, class_name, finish, menu_of, plugin_problem, report, require, run,
                          section, shot, viewer_up, widgets_of)
@@ -228,6 +233,51 @@ try:
                     return [x for x in sub.actions() if x.text() and not x.isSeparator()]
         return None
 
+    def pick_look_through(label):
+        """Opens the 3D view's menu and picks the Look Through entry named label; yields the entry names."""
+        v = view()
+        if v is None:
+            return None
+        menu_state = open_menu(v)
+        ok = yield ("until", lambda: QApplication.activePopupWidget() is not None, POLL_TIMEOUT_S)
+        if not ok:
+            return None
+        entries = look_through_entries(hold(QApplication.activePopupWidget())) or []
+        names = [e.text().replace("&", "") for e in entries]
+        for e in entries:
+            if e.text().replace("&", "") == label:
+                e.trigger()
+                break
+        QApplication.processEvents()
+        close_menus()
+        ok = yield ("until", lambda: menu_state.get("closed", False), POLL_TIMEOUT_S)
+        check(ok, "the 3D view's context menu closes")
+        return names
+
+    def dismissing_dialogs(call):
+        """Runs call() while a timer closes any message box, which would otherwise block the script."""
+        seen = []
+
+        def answer():
+            box = QApplication.activeModalWidget()
+            if isinstance(box, QMessageBox):
+                seen.append(box.text())
+                button = box.button(QMessageBox.StandardButton.Discard)
+                if button is not None:
+                    button.click()
+                else:
+                    box.done(0)
+
+        timer = QTimer()
+        timer.timeout.connect(answer)
+        timer.start(DIALOG_POLL_MS)
+        try:
+            result = call()
+        finally:
+            timer.stop()
+            timer = None
+        return result, seen
+
     def mouse(v, kind, pos, button, buttons, modifiers=Qt.NoModifier):
         QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons,
                                               modifiers))
@@ -293,6 +343,7 @@ try:
         check(ok, "the 3D button is enabled and unchecked on a USDRender (%r)" % (button_state(),))
         check(not view3d_knob(), "view3D is off")
         check(image_shown(), "the viewer shows the 2D image, not the scene view")
+        both_rows_fit()
         shot("m430-usdrender-2d.png")
 
         section("USDRender in 3D")
@@ -301,6 +352,7 @@ try:
         require(ok, "the 3D view shows the scene (%r)" % (prop("natronSceneError"),))
         check(view3d_knob(), "clicking the button turns view3D on")
         check(button_state() == (True, True), "the button is enabled and checked (%r)" % (button_state(),))
+        both_rows_fit()
         shot("m430-usdrender-3d.png")
 
         v = view()
@@ -315,24 +367,19 @@ try:
         ok = yield ("until", graph_shows_world, POLL_TIMEOUT_S)
         check(ok, "the Scene Graph lists the USDRead's /World and nothing else (%r)" % (top_paths(),))
 
-        v = view()
-        menu_state = open_menu(v)
-        ok = yield ("until", lambda: QApplication.activePopupWidget() is not None, POLL_TIMEOUT_S)
-        require(ok, "the 3D view's context menu opens")
-        entries = look_through_entries(hold(QApplication.activePopupWidget()))
-        require(bool(entries), "the context menu has a Look Through submenu with entries")
-        names = [e.text().replace("&", "") for e in entries]
+        check(prop("natronSceneLookThrough", "") == "", "the view does not look through a camera by itself")
+        names = yield from pick_look_through(RENDER_CAMERA_LABEL)
+        require(bool(names), "the 3D view's context menu has a Look Through submenu with entries")
         report("NOTE Look Through entries: %r" % (names,))
         check(names[0] == RENDER_CAMERA_LABEL, "the first Look Through entry is %r (got %r)" % (RENDER_CAMERA_LABEL, names[0]))
-        check(prop("natronSceneLookThrough", "") == "", "the view does not look through a camera by itself")
-        entries[0].trigger()
-        QApplication.processEvents()
-        close_menus()
-        yield ("until", lambda: menu_state.get("closed", False), POLL_TIMEOUT_S)
         ok = yield ("until", lambda: prop("natronSceneLookThrough") == CAMERA_PATH, POLL_TIMEOUT_S)
         check(ok, "picking it looks through %s (%r)" % (CAMERA_PATH, prop("natronSceneLookThrough")))
         yield ("sleep", SETTLE_MS)
         shot("m430-usdrender-look-through.png")
+        names = yield from pick_look_through("Free Camera")
+        require(bool(names), "the Look Through submenu opens again")
+        ok = yield ("until", lambda: prop("natronSceneLookThrough", "") == "", POLL_TIMEOUT_S)
+        require(ok, "picking Free Camera leaves the render camera (%r)" % (prop("natronSceneLookThrough"),))
 
         section("Scene on A")
         quad = app.createNode("USDRead")
@@ -356,7 +403,6 @@ try:
         require(set_a(quad), "view the quad USDRead")
         ok = yield ("until", lambda: view() is not None and scene_drawn() and button_state() == (False, True), POLL_TIMEOUT_S)
         check(ok, "a USDRead on A shows 3D, with the button checked and disabled (%r)" % (button_state(),))
-        both_rows_fit()
         shot("m430-scene-on-a.png")
 
         section("Paint")
@@ -416,10 +462,12 @@ try:
         require(ok, "the 3D view shows the USDRender (%r, %r)" % (button_state(), prop("natronSceneError")))
         project = os.path.join(OUT, PROJECT_NAME)
         require(app.saveProjectAs(project), "save the project to " + project)
-        require(app.resetProject(), "reset the project")
+        require(os.path.isfile(project), "the saved project is at " + project)
+        reset, asked = dismissing_dialogs(app.resetProject)
+        require(reset, "reset the project (dialogs: %r)" % (asked,))
         yield ("sleep", SETTLE_MS)
-        reloaded = app.loadProject(project)
-        require(reloaded is not None, "reopen " + project)
+        reloaded, asked = dismissing_dialogs(lambda: app.loadProject(project))
+        require(reloaded is not None and not asked, "reopen %s (dialogs: %r)" % (project, asked))
         reopened = reloaded.getNode("Viewer1")
         require(reopened is not None, "the Viewer is back after reopening")
         state["viewer"] = reopened

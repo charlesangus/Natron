@@ -17532,10 +17532,10 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
         }
     }
     const bool hasRenderCamera = !renderCamera.empty();
+    paths.insert(paths.begin(), std::string());
     if (hasRenderCamera) {
         paths.insert(paths.begin(), renderCamera);
     }
-    paths.insert(paths.begin(), std::string());
     for (const std::string& path : paths) {
         QString label = path.empty() ? tr("Free Camera") : QString::fromStdString(path);
         if (hasRenderCamera && (path == renderCamera)) {
@@ -17554,11 +17554,14 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     if (paths.size() > 1) {
         lookThrough->addSeparator();
     }
-    for (std::size_t i = 1; i < paths.size(); ++i) {
-        const QString qpath = QString::fromStdString(paths[i]);
+    for (const std::string& path : paths) {
+        if (path.empty()) {
+            continue;
+        }
+        const QString qpath = QString::fromStdString(path);
         QAction* action = lookThrough->addAction(tr("Lock to %1").arg(qpath));
         action->setCheckable(true);
-        action->setChecked(navigatesLockedCamera() && (_imp->renderer.getLookThroughCamera() == paths[i]));
+        action->setChecked(navigatesLockedCamera() && (_imp->renderer.getLookThroughCamera() == path));
         QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
             lockViewToCamera(qpath);
         });

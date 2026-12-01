@@ -19,9 +19,9 @@ Only float and double grids marked as level sets are smoothed. Other grids are l
 - **Operation** chooses the filter:
   - **Mean** averages each voxel over a cube of neighbours.
   - **Gaussian** blurs each voxel with a Gaussian over a cube of neighbours.
-  - **Median** takes the median over a cube of neighbours, which removes speckles and keeps edges better than the mean.
-  - **Mean Curvature Flow** moves the surface along its mean curvature, smoothing bumps while changing the shape least.
-  - **Laplacian Flow** moves the surface along the Laplacian of the distance field, a faster and rougher flow.
+  - **Median** takes the median over a cube of neighbours, which removes spikes without letting them spread.
+  - **Mean Curvature Flow** moves the surface along its normals by its mean curvature, flattening bumps and dents and leaving flat regions alone.
+  - **Laplacian Flow** moves the surface along its normals by the Laplacian of the distances.
   Mean by default.
 - **Assume Uniform Scaling** filters grids whose voxels are not cubes as if they were, taking the voxel width along x. Off, such grids are left as they are and the node notes them. Off by default.
 - **Filter Voxel Radius** is the half-width of the cube Mean, Gaussian and Median read, in voxels: 1 reads 3 × 3 × 3 voxels. At least 1. 1 by default.

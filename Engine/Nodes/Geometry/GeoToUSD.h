@@ -83,10 +83,36 @@
 #define kGeoToUSDParamSubsetGroups "subsetGroups"
 #define kGeoToUSDParamCustomAttributes "customAttributes"
 #define kGeoToUSDParamTranslateUvToSt "translateUvToSt"
+#define kGeoToUSDParamEditInPlace "editInPlace"
+#define kGeoToUSDParamDeactivateRemovedPrimitives "deactivateRemovedPrimitives"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
 
 NATRON_NAMESPACE_ENTER
+
+class GeoToUSD;
+
+/**
+ * @brief A group node whose output GeoToUSD writes back the prims it read into geometry. With Edit
+ * In Place on, the GeoToUSD of the group it is in asks the group, when it implements this, which
+ * node read those prims, and reports to it what it did.
+ **/
+class GeoToUSDEditHost {
+public:
+    virtual ~GeoToUSDEditHost() { }
+
+    /**
+     * @brief The node whose geometry holds the prims being edited, each primitive or points
+     * prim's point naming its prim in the usdsourcepath attribute; null when @p output is not
+     * the node the edits are written through.
+     **/
+    virtual EffectInstancePtr getEditSource(const GeoToUSD* output) const = 0;
+
+    /** @brief Shows @p message on the host; an empty one clears it. */
+    virtual void setEditMessage(MessageTypeEnum type,
+                                const std::string& message)
+        = 0;
+};
 
 /**
  * @brief Puts geometry on the scene stack, over the optional Scene input. By default the node's
@@ -256,6 +282,8 @@ private:
     KnobStringWPtr _subsetGroups;
     KnobStringWPtr _customAttributes;
     KnobBoolWPtr _translateUvToSt;
+    KnobBoolWPtr _editInPlace;
+    KnobBoolWPtr _deactivateRemovedPrimitives;
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

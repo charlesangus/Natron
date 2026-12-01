@@ -57,6 +57,7 @@
 #define kUSDToGeoParamApplyInverseUsdTransform "applyInverseUsdTransform"
 #define kUSDToGeoParamTranslateStToUv "translateStToUv"
 #define kUSDToGeoParamImportMaterialPath "importMaterialPath"
+#define kUSDToGeoParamWriteSourcePath "writeSourcePath"
 
 NATRON_NAMESPACE_ENTER
 
@@ -164,6 +165,7 @@ private:
     KnobBoolWPtr _applyInverseUsdTransform;
     KnobBoolWPtr _translateStToUv;
     KnobBoolWPtr _importMaterialPath;
+    KnobBoolWPtr _writeSourcePath;
 
     // Whether the geometry read at the node hash _varyingHash may differ between frames, learnt
     // by a render: metadata cannot compose the input scene to ask.

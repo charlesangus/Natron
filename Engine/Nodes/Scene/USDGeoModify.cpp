@@ -1,0 +1,331 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "USDGeoModify.h"
+
+#include <vector>
+
+#include <QCoreApplication>
+#include <QString>
+
+#include "Engine/AppInstance.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/USDToGeo.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+
+NATRON_NAMESPACE_ENTER
+
+USDGeoModify::USDGeoModify(NodePtr node)
+    : NodeGroup(node)
+{
+}
+
+USDGeoModify::~USDGeoModify()
+{
+}
+
+std::string
+USDGeoModify::getPluginDescription() const
+{
+    return tr("Edits the prims Primitives selects with geometry nodes. Dive in: the Input node reads the "
+              "prims into geometry, and what reaches the Output node is written back over the Scene "
+              "input at the paths the prims came from, as overrides. The prims keep their place in "
+              "the hierarchy, their parents' transforms, their material bindings and every property "
+              "the edit leaves alone. Prims whose geometry is deleted inside are deactivated. New "
+              "geometry with a relative path goes beside the prim it came from, and geometry with no "
+              "source goes under Path Prefix.")
+        .toStdString();
+}
+
+void
+USDGeoModify::getPluginGrouping(std::list<std::string>* grouping) const
+{
+    grouping->push_back(PLUGIN_GROUP_USD);
+    grouping->push_back("Edit");
+}
+
+void
+USDGeoModify::initializeKnobs()
+{
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+
+    _primitives.create(this, page, kUSDGeoModifyParamPrimitives, tr("Primitives"), tr("The prims to edit."));
+
+    KnobBoolPtr unpack = createKnob<KnobBool>(tr("Unpack To Polygons").toStdString());
+    unpack->setName(kUSDGeoModifyParamUnpackToPolygons);
+    unpack->setHintToolTip(tr("Off, each prim comes in as one packed primitive, so transforming it moves the whole prim "
+                              "and is written back as the prim's transform. On, meshes, points and curves come in as "
+                              "polygons, points and curves, whose points are written back; other prims are skipped.")
+                               .toStdString());
+    unpack->setDefaultValue(false);
+    unpack->setAnimationEnabled(false);
+    page->addKnob(unpack);
+    _unpackToPolygons = unpack;
+
+    KnobStringPtr importPrimvars = createKnob<KnobString>(tr("Import Primvars"));
+    importPrimvars->setName(kUSDGeoModifyParamImportPrimvars);
+    importPrimvars->setHintToolTip(tr("When unpacked, the primvars read, as space-separated globs over their USD names "
+                                      "(displayColor, st); a glob starting with ^ removes what it matches. displayColor "
+                                      "becomes Cd.")
+                                       .toStdString());
+    importPrimvars->setDefaultValue("*");
+    importPrimvars->setAnimationEnabled(false);
+    page->addKnob(importPrimvars);
+    _importPrimvars = importPrimvars;
+
+    KnobStringPtr importAttributes = createKnob<KnobString>(tr("Import Attributes"));
+    importAttributes->setName(kUSDGeoModifyParamImportAttributes);
+    importAttributes->setHintToolTip(tr("When unpacked, the custom attributes read besides the primvars, as globs over "
+                                        "their names. Schema attributes are not matched.")
+                                         .toStdString());
+    importAttributes->setDefaultValue("");
+    importAttributes->setAnimationEnabled(false);
+    page->addKnob(importAttributes);
+    _importAttributes = importAttributes;
+
+    KnobChoicePtr timeSample = createKnob<KnobChoice>(tr("Time Sample"));
+    timeSample->setName(kUSDGeoModifyParamTimeSample);
+    timeSample->setHintToolTip(tr("Whether the prims are read at the current frame or at one fixed frame.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("animated", tr("Animated").toStdString(), tr("Read at the frame being rendered.").toStdString()));
+        options.push_back(ChoiceOption("static", tr("Static").toStdString(),
+                                       tr("Read at the Input node's Import Frame whatever the frame; the geometry is "
+                                          "the same at every frame.")
+                                           .toStdString()));
+        timeSample->populateChoices(options);
+    }
+    timeSample->setDefaultValue((int)eUSDToGeoTimeSampleAnimated);
+    timeSample->setAnimationEnabled(false);
+    page->addKnob(timeSample);
+    _timeSample = timeSample;
+
+    KnobBoolPtr applyInverse = createKnob<KnobBool>(tr("Apply Inverse USD Transform"));
+    applyInverse->setName(kUSDGeoModifyParamApplyInverseUsdTransform);
+    applyInverse->setHintToolTip(tr("When unpacked, the points are in each prim's own space, so writing them back does "
+                                    "not apply the prim's transform twice. Off, they are read as the prim holds them.")
+                                     .toStdString());
+    applyInverse->setDefaultValue(true);
+    applyInverse->setAnimationEnabled(false);
+    page->addKnob(applyInverse);
+    _applyInverseUsdTransform = applyInverse;
+
+    KnobChoicePtr topology = createKnob<KnobChoice>(tr("Topology Attributes"));
+    topology->setName(kUSDGeoModifyParamTopologyAttributes);
+    topology->setHintToolTip(tr("How the face and curve vertex counts and the face vertex indices are written back.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("animated", tr("Animated").toStdString(),
+                                       tr("Written with the other values, as time samples when they are animated.").toStdString()));
+        options.push_back(ChoiceOption("static", tr("Static").toStdString(),
+                                       tr("Written once, as a default, from the first frame, while the points are still time sampled.").toStdString()));
+        options.push_back(ChoiceOption("none", tr("None").toStdString(),
+                                       tr("Not written: the prims keep their topology. The node warns where that "
+                                          "topology differs from the geometry's.")
+                                           .toStdString()));
+        topology->populateChoices(options);
+    }
+    topology->setDefaultValue((int)eGeoUsdTopologyAnimated);
+    topology->setAnimationEnabled(false);
+    page->addKnob(topology);
+    _topologyAttributes = topology;
+
+    KnobBoolPtr deactivate = createKnob<KnobBool>(tr("Deactivate Removed Primitives"));
+    deactivate->setName(kUSDGeoModifyParamDeactivateRemovedPrimitives);
+    deactivate->setHintToolTip(tr("On, a prim whose geometry is deleted inside is deactivated. Off, it is left as the "
+                                  "Scene input has it.")
+                                   .toStdString());
+    deactivate->setDefaultValue(true);
+    deactivate->setAnimationEnabled(false);
+    page->addKnob(deactivate);
+    _deactivateRemovedPrimitives = deactivate;
+
+    KnobStringPtr pathPrefix = createKnob<KnobString>(tr("Path Prefix"));
+    pathPrefix->setName(kUSDGeoModifyParamPathPrefix);
+    pathPrefix->setHintToolTip(tr("Where geometry with no source prim goes: a relative path is resolved against it, and "
+                                  "geometry without a path goes under it as mesh_0, curves_0, points_0 and so on. "
+                                  "Defaults to the node's name, and follows a rename until it is edited.")
+                                   .toStdString());
+    pathPrefix->setDefaultValue(getSceneNodeDefaultPrimPath(this, PLUGINID_NATRON_USDGEOMODIFY));
+    pathPrefix->setAnimationEnabled(false);
+    page->addKnob(pathPrefix);
+    _pathPrefix = pathPrefix;
+
+    KnobBoolPtr showStage = createKnob<KnobBool>(tr("Show Stage In Geometry"));
+    showStage->setName(kUSDGeoModifyParamShowStageInGeometry);
+    showStage->setHintToolTip(tr("On, while a node inside is viewed, the viewer also draws the rest of the Scene input "
+                                 "around it, which cannot be selected, and offers its cameras to look through.")
+                                  .toStdString());
+    showStage->setDefaultValue(true);
+    showStage->setAnimationEnabled(false);
+    showStage->setEvaluateOnChange(false);
+    page->addKnob(showStage);
+    _showStageInGeometry = showStage;
+} // USDGeoModify::initializeKnobs
+
+void
+USDGeoModify::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    followSceneNodeRename(_pathPrefix.lock(), getSceneNodeDefaultPrimPath(this, PLUGINID_NATRON_USDGEOMODIFY));
+}
+
+NodePtr
+USDGeoModify::getInnerNode(const char* scriptName) const
+{
+    return getNodeByName(scriptName);
+}
+
+void
+USDGeoModify::aliasInnerKnob(const KnobIPtr& outer,
+                             const NodePtr& inner,
+                             const std::string& innerName)
+{
+    if (!outer || !inner) {
+        return;
+    }
+    KnobIPtr innerKnob = inner->getKnobByName(innerName);
+    if (!innerKnob) {
+        return;
+    }
+    innerKnob->clone(outer);
+    outer->setKnobAsAliasOfThis(innerKnob, true);
+}
+
+void
+USDGeoModify::createFixedSubGraph()
+{
+    NodeGroupPtr self = std::dynamic_pointer_cast<NodeGroup>(shared_from_this());
+    AppInstancePtr app = getApp();
+    if (!self || !app) {
+        return;
+    }
+
+    const auto create = [&](const std::string& pluginID,
+                            const std::string& name) {
+        CreateNodeArgs args(pluginID, self);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
+        return app->createNode(args);
+    };
+
+    NodePtr scene = create(PLUGINID_NATRON_INPUT, kUSDGeoModifySceneNodeName);
+    NodePtr input = create(PLUGINID_NATRON_USDTOGEO, kUSDGeoModifyInputNodeName);
+    NodePtr output = create(PLUGINID_NATRON_GEOTOUSD, kUSDGeoModifyOutputNodeName);
+    NodePtr groupOutput = create(PLUGINID_NATRON_OUTPUT, "GroupOutput");
+    if (!scene || !input || !output || !groupOutput) {
+        return;
+    }
+
+    scene->setPosition(0., 0.);
+    input->setPosition(0., 150.);
+    output->setPosition(0., 450.);
+    groupOutput->setPosition(0., 600.);
+
+    input->connectInput(scene, 0);
+    output->connectInput(input, kGeoToUSDInputGeometry);
+    output->connectInput(scene, kGeoToUSDInputScene);
+    groupOutput->connectInput(output, 0);
+
+    KnobBoolPtr writeSourcePath = std::dynamic_pointer_cast<KnobBool>(input->getKnobByName(kUSDToGeoParamWriteSourcePath));
+    if (writeSourcePath) {
+        writeSourcePath->setValue(true);
+    }
+    KnobChoicePtr otherPrimitives = std::dynamic_pointer_cast<KnobChoice>(output->getKnobByName(kGeoToUSDParamOtherPrimitives));
+    if (otherPrimitives) {
+        otherPrimitives->setValue((int)eGeoUsdOtherOverlay);
+    }
+    KnobBoolPtr adjust = std::dynamic_pointer_cast<KnobBool>(output->getKnobByName(kGeoToUSDParamAdjustTransformsForInputHierarchy));
+    if (adjust) {
+        adjust->setValue(true);
+    }
+    KnobBoolPtr editInPlace = std::dynamic_pointer_cast<KnobBool>(output->getKnobByName(kGeoToUSDParamEditInPlace));
+    if (editInPlace) {
+        editInPlace->setValue(true);
+    }
+
+    aliasInnerKnob(_primitives.getKnob(), input, kUSDToGeoParamPrimPattern);
+    aliasInnerKnob(_unpackToPolygons.lock(), input, kUSDToGeoParamUnpack);
+    aliasInnerKnob(_importPrimvars.lock(), input, kUSDToGeoParamImportPrimvars);
+    aliasInnerKnob(_importAttributes.lock(), input, kUSDToGeoParamImportAttributes);
+    aliasInnerKnob(_timeSample.lock(), input, kUSDToGeoParamTimeSample);
+    aliasInnerKnob(_applyInverseUsdTransform.lock(), input, kUSDToGeoParamApplyInverseUsdTransform);
+    aliasInnerKnob(_topologyAttributes.lock(), output, kGeoToUSDParamTopologyAttributes);
+    aliasInnerKnob(_deactivateRemovedPrimitives.lock(), output, kGeoToUSDParamDeactivateRemovedPrimitives);
+    aliasInnerKnob(_pathPrefix.lock(), output, kGeoToUSDParamPathPrefix);
+} // USDGeoModify::createFixedSubGraph
+
+EffectInstancePtr
+USDGeoModify::getEditSource(const GeoToUSD* output) const
+{
+    NodePtr outputNode = getInnerNode(kUSDGeoModifyOutputNodeName);
+    if (!output || !outputNode || (outputNode->getEffectInstance().get() != static_cast<const EffectInstance*>(output))) {
+        return EffectInstancePtr();
+    }
+    NodePtr input = getInnerNode(kUSDGeoModifyInputNodeName);
+
+    return input ? input->getEffectInstance() : EffectInstancePtr();
+}
+
+void
+USDGeoModify::setEditMessage(MessageTypeEnum type,
+                             const std::string& message)
+{
+    if (message.empty()) {
+        clearPersistentMessage(false);
+    } else if (type == eMessageTypeInfo) {
+        getNode()->setQuietInfoMessage(message);
+    } else {
+        setPersistentMessage(type, message);
+    }
+}
+
+bool
+USDGeoModify::isStageShownInGeometry() const
+{
+    KnobBoolPtr knob = _showStageInGeometry.lock();
+
+    return knob && knob->getValue();
+}
+
+NodePtr
+USDGeoModify::getSceneInputNode() const
+{
+    return getNode()->getInput(0);
+}
+
+std::string
+USDGeoModify::getPrimitivesPattern() const
+{
+    return _primitives.getExpression();
+}
+
+NATRON_NAMESPACE_EXIT

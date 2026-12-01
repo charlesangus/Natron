@@ -437,6 +437,20 @@ scatterGeometry(const GeoDetail& input,
             computeNormals = true;
         }
     }
+    // A string names what the surface belongs to, such as the prim it came from, so the points on
+    // it keep belonging there.
+    for (std::size_t i = 0; i < input.attributeCount(eGeoAttribClassPrimitive); ++i) {
+        const GeoAttribute& a = input.attribute(eGeoAttribClassPrimitive, i);
+        const bool transferred = std::any_of(transfers.begin(), transfers.end(), [&](const Transfer& t) { return t.source->name() == a.name(); });
+        if ((a.storage() != eGeoStorageString) || a.isArray() || (a.tupleSize() != 1) || transferred) {
+            continue;
+        }
+        Transfer transfer;
+        transfer.source = &a;
+        transfer.from = eTransferPrimitive;
+        transfer.destination = &output.addAttribute(eGeoAttribClassPoint, a.desc());
+        transfers.push_back(transfer);
+    }
     GeoAttribute* normals = nullptr;
     if (computeNormals) {
         GeoAttributeDesc desc;

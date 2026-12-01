@@ -172,6 +172,7 @@
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/USDGeoModify.h"
 #include "Engine/Nodes/Test/OverlayImageGuiTestNode.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 
@@ -2271,6 +2272,15 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
+    {
+        EffectInstancePtr node(USDGeoModify::BuildEffect(NodePtr()));
+        Plugin* plugin = registerBuiltInEffect(node, (void (*)())&USDGeoModify::BuildEffect, QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDEditPrim.png"), false, false);
+        if (plugin) {
+            plugin->setFirstInputDataKind(true, eDataKindScene);
+            plugin->setInputDataKinds({ eDataKindScene });
+            plugin->setPrimPathKnob(kUSDGeoModifyParamPrimitives, true);
+        }
+    }
 
 #include "NativeRegistryAll.inc"
 

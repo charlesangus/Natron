@@ -370,12 +370,14 @@ void
 writePackedRecords(GeoDetailBuilder& builder,
                    const std::vector<PackedRecord>& records,
                    const std::string& pathAttribute,
-                   const std::string& nameAttribute)
+                   const std::string& nameAttribute,
+                   bool writeSourcePath)
 {
     if (records.empty()) {
         return;
     }
-    const std::pair<const std::string*, bool> strings[] = { { &pathAttribute, true }, { &nameAttribute, false } };
+    const std::string sourcePathAttribute = writeSourcePath ? kGeoUsdSourcePathAttr : "";
+    const std::pair<const std::string*, bool> strings[] = { { &pathAttribute, true }, { &nameAttribute, false }, { &sourcePathAttribute, true } };
     for (const auto& [name, isPath] : strings) {
         if (name->empty()) {
             continue;
@@ -791,6 +793,18 @@ USDToGeo::initializeKnobs()
     page->addKnob(materialPath);
     _importMaterialPath = materialPath;
 
+    KnobBoolPtr writeSourcePath = createKnob<KnobBool>(tr("Write Source Path"));
+    writeSourcePath->setName(kUSDToGeoParamWriteSourcePath);
+    writeSourcePath->setHintToolTip(tr("Writes the path of the prim each primitive was read from as the hidden "
+                                       "usdsourcepath attribute, which path edits leave alone, so that new geometry "
+                                       "can be placed beside its source.")
+                                        .toStdString());
+    writeSourcePath->setDefaultValue(false);
+    writeSourcePath->setAnimationEnabled(false);
+    writeSourcePath->setSecretByDefault(true);
+    page->addKnob(writeSourcePath);
+    _writeSourcePath = writeSourcePath;
+
     updateEnabled();
 }
 
@@ -944,6 +958,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
     readOptions.nonTransformingPrimvars = stringOf(_nonTransformingPrimvars);
     readOptions.translateStToUv = boolAt(_translateStToUv, args.time, args.view);
     readOptions.importMaterialPath = boolAt(_importMaterialPath, args.time, args.view);
+    readOptions.writeSourcePath = boolAt(_writeSourcePath, args.time, args.view);
 
     PXR_NS::TfTokenVector purposes;
     if (!PrimSelector::validate(pattern, errorMessage) || !parsePurposes(stringOf(_purpose), &purposes, errorMessage)) {
@@ -1034,7 +1049,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 const PXR_NS::GfMatrix4d parentWorld = resetsXformStack ? PXR_NS::GfMatrix4d(1.) : xforms.GetParentToWorldTransform(prim);
                 appendPacked(context, prim, parentWorld, local * parentWorld, prim.IsActive());
             }
-            writePackedRecords(builder, records, pathAttribute, nameAttribute);
+            writePackedRecords(builder, records, pathAttribute, nameAttribute, readOptions.writeSourcePath);
             if (!dropped.empty()) {
                 builder.deletePrimitives(std::span<const GeoOffset>(dropped.data(), dropped.size()), true);
             }

@@ -57,6 +57,14 @@ inline constexpr const char* kGeoUsdWorldSpaceAttr = "usdWorldSpace";
 inline constexpr const char* kGeoUsdSourceAttr = "usdSource";
 
 /**
+ * @brief A primitive string attribute, a point one for points prims, holding the path of the USD
+ * prim the geometry was read from. Unlike the path attributes, which may be rewritten to move the
+ * geometry, it keeps naming the source, so that GeoUsdConvertOptions::editInPlace can place a
+ * relative path beside it. Not exported.
+ **/
+inline constexpr const char* kGeoUsdSourcePathAttr = "usdsourcepath";
+
+/**
  * @brief A primitive matrix attribute, a point one for points prims, holding the local-to-world
  * transform of the prim the geometry was read from. It records where the prim was, so it carries
  * no type info and geometry transforms leave it as it is. Not exported.
@@ -283,6 +291,12 @@ struct GeoUsdConvertOptions {
     bool translateUvToSt = true;
     // The stage the conversion is composed over, read for placement and transforms.
     GeoUsdInputSceneConstPtr inputScene;
+    // Edits the input's prims where they are and adds new geometry beside them, whatever
+    // otherPrimitives says for the edits: a relative path value resolves against the parent of
+    // the element's kGeoUsdSourcePathAttr prim (rootPath without one); a partition on an input
+    // prim of its own type overlays it; one on an input prim of another type becomes a defined
+    // sibling suffixed _0, _1; one the input lacks is defined.
+    bool editInPlace = false;
 };
 
 /**
@@ -618,6 +632,8 @@ struct GeoUsdReadOptions {
     const PXR_NS::GfMatrix4d* usdXform = nullptr;
     // Writes kGeoUsdMaterialPathAttr from the prim's resolved binding, and per GeomSubset.
     bool importMaterialPath = false;
+    // Writes kGeoUsdSourcePathAttr.
+    bool writeSourcePath = false;
 };
 
 /**

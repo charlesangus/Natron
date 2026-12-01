@@ -1,0 +1,473 @@
+// ***** BEGIN LICENSE BLOCK *****
+// This file is part of Natron <https://natrongithub.github.io/>,
+// (C) 2018-2023 The Natron developers
+// (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+//
+// Natron is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 3 of the License, or
+// (at your option) any later version.
+//
+// Natron is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-3.0.html>
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include "Global/Macros.h"
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QFile>
+#include <QString>
+#include <QTemporaryDir>
+
+#include "BaseTest.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoDelete.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoScatter.h"
+#include "Engine/Nodes/Geometry/GeoToUSD.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/USDToGeo.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDGeoModify.h"
+#include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Plugin.h"
+#include "Engine/ScenePayload.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+// /World is translated by (0, 0, 2) and holds the quads /World/a, bound to /Looks/M, and
+// /World/b, three units along X.
+const char* const kScene = "#usda 1.0\n"
+                           "\n"
+                           "def Xform \"World\"\n"
+                           "{\n"
+                           "    double3 xformOp:translate = (0, 0, 2)\n"
+                           "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                           "\n"
+                           "    def Mesh \"a\" (\n"
+                           "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                           "    )\n"
+                           "    {\n"
+                           "        rel material:binding = </Looks/M>\n"
+                           "        int[] faceVertexCounts = [4]\n"
+                           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                           "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                           "    }\n"
+                           "\n"
+                           "    def Mesh \"b\"\n"
+                           "    {\n"
+                           "        int[] faceVertexCounts = [4]\n"
+                           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                           "        point3f[] points = [(3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0)]\n"
+                           "    }\n"
+                           "}\n"
+                           "\n"
+                           "def Scope \"Looks\"\n"
+                           "{\n"
+                           "    def Material \"M\"\n"
+                           "    {\n"
+                           "    }\n"
+                           "}\n";
+
+// The points of @p path in world space, empty when it is no point-based prim.
+std::vector<PXR_NS::GfVec3d>
+worldPoints(const PXR_NS::UsdStageRefPtr& stage,
+            const char* path)
+{
+    std::vector<PXR_NS::GfVec3d> out;
+    const PXR_NS::UsdGeomPointBased prim(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+    if (!prim) {
+        return out;
+    }
+    PXR_NS::VtVec3fArray points;
+    prim.GetPointsAttr().Get(&points);
+    PXR_NS::UsdGeomXformCache cache;
+    const PXR_NS::GfMatrix4d world = cache.GetLocalToWorldTransform(prim.GetPrim());
+    for (const PXR_NS::GfVec3f& p : points) {
+        out.push_back(world.Transform(PXR_NS::GfVec3d(p)));
+    }
+
+    return out;
+}
+
+void
+expectSamePoints(const std::vector<PXR_NS::GfVec3d>& expected,
+                 const std::vector<PXR_NS::GfVec3d>& actual,
+                 const PXR_NS::GfVec3d& offset)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(expected[i][c] + offset[c], actual[i][c], 1e-5) << "point " << i << " component " << c;
+        }
+    }
+}
+
+PXR_NS::GfVec3d
+worldTranslate(const PXR_NS::UsdStageRefPtr& stage)
+{
+    PXR_NS::GfVec3d translate(0.);
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).GetAttribute(PXR_NS::TfToken("xformOp:translate")).Get(&translate);
+
+    return translate;
+}
+
+std::string
+boundMaterial(const PXR_NS::UsdStageRefPtr& stage,
+              const char* path)
+{
+    const PXR_NS::UsdShadeMaterialBindingAPI binding(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+
+    return binding.GetDirectBinding().GetMaterialPath().GetString();
+}
+
+bool
+isActive(const PXR_NS::UsdStageRefPtr& stage,
+         const char* path)
+{
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+
+    return prim && prim.IsActive();
+}
+
+class USDGeoModifyTest
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        _leases.clear();
+        for (NodePtr& node : _nodes) {
+            if (node) {
+                node->destroyNode(false, false);
+            }
+        }
+        _nodes.clear();
+        SceneQueryPool::instance().releaseIdle();
+
+        BaseTest::TearDown();
+    }
+
+    NodePtr make(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(bool(node)) << pluginID;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    template <typename K>
+    static K* knob(const NodePtr& node,
+                   const char* name)
+    {
+        K* k = dynamic_cast<K*>(node->getKnobByName(name).get());
+
+        EXPECT_TRUE(k != NULL) << name;
+
+        return k;
+    }
+
+    NodePtr reader()
+    {
+        const std::string path = _dir.path().toStdString() + "/modify.usda";
+        {
+            QFile f(QString::fromStdString(path));
+            EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(kScene);
+        }
+        const NodePtr node = make(PLUGINID_NATRON_USDREAD);
+        if (node) {
+            KnobFile* file = knob<KnobFile>(node, kUSDReadParamFile);
+            if (file) {
+                file->setValue(path);
+            }
+        }
+
+        return node;
+    }
+
+    // A USDGeoModify on the scene file editing /World/a and /World/b.
+    void build()
+    {
+        _reader = reader();
+        _modify = make(PLUGINID_NATRON_USDGEOMODIFY);
+        ASSERT_TRUE(_reader != nullptr);
+        ASSERT_TRUE(_modify != nullptr);
+        KnobString* primitives = knob<KnobString>(_modify, kUSDGeoModifyParamPrimitives);
+        ASSERT_TRUE(primitives != NULL);
+        primitives->setValue(std::string("/World/*"));
+        connectNodes(_reader, _modify, 0, true);
+    }
+
+    NodeCollectionPtr inside() const
+    {
+        return std::dynamic_pointer_cast<NodeCollection>(_modify->getEffectInstance());
+    }
+
+    NodePtr inner(const char* name) const
+    {
+        const NodeCollectionPtr collection = inside();
+
+        return collection ? collection->getNodeByName(name) : NodePtr();
+    }
+
+    NodePtr createInside(const char* pluginID)
+    {
+        const NodeCollectionPtr collection = inside();
+        if (!collection) {
+            return NodePtr();
+        }
+        CreateNodeArgs args(pluginID, collection);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr node = getApp()->createNode(args);
+        EXPECT_TRUE(bool(node)) << pluginID;
+
+        return node;
+    }
+
+    // Puts @p node between the Input and Output nodes inside.
+    void insertInside(const NodePtr& node)
+    {
+        const NodePtr input = inner(kUSDGeoModifyInputNodeName);
+        const NodePtr output = inner(kUSDGeoModifyOutputNodeName);
+        ASSERT_TRUE(input != nullptr);
+        ASSERT_TRUE(output != nullptr);
+        ASSERT_TRUE(node != nullptr);
+        ASSERT_TRUE(node->connectInput(input, 0));
+        output->disconnectInput(kGeoToUSDInputGeometry);
+        ASSERT_TRUE(output->connectInput(node, kGeoToUSDInputGeometry));
+    }
+
+    PXR_NS::UsdStageRefPtr stageOf(const NodePtr& node)
+    {
+        ScenePayload payload;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+            << error;
+        _leases.push_back(SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error));
+        EXPECT_TRUE(_leases.back().isValid()) << error;
+
+        return _leases.back().getStage();
+    }
+
+    QString message(int* type) const
+    {
+        QString text;
+        _modify->getPersistentMessage(&text, type, false);
+
+        return text;
+    }
+
+    NodePtr _reader;
+    NodePtr _modify;
+
+private:
+    QTemporaryDir _dir;
+    std::vector<NodePtr> _nodes;
+    std::vector<SceneQueryPool::Lease> _leases;
+};
+
+TEST_F(USDGeoModifyTest, TheFixedGraphIsBuiltAndTheControlsAreLinkedToIt)
+{
+    build();
+    const NodePtr input = inner(kUSDGeoModifyInputNodeName);
+    const NodePtr output = inner(kUSDGeoModifyOutputNodeName);
+    ASSERT_TRUE(input != nullptr);
+    ASSERT_TRUE(output != nullptr);
+    EXPECT_EQ(PLUGINID_NATRON_USDTOGEO, input->getPluginID());
+    EXPECT_EQ(PLUGINID_NATRON_GEOTOUSD, output->getPluginID());
+    EXPECT_EQ(std::string("/World/*"), knob<KnobString>(input, kUSDToGeoParamPrimPattern)->getValue());
+    EXPECT_EQ(1, knob<KnobChoice>(output, kGeoToUSDParamOtherPrimitives)->getValue());
+    EXPECT_TRUE(knob<KnobBool>(output, kGeoToUSDParamAdjustTransformsForInputHierarchy)->getValue());
+    EXPECT_TRUE(knob<KnobBool>(output, kGeoToUSDParamEditInPlace)->getValue());
+    EXPECT_TRUE(knob<KnobBool>(input, kUSDToGeoParamApplyInverseUsdTransform)->getValue());
+
+    knob<KnobBool>(_modify, kUSDGeoModifyParamDeactivateRemovedPrimitives)->setValue(false);
+    EXPECT_FALSE(knob<KnobBool>(output, kGeoToUSDParamDeactivateRemovedPrimitives)->getValue());
+    EXPECT_EQ("/" + _modify->getScriptName_mt_safe(), knob<KnobString>(output, kGeoToUSDParamPathPrefix)->getValue());
+}
+
+TEST_F(USDGeoModifyTest, WithNothingInsideTheSceneIsUnchanged)
+{
+    build();
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    for (const char* path : { "/World/a", "/World/b" }) {
+        SCOPED_TRACE(path);
+        expectSamePoints(worldPoints(input, path), worldPoints(output, path), PXR_NS::GfVec3d(0.));
+        EXPECT_TRUE(isActive(output, path));
+    }
+    EXPECT_EQ(worldTranslate(input), worldTranslate(output));
+    EXPECT_EQ("/Looks/M", boundMaterial(output, "/World/a"));
+}
+
+TEST_F(USDGeoModifyTest, UnpackedTheRoundTripKeepsThePoints)
+{
+    build();
+    knob<KnobBool>(_modify, kUSDGeoModifyParamUnpackToPolygons)->setValue(true);
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    for (const char* path : { "/World/a", "/World/b" }) {
+        SCOPED_TRACE(path);
+        expectSamePoints(worldPoints(input, path), worldPoints(output, path), PXR_NS::GfVec3d(0.));
+    }
+}
+
+TEST_F(USDGeoModifyTest, ATransformInsideMovesThePointsAndKeepsTheParentAndBinding)
+{
+    build();
+    knob<KnobBool>(_modify, kUSDGeoModifyParamUnpackToPolygons)->setValue(true);
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    KnobDouble* translate = knob<KnobDouble>(transform, kGeoTransformParamTranslate);
+    ASSERT_TRUE(translate != NULL);
+    translate->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    expectSamePoints(worldPoints(input, "/World/a"), worldPoints(output, "/World/a"), PXR_NS::GfVec3d(1., 0., 0.));
+    EXPECT_EQ(PXR_NS::GfVec3d(0., 0., 2.), worldTranslate(output));
+    EXPECT_EQ("/Looks/M", boundMaterial(output, "/World/a"));
+    EXPECT_EQ(PXR_NS::TfToken("Mesh"), output->GetPrimAtPath(PXR_NS::SdfPath("/World/a")).GetTypeName());
+}
+
+TEST_F(USDGeoModifyTest, DeletedGeometryDeactivatesItsPrimUnlessTurnedOff)
+{
+    build();
+    const NodePtr remove = createInside(PLUGINID_NATRON_GEODELETE);
+    insertInside(remove);
+    knob<KnobString>(remove, kGeoDeleteParamGroup)->setValue(std::string("1"));
+    knob<KnobChoice>(remove, kGeoDeleteParamGroupType)->setValueFromID("primitives", 0);
+
+    PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(output);
+    EXPECT_TRUE(isActive(output, "/World/a"));
+    EXPECT_FALSE(isActive(output, "/World/b"));
+    int type = 0;
+    EXPECT_TRUE(message(&type).contains(QString::fromUtf8("/World/b"))) << message(&type).toStdString();
+
+    knob<KnobBool>(_modify, kUSDGeoModifyParamDeactivateRemovedPrimitives)->setValue(false);
+    output = stageOf(_modify);
+    ASSERT_TRUE(output);
+    EXPECT_TRUE(isActive(output, "/World/a"));
+    EXPECT_TRUE(isActive(output, "/World/b"));
+}
+
+TEST_F(USDGeoModifyTest, DeletingEverythingWithTheToggleOffLeavesTheSceneAsItIs)
+{
+    build();
+    knob<KnobBool>(_modify, kUSDGeoModifyParamDeactivateRemovedPrimitives)->setValue(false);
+    const NodePtr remove = createInside(PLUGINID_NATRON_GEODELETE);
+    insertInside(remove);
+    knob<KnobString>(remove, kGeoDeleteParamGroup)->setValue(std::string("*"));
+    knob<KnobChoice>(remove, kGeoDeleteParamGroupType)->setValueFromID("primitives", 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    for (const char* path : { "/World/a", "/World/b" }) {
+        SCOPED_TRACE(path);
+        EXPECT_TRUE(isActive(output, path));
+        expectSamePoints(worldPoints(input, path), worldPoints(output, path), PXR_NS::GfVec3d(0.));
+    }
+}
+
+TEST_F(USDGeoModifyTest, ScatteredPointsLandBesideTheirSourcePrim)
+{
+    build();
+    knob<KnobBool>(_modify, kUSDGeoModifyParamUnpackToPolygons)->setValue(true);
+    const NodePtr scatter = createInside(PLUGINID_NATRON_GEOSCATTER);
+    insertInside(scatter);
+    KnobInt* count = knob<KnobInt>(scatter, kGeoScatterParamCount);
+    ASSERT_TRUE(count != NULL);
+    count->setValue(200);
+
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(output);
+    const PXR_NS::UsdPrim points = output->GetPrimAtPath(PXR_NS::SdfPath("/World/a_0"));
+    ASSERT_TRUE(points.IsValid());
+    EXPECT_EQ(PXR_NS::TfToken("Points"), points.GetTypeName());
+    EXPECT_EQ(PXR_NS::SdfPath("/World"), points.GetParent().GetPath());
+    EXPECT_FALSE(isActive(output, "/World/a"));
+}
+
+TEST_F(USDGeoModifyTest, GeometryWithNoSourceGoesUnderThePathPrefix)
+{
+    build();
+    const NodePtr grid = createInside(PLUGINID_NATRON_GEOPRIMITIVE);
+    const NodePtr output = inner(kUSDGeoModifyOutputNodeName);
+    ASSERT_TRUE(grid != nullptr);
+    ASSERT_TRUE(output != nullptr);
+    knob<KnobChoice>(grid, kGeoPrimitiveParamType)->setValueFromID("grid", 0);
+    output->disconnectInput(kGeoToUSDInputGeometry);
+    ASSERT_TRUE(output->connectInput(grid, kGeoToUSDInputGeometry));
+
+    const PXR_NS::UsdStageRefPtr stage = stageOf(_modify);
+    ASSERT_TRUE(stage);
+    const std::string prefix = "/" + _modify->getScriptName_mt_safe();
+    const PXR_NS::UsdPrim mesh = stage->GetPrimAtPath(PXR_NS::SdfPath(prefix + "/mesh_0"));
+    ASSERT_TRUE(mesh.IsValid());
+    EXPECT_EQ(PXR_NS::TfToken("Mesh"), mesh.GetTypeName());
+    EXPECT_FALSE(isActive(stage, "/World/a"));
+    EXPECT_FALSE(isActive(stage, "/World/b"));
+}
+
+TEST_F(USDGeoModifyTest, APatternMatchingNothingLeavesTheSceneAndSaysSo)
+{
+    build();
+    knob<KnobString>(_modify, kUSDGeoModifyParamPrimitives)->setValue(std::string("/Nothing"));
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    expectSamePoints(worldPoints(input, "/World/a"), worldPoints(output, "/World/a"), PXR_NS::GfVec3d(0.));
+    int type = 0;
+    const QString text = message(&type);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("No prims matched"))) << text.toStdString();
+}
+
+TEST_F(USDGeoModifyTest, TheNodeIsCreatedFromASelectionThroughItsPrimitivesKnob)
+{
+    const Plugin* plugin = appPTR->getPluginBinary(QString::fromUtf8(PLUGINID_NATRON_USDGEOMODIFY), -1, -1, false);
+    ASSERT_TRUE(plugin != NULL);
+    EXPECT_EQ(std::string(kUSDGeoModifyParamPrimitives), plugin->getPrimPathKnob());
+    EXPECT_TRUE(plugin->getPrimPathKnobTakesPattern());
+}
+
+} // anonymous namespace

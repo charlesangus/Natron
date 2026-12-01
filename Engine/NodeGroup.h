@@ -460,6 +460,19 @@ public:
         return true;
     }
 
+    /**
+     * @brief Whether a new node of this kind builds its own inner graph with createFixedSubGraph()
+     * instead of getting the default Input and Output nodes. Not called when the graph is loaded.
+     **/
+    virtual bool hasFixedSubGraph() const
+    {
+        return false;
+    }
+
+    virtual void createFixedSubGraph()
+    {
+    }
+
     KnobButtonPtr getExportAsPyPlugButton() const;
     KnobButtonPtr getConvertToGroupButton() const;
 

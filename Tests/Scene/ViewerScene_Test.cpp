@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -405,10 +406,11 @@ TEST_F(ViewerSceneTest, View3DShowsTheSceneOfAnImageNodeWithADisplaySource)
     EXPECT_FALSE(_viewer->isWipeDisabledByDataKind());
 
     int kindChanges = 0;
-    QObject::connect(_viewer, &ViewerInstance::activeInputDataKindChanged, [&kindChanges]() {
+    const QMetaObject::Connection counter = QObject::connect(_viewer, &ViewerInstance::activeInputDataKindChanged, [&kindChanges]() {
         ++kindChanges;
     });
     view3D->setValue(true);
+    QObject::disconnect(counter);
     EXPECT_EQ(ViewerInstance::eActiveDisplayImageScene, _viewer->getActiveInputDisplay());
     EXPECT_TRUE(_viewer->canSwitchTo3D());
     EXPECT_TRUE(_viewer->isWipeDisabledByDataKind());

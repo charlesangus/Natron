@@ -124,15 +124,15 @@ authorBindingLayer(const SceneLayerEdit& edit,
     }
 
     const PXR_NS::UsdGeomScope root = PXR_NS::UsdGeomScope::Define(stage, PXR_NS::SdfPath(kSceneDisplayBindingRootPath));
-    const PXR_NS::UsdShadeMaterial material = root ? PXR_NS::UsdShadeMaterial::Define(stage, materialPath) : PXR_NS::UsdShadeMaterial();
-    const PXR_NS::UsdShadeShader surface = material ? PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(kSurfaceName))) : PXR_NS::UsdShadeShader();
+    PXR_NS::UsdShadeMaterial material = root ? PXR_NS::UsdShadeMaterial::Define(stage, materialPath) : PXR_NS::UsdShadeMaterial();
+    PXR_NS::UsdShadeShader surface = material ? PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(kSurfaceName))) : PXR_NS::UsdShadeShader();
     if (!root || !root.GetPrim().SetHidden(true) || !material || !surface || !surface.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdPreviewSurface")))) {
         *error = EffectInstance::tr("USD could not define a material at %1.").arg(pathString).toStdString();
 
         return false;
     }
     const PXR_NS::UsdShadeOutput surfaceOutput = surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token);
-    const PXR_NS::UsdShadeShader reader = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(kReaderName)));
+    PXR_NS::UsdShadeShader reader = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(kReaderName)));
     const PXR_NS::UsdShadeInput varname = reader ? reader.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String) : PXR_NS::UsdShadeInput();
     const PXR_NS::UsdShadeOutput coordinates = reader ? reader.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float2) : PXR_NS::UsdShadeOutput();
     if (!surfaceOutput || !material.CreateSurfaceOutput().ConnectToSource(surfaceOutput)
@@ -144,7 +144,7 @@ authorBindingLayer(const SceneLayerEdit& edit,
 
     for (const BoundTexture& t : textures) {
         const LiveTextureSource recorded = SceneNodeAuthoring::recordLiveTexture(edit, t.live);
-        const PXR_NS::UsdShadeShader texture = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(t.surfaceInput + "Texture")));
+        PXR_NS::UsdShadeShader texture = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(t.surfaceInput + "Texture")));
         const PXR_NS::UsdShadeInput file = texture ? texture.CreateInput(PXR_NS::TfToken("file"), PXR_NS::SdfValueTypeNames->Asset) : PXR_NS::UsdShadeInput();
         const PXR_NS::UsdShadeInput st = texture ? texture.CreateInput(PXR_NS::TfToken("st"), PXR_NS::SdfValueTypeNames->Float2) : PXR_NS::UsdShadeInput();
         const PXR_NS::UsdShadeInput colorSpace = texture ? texture.CreateInput(PXR_NS::TfToken("sourceColorSpace"), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeInput();

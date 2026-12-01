@@ -1598,7 +1598,6 @@ ViewerTab::onActiveInputDataKindChanged()
 
     refreshCompositingOperatorFromKnob();
 
-    const DataKindEnum kind = node->getActiveInputDataKind();
     const bool scene = node->getActiveInputDisplay() != ViewerInstance::eActiveDisplayImage;
     refreshView3DButton();
     if (!scene && isShowingScene() && !getSceneViewedNode()) {

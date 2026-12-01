@@ -276,11 +276,11 @@ future core work has solid ground to build on.
 | M398 | Cycles Offline Render After Scene Edits | done | - | bosley-native-nodes | E9 | |  | [M398-cycles-offline-render-after-scene-edits.md](PLAN/MILESTONES/M398-cycles-offline-render-after-scene-edits.md) |
 | M399 | Node Creation Keys And Speed | done | M118 | bosley-native-nodes | E10 | | | [M399-node-creation-keys-and-speed.md](PLAN/MILESTONES/M399-node-creation-keys-and-speed.md) |
 | M21 | Deep Tier-2 Nodes | done | M18, M60 | natron-executor-4 | E8 | F23 | | [M21-deep-tier2-and-bridges.md](PLAN/MILESTONES/M21-deep-tier2-and-bridges.md) |
-| M691 | Deep Hue Matrix Lookup | todo | M21 |  | E8 | F23 | | [M691-deep-hue-matrix-lookup.md](PLAN/MILESTONES/M691-deep-hue-matrix-lookup.md) |
+| M691 | Deep Hue Matrix Lookup | doing | M21 | natron-executor-4 | E8 | F23 | | [M691-deep-hue-matrix-lookup.md](PLAN/MILESTONES/M691-deep-hue-matrix-lookup.md) |
 | M692 | Deep Mattes And Noise | todo | M21 |  | E8 | F23 | | [M692-deep-mattes-and-noise.md](PLAN/MILESTONES/M692-deep-mattes-and-noise.md) |
 | M693 | Deep Channel And Merge Utilities | done | - | natron-executor-4 | E8 | F23 | | [M693-deep-channel-and-merge-utilities.md](PLAN/MILESTONES/M693-deep-channel-and-merge-utilities.md) |
 | M694 | Deep World And Sample Tools | done | - | natron-executor-4 | E8 | F23 | | [M694-deep-world-and-sample-tools.md](PLAN/MILESTONES/M694-deep-world-and-sample-tools.md) |
-| M695 | Deep Slice And Merge Holdout | todo | M21 |  | E8 | F23 | | [M695-deep-slice-and-merge-holdout.md](PLAN/MILESTONES/M695-deep-slice-and-merge-holdout.md) |
+| M695 | Deep Slice And Merge Holdout | doing | M21 | natron-executor-4 | E8 | F23 | | [M695-deep-slice-and-merge-holdout.md](PLAN/MILESTONES/M695-deep-slice-and-merge-holdout.md) |
 | M51 | Native Deep Filtering | done | M18, M60 | natron-executor-4 | E8 | F23 | | [M51-deep-filtering-opendcx.md](PLAN/MILESTONES/M51-deep-filtering-opendcx.md) |
 | M32 | Deep Sample Node | todo | M18, M60 |  | E8 | F23 | | [M32-deep-sample-node.md](PLAN/MILESTONES/M32-deep-sample-node.md) |
 | M93 | Serialization Boundary | done | - | slate-ferret | E7 | | | [M93-serialization-boundary.md](PLAN/MILESTONES/M93-serialization-boundary.md) |

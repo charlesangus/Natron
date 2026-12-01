@@ -41,6 +41,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -59,6 +60,7 @@ NATRON_NAMESPACE_USING
 namespace {
 
 const char* const kPrincipledBsdf = "cycles_principled_bsdf";
+const char* const kImageTexture = "cycles_image_texture";
 
 class USDMaterialBuilderHashTest
     : public BaseTest {
@@ -172,4 +174,24 @@ TEST_F(USDMaterialBuilderHashTest, APlainGroupStaysAPassThroughAndTheBuilderDoes
     EXPECT_TRUE(group->isEffectGroup() != nullptr);
     EXPECT_TRUE(_builder->isEffectGroup() != nullptr);
     EXPECT_TRUE(_builder->isPassThroughGroup() == nullptr);
+}
+
+TEST_F(USDMaterialBuilderHashTest, AnEditAboveTheBuilderChangesTheHashOfTheNodeItsInputFeeds)
+{
+    ASSERT_TRUE(_connected);
+    NodePtr texture = createShaderNode(getApp(), kImageTexture, _graph);
+    NodePtr input = createShaderNode(getApp(), PLUGINID_NATRON_INPUT, _graph);
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(texture && input && constant);
+    ASSERT_TRUE(shaderEffect(texture)->showPort("filename"));
+    ASSERT_TRUE(connectShaderPort(input, texture, "filename"));
+    ASSERT_TRUE(_builder->connectInput(constant, 0));
+    KnobColorPtr color = std::dynamic_pointer_cast<KnobColor>(constant->getKnobByName(kConstantParamColor));
+    ASSERT_TRUE(bool(color));
+
+    const U64 textureBefore = texture->getContentHash();
+    const U64 builderBefore = _builder->getContentHash();
+    color->setValue(0.25, ViewSpec::all(), 0);
+    EXPECT_NE(builderBefore, _builder->getContentHash());
+    EXPECT_NE(textureBefore, texture->getContentHash());
 }

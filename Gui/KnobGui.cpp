@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
@@ -978,29 +979,35 @@ KnobGui::createAnimationMenu(QMenu* menu,
         menu->addAction(unlinkAction);
     }
     if ( isCollecGroup && !knob->getAliasMaster() ) {
-        const bool inBuilder = dynamic_cast<NetworkBuilder*>(isCollecGroup) != nullptr;
-        QAction* createMasterOnGroup = new QAction(inBuilder ? tr("Promote to builder") : tr("Create alias on group"), menu);
+        const NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isCollecGroup);
+        QAction* createMasterOnGroup = new QAction(builder ? tr("Promote to builder") : tr("Create alias on group"), menu);
         QObject::connect( createMasterOnGroup, SIGNAL(triggered()), this, SLOT(onCreateAliasOnGroupActionTriggered()) );
         menu->addAction(createMasterOnGroup);
         // Several shaders' parameters can read one promoted parameter of the builder.
-        std::vector<KnobIPtr> promoted;
-        if (inBuilder) {
-            for (const KnobIPtr& candidate : isCollecGroup->getKnobs_mt_safe()) {
-                if (candidate->isUserKnob() && (candidate->typeName() == knob->typeName()) && (candidate->getDimension() == knob->getDimension())) {
-                    promoted.push_back(candidate);
-                }
-            }
-        }
+        const std::vector<KnobIPtr> promoted = builder ? builder->getConnectableParameters(knob) : std::vector<KnobIPtr>();
         if (!promoted.empty()) {
             QMenu* connectMenu = menu->addMenu(tr("Connect to builder parameter"));
             for (const KnobIPtr& candidate : promoted) {
-                QAction* connectAction = connectMenu->addAction(QString::fromStdString(candidate->getLabel() + " (" + candidate->getName() + ")"));
+                const QString label = QString::fromStdString(candidate->getLabel() + " (" + candidate->getName() + ")");
+                QAction* connectAction = connectMenu->addAction(label);
                 const KnobIWPtr weakCandidate = candidate;
                 const KnobIWPtr weakKnob = knob;
-                QObject::connect(connectAction, &QAction::triggered, this, [weakCandidate, weakKnob]() {
+                QObject::connect(connectAction, &QAction::triggered, this, [this, weakCandidate, weakKnob, label]() {
                     const KnobIPtr target = weakCandidate.lock();
                     const KnobIPtr alias = weakKnob.lock();
-                    if (target && alias && alias->setKnobAsAliasOfThis(target, true) && alias->getHolder() && alias->getHolder()->getApp()) {
+                    if (!target || !alias) {
+                        return;
+                    }
+                    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : nullptr;
+                    if (history) {
+                        history->openStep(tr("Connect to %1").arg(label));
+                    }
+                    recordKnobEdit(alias);
+                    const bool connected = alias->setKnobAsAliasOfThis(target, true);
+                    if (history) {
+                        history->closeStep();
+                    }
+                    if (connected && alias->getHolder() && alias->getHolder()->getApp()) {
                         alias->getHolder()->getApp()->triggerAutoSave();
                     }
                 });

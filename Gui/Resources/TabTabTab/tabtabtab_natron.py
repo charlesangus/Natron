@@ -101,8 +101,9 @@ _INPUT_KINDS_PROPERTY = "natronInputKinds"
 _NETWORK_TARGETS_PROPERTY = "natronNetworkTargets"
 _SEARCH_ALIASES_PROPERTY = "natronSearchAliases"
 
-# PLUGINID_NATRON_BACKDROP, listed in a network builder's graph as well.
-_BACKDROP_PLUGIN_ID = "Backdrop"
+# PLUGINID_NATRON_BACKDROP, PLUGINID_NATRON_DOT and PLUGINID_NATRON_INPUT, listed in a
+# network builder's graph as well.
+_UTILITY_PLUGIN_IDS = frozenset(("Backdrop", "Dot", "Input"))
 
 # An input of this kind takes any kind.
 _ANY_KIND = "polymorphic"
@@ -588,17 +589,17 @@ class NatronPlugin(TabTabTabPlugin):
 
     def _network_items(self, context):
         """The network node types supporting the current target, and
-        Backdrop when the context says so; no commands."""
+        Backdrop, Dot and Input when the context says so; no commands."""
         target = _network_target(context)
         nodes, infos = _network_node_items()
-        others, other_infos = _node_items() if context.get('networkBackdrop') else (_NO_ITEMS, _NO_ITEMS)
+        others, other_infos = _node_items() if context.get('networkUtilityNodes') else (_NO_ITEMS, _NO_ITEMS)
         key = (_context_key(context), target)
         cached = self._items_cache
         if (cached is not None and cached[0] is nodes and cached[1] is others
                 and cached[2] == key):
             return cached[3]
         listed = [item for item, info in zip(nodes, infos) if _accepts_network(info, context, target)]
-        listed += [item for item, info in zip(others, other_infos) if info[4] == _BACKDROP_PLUGIN_ID]
+        listed += [item for item, info in zip(others, other_infos) if info[4] in _UTILITY_PLUGIN_IDS]
         items = _make_menupaths_unique(listed)
         self._items_cache = (nodes, others, key, items)
         return items
@@ -831,7 +832,7 @@ def launch(app, context=None):
     current until another is picked), 'networkTargetLabels' (their names),
     'networkKey' (what the current target is remembered for), and
     optionally 'networkPluginIds' (the only node types to list) and
-    'networkBackdrop' (whether Backdrop is listed too).
+    'networkUtilityNodes' (whether Backdrop, Dot and Input are listed too).
     """
     window = _window_for(app)
     _plugin.set_app(app)

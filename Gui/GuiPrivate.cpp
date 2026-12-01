@@ -784,16 +784,31 @@ GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
     }
 
     QMenu* nodesMenu = appPTR->getNodesMenu();
-    QAction* topLevel = nullptr;
-    QAction* backdrop = nodesMenu ? findNodesMenuAction(nodesMenu, QString::fromUtf8(PLUGINID_NATRON_BACKDROP), &topLevel) : nullptr;
-    if (backdrop) {
-        QToolButton* button = topLevel ? addToolButton(topLevel->property(kNodesMenuPropToolButtonIcon).value<QIcon>(),
-                                                       topLevel->property(kNodesMenuPropGrouping).toString())
-                                       : addToolButton(backdrop->icon(), backdrop->text());
-        QMenu* menu = new Menu(button);
-        addForwardingAction(menu, backdrop);
-        button->setMenu(menu);
+    if (!nodesMenu) {
+        return;
     }
+    QAction* topLevel = nullptr;
+    std::vector<QAction*> utilities;
+    for (const char* pluginID : { PLUGINID_NATRON_BACKDROP, PLUGINID_NATRON_DOT, PLUGINID_NATRON_INPUT }) {
+        QAction* utilityTopLevel = nullptr;
+        if (QAction* utility = findNodesMenuAction(nodesMenu, QString::fromUtf8(pluginID), &utilityTopLevel)) {
+            utilities.push_back(utility);
+            if (!topLevel) {
+                topLevel = utilityTopLevel;
+            }
+        }
+    }
+    if (utilities.empty()) {
+        return;
+    }
+    QToolButton* button = topLevel ? addToolButton(topLevel->property(kNodesMenuPropToolButtonIcon).value<QIcon>(),
+                                                   topLevel->property(kNodesMenuPropGrouping).toString())
+                                   : addToolButton(utilities.front()->icon(), utilities.front()->text());
+    QMenu* menu = new Menu(button);
+    for (QAction* utility : utilities) {
+        addForwardingAction(menu, utility);
+    }
+    button->setMenu(menu);
 }
 
 std::string

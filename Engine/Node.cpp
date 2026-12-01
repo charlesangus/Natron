@@ -1691,6 +1691,15 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
             if (const EffectInstancePtr outputEffect = output->_imp->effectForWorker()) {
                 outputEffect->appendHashLeafDependents(leaves);
             }
+        } else if (NodeGroup* builder = output->isEffectGroup()) {
+            // getHashInputs() follows the GroupInput nodes of a group with a result of its own out
+            // to what feeds the group, so the nodes they feed fold that in too.
+            if (!builder->isPassThrough() && (std::find(passedThrough.begin(), passedThrough.end(), output.get()) == passedThrough.end())) {
+                passedThrough.push_back(output.get());
+                NodesList inputsOutputs;
+                builder->getInputsOutputs(&inputsOutputs, false);
+                dependents->insert(dependents->end(), inputsOutputs.begin(), inputsOutputs.end());
+            }
         }
         (*dependents)[write++] = std::move(output);
     }

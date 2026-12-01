@@ -48,11 +48,12 @@ NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
+// node past any Dots, without following an Input of the builder out.
 NodePtr
 skipDots(NodePtr node)
 {
     while (node && (node->getPluginID() == PLUGINID_NATRON_DOT)) {
-        node = node->getInput(0);
+        node = node->getRealInput(0);
     }
 
     return node;
@@ -325,17 +326,17 @@ private:
                 continue;
             }
             const int input = portInput(network, attribute.name);
-            const NodePtr upstream = (input >= 0) ? node->getInput(input) : NodePtr();
+            const NodePtr upstream = (input >= 0) ? node->getRealInput(input) : NodePtr();
             if (upstream) {
+                if (!checkName(attribute, name)) {
+                    continue;
+                }
                 PXR_NS::UsdShadeOutput source;
                 bool connected = false;
                 if (!authorSource(upstream, network.getOutputForInput(attribute.name), target, &source, &connected, errorMessage)) {
                     return false;
                 }
                 if (connected) {
-                    if (!checkName(attribute, name)) {
-                        continue;
-                    }
                     if (_stage) {
                         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
                         PXR_NS::UsdShadeInput shaderInput = shader->CreateInput(PXR_NS::TfToken(attribute.name), type ? type : ShaderAuthoring::portValueType(attribute.port.type));
@@ -753,7 +754,7 @@ authorShaderNetwork(const NodePtr& result,
     if (output) {
         for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
             const int input = portInput(*output, terminal.port);
-            const NodePtr upstream = (input >= 0) ? result->getInput(input) : NodePtr();
+            const NodePtr upstream = (input >= 0) ? result->getRealInput(input) : NodePtr();
             if (!upstream) {
                 continue;
             }

@@ -151,3 +151,31 @@ TEST_F(USDMaterialBuilderStarterTest, ALoadedBuilderHoldsWhatWasSavedAndNoSecond
     ASSERT_TRUE(bool(loadedOutput));
     EXPECT_EQ(project->getNodeByFullySpecifiedName(bsdfName), portInput(loadedOutput, "cycles_surface"));
 }
+
+TEST_F(USDMaterialBuilderStarterTest, ALoadedBuilderSavedWithoutItsOutputGetsNoneBack)
+{
+    NodePtr builder = createBuilder();
+    ASSERT_TRUE(bool(builder));
+    NodePtr output = builderOutput(builder);
+    NodePtr bsdf = createShaderNode(getApp(), kPrincipledBsdf, builderGraph(builder));
+    ASSERT_TRUE(output && bsdf);
+    output->destroyNode(true, false);
+    output.reset();
+    ASSERT_EQ(std::vector<std::string>({ kPrincipledBsdf }), pluginIds(builder));
+    const std::string builderName = builder->getFullyQualifiedName();
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string yaml;
+    ASSERT_TRUE(saveProjectBundle(project, tmp, QString::fromUtf8("starter.ntpz"), &yaml));
+    bsdf.reset();
+    builder.reset();
+    project->reset(false, true);
+
+    ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("starter.ntpz")));
+    NodePtr loaded = project->getNodeByFullySpecifiedName(builderName);
+    ASSERT_TRUE(bool(loaded));
+    EXPECT_EQ(std::vector<std::string>({ kPrincipledBsdf }), pluginIds(loaded));
+    EXPECT_FALSE(bool(builderOutput(loaded)));
+}

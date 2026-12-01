@@ -27,6 +27,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +56,7 @@
 
 #include "Scene/ShaderBuilderTestUtils.h"
 #include "Scene/ShaderManifestTestUtils.h"
+#include "TestBuiltInPlugins.h"
 
 NATRON_NAMESPACE_USING
 
@@ -62,6 +65,37 @@ namespace {
 const char* const kPrincipledBsdf = "cycles_principled_bsdf";
 const char* const kImageTexture = "cycles_image_texture";
 const char* const kDwaBaseMaterial = "DwaBaseMaterial";
+const char* const kBadInputBsdf = "TestBadInputNameBsdf";
+const char* const kBadInputName = "rough.ness";
+
+// A Principled BSDF whose roughness port has a name USD cannot hold.
+void
+registerBadInputBsdfOnce()
+{
+    static std::once_flag once;
+
+    std::call_once(once, []() {
+        const NetworkNodeLayout* source = NetworkNode::findLayout(kPrincipledBsdf);
+        if (!source) {
+            return;
+        }
+        NetworkNodeLayout layout = *source;
+        layout.pluginId = kBadInputBsdf;
+        layout.label = "Test Bad Input Name BSDF";
+        for (NetworkAttribute& attribute : layout.attributes) {
+            if (attribute.name == "roughness") {
+                attribute.name = kBadInputName;
+                attribute.port.attribute = kBadInputName;
+                attribute.knob = NetworkKnobKind::None;
+                attribute.portOnly = true;
+            }
+        }
+        std::replace(layout.defaultPorts.begin(), layout.defaultPorts.end(), std::string("roughness"), std::string(kBadInputName));
+        const NetworkNodeLayout* added = NetworkNode::addLayout(layout);
+        testRegisteredPluginIds().insert(added->pluginId);
+        (void)NetworkNode::registerPlugin(*added);
+    });
+}
 
 class USDMaterialBuilderTest
     : public BaseTest {
@@ -302,4 +336,65 @@ TEST_F(USDMaterialBuilderTest, PromotedParametersAuthorOneInterfaceInputTheShade
         EXPECT_FALSE(roughness.GetAttr().HasAuthoredValue()) << shader.first;
     }
     EXPECT_TRUE(warning().empty()) << warning();
+}
+
+TEST_F(USDMaterialBuilderTest, AChoiceConnectsOnlyToABuilderParameterWithTheSameEntries)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr otherBsdf = create(kPrincipledBsdf);
+    NodePtr texture = create(kImageTexture);
+    ASSERT_TRUE(bsdf && otherBsdf && texture);
+    KnobChoicePtr distribution = attributeKnob<KnobChoice>(bsdf, "distribution");
+    KnobChoicePtr otherDistribution = attributeKnob<KnobChoice>(otherBsdf, "distribution");
+    KnobChoicePtr interpolation = attributeKnob<KnobChoice>(texture, "interpolation");
+    KnobDoublePtr roughness = attributeKnob<KnobDouble>(otherBsdf, "roughness");
+    ASSERT_TRUE(distribution && otherDistribution && interpolation && roughness);
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(_builder->getEffectInstance().get());
+    ASSERT_TRUE(builder != nullptr);
+
+    KnobIPtr promoted = distribution->createDuplicateOnHolder(_builder->getEffectInstance().get(), KnobPagePtr(), KnobGroupPtr(), -1, true, "surfaceDistribution",
+                                                              distribution->getLabel(), distribution->getHintToolTip(), true, true);
+    KnobChoicePtr promotedChoice = std::dynamic_pointer_cast<KnobChoice>(promoted);
+    ASSERT_TRUE(promotedChoice != nullptr);
+    const auto ids = [](const KnobChoicePtr& choice) {
+        std::vector<std::string> result;
+        for (const ChoiceOption& option : choice->getEntries_mt_safe()) {
+            result.push_back(option.id);
+        }
+
+        return result;
+    };
+    const std::vector<std::string> entries = ids(promotedChoice);
+    ASSERT_EQ(ids(distribution), entries);
+    ASSERT_NE(ids(interpolation), entries);
+
+    EXPECT_EQ(std::vector<KnobIPtr>({ promoted }), builder->getConnectableParameters(otherDistribution));
+    EXPECT_TRUE(builder->getConnectableParameters(interpolation).empty());
+    EXPECT_TRUE(builder->getConnectableParameters(roughness).empty());
+
+    ASSERT_TRUE(otherDistribution->setKnobAsAliasOfThis(promoted, true));
+    EXPECT_EQ(entries, ids(promotedChoice));
+    EXPECT_EQ(entries, ids(distribution));
+}
+
+TEST_F(USDMaterialBuilderTest, AnInputUSDCannotNameLeavesWhatFeedsItUnauthored)
+{
+    registerBadInputBsdfOnce();
+    NodePtr bad = create(kBadInputBsdf);
+    NodePtr texture = create(kImageTexture);
+    ASSERT_TRUE(_output && bad && texture);
+    NetworkNode* badEffect = shaderEffect(bad);
+    ASSERT_TRUE(badEffect != nullptr);
+    (void)badEffect->showPort(kBadInputName);
+    const std::vector<std::string> ports = badEffect->getPorts();
+    const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), std::string(kBadInputName));
+    ASSERT_TRUE(port != ports.end());
+    ASSERT_TRUE(bad->connectInput(texture, (int)(port - ports.begin())));
+    ASSERT_TRUE(connectShaderPort(bad, _output, "cycles_surface"));
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(shaderAt(stage, "cycles", bad).GetPrim().IsValid());
+    EXPECT_FALSE(shaderAt(stage, "cycles", texture).GetPrim().IsValid());
+    EXPECT_NE(std::string::npos, warning().find(kBadInputName)) << warning();
 }

@@ -289,3 +289,26 @@ TEST_F(USDMaterialBuilderTextureTest, AMoonRayImageMapReadsTheImageWithItsGammaO
     EXPECT_EQ("off", text(mapShader, "gamma"));
     EXPECT_EQ((std::size_t)1, SceneOps::getLiveTextures(payload).size());
 }
+
+TEST_F(USDMaterialBuilderTextureTest, AWarningAboutADotFedByAnInputNamesTheInput)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr input = create(PLUGINID_NATRON_INPUT);
+    NodePtr dot = create(PLUGINID_NATRON_DOT);
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(_output && bsdf && input && dot && constant);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("roughness"));
+    const std::vector<std::string> ports = shaderEffect(bsdf)->getPorts();
+    const std::vector<std::string>::const_iterator roughness = std::find(ports.begin(), ports.end(), "roughness");
+    ASSERT_TRUE(roughness != ports.end());
+    ASSERT_TRUE(dot->connectInput(input, 0));
+    ASSERT_TRUE(bsdf->connectInput(dot, (int)(roughness - ports.begin())));
+    ASSERT_TRUE(_builder->connectInput(constant, 0));
+
+    ScenePayload payload;
+    ASSERT_TRUE(evaluate(&payload));
+    const std::string message = warning();
+    EXPECT_NE(std::string::npos, message.find(input->getScriptName_mt_safe())) << message;
+    EXPECT_EQ(std::string::npos, message.find(constant->getScriptName_mt_safe())) << message;
+}

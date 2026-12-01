@@ -3,7 +3,7 @@ with a typed filter and Enter, the tab menu's row clicked, and the graph's right
 Node, each asserting the node lands inside the builder. The right-click menu's node submenus offer
 no shader, and a shader action of the network nodes menu triggered over the main graph creates
 nothing there. Inside the builder the right-click menu's and the toolbar's node menus offer no
-compositing node (Backdrop and Dot stay; the toolbar lists the builder's shader nodes by target),
+compositing node (Backdrop, Dot and Input stay; the toolbar lists the builder's shader nodes by target),
 and a Python createNode of Blur into the builder is refused without a message box (a script call
 is silent) and creates nothing. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
@@ -29,7 +29,7 @@ BSDF = "cycles_principled_bsdf"
 ADD = "cycles_add_closure"
 MIX = "cycles_mix_closure"
 CREATE_NODE = "Create Node"
-KEPT_IN_BUILDER = ("Backdrop", "Dot")
+KEPT_IN_BUILDER = ("Backdrop", "Dot", "Input")
 
 try:
     import faulthandler
@@ -287,7 +287,8 @@ try:
             compositing = sorted(pid for pid in ids if pid not in KEPT_IN_BUILDER and pid not in shaders)
             check(not compositing, "the toolbar button %r offers no compositing node inside the builder (got %r)"
                   % (button.toolTip(), compositing[:5]))
-        check("Backdrop" in kept, "the toolbar still offers Backdrop inside the builder (offered %r)" % sorted(kept))
+        for utility in KEPT_IN_BUILDER:
+            check(utility in kept, "the toolbar still offers %s inside the builder (offered %r)" % (utility, sorted(kept)))
         check(BSDF in kept, "the toolbar offers %s inside the builder" % BSDF)
         check(shown >= 1, "a toolbar button's menu was shown inside the builder (%d)" % shown)
 

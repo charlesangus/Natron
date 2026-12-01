@@ -634,6 +634,9 @@ NodeGraph::deleteNodePermanantly(const NodeGuiPtr& n)
     }
     // A node destroyed outright never passes through moveToTrash, so its loop block goes here.
     scheduleLoopBlockRefresh(true);
+    if (getGui()) {
+        getGui()->refreshNodesToolBoxContextLater(this);
+    }
 } // deleteNodePermanantly
 
 void

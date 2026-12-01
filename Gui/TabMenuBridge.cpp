@@ -260,7 +260,7 @@ networkContext(const TabMenuBridge::NetworkFilter& network)
     if (network.pluginIds) {
         setStrings(context, "networkPluginIds", *network.pluginIds);
     }
-    PyDict_SetItemString(context, "networkBackdrop", network.withBackdrop ? Py_True : Py_False);
+    PyDict_SetItemString(context, "networkUtilityNodes", network.withUtilityNodes ? Py_True : Py_False);
 
     return context;
 }

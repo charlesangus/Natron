@@ -2730,6 +2730,9 @@ NodeGui::activate(bool triggerRender)
     }
     _graph->restoreFromTrash(this);
     //_graph->getGui()->getCurveEditor()->addNode(shared_from_this());
+    if (_graph->getGui()) {
+        _graph->getGui()->refreshNodesToolBoxContextLater(_graph);
+    }
 
     if (!isMultiInstanceChild && triggerRender) {
         std::list<ViewerInstance* > viewers;
@@ -2821,6 +2824,7 @@ NodeGui::deactivate(bool triggerRender)
         if ( _graph->getGui() ) {
             _graph->getGui()->getCurveEditor()->removeNode(this);
             _graph->getGui()->getDopeSheetEditor()->removeNode(this);
+            _graph->getGui()->refreshNodesToolBoxContextLater(_graph);
         }
     }
 

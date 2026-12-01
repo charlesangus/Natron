@@ -938,6 +938,15 @@ Gui::refreshNodesToolBoxContext()
 }
 
 void
+Gui::refreshNodesToolBoxContextLater(NodeGraph* graph)
+{
+    if (!graph || (graph != _imp->_lastFocusedGraph)) {
+        return;
+    }
+    QMetaObject::invokeMethod(this, [this]() { _imp->refreshNodesToolBoxContext(); }, Qt::QueuedConnection);
+}
+
+void
 Gui::setToolButtonMenuOpened(QToolButton* button)
 {
     _imp->_toolButtonMenuOpened = button;

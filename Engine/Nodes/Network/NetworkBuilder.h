@@ -92,6 +92,13 @@ public:
                         std::string* reason) const;
 
     /**
+     * @brief The parameters of this builder a knob of a node inside may be connected to as their
+     * alias: user knobs of its type and dimension; for a choice, only those with the same entries,
+     * since connecting gives the parameter the knob's menu. Main thread.
+     **/
+    std::vector<KnobIPtr> getConnectableParameters(const KnobIPtr& knob) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Records pluginId as a NetworkBuilder subclass building for targets, so that it can
      * be nested inside builders sharing one of them. Called once per builder type at startup.
      **/

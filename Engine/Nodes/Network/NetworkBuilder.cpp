@@ -31,6 +31,7 @@
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -219,6 +220,43 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
     }
 
     return true;
+}
+
+std::vector<KnobIPtr>
+NetworkBuilder::getConnectableParameters(const KnobIPtr& knob) const
+{
+    std::vector<KnobIPtr> parameters;
+
+    if (!knob) {
+        return parameters;
+    }
+    const KnobChoice* choice = dynamic_cast<const KnobChoice*>(knob.get());
+    std::vector<std::string> entries;
+    if (choice) {
+        for (const ChoiceOption& option : choice->getEntries_mt_safe()) {
+            entries.push_back(option.id);
+        }
+    }
+    for (const KnobIPtr& candidate : getKnobs_mt_safe()) {
+        if (!candidate->isUserKnob() || (candidate == knob) || (candidate->typeName() != knob->typeName()) || (candidate->getDimension() != knob->getDimension())) {
+            continue;
+        }
+        if (choice) {
+            const KnobChoice* candidateChoice = dynamic_cast<const KnobChoice*>(candidate.get());
+            std::vector<std::string> candidateEntries;
+            if (candidateChoice) {
+                for (const ChoiceOption& option : candidateChoice->getEntries_mt_safe()) {
+                    candidateEntries.push_back(option.id);
+                }
+            }
+            if (candidateEntries != entries) {
+                continue;
+            }
+        }
+        parameters.push_back(candidate);
+    }
+
+    return parameters;
 }
 
 void

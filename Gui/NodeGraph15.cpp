@@ -963,7 +963,7 @@ NodeGraph::launchShiftDropMenu()
     }
     filter->targets = targets;
     filter->pluginIds = pluginIds;
-    filter->withBackdrop = false;
+    filter->withUtilityNodes = false;
 
     TabMenuBridge::LaunchContext context;
     context.network = filter;

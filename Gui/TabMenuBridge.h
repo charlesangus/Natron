@@ -57,7 +57,8 @@ struct NetworkFilter {
     std::string key;
     // When set, only these node types are listed.
     std::optional<std::vector<std::string>> pluginIds;
-    bool withBackdrop = true;
+    // Lists Backdrop, Dot and Input too, which a builder takes whatever its targets.
+    bool withUtilityNodes = true;
 };
 
 /**

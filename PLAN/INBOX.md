@@ -80,3 +80,15 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 ### 2026-12-01T14:06:19Z — change-request
 - refs: M314
 - Follow-up from M314 - Paint-Through Inputs: in USDTexturePaint::enqueueDirectPaint a failed or cancelled Direct paint (ok == false) does not reschedule the catch-up, so strokes replayed during it wait for the next significant evaluate. Reschedule the catch-up on failure/cancel, with a test. Small, under F11 - Texture Painting.
+
+### 2026-12-01T15:10:00Z — change-request — Flaky NatronUtilityRaster.PassesBatchedIntoOneSubmissionDrawWhatPassesWaitedForDraw
+- refs: M514
+- from: bosley-executor-2 (seen in M414 - Geometry Advanced Modeling's PR CI, run 46647441837; unrelated to the diff)
+
+`Tests/Scene/NatronUtilityRaster_Test.cpp:2080` (from M514 - Utility Raster Mode): `executor.batchesJoined()` stayed at 5 when it should have increased, under the `interactive` trace. The test depends on timing: passes only join a batch if they arrive while one is open, and a loaded llvmpipe runner (the same job's watchdog showed a 225 s pipeline compile) can miss that window. Make the join deterministic, for example by holding the batch open with a test hook until the waiting passes are queued. Don't just retry it.
+
+### 2026-12-01T15:10:00Z — change-request — Flaky USDRenderNodeTest.ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatingTheScene
+- refs: M650, M365
+- from: bosley-executor-2 (seen in M416 - Geometry Deformers And Time's PR CI, run 46656182588; failed again on ctest's rerun in the same job; passed in M414's run; M416 touches nothing under USD)
+
+`Tests/Scene/USDRender_Test.cpp:1037-1038`: `settingsSummaryEvaluationCount()` was 28 against an expected 27, and `settingsSummaryReadCount()` was 19 against 18. A stray evaluation counts toward the totals, probably a background or secondary-thread evaluation (or a previous test's late work) landing between the baseline and the check. Find where the extra evaluation comes from. Then either make the test wait for the node to be idle before taking the baseline, or count only the evaluations that the edit caused.

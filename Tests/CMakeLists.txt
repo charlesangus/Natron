@@ -279,6 +279,7 @@ set(Tests_SOURCES
     NativeMetadataPolicy_Test.cpp
     PerFrameMetadata_Test.cpp
     OfxClipPreferencesThread_Test.cpp
+    OpenDCX_Test.cpp
     OfxPerFrameMetadata_Test.cpp
     OfxMetadataBridge_Test.cpp
     OfxRetired_Test.cpp

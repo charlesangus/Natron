@@ -1,0 +1,8 @@
+upstream: https://github.com/dreamworksanimation/opendcx
+commit: b817e36a324eaeb0f908bcdd582afe25d96cae37
+licence: modified BSD (LICENSE; opendcx/COPYRIGHT is the upstream copyright notice), GPLv3-compatible
+contents: opendcx/ (the core library: *.h, *.cpp, version.h) only; no opendcx_nuke/, examples or Makefile
+patch: patches/opendcx-openexr3.diff, already applied to the tree here. It moves half.h and Imath*.h
+  includes to Imath/, includes IlmThreadMutex.h without the OpenEXR/ prefix, and makes
+  DeepFlags::maxSpCoverageScale static constexpr, so the library builds against OpenEXR 3 and
+  standalone Imath under C++20.

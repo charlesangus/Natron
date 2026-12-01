@@ -1,0 +1,64 @@
+diff --git a/opendcx/DcxDeepFlags.h b/opendcx/DcxDeepFlags.h
+index 1029bb9..1f18d75 100644
+--- a/opendcx/DcxDeepFlags.h
++++ b/opendcx/DcxDeepFlags.h
+@@ -148,7 +148,7 @@ class DCX_EXPORT DeepFlags
+     //
+     static const uint32_t  minSpCoverageCount       = 0;
+     static const uint32_t  maxSpCoverageCount       = 256;
+-    static const float     maxSpCoverageScale       = 256.0f;
++    static constexpr float     maxSpCoverageScale       = 256.0f;
+ 
+ 
+     //-------------------------------------------------------------------
+diff --git a/opendcx/DcxDeepTransform.h b/opendcx/DcxDeepTransform.h
+index 6245784..a70a4ff 100644
+--- a/opendcx/DcxDeepTransform.h
++++ b/opendcx/DcxDeepTransform.h
+@@ -53,9 +53,9 @@
+ //   this is coming from OpenEXR/half.h...
+ #   pragma warning(disable:2557)
+ #endif
+-#include <OpenEXR/ImathMatrix.h>
++#include <Imath/ImathMatrix.h>
+ 
+-#include <OpenEXR/IlmThreadMutex.h> // for matrix-inversion lock
++#include <IlmThreadMutex.h> // for matrix-inversion lock
+ 
+ 
+ //-------------------------
+@@ -70,7 +70,7 @@
+ //=============================================================================
+ // TODO: Seems like these convenience functions should be in Imath where M_PI
+ //      is defined, or from a standard lib. Suggestions?
+-#include <OpenEXR/ImathPlatform.h> // for M_PI
++#include <Imath/ImathPlatform.h> // for M_PI
+ 
+ template <class T>
+ T radians (T degrees) { return degrees*(M_PI/180); }
+diff --git a/opendcx/DcxImageFormat.h b/opendcx/DcxImageFormat.h
+index a5aefbc..e1b22d6 100644
+--- a/opendcx/DcxImageFormat.h
++++ b/opendcx/DcxImageFormat.h
+@@ -41,7 +41,7 @@
+ #include "DcxAPI.h"
+ 
+ #include <OpenEXR/ImfHeader.h>
+-#include <OpenEXR/ImathMatrix.h>
++#include <Imath/ImathMatrix.h>
+ 
+ #include <string>
+ #include <iostream>
+diff --git a/opendcx/DcxPixel.h b/opendcx/DcxPixel.h
+index a31656b..06d0a76 100644
+--- a/opendcx/DcxPixel.h
++++ b/opendcx/DcxPixel.h
+@@ -51,7 +51,7 @@
+ //   this is coming from OpenEXR/half.h...
+ #   pragma warning(disable:1572)
+ #endif
+-#include <OpenEXR/half.h>  // For Pixelh
++#include <Imath/half.h>  // For Pixelh
+ 
+ #include <string.h> // for memset in some compilers
+ #include <iostream>

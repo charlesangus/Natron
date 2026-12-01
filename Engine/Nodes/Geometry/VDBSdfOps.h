@@ -202,12 +202,18 @@ vdbFilterSdfs(GeoDetailBuilder& builder,
             return vdbFail(error, "Min Mask Cutoff must be below Max Mask Cutoff.");
         }
         const GeoVDBGridBaseConstPtr found = maskDetail ? geoFindVDB(*maskDetail, params.alphaMask) : GeoVDBGridBaseConstPtr();
-        if (found) {
+        const bool scalar = found
+            && (found->isType<openvdb::FloatGrid>() || found->isType<openvdb::DoubleGrid>() || found->isType<openvdb::Int32Grid>()
+                || found->isType<openvdb::Int64Grid>() || found->isType<openvdb::BoolGrid>());
+        if (scalar) {
             std::string why;
             const GeoVDBGridBaseConstPtr asFloat = found->isType<openvdb::FloatGrid>() ? found : geoConvertVDBValues(found, eGeoVDBValueTypeFloat, eGeoVDBPrecision32, &why);
             mask = asFloat ? openvdb::gridConstPtrCast<openvdb::FloatGrid>(asFloat) : openvdb::FloatGrid::ConstPtr();
         }
-        if (!mask) {
+        if (found && !scalar) {
+            notes->warn("The Alpha Mask VDB " + geoVDBGridName(*found) + " holds " + found->valueType()
+                        + " values, not one number per voxel, so the grids were filtered everywhere.");
+        } else if (!mask) {
             notes->warn("No VDB on the Mask input that Alpha Mask matches holds numbers, so the grids were filtered "
                         "everywhere.");
         }

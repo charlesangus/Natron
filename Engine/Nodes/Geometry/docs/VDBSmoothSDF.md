@@ -15,7 +15,7 @@ Only float and double grids marked as level sets are smoothed. Other grids are l
 
 - **Group** chooses the VDB primitives to smooth by name. It takes space-separated patterns, with `^` in front of one to leave out what it matches. `*` by default.
 - **Use Alpha Mask** scales how far the surface moves by a VDB on the Mask input. Off by default.
-- **Alpha Mask** chooses that VDB by name pattern; the first that matches is used. Without one, the node warns and filters everywhere. `*` by default.
+- **Alpha Mask** chooses that VDB by name pattern; the first that matches is used. It must hold one number per voxel, from 0 to 1. Without one, or with a vector grid, the node warns and filters everywhere. `*` by default.
 - **Operation** chooses the filter:
   - **Mean** averages each voxel over a cube of neighbours.
   - **Gaussian** blurs each voxel with a Gaussian over a cube of neighbours.

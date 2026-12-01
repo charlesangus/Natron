@@ -86,29 +86,59 @@ analyseVector(const GridT& grid,
     }
 }
 
-/** The active voxels of @p mask, moved into @p target's index space. Null with a note on failure. */
+using MaskSourceGridTypes = openvdb::TypeList<openvdb::FloatGrid,
+                                              openvdb::DoubleGrid,
+                                              openvdb::Int32Grid,
+                                              openvdb::Int64Grid,
+                                              openvdb::BoolGrid,
+                                              openvdb::MaskGrid,
+                                              openvdb::Vec3SGrid,
+                                              openvdb::Vec3DGrid,
+                                              openvdb::Vec3IGrid>;
+
+/**
+ * The active voxels of @p mask, moved into @p target's index space. Only the topology counts, so
+ * it is turned into ones before resampling: resampling drops voxels holding the background, which
+ * would lose active zeros. Null with a note on failure.
+ */
 openvdb::BoolGrid::Ptr
 maskTopology(const GeoVDBGridBaseConstPtr& mask,
              const openvdb::math::Transform& target,
              VDBNotes* notes)
 {
-    std::string why;
-    GeoVDBGridBaseConstPtr values = geoConvertVDBValues(mask, eGeoVDBValueTypeFloat, eGeoVDBPrecision32, &why);
-    if (values && (values->transform() != target)) {
-        GeoVDBResampleParams resample;
-        resample.interpolation = eGeoVDBInterpolationPoint;
-        resample.rebuildSdf = false;
-        values = geoResampleVDB(*values, target, resample, &why);
-    }
-    const openvdb::FloatGrid::ConstPtr floats = values ? openvdb::gridConstPtrCast<openvdb::FloatGrid>(values) : openvdb::FloatGrid::ConstPtr();
-    if (!floats) {
-        notes->warn("The mask VDB could not be used, so the whole grid was analysed: " + why);
+    openvdb::FloatGrid::Ptr ones = openvdb::FloatGrid::create(0.f);
+    ones->setTransform(mask->transform().copy());
+    const bool known = mask->apply<MaskSourceGridTypes>([&](const auto& g) {
+        ones->tree().topologyUnion(g.tree());
+    });
+    if (!known) {
+        notes->warn("The mask VDB holds " + mask->valueType() + " values, so the whole grid was analysed.");
 
         return openvdb::BoolGrid::Ptr();
     }
+    for (openvdb::FloatTree::ValueOnIter it = ones->tree().beginValueOn(); it; ++it) {
+        it.setValue(1.f);
+    }
+
+    GeoVDBGridBaseConstPtr values = ones;
+    if (ones->transform() != target) {
+        std::string why;
+        GeoVDBResampleParams resample;
+        resample.interpolation = eGeoVDBInterpolationPoint;
+        resample.rebuildSdf = false;
+        values = geoResampleVDB(*ones, target, resample, &why);
+        if (!values) {
+            notes->warn("The mask VDB could not be used, so the whole grid was analysed: " + why);
+
+            return openvdb::BoolGrid::Ptr();
+        }
+    }
+    const openvdb::FloatGrid::ConstPtr resampled = openvdb::gridConstPtrCast<openvdb::FloatGrid>(values);
     openvdb::BoolGrid::Ptr topology = openvdb::BoolGrid::create(false);
     topology->setTransform(target.copy());
-    topology->tree().topologyUnion(floats->tree());
+    if (resampled) {
+        topology->tree().topologyUnion(resampled->tree());
+    }
 
     return topology;
 }

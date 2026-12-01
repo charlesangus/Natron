@@ -26,7 +26,7 @@ When the two grids lie on different voxels, one is resampled onto the other's fi
   - **Maximum** and **Minimum** take the larger or smaller of A and B.
   - **(1 - A) * B** keeps B where A is thin, cutting A out of a fog volume softly.
   - **A + (1 - A) * B** merges two fog volumes without going above 1 where both are dense.
-  - **SDF Union**, **SDF Intersection** and **SDF Difference** combine two SDFs into the surface of their union, of their overlap, or of A with B removed. Both grids must be float or double SDFs: other grids are left as they are with a note, and a float grid that is not marked as a level set makes the node show an error.
+  - **SDF Union**, **SDF Intersection** and **SDF Difference** combine two SDFs into the surface of their union, of their overlap, or of A with B removed. Both grids must be float or double SDFs: when either holds other values, the A grid is left as it is with a note, and a float or double grid that is not marked as a level set, on either input, makes the node show an error.
   - **Replace A With Active B** copies B's active voxels over A.
   - **Activity Union**, **Activity Intersection** and **Activity Difference** keep A's values and make active the voxels active in either grid, in both, or in A but not B.
   SDF Union by default.
@@ -40,9 +40,9 @@ When the two grids lie on different voxels, one is resampled onto the other's fi
   - **Lower Res To Match Higher Res** resamples the grid with the larger voxels.
   SDFs are rebuilt with the same band width in voxels; other grids are sampled. B To Match A by default.
 - **Interpolation** chooses how a resampled grid that is not an SDF is sampled: **Point**, **Linear** or **Quadratic**. Integer grids always take the closest voxel's value. Linear by default.
-- **Prune Degenerate Tiles**, for the SDF operations, makes inactive the tiles where the two surfaces cancel exactly, which would otherwise leave ghost bands. Off by default.
+- **Prune Degenerate Tiles**, for the SDF operations, makes inactive the tiles where the two surfaces cancel exactly, which would otherwise leave ghost bands. It needs Prune, and is hidden while Prune is off. Off by default.
 - **Deactivate Background** makes active voxels of the result whose values are within **Deactivate Tolerance** of its background inactive. Off by default, with a tolerance of 0.
-- **Prune** collapses regions of the result whose values agree within **Prune Tolerance** into tiles, saving memory. On by default, with a tolerance of 0.
+- **Prune** collapses regions of the result whose values agree within **Prune Tolerance** into tiles, saving memory. For the SDF operations it also resets the inactive regions of the result to the background, outside or inside. Off, the SDF operations keep every voxel they leave. On by default, with a tolerance of 0.
 - **Signed Flood Fill** gives the inactive values of an SDF result the sign of the side of the surface they are on, so that inside reads as inside. Off by default.
 
 Float, double, integer and vector grids can be combined. Other grids are left as they are, with a note.

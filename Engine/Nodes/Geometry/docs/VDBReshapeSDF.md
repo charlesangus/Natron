@@ -15,7 +15,7 @@ Only float and double grids marked as level sets are reshaped. Other grids are l
 
 - **Group** chooses the VDB primitives to reshape by name. It takes space-separated patterns, with `^` in front of one to leave out what it matches. `*` by default.
 - **Use Alpha Mask** scales how far the surface moves by a VDB on the Mask input. Off by default.
-- **Alpha Mask** chooses that VDB by name pattern; the first that matches is used. Without one, the node warns and filters everywhere. `*` by default.
+- **Alpha Mask** chooses that VDB by name pattern; the first that matches is used. It must hold one number per voxel, from 0 to 1. Without one, or with a vector grid, the node warns and filters everywhere. `*` by default.
 - **Operation** is **Dilate**, **Erode**, **Open** or **Close**, as above. Dilate by default.
 - **Assume Uniform Scaling** filters grids whose voxels are not cubes as if they were, taking the voxel width along x. Off, such grids are left as they are and the node notes them. Off by default.
 - **Use World Space For Offset** gives the distance in world units with **World Offset** instead of in voxels with **Voxel Offset**. Off by default.

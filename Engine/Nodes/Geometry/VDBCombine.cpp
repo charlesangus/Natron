@@ -174,11 +174,11 @@ combineTyped(const GridT& aIn,
     case eVDBCombineOperationSdfDifference:
         if constexpr (std::is_floating_point_v<ValueT>) {
             if (params.operation == eVDBCombineOperationSdfUnion) {
-                openvdb::tools::csgUnion(*a, *b, true, params.pruneDegenerateTiles);
+                openvdb::tools::csgUnion(*a, *b, params.prune, params.pruneDegenerateTiles);
             } else if (params.operation == eVDBCombineOperationSdfIntersection) {
-                openvdb::tools::csgIntersection(*a, *b, true, params.pruneDegenerateTiles);
+                openvdb::tools::csgIntersection(*a, *b, params.prune, params.pruneDegenerateTiles);
             } else {
-                openvdb::tools::csgDifference(*a, *b, true, params.pruneDegenerateTiles);
+                openvdb::tools::csgDifference(*a, *b, params.prune, params.pruneDegenerateTiles);
             }
         }
         break;
@@ -241,7 +241,10 @@ valueTypeOf(const openvdb::GridBase& grid,
     return true;
 }
 
-/** @p a combined with @p b (null when the operation does not read it), or null with a note. */
+/**
+ * @p a combined with @p b (null when the operation does not read it), or null with a note, or null
+ * with @p error set when an SDF operation is given a float grid that is not a level set.
+ */
 GeoVDBGridBaseConstPtr
 combinePair(GeoVDBGridBaseConstPtr a,
             const std::string& aName,
@@ -249,7 +252,8 @@ combinePair(GeoVDBGridBaseConstPtr a,
             const std::string& bName,
             const std::string& groupA,
             const VDBCombineParams& params,
-            VDBNotes* notes)
+            VDBNotes* notes,
+            std::string* error)
 {
     const auto skip = [&](const std::string& why) {
         notes->skipped(groupA, aName, why + " " + aName + " was left as it is.");
@@ -261,8 +265,20 @@ combinePair(GeoVDBGridBaseConstPtr a,
     if (!valueTypeOf(*a, &type, &precision)) {
         return skip(aName + " holds " + a->valueType() + " values, which cannot be combined.");
     }
-    if (isSdfOperation(params.operation) && (type != eGeoVDBValueTypeFloat)) {
-        return skip(aName + " is not an SDF of float or double values.");
+    if (isSdfOperation(params.operation)) {
+        if (type != eGeoVDBValueTypeFloat) {
+            return skip(aName + " is not an SDF of float or double values.");
+        }
+        if (b && !b->isType<openvdb::FloatGrid>() && !b->isType<openvdb::DoubleGrid>()) {
+            return skip(bName + " is not an SDF of float or double values.");
+        }
+        for (const auto& [grid, name] : { std::pair(a.get(), &aName), std::pair(b.get(), &bName) }) {
+            if (grid && (grid->getGridClass() != openvdb::GRID_LEVEL_SET)) {
+                *error = *name + " is not marked as a level set, so it cannot be combined as an SDF.";
+
+                return GeoVDBGridBaseConstPtr();
+            }
+        }
     }
 
     if (b && (a->transform() != b->transform())) {
@@ -327,7 +343,7 @@ VDBCombine::apply(GeoDetailBuilder& builder,
                   const VDBCombineParams& params,
                   const GeoDetail* b,
                   VDBNotes* notes,
-                  std::string* /*error*/)
+                  std::string* error)
 {
     VDBNotes scratch;
     if (!notes) {
@@ -357,9 +373,10 @@ VDBCombine::apply(GeoDetailBuilder& builder,
     }
 
     std::vector<GeoOffset> consumed;
+    std::string failure;
     const auto combineInto = [&](const VDBSelected& a, GeoVDBGridBaseConstPtr grid, const VDBSelected* with) {
         GeoVDBGridBaseConstPtr out = combinePair(grid, a.name, with ? with->grid : GeoVDBGridBaseConstPtr(),
-                                                 with ? with->name : std::string(), params.groupA, params, notes);
+                                                 with ? with->name : std::string(), params.groupA, params, notes, &failure);
         if (out && with) {
             consumed.push_back(with->primitive);
         }
@@ -377,6 +394,8 @@ VDBCombine::apply(GeoDetailBuilder& builder,
             for (const VDBSelected& with : bSelected) {
                 if (GeoVDBGridBaseConstPtr out = combineInto(target, grid, &with)) {
                     grid = out;
+                } else if (!failure.empty()) {
+                    return vdbFail(error, failure);
                 }
             }
         } else if (GeoVDBGridBaseConstPtr out = combineInto(target, grid, nullptr)) {
@@ -404,6 +423,8 @@ VDBCombine::apply(GeoDetailBuilder& builder,
             }
             if (GeoVDBGridBaseConstPtr out = combineInto(a, a.grid, with)) {
                 geoReplaceVDBGrid(builder, a.primitive, out);
+            } else if (!failure.empty()) {
+                return vdbFail(error, failure);
             }
         }
     }
@@ -543,7 +564,7 @@ VDBCombine::initializeKnobs()
     _pruneDegenerateTiles = geoAddBoolKnob(this, page, tr("Prune Degenerate Tiles").toStdString(),
                                            kVDBCombineParamPruneDegenerateTiles,
                                            tr("SDF operations leave ghost bands of tiles where the two surfaces "
-                                              "coincide exactly; turn them inactive.")
+                                              "coincide exactly; turn them inactive. Needs Prune.")
                                                .toStdString(),
                                            defaults.pruneDegenerateTiles);
     _deactivateBackground = geoAddBoolKnob(this, page, tr("Deactivate Background").toStdString(),
@@ -557,7 +578,9 @@ VDBCombine::initializeKnobs()
                                             tr("How close to the background a value counts as equal to it.").toStdString(),
                                             defaults.deactivateTolerance, 0., 1.);
     _prune = geoAddBoolKnob(this, page, tr("Prune").toStdString(), kVDBCombineParamPrune,
-                            tr("Collapse regions of the result whose values agree within Prune Tolerance into tiles.")
+                            tr("Collapse regions of the result whose values agree within Prune Tolerance into tiles. "
+                               "For the SDF operations, the inactive regions of the result are also reset to the "
+                               "background, outside or inside.")
                                 .toStdString(),
                             defaults.prune);
     _pruneTolerance = geoAddDoubleKnob(this, page, tr("Prune Tolerance").toStdString(), kVDBCombineParamPruneTolerance,
@@ -580,13 +603,14 @@ VDBCombine::updateVisibility()
     geoSetKnobVisible(_combinePairs, !(flatten && flatten->getValue()));
     const KnobChoicePtr operation = _operation.lock();
     const int op = operation ? operation->getValue() : int(eVDBCombineOperationSdfUnion);
-    geoSetKnobVisible(_pruneDegenerateTiles, isSdfOperation(VDBCombineOperationEnum(op)));
+    const KnobBoolPtr prune = _prune.lock();
+    const bool pruning = prune && prune->getValue();
+    geoSetKnobVisible(_pruneDegenerateTiles, pruning && isSdfOperation(VDBCombineOperationEnum(op)));
     const KnobChoicePtr resample = _resample.lock();
     geoSetKnobVisible(_interpolation, !resample || (resample->getValue() != eVDBCombineResampleOff));
     const KnobBoolPtr deactivate = _deactivateBackground.lock();
     geoSetKnobVisible(_deactivateTolerance, deactivate && deactivate->getValue());
-    const KnobBoolPtr prune = _prune.lock();
-    geoSetKnobVisible(_pruneTolerance, prune && prune->getValue());
+    geoSetKnobVisible(_pruneTolerance, pruning);
 }
 
 void

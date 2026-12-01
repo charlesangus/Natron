@@ -39,10 +39,10 @@ All are read-only.
 
 - `@P` is the centre of the voxel, in world space.
 - `@ix`, `@iy` and `@iz` are the voxel's index.
-- `@resx`, `@resy` and `@resz` are the size, in voxels, of the active bounds of the grid the run visits.
+- `@resx`, `@resy` and `@resz` are the size, in voxels, of the bounds of every voxel the run visits, across all the grids it iterates over.
 - `@dPdx`, `@dPdy` and `@dPdz` are one voxel step along each index axis, in world space.
 - `@center` is the world-space centre of those bounds.
-- `@primnum` is the primitive number of that grid.
+- `@primnum` is the primitive number of the first grid the run iterates over.
 - `@Frame`, `@Time` and `@TimeInc` are the frame, the time in seconds and the seconds one step covers.
 
 ## Volume functions

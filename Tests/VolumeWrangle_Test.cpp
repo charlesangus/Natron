@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <vector>
@@ -211,6 +212,91 @@ TEST(VolumeWrangleKernel, AMaskedWriteLeavesTheUnmaskedVoxelsUnchanged)
     EXPECT_FLOAT_EQ(9.f, access.getValue(openvdb::Coord(0, 0, 0)));
     EXPECT_FLOAT_EQ(2.5f, access.getValue(openvdb::Coord(1, 2, 3)));
     EXPECT_FLOAT_EQ(-3.f, access.getValue(openvdb::Coord(20, -4, 9)));
+}
+
+TEST(VolumeWrangleKernel, AMaskedWriteKeepsUnmaskedDoubleValuesExactly)
+{
+    geoInitializeOpenVDB();
+    const double precise = 1.0 + 1e-12;
+    openvdb::DoubleGrid::Ptr grid = openvdb::DoubleGrid::create(0.);
+    grid->setTransform(halfVoxels());
+    grid->tree().setValueOn(openvdb::Coord(0, 0, 0), 2.);
+    grid->tree().setValueOn(openvdb::Coord(1, 0, 0), precise);
+    grid->tree().setValueOn(openvdb::Coord(40, 0, 0), 1e300);
+    const GeoDetail input = detailWith({ { grid, "density" } });
+
+    const GeoVolumeKernelRunResult r = run("if (@ix == 0) @density = 9;", input);
+    ASSERT_EQ(r.status, KernelRunStatus::eDone) << r.error;
+    openvdb::DoubleGrid::ConstPtr out;
+    r.detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (r.detail.primitiveType(prim) == eGeoPrimitiveVDB) {
+            out = openvdb::gridConstPtrCast<openvdb::DoubleGrid>(geoVDBGrid(r.detail, prim));
+        }
+    });
+    ASSERT_TRUE(out != NULL);
+    const openvdb::DoubleGrid::ConstAccessor a = out->getConstAccessor();
+    EXPECT_EQ(9., a.getValue(openvdb::Coord(0, 0, 0)));
+    EXPECT_EQ(precise, a.getValue(openvdb::Coord(1, 0, 0)));
+    EXPECT_EQ(1e300, a.getValue(openvdb::Coord(40, 0, 0)));
+    EXPECT_EQ(out->activeVoxelCount(), openvdb::Index64(3));
+}
+
+TEST(VolumeWrangleKernel, AMaskedWriteKeepsUnmaskedInt64ValuesExactly)
+{
+    geoInitializeOpenVDB();
+    const std::int64_t large = (std::int64_t(1) << 40) + 3;
+    const std::int64_t negative = -(std::int64_t(1) << 50);
+    openvdb::Int64Grid::Ptr grid = openvdb::Int64Grid::create(0);
+    grid->setTransform(halfVoxels());
+    grid->tree().setValueOn(openvdb::Coord(0, 0, 0), large);
+    grid->tree().setValueOn(openvdb::Coord(1, 0, 0), large);
+    grid->tree().setValueOn(openvdb::Coord(2, 0, 0), negative);
+    const GeoDetail input = detailWith({ { grid, "id" } });
+
+    GeoVolumeKernelRunOptions options;
+    options.activation = eGeoVolumeActivationByValue;
+    const GeoVolumeKernelRunResult r = run("if (@ix == 0) i@id = 1;", input, nullptr, GeoVolumeKernelSelection(), options);
+    ASSERT_EQ(r.status, KernelRunStatus::eDone) << r.error;
+    openvdb::Int64Grid::ConstPtr out;
+    r.detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (r.detail.primitiveType(prim) == eGeoPrimitiveVDB) {
+            out = openvdb::gridConstPtrCast<openvdb::Int64Grid>(geoVDBGrid(r.detail, prim));
+        }
+    });
+    ASSERT_TRUE(out != NULL);
+    const openvdb::Int64Grid::ConstAccessor a = out->getConstAccessor();
+    EXPECT_EQ(std::int64_t(1), a.getValue(openvdb::Coord(0, 0, 0)));
+    EXPECT_EQ(large, a.getValue(openvdb::Coord(1, 0, 0)));
+    EXPECT_EQ(negative, a.getValue(openvdb::Coord(2, 0, 0)));
+    EXPECT_EQ(out->activeVoxelCount(), openvdb::Index64(3));
+}
+
+TEST(VolumeWrangleKernel, ResolutionAndCenterSpanEveryIteratedGrid)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr a = openvdb::FloatGrid::create(0.f);
+    a->setTransform(halfVoxels());
+    a->tree().setValueOn(openvdb::Coord(0, 0, 0), 1.f);
+    a->tree().setValueOn(openvdb::Coord(3, 1, 0), 1.f);
+    openvdb::FloatGrid::Ptr b = openvdb::FloatGrid::create(0.f);
+    b->setTransform(halfVoxels());
+    b->tree().setValueOn(openvdb::Coord(40, 9, 19), 1.f);
+    const GeoDetail input = detailWith({ { a, "a" }, { b, "b" } });
+
+    GeoVolumeKernelRunOptions options;
+    options.iterateOver = "a b";
+    const GeoVolumeKernelRunResult r = run("@a = @resx * 10000 + @resy * 100 + @resz; @b = @center.x * 100 + @center.y * 10 + @center.z;",
+                                           input,
+                                           nullptr,
+                                           GeoVolumeKernelSelection(),
+                                           options);
+    ASSERT_EQ(r.status, KernelRunStatus::eDone) << r.error;
+    const openvdb::FloatGrid::ConstPtr outA = floatGrid(r.detail, "a");
+    const openvdb::FloatGrid::ConstPtr outB = floatGrid(r.detail, "b");
+    ASSERT_TRUE(outA != NULL);
+    ASSERT_TRUE(outB != NULL);
+    EXPECT_FLOAT_EQ(41.f * 10000.f + 10.f * 100.f + 20.f, outA->getConstAccessor().getValue(openvdb::Coord(0, 0, 0)));
+    EXPECT_FLOAT_EQ(10.f * 100.f + 2.25f * 10.f + 4.75f, outB->getConstAccessor().getValue(openvdb::Coord(40, 9, 19)));
 }
 
 TEST(VolumeWrangleKernel, ResultsAreTheSameAtOneAndEightThreads)

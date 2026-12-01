@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -318,6 +319,8 @@ public:
     virtual ~GridWriter() = default;
     virtual void beginLeaf(const vdb::Coord& origin) = 0;
     virtual void write(const vdb::Coord& ijk, const double* in) = 0;
+    // Leaves the stored value as it is, at full precision, applying only the activation rule.
+    virtual void keep(const vdb::Coord& ijk) = 0;
 };
 
 template <class GridT>
@@ -353,6 +356,15 @@ public:
         if (_byValue) {
             _leaf->setActiveState(offset, !(value == _background));
         }
+    }
+
+    void keep(const vdb::Coord& ijk) override
+    {
+        if (!_leaf || !_byValue) {
+            return;
+        }
+        const vdb::Index offset = LeafT::coordToOffset(ijk);
+        _leaf->setActiveState(offset, !(_leaf->getValue(offset) == _background));
     }
 
 private:
@@ -489,6 +501,10 @@ private:
     std::vector<vdb::Coord> _voxels;
     std::vector<std::unique_ptr<GridReader>> _readers;
     std::vector<std::unique_ptr<GridWriter>> _writers;
+    // Per target, the register bits each lane was gathered with. Registers hold float32 and int32,
+    // so a lane the snippet leaves alone is kept from the grid rather than written back from them,
+    // which would round doubles and clamp 64-bit ints.
+    std::vector<std::vector<std::uint32_t>> _gathered;
 };
 
 class VolumeRun : public KernelRunContext {
@@ -632,8 +648,8 @@ VolumeRun::chooseVoxels()
     _mask.voxelizeActiveTiles();
     _leaves = std::make_unique<LeafManager>(_mask);
 
-    const vdb::CoordBBox bounds = referenceGrid->evalActiveVoxelBoundingBox();
-    if (!bounds.empty()) {
+    vdb::CoordBBox bounds;
+    if (_mask.evalActiveVoxelBoundingBox(bounds)) {
         const vdb::Coord dim = bounds.dim();
         for (int a = 0; a < 3; ++a) {
             _resolution[a] = dim[a];
@@ -860,6 +876,7 @@ VolumeWorker::VolumeWorker(VolumeRun& run)
     for (Target& target : run._targets) {
         _writers.push_back(target.makeWriter(*target.grid, byValue));
     }
+    _gathered.assign(run._targets.size(), std::vector<std::uint32_t>(std::size_t(3) * kKernelLaneCount, 0u));
 }
 
 std::size_t
@@ -964,15 +981,24 @@ VolumeWorker::gather(std::size_t first, int laneCount, KernelRegisters& register
         }
         const bool integer = b.type.base == B::eInt;
         const int components = b.type.base == B::eVector ? 3 : 1;
+        std::uint32_t* gathered = slot.target >= 0 ? _gathered[std::size_t(slot.target)].data() : nullptr;
         for (int l = 0; l < laneCount; ++l) {
             double value[3];
             read(slot, _voxels[first + std::size_t(l)], value);
             if (integer) {
-                registers.i(b.registers[0])[l] = toInt32(value[0]);
+                std::int32_t& reg = registers.i(b.registers[0])[l];
+                reg = toInt32(value[0]);
+                if (gathered) {
+                    std::memcpy(&gathered[l], &reg, sizeof(reg));
+                }
                 continue;
             }
             for (int c = 0; c < components; ++c) {
-                registers.f(b.registers[std::size_t(c)])[l] = float(value[c]);
+                float& reg = registers.f(b.registers[std::size_t(c)])[l];
+                reg = float(value[c]);
+                if (gathered) {
+                    std::memcpy(&gathered[std::size_t(c) * kKernelLaneCount + std::size_t(l)], &reg, sizeof(reg));
+                }
             }
         }
     }
@@ -989,16 +1015,27 @@ VolumeWorker::scatter(std::size_t first, int laneCount, const KernelRegisters& r
         GridWriter& writer = *_writers[std::size_t(slot.target)];
         const bool integer = b.type.base == B::eInt;
         const int components = b.type.base == B::eVector ? 3 : 1;
+        const std::uint32_t* gathered = b.needsGather ? _gathered[std::size_t(slot.target)].data() : nullptr;
         for (int l = 0; l < laneCount; ++l) {
+            const vdb::Coord& ijk = _voxels[first + std::size_t(l)];
             double value[3] = { 0., 0., 0. };
+            bool unchanged = gathered != nullptr;
             if (integer) {
-                value[0] = double(registers.i(b.registers[0])[l]);
+                const std::int32_t reg = registers.i(b.registers[0])[l];
+                value[0] = double(reg);
+                unchanged = unchanged && std::memcmp(&gathered[l], &reg, sizeof(reg)) == 0;
             } else {
                 for (int c = 0; c < components; ++c) {
-                    value[c] = double(registers.f(b.registers[std::size_t(c)])[l]);
+                    const float reg = registers.f(b.registers[std::size_t(c)])[l];
+                    value[c] = double(reg);
+                    unchanged = unchanged && std::memcmp(&gathered[std::size_t(c) * kKernelLaneCount + std::size_t(l)], &reg, sizeof(reg)) == 0;
                 }
             }
-            writer.write(_voxels[first + std::size_t(l)], value);
+            if (unchanged) {
+                writer.keep(ijk);
+            } else {
+                writer.write(ijk, value);
+            }
         }
     }
 }

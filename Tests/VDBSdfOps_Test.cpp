@@ -32,10 +32,16 @@
 
 #include <gtest/gtest.h>
 
+#include <QString>
+
+#include "BaseTest.h"
+
 #include "Engine/Geo/GeoOpenVDBLevelSetTools.h"
 
+#include "Engine/AppManager.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/VDBAnalysis.h"
 #include "Engine/Nodes/Geometry/VDBCombine.h"
 #include "Engine/Nodes/Geometry/VDBReshapeSDF.h"
@@ -476,4 +482,158 @@ TEST(VDBSdfOpsTest, AnalysisNamesAndMasksItsResults)
     for (auto it = masked->cbeginValueOn(); it; ++it) {
         EXPECT_GE(it.getCoord().x(), 4);
     }
+}
+
+TEST(VDBSdfOpsTest, AnalysisMasksByActiveTopologyOnAnotherTransform)
+{
+    const GeoDetail input = detailWith({ { "surface", sphere(1., 0.) } });
+    const openvdb::CoordBBox region(openvdb::Coord(2, -20, -20), openvdb::Coord(20, 20, 20));
+
+    openvdb::FloatGrid::Ptr zeros = fog({});
+    zeros->setTransform(openvdb::math::Transform::createLinearTransform(2. * kVoxel));
+    zeros->fill(region, 0.f, true);
+    openvdb::Vec3SGrid::Ptr vectors = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    vectors->setTransform(openvdb::math::Transform::createLinearTransform(2. * kVoxel));
+    vectors->fill(region, openvdb::Vec3s(0.f), true);
+
+    for (const GeoVDBGridBaseConstPtr& maskGrid : { GeoVDBGridBaseConstPtr(zeros), GeoVDBGridBaseConstPtr(vectors) }) {
+        const GeoDetail mask = detailWith({ { "mask", maskGrid } });
+        VDBAnalysisParams params;
+        params.op = eVDBAnalysisOperatorLaplacian;
+        params.outputName = eVDBAnalysisOutputNameKeep;
+        GeoDetailBuilder b(input);
+        VDBNotes notes;
+        std::string error;
+        ASSERT_TRUE(VDBAnalysis::apply(b, params, &mask, &notes, &error)) << error;
+        EXPECT_TRUE(notes.warnings.empty()) << maskGrid->valueType();
+        const openvdb::FloatGrid::ConstPtr out = floatVDB(b.finish(), "surface");
+        ASSERT_NE(out, nullptr);
+        EXPECT_GT(out->activeVoxelCount(), openvdb::Index64(100)) << maskGrid->valueType();
+        bool sawPositiveX = false;
+        for (auto it = out->cbeginValueOn(); it; ++it) {
+            EXPECT_GE(it.getCoord().x(), 2);
+            sawPositiveX = sawPositiveX || it.getCoord().x() > 15;
+        }
+        EXPECT_TRUE(sawPositiveX) << maskGrid->valueType();
+    }
+}
+
+TEST(VDBSdfOpsTest, SdfOperationsRefuseGridsThatAreNotLevelSets)
+{
+    const GeoVDBGridBaseConstPtr plain = fog({ { openvdb::Coord(0, 0, 0), 1.f } });
+    VDBCombineParams params;
+    params.operation = eVDBCombineOperationSdfUnion;
+    params.resample = eVDBCombineResampleOff;
+
+    {
+        const GeoDetail bDetail = detailWith({ { "surface", sphere(1., 0.4) } });
+        GeoDetailBuilder b(detailWith({ { "surface", plain } }));
+        std::string error;
+        EXPECT_FALSE(VDBCombine::apply(b, params, &bDetail, nullptr, &error));
+        EXPECT_NE(error.find("level set"), std::string::npos) << error;
+    }
+    {
+        const GeoDetail bDetail = detailWith({ { "surface", plain } });
+        GeoDetailBuilder b(detailWith({ { "surface", sphere(1., -0.4) } }));
+        std::string error;
+        EXPECT_FALSE(VDBCombine::apply(b, params, &bDetail, nullptr, &error));
+        EXPECT_NE(error.find("level set"), std::string::npos) << error;
+    }
+    {
+        openvdb::Int32Grid::Ptr ints = openvdb::Int32Grid::create(0);
+        ints->tree().setValueOn(openvdb::Coord(0, 0, 0), 1);
+        const GeoDetail bDetail = detailWith({ { "surface", ints } });
+        const openvdb::FloatGrid::Ptr a = sphere(1., -0.4);
+        GeoDetailBuilder b(detailWith({ { "surface", a } }));
+        VDBNotes notes;
+        std::string error;
+        EXPECT_TRUE(VDBCombine::apply(b, params, &bDetail, &notes, &error)) << error;
+        ASSERT_EQ(notes.info.size(), std::size_t(1));
+        EXPECT_NE(notes.info.front().find("not an SDF"), std::string::npos) << notes.info.front();
+        const openvdb::FloatGrid::ConstPtr out = floatVDB(b.finish(), "surface");
+        ASSERT_NE(out, nullptr);
+        EXPECT_EQ(out->activeVoxelCount(), a->activeVoxelCount());
+    }
+}
+
+TEST(VDBSdfOpsTest, SdfOperationsPruneOnlyWithPruneOn)
+{
+    const openvdb::Coord far(400, 0, 0);
+    const openvdb::FloatGrid::Ptr a = sphere(1., -0.4);
+    a->tree().touchLeaf(far);
+    ASSERT_TRUE(a->tree().probeConstLeaf(far) != NULL);
+    const GeoDetail bDetail = detailWith({ { "surface", sphere(1., 0.4) } });
+
+    for (const bool prune : { false, true }) {
+        VDBCombineParams params;
+        params.operation = eVDBCombineOperationSdfUnion;
+        params.prune = prune;
+        GeoDetailBuilder b(detailWith({ { "surface", a } }));
+        std::string error;
+        ASSERT_TRUE(VDBCombine::apply(b, params, &bDetail, nullptr, &error)) << error;
+        const openvdb::FloatGrid::ConstPtr out = floatVDB(b.finish(), "surface");
+        ASSERT_NE(out, nullptr);
+        EXPECT_EQ(out->tree().probeConstLeaf(far) != NULL, !prune);
+        EXPECT_NEAR(sampleAt(*out, 1.4), 0., kVoxel);
+    }
+}
+
+TEST(VDBSdfOpsTest, AVectorAlphaMaskIsRefusedWithAWarning)
+{
+    openvdb::Vec3SGrid::Ptr vectors = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    vectors->setTransform(openvdb::math::Transform::createLinearTransform(kVoxel));
+    vectors->fill(openvdb::CoordBBox(openvdb::Coord(4, -40, -40), openvdb::Coord(40, 40, 40)), openvdb::Vec3s(1.f), true);
+    const GeoDetail mask = detailWith({ { "mask", vectors } });
+    VDBReshapeSDFParams params;
+    params.useWorldSpaceForOffset = true;
+    params.worldOffset = 0.1;
+    params.filter.useAlphaMask = true;
+    params.filter.alphaMask = "mask";
+    GeoDetailBuilder b(detailWith({ { "surface", sphere(1., 0.) } }));
+    VDBNotes notes;
+    std::string error;
+    ASSERT_TRUE(VDBReshapeSDF::apply(b, params, &mask, &notes, &error)) << error;
+    ASSERT_EQ(notes.warnings.size(), std::size_t(1));
+    EXPECT_NE(notes.warnings.front().find("vec3s"), std::string::npos) << notes.warnings.front();
+    const openvdb::FloatGrid::ConstPtr out = floatVDB(b.finish(), "surface");
+    ASSERT_NE(out, nullptr);
+    EXPECT_NEAR(sampleAt(*out, 1.1), 0., kVoxel);
+    EXPECT_NEAR(sampleAt(*out, -1.1), 0., kVoxel);
+}
+
+class VDBSdfOpsNodeTest
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        if (_node) {
+            appPTR->removeAllCacheEntriesForHolder(_node.get(), true);
+            _node->destroyNode(false, false);
+            _node.reset();
+        }
+        BaseTest::TearDown();
+    }
+
+    void expectHelpPageCarries(const char* pluginID,
+                               const char* phrase)
+    {
+        _node = createNode(QString::fromUtf8(pluginID));
+        ASSERT_TRUE(_node != NULL) << pluginID;
+        const QString page = _node->makeDocumentation(false);
+        EXPECT_TRUE(page.contains(QString::fromUtf8(phrase))) << pluginID << ": " << page.toStdString();
+        EXPECT_FALSE(page.contains(QString::fromUtf8("Tolerance:"))) << pluginID;
+        appPTR->removeAllCacheEntriesForHolder(_node.get(), true);
+        _node->destroyNode(false, false);
+        _node.reset();
+    }
+
+    NodePtr _node;
+};
+
+TEST_F(VDBSdfOpsNodeTest, TheHelpPagesCarryTheNodeDocs)
+{
+    expectHelpPageCarries(PLUGINID_NATRON_VDBSMOOTHSDF, "removing bumps, noise and sharp edges");
+    expectHelpPageCarries(PLUGINID_NATRON_VDBRESHAPESDF, "grows or shrinks the surfaces");
+    expectHelpPageCarries(PLUGINID_NATRON_VDBCOMBINE, "combines the VDB primitives of its A input");
+    expectHelpPageCarries(PLUGINID_NATRON_VDBANALYSIS, "computes a differential property");
 }

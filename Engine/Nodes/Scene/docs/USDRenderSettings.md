@@ -170,6 +170,9 @@ with no settings says only that.
 - Denoise: denoising and its guides. In this build MoonRay asks for a denoiser
   it lacks, so expect the image to stay noisy.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
+  MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
+  shows meshes not authored double-sided from the front only, for every ray,
+  so closed glass loses its exit surface and no longer refracts.
   - Prune: removing kinds of geometry from the render.
 - Subdivision: Subdivision Surfaces, and how finely the meshes are tessellated.
 - Performance: Execution Mode and Max FPS.

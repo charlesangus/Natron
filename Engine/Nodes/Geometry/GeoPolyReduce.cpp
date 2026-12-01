@@ -249,8 +249,12 @@ typedef std::vector<std::pair<int, int>> WedgeMap;
 class Reducer {
 public:
     Reducer(const GeoDetail& source,
+            const GeoDetail* rest,
+            const GeoDetail* view,
             const GeoPolyReduceParams& params)
         : _src(source)
+        , _rest(rest)
+        , _view(view)
         , _params(params)
     {
     }
@@ -266,6 +270,7 @@ private:
     void buildWedges();
     void buildAttributes(std::vector<std::string>* notes);
     void buildQuadrics();
+    void buildView();
     void reduce();
     bool reached() const;
     void pairQuads();
@@ -348,13 +353,18 @@ private:
     }
 
     const GeoDetail& _src;
+    const GeoDetail* _rest;
+    const GeoDetail* _view;
     const GeoPolyReduceParams& _params;
 
     std::vector<GeoOffset> _faces;
     std::vector<char> _processed;
     std::vector<int> _localOf;
     std::vector<GeoOffset> _pointOffset;
+    // With a rest detail, _pos holds the normalized rest positions the reduction measures and
+    // _outPos the source positions written out.
     std::vector<Vec3> _pos;
+    std::vector<Vec3> _outPos;
     std::vector<char> _alive;
     std::vector<char> _locked;
     std::vector<char> _soft;
@@ -384,6 +394,8 @@ private:
     std::vector<WeightedComponent> _wedgeWeighted;
     std::vector<double> _retain;
     bool _hasRetain = false;
+    std::vector<double> _viewWeight;
+    bool _hasView = false;
 
     std::vector<GeoQuadric> _quadrics;
     std::vector<GeoAttributeQuadric> _pointAttribQuadrics;
@@ -416,6 +428,14 @@ private:
 bool
 Reducer::collect(std::string* errorMessage)
 {
+    if (_rest && _rest->pointCount() != _src.pointCount()) {
+        if (errorMessage) {
+            *errorMessage = "GeoPolyReduce: the Rest input has " + std::to_string(static_cast<long long>(_rest->pointCount())) + " points but the Source has "
+                + std::to_string(static_cast<long long>(_src.pointCount())) + "; the rest geometry must be the Source's own points in other positions.";
+        }
+
+        return false;
+    }
     GeoElementMask selected;
     if (!geoSelectElements(_src, eGeoAttribClassPrimitive, _params.group, &selected, errorMessage)) {
         return false;
@@ -445,7 +465,12 @@ Reducer::collect(std::string* errorMessage)
             if (local < 0) {
                 local = static_cast<int>(_pointOffset.size());
                 _pointOffset.push_back(point);
-                _pos.push_back(_src.pointPosition(point));
+                if (_rest) {
+                    _pos.push_back(_rest->pointPosition(_rest->pointMap().offsetFromIndex(_src.pointMap().indexFromOffset(point))));
+                    _outPos.push_back(_src.pointPosition(point));
+                } else {
+                    _pos.push_back(_src.pointPosition(point));
+                }
             }
             polygon.push_back(_pos[static_cast<std::size_t>(local)]);
             locals.push_back(local);
@@ -969,6 +994,128 @@ Reducer::buildQuadrics()
 } // Reducer::buildQuadrics
 
 void
+Reducer::buildView()
+{
+    const double silhouetteWeight = std::max(0., _params.silhouetteWeight);
+    const double frontWeight = std::max(0., _params.frontFacingWeight);
+    if (!_view || !(silhouetteWeight > 0. || frontWeight > 0.)) {
+        return;
+    }
+    std::vector<Vec3> eyes;
+    _view->pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
+        eyes.push_back(_view->pointPosition(point));
+    });
+    if (eyes.empty()) {
+        return;
+    }
+    std::set<std::pair<GeoOffset, GeoOffset>> segmentPoints;
+    _view->primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
+        const GeoVertexRange range = _view->primitiveVertices(prim);
+        if (range.count < 2) {
+            return;
+        }
+        const bool closed = _view->primitiveType(prim) == eGeoPrimitivePolygon && range.count > 2;
+        const GeoOffset segments = closed ? range.count : range.count - 1;
+        for (GeoOffset i = 0; i < segments; ++i) {
+            const GeoOffset a = _view->vertexPoint(range.start + i);
+            const GeoOffset b = _view->vertexPoint(range.start + (i + 1) % range.count);
+            if (a != b) {
+                segmentPoints.insert({ std::min(a, b), std::max(a, b) });
+            }
+        }
+    });
+    std::vector<std::pair<Vec3, Vec3>> segments;
+    segments.reserve(segmentPoints.size());
+    for (const std::pair<GeoOffset, GeoOffset>& e : segmentPoints) {
+        segments.push_back({ _view->pointPosition(e.first), _view->pointPosition(e.second) });
+    }
+
+    struct Plane {
+        Vec3 n;
+        double d;
+    };
+    std::vector<Plane> planes(_tris.size());
+    std::vector<char> front(_tris.size(), 0);
+    for (std::size_t i = 0; i < _tris.size(); ++i) {
+        const Tri& t = _tris[i];
+        const Vec3 p0 = _src.pointPosition(_pointOffset[static_cast<std::size_t>(t.p[0])]);
+        const Vec3 n = triangleNormal(p0, _src.pointPosition(_pointOffset[static_cast<std::size_t>(t.p[1])]), _src.pointPosition(_pointOffset[static_cast<std::size_t>(t.p[2])]));
+        planes[i] = { n, -dot(n, p0) };
+        for (const Vec3& eye : eyes) {
+            if (dot(n, eye) + planes[i].d > 0.) {
+                front[i] = 1;
+                break;
+            }
+        }
+    }
+
+    auto opposite = [](double x, double y) {
+        return (x > 0. && y < 0.) || (x < 0. && y > 0.);
+    };
+    // Along a segment the product of the two planes' signed distances is a quadratic; its ends are
+    // already tested as points, so only an interior minimum can add a place where they disagree.
+    auto silhouetteSeen = [&](const Plane& f, const Plane& g) {
+        for (const Vec3& eye : eyes) {
+            if (opposite(dot(f.n, eye) + f.d, dot(g.n, eye) + g.d)) {
+                return true;
+            }
+        }
+        for (const std::pair<Vec3, Vec3>& segment : segments) {
+            const double fa = dot(f.n, segment.first) + f.d;
+            const double ga = dot(g.n, segment.first) + g.d;
+            const double df = dot(f.n, segment.second) + f.d - fa;
+            const double dg = dot(g.n, segment.second) + g.d - ga;
+            const double curvature = df * dg;
+            if (!(curvature > 0.)) {
+                continue;
+            }
+            const double t = -(fa * dg + ga * df) / (2. * curvature);
+            if (t > 0. && t < 1. && (fa + t * df) * (ga + t * dg) < 0.) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    std::vector<char> onSilhouette(_pointOffset.size(), 0);
+    if (silhouetteWeight > 0.) {
+        std::vector<int> around;
+        std::vector<int> shared;
+        for (std::size_t a = 0; a < _pointTris.size(); ++a) {
+            neighbours(static_cast<int>(a), around);
+            for (int b : around) {
+                if (b <= static_cast<int>(a)) {
+                    continue;
+                }
+                edgeTris(static_cast<int>(a), b, shared);
+                if (shared.size() != 2
+                    || hasDirectedEdge(_tris[static_cast<std::size_t>(shared[0])], static_cast<int>(a), b) == hasDirectedEdge(_tris[static_cast<std::size_t>(shared[1])], static_cast<int>(a), b)) {
+                    continue;
+                }
+                if (silhouetteSeen(planes[static_cast<std::size_t>(shared[0])], planes[static_cast<std::size_t>(shared[1])])) {
+                    onSilhouette[a] = 1;
+                    onSilhouette[static_cast<std::size_t>(b)] = 1;
+                }
+            }
+        }
+    }
+    std::vector<char> onFront(_pointOffset.size(), 0);
+    for (std::size_t i = 0; i < _tris.size(); ++i) {
+        if (front[i]) {
+            for (int p : _tris[i].p) {
+                onFront[static_cast<std::size_t>(p)] = 1;
+            }
+        }
+    }
+    _viewWeight.assign(_pointOffset.size(), 0.);
+    for (std::size_t p = 0; p < _viewWeight.size(); ++p) {
+        _viewWeight[p] = (onSilhouette[p] ? silhouetteWeight : 0.) + (onFront[p] ? frontWeight : 0.);
+    }
+    _hasView = true;
+} // Reducer::buildView
+
+void
 Reducer::neighbours(int p,
                     std::vector<int>& out) const
 {
@@ -1181,6 +1328,12 @@ Reducer::cost(int remove,
         const double r = _params.retainWeight * std::max(_retain[static_cast<std::size_t>(remove)], _retain[static_cast<std::size_t>(keep)]);
         total = total * (1. + r) + r * length2;
     }
+    if (_hasView) {
+        const double v = std::max(_viewWeight[static_cast<std::size_t>(remove)], _viewWeight[static_cast<std::size_t>(keep)]);
+        if (v > 0.) {
+            total = total * (1. + v) + v * length2;
+        }
+    }
 
     return total;
 } // Reducer::cost
@@ -1360,10 +1513,17 @@ Reducer::apply(const Collapse& c)
     }
     _quadrics[ik] += _quadrics[ir];
     _retain[ik] += s * (_retain[ir] - _retain[ik]);
+    if (_hasView) {
+        _viewWeight[ik] = std::max(_viewWeight[ik], _viewWeight[ir]);
+    }
     _boundary[ik] = _boundary[ik] || _boundary[ir];
     _soft[ik] = _soft[ik] || _soft[ir];
     if (c.position != _pos[ik]) {
         _pos[ik] = c.position;
+        _moved[ik] = 1;
+    }
+    if (_rest && s > 0.) {
+        _outPos[ik] = lerp(_outPos[ik], _outPos[ir], s);
         _moved[ik] = 1;
     }
     _touched[ik] = 1;
@@ -1625,7 +1785,13 @@ void
 Reducer::write(GeoDetailBuilder& builder)
 {
     for (std::size_t p = 0; p < _pos.size(); ++p) {
-        if (_alive[p] && _moved[p]) {
+        if (!_alive[p] || !_moved[p]) {
+            continue;
+        }
+        if (_rest) {
+            const Vec3& q = _outPos[p];
+            builder.setPointPosition(_pointOffset[p], q[0], q[1], q[2]);
+        } else {
             const Vec3& q = _pos[p];
             builder.setPointPosition(_pointOffset[p], q[0] * _scale + _center[0], q[1] * _scale + _center[1], q[2] * _scale + _center[2]);
         }
@@ -1755,6 +1921,7 @@ Reducer::run(GeoDetailBuilder& builder,
     buildAttributes(&notes);
     buildWedges();
     buildQuadrics();
+    buildView();
     _cosDeviation = std::cos(std::clamp(_params.normalDeviation, 0., 180.) * M_PI / 180.);
 
     const double fraction = std::clamp(_params.percentage, 0., 100.) / 100.;
@@ -1806,8 +1973,19 @@ geoPolyReduce(GeoDetailBuilder& detail,
               std::string* errorMessage,
               std::string* infoMessage)
 {
+    return geoPolyReduce(detail, nullptr, nullptr, params, errorMessage, infoMessage);
+}
+
+bool
+geoPolyReduce(GeoDetailBuilder& detail,
+              const GeoDetail* rest,
+              const GeoDetail* view,
+              const GeoPolyReduceParams& params,
+              std::string* errorMessage,
+              std::string* infoMessage)
+{
     const GeoDetail source = detail.detail();
-    Reducer reducer(source, params);
+    Reducer reducer(source, rest, view, params);
 
     return reducer.run(detail, errorMessage, infoMessage);
 }
@@ -1973,6 +2151,16 @@ GeoPolyReduce::initializeKnobs()
                              std::string());
     _attributeWeight = makeDouble(tr("Attribute Weight"), kGeoPolyReduceParamAttributeWeight,
                                   tr("How strongly Attributes are kept.") + weightHelp, 1., 100.);
+    _silhouetteWeight = makeDouble(tr("Silhouette Weight"), kGeoPolyReduceParamSilhouetteWeight,
+                                   tr("With geometry in the View input, how strongly the outline is kept as seen from its points, from anywhere "
+                                      "along its curves and from anywhere inside its closed surfaces: where a face turned toward the view meets "
+                                      "one turned away.")
+                                       + weightHelp,
+                                   1., 100.);
+    _frontFacingWeight = makeDouble(tr("Front Facing Weight"), kGeoPolyReduceParamFrontFacingWeight,
+                                    tr("With geometry in the View input, how strongly polygons turned toward it are kept. Occlusion is not tested.")
+                                        + weightHelp,
+                                    0., 100.);
 
     updateEnabled();
 } // GeoPolyReduce::initializeKnobs
@@ -2094,6 +2282,8 @@ GeoPolyReduce::readParams(double time,
     number(_cdWeight, &p.cdWeight);
     text(_attributes, &p.attributes);
     number(_attributeWeight, &p.attributeWeight);
+    number(_silhouetteWeight, &p.silhouetteWeight);
+    number(_frontFacingWeight, &p.frontFacingWeight);
 
     return p;
 } // GeoPolyReduce::readParams
@@ -2104,8 +2294,10 @@ GeoPolyReduce::renderGeometry(const GeoRenderActionArgs& args,
                               std::string* errorMessage)
 {
     const GeoPolyReduceParams params = readParams(args.time, args.view);
+    const GeoDetailConstPtr rest = args.getInputDetail(1);
+    const GeoDetailConstPtr view = args.getInputDetail(2);
     std::string info;
-    const StatusEnum status = renderGeometryFromInput(args, 0, [&params, &info](GeoDetailBuilder& detail, std::string* error) { return geoPolyReduce(detail, params, error, &info) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
+    const StatusEnum status = renderGeometryFromInput(args, 0, [&params, &rest, &view, &info](GeoDetailBuilder& detail, std::string* error) { return geoPolyReduce(detail, rest.get(), view.get(), params, error, &info) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
     if (status == eStatusOK) {
         if (info.empty()) {
             clearPersistentMessage(false);

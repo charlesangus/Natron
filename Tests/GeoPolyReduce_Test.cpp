@@ -91,6 +91,48 @@ reduce(const GeoDetail& input,
     return builder.finish();
 }
 
+GeoDetail
+reduceWith(const GeoDetail& input,
+           const GeoDetail* rest,
+           const GeoDetail* view,
+           const GeoPolyReduceParams& params)
+{
+    GeoDetailBuilder builder(input);
+    std::string error;
+    std::string info;
+    const bool ok = geoPolyReduce(builder, rest, view, params, &error, &info);
+    EXPECT_TRUE(ok) << error;
+
+    return builder.finish();
+}
+
+GeoDetail
+grid(int rows,
+     int columns)
+{
+    GeoShapeParams params;
+    params.shape = eGeoShapeGrid;
+    params.gridSize = { 2., 2. };
+    params.gridRows = rows;
+    params.gridColumns = columns;
+    GeoDetailBuilder builder;
+    buildGeoShape(params, builder);
+
+    return builder.finish();
+}
+
+GeoDetail
+singlePoint(double x,
+            double y,
+            double z)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset point = builder.appendPoints(1);
+    builder.setPointPosition(point, x, y, z);
+
+    return builder.finish();
+}
+
 std::vector<GeoOffset>
 livePrimitives(const GeoDetail& detail)
 {
@@ -317,4 +359,169 @@ TEST(GeoPolyReduce, IdenticalAcrossRuns)
     for (GeoOffset point : pointsA) {
         EXPECT_EQ(a.pointPosition(point), b.pointPosition(point));
     }
+}
+
+namespace {
+void
+expectSameResult(const GeoDetail& a,
+                 const GeoDetail& b,
+                 bool comparePositions)
+{
+    const std::vector<GeoOffset> primsA = livePrimitives(a);
+    const std::vector<GeoOffset> primsB = livePrimitives(b);
+    ASSERT_EQ(primsA.size(), primsB.size());
+    for (std::size_t i = 0; i < primsA.size(); ++i) {
+        const GeoVertexRange ra = a.primitiveVertices(primsA[i]);
+        const GeoVertexRange rb = b.primitiveVertices(primsB[i]);
+        ASSERT_EQ(ra.count, rb.count);
+        for (GeoOffset k = 0; k < ra.count; ++k) {
+            EXPECT_EQ(a.vertexPoint(ra.start + k), b.vertexPoint(rb.start + k));
+        }
+    }
+    const std::vector<GeoOffset> pointsA = livePoints(a);
+    ASSERT_EQ(pointsA, livePoints(b));
+    if (comparePositions) {
+        for (GeoOffset point : pointsA) {
+            EXPECT_EQ(a.pointPosition(point), b.pointPosition(point));
+        }
+    }
+}
+} // namespace
+
+TEST(GeoPolyReduce, NoRestOrViewMatchesDefaults)
+{
+    const GeoDetail input = sphere(30, 60);
+    GeoPolyReduceParams params;
+    params.percentage = 20.;
+    std::string info;
+    const GeoDetail plain = reduce(input, params, &info);
+
+    expectSameResult(plain, reduceWith(input, nullptr, nullptr, params), true);
+
+    // A view with both weights at zero changes nothing.
+    const GeoDetail eye = singlePoint(5., 0., 0.);
+    GeoPolyReduceParams unweighted = params;
+    unweighted.silhouetteWeight = 0.;
+    unweighted.frontFacingWeight = 0.;
+    expectSameResult(plain, reduceWith(input, nullptr, &eye, unweighted), true);
+
+    // The input as its own rest makes the same collapses; only where merged points land differs.
+    expectSameResult(plain, reduceWith(input, &input, nullptr, params), false);
+}
+
+TEST(GeoPolyReduce, RestShapeDrivesTheReduction)
+{
+    const GeoDetail flat = grid(40, 40);
+    double lo[2] = { 1e30, 1e30 };
+    double hi[2] = { -1e30, -1e30 };
+    for (GeoOffset point : livePoints(flat)) {
+        const std::array<double, 3> p = flat.pointPosition(point);
+        lo[0] = std::min(lo[0], p[0]);
+        hi[0] = std::max(hi[0], p[0]);
+        lo[1] = std::min(lo[1], p[2]);
+        hi[1] = std::max(hi[1], p[2]);
+    }
+    const double cx = lo[0] + 0.75 * (hi[0] - lo[0]);
+    const double cz = lo[1] + 0.75 * (hi[1] - lo[1]);
+    auto inBump = [cx, cz](const std::array<double, 3>& p) {
+        const double dx = p[0] - cx;
+        const double dz = p[2] - cz;
+
+        return dx * dx + dz * dz < 0.5 * 0.5;
+    };
+    GeoDetailBuilder restBuilder(flat);
+    for (GeoOffset point : livePoints(flat)) {
+        const std::array<double, 3> p = flat.pointPosition(point);
+        const double dx = p[0] - cx;
+        const double dz = p[2] - cz;
+        restBuilder.setPointPosition(point, p[0], 0.4 * std::exp(-(dx * dx + dz * dz) / 0.0625), p[2]);
+    }
+    const GeoDetail rest = restBuilder.finish();
+
+    GeoPolyReduceParams params;
+    params.percentage = 10.;
+    const GeoDetail plain = reduceWith(flat, nullptr, nullptr, params);
+    const GeoDetail guided = reduceWith(flat, &rest, nullptr, params);
+    EXPECT_LT(guided.primitiveCount(), flat.primitiveCount());
+
+    auto bumpPoints = [&inBump](const GeoDetail& detail) {
+        int count = 0;
+        for (GeoOffset point : livePoints(detail)) {
+            count += inBump(detail.pointPosition(point)) ? 1 : 0;
+        }
+
+        return count;
+    };
+    const int plainCount = bumpPoints(plain);
+    const int guidedCount = bumpPoints(guided);
+    EXPECT_GT(2 * guidedCount, 3 * plainCount) << "with rest " << guidedCount << ", without " << plainCount;
+
+    // Positions still come from the flat input.
+    for (GeoOffset point : livePoints(guided)) {
+        EXPECT_EQ(guided.pointPosition(point)[1], 0.);
+    }
+}
+
+TEST(GeoPolyReduce, RestWithAnotherPointCountFails)
+{
+    const GeoDetail input = grid(10, 10);
+    const GeoDetail rest = grid(12, 12);
+    GeoDetailBuilder builder(input);
+    std::string error;
+    std::string info;
+    EXPECT_FALSE(geoPolyReduce(builder, &rest, nullptr, GeoPolyReduceParams(), &error, &info));
+    EXPECT_NE(error.find("Rest"), std::string::npos) << error;
+}
+
+TEST(GeoPolyReduce, SilhouetteWeightKeepsTheOutline)
+{
+    const GeoDetail input = sphere(40, 80);
+    const std::array<double, 3> eye { 5., 0., 0. };
+    const GeoDetail view = singlePoint(eye[0], eye[1], eye[2]);
+    auto outlinePoints = [&eye](const GeoDetail& detail) {
+        int count = 0;
+        for (GeoOffset point : livePoints(detail)) {
+            const std::array<double, 3> p = detail.pointPosition(point);
+            const std::array<double, 3> d { eye[0] - p[0], eye[1] - p[1], eye[2] - p[2] };
+            const double lp = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            const double ld = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (lp > 0. && std::abs(p[0] * d[0] + p[1] * d[1] + p[2] * d[2]) < 0.12 * lp * ld) {
+                ++count;
+            }
+        }
+
+        return count;
+    };
+
+    GeoPolyReduceParams params;
+    params.percentage = 10.;
+    params.frontFacingWeight = 0.;
+    params.silhouetteWeight = 0.;
+    const int without = outlinePoints(reduceWith(input, nullptr, &view, params));
+    params.silhouetteWeight = 100.;
+    const int with = outlinePoints(reduceWith(input, nullptr, &view, params));
+    EXPECT_GT(2 * with, 3 * without) << "with weight " << with << ", without " << without;
+}
+
+TEST(GeoPolyReduce, FrontFacingWeightKeepsTheVisibleSide)
+{
+    const GeoDetail input = sphere(30, 60);
+    const GeoDetail view = singlePoint(5., 0., 0.);
+    auto facingPoints = [](const GeoDetail& detail) {
+        int count = 0;
+        for (GeoOffset point : livePoints(detail)) {
+            count += detail.pointPosition(point)[0] > 0.2 ? 1 : 0;
+        }
+
+        return count;
+    };
+
+    GeoPolyReduceParams params;
+    params.percentage = 10.;
+    params.silhouetteWeight = 0.;
+    params.frontFacingWeight = 0.;
+    const int without = facingPoints(reduceWith(input, nullptr, &view, params));
+    params.frontFacingWeight = 100.;
+    const int with = facingPoints(reduceWith(input, nullptr, &view, params));
+    EXPECT_GT(2 * with, 3 * without) << "with weight " << with << ", without " << without;
 }

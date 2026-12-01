@@ -40,4 +40,14 @@ Points shared with polygons outside **Group**, and points on edges shared by mor
 
 **Retain Attribute** names a numeric point or vertex attribute whose first component marks where to keep more polygons; **Retain Weight** scales it. An attribute that is missing or not numeric is ignored, with an info message.
 
+## Rest input
+
+Connect the undeformed geometry to the **Rest** input when the Source is deformed over time. The rest positions, matched to the Source's by point number, stand in for the Source's in everything the reduction measures: how polygons are split into triangles, the cost of each collapse, the fold and **Normal Deviation** checks and **Keep Quads** pairing. The Source's own positions are only what gets written: a merged point lands at the Source position found at the same place along the collapsed edge. The same collapses happen on every frame, so the topology does not change as the Source moves. The rest geometry must have the Source's point count; otherwise the node fails with an error giving both counts.
+
+## View input
+
+Connect geometry to the **View** input to keep more detail where it is seen from. Its points are view points; its curves count as view points anywhere along them, and its polygons anywhere along their edges, which also covers anywhere inside a closed surface. Facing is measured on the Source's positions, the space the view geometry lives in, and hidden polygons are not detected: a polygon turned toward a view point counts as seen even behind another.
+
+**Silhouette Weight** is how strongly the outline is kept: points on an edge where a triangle turned toward a view point meets one turned away from it. **Front Facing Weight** is how strongly the polygons turned toward a view point are kept. Both act only when the View input is connected.
+
 Weights have no fixed range: raise one until it has the effect you want.

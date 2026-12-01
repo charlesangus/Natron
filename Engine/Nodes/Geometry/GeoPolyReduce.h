@@ -67,6 +67,8 @@
 #define kGeoPolyReduceParamCdWeight "cdWeight"
 #define kGeoPolyReduceParamAttributes "attributes"
 #define kGeoPolyReduceParamAttributeWeight "attributeWeight"
+#define kGeoPolyReduceParamSilhouetteWeight "silhouetteWeight"
+#define kGeoPolyReduceParamFrontFacingWeight "frontFacingWeight"
 
 NATRON_NAMESPACE_ENTER
 
@@ -116,6 +118,9 @@ struct GeoPolyReduceParams {
     // Further point or vertex attribute names (globs, ^ to leave out) weighted by attributeWeight.
     std::string attributes;
     double attributeWeight = 1.;
+    // Only used with view geometry.
+    double silhouetteWeight = 1.;
+    double frontFacingWeight = 0.;
 };
 
 /**
@@ -136,6 +141,30 @@ bool geoPolyReduce(GeoDetailBuilder& detail,
                    std::string* infoMessage);
 
 /**
+ * @brief As above, with optional rest and view geometry; either may be null.
+ *
+ * @p rest must have the input's point count. Its positions, matched by point number, stand in
+ * for the input's in everything the reduction measures: the triangulation, the error of each
+ * collapse, the fold and normal deviation checks and quad pairing. A merged point takes the
+ * input position interpolated at the collapse's parameter along its edge, so the same
+ * collapses happen whatever shape the input is deformed into. Fails, with *errorMessage set,
+ * when the point counts differ.
+ *
+ * @p view gives the places the input is seen from: its points, every segment of its curves and
+ * every edge of its polygons, so anywhere inside a closed surface counts through its boundary.
+ * Seen from any of them, collapses at points on an edge where a triangle turned toward the
+ * view meets one turned away cost more by params.silhouetteWeight, and collapses at points of
+ * triangles turned toward it by params.frontFacingWeight. Facing is measured on the input's own
+ * positions, the space the view geometry lives in, and does not test occlusion.
+ **/
+bool geoPolyReduce(GeoDetailBuilder& detail,
+                   const GeoDetail* rest,
+                   const GeoDetail* view,
+                   const GeoPolyReduceParams& params,
+                   std::string* errorMessage,
+                   std::string* infoMessage);
+
+/**
  * @brief Reduces the number of polygons while keeping the shape, seams and attributes.
  **/
 class GeoPolyReduce
@@ -143,6 +172,8 @@ class GeoPolyReduce
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Source", .kind = eDataKindGeometry },
+        InputSpec { .label = "Rest", .kind = eDataKindGeometry, .optional = true },
+        InputSpec { .label = "View", .kind = eDataKindGeometry, .optional = true },
     };
 
     static constexpr NodeSpec kNodeSpec = {
@@ -151,7 +182,9 @@ public:
         .description = "Reduce the number of polygons while keeping the shape: edges are collapsed in order of the "
                        "error they add, measured on the surface and on weighted attributes such as uv, N and Cd. "
                        "Boundaries, uv seams and locked points and edges are kept, and triangles can be paired "
-                       "back into quads.",
+                       "back into quads. A Rest input measures the reduction on undeformed positions so it holds "
+                       "steady across frames; a View input keeps more detail on the silhouette and front as seen "
+                       "from its points.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -219,6 +252,8 @@ private:
     KnobDoubleWPtr _cdWeight;
     KnobStringWPtr _attributes;
     KnobDoubleWPtr _attributeWeight;
+    KnobDoubleWPtr _silhouetteWeight;
+    KnobDoubleWPtr _frontFacingWeight;
 };
 
 NATRON_NAMESPACE_EXIT

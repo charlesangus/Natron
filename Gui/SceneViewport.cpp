@@ -188,6 +188,7 @@
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GLContextLoss.h"
+#include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
@@ -10094,6 +10095,42 @@ struct SceneViewport::Implementation {
     bool painting = false;
     bool tabletPainting = false;
 
+    // Painting the GeoAttribPaint node named by its provider.
+    std::unique_ptr<GeoAttribPaintTool> attribPaint;
+
+    // What widget looks through, for the attribute paint tool.
+    GeoAttribPaintTool::ViewState attribPaintView(const QWidget* widget)
+    {
+        GeoAttribPaintTool::ViewState view;
+        const qreal dpr = widget->devicePixelRatio();
+        view.devicePixelRatio = dpr;
+        view.width = std::max(1, widget->width());
+        view.height = std::max(1, widget->height());
+        view.pixelWidth = std::max(1, int(widget->width() * dpr));
+        view.pixelHeight = std::max(1, int(widget->height() * dpr));
+        SceneViewportRenderer::CameraPose pose;
+        if (!renderer.getViewPose(view.pixelWidth, view.pixelHeight, &pose)) {
+            return view;
+        }
+        std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, view.camera.cameraToWorld);
+        view.camera.viewHeight = pose.viewHeight;
+        view.camera.aspect = pose.aspect;
+        view.camera.orthographic = pose.orthographic;
+        view.camera.nearClip = pose.nearClip;
+        view.camera.farClip = pose.farClip;
+        view.valid = true;
+
+        return view;
+    }
+
+    // The geometry the view shows, which Paint on Displayed Node paints through.
+    GeoDetailConstPtr attribPaintDisplayed() const
+    {
+        const std::shared_ptr<const GeoUsdConvert> convert = geoDisplay ? geoDisplay->componentConvert() : std::shared_ptr<const GeoUsdConvert>();
+
+        return convert ? convert->detail() : GeoDetailConstPtr();
+    }
+
     // A session's strokes over its view, as painted through camera.
     struct PaintOverlay {
         RotoLayerWPtr session;
@@ -11884,6 +11921,7 @@ SceneViewport::SceneViewport(QWidget* parent)
 SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
+    _imp->attribPaint.reset();
     delete _imp->staleCueCorner.data();
     for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
         delete edge.data();
@@ -14862,6 +14900,23 @@ SceneViewport::setPaintNodeProvider(const std::function<NodePtr()>& provider)
 }
 
 void
+SceneViewport::setAttribPaintNodeProvider(const std::function<NodePtr()>& provider)
+{
+    if (!_imp->attribPaint) {
+        _imp->attribPaint = std::make_unique<GeoAttribPaintTool>(this);
+    }
+    _imp->attribPaint->setProvider(provider);
+}
+
+void
+SceneViewport::refreshAttribPaintTarget()
+{
+    if (_imp->attribPaint) {
+        _imp->attribPaint->followTarget();
+    }
+}
+
+void
 SceneViewport::setTransformTarget(const std::shared_ptr<SceneTransformTarget>& target)
 {
     _imp->transformTarget = target;
@@ -16277,6 +16332,9 @@ SceneViewport::paintGL()
     }
     SceneViewportRenderer::CameraPose pose;
     drawPaintOverlays(painter, _imp->renderer.getViewPose(w, h, &pose), pose);
+    if (_imp->attribPaint) {
+        _imp->attribPaint->drawOverlay(painter, _imp->attribPaintView(this), _imp->cursorPos, _imp->cursorInside, _imp->attribPaintDisplayed());
+    }
     if (!_imp->armedPick.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));
         painter.drawText(rect().adjusted(8, 6, -8, -28), Qt::AlignHCenter | Qt::AlignBottom, tr("Pick for %1: select prims, Enter writes them, Esc cancels").arg(_imp->armedPick));
@@ -16899,7 +16957,7 @@ void
 SceneViewport::leaveEvent(QEvent* e)
 {
     _imp->cursorInside = false;
-    if (_imp->paintHostNode.lock()) {
+    if (_imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target())) {
         update();
     }
     QOpenGLWidget::leaveEvent(e);
@@ -16928,6 +16986,26 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
         e->accept();
 
         return;
+    }
+    if (_imp->attribPaint) {
+        _imp->attribPaint->followTarget();
+        if (_imp->attribPaint->isBusy()) {
+            e->accept();
+
+            return;
+        }
+        if (_imp->attribPaint->target()) {
+            const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+            const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, e->button())
+                || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
+            if (!navigationBinding
+                && _imp->attribPaint->press(_imp->attribPaintView(this), e->position(), 1., paintTimestamp(e), _imp->frame, e->button(), e->modifiers(), false, _imp->attribPaintDisplayed())) {
+                clearGesture();
+                e->accept();
+
+                return;
+            }
+        }
     }
     // Clicks still waiting go first, whichever way this one turns out.
     serviceDeferredInput();
@@ -17023,6 +17101,22 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     if (_imp->paintHostNode.lock()) {
         update();
     }
+    if (_imp->attribPaint) {
+        if (_imp->attribPaint->isBusy()) {
+            // A release that went elsewhere still ends the stroke.
+            if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
+                _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+            } else {
+                _imp->attribPaint->move(e->position(), 1., paintTimestamp(e), false);
+            }
+            e->accept();
+
+            return;
+        }
+        if (_imp->attribPaint->target()) {
+            update();
+        }
+    }
     const QPoint pos = e->position().toPoint();
 
     if (_imp->handle != SceneGizmo::kNoHandle) {
@@ -17115,6 +17209,14 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 void
 SceneViewport::mouseReleaseEvent(QMouseEvent* e)
 {
+    if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
+        if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
+            _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+        }
+        e->accept();
+
+        return;
+    }
     if (_imp->handle != SceneGizmo::kNoHandle) {
         endHandleDrag();
         e->accept();
@@ -17559,6 +17661,11 @@ SceneViewport::wheelEvent(QWheelEvent* e)
     const QPoint angle = e->angleDelta();
     const double steps = ((angle.y() != 0) ? angle.y() : angle.x()) / 120.;
 
+    if (_imp->attribPaint && _imp->attribPaint->wheel(steps, e->modifiers(), _imp->undoHistory.data(), _imp->frame)) {
+        e->accept();
+
+        return;
+    }
     if ((steps == 0.) || !viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDollyWheel, mouseBindingModifiers(e->modifiers(), _imp->spaceHeld), Qt::NoButton)) {
         e->ignore();
 
@@ -17636,10 +17743,34 @@ SceneViewport::event(QEvent* e)
         QTabletEvent* t = static_cast<QTabletEvent*>(e);
         _imp->cursorPos = t->position();
         _imp->cursorInside = true;
+        if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
+            if (e->type() == QEvent::TabletMove) {
+                if (_imp->attribPaint->move(t->position(), t->pressure(), paintTimestamp(t), true)) {
+                    t->accept();
+
+                    return true;
+                }
+            } else if (e->type() == QEvent::TabletRelease) {
+                _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+                t->accept();
+
+                return true;
+            }
+        }
         if (e->type() == QEvent::TabletPress) {
             const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(t->modifiers(), _imp->spaceHeld);
             const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, Qt::LeftButton) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, Qt::LeftButton)
                 || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, Qt::LeftButton);
+            if (_imp->attribPaint && !_imp->painting && (t->button() == Qt::LeftButton) && !navigationBinding && (_imp->handle == SceneGizmo::kNoHandle)) {
+                _imp->attribPaint->followTarget();
+                if (_imp->attribPaint->target()
+                    && _imp->attribPaint->press(_imp->attribPaintView(this), t->position(), t->pressure(), paintTimestamp(t), _imp->frame, Qt::LeftButton, t->modifiers(), true, _imp->attribPaintDisplayed())) {
+                    clearGesture();
+                    t->accept();
+
+                    return true;
+                }
+            }
             // A pen on a paint-through handle is left to come back as a mouse press, which drags it.
             NodePtr paintNode;
             USDTexturePaint* paintEffect = _imp->getPaintNode(&paintNode);
@@ -17890,6 +18021,9 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
         endHandleDrag();
     }
     endPaint();
+    if (_imp->attribPaint) {
+        _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+    }
     clearGesture();
     _imp->spaceHeld = false;
     QOpenGLWidget::focusOutEvent(e);

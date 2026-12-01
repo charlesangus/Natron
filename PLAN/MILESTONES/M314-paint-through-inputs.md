@@ -76,7 +76,7 @@ Acceptance sketch:
   - approach: `Stroke::through` is a `std::shared_ptr<const ThroughSampler>` with `sampleWorld(pos, rgba)` and `samplePaint(x, y, rgba)`. When it is set, Reveal (`TexelSplat.cpp:1112-1113`) uses `sampleWorld(hit.position)` in Camera mode and `samplePaint(sourceTransform·project(hit))` in Screen mode. Clone (`:1114-1121`) samples it in place of the base, and `needsBase` (`:1195`) skips it. Include `through` in the stroke-equality check (`:1742`). Keep it USD-free in the header.
   - verify: gtests on the constant-grey quad with a synthetic sampler. Reveal over red returns the sampler's colour. A sampler reporting outside leaves the texel. Clone offsets the sample.
   - size: M
-- [ ] M314.P3.T2 — Build paint-through samplers for Direct strokes
+- [x] M314.P3.T2 — Build paint-through samplers for Direct strokes
   - files: `Engine/Nodes/Scene/USDTexturePaint.cpp`, `Engine/Nodes/Scene/PaintThrough.{h,cpp}`, `Tests/Scene/USDTexturePaint_Test.cpp`
   - approach: `directStrokeOf` (`USDTexturePaint.cpp:~3890-3926`) sets `cloneFromBase` only for Source 1. For Sources 2–10 it builds a sampler at the stroke's own frame, honouring its Time Offset/Mode for paint-through even though Direct ignores them elsewhere. The input image is fetched with `renderNodeImageIfAny` (`Engine/NodeColorSampler.h:63`) on the baker thread, abortable. The image is cached per (input hash, frame) on the `USDTexturePaintDirect` state and dropped when the session closes.
   - verify: gtests `DirectRevealMatchesBufferRevealWithinATexelOfItsEdge`, once in Screen mode and once in Camera mode. A cancelled Direct paint with a paint-through source returns quickly with the pages untouched.
@@ -118,3 +118,5 @@ Acceptance sketch:
 - 2026-11-30 — Handles are a centre square, corner and edge boxes and a rotate lever, with no drag-anywhere translate: plain drags over the image must keep painting.
 - 2026-11-30 — No projection-camera occlusion or culling, matching USDProject3D v1; paint still lands only where the session camera sees the mesh.
 - 2026-11-30 — Direct-session Clone with a paint-through source always samples in paint space at the clone offset (samplePaint), in Camera mode too, matching Buffer sessions where Clone shifts the projected view by the stroke transform; only Reveal uses sampleWorld in Camera mode.
+- 2026-11-30 — Direct Camera-mode Reveal reads the world point (sampleWorld) only when the stroke Transform is identity; with a moved source it samples in paint space, matching the Buffer path, which moves the projected image in paint space.
+- 2026-11-30 — Direct strokes' source transform is the inverse of the full clone Transform (was translation only), and cloneFromBase applies only to Source 1 (was >= 1, so paint-through sources cloned from the base).

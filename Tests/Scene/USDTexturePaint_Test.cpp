@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -80,13 +81,16 @@
 #include "Engine/LogEntry.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
+#include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Metadata/EffectMetadata.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Metadata/MetadataView.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
+#include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -100,6 +104,7 @@
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Scene/USDTexturePaintCache.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
+#include "Engine/Nodes/Scene/USDTexturePaintThroughView.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -4733,4 +4738,1035 @@ TEST_F(USDTexturePaintTest, PaintOnlyBakeOutputKeepsThePaintAndLocksTheMode)
     ASSERT_TRUE(bool(loaded));
     EXPECT_FALSE(getKnob<KnobChoice>(loaded, kUSDTexturePaintParamOutputMode)->isEnabled(0)) << "locked once loaded";
     EXPECT_EQ(0u, countDifferences(baked, tileTexels(renderTile(loaded)), 1e-3f)) << "paint only once loaded";
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughInputsAreBg2ToBg10)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(bool(node));
+    USDTexturePaint* effect = getUSDTexturePaint(node);
+    ASSERT_TRUE(effect);
+
+    EXPECT_EQ(std::string("Scene"), effect->getInputLabel(0));
+    for (int i = 1; i <= 9; ++i) {
+        const std::string label = "Bg" + std::to_string(i + 1);
+        EXPECT_EQ(label, effect->getInputLabel(i));
+        EXPECT_TRUE(effect->isInputOptional(i)) << label;
+
+        std::string prefix = label;
+        prefix[0] = (char)std::tolower((unsigned char)prefix[0]);
+        KnobIPtr group = node->getKnobByName(prefix);
+        ASSERT_TRUE(bool(group)) << prefix;
+        EXPECT_EQ(label, group->getLabel());
+        for (const char* suffix : { "Mode", "Camera", "CameraPath", "FitMode", "Translate", "Rotate", "Scale" }) {
+            EXPECT_TRUE(bool(node->getKnobByName(prefix + suffix))) << prefix << suffix;
+        }
+        EXPECT_EQ(label + " Fit Mode", node->getKnobByName(prefix + "FitMode")->getLabel());
+        EXPECT_TRUE(bool(effect->getPaintThroughKnobs(i).mode.lock())) << label;
+    }
+    KnobDoublePtr opacity = getKnob<KnobDouble>(node, "previewOpacity");
+    ASSERT_TRUE(bool(opacity));
+    EXPECT_EQ(std::string("Preview Opacity"), opacity->getLabel());
+    EXPECT_DOUBLE_EQ(0.5, opacity->getValue());
+    EXPECT_DOUBLE_EQ(0.5, effect->getPreviewOpacity());
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(bool(node));
+    const std::string name = node->getScriptName();
+
+    getKnob<KnobDouble>(node, "previewOpacity")->setValue(0.25);
+    getKnob<KnobChoice>(node, "bg3Mode")->setValueFromID("camera", 0);
+    getKnob<KnobString>(node, "bg3CameraPath")->setValue(std::string("/World/Cam"));
+    getKnob<KnobChoice>(node, "bg3FitMode")->setValueFromID("horizontal", 0);
+    getKnob<KnobDouble>(node, "bg3Translate")->setValue(0.1, ViewSpec::all(), 0);
+    getKnob<KnobDouble>(node, "bg3Translate")->setValue(-0.2, ViewSpec::all(), 1);
+    getKnob<KnobDouble>(node, "bg3Rotate")->setValue(30.);
+    getKnob<KnobDouble>(node, "bg3Scale")->setValue(2., ViewSpec::all(), 0);
+    getKnob<KnobDouble>(node, "bg3Scale")->setValue(3., ViewSpec::all(), 1);
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("paint-through.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    node.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    EXPECT_DOUBLE_EQ(0.25, getKnob<KnobDouble>(loaded, "previewOpacity")->getValue());
+    EXPECT_EQ(std::string("camera"), getKnob<KnobChoice>(loaded, "bg3Mode")->getActiveEntry().id);
+    EXPECT_EQ(std::string("/World/Cam"), getKnob<KnobString>(loaded, "bg3CameraPath")->getValue());
+    EXPECT_EQ(std::string("horizontal"), getKnob<KnobChoice>(loaded, "bg3FitMode")->getActiveEntry().id);
+    EXPECT_DOUBLE_EQ(0.1, getKnob<KnobDouble>(loaded, "bg3Translate")->getValue(0));
+    EXPECT_DOUBLE_EQ(-0.2, getKnob<KnobDouble>(loaded, "bg3Translate")->getValue(1));
+    EXPECT_DOUBLE_EQ(30., getKnob<KnobDouble>(loaded, "bg3Rotate")->getValue());
+    EXPECT_DOUBLE_EQ(2., getKnob<KnobDouble>(loaded, "bg3Scale")->getValue(0));
+    EXPECT_DOUBLE_EQ(3., getKnob<KnobDouble>(loaded, "bg3Scale")->getValue(1));
+}
+
+TEST_F(USDTexturePaintTest, ChangingBg2ChangesTheTileKeyOnlyWhileALiveStrokeReadsIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+    connectNodes(constant, paint, 1, true);
+    KnobColorPtr color = getKnob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+
+    RotoStrokeItemPtr stroke = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kRedU, 0.5);
+    KnobChoicePtr source = stroke->getBrushSourceTypeKnob();
+    ASSERT_TRUE(bool(source));
+
+    source->setValue(1);
+    EXPECT_TRUE(effect->getPaintThroughInputsInUse().empty());
+    const U64 unread = effect->getTileCacheKeyForTesting(1.);
+    color->setValue(0.3, ViewSpec::all(), 0);
+    EXPECT_EQ(unread, effect->getTileCacheKeyForTesting(1.)) << "no stroke reads Bg2";
+
+    source->setValue(2);
+    ASSERT_EQ(std::vector<int>(1, 1), effect->getPaintThroughInputsInUse());
+    const U64 read = effect->getTileCacheKeyForTesting(1.);
+    EXPECT_NE(unread, read);
+    color->setValue(0.6, ViewSpec::all(), 0);
+    EXPECT_NE(read, effect->getTileCacheKeyForTesting(1.)) << "Bg2 changed under a live stroke";
+
+    const U64 placed = effect->getTileCacheKeyForTesting(1.);
+    getKnob<KnobDouble>(paint, "bg2Rotate")->setValue(15.);
+    EXPECT_NE(placed, effect->getTileCacheKeyForTesting(1.)) << "Bg2's placement changed";
+
+    USDTexturePaint::setSessionFrozen(session, true);
+    EXPECT_TRUE(effect->getPaintThroughInputsInUse().empty());
+    const U64 frozen = effect->getTileCacheKeyForTesting(1.);
+    color->setValue(0.9, ViewSpec::all(), 0);
+    EXPECT_EQ(frozen, effect->getTileCacheKeyForTesting(1.)) << "the session is frozen";
+}
+
+namespace {
+NodePtr
+createPaintThroughView(const AppInstancePtr& app)
+{
+    CreateNodeArgs args(PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW, NodeCollectionPtr());
+
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+
+    return app->createNode(args);
+}
+
+USDTexturePaintThroughView*
+getPaintThroughView(const NodePtr& node)
+{
+    return node ? dynamic_cast<USDTexturePaintThroughView*>(node->getEffectInstance().get()) : nullptr;
+}
+
+// The canonical region the view reads of node: its region of definition, or the project format.
+RectD
+readRegion(const AppInstancePtr& app,
+           const NodePtr& node,
+           double time)
+{
+    EffectInstancePtr effect = node->getEffectInstance();
+    RectD rod;
+    bool isProjectFormat = false;
+
+    if ((effect->getRegionOfDefinition_public(effect->getRenderHash(), time, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat) == eStatusFailed) || rod.isInfinite()) {
+        Format format;
+        app->getProject()->getProjectDefaultFormat(&format);
+        rod = format.toCanonicalFormat();
+    }
+
+    return rod;
+}
+
+// node's colour plane over pixels at mipmapLevel, 4 floats per pixel, bottom-up; empty on failure.
+std::vector<float>
+renderPixels(const NodePtr& node,
+             double time,
+             unsigned int mipmapLevel,
+             const RectI& pixels)
+{
+    RectI rendered;
+    ImagePtr image = renderNodeImage(node, time, ViewIdx(0), mipmapLevel, pixels, ImageLayerDesc::getRGBAComponents(), &rendered);
+    std::vector<float> rgba;
+
+    if (!image || (image->getBitDepth() != eImageBitDepthFloat)) {
+        return rgba;
+    }
+    const int nComps = (int)image->getComponentsCount();
+    const RectI bounds = image->getBounds();
+    rgba.assign((std::size_t)pixels.width() * (std::size_t)pixels.height() * 4, 0.f);
+    Image::ReadAccess access(image.get());
+    for (int y = pixels.y1; y < pixels.y2; ++y) {
+        for (int x = pixels.x1; x < pixels.x2; ++x) {
+            if (!bounds.contains(x, y)) {
+                continue;
+            }
+            const float* in = reinterpret_cast<const float*>(access.pixelAt(x, y));
+            float* out = rgba.data() + ((std::size_t)(y - pixels.y1) * (std::size_t)pixels.width() + (std::size_t)(x - pixels.x1)) * 4;
+            for (int c = 0; c < std::min(nComps, 4); ++c) {
+                out[c] = in[c];
+            }
+        }
+    }
+
+    return rgba;
+}
+
+const float*
+pixelOf(const std::vector<float>& rgba,
+        const RectI& pixels,
+        int x,
+        int y)
+{
+    return rgba.data() + ((std::size_t)(y - pixels.y1) * (std::size_t)pixels.width() + (std::size_t)(x - pixels.x1)) * 4;
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, PaintThroughViewScreenFitsTheInput)
+{
+    NodePtr view = createPaintThroughView(getApp());
+    USDTexturePaintThroughView* effect = getPaintThroughView(view);
+    ASSERT_TRUE(effect);
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view->connectInputBase(checker, kUSDTexturePaintThroughViewInputImage));
+
+    // Wider than the input, so the fitted input leaves transparent margins on both sides.
+    SceneRaster::ExplicitCamera camera = viewCamera();
+    camera.aspect = 2.5;
+    effect->setCamera(camera);
+    effect->setMode(PaintThrough::eModeScreen);
+
+    const unsigned int level = 3;
+    const double pixelSize = 8.;
+    const RectD paintSpace = USDTexturePaintView::paintSpaceBounds(camera.aspect);
+    const RectI viewPixels = paintSpace.toPixelEnclosing(level, 1.);
+    const std::vector<float> rendered = renderPixels(view, 1., level, viewPixels);
+    ASSERT_FALSE(rendered.empty());
+
+    const RectD region = readRegion(getApp(), checker, 1.);
+    ASSERT_FALSE(region.isNull());
+    const double inputAspect = region.width() / region.height();
+    ASSERT_LT(inputAspect, camera.aspect);
+    const RectI inputPixels = region.toPixelEnclosing(level, 1.);
+    const std::vector<float> plate = renderPixels(checker, 1., level, inputPixels);
+    ASSERT_FALSE(plate.empty());
+
+    const double height = paintSpace.height();
+    const double centreX = (paintSpace.x1 + paintSpace.x2) / 2.;
+    const double centreY = (paintSpace.y1 + paintSpace.y2) / 2.;
+    const double points[][2] = { { 0.5, 0.5 }, { 0.2, 0.3 }, { 0.8, 0.7 }, { 0.1, 0.9 }, { 0.93, 0.06 } };
+    for (const auto& point : points) {
+        const int x = (int)std::floor((centreX + (point[0] - 0.5) * inputAspect * height) / pixelSize);
+        const int y = (int)std::floor((centreY + (point[1] - 0.5) * height) / pixelSize);
+        const double u = ((x + 0.5) * pixelSize - centreX) / (inputAspect * height) + 0.5;
+        const double v = ((y + 0.5) * pixelSize - centreY) / height + 0.5;
+        float expected[4];
+        PaintThrough::sampleBilinear(plate.data(), inputPixels.width(), inputPixels.height(), (float)u, (float)v, expected);
+        const float* actual = pixelOf(rendered, viewPixels, x, y);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(expected[c], actual[c], 1e-3) << "input (" << point[0] << ", " << point[1] << ") channel " << c;
+        }
+        EXPECT_NEAR(1.f, actual[3], 1e-3) << "the checker is opaque";
+    }
+
+    const int middle = viewPixels.y1 + viewPixels.height() / 2;
+    for (int x : { viewPixels.x1 + 2, viewPixels.x2 - 3 }) {
+        const float* margin = pixelOf(rendered, viewPixels, x, middle);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_EQ(0.f, margin[c]) << "margin at x " << x << " channel " << c;
+        }
+    }
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.path() + QString::fromUtf8("/projector.usda");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(usda.size(), file.write(usda));
+    file.close();
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    ASSERT_TRUE(bool(reader));
+    getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(path.toStdString());
+
+    // A horizontal ramp, so the value of a plate pixel tells where across the plate it lies.
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    const RectD region = readRegion(getApp(), ramp, 1.);
+    ASSERT_FALSE(region.isNull());
+    const double middleY = (region.y1 + region.y2) / 2.;
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);
+    ASSERT_TRUE(point0 && point1 && color0 && color1);
+    point0->setValue(region.x1, ViewSpec::all(), 0);
+    point0->setValue(middleY, ViewSpec::all(), 1);
+    point1->setValue(region.x2, ViewSpec::all(), 0);
+    point1->setValue(middleY, ViewSpec::all(), 1);
+    for (int c = 0; c < 4; ++c) {
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
+        color1->setValue(1., ViewSpec::all(), c);
+    }
+
+    NodePtr view = createPaintThroughView(getApp());
+    USDTexturePaintThroughView* effect = getPaintThroughView(view);
+    ASSERT_TRUE(effect);
+    ASSERT_TRUE(view->connectInputBase(reader, kUSDTexturePaintThroughViewInputScene));
+    ASSERT_TRUE(view->connectInputBase(ramp, kUSDTexturePaintThroughViewInputImage));
+    effect->setCamera(viewCamera());
+    effect->setPrimPattern("//*");
+    effect->setMode(PaintThrough::eModeCamera);
+    effect->setCameraPath("/World/Projector");
+    effect->setFitMode(PaintThrough::eFitModeFill);
+
+    const unsigned int level = 3;
+    const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(viewCamera().aspect).toPixelEnclosing(level, 1.);
+    const std::vector<float> atOne = renderPixels(view, 1., level, viewPixels);
+    const std::vector<float> atTen = renderPixels(view, 10., level, viewPixels);
+    ASSERT_FALSE(atOne.empty());
+    ASSERT_FALSE(atTen.empty());
+
+    const RectI inputPixels = region.toPixelEnclosing(level, 1.);
+    const std::vector<float> plate = renderPixels(ramp, 1., level, inputPixels);
+    ASSERT_FALSE(plate.empty());
+    float plateCentre[4];
+    PaintThrough::sampleBilinear(plate.data(), inputPixels.width(), inputPixels.height(), 0.5f, 0.5f, plateCentre);
+
+    // viewCamera() looks at the quad's centre from straight ahead, so it lies at the view's centre.
+    const int centreX = viewPixels.x1 + viewPixels.width() / 2;
+    const int centreY = viewPixels.y1 + viewPixels.height() / 2;
+    const float* one = pixelOf(atOne, viewPixels, centreX, centreY);
+    const float* ten = pixelOf(atTen, viewPixels, centreX, centreY);
+    EXPECT_NEAR(plateCentre[0], one[0], 0.02) << "the quad's centre takes the plate's centre at frame 1";
+    EXPECT_NEAR(1.f, one[3], 1e-3);
+    EXPECT_GT(std::abs(one[0] - ten[0]), 0.1f) << "the projector moved between frames 1 and 10";
+
+    const float* offQuad = pixelOf(atOne, viewPixels, viewPixels.x1 + viewPixels.width() / 20, centreY);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_EQ(0.f, offQuad[c]) << "no mesh, channel " << c;
+    }
+}
+
+// A paint node over the projector scene whose Bg2 is a horizontal ramp read through the animated
+// projector camera, with one Reveal stroke across the quad's centre.
+#define PAINT_THROUGH_PROJECTOR_SETUP(textureMode)                                                        \
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));     \
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));                                                       \
+    const QByteArray usda = fixture.readAll();                                                            \
+    ASSERT_FALSE(usda.isEmpty());                                                                         \
+    QTemporaryDir dir;                                                                                    \
+    ASSERT_TRUE(dir.isValid());                                                                           \
+    RotoLayerPtr session;                                                                                 \
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);                                  \
+    ASSERT_TRUE(bool(paint));                                                                             \
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));                                   \
+    ASSERT_TRUE(bool(ramp));                                                                              \
+    const RectD region = readRegion(getApp(), ramp, 1.);                                                  \
+    ASSERT_FALSE(region.isNull());                                                                        \
+    const double middleY = (region.y1 + region.y2) / 2.;                                                  \
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);                                   \
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);                                   \
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);                                     \
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);                                     \
+    ASSERT_TRUE(point0 && point1 && color0 && color1);                                                    \
+    point0->setValue(region.x1, ViewSpec::all(), 0);                                                      \
+    point0->setValue(middleY, ViewSpec::all(), 1);                                                        \
+    point1->setValue(region.x2, ViewSpec::all(), 0);                                                      \
+    point1->setValue(middleY, ViewSpec::all(), 1);                                                        \
+    for (int c = 0; c < 4; ++c) {                                                                         \
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);                                         \
+        color1->setValue(1., ViewSpec::all(), c);                                                         \
+    }                                                                                                     \
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID(textureMode, 0);         \
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);                                   \
+    getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));               \
+    connectNodes(ramp, paint, 1, true);                                                                   \
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5); \
+    reveal->getBrushSourceTypeKnob()->setValue(2)
+
+TEST_F(USDTexturePaintTest, StaticRevealThroughCameraKeepsTheFramePaintedAt)
+{
+    PAINT_THROUGH_PROJECTOR_SETUP("static");
+
+    // As penDown stores them in Static mode: absolute, at the frame painted at.
+    reveal->getTimeOffsetModeKnob()->setValue(1);
+    reveal->getTimeOffsetKnob()->setValue(10);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    USDTexturePaint::SessionBuffer atOne;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &atOne));
+    USDTexturePaint::SessionBuffer atTen;
+    {
+        USDTexturePaint* effect = getUSDTexturePaint(paint);
+        std::string error;
+        ASSERT_TRUE(effect->renderSessionBuffer(session, ImageLayerDesc::getRGBAComponents(), 10., ViewIdx(0), &atTen, &error)) << error;
+    }
+
+    // Relative zero at frame 10 is the frame-10 projection itself.
+    reveal->getTimeOffsetModeKnob()->setValue(0);
+    reveal->getTimeOffsetKnob()->setValue(0);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    USDTexturePaint::SessionBuffer frameTen;
+    {
+        std::string error;
+        ASSERT_TRUE(getUSDTexturePaint(paint)->renderSessionBuffer(session, ImageLayerDesc::getRGBAComponents(), 10., ViewIdx(0), &frameTen, &error)) << error;
+    }
+
+    const BufferPixel one = pixelAt(atOne, 0.5, 0.5);
+    const BufferPixel ten = pixelAt(atTen, 0.5, 0.5);
+    const BufferPixel reference = pixelAt(frameTen, 0.5, 0.5);
+    EXPECT_TRUE(one.touched);
+    EXPECT_GT(std::abs(reference.rgba[0] - 0.5f), 0.1f) << "the projector has moved by frame 10";
+    EXPECT_NEAR(reference.rgba[0], one.rgba[0], 0.02) << "frame 1 shows the frame-10 projection, not its own";
+    EXPECT_NEAR(reference.rgba[0], ten.rgba[0], 0.02);
+}
+
+TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
+{
+    PAINT_THROUGH_PROJECTOR_SETUP("animated");
+
+    reveal->getTimeOffsetModeKnob()->setValue(0);
+    reveal->getTimeOffsetKnob()->setValue(0);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    USDTexturePaint::SessionBuffer atOne;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &atOne));
+    USDTexturePaint::SessionBuffer atTen;
+    {
+        std::string error;
+        ASSERT_TRUE(getUSDTexturePaint(paint)->renderSessionBuffer(session, ImageLayerDesc::getRGBAComponents(), 10., ViewIdx(0), &atTen, &error)) << error;
+    }
+
+    const BufferPixel one = pixelAt(atOne, 0.5, 0.5);
+    const BufferPixel ten = pixelAt(atTen, 0.5, 0.5);
+    EXPECT_TRUE(one.touched);
+    EXPECT_TRUE(ten.touched);
+    EXPECT_NEAR(0.5f, one.rgba[0], 0.05) << "frame 1 projects the plate's centre onto the quad's centre";
+    EXPECT_GT(std::abs(ten.rgba[0] - one.rgba[0]), 0.1f) << "each frame has its own projection";
+}
+
+#undef PAINT_THROUGH_PROJECTOR_SETUP
+
+TEST_F(USDTexturePaintTest, RevealFromBg2PaintsTheInputIntoTheBuffer)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+    KnobColorPtr color = getKnob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+    for (int c = 0; c < 4; ++c) {
+        color->setValue((c == 0 || c == 3) ? 1. : 0., ViewSpec::all(), c);
+    }
+    connectNodes(constant, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    EXPECT_TRUE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+
+    USDTexturePaint::SessionBuffer buffer;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    const BufferPixel revealed = pixelAt(buffer, kBlueU, 0.5);
+    expectColor(revealed, 1.f, 0.f, 0.f, 1.f, "Bg2 revealed over the blue quad");
+    EXPECT_TRUE(revealed.touched);
+    expectColor(pixelAt(buffer, kRedU, 0.5), 1.f, 0.f, 0.f, 1.f, "the base where no stroke lands");
+    EXPECT_FALSE(pixelAt(buffer, kRedU, 0.5).touched);
+}
+
+TEST_F(USDTexturePaintTest, RevealFromAnUnconnectedInputPaintsNothing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    EXPECT_FALSE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+
+    USDTexturePaint::SessionBuffer buffer;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    const BufferPixel pixel = pixelAt(buffer, kBlueU, 0.5);
+    expectColor(pixel, 0.f, 0.f, 1.f, 1.f, "the base under the stroke");
+    EXPECT_FALSE(pixel.touched);
+}
+
+TEST_F(USDTexturePaintTest, RevealThroughCameraLandsTheProjectedPlateInTheTile)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+
+    // A horizontal ramp, so the value of a plate pixel tells where across the plate it lies.
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    const RectD region = readRegion(getApp(), ramp, 1.);
+    ASSERT_FALSE(region.isNull());
+    const double middleY = (region.y1 + region.y2) / 2.;
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);
+    ASSERT_TRUE(point0 && point1 && color0 && color1);
+    point0->setValue(region.x1, ViewSpec::all(), 0);
+    point0->setValue(middleY, ViewSpec::all(), 1);
+    point1->setValue(region.x2, ViewSpec::all(), 0);
+    point1->setValue(middleY, ViewSpec::all(), 1);
+    for (int c = 0; c < 4; ++c) {
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
+        color1->setValue(1., ViewSpec::all(), c);
+    }
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    USDTexturePaint::SessionBuffer buffer;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    // viewCamera() looks at the quad's centre from straight ahead, which the projector sees at its plate's centre.
+    const BufferPixel centre = pixelAt(buffer, 0.5, 0.5);
+    EXPECT_TRUE(centre.touched);
+    EXPECT_NEAR(0.5f, centre.rgba[0], 0.05) << "the plate's centre lands on the quad's centre";
+    EXPECT_NEAR(1.f, centre.rgba[3], 1e-3);
+}
+
+namespace {
+// A horizontal ramp, so the value of a plate pixel tells where across the plate it lies.
+bool
+makeHorizontalRamp(const AppInstancePtr& app,
+                   const NodePtr& ramp)
+{
+    const RectD region = readRegion(app, ramp, 1.);
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);
+    if (region.isNull() || !point0 || !point1 || !color0 || !color1) {
+        return false;
+    }
+    const double middleY = (region.y1 + region.y2) / 2.;
+    point0->setValue(region.x1, ViewSpec::all(), 0);
+    point0->setValue(middleY, ViewSpec::all(), 1);
+    point1->setValue(region.x2, ViewSpec::all(), 0);
+    point1->setValue(middleY, ViewSpec::all(), 1);
+    for (int c = 0; c < 4; ++c) {
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
+        color1->setValue(1., ViewSpec::all(), c);
+    }
+
+    return true;
+}
+
+// The Direct tile against the buffered one, both of one reveal stroke at the quad's centre.
+void
+expectDirectRevealMatchesBuffer(const std::vector<float>& buffered,
+                                const std::vector<float>& direct)
+{
+    ASSERT_EQ((std::size_t)kSmallTile * kSmallTile * 4, buffered.size());
+    ASSERT_EQ(buffered.size(), direct.size());
+    const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
+    EXPECT_GT(direct[centre + 1], 0.05f) << "the plate, not the base, under the stroke";
+    EXPECT_NEAR(direct[centre], direct[centre + 1], 1e-3f);
+    EXPECT_NEAR(1.f, direct[centre + 3], 1e-3f);
+    EXPECT_EQ(0u, countOutsideNeighbours(direct, buffered, kSmallTile, 0.02f));
+    EXPECT_EQ(0u, countOutsideNeighbours(buffered, direct, kSmallTile, 0.02f));
+}
+} // anon namespace
+
+TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInScreenMode)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    // A buffer finer than the tile, so that its projection blurs the edge by less than a texel.
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamBufferResolution)->setValueFromID("4K", 0);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kRedU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    // A moved source, so that both read the plate through the stroke's Transform.
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(reveal->getKnobByName("cloneTranslate"));
+    ASSERT_TRUE(bool(translate));
+    translate->setValue(60., ViewSpec::all(), 0);
+    translate->setValue(-20., ViewSpec::all(), 1);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    const std::vector<float> buffered = tileTexels(renderTile(paint));
+
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const std::vector<float> direct = tileTexels(renderTile(paint));
+    expectDirectRevealMatchesBuffer(buffered, direct);
+}
+
+TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInCameraMode)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamBufferResolution)->setValueFromID("4K", 0);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    const std::vector<float> buffered = tileTexels(renderTile(paint));
+
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const std::vector<float> direct = tileTexels(renderTile(paint));
+    expectDirectRevealMatchesBuffer(buffered, direct);
+}
+
+TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    KnobStringPtr cameraPath = getKnob<KnobString>(paint, "bg2CameraPath");
+    cameraPath->setValue(std::string("/World/NoSuchCamera"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    const std::vector<float> missing = tileTexels(renderTile(paint));
+    ASSERT_FALSE(missing.empty());
+    const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
+    EXPECT_NEAR(0.18f, missing[centre + 1], 0.01f) << "an unresolved camera reveals nothing of the plate, so the base shows";
+    ASSERT_TRUE(paint->hasPersistentMessage());
+    QString message;
+    int type = -1;
+    paint->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/NoSuchCamera"))) << message.toStdString();
+
+    cameraPath->setValue(std::string("/World/Projector"));
+    const std::vector<float> resolved = tileTexels(renderTile(paint));
+    ASSERT_FALSE(resolved.empty());
+    EXPECT_GT(std::fabs(resolved[centre + 1] - missing[centre + 1]), 0.05f) << "a resolved camera reveals the plate";
+    message.clear();
+    if (paint->hasPersistentMessage()) {
+        paint->getPersistentMessage(&message, &type, false);
+    }
+    EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << message.toStdString();
+}
+
+TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    KnobStringPtr cameraPath = getKnob<KnobString>(paint, "bg2CameraPath");
+    cameraPath->setValue(std::string("/World/NoSuchCamera"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    ASSERT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(session));
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    const std::vector<float> missing = tileTexels(renderTile(paint));
+    ASSERT_FALSE(missing.empty());
+    const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
+    EXPECT_NEAR(0.18f, missing[centre + 1], 0.01f) << "an unresolved camera reveals nothing of the plate, so the base shows";
+    ASSERT_TRUE(paint->hasPersistentMessage());
+    QString message;
+    int type = -1;
+    paint->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/NoSuchCamera"))) << message.toStdString();
+
+    cameraPath->setValue(std::string("/World/Projector"));
+    const std::vector<float> resolved = tileTexels(renderTile(paint));
+    ASSERT_FALSE(resolved.empty());
+    EXPECT_GT(std::fabs(resolved[centre + 1] - missing[centre + 1]), 0.05f) << "a resolved camera reveals the plate";
+    message.clear();
+    if (paint->hasPersistentMessage()) {
+        paint->getPersistentMessage(&message, &type, false);
+    }
+    EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << message.toStdString();
+}
+
+TEST_F(USDTexturePaintTest, BufferThroughWarningGoesWhenNoStrokeReadsTheInput)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/NoSuchCamera"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    ASSERT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(session));
+    paint->getRotoContext()->refreshRotoPaintTree();
+    ASSERT_FALSE(tileTexels(renderTile(paint)).empty());
+    ASSERT_TRUE(paint->hasPersistentMessage());
+    QString message;
+    int type = -1;
+    paint->getPersistentMessage(&message, &type, false);
+    ASSERT_TRUE(message.contains(QString::fromUtf8("/World/NoSuchCamera"))) << message.toStdString();
+
+    reveal->getBrushSourceTypeKnob()->setValue(3);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    ASSERT_FALSE(tileTexels(renderTile(paint)).empty());
+    message.clear();
+    if (paint->hasPersistentMessage()) {
+        paint->getPersistentMessage(&message, &type, false);
+    }
+    EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << "no stroke reads Bg2 any more: " << message.toStdString();
+}
+
+TEST_F(USDTexturePaintTest, ClosingADirectSessionDropsItsPaintThroughPlates)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kRedU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    catchUpDirect(paint, session);
+    ASSERT_GT(effect->getDirectPaintThroughPlateCountForTesting(session), 0u);
+    const std::vector<float> before = tileTexels(renderTile(paint));
+    ASSERT_FALSE(before.empty());
+
+    effect->releaseDirectPaintThrough(session, paint->getRotoContext()->getTimelineCurrentTime(), ViewIdx(0));
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
+    EXPECT_EQ(0u, effect->getDirectPaintThroughPlateCountForTesting(session));
+    const std::vector<float> after = tileTexels(renderTile(paint));
+    ASSERT_EQ(before.size(), after.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        ASSERT_NEAR(before[i], after[i], 1e-6f) << "float " << i << ": the texels painted stay";
+    }
+}
+
+TEST_F(USDTexturePaintTest, ACancelledDirectPaintThroughReturnsQuicklyWithThePagesUntouched)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    connectNodes(ramp, paint, 1, true);
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kRedU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    // Cancelled before the input is rendered, then while it renders.
+    for (int flipAt : { 2, 3 }) {
+        SCOPED_TRACE(flipAt);
+        int polls = 0;
+        const std::function<bool()> cancelled = [&polls, flipAt]() {
+            return ++polls >= flipAt;
+        };
+        bool pagesWritten = true;
+        std::string error;
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        EXPECT_FALSE(effect->paintDirectForTesting(session, 1., ViewIdx(0), cancelled, &pagesWritten, &error));
+        EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+        EXPECT_TRUE(error.empty()) << error;
+        EXPECT_FALSE(pagesWritten);
+    }
+
+    bool pagesWritten = false;
+    std::string error;
+    EXPECT_TRUE(effect->paintDirectForTesting(session, 1., ViewIdx(0), std::function<bool()>(), &pagesWritten, &error)) << error;
+    EXPECT_TRUE(pagesWritten);
+}
+
+namespace {
+void
+pickPaintTool(USDTexturePaint* effect,
+              const KnobButtonPtr& tool)
+{
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+
+    interact->setCurrentTool(tool);
+    interact->onRoleChangedInternal(interact->paintBrushToolGroup.lock());
+    interact->onToolChangedInternal(tool);
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, ActivePaintThroughInputFollowsToolAndSource)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    const KnobChoicePtr source = interact->sourceTypeChoice.lock();
+    ASSERT_TRUE(bool(source));
+
+    pickPaintTool(effect, interact->brushAction.lock());
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "Solid";
+    source->setValue(4);
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "a tool that paints no source";
+
+    pickPaintTool(effect, interact->revealAction.lock());
+    EXPECT_EQ(1, effect->getActivePaintThroughInput()) << "Reveal starts on background 2";
+    source->setValue(5);
+    EXPECT_EQ(4, effect->getActivePaintThroughInput());
+    source->setValue(10);
+    EXPECT_EQ(9, effect->getActivePaintThroughInput());
+    source->setValue(1);
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "background";
+    source->setValue(0);
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "foreground";
+
+    pickPaintTool(effect, interact->cloneAction.lock());
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "Clone starts on background";
+    source->setValue(3);
+    EXPECT_EQ(2, effect->getActivePaintThroughInput());
+
+    pickPaintTool(effect, interact->brushAction.lock());
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput());
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughPlacementIsOneUndoStep)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    std::vector<UndoCommandPtr> commands;
+    effect->setUndoCommandSinkForTesting([&commands](const UndoCommandPtr& command) {
+        commands.push_back(command);
+    });
+
+    PaintThrough::Placement placement;
+    placement.translate[0] = 0.25;
+    placement.translate[1] = -0.5;
+    placement.rotateDegrees = 30.;
+    placement.scale[0] = 2.;
+    placement.scale[1] = 0.5;
+    effect->setPaintThroughPlacement(3, placement, 1.);
+    ASSERT_EQ(1u, commands.size());
+    PaintThrough::Placement now = effect->getPaintThroughPlacement(3, 1.);
+    EXPECT_EQ(0.25, now.translate[0]);
+    EXPECT_EQ(-0.5, now.translate[1]);
+    EXPECT_EQ(30., now.rotateDegrees);
+    EXPECT_EQ(2., now.scale[0]);
+    EXPECT_EQ(0.5, now.scale[1]);
+    EXPECT_EQ(0., effect->getPaintThroughPlacement(2, 1.).translate[0]) << "another input is untouched";
+
+    commands[0]->undo();
+    now = effect->getPaintThroughPlacement(3, 1.);
+    EXPECT_EQ(0., now.translate[0]);
+    EXPECT_EQ(0., now.translate[1]);
+    EXPECT_EQ(0., now.rotateDegrees);
+    EXPECT_EQ(1., now.scale[0]);
+    EXPECT_EQ(1., now.scale[1]);
+    effect->setUndoCommandSinkForTesting(std::function<void(const UndoCommandPtr&)>());
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughPreviewMatchesTheView)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    ASSERT_TRUE(bool(checker));
+    connectNodes(checker, paint, 1, true);
+
+    NodePtr view = createPaintThroughView(getApp());
+    USDTexturePaintThroughView* viewEffect = getPaintThroughView(view);
+    ASSERT_TRUE(viewEffect);
+    ASSERT_TRUE(view->connectInputBase(checker, kUSDTexturePaintThroughViewInputImage));
+
+    SceneRaster::ExplicitCamera camera = viewCamera();
+    camera.aspect = 2.;
+    viewEffect->setCamera(camera);
+    viewEffect->setMode(PaintThrough::eModeScreen);
+
+    const unsigned int level = 3;
+    const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(camera.aspect).toPixelEnclosing(level, 1.);
+
+    for (int placed = 0; placed < 2; ++placed) {
+        SCOPED_TRACE(placed);
+        PaintThrough::Placement placement;
+        if (placed) {
+            placement.translate[0] = 0.1;
+            placement.rotateDegrees = 20.;
+            placement.scale[0] = 0.6;
+            placement.scale[1] = 0.6;
+            effect->setPaintThroughPlacement(1, placement, 1.);
+        }
+        viewEffect->setPlacement(placement);
+
+        const std::vector<float> expected = renderPixels(view, 1., level, viewPixels);
+        ASSERT_FALSE(expected.empty());
+        std::vector<float> preview;
+        ASSERT_TRUE(effect->configurePaintThroughPreview(this, 1, camera, 1.));
+        ASSERT_TRUE(effect->renderPaintThroughPreview(this, 1, camera, viewPixels.width(), viewPixels.height(), 1., AbortableRenderInfo::create(true, 0), &preview));
+        ASSERT_EQ(expected.size(), preview.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            ASSERT_NEAR(expected[i], preview[i], 1e-5) << "float " << i;
+        }
+    }
+
+    std::vector<float> small;
+    ASSERT_TRUE(effect->renderPaintThroughPreview(this, 1, camera, 64, 32, 1., AbortableRenderInfo::create(true, 0), &small));
+    EXPECT_EQ((std::size_t)64 * 32 * 4, small.size());
+    EXPECT_FALSE(effect->renderPaintThroughPreview(this, 2, camera, 64, 32, 1., AbortableRenderInfo::create(true, 0), &small)) << "Bg3's view was never configured";
+    ASSERT_TRUE(effect->configurePaintThroughPreview(this, 2, camera, 1.));
+    EXPECT_FALSE(effect->renderPaintThroughPreview(this, 2, camera, 64, 32, 1., AbortableRenderInfo::create(true, 0), &small)) << "no image on Bg3";
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughPreviewKeepsEachOwnersCamera)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    ASSERT_TRUE(bool(checker));
+    connectNodes(checker, paint, 1, true);
+
+    NodePtr view = createPaintThroughView(getApp());
+    USDTexturePaintThroughView* viewEffect = getPaintThroughView(view);
+    ASSERT_TRUE(viewEffect);
+    ASSERT_TRUE(view->connectInputBase(checker, kUSDTexturePaintThroughViewInputImage));
+
+    SceneRaster::ExplicitCamera wide = viewCamera();
+    wide.aspect = 2.;
+    SceneRaster::ExplicitCamera tall = viewCamera();
+    tall.aspect = 0.5;
+    viewEffect->setCamera(wide);
+    viewEffect->setMode(PaintThrough::eModeScreen);
+
+    const unsigned int level = 3;
+    const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(wide.aspect).toPixelEnclosing(level, 1.);
+    const std::vector<float> expected = renderPixels(view, 1., level, viewPixels);
+    ASSERT_FALSE(expected.empty());
+
+    const int first = 0;
+    const int second = 0;
+    ASSERT_TRUE(effect->configurePaintThroughPreview(&first, 1, wide, 1.));
+    ASSERT_TRUE(effect->configurePaintThroughPreview(&second, 1, tall, 1.));
+    std::vector<float> preview;
+    ASSERT_TRUE(effect->renderPaintThroughPreview(&first, 1, wide, viewPixels.width(), viewPixels.height(), 1., AbortableRenderInfo::create(true, 0), &preview));
+    ASSERT_EQ(expected.size(), preview.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        ASSERT_NEAR(expected[i], preview[i], 1e-5) << "float " << i << ": the second owner's camera must not reach the first's preview";
+    }
+}
+
+TEST_F(USDTexturePaintTest, AbortedPaintThroughPreviewReturnsAtOnce)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    ASSERT_TRUE(bool(checker));
+    connectNodes(checker, paint, 1, true);
+
+    ASSERT_TRUE(effect->configurePaintThroughPreview(this, 1, viewCamera(), 1.));
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    abortInfo->setAborted();
+    std::vector<float> rgba;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(effect->renderPaintThroughPreview(this, 1, viewCamera(), 1024, 1024, 1., abortInfo, &rgba));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
 }

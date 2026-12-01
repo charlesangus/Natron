@@ -1948,6 +1948,21 @@ private:
     // Draws the unbaked buffers, brush ring and bake progress; paintGL(), inside its painter.
     void drawPaintOverlays(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
 
+    /**
+     * @brief Draws the preview of the painted node's active paint-through input and, in Screen
+     * mode, its handles. Asks for a refresh when the preview shown or rendering is not of the
+     * current state, and aborts a render whose camera the view has left.
+     **/
+    void drawPaintThroughPreview(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
+
+    // Begins dragging the paint-through handle under pos (widget coordinates); false when none is there.
+    bool beginPaintThroughDrag(const QPointF& pos);
+
+    void dragPaintThrough(const QPointF& pos);
+
+    // Ends the handle drag, writing the placement as one undo step when commit is set and it moved.
+    void endPaintThroughDrag(bool commit);
+
     // Whether navigation moves the camera looked through, not the free camera.
     bool navigatesLockedCamera() const;
 

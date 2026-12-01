@@ -82,9 +82,12 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
+#include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Scene/USDSetAttribute.h"
+#include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Project.h"
@@ -675,19 +678,51 @@ protected:
     // as activeRendererOf() is.
     static RectD rodOf(const NodePtr& node)
     {
+        return rodAt(node, 1.);
+    }
+
+    static RectD rodAt(const NodePtr& node,
+                       double time)
+    {
         RectD rod;
         USDRender* render = renderOf(node);
         EXPECT_TRUE(render != nullptr);
         if (render) {
             const U64 hash = node->getHashValue();
-            rod = std::async(std::launch::async, [render, hash]() {
+            rod = std::async(std::launch::async, [render, hash, time]() {
                 RectD r;
-                EXPECT_EQ(eStatusOK, render->getRegionOfDefinition(hash, 1., RenderScale::identity, ViewIdx(0), &r));
+                EXPECT_EQ(eStatusOK, render->getRegionOfDefinition(hash, time, RenderScale::identity, ViewIdx(0), &r));
 
                 return r; }).get();
         }
 
         return rod;
+    }
+
+    // USDRead, USDRenderSettings framing /World/Cam, a USDEditTransform of /World/Cam, USDRender.
+    NodePtr createTransformedRender(NodePtr* settings,
+                                    NodePtr* transform)
+    {
+        NodePtr reader = createReader(kFixture);
+        *settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+        *transform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!reader || !*settings || !*transform || !node) {
+            ADD_FAILURE() << "a node of the transformed render could not be created";
+
+            return NodePtr();
+        }
+        EXPECT_TRUE(RenderSettingsTestUtils::configure(*settings, "/World/Cam", kWidth, kHeight));
+        KnobString* pattern = dynamic_cast<KnobString*>((*transform)->getKnobByName(kUSDEditTransformParamPrimPattern).get());
+        EXPECT_TRUE(pattern != nullptr);
+        if (pattern) {
+            pattern->setValue(std::string("/World/Cam"));
+        }
+        connectNodes(reader, *settings, 0, true);
+        connectNodes(*settings, *transform, 0, true);
+        connectNodes(*transform, node, 0, true);
+
+        return node;
     }
 
     static std::list<ImageLayerDesc> allPlanes()
@@ -912,6 +947,341 @@ TEST_F(USDRenderNodeTest, RendersEveryPlaneThroughTheNode)
     EXPECT_TRUE(std::isinf(planes[1].pixels[corner]));
 }
 
+TEST_F(USDRenderNodeTest, OnlyARenderOfThePrimIdPlaneStoresTheTableForTheMainThread)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    NodePtr node = createRender();
+    ASSERT_TRUE(node != nullptr);
+    NativeEffectBase* effect = dynamic_cast<NativeEffectBase*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    char key[32];
+    std::snprintf(key, sizeof(key), kUSDRenderMetadataPrimIdPrefix "%08x", HydraRender::primPathHash("/World/Box"));
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    ASSERT_TRUE(renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error)) << error;
+    EXPECT_FALSE(effect->getOutputMetadata(1., ViewIdx(0)).getString(key).has_value());
+
+    planes.clear();
+    ASSERT_TRUE(renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), allPlanes(), &planes, &error)) << error;
+    EXPECT_EQ(std::optional<std::string>("/World/Box"), effect->getOutputMetadata(1., ViewIdx(0)).getString(key));
+}
+
+TEST_F(USDRenderNodeTest, ARenderReusesItsSetupUntilAKnobOrTheTimeMoves)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    NodePtr node = createRender();
+    ASSERT_TRUE(node != nullptr);
+    KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+    ASSERT_TRUE(headlight != nullptr);
+    const std::list<ImageLayerDesc> colour(1, ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    // Clearing every cache, as a render bypassing them does, would purge the node's setups too: only the
+    // images go, so that each render runs again.
+    auto render = [&](double time) {
+        planes.clear();
+        appPTR->clearNodeCache();
+        appPTR->clearDiskCache();
+
+        return renderNodePlanesDirect(node, time, ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), colour, &planes, &error, false /*byPassCache*/);
+    };
+
+    ASSERT_TRUE(render(1.)) << error;
+    const std::uint64_t reads = USDRender::renderSetupReadCount();
+    const std::uint64_t reuses = USDRender::renderSetupReuseCount();
+    const std::vector<float> first = planes[0].pixels;
+
+    ASSERT_TRUE(render(1.)) << error;
+    EXPECT_EQ(reads, USDRender::renderSetupReadCount());
+    EXPECT_EQ(reuses + 1, USDRender::renderSetupReuseCount());
+    EXPECT_EQ(first, planes[0].pixels);
+
+    headlight->setValue(!headlight->getValue());
+    ASSERT_TRUE(render(1.)) << error;
+    EXPECT_EQ(reads + 1, USDRender::renderSetupReadCount());
+    EXPECT_EQ(reuses + 1, USDRender::renderSetupReuseCount());
+
+    ASSERT_TRUE(render(1.)) << error;
+    EXPECT_EQ(reads + 1, USDRender::renderSetupReadCount());
+    EXPECT_EQ(reuses + 2, USDRender::renderSetupReuseCount());
+
+    ASSERT_TRUE(render(2.)) << error;
+    EXPECT_EQ(reads + 2, USDRender::renderSetupReadCount());
+    EXPECT_EQ(reuses + 2, USDRender::renderSetupReuseCount());
+}
+
+// A transform of the camera alone moves no opinion the settings summary reads and none the render
+// setup reads but the camera's, so both are reused and only the camera is read again; an edit of
+// the settings prim reads both again.
+TEST_F(USDRenderNodeTest, ACameraEditReusesTheSettingsWhileASettingsEditReadsThemAgain)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    NodePtr reader = createReader(kFixture);
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && settings && transform && node);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+    KnobString* pattern = dynamic_cast<KnobString*>(transform->getKnobByName(kUSDEditTransformParamPrimPattern).get());
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
+    KnobBool* disableMotionBlur = dynamic_cast<KnobBool*>(settings->getKnobByName(kUSDRenderSettingsParamDisableMotionBlur).get());
+    ASSERT_TRUE(pattern != nullptr);
+    ASSERT_TRUE(translate != nullptr);
+    ASSERT_TRUE(disableMotionBlur != nullptr);
+    pattern->setValue(std::string("/World/Cam"));
+    connectNodes(reader, settings, 0, true);
+    connectNodes(settings, transform, 0, true);
+    connectNodes(transform, node, 0, true);
+
+    const std::list<ImageLayerDesc> colour(1, ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    // Only the images are cleared, as in ARenderReusesItsSetupUntilAKnobOrTheTimeMoves.
+    auto render = [&]() {
+        planes.clear();
+        appPTR->clearNodeCache();
+        appPTR->clearDiskCache();
+
+        return renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), colour, &planes, &error, false /*byPassCache*/);
+    };
+
+    ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    ASSERT_TRUE(render()) << error;
+    const std::vector<float> before = planes[0].pixels;
+    std::uint64_t summaryReads = USDRender::settingsSummaryReadCount();
+    const std::uint64_t summaryReuses = USDRender::settingsSummaryReuseCount();
+    std::uint64_t setupReads = USDRender::renderSetupReadCount();
+    std::uint64_t cameraReads = USDRender::renderSetupCameraReadCount();
+
+    translate->setValue(0.5, ViewSpec::all(), 0);
+    ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    EXPECT_EQ(summaryReads, USDRender::settingsSummaryReadCount());
+    EXPECT_LT(summaryReuses, USDRender::settingsSummaryReuseCount());
+    ASSERT_TRUE(render()) << error;
+    EXPECT_EQ(setupReads, USDRender::renderSetupReadCount());
+    EXPECT_EQ(cameraReads + 1, USDRender::renderSetupCameraReadCount());
+    const std::vector<float> moved = planes[0].pixels;
+    EXPECT_NE(before, moved);
+
+    // The setup read whole renders the moved camera as the reused one did.
+    appPTR->clearAllCaches();
+    ASSERT_TRUE(render()) << error;
+    EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
+    EXPECT_EQ(moved, planes[0].pixels);
+
+    summaryReads = USDRender::settingsSummaryReadCount();
+    setupReads = USDRender::renderSetupReadCount();
+    cameraReads = USDRender::renderSetupCameraReadCount();
+    disableMotionBlur->setValue(!disableMotionBlur->getValue());
+    ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    EXPECT_LT(summaryReads, USDRender::settingsSummaryReadCount());
+    ASSERT_TRUE(render()) << error;
+    EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
+    EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
+
+    summaryReads = USDRender::settingsSummaryReadCount();
+    setupReads = USDRender::renderSetupReadCount();
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight + 2));
+    ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    EXPECT_LT(summaryReads, USDRender::settingsSummaryReadCount());
+    EXPECT_EQ((double)(kHeight + 2), rodOf(node).y2);
+    ASSERT_TRUE(render()) << error;
+    EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
+    EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
+}
+
+namespace {
+// The settings worker's debounced reads post main-thread refreshes that may schedule it again, so
+// the counters are only stable once it is idle and a further event pass leaves its read count alone.
+void
+settleSettingsWorker(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+    ASSERT_TRUE(render != nullptr);
+    for (int i = 0; i < 20; ++i) {
+        QCoreApplication::processEvents();
+        const std::uint64_t reads = USDRender::settingsSummaryReadCount();
+        EXPECT_TRUE(render->waitForSettingsReads(10000));
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(render->waitForSettingsReads(10000));
+        if (reads == USDRender::settingsSummaryReadCount()) {
+            return;
+        }
+    }
+}
+} // namespace
+
+// No node between the settings and the render authors the settings scope, so the summary is
+// found without evaluating the scene.
+TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatingTheScene)
+{
+    NodePtr settings, transform;
+    NodePtr node = createTransformedRender(&settings, &transform);
+    ASSERT_TRUE(node != nullptr);
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(translate != nullptr);
+    RectD rod = rodOf(node);
+    EXPECT_EQ((double)kWidth, rod.x2);
+    EXPECT_EQ((double)kHeight, rod.y2);
+
+    settleSettingsWorker(node);
+    const std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
+    const std::uint64_t reads = USDRender::settingsSummaryReadCount();
+    const std::uint64_t reuses = USDRender::settingsSummaryReuseCount();
+    translate->setValue(0.5, ViewSpec::all(), 0);
+    rod = rodOf(node);
+    translate->setValue(-2., ViewSpec::all(), 1);
+    rod = rodOf(node);
+    settleSettingsWorker(node);
+    EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
+    EXPECT_EQ(reads, USDRender::settingsSummaryReadCount());
+    EXPECT_LT(reuses, USDRender::settingsSummaryReuseCount());
+    EXPECT_EQ((double)kWidth, rod.x2);
+    EXPECT_EQ((double)kHeight, rod.y2);
+}
+
+TEST_F(USDRenderNodeTest, ASettingsKnobEditEvaluatesTheSettingsSummaryAgain)
+{
+    NodePtr settings, transform;
+    NodePtr node = createTransformedRender(&settings, &transform);
+    ASSERT_TRUE(node != nullptr);
+    KnobBool* disableMotionBlur = dynamic_cast<KnobBool*>(settings->getKnobByName(kUSDRenderSettingsParamDisableMotionBlur).get());
+    ASSERT_TRUE(disableMotionBlur != nullptr);
+    (void)rodOf(node);
+
+    std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
+    disableMotionBlur->setValue(!disableMotionBlur->getValue());
+    (void)rodOf(node);
+    EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
+
+    evaluations = USDRender::settingsSummaryEvaluationCount();
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight + 2));
+    EXPECT_EQ((double)(kHeight + 2), rodOf(node).y2);
+    EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
+}
+
+// The reader's file may hold time samples on the settings prim, so each frame is evaluated once:
+// a camera edit then finds both frames without evaluating.
+TEST_F(USDRenderNodeTest, ASettingsScopeWithAFileIsEvaluatedOncePerFrame)
+{
+    NodePtr settings, transform;
+    NodePtr node = createTransformedRender(&settings, &transform);
+    ASSERT_TRUE(node != nullptr);
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(translate != nullptr);
+    (void)rodAt(node, 1.);
+    settleSettingsWorker(node);
+
+    std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
+    EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
+    EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
+
+    settleSettingsWorker(node);
+    evaluations = USDRender::settingsSummaryEvaluationCount();
+    translate->setValue(1., ViewSpec::all(), 0);
+    EXPECT_EQ((double)kHeight, rodAt(node, 1.).y2);
+    EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
+    settleSettingsWorker(node);
+    EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
+}
+
+// Nothing in the scope is animated or reads a file, so one evaluation serves every frame.
+TEST_F(USDRenderNodeTest, AStaticSettingsScopeIsEvaluatedOnceForEveryFrame)
+{
+    NodePtr sphere = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSPHERE));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(sphere && settings && node);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, std::string(), kWidth, kHeight));
+    connectNodes(sphere, settings, 0, true);
+    connectNodes(settings, node, 0, true);
+    EXPECT_EQ((double)kHeight, rodAt(node, 1.).y2);
+
+    const std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
+    EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
+    EXPECT_EQ((double)kHeight, rodAt(node, 7.).y2);
+    EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
+}
+
+// The AOV spec is keyed on the render settings scope as the summary is: a camera edit finds it
+// without reading the scene, and an AOV tick, which moves the scope, reads it again.
+TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheAovSpecAndAnAovTickReadsItAgain)
+{
+    NodePtr settings, transform;
+    NodePtr node = createTransformedRender(&settings, &transform);
+    ASSERT_TRUE(node != nullptr);
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(translate != nullptr);
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+    ASSERT_TRUE(render != nullptr);
+    // The settings worker reads specs the main thread was given provisionally, and what it
+    // finds posts main-thread refreshes that may post it again: counters are read once both rest.
+    const auto settle = [render]() {
+        for (int i = 0; i < 20; ++i) {
+            QCoreApplication::processEvents();
+            const std::uint64_t computes = USDRender::specAovsComputeCount();
+            EXPECT_TRUE(render->waitForSettingsReads(10000));
+            QCoreApplication::processEvents();
+            EXPECT_TRUE(render->waitForSettingsReads(10000));
+            if (computes == USDRender::specAovsComputeCount()) {
+                return;
+            }
+        }
+    };
+    const auto presentLayers = [&effect, &settle]() {
+        settle();
+        std::list<ImageLayerDesc> layers = std::async(std::launch::async, [effect]() {
+            std::list<ImageLayerDesc> found;
+            effect->getPresentLayers(1., ViewIdx(0), -1, &found);
+
+            return found; }).get();
+        settle();
+
+        return layers;
+    };
+    const std::list<ImageLayerDesc> before = presentLayers();
+
+    std::uint64_t reads = USDRender::specAovsReadCount();
+    const std::uint64_t computes = USDRender::specAovsComputeCount();
+    translate->setValue(0.5, ViewSpec::all(), 0);
+    std::list<ImageLayerDesc> after = presentLayers();
+    translate->setValue(-2., ViewSpec::all(), 1);
+    after = presentLayers();
+    EXPECT_EQ(reads, USDRender::specAovsReadCount());
+    EXPECT_EQ(computes, USDRender::specAovsComputeCount());
+    EXPECT_EQ(before.size(), after.size());
+
+    KnobBool* tick = nullptr;
+    for (const KnobIPtr& k : settings->getKnobs()) {
+        KnobBool* b = dynamic_cast<KnobBool*>(k.get());
+        if (b && (k->getName().find("Aov") != std::string::npos)) {
+            tick = b;
+            break;
+        }
+    }
+    if (!tick) {
+        std::printf("[  SKIPPED ] no renderer lists AOVs here, so USDRenderSettings has no AOV tick to edit\n");
+
+        return;
+    }
+    reads = USDRender::specAovsReadCount();
+    tick->setValue(!tick->getValue());
+    // The tick may lie outside the active renderer's namespaces, which leaves the render's hash:
+    // a camera edit then asks for the spec under the moved scope.
+    translate->setValue(1., ViewSpec::all(), 0);
+    (void)presentLayers();
+    EXPECT_LT(reads, USDRender::specAovsReadCount());
+}
+
 TEST_F(USDRenderNodeTest, APrimCameraTheSceneLacksIsANodeErrorNamingIt)
 {
     if (skipWithoutGL()) {
@@ -1129,6 +1499,45 @@ TEST_F(USDRenderRendererTest, UtilityOverscanGrowsTheOutputOnEverySide)
     rod = rodOf(node);
     EXPECT_EQ(0., rod.x1);
     EXPECT_EQ((double)kWidth, rod.x2);
+}
+
+// A USDSetAttribute keys the settings scope with its content wherever its pattern points: an edit
+// of one on the settings prim and of one on a camera both evaluate the summary again.
+TEST_F(USDRenderRendererTest, ASetAttributeEditEvaluatesTheSettingsSummaryAgainWhateverItsPrim)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    NodePtr onSettings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSETATTRIBUTE));
+    NodePtr onCamera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSETATTRIBUTE));
+    ASSERT_TRUE(onSettings && onCamera);
+    dynamic_cast<KnobString*>(onSettings->getKnobByName(kUSDSetAttributeParamPrimPattern).get())->setValue(std::string(kUSDRenderSettingsDefaultPrimPath));
+    dynamic_cast<KnobString*>(onSettings->getKnobByName(kUSDSetAttributeParamAttributeName).get())->setValue(RenderSettingsPrim::attributeName(kRenderDelegateUtilityId, kUtilitySettingOverscan));
+    (void)dynamic_cast<KnobChoice*>(onSettings->getKnobByName(kUSDSetAttributeParamValueType).get())->setValueFromID("int", 0);
+    dynamic_cast<KnobString*>(onCamera->getKnobByName(kUSDSetAttributeParamPrimPattern).get())->setValue(std::string("/World/Cam"));
+    dynamic_cast<KnobString*>(onCamera->getKnobByName(kUSDSetAttributeParamAttributeName).get())->setValue(std::string("userWeight"));
+    (void)dynamic_cast<KnobChoice*>(onCamera->getKnobByName(kUSDSetAttributeParamValueType).get())->setValueFromID("float", 0);
+    KnobInt* overscan = dynamic_cast<KnobInt*>(onSettings->getKnobByName(kUSDSetAttributeParamValue).get());
+    KnobDouble* weight = dynamic_cast<KnobDouble*>(onCamera->getKnobByName(kUSDSetAttributeParamValue).get());
+    ASSERT_TRUE(overscan != nullptr);
+    ASSERT_TRUE(weight != nullptr);
+    overscan->setValue(8);
+    disconnectNodes(settings, node, true);
+    connectNodes(settings, onSettings, 0, true);
+    connectNodes(onSettings, onCamera, 0, true);
+    connectNodes(onCamera, node, 0, true);
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+    EXPECT_EQ(-8., rodOf(node).x1);
+
+    std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
+    overscan->setValue(12);
+    EXPECT_EQ(-12., rodOf(node).x1);
+    EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
+
+    evaluations = USDRender::settingsSummaryEvaluationCount();
+    weight->setValue(2.);
+    EXPECT_EQ(-12., rodOf(node).x1);
+    EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
 }
 
 namespace {
@@ -1768,6 +2177,60 @@ TEST_F(USDRenderRendererTest, AnAutoUtilityRenderThatFallsBackToTheCpuWarnsOnThe
     HydraRender::releaseAll();
 }
 
+TEST_F(USDRenderRendererTest, ARayRenderAfterARasterFallbackClearsTheFallbackWarning)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string id = kRenderDelegateUtilityId;
+    const std::string onCpu = std::string("        token ") + RenderSettingsPrim::attributeName(id, kUtilitySettingDevice) + " = \"" + kUtilityDeviceCpu + "\"\n";
+    const std::string raster = onCpu + "        token " + RenderSettingsPrim::attributeName(id, kUtilitySettingRenderMode) + " = \"" + kUtilityRenderModeRaster + "\"\n";
+    std::vector<std::string> paths;
+    for (const std::pair<const char*, std::string>& c : { std::make_pair("raster", raster), std::make_pair("ray", onCpu) }) {
+        const QString filePath = tmp.path() + QString::fromUtf8("/mode-") + QString::fromUtf8(c.first) + QString::fromUtf8(".usda");
+        QFile file(filePath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(file.write(shutterScene(-0.25, 0.25, c.second).c_str()), 0);
+        paths.push_back(filePath.toStdString());
+    }
+    NodePtr reader = createReader(paths[0].c_str());
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && node);
+    connectNodes(reader, node, 0, true);
+    USDRender* effect = renderOf(node);
+    ASSERT_TRUE(effect);
+    effect->refreshSettingsPrimMenu();
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+    KnobFile* file = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+    ASSERT_TRUE(file);
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    const QString fallback = QString::fromUtf8("Render Mode is Raster");
+
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        file->setValue(paths[i]);
+        std::vector<RenderedPlane> planes;
+        std::list<ImageLayerDesc> rgba;
+        rgba.push_back(ImageLayerDesc::getRGBAComponents());
+        std::string error;
+        appPTR->clearAllCaches();
+        ASSERT_TRUE(renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, 32, 16), rgba, &planes, &error, false)) << paths[i] << ": " << error;
+
+        QString message;
+        int type = -1;
+
+        node->getPersistentMessage(&message, &type, false);
+        if (i == 0) {
+            EXPECT_EQ((int)eMessageTypeWarning, type) << message.toStdString();
+            EXPECT_TRUE(message.contains(fallback)) << message.toStdString();
+        } else {
+            EXPECT_EQ((int)eMessageTypeInfo, type) << message.toStdString();
+            EXPECT_FALSE(message.contains(fallback)) << message.toStdString();
+            EXPECT_TRUE(message.contains(QString::fromUtf8("Rendered on CPU"))) << message.toStdString();
+        }
+    }
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+    HydraRender::releaseAllCpuEngines();
+}
+
 namespace {
 struct SchedulerFrame {
     AbortableRenderInfoPtr abortInfo;
@@ -2183,6 +2646,39 @@ TEST(USDRenderRenderers, CancellingNatronUtilityStopsItKeepsItsEngineAndTheNextR
     ASSERT_EQ(before.depth.size(), after.depth.size());
     EXPECT_EQ(0, std::memcmp(before.depth.data(), after.depth.data(), before.depth.size() * sizeof(float)));
     EXPECT_EQ(0, std::memcmp(before.primId.data(), after.primId.data(), before.primId.size() * sizeof(float)));
+    HydraRender::releaseAll();
+}
+
+// A new seed changes only how the frame samples, so the engine, its synced scene and its structures stay; a
+// subdivision level changes what the meshes sync to, so the engine is made again.
+TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(kFixture);
+    ASSERT_TRUE(stage);
+    const int owner = 0;
+    HydraRender::Request request = referenceRequest(stage, 1., &owner);
+    request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(2);
+    request.settings[kUtilitySettingSeed] = PXR_NS::VtValue(1);
+    HydraRender::Result first;
+    std::string error;
+
+    ASSERT_TRUE(HydraRender::render(request, &first, &error)) << error;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    const std::uint64_t renders = HydraRender::getEngineRenderCount();
+
+    request.settings[kUtilitySettingSeed] = PXR_NS::VtValue(2);
+    HydraRender::Result reseeded;
+    ASSERT_TRUE(HydraRender::render(request, &reseeded, &error)) << error;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
+    EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "the new seed was not rendered";
+    EXPECT_EQ(first.primId.size(), reseeded.primId.size());
+
+    request.settings[kUtilitySettingSubdivLevel] = PXR_NS::VtValue(1);
+    HydraRender::Result subdivided;
+    ASSERT_TRUE(HydraRender::render(request, &subdivided, &error)) << error;
+    EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount());
     HydraRender::releaseAll();
 }
 

@@ -77,6 +77,56 @@ Controls:
 The node does not yet render: its output is transparent black, the size of one
 tile.
 
+Paint through:
+
+The nine optional inputs Bg2 to Bg10 hold images that Reveal and Clone can paint
+onto the meshes. Choose one with the brush's Source menu: "background 2" to
+"background 10" read Bg2 to Bg10 ("background" is the session's own view). The
+Paint Through page has a collapsed group per input, named Bg2 to Bg10, and the
+node's Preview Opacity.
+
+- Bg<N> Mode: Screen (the default) places the input in the view, over the
+  surface. Camera projects it through a scene camera, so it stays where that
+  camera sees it on the surface.
+- Bg<N> Translate, Bg<N> Rotate and Bg<N> Scale (Screen mode): the input's
+  position from the centre of the view in view heights, its rotation about its
+  centre in degrees, counter-clockwise, and its size as a multiple of the size
+  that fits the view's height. These do not depend on the Viewer's size.
+- Bg<N> Camera and Bg<N> Camera Path (Camera mode): the camera the input is
+  projected through, picked from the cameras of the Scene input (the menu sets
+  the path). Empty, the first camera of the scene is used. An animated camera
+  projects the input from where it is at each frame.
+- Bg<N> Fit Mode (Camera mode): how the camera's aperture is conformed to the
+  input's format when their shapes differ. Fill (the default) crops the side
+  that does not fit; Horizontal fits the aperture's width to the format's and
+  Vertical fits its height, cropping or extending the other side.
+- Preview Opacity: how opaque the Bg input is drawn over the surface in the 3D
+  view while a Reveal or Clone brush that reads it is selected (0.5 by default).
+
+While a Reveal or Clone brush's Source names a connected Bg input, the 3D view
+previews that input at Preview Opacity. In Screen mode it also shows handles on
+the preview: drag the centre square to move it, a corner to scale it uniformly,
+an edge midpoint to stretch one axis, and the lever above the top edge to rotate
+it. Each drag is one undo step and writes the Translate, Rotate and Scale knobs.
+A plain drag anywhere else, including over the image away from the handles,
+paints.
+
+A stroke keeps the placement it was painted with: moving the input to paint
+again does not move earlier strokes. In Static texture mode a stroke also keeps
+the frame it was painted at, so a Camera-mode stroke keeps the projection of the
+frame it was painted on. In Animated texture mode the projection follows each
+frame. The input's image, mode and camera stay live, so changing them changes
+the strokes that read the input.
+
+- An unconnected Bg input reveals nothing, and so do the strokes that read an
+  input that has since been disconnected, until it is reconnected.
+- If the Camera Path does not resolve, or no Scene is connected, the node warns,
+  naming the path, and that input reveals transparent black. The node's output
+  is not an error.
+- Points behind the camera, or outside its frame, reveal transparent black. The
+  projection camera does not occlude: the input lands on every surface the
+  painting camera sees, whatever the projection camera sees there.
+
 Tolerance: none recorded.
 
 ## Viewing in 3D

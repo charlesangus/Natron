@@ -227,6 +227,12 @@ public:
      **/
     bool isMaskFrameInvariant() const;
 
+    /**
+     * @brief Whether the item renders the same at every frame: its mask is frame invariant and it
+     * is active at every frame or at none. MT-safe.
+     **/
+    bool isFrameInvariant() const;
+
 private:
     bool isMaskFrameInvariant(U64 contentHash) const;
     bool computeMaskFrameInvariant() const;

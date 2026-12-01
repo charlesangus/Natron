@@ -44,6 +44,7 @@
 #include "Engine/OverlaySupport.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoLatencyProbe.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPaint.h"
@@ -805,7 +806,20 @@ RotoPaintInteract::checkViewersAreDirectlyConnected()
 bool
 RotoPaintInteract::StrokeConfig::paintsSameItemAs(const StrokeConfig& other) const
 {
-    return (tool == other.tool) && (color[0] == other.color[0]) && (color[1] == other.color[1]) && (color[2] == other.color[2]) && (compOp == other.compOp) && (opacity == other.opacity) && (size == other.size) && (hardness == other.hardness) && (pressureOpacity == other.pressureOpacity) && (pressureSize == other.pressureSize) && (pressureHardness == other.pressureHardness) && (buildUp == other.buildUp) && (timeOffset == other.timeOffset) && (timeOffsetMode == other.timeOffsetMode) && (sourceType == other.sourceType) && (effect == other.effect) && (cloneOffset == other.cloneOffset) && (multiStrokeBreak == other.multiStrokeBreak) && (targetLayer.lock() == other.targetLayer.lock());
+    return (tool == other.tool) && (color[0] == other.color[0]) && (color[1] == other.color[1]) && (color[2] == other.color[2]) && (compOp == other.compOp) && (opacity == other.opacity) && (size == other.size) && (hardness == other.hardness) && (pressureOpacity == other.pressureOpacity) && (pressureSize == other.pressureSize) && (pressureHardness == other.pressureHardness) && (buildUp == other.buildUp) && (timeOffset == other.timeOffset) && (timeOffsetMode == other.timeOffsetMode) && (sourceType == other.sourceType) && (effect == other.effect) && (cloneOffset == other.cloneOffset) && (sourceOverride == other.sourceOverride) && (multiStrokeBreak == other.multiStrokeBreak) && (targetLayer.lock() == other.targetLayer.lock());
+}
+
+bool
+RotoPaintInteract::SourceOverride::operator==(const SourceOverride& other) const
+{
+    if ((placed != other.placed) || (timed != other.timed)) {
+        return false;
+    }
+    if (placed && ((translate[0] != other.translate[0]) || (translate[1] != other.translate[1]) || (rotateDegrees != other.rotateDegrees) || (scale[0] != other.scale[0]) || (scale[1] != other.scale[1]) || (center[0] != other.center[0]) || (center[1] != other.center[1]))) {
+        return false;
+    }
+
+    return !timed || ((timeOffsetMode == other.timeOffsetMode) && (timeOffset == other.timeOffset));
 }
 
 RotoPaintInteract::StrokeConfig
@@ -960,6 +974,35 @@ RotoPaintInteract::makeStroke(bool prepareForLater,
         timeOffsetModeKnob->setValue(config.timeOffsetMode);
         sourceTypeKnob->setValue(config.sourceType);
         translateKnob->setValues(-config.cloneOffset.first, -config.cloneOffset.second, ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+        const SourceOverride& over = config.sourceOverride;
+        if (over.placed) {
+            // The offset moves the source after it is placed.
+            const bool addsOffset = (strokeType == eRotoStrokeTypeClone);
+            KnobIPtr uniformKnob = strokeBeingPaint->getKnobByName(kRotoBrushScaleUniformParam);
+            KnobBool* uniform = dynamic_cast<KnobBool*>(uniformKnob.get());
+            if (uniform) {
+                uniform->setValue(over.scale[0] == over.scale[1]);
+            }
+            KnobDouble* center = dynamic_cast<KnobDouble*>(strokeBeingPaint->getKnobByName(kRotoBrushCenterParam).get());
+            KnobDouble* scale = dynamic_cast<KnobDouble*>(strokeBeingPaint->getKnobByName(kRotoBrushScaleParam).get());
+            KnobDouble* rotate = dynamic_cast<KnobDouble*>(strokeBeingPaint->getKnobByName(kRotoBrushRotateParam).get());
+            if (center) {
+                center->setValues(over.center[0], over.center[1], ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+            }
+            if (scale) {
+                scale->setValues(over.scale[0], over.scale[1], ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+            }
+            if (rotate) {
+                rotate->setValue(over.rotateDegrees);
+            }
+            translateKnob->setValues(over.translate[0] - (addsOffset ? config.cloneOffset.first : 0.),
+                                     over.translate[1] - (addsOffset ? config.cloneOffset.second : 0.),
+                                     ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+        }
+        if (over.timed) {
+            timeOffsetModeKnob->setValue(over.timeOffsetMode);
+            timeOffsetKnob->setValue(over.timeOffset);
+        }
     }
     if (!prepareForLater) {
         strokeBeingPaintConfig = config;
@@ -1644,7 +1687,8 @@ RotoPaintInteract::beginPaintStroke(const RotoLayerPtr& layer,
                                     double pressure,
                                     double time,
                                     double timestamp,
-                                    double sizeScale)
+                                    double sizeScale,
+                                    const SourceOverride& source)
 {
     switch (selectedTool) {
     case eRotoToolSolidBrush:
@@ -1665,6 +1709,7 @@ RotoPaintInteract::beginPaintStroke(const RotoLayerPtr& layer,
     StrokeConfig config = captureStrokeConfig();
     config.frame = (int)time;
     config.size *= sizeScale;
+    config.sourceOverride = source;
     if (layer) {
         config.layer = layer;
         config.targetLayer = layer;
@@ -1679,6 +1724,17 @@ RotoPaintInteract::beginPaintStroke(const RotoLayerPtr& layer,
 
     return true;
 } // RotoPaintInteract::beginPaintStroke
+
+bool
+RotoPaintInteract::beginPaintStroke(const RotoLayerPtr& layer,
+                                    const QPointF& pos,
+                                    double pressure,
+                                    double time,
+                                    double timestamp,
+                                    double sizeScale)
+{
+    return beginPaintStroke(layer, pos, pressure, time, timestamp, sizeScale, SourceOverride());
+}
 
 bool
 RotoPaintInteract::continuePaintStroke(const QPointF& pos,

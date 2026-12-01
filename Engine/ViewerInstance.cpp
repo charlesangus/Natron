@@ -83,6 +83,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -1821,19 +1822,26 @@ viewerTakesCpuFramesOnly(OpenGLViewerI* uiContext)
 #ifdef NATRON_HAVE_GPU
 // The GPU viewer process does not read a matte from a second plane, and a
 // root rendered for only part of the texture would drop the tiles found in the cache.
-bool
-viewerFrameCanTakeDeviceRoot(const ViewerArgs& inArgs,
-                             const std::list<ImageLayerDesc>& components,
-                             bool cpuFramesOnly)
+// Empty when the viewer can take the frame's root on the device, else why it cannot.
+std::string
+whyViewerFrameTakesNoDeviceRoot(const ViewerArgs& inArgs,
+                                const std::list<ImageLayerDesc>& components,
+                                bool cpuFramesOnly)
 {
     if (cpuFramesOnly) {
-        return false;
+        return "the viewer takes CPU frames only";
     }
     if ((inArgs.channels == eDisplayChannelsMatte) && (components.size() > 1)) {
-        return false;
+        return "the matte is read from a second plane";
+    }
+    if (inArgs.isDoingPartialUpdates) {
+        return "the frame is a partial update";
+    }
+    if (inArgs.params->nbCachedTile != 0) {
+        return "part of the frame was found in the cache";
     }
 
-    return !inArgs.isDoingPartialUpdates && (inArgs.params->nbCachedTile == 0);
+    return std::string();
 }
 
 /**
@@ -1935,6 +1943,49 @@ private:
     std::list<std::weak_ptr<Entry>> _waiting;
 };
 
+// Logs each reason the first time a viewer frame renders its root off the device for it.
+void
+noteRootOffDevice(const std::string& reason)
+{
+    static std::mutex mutex;
+    static std::set<std::string> logged;
+    {
+        std::lock_guard<std::mutex> k(mutex);
+        if (!logged.insert(reason).second) {
+            return;
+        }
+    }
+    qInfo().noquote() << QString::fromLatin1("Viewer frame root not on the device: %1").arg(QString::fromStdString(reason));
+}
+
+const char*
+placementReasonText(FrameGraph::PlacementReason reason)
+{
+    switch (reason) {
+    case FrameGraph::PlacementReason::None:
+        // Also what a task keeps when placement did not run, GPU placement being unavailable.
+        return "not placed";
+    case FrameGraph::PlacementReason::InvalidGraph:
+        return "graph has a cycle";
+    case FrameGraph::PlacementReason::NoGpuPath:
+        return "no GPU path";
+    case FrameGraph::PlacementReason::DownscaleUnsupported:
+        return "no downscale";
+    case FrameGraph::PlacementReason::Cached:
+        return "cached";
+    case FrameGraph::PlacementReason::Identity:
+        return "identity";
+    case FrameGraph::PlacementReason::RawRunAllOrNothing:
+        return "raw run on the CPU";
+    case FrameGraph::PlacementReason::WouldFormCycle:
+        return "would form a cycle";
+    case FrameGraph::PlacementReason::CostModel:
+        return "cost model";
+    }
+
+    return "unknown";
+}
+
 // Counts a frame the hand-off refused, logging each reason the first time it is given in the session.
 void
 noteHandoffRefusal(const RenderStatsPtr& stats,
@@ -1984,7 +2035,11 @@ buildViewerFrameGraph(const FrameRenderContextPtr& context,
                       bool cpuFramesOnly)
 {
 #ifdef NATRON_HAVE_GPU
-    context->setWantsRootOnDevice(viewerFrameCanTakeDeviceRoot(inArgs, components, cpuFramesOnly));
+    const std::string noDeviceRoot = whyViewerFrameTakesNoDeviceRoot(inArgs, components, cpuFramesOnly);
+    context->setWantsRootOnDevice(noDeviceRoot.empty());
+    if (!noDeviceRoot.empty() && !cpuFramesOnly) {
+        noteRootOffDevice(noDeviceRoot);
+    }
 #else
     Q_UNUSED(cpuFramesOnly);
 #endif
@@ -2121,6 +2176,16 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
             } else {
                 placeRenderGraph(graph, context);
             }
+#ifdef NATRON_HAVE_GPU
+            const FrameGraph::Task& root = graph.tasks.front();
+            if (context->wantsRootOnDevice() && (root.device != FrameGraph::Device::Gpu) && root.key.node) {
+                std::string why = root.key.node->getPluginID() + " renders on the CPU (" + placementReasonText(root.placementReason);
+                if (!root.placementDetail.empty()) {
+                    why += ": " + root.placementDetail;
+                }
+                noteRootOffDevice(why + ")");
+            }
+#endif
             if (contextOut) {
                 *contextOut = context;
             }
@@ -2131,6 +2196,11 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
     if (reason && stats && countFallback) {
         stats->incLegacyFallbacks(std::string("viewer: ") + reason);
     }
+#ifdef NATRON_HAVE_GPU
+    if (reason && countFallback && !viewerTakesCpuFramesOnly(uiContext)) {
+        noteRootOffDevice(std::string("not scheduled, rendered by renderRoI: ") + reason);
+    }
+#endif
 
     return FrameFuturePtr();
 }
@@ -4389,6 +4459,7 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
                                       GpuPlacementSnapshotBuilder* placementBuilder,
                                       ViewerArgs& inArgs)
 {
+    const SceneWorker::InteractiveRender interactive;
     PendingViewerRender pending;
     const ViewerRenderRetCode prepared = prepareViewerRender(view, singleThreaded, isSequentialRender, viewerHash, rotoPaintNode, useTLS, request, stats, placementBuilder, inArgs, &pending);
 
@@ -4412,6 +4483,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
                                     ViewerArgs& inArgs,
                                     PendingViewerRender* pending)
 {
+    const utilityProfile::Span timed("viewer_prepare");
     assert(inArgs.activeInputToRender);
 
     pending->needsCompletion = false;
@@ -4455,6 +4527,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     ViewerParallelRenderArgsSetterPtr& frameArgs = pending->frameArgs;
 
     if (useTLS) {
+        const utilityProfile::Span argsTimed("viewer_frame_args");
         frameArgs = std::make_shared<ViewerParallelRenderArgsSetter>(inArgs.params->time,
                                                                      inArgs.params->view,
                                                                      !isSequentialRender,
@@ -4476,7 +4549,11 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         // Since we will most likely need to compute the RoD now, we MUST setup the thread local
         // storage otherwise functions like EffectInstance::aborted() would not work.
 
-        ViewerRenderRetCode retcode = getRoDAndLookupCache(false, viewerHash, rotoPaintNode, stats, &inArgs);
+        ViewerRenderRetCode retcode;
+        {
+            const utilityProfile::Span lookup("rod_lookup");
+            retcode = getRoDAndLookupCache(false, viewerHash, rotoPaintNode, stats, &inArgs);
+        }
         if (retcode != eViewerRenderRetCodeRender) {
             return retcode;
         }
@@ -4551,11 +4628,16 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         const RectD canonicalRoi = roi.toCanonical(inArgs.params->mipmapLevel, inArgs.params->pixelAspectRatio, inArgs.params->rod);
 
         requestPassData = std::make_shared<FrameRequestMap>();
-        StatusEnum stat = EffectInstance::computeRequestPass(inArgs.params->time, view, inArgs.params->mipmapLevel, canonicalRoi, getNode(), *requestPassData);
+        StatusEnum stat;
+        {
+            const utilityProfile::Span pass("request_pass");
+            stat = EffectInstance::computeRequestPass(inArgs.params->time, view, inArgs.params->mipmapLevel, canonicalRoi, getNode(), *requestPassData);
+        }
         if (stat == eStatusFailed) {
             return eViewerRenderRetCodeFail;
         }
 
+        const utilityProfile::Span updateTimed("viewer_update_requests");
         frameArgs->updateNodesRequest(*requestPassData);
     }
 
@@ -4642,6 +4724,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     pending->splitRoi = splitRoi;
 
     if (!inArgs.deepUpstream) {
+        const utilityProfile::Span submitTimed("viewer_submit");
         pending->firstRectSubmitted = true;
         pending->future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[0], requestedComponents, imageDepth, stats, _imp->uiContext, placementBuilder, !pending->driven, &pending->frameContext);
         if (!pending->future && pending->driven) {
@@ -4658,6 +4741,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 {
+    const utilityProfile::Span timed("viewer_complete");
     ViewerArgs& inArgs = *pending.inArgs;
     const ViewIdx view = pending.view;
     const bool singleThreaded = pending.singleThreaded;
@@ -4752,7 +4836,11 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 if (future) {
                     // A playback frame is completed on a pool thread, where wait() is forbidden, once its futures
                     // finished; the fallback worker completes one whose other input it renders itself, and waits.
-                    retCode = future->isFinished() ? future->result() : future->wait();
+                    {
+                        const utilityProfile::Span waitTimed("viewer_frame_wait");
+                        retCode = future->isFinished() ? future->result() : future->wait();
+                    }
+                    const utilityProfile::Span collectTimed("viewer_frame_collect");
                     if (placementBuilder) {
                         const std::unordered_set<const Node*> renderedNodes = frameContext ? frameContext->renderedNodes() : std::unordered_set<const Node*>();
                         placementBuilder->finishGraph(retCode, future->getRegionFallbacks(), frameContext ? &renderedNodes : nullptr);
@@ -4773,6 +4861,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                             if ((found != devicePlanes.end()) && found->second) {
                                 const ViewerHandoffFormat format = (inArgs.params->depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
                                 // Compiled here so that the main thread drawing the root never has to.
+                                const utilityProfile::Span handoffTimed("viewer_handoff_prepare");
                                 const ViewerHandoffResult prepared = _imp->uiContext->prepareHandoff(inArgs.params->displayProcessor, format);
                                 if (prepared) {
                                     deviceColor = found->second;
@@ -4842,6 +4931,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 assert(colorImage);
                 inArgs.params->colorImage = colorImage;
             }
+            inArgs.params->refining = inArgs.params->abortInfo && inArgs.params->abortInfo->isRefining();
             if (!colorImage && !hasDeviceColor) {
                 if (retCode == EffectInstance::eRenderRoIRetCodeFailed) {
                     return eViewerRenderRetCodeFail;
@@ -4912,7 +5002,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
             updateParams->deviceStats = stats;
             updateParams->deviceCacheTiles.clear();
             // The tiles would be keyed by a viewer hash the upstream render may not have seen.
-            if (useTextureCache && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
+            if (useTextureCache && !updateParams->refining && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
                 const std::string inputToRenderName = inArgs.activeInputToRender->getNode()->getScriptName_mt_safe();
                 for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = updateParams->tiles.begin(); it != updateParams->tiles.end(); ++it) {
                     UpdateViewerParams::DeviceCacheTile cacheTile;
@@ -5233,9 +5323,9 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
         } // if (singleThreaded)
 
         // The tiles created above were cached under viewerHash before the render: an edit or a
-        // mark that came meanwhile means they may show another state, so they leave the cache,
-        // still displayed by this update.
-        if (useTextureCache && !(inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash))) {
+        // mark that came meanwhile means they may show another state, and a refining frame is not
+        // yet the state, so they leave the cache, still displayed by this update.
+        if (useTextureCache && (inArgs.params->refining || !(inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)))) {
             for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = unCachedTiles.begin(); it != unCachedTiles.end(); ++it) {
                 if (it->cachedData) {
                     appPTR->removeFromViewerCache(it->cachedData);
@@ -6487,6 +6577,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
+    const utilityProfile::Span timed("viewer_update");
     uiContext->makeOpenGLcontextCurrent();
 #ifdef NATRON_HAVE_GPU
     pollCacheReadbacks();
@@ -6533,6 +6624,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     if (params->deviceColor) {
         assert(!params->isPartialRect);
         deviceFrame = true;
+        const utilityProfile::Span presentTimed("viewer_present_device_frame");
         presentDeviceFrame(params, &texture, &deviceDownload);
     }
 #endif
@@ -6608,6 +6700,36 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     if (!isDrawing) {
         uiContext->updateColorPicker(params->textureIndex);
     }
+    if (utilityProfile::enabled() && !params->isPartialRect) {
+#ifdef NATRON_HAVE_GPU
+        const std::string rung = toString(uiContext->handoffRung());
+#else
+        const std::string rung = "Cpu";
+#endif
+        utilityProfile::writeViewerFrame(instance->getScriptName_mt_safe(), params->time, deviceFrame, deviceFrame && deviceDownload, rung, params->refining);
+    }
+    requestRefinement(params);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParamsPtr& params)
+{
+    if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
+        return;
+    }
+    if (!refinement.note(params->textureIndex, params->abortInfo)) {
+        return;
+    }
+    // Forcing the render would bypass the scheduler the device frame comes through: the pass shown is in no cache,
+    // so a plain request renders it again.
+    QTimer::singleShot(0, this, [this]() {
+        const bool wanted = refinement.take();
+        ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
+        if (!wanted || viewer->isDoingSequentialRender()) {
+            return;
+        }
+        viewer->renderCurrentFrame(true);
+    });
 }
 
 bool

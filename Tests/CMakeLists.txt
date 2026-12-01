@@ -425,6 +425,7 @@ set(GuiTests_SOURCES
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphItemGrid_Test.cpp
+    QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp
     NodeGraphPickUp_Test.cpp
     NodeGraphShake_Test.cpp
@@ -439,6 +440,7 @@ set(GuiTests_SOURCES
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
+    PaintThroughHandles_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
     ScenePresentPacer_Test.cpp

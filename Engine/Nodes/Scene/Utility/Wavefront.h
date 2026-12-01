@@ -51,6 +51,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class UtilityDeviceAovs;
 class UtilityRenderBuffer;
 
 // A rectangle of pixels in the render buffers. Row 0 is the bottom of the image.
@@ -81,6 +82,18 @@ struct WavefrontSampling {
         return samplesPerSide * samplesPerSide;
     }
 };
+
+// The one sample of every pixel that a pass of Raster mode draws: its offset from the pixel's centre in pixels,
+// drawn from the pixel filter so that every pass weighs 1, and its time, from 0 at the shutter's opening to 1
+// at its closing, as a ray's.
+struct WavefrontRasterPass {
+    float jitter[2] = { 0.f, 0.f };
+    float weight = 1.f;
+    float time = 0.5f;
+};
+
+// The default for WavefrontFrame::rasterSamples.
+const int kWavefrontDefaultRasterSamples = 32;
 
 // How pixels map to rays. Camera is the USD camera's frustum. Spherical is a 360 by 180 degree
 // lat-long and Cylindrical a 360 degree band of the camera's vertical view, both about the camera's
@@ -156,6 +169,21 @@ struct WavefrontFrame {
     // A camera that moves over the shutter, as RayGen.slang's cameraSteps binding takes it; empty for one
     // that does not. wavefrontDrawSamples() fills it in from the motion it draws with.
     std::vector<float> cameraSteps;
+    // Raster mode, for the Camera mapping on a device that draws visibility buffers: each pass rasterizes which
+    // surface every pixel's sample sees, with one jitter and one time for the whole frame, and rebuilds the
+    // camera rays' hits from it; the rest of the path traces as Ray mode does. rasterSamples passes draw a frame.
+    // wavefrontDrawSamples() fills in rasterPass, and moves the camera to its time rather than filling in
+    // cameraSteps.
+    bool raster = false;
+    int rasterSamples = kWavefrontDefaultRasterSamples;
+    WavefrontRasterPass rasterPass;
+    // Set by wavefrontDrawSamples(), which calls WavefrontExecutor::finishPasses() before the film shows a pass:
+    // render() may then return with the pass's last submission still running on the device, or with the pass
+    // recorded and not yet submitted, to go in one submission with the passes after it.
+    bool passesMayRun = false;
+    // A frame someone is waiting to see, whose submissions are kept short so that its first pass shows and a stop
+    // takes hold soon, rather than one rendered for a file.
+    bool interactive = false;
 };
 
 // The outputs a film takes in tiles. An executor may leave the arrays of the others null.
@@ -204,14 +232,35 @@ public:
         return nullptr;
     }
 
+    /**
+     * @brief Where an executor on a device may keep the depth and ids, as long as it also keeps the colour on
+     * the device, rather than hand them over in tiles; null when they must come in tiles. Taking a frame's first
+     * pass there, the executor keeps every pass of the frame there.
+     **/
+    virtual UtilityDeviceAovs* deviceAovs() const
+    {
+        return nullptr;
+    }
+
     // What writeTile() reads, the colour included even when deviceColor() may take it instead.
     virtual WavefrontAovs aovs() const
     {
         return WavefrontAovs();
     }
 
+    // Whether the passDrawn() that follows the pass now drawing will show it to readers.
+    virtual bool showsNextPass()
+    {
+        return true;
+    }
+
     // Each time a sample pass was drawn in full, before the next one starts: readers may be shown it.
     virtual void passDrawn()
+    {
+    }
+
+    // Once the frame's last pass was drawn, after its passDrawn(): readers must be shown it.
+    virtual void frameDrawn()
     {
     }
 };
@@ -238,11 +287,41 @@ public:
                         int threads)
         = 0;
 
+    /**
+     * @brief Submits what the frame's render() calls recorded and left unsubmitted, then waits for the work they
+     * left running, for a frame with passesMayRun set, so that what they wrote may be read. False when stop ended the wait or the work failed; render()'s outcome
+     * then says why.
+     **/
+    virtual bool finishPasses(const std::atomic<bool>& stop)
+    {
+        (void)stop;
+
+        return true;
+    }
+
     // The bounces after the camera rays' that the last render() traced with any ray left: the deepest
     // any ray took.
     std::uint32_t bouncesTraced() const
     {
         return _bouncesTraced.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief The scene at the ends of the shutter's segments, as UtilityScene::atShutter() takes it. The last
+     * one is kept and given again for the same scene version and shutter, since taking it walks every moving
+     * instance and deforming mesh, and a frame that changes only its sampling would take it whole again. Null
+     * when stop ended it. Valid until the next call; calls must not overlap.
+     **/
+    const UtilityScene::Snapshot* shutterSnapshot(const UtilityScene::Snapshot& snapshot,
+                                                  double open,
+                                                  double close,
+                                                  int segments,
+                                                  const std::atomic<bool>& stop);
+
+    // How many times shutterSnapshot() has taken the scene rather than given the kept one.
+    std::size_t shutterSnapshotsTaken() const
+    {
+        return _shutterSnapshotsTaken;
     }
 
 protected:
@@ -261,6 +340,13 @@ protected:
 
 private:
     std::atomic<std::uint32_t> _bouncesTraced { 0 };
+    bool _shutterKept = false;
+    std::uint64_t _shutterVersion = 0;
+    double _shutterOpen = 0.;
+    double _shutterClose = 0.;
+    int _shutterSegments = 0;
+    UtilityScene::Snapshot _shuttered;
+    std::size_t _shutterSnapshotsTaken = 0;
 };
 
 // The shutter a frame is drawn over, in frames relative to it, and the camera within it.
@@ -287,6 +373,17 @@ struct WavefrontMotion {
     }
 };
 
+/**
+ * @brief Pass index of passes in Raster mode. Its jitter comes from the Halton sequence in bases 2 and 3, turned
+ * by the seed, then spread through the inverse of the pixel filter's cumulative weight over its width, so that
+ * every pass weighs the same and so does every time; one pass alone sits at the pixel centre. Its time is the centre of one of passes equal spans of the shutter, a
+ * permutation under the seed choosing which, so that no jitter goes with the same time from frame to frame and
+ * the spans, together, cover the shutter once.
+ **/
+WavefrontRasterPass wavefrontRasterPass(const WavefrontSampling& sampling,
+                                        int index,
+                                        int passes);
+
 // The frame's camera moved by how the motion's camera at time differs from its camera at the frame.
 WavefrontFrame wavefrontFrameAt(const WavefrontFrame& frame,
                                 const WavefrontMotion& motion,
@@ -299,6 +396,28 @@ WavefrontFrame wavefrontFrameAt(const WavefrontFrame& frame,
  **/
 std::vector<float> wavefrontCameraSteps(const WavefrontFrame& frame,
                                         const WavefrontMotion& motion);
+
+/**
+ * @brief How many batches of a frame's passes one submission takes, when each keeps the device busy for about
+ * batchNs: as many as fit in targetNs, at least one and at most maxBatches. One while batchNs is unknown (0), so
+ * that the device times a batch alone before batches go together. A stop that lands while a submission runs then
+ * waits for at most targetNs of the device's work.
+ **/
+std::size_t wavefrontBatchesPerSubmission(std::uint64_t batchNs,
+                                          std::uint64_t targetNs,
+                                          std::size_t maxBatches);
+
+/**
+ * @brief The device time per unit of work a mode's passes take, after one more timed pass of work units: the pass's
+ * rate taken as is while previous is 0 (none timed yet), else previous moved a quarter of the way to it. A Raster
+ * pass's time is its compute submission's, computeNs, and that of the visibility draws it waited for on the graphics
+ * queue, rasterNs: the compute queue starts only once they are done, so its own timestamps never see them.
+ * previous unchanged when computeNs or work is 0.
+ **/
+double wavefrontLearnPassNsPerWork(double previous,
+                                   std::uint64_t computeNs,
+                                   std::uint64_t rasterNs,
+                                   std::uint64_t work);
 
 /**
  * @brief Draws every sample of the frame, one per pixel per executor call, from one scene taken at the
@@ -375,6 +494,9 @@ public:
     KernelShadeBuffers buffers() const;
     // Changes whenever the texels do, so a device copy of them can be kept otherwise.
     std::uint64_t texelVersion() const;
+    // Changes whenever the colours, triangles, points, coordinates or normals do, so device copies of them can be
+    // kept otherwise.
+    std::uint64_t geometryDataVersion() const;
     std::uint32_t lightCount() const;
     // Whether a dome light shows where camera rays miss.
     bool hasBackground() const;
@@ -384,6 +506,9 @@ public:
     // Whether any surface may let light through it, which then refracts camera rays, and shadow rays
     // need ResolveHits to go on through.
     bool hasTransmission() const;
+    // Whether every surface shows the same whatever lights it and whatever it reflects, so that a camera
+    // ray's first hit alone decides its pixel.
+    bool shadesUnlit() const;
     // The 32-bit words of each light-link and shadow-link mask.
     std::uint32_t linkWords() const;
     // What lets an occlusion query skip the casters a shadow ray's light is not shadow-linked to;
@@ -422,6 +547,7 @@ private:
     std::vector<PXR_NS::GfVec4f> _texels;
     std::vector<UtilityTextureAssetConstPtr> _textureAssets;
     std::uint64_t _texelVersion = 0;
+    std::uint64_t _geometryDataVersion = 0;
     // False while a stopped buildTexels() left the texels short of _textureAssets.
     bool _texelsComplete = false;
     std::vector<PXR_NS::GfVec4f> _points;
@@ -444,6 +570,7 @@ private:
     bool _background = false;
     bool _holes = false;
     bool _transmission = false;
+    bool _unlit = true;
     std::vector<std::uint32_t> _linkMasks;
     // Material paths in the order of _materials from index 1.
     std::map<PXR_NS::SdfPath, std::uint32_t> _materialIndices;

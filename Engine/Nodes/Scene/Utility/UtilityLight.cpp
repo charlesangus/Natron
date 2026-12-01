@@ -40,6 +40,7 @@
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/usdLux/blackbody.h>
 
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -433,6 +434,7 @@ UtilityLight::Sync(HdSceneDelegate* sceneDelegate,
                    HdRenderParam* renderParam,
                    HdDirtyBits* dirtyBits)
 {
+    const utilityProfile::Scope syncTimed(utilityProfile::Stage::LightSync);
     const SdfPath& id = GetId();
     UtilityScene* scene = static_cast<UtilityRenderParam*>(renderParam)->scene();
 

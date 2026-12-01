@@ -7962,6 +7962,24 @@ EffectInstance::checkCanSetValueAndWarn() const
 
 #endif
 
+// A shape counts only when it renders differently at another frame, so a single key on it leaves
+// the output, and every cache keyed on it, shared between frames.
+static bool
+curveContextVariesOverFrames(const RotoCurveContextPtr& context)
+{
+    if (!context) {
+        return false;
+    }
+    const std::list<RotoDrawableItemPtr> items = context->getCurvesByRenderOrder(/*onlyActivated=*/false);
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        if (!(*it)->isFrameInvariant()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static bool
 isFrameVaryingOrAnimated_impl(const EffectInstance* node,
                               std::map<const EffectInstance*, bool>& memo)
@@ -7972,7 +7990,7 @@ isFrameVaryingOrAnimated_impl(const EffectInstance* node,
     }
     // Inserted as false before recursing so a node reached again while its inputs are still being walked does not loop.
     std::map<const EffectInstance*, bool>::iterator slot = memo.insert(std::make_pair(node, false)).first;
-    bool ret = const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || node->getNode()->getCurveContext();
+    bool ret = const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
     if (!ret) {
         int maxInputs = node->getNInputs();
         for (int i = 0; i < maxInputs; ++i) {

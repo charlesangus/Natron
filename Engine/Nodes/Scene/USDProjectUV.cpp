@@ -430,6 +430,12 @@ USDProjectUV::~USDProjectUV()
 {
 }
 
+void
+USDProjectUV::quitBackgroundWork(bool blocking)
+{
+    _cameraMenuRefresh.quit(blocking);
+}
+
 const NodeSpec*
 USDProjectUV::nodeSpec() const
 {

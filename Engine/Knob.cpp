@@ -10865,7 +10865,7 @@ knobDimensionVariesWithTime(KnobIPtr knob,
         // A slaved dimension reads its master's curve, which the next step inspects.
         if (!master.second && knob->canAnimate()) {
             const CurvePtr curve = knob->getCurve(ViewIdx(0), dimension, true);
-            if (curve && (curve->getKeyFramesCount() > 0)) {
+            if (curve && !curve->isConstant()) {
                 return true;
             }
         }

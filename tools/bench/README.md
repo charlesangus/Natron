@@ -27,6 +27,7 @@ for finding where the time goes. Everything runs in the `natron-dev` container a
 | `edit_latency.sh`, `edit_latency_bench.py` | Edit-to-viewer latency of Read(raw) -> Develop RAW chain -> Grade or HSVKeyer -> Viewer from a Natron AppImage, with each node's cache state and device per edit; see Edit latency. |
 | `admission_bench.sh` | Both cache admission policies over `edit_latency.sh`, alternating run by run, with peak RSS and disk writes; see Admission policy bench. |
 | `reformat_filter_bench.sh`, `reformat_filter_bench.py` | CPU cost of a 4x Reformat downscale with Cubic and Lanczos 3, a main AppImage against a branch AppImage. |
+| `utility_raster_bench.sh`, `utility_raster_bench.py` | Natron Utility Ray mode against Raster mode on a projected card with motion blur, from a Natron AppImage on a GPU: median and p95 frame time per mode and sample count, and the Ray over Raster ratios. |
 | `classify.py` | Prints a boundedness verdict (CPU, bandwidth, IO, RAM, host overhead) per result record. |
 | `bezier_keying_bench.py` | Keys Roto Beziers at 1..K frames in NatronRenderer and prints the keying time per K, the median per-edit cost and the log-log slope against K. |
 | `geo_scale.py` | Times GeoTransform, GeoEdit, GeoDelete, GeoToUSD, `geoEncodePattern` and `geoExpandPoints` on a 10M-point grid with the bench-only `DISABLED_GeoBenchTest` suite (`Tests/GeoBench_Test.cpp`) of two `Tests` binaries, and prints median time and peak RSS per stage, before against after. |
@@ -269,6 +270,26 @@ python3 tools/bench/cache_probe_bench.py --tests build/release/Tests/Tests --dir
 
 `docs/cache/tiered-cache.md` (Assumed costs) says what each number means and what it decides. Results are appended to
 `build/bench/cache-probe.jsonl`; the exit code is non-zero when `miss_per_frame_ms` passes the 30 ms estimate.
+
+## Utility raster bench
+
+`utility_raster_bench.sh` runs a Natron AppImage on a Vulkan device with ray queries and the raster visibility
+capability; it runs by hand, not in ctest. It renders frame 1 of a projected-card shot with motion blur (the
+camera pans past a static projector while the card slides and turns) through a one-frame Write, in Ray and Raster
+mode alternately, at 9 and 36 samples a pixel, and writes the median and p95 frame times, the Ray over Raster
+ratios and each mode's measured blur to `<out-dir>/results.jsonl`. It exits 3 when Raster falls back to Ray, a
+render fails, either mode's last image has no motion blur (plate edges and card silhouette both smeared wider than
+W / 240 pixels), or the two modes' images are identical.
+
+```
+tools/bench/utility_raster_bench.sh <Natron.AppImage> [out-dir]
+BENCH_SIDES=2 BENCH_REPS=1 BENCH_WARMUPS=0 BENCH_SIZE="480 270" tools/bench/utility_raster_bench.sh <Natron.AppImage> [out-dir]
+BENCH_BLUR_CHECK="a.png b.png" python3 -I tools/bench/utility_raster_bench.py
+```
+
+The last line runs only the blur gate on existing PNGs. The gtest version of the bench, which times the executor
+without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRaster.Bench*'`.
+On llvmpipe the numbers say nothing about hardware; run it on the GPU host.
 
 ## Page-fault bench
 

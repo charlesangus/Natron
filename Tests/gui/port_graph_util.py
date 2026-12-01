@@ -128,7 +128,8 @@ def context_menu_choose(graph, pos, menu_name, action_name):
 
 def save_and_reload(app, path, builder_name):
     """Saves the project to path, resets and loads it again. A generator for gt.run(); returns the
-    builder once it is back."""
+    builder once it is back. Node wrappers taken before the call point at deleted nodes afterwards
+    and segfault on any method call, so read their script names first."""
     gt.require(app.saveProjectAs(path), "saved the project to " + path)
     reset, asked = sg.answering(app.resetProject)
     gt.require(reset, "reset the project")

@@ -114,8 +114,9 @@ try:
 
         gt.section("save and load")
         path = os.path.join(gt.OUT, "port_graph_hide.ntpz")
+        bsdf_name = bsdf.getScriptName()
         host, builder = yield from pg.save_and_reload(app, path, builder_name)
-        bsdf = builder.getNode(bsdf.getScriptName())
+        bsdf = builder.getNode(bsdf_name)
         require(bsdf is not None, "the BSDF is back")
         graph = yield from pg.show_builder(host, builder)
         yield ("sleep", SETTLE_MS)

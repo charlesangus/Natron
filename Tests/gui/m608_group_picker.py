@@ -348,6 +348,7 @@ try:
         shot("m608-pattern.png")
 
         section("dropdown filter")
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, named_transform), "connect the Viewer to the GeoTransform reading the named points")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the 3D view shows the named points (%r)" % (prop("natronSceneError"),))

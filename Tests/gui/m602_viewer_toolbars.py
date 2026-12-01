@@ -307,8 +307,8 @@ try:
         wire = bar_menu_action("sceneDisplayBar", "sceneDrawMode", "wireframe")
         check(wire is not None and wire.shortcut().toString() == "Ctrl+4",
               "the draw mode menu shows Wireframe's key before any context menu (%r)" % (wire.shortcut().toString() if wire else None,))
-        slot = control("sceneToolBar", "snapSlot")
-        check(slot is not None and not slot.isVisible(), "the tool bar holds a hidden snapSlot")
+        snap = control("sceneToolBar", "sceneToolSnap")
+        check(snap is not None and snap.isVisible(), "the tool bar ends with the snap button")
         node_handle = control("sceneToolBar", "sceneToolNodeHandle")
         check(node_handle is not None and not node_handle.isEnabled() and "No node" in node_handle.toolTip(),
               "the node handle tool is disabled and says why while no node offers a handle")

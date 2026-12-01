@@ -810,6 +810,29 @@ groupClassId(GeoComponentEnum type)
     return "";
 }
 
+// selection carried to a class spec's group can select, and the pattern that selects it there.
+bool
+carriedGroupPattern(const NodeSpec& spec,
+                    const GeoDetail& detail,
+                    const GeoComponentSelection& selection,
+                    GeoComponentEnum* type,
+                    std::string* pattern)
+{
+    if (spec.geoGroupKnob.empty() || selection.empty()) {
+        return false;
+    }
+    *type = carriedComponentType(selection.type, spec.geoGroupClasses);
+    if (*type == eGeoComponentObjects) {
+        return false;
+    }
+    const GeoComponentSelection carried = SceneViewport::convertedComponentSelection(detail, selection, *type);
+    // A selection the class keeps nothing of selects nothing, where an empty pattern would select everything.
+    // A full selection keeps its explicit numbers: "*" would also take in elements added upstream later.
+    *pattern = carried.empty() ? std::string("^*") : SceneViewport::componentSelectionPattern(detail, carried, false);
+
+    return true;
+}
+
 // Writes selection, carried to a class node's group can select, into that group, and the class
 // into its group type choice, as an undoable edit. A node with no declared group, an empty
 // selection or no geometry to carry it over leave the group as it is.
@@ -827,14 +850,11 @@ setGroupFromComponents(Gui* gui,
         return;
     }
     KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(std::string(spec->geoGroupKnob)));
-    const GeoComponentEnum type = carriedComponentType(selection.type, spec->geoGroupClasses);
-    if (!group || (type == eGeoComponentObjects)) {
+    GeoComponentEnum type = eGeoComponentObjects;
+    std::string pattern;
+    if (!group || !carriedGroupPattern(*spec, *detail, selection, &type, &pattern)) {
         return;
     }
-    const GeoComponentSelection carried = SceneViewport::convertedComponentSelection(*detail, selection, type);
-    // A selection the class keeps nothing of selects nothing, where an empty pattern would select everything.
-    // A full selection keeps its explicit numbers: "*" would also take in elements added upstream later.
-    const std::string pattern = carried.empty() ? std::string("^*") : SceneViewport::componentSelectionPattern(*detail, carried, false);
 
     KnobChoicePtr typeKnob;
     int typeIndex = -1;
@@ -1012,6 +1032,33 @@ struct ReselectEvaluation {
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 namespace SceneSelectionActions {
+
+void
+insertNodeAfter(const NodePtr& viewed,
+                const NodePtr& created,
+                DataKindEnum kind,
+                bool everyOutput)
+{
+    if (viewed && created) {
+        insertAfterViewed(viewed, created, kind, everyOutput);
+    }
+}
+
+bool
+groupFromComponents(const NodeSpec& spec,
+                    const GeoDetail& detail,
+                    const GeoComponentSelection& selection,
+                    std::string* pattern,
+                    std::string* typeId)
+{
+    GeoComponentEnum type = eGeoComponentObjects;
+    if (!carriedGroupPattern(spec, detail, selection, &type, pattern)) {
+        return false;
+    }
+    *typeId = groupClassId(type);
+
+    return true;
+}
 std::string
 primPathsText(KnobString::PrimPathHintEnum hint,
               const QStringList& paths)

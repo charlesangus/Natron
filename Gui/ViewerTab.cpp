@@ -1600,7 +1600,7 @@ ViewerTab::createSceneViewport()
             NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
             NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
             if (panelNode && panelNode->isActivated() && NodeViewerContext::findHandleTool(panelNode->getPluginID())
-                && SceneViewport::drawsHandleOf(panelNode)) {
+                && _imp->sceneViewport && _imp->sceneViewport->drawsHandleOf(panelNode)) {
                 return panelNode;
             }
         }

@@ -36,6 +36,7 @@
 #include <QWidget>
 
 class QButtonGroup;
+class QDoubleSpinBox;
 class QToolButton;
 
 NATRON_NAMESPACE_ENTER
@@ -44,9 +45,10 @@ class SceneViewport;
 
 /**
  * @brief The 3D view's left bar: the transform tools, the node handle tool, the transform space
- * and pivot menus, then the geometry pick modes. The node handle tool shows the handle the node being edited offers
- * (NodeViewerContext::registerHandleTool()), and is disabled while there is none. The hidden
- * snapSlot widget holds the place of a tool still to come.
+ * and pivot menus, the geometry pick modes, then snapping. The node handle tool shows the handle the node being edited offers
+ * (NodeViewerContext::registerHandleTool()), and is disabled while there is none. The snap button
+ * turns snapping on and off; its menu, shown on a right-click or a held press, picks the mode and
+ * sets the increments.
  **/
 class SceneToolBar
     : public QWidget {
@@ -72,11 +74,15 @@ public:
 private:
     void refreshTools();
     void refreshNodeHandle();
+    QToolButton* makeSnapButton();
 
     QPointer<SceneViewport> _viewport;
     // In the order of the view's transform tool actions.
     std::vector<QToolButton*> _toolButtons;
     QToolButton* _nodeHandle = nullptr;
+    QToolButton* _snap = nullptr;
+    // The translate, rotate and scale increments in the snap menu.
+    std::vector<QDoubleSpinBox*> _snapSteps;
     // The Space and Pivot menu buttons.
     std::vector<QToolButton*> _menuButtons;
     // What _nodeHandle's tooltip says, to set it only when it changes.

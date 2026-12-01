@@ -190,6 +190,7 @@ natron/select-feather.svg | Natron custom ("select-feather", pointer arrow with 
 natron/select-points.svg | Natron custom ("select-points", pointer arrow with a solid control point) | GPL-2.0-or-later
 natron/show-grid.svg | Natron custom ("show-grid", ground grid in perspective with heavy X, Y and Z axes from its centre) | GPL-2.0-or-later
 natron/smooth-s.svg | Natron custom ("smooth-s", a stroked letter S) | GPL-2.0-or-later
+natron/snap.svg | Natron custom ("snap", a magnet) | GPL-2.0-or-later
 natron/tint-backfaces.svg | Natron custom ("tint-backfaces", tinted face seen from behind) | GPL-2.0-or-later
 natron/track-all-keys.svg | Natron custom ("track-all-keys", two keyframe diamonds in front of play triangles) | GPL-2.0-or-later
 natron/track-current-key.svg | Natron custom ("track-current-key", one keyframe diamond in front of play triangles) | GPL-2.0-or-later

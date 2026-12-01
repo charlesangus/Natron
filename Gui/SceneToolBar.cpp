@@ -28,15 +28,19 @@
 #include <QAction>
 #include <QButtonGroup>
 #include <QCoreApplication>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QFrame>
 #include <QMenu>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/Settings.h"
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/NodeViewerContext.h"
@@ -183,14 +187,102 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
     });
 
-    QWidget* snapSlot = new QWidget(this);
-    snapSlot->setObjectName(QString::fromUtf8("snapSlot"));
-    snapSlot->hide();
-    layout->addWidget(snapSlot, 0, Qt::AlignHCenter);
+    layout->addWidget(SceneBar::makeSeparator(this, true));
+    layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
     layout->addStretch();
 
     setActive(false, false);
 }
+
+QToolButton*
+SceneToolBar::makeSnapButton()
+{
+    _snap = SceneBar::makeIconButton(this, "sceneToolSnap", "natron/snap.svg", true);
+    setToolTipWithShortcut(kShortcutGroupViewer3D, kShortcutIDActionViewer3DSnapHold,
+                           SceneBar::tipWithShortcut(tr("Snapping: handle drags move onto the grid shown, or go in whole "
+                                                        "increments, as its menu says. Ctrl snaps a drag to increments; "
+                                                        "holding the key below snaps the other way while it is down. "
+                                                        "Right-click or hold for the mode and the increments.")),
+                           _snap);
+    QObject::connect(_snap, &QToolButton::clicked, this, [this](bool on) {
+        if (_viewport) {
+            _viewport->setSnap(on);
+        }
+    });
+
+    QMenu* menu = new QMenu(_snap);
+    menu->setObjectName(QString::fromUtf8("sceneToolSnapMenu"));
+    _snap->setMenu(menu);
+    _snap->setPopupMode(QToolButton::DelayedPopup);
+    _snap->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(_snap, &QWidget::customContextMenuRequested, _snap, &QToolButton::showMenu);
+
+    // Parented to the button, so clearing the menu keeps them.
+    QWidget* steps = new QWidget(_snap);
+    QFormLayout* form = new QFormLayout(steps);
+    const struct
+    {
+        const char* name;
+        QString label;
+        double minimum;
+        double maximum;
+        int decimals;
+        double singleStep;
+        QString suffix;
+    } fields[] = {
+        { "snapTranslateStep", tr("Translate Step"), 0.000001, 1e6, 4, 0.1, QString() },
+        { "snapRotateStep", tr("Rotate Step"), 0.001, 360., 3, 5., QString::fromUtf8("\u00b0") },
+        { "snapScaleStep", tr("Scale Step"), 0.000001, 1e3, 4, 0.05, QString() },
+    };
+    for (const auto& field : fields) {
+        QDoubleSpinBox* box = new QDoubleSpinBox(steps);
+        box->setObjectName(QString::fromUtf8(field.name));
+        box->setRange(field.minimum, field.maximum);
+        box->setDecimals(field.decimals);
+        box->setSingleStep(field.singleStep);
+        box->setSuffix(field.suffix);
+        box->setKeyboardTracking(false);
+        _snapSteps.push_back(box);
+        form->addRow(field.label, box);
+        const int index = int(_snapSteps.size()) - 1;
+        QObject::connect(box, &QDoubleSpinBox::valueChanged, this, [index](double value) {
+            SettingsPtr settings = appPTR->getCurrentSettings();
+            if (!settings) {
+                return;
+            }
+            if (index == 0) {
+                settings->setViewer3DSnapTranslateStep(value);
+            } else if (index == 1) {
+                settings->setViewer3DSnapRotateStep(value);
+            } else {
+                settings->setViewer3DSnapScaleStep(value);
+            }
+        });
+    }
+    QWidgetAction* stepsAction = new QWidgetAction(_snap);
+    stepsAction->setDefaultWidget(steps);
+
+    QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, stepsAction]() {
+        menu->clear();
+        if (_viewport) {
+            const QList<QAction*>& actions = _viewport->getSnapActions();
+            menu->addActions(actions.mid(0, 1));
+            menu->addSeparator();
+            menu->addActions(actions.mid(1));
+            menu->addSeparator();
+        }
+        if (SettingsPtr settings = appPTR->getCurrentSettings()) {
+            const double values[] = { settings->getViewer3DSnapTranslateStep(), settings->getViewer3DSnapRotateStep(), settings->getViewer3DSnapScaleStep() };
+            for (std::size_t i = 0; i < _snapSteps.size(); ++i) {
+                const QSignalBlocker blocker(_snapSteps[i]);
+                _snapSteps[i]->setValue(values[i]);
+            }
+        }
+        menu->addAction(stepsAction);
+    });
+
+    return _snap;
+} // SceneToolBar::makeSnapButton
 
 void
 SceneToolBar::setViewport(SceneViewport* viewport)
@@ -219,6 +311,7 @@ SceneToolBar::setActive(bool shown,
     for (QToolButton* button : _menuButtons) {
         button->setEnabled(shown && _viewport);
     }
+    _snap->setEnabled(shown && _viewport);
     for (QAbstractButton* button : _pickModes->buttons()) {
         button->setEnabled(shown && geometry && _viewport);
     }
@@ -255,6 +348,8 @@ SceneToolBar::refreshTools()
         SceneBar::showActionChecked(_toolButtons[i], (int(i) < actions.size()) ? actions[int(i)] : nullptr);
     }
     SceneBar::showActionChecked(_nodeHandle, nodeHandleAction);
+    const QList<QAction*> snapActions = _viewport ? _viewport->getSnapActions() : QList<QAction*>();
+    SceneBar::showActionChecked(_snap, snapActions.isEmpty() ? nullptr : snapActions[0]);
     refreshNodeHandle();
 }
 

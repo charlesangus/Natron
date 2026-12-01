@@ -42,6 +42,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct GeoComponentSelection;
+struct NodeSpec;
 class SceneViewport;
 
 /**
@@ -201,6 +202,21 @@ bool bakeToNode(Gui* gui, ViewerTab* viewer);
  * detail, leaves the group empty.
  **/
 void createFromComponents(Gui* gui, const NodePtr& viewed, const GeoDetailConstPtr& detail, const GeoComponentSelection& selection);
+
+/**
+ * @brief Connects created after viewed through its first input taking kind, and gives it viewed's
+ * first output that can read it, or with everyOutput every such output, the viewer among them,
+ * as an undoable edit.
+ **/
+void insertNodeAfter(const NodePtr& viewed, const NodePtr& created, DataKindEnum kind, bool everyOutput);
+
+/**
+ * @brief The group pattern and group type choice id ("points", "edges" or "primitives") that
+ * select @p selection, picked on @p detail, in the group of a node of @p spec, as
+ * createFromComponents() writes them. False when the node has no group, or the selection is
+ * empty or can't be carried to a class the group selects.
+ **/
+bool groupFromComponents(const NodeSpec& spec, const GeoDetail& detail, const GeoComponentSelection& selection, std::string* pattern, std::string* typeId);
 
 /**
  * @brief Reselect for Current Node for one 3D view. begin() applies when exactly one node with a

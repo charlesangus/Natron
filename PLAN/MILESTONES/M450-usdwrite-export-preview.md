@@ -58,7 +58,7 @@ Both the preview and the write run on one **export plan**: `writeFrameRange`'s l
 
 ## Phase 450.2: Preview and errors
 
-- [ ] M450.P2.T1 — Pre-render node error from the plan
+- [x] M450.P2.T1 — Pre-render node error from the plan
   - files: `Engine/Nodes/Scene/USDWrite.h`/`.cpp`, `Tests/Scene/USDWrite_Test.cpp`
   - approach: on an input change, or a change to any knob the plan reads, run `planExport` off the main thread, debounced and superseding any run in progress. Follow the async pattern the scene nodes already use for upstream queries (the query-stage pool used by USDVariant's pick lists, M52). Post the result back. Set a persistent error message from the plan's errors, and clear it when they are gone. Render still fails on the same errors as before.
   - verify: test. Wiring two regions to the same save path under Error sets USDWrite's persistent error without a render, and fixing the path clears it.

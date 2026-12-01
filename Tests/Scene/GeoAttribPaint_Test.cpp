@@ -464,7 +464,7 @@ private:
 struct KnobDefault {
     const char* name;
     const char* label;
-    // "bool", "double", "int", "choice", "string" or "button".
+    // "bool", "double", "int", "choice", "string", "table" or "button".
     const char* kind;
     std::vector<double> values;
     const char* id;
@@ -507,6 +507,8 @@ TEST_P(GeoAttribPaintKnobDefaults, ExistsWithItsLabelAndDefault)
         KnobStringBase* s = dynamic_cast<KnobStringBase*>(k.get());
         ASSERT_TRUE(s != NULL) << expected.name;
         EXPECT_EQ(std::string(), s->getValue()) << expected.name;
+    } else if (kind == "table") {
+        EXPECT_TRUE(dynamic_cast<KnobRowTable*>(k.get()) != NULL) << expected.name;
     } else {
         EXPECT_TRUE(dynamic_cast<KnobButton*>(k.get()) != NULL) << expected.name;
     }
@@ -546,6 +548,7 @@ INSTANTIATE_TEST_CASE_P(
         KnobDefault { kGeoAttribPaintParamOpacityPressure, "Opacity Pressure", "double", { 1. }, "" },
         KnobDefault { kGeoAttribPaintParamRadiusPressure, "Radius Pressure", "double", { 0. }, "" },
         KnobDefault { kGeoAttribPaintParamShowBrushPath, "Show Brush Path", "bool", { 0. }, "" },
+        KnobDefault { kGeoAttribPaintParamAttributes, "Attributes", "table", {}, "" },
         KnobDefault { kGeoAttribPaintParamResetAttribute, "Reset Attribute", "button", {}, "" },
         KnobDefault { kGeoAttribPaintParamEnableMirroring, "Enable Mirroring", "bool", { 0. }, "" },
         KnobDefault { kGeoAttribPaintParamOrigin, "Origin", "double", { 0., 0., 0. }, "" },
@@ -566,6 +569,57 @@ INSTANTIATE_TEST_CASE_P(
         KnobDefault { kGeoAttribPaintParamBakedGeometry, "Baked Geometry", "string", {}, "" },
         KnobDefault { kGeoAttribPaintParamActiveStroke, "Active Stroke", "string", {}, "" }));
 
+struct KnobMenu {
+    const char* name;
+    std::vector<std::string> ids;
+    std::vector<std::string> labels;
+};
+
+class GeoAttribPaintKnobMenus
+    : public GeoAttribPaintNodeTest,
+      public ::testing::WithParamInterface<KnobMenu> {
+};
+
+TEST_P(GeoAttribPaintKnobMenus, OffersEveryOptionInOrder)
+{
+    const KnobMenu& expected = GetParam();
+    const NodePtr node = make(PLUGINID_NATRON_GEOATTRIBPAINT);
+    ASSERT_TRUE(bool(node));
+    KnobChoice* choice = knob<KnobChoice>(node, expected.name);
+    ASSERT_TRUE(choice != NULL) << expected.name;
+    const std::vector<ChoiceOption> entries = choice->getEntries_mt_safe();
+    ASSERT_EQ(expected.ids.size(), entries.size()) << expected.name;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        EXPECT_EQ(expected.ids[i], entries[i].id) << expected.name << " option " << i;
+        EXPECT_EQ(expected.labels[i], entries[i].label) << expected.name << " option " << i;
+    }
+}
+
+namespace {
+const std::vector<std::string> kOperationIds = { "paintFG", "smooth", "erase", "sampleFG", "paintBG", "sampleBG" };
+const std::vector<std::string> kOperationLabels = { "Paint FG", "Smooth", "Erase", "Sample FG", "Paint BG", "Sample BG" };
+} // namespace
+
+INSTANTIATE_TEST_CASE_P(
+    AllMenus,
+    GeoAttribPaintKnobMenus,
+    ::testing::Values(
+        KnobMenu { kGeoAttribPaintParamLmbOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamShiftLmbOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamCtrlLmbOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamMmbOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamShiftMmbOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamCtrlMmbOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamPaintMode,
+                   { "over", "add", "maximum", "minimum", "multiply" },
+                   { "Over", "Add", "Maximum", "Minimum", "Multiply" } },
+        KnobMenu { kGeoAttribPaintParamShape,
+                   { "volume", "surface", "screen", "fill", "nearestPoint" },
+                   { "Volume", "Surface", "Screen", "Fill", "Nearest Point" } },
+        KnobMenu { kGeoAttribPaintParamRecacheMethod,
+                   { "originalValues", "reSendRays", "primitiveUV", "textureUV" },
+                   { "Original Values", "Re-Send Rays", "Primitive UV", "Texture UV" } }));
+
 TEST_F(GeoAttribPaintNodeTest, TheAttributesTableDefaultsToColorCdAndTheHiddenKnobsAreSecret)
 {
     const NodePtr node = make(PLUGINID_NATRON_GEOATTRIBPAINT);
@@ -580,6 +634,9 @@ TEST_F(GeoAttribPaintNodeTest, TheAttributesTableDefaultsToColorCdAndTheHiddenKn
         const KnobIPtr k = node->getKnobByName(name);
         ASSERT_TRUE(bool(k)) << name;
         EXPECT_TRUE(k->getIsSecret()) << name;
+    }
+    for (const char* name : { kGeoAttribPaintParamStrokeGeometry, kGeoAttribPaintParamBakedGeometry, kGeoAttribPaintParamActiveStroke }) {
+        EXPECT_FALSE(node->getKnobByName(name)->isAnimationEnabled()) << name;
     }
     const KnobIPtr baked = node->getKnobByName(kGeoAttribPaintParamBakedGeometry);
     EXPECT_TRUE(baked->isHashExempt());
@@ -772,6 +829,22 @@ TEST_F(GeoAttribPaintNodeTest, ClearingTheHistoryThenRecachingWarnsAndKeepsTheOu
     ASSERT_TRUE(bool(out));
     expectTuple(pointTuple(out, "Cd", 0), 0., 1., 0.);
     EXPECT_NE(std::string::npos, message(paint).find("No strokes are stored")) << message(paint);
+}
+
+TEST_F(GeoAttribPaintNodeTest, UpdateOffWarnsUntilBypassIsOn)
+{
+    const NodePtr paint = paintOverGrid();
+    ASSERT_TRUE(bool(paint));
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 0., 1., 0. }, 1.) }));
+    setBool(paint, kGeoAttribPaintParamUpdatePointCacheOnStroke, false);
+    ASSERT_TRUE(bool(pull(paint)));
+    EXPECT_NE(std::string::npos, message(paint).find("Update Point Cache on Stroke is off")) << message(paint);
+
+    setBool(paint, kGeoAttribPaintParamBypassPointCache, true);
+    const GeoDetailConstPtr out = pull(paint);
+    ASSERT_TRUE(bool(out));
+    expectTuple(pointTuple(out, "Cd", 0), 0., 1., 0.);
+    EXPECT_EQ(std::string::npos, message(paint).find("Update Point Cache on Stroke is off")) << message(paint);
 }
 
 TEST_F(GeoAttribPaintNodeTest, WithSaveOffTheCacheIsNotStoredAndAReloadReplaysToTheSameValues)

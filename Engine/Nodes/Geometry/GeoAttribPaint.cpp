@@ -1980,12 +1980,14 @@ GeoAttribPaint::cook(const GeoRenderActionArgs& args,
 
     CacheEntry committed;
     int skipped = 0;
+    if (!update && !bypass) {
+        warnings->push_back("Update Point Cache on Stroke is off: turn Bypass Point Cache on to see the strokes the point cache lacks.");
+    }
     const bool frozen = !update && !bypass && !exact;
     if (exact) {
         committed = base;
     } else if (frozen && base.cache) {
         committed = base;
-        warnings->push_back("Update Point Cache on Stroke is off: turn Bypass Point Cache on to see the strokes the point cache lacks.");
     } else {
         GeoPaintCache work = (base.cache && !replayAll) ? *base.cache : GeoPaintCache();
         const std::size_t from = (base.cache && !replayAll) ? base.strokeCount : 0;

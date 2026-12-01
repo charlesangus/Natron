@@ -40,7 +40,7 @@ Acceptance sketch:
   - approach: `namespace PaintThrough`: `ModeEnum`, `Placement {translate, rotateDegrees, scale[2]}`, and `Knobs` (weak knobs of one input). `createKnobs(holder, page, inputLabel)` builds the group and knobs, with the camera menu wired as in `USDProject3D.h:45-54`. `placementToPaintSpace(placement, inputAspect, sessionAspect)` returns a row-major 3x3 paint-space matrix. The input is fitted to the view height and centred, then scaled, rotated about its centre and translated in view heights, so the result does not depend on viewer size. It uses `USDTexturePaintView::paintSpaceBounds`. Tooltips do not mention other applications.
   - verify: gtest `PaintThroughTest.*`. Identity placement maps the input centre to the paint-space centre. Rotating 90° and scaling by 2 move known corners where expected. Results agree across aspects 1, 16/9 and 9/16.
   - size: M
-- [ ] M314.P1.T2 — Project world points through a scene camera onto an input
+- [x] M314.P1.T2 — Project world points through a scene camera onto an input
   - files: `Engine/Nodes/Scene/PaintThroughProjection.{h,cpp}` (USD), `Tests/Scene/PaintThrough_Test.cpp`, `Tests/fixtures/texture-paint-quad-projector.usda` (the quad of `texture-paint-quad.usda` plus `/World/Projector`, its translate keyed at frames 1 and 10)
   - approach: `Projector::resolve(stage, path, time, inputAspect, fit, &error)` wraps `computeProjector`. `toInput(worldPoint, &u, &v)` divides by w and reports behind or outside. `sampleBilinear(rgba, w, h, u, v, out)` is a free function.
   - verify: gtest. At frame 1 the quad centre maps to (0.5, 0.5); at frame 10 it maps elsewhere. A point behind the camera reports false. A missing path errors and names the path.

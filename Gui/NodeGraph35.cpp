@@ -48,6 +48,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/FileSystemModel.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -60,6 +61,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Menu.h"
 #include "Gui/NodeGraphStacking.h"
 #include "Gui/NodeGui.h"
+#include "Gui/PortNodeGui.h"
 #include "Gui/SequenceFileDialog.h"
 
 #include "Global/QtCompat.h"
@@ -492,6 +494,29 @@ NodeGraph::showMenu(const QPoint & pos)
                                                   kShortcutDescActionGraphCreateNode, _imp->_menu);
     _imp->_menu->addAction(createNode);
 
+    PortNodeGui* portNode = isPortGraph() ? portNodeAt(mapToScene(mapFromGlobal(pos))) : NULL;
+    NodeGuiPtr portNodePtr = portNode ? portNode->shared_from_this() : NodeGuiPtr();
+    if (portNodePtr && portNodePtr->getNode() && dynamic_cast<NetworkNode*>(portNodePtr->getNode()->getEffectInstance().get())) {
+        Menu* foldMenu = new Menu(tr("Port Fold"), _imp->_menu);
+        foldMenu->menuAction()->setObjectName(QString::fromUtf8("portFold"));
+        _imp->_menu->addAction(foldMenu->menuAction());
+        const NetworkPortFold current = portNode->getPortFold();
+        for (NetworkPortFold fold : { NetworkPortFold::All, NetworkPortFold::Connected, NetworkPortFold::Header }) {
+            QAction* action = new QAction(PortNodeGui::portFoldLabel(fold), foldMenu);
+            const QString name = PortNodeGui::portFoldName(fold);
+            action->setObjectName(QString::fromUtf8("portFold") + name.left(1).toUpper() + name.mid(1));
+            action->setCheckable(true);
+            action->setChecked(fold == current);
+            const NodeGuiWPtr target = portNodePtr;
+            QObject::connect(action, &QAction::triggered, this, [target, fold]() {
+                NodeGuiPtr gui = target.lock();
+                if (gui && gui->getNode()) {
+                    setNetworkPortFold(gui->getNode(), fold);
+                }
+            });
+            foldMenu->addAction(action);
+        }
+    }
 
     //QFont font(appFont,appFontSize);
     Menu* editMenu = new Menu(tr("Edit"), _imp->_menu);

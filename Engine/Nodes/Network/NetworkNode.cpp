@@ -510,6 +510,114 @@ NetworkNode::initializeKnobs()
     inputOutputs->setSecret(true);
     firstPage->addKnob(inputOutputs);
     _inputOutputsKnob = inputOutputs;
+
+    // The default is the fold a new node starts in, so a node saved in it reloads in it.
+    KnobIntPtr portFold = createKnob<KnobInt>(tr("Port Fold").toStdString());
+    portFold->setName(kNetworkNodeParamPortFold);
+    portFold->setDefaultValue((int)defaultPortFold(*_layout));
+    portFold->setAnimationEnabled(false);
+    portFold->setEvaluateOnChange(false);
+    portFold->setSecret(true);
+    firstPage->addKnob(portFold);
+    _portFoldKnob = portFold;
+
+    KnobStringPtr collapsedGroups = createKnob<KnobString>(tr("Collapsed Groups").toStdString());
+    collapsedGroups->setName(kNetworkNodeParamCollapsedGroups);
+    collapsedGroups->setAnimationEnabled(false);
+    collapsedGroups->setEvaluateOnChange(false);
+    collapsedGroups->setSecret(true);
+    firstPage->addKnob(collapsedGroups);
+    _collapsedGroupsKnob = collapsedGroups;
+}
+
+NetworkPortFold
+NetworkNode::defaultPortFold(const NetworkNodeLayout& layout)
+{
+    std::set<std::string> ports;
+
+    for (const std::string& name : layout.defaultPorts) {
+        for (const NetworkAttribute& attribute : layout.attributes) {
+            if ((attribute.name == name) && canShowPort(attribute)) {
+                ports.insert(name);
+                break;
+            }
+        }
+    }
+    for (const NetworkAttribute& attribute : layout.attributes) {
+        if (attribute.portOnly) {
+            ports.insert(attribute.name);
+        }
+    }
+
+    return (ports.size() > kNetworkNodeFoldPortCount) ? NetworkPortFold::Connected : NetworkPortFold::All;
+}
+
+NetworkPortFold
+NetworkNode::getPortFold() const
+{
+    KnobIntPtr knob = _portFoldKnob.lock();
+    const int value = knob ? knob->getValue() : (int)NetworkPortFold::All;
+
+    if ((value < (int)NetworkPortFold::All) || (value > (int)NetworkPortFold::Header)) {
+        return NetworkPortFold::All;
+    }
+
+    return (NetworkPortFold)value;
+}
+
+void
+NetworkNode::setPortFold(NetworkPortFold fold)
+{
+    KnobIntPtr knob = _portFoldKnob.lock();
+
+    if (knob && (knob->getValue() != (int)fold)) {
+        knob->setValue((int)fold);
+    }
+}
+
+std::vector<std::string>
+NetworkNode::getCollapsedGroups() const
+{
+    std::vector<std::string> pages;
+    KnobStringPtr knob = _collapsedGroupsKnob.lock();
+    const QStringList lines = knob ? QString::fromUtf8(knob->getValue().c_str()).split(QLatin1Char('\n'), Qt::SkipEmptyParts) : QStringList();
+
+    for (const QString& line : lines) {
+        const std::string page = line.toStdString();
+        if (std::find(pages.begin(), pages.end(), page) == pages.end()) {
+            pages.push_back(page);
+        }
+    }
+
+    return pages;
+}
+
+bool
+NetworkNode::isGroupCollapsed(const std::string& page) const
+{
+    const std::vector<std::string> pages = getCollapsedGroups();
+
+    return std::find(pages.begin(), pages.end(), page) != pages.end();
+}
+
+void
+NetworkNode::setCollapsedGroups(const std::vector<std::string>& pages)
+{
+    KnobStringPtr knob = _collapsedGroupsKnob.lock();
+    std::string text;
+
+    for (const std::string& page : pages) {
+        if (page.empty() || (page.find('\n') != std::string::npos)) {
+            continue;
+        }
+        if (!text.empty()) {
+            text += '\n';
+        }
+        text += page;
+    }
+    if (knob && (knob->getValue() != text)) {
+        knob->setValue(text);
+    }
 }
 
 std::vector<std::string>
@@ -1262,6 +1370,92 @@ hideNetworkPort(const NodePtr& node,
     if (command) {
         node->pushUndoCommand(command);
     }
+
+    return true;
+}
+
+NetworkPresentationCommand::NetworkPresentationCommand(const NodePtr& node,
+                                                       NetworkPortFold fold,
+                                                       const std::vector<std::string>& collapsedGroups,
+                                                       const std::string& text)
+    : UndoCommand(text)
+    , _node(node)
+    , _beforeFold(NetworkPortFold::All)
+    , _afterFold(fold)
+    , _beforeGroups()
+    , _afterGroups(collapsedGroups)
+{
+    NetworkNode* effect = node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+
+    if (effect) {
+        _beforeFold = effect->getPortFold();
+        _beforeGroups = effect->getCollapsedGroups();
+    }
+}
+
+void
+NetworkPresentationCommand::apply(NetworkPortFold fold,
+                                  const std::vector<std::string>& collapsedGroups)
+{
+    NodePtr node = _node.lock();
+    NetworkNode* effect = node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+
+    if (effect) {
+        effect->setCollapsedGroups(collapsedGroups);
+        effect->setPortFold(fold);
+    }
+}
+
+void
+NetworkPresentationCommand::redo()
+{
+    apply(_afterFold, _afterGroups);
+}
+
+void
+NetworkPresentationCommand::undo()
+{
+    apply(_beforeFold, _beforeGroups);
+}
+
+bool
+setNetworkPortFold(const NodePtr& node,
+                   NetworkPortFold fold)
+{
+    NetworkNode* effect = node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+
+    if (!effect) {
+        return false;
+    }
+    if (effect->getPortFold() != fold) {
+        static const char* const names[] = { "Show All Ports", "Show Connected Ports", "Show Header Only" };
+        node->pushUndoCommand(std::make_shared<NetworkPresentationCommand>(node, fold, effect->getCollapsedGroups(), names[(int)fold]));
+    }
+
+    return true;
+}
+
+bool
+setNetworkGroupCollapsed(const NodePtr& node,
+                         const std::string& page,
+                         bool collapsed)
+{
+    NetworkNode* effect = node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+
+    if (!effect || page.empty()) {
+        return false;
+    }
+    std::vector<std::string> pages = effect->getCollapsedGroups();
+    const std::vector<std::string>::iterator it = std::find(pages.begin(), pages.end(), page);
+    if (collapsed == (it != pages.end())) {
+        return true;
+    }
+    if (collapsed) {
+        pages.push_back(page);
+    } else {
+        pages.erase(it);
+    }
+    node->pushUndoCommand(std::make_shared<NetworkPresentationCommand>(node, effect->getPortFold(), pages, (collapsed ? "Collapse " : "Expand ") + page));
 
     return true;
 }

@@ -401,6 +401,8 @@ public:
     };
     std::optional<PortPipe> _portPipe;
     QGraphicsPathItem* _portPipePreview = nullptr;
+    // The folded port node listing the ports the dragged pipe can reach.
+    NodeGuiWPtr _revealedPortNode;
 
     // After a shift-drop created a node, the connection moves among the ports of that node that can
     // take it until the user confirms or cancels. The wire is a part of entry, which must stay the

@@ -60,6 +60,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortListLayout.h"
+#include "Gui/PortNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -788,6 +789,16 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
             }
             getGui()->getApp()->triggerAutoSave();
             update();
+        }
+    }
+
+    if (groupEdited && buttonDownIsLeft(e) && modCASIsNone(e) && isPortGraph()) {
+        PortNodeGui* ports = portNodeAt(mapToScene(e->pos()));
+        if (ports && ports->handleClick(mapToScene(e->pos()))) {
+            _imp->_evtState = eEventStateNone;
+            e->accept();
+
+            return;
         }
     }
 

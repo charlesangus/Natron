@@ -407,12 +407,12 @@ PortNodeBody::paint(QPainter* painter,
     const double inset = PortNodeGui::portInset();
     if (inset > 0.) {
         // Pipes end at the port centres, under the body: these carry them in from the body's
-        // sides.
+        // sides. A pipe landing on the header's side needs none.
         const double r = PortListLayout::portRadius();
         const std::vector<PortNodeRow>& inputs = _node->getInputRows();
         painter->save();
         for (std::size_t i = 0; i < inputs.size(); ++i) {
-            if (node && node->getInput((int)i)) {
+            if (node && node->getInput((int)i) && !inputs[i].onHeader) {
                 const double y = body.top() + rowsTop + rowHeight * (inputs[i].row + 0.5);
                 painter->setPen(QPen(toQColor(inputs[i].look.fill), kPipeStubWidth));
                 painter->drawLine(QPointF(body.left(), y), QPointF(body.left() + inset - r, y));
@@ -420,8 +420,8 @@ PortNodeBody::paint(QPainter* painter,
         }
         const std::vector<PortNodeRow>& outputs = _node->getOutputRows();
         for (std::size_t i = 0; i < outputs.size(); ++i) {
-            if (_node->isOutputConnected((int)i)) {
-                const double y = body.top() + rowsTop + rowHeight * (i + 0.5);
+            if (!outputs[i].onHeader && _node->isOutputConnected((int)i)) {
+                const double y = body.top() + rowsTop + rowHeight * (outputs[i].row + 0.5);
                 painter->setPen(QPen(toQColor(outputs[i].look.fill), kPipeStubWidth));
                 painter->drawLine(QPointF(body.right() - inset + r, y), QPointF(body.right(), y));
             }
@@ -442,6 +442,9 @@ PortNodeBody::paint(QPainter* painter,
     const double summaryWidth = _node->getSummaryWidth();
     const std::vector<PortNodeRow>& inputs = _node->getInputRows();
     for (std::size_t i = 0; i < inputs.size(); ++i) {
+        if (!inputs[i].drawn) {
+            continue;
+        }
         const double top = body.top() + rowsTop + rowHeight * inputs[i].row;
         const QRectF labelRect(labelLeft, top, summaryLeft - labelLeft, rowHeight);
         painter->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, inputs[i].label);
@@ -450,11 +453,18 @@ PortNodeBody::paint(QPainter* painter,
             painter->setPen(portTextColor());
         }
     }
+    for (const PortGroupRow& group : _node->getGroupRows()) {
+        const double top = body.top() + rowsTop + rowHeight * group.row;
+        painter->drawText(QRectF(labelLeft, top, body.right() - labelLeft, rowHeight), Qt::AlignLeft | Qt::AlignVCenter, PortNodeGui::groupRowText(group));
+    }
 
     const double labelRight = body.right() - inset - PortListLayout::portRadius() - textPadding();
     const std::vector<PortNodeRow>& outputs = _node->getOutputRows();
     for (std::size_t i = 0; i < outputs.size(); ++i) {
-        const double top = body.top() + rowsTop + rowHeight * i;
+        if (!outputs[i].drawn) {
+            continue;
+        }
+        const double top = body.top() + rowsTop + rowHeight * outputs[i].row;
         painter->drawText(QRectF(body.left(), top, labelRight - body.left(), rowHeight), Qt::AlignRight | Qt::AlignVCenter, outputs[i].label);
     }
 } // PortNodeBody::paint
@@ -566,15 +576,152 @@ PortItem::paint(QPainter* painter,
     painter->strokePath(path, pen);
 }
 
+/**
+ * @brief The marker of a port group's row: a triangle pointing down when the group is expanded
+ * and right when it is collapsed, ringed when pipes land on the collapsed row.
+ **/
+class PortGroupItem
+    : public QGraphicsItem {
+public:
+    PortGroupItem(QGraphicsItem* parent,
+                  const PortGroupRow& group)
+        : QGraphicsItem(parent)
+        , _collapsed(group.collapsed)
+        , _holdsConnection(group.holdsConnection)
+    {
+        setData(kPortItemDataSide, QString::fromUtf8(kPortNodeGroupSide));
+        setData(kPortItemDataName, QString::fromUtf8(group.page.c_str()));
+        setData(kPortItemDataGroupState, QString::fromUtf8(group.collapsed ? "collapsed" : "expanded"));
+        setToolTip(group.label);
+    }
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL
+    {
+        const double r = PortListLayout::portRadius() * 1.6 + 6.;
+
+        return QRectF(-r, -r, 2 * r, 2 * r);
+    }
+
+    virtual void paint(QPainter* painter,
+                       const QStyleOptionGraphicsItem* option,
+                       QWidget* widget) OVERRIDE FINAL;
+
+private:
+    bool _collapsed;
+    bool _holdsConnection;
+};
+
+void
+PortGroupItem::paint(QPainter* painter,
+                     const QStyleOptionGraphicsItem* /*option*/,
+                     QWidget* /*widget*/)
+{
+    const double r = PortListLayout::portRadius();
+    QPolygonF triangle;
+
+    if (_collapsed) {
+        triangle << QPointF(-r * 0.6, -r) << QPointF(r, 0.) << QPointF(-r * 0.6, r);
+    } else {
+        triangle << QPointF(-r, -r * 0.6) << QPointF(r, -r * 0.6) << QPointF(0., r);
+    }
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(portTextColor());
+    painter->drawPolygon(triangle);
+    if (_collapsed && _holdsConnection) {
+        QPen ring(portTextColor());
+        ring.setWidthF(1.5);
+        painter->setPen(ring);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawEllipse(QPointF(0., 0.), r * 1.6, r * 1.6);
+    }
+    painter->restore();
+}
+
+/**
+ * @brief The header's fold button: one bar per fold level left open, three for every port, two
+ * for the connected ones and one for the header only. A click moves the node to the next fold.
+ **/
+class PortFoldButton
+    : public QGraphicsItem {
+public:
+    explicit PortFoldButton(PortNodeGui* node)
+        : QGraphicsItem(node)
+        , _node(node)
+        , _rect()
+        , _bars(3)
+    {
+        setData(kPortItemDataSide, QString::fromUtf8(kPortNodeFoldSide));
+    }
+
+    void setState(const QRectF& rect,
+                  NetworkPortFold fold)
+    {
+        prepareGeometryChange();
+        _rect = rect;
+        _bars = (fold == NetworkPortFold::All) ? 3 : (fold == NetworkPortFold::Connected) ? 2
+                                                                                          : 1;
+        NodePtr node = _node->getNode();
+        setData(kPortItemDataName, PortNodeGui::portFoldName(fold));
+        setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
+        setToolTip(QString::fromUtf8("%1 (click: %2)").arg(PortNodeGui::portFoldLabel(fold), PortNodeGui::portFoldLabel(PortNodeGui::nextPortFold(fold))));
+        update();
+    }
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL
+    {
+        return _rect;
+    }
+
+    virtual void paint(QPainter* painter,
+                       const QStyleOptionGraphicsItem* option,
+                       QWidget* widget) OVERRIDE FINAL;
+
+private:
+    PortNodeGui* _node;
+    QRectF _rect;
+    int _bars;
+};
+
+void
+PortFoldButton::paint(QPainter* painter,
+                      const QStyleOptionGraphicsItem* /*option*/,
+                      QWidget* /*widget*/)
+{
+    NodeGraph* graph = _node->getDagGui();
+    if ((graph && (graph->isDoingNavigatorRender() || graph->isLowDetail())) || _rect.isEmpty()) {
+        return;
+    }
+    const double width = _rect.width() * 0.6;
+    const double gap = _rect.height() / 5.;
+    const double left = _rect.center().x() - width / 2.;
+    const double top = _rect.top() + gap * 1.5;
+    QPen pen(_node->getTitleTextColor());
+    pen.setWidthF(TO_DPIY(2));
+    pen.setCapStyle(Qt::RoundCap);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setPen(pen);
+    for (int i = 0; i < _bars; ++i) {
+        const double y = top + gap * i;
+        painter->drawLine(QPointF(left, y), QPointF(left + width, y));
+    }
+    painter->restore();
+}
+
 PortNodeGui::PortNodeGui(QGraphicsItem* parent)
     : NodeGui(parent)
     , _body(0)
     , _title(0)
     , _label(0)
     , _selection(0)
+    , _foldButton(0)
     , _portItems()
+    , _groupItems()
     , _inputs()
     , _outputs()
+    , _groups()
     , _targetColors()
     , _knobConnections()
     , _headerColor(Qt::gray)
@@ -582,6 +729,11 @@ PortNodeGui::PortNodeGui(QGraphicsItem* parent)
     , _outputLabelWidth(0.)
     , _hasSummaries(false)
     , _hasLabel(false)
+    , _hidesPorts(false)
+    , _revealing(false)
+    , _revealedInputs()
+    , _revealedOutputs(false)
+    , _refreshQueued(false)
 {
     setConnectorLayout(std::unique_ptr<ConnectorLayout>(new PortListLayout(this)));
 }
@@ -642,6 +794,9 @@ PortNodeGui::createGui()
     _selection = new PortNodeSelection(this);
     _selection->setZValue(getBaseDepth() - 1);
     _selection->setVisible(getIsSelected());
+    _foldButton = new PortFoldButton(this);
+    _foldButton->setZValue(getBaseDepth() + 1);
+    _foldButton->setVisible(false);
     // The header draws the name itself, elided to fit; the label item's multi-line HTML would
     // spill out of the header.
     if (NodeGraphTextItem* label = getNameItem()) {
@@ -664,6 +819,9 @@ PortNodeGui::createGui()
     if (node) {
         QObject::connect(node.get(), &Node::inputChanged, this, [this](int inputNb) {
             updateBody();
+            if (rowsFollowConnections()) {
+                queueRefresh();
+            }
             if (inputNb < 0) {
                 return;
             }
@@ -852,6 +1010,7 @@ PortNodeGui::refreshPorts()
                 row.look = portLookFor(*descriptor);
             }
             row.knob = network->getAttributeKnob(ports[i]);
+            row.page = attribute ? attribute->page : std::string();
             _inputs.push_back(row);
         }
         assignInputRows(*network, &_inputs);
@@ -875,7 +1034,9 @@ PortNodeGui::refreshPorts()
     for (std::size_t i = 0; i < _outputs.size(); ++i) {
         _outputs[i].row = (int)i;
     }
+    assignRows(network);
 
+    // The width follows every shown port, folded or not, so folding keeps the node's sides.
     const QFontMetricsF metrics(PortNodeGui::textFont());
     _inputLabelWidth = 0.;
     _outputLabelWidth = 0.;
@@ -885,6 +1046,9 @@ PortNodeGui::refreshPorts()
         if (row.knob && (valueSummaryColor(row.knob, 0) || !valueSummaryText(row.knob).isEmpty())) {
             _hasSummaries = true;
         }
+    }
+    for (const PortGroupRow& group : _groups) {
+        _inputLabelWidth = std::max(_inputLabelWidth, metrics.horizontalAdvance(groupRowText(group)));
     }
     for (const PortNodeRow& row : _outputs) {
         _outputLabelWidth = std::max(_outputLabelWidth, metrics.horizontalAdvance(row.label));
@@ -896,8 +1060,379 @@ PortNodeGui::refreshPorts()
     int w, h;
     computeSize(&w, &h);
     resize(w, h);
+    refreshFoldButton();
+    refreshTitle();
     _body->geometryChanged();
 } // PortNodeGui::refreshPorts
+
+void
+PortNodeGui::assignRows(NetworkNode* network)
+{
+    _groups.clear();
+    NodePtr node = getNode();
+    const NetworkPortFold fold = network ? network->getPortFold() : NetworkPortFold::All;
+    const auto connected = [&node](std::size_t inputNb) {
+        return node && node->getInput((int)inputNb);
+    };
+    // The inputs in the order they are drawn in, which assignInputRows() left in their rows.
+    std::vector<std::size_t> order(_inputs.size());
+    std::iota(order.begin(), order.end(), (std::size_t)0);
+    std::stable_sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b) {
+        return _inputs[a].row < _inputs[b].row;
+    });
+    for (PortNodeRow& row : _inputs) {
+        row.drawn = true;
+        row.onHeader = false;
+    }
+    for (PortNodeRow& row : _outputs) {
+        row.drawn = true;
+        row.onHeader = false;
+    }
+    const auto hideOnHeader = [](PortNodeRow* row) {
+        row->drawn = false;
+        row->onHeader = true;
+    };
+
+    if (_revealing) {
+        int next = 0;
+        for (std::size_t i : order) {
+            if (_revealedInputs.count((int)i)) {
+                _inputs[i].row = next++;
+            } else {
+                hideOnHeader(&_inputs[i]);
+            }
+        }
+        if (!_revealedOutputs && (fold == NetworkPortFold::Header)) {
+            for (PortNodeRow& row : _outputs) {
+                hideOnHeader(&row);
+            }
+        }
+
+        return;
+    }
+
+    if (fold == NetworkPortFold::Header) {
+        for (PortNodeRow& row : _inputs) {
+            hideOnHeader(&row);
+        }
+        for (PortNodeRow& row : _outputs) {
+            hideOnHeader(&row);
+        }
+    } else {
+        const auto shown = [fold, &connected](std::size_t inputNb) {
+            return (fold == NetworkPortFold::All) || connected(inputNb);
+        };
+        // Groups mirror the pages of the node's knobs, in their order; a node whose ports all
+        // sit on one page has none.
+        std::vector<std::string> pages;
+        std::set<std::string> portPages;
+        if (network) {
+            pages = network->layout().pages;
+            for (const NetworkAttribute& attribute : network->layout().attributes) {
+                if (!attribute.linkable) {
+                    continue;
+                }
+                portPages.insert(attribute.page);
+                if (std::find(pages.begin(), pages.end(), attribute.page) == pages.end()) {
+                    pages.push_back(attribute.page);
+                }
+            }
+        }
+        if (portPages.size() < 2) {
+            int next = 0;
+            for (std::size_t i : order) {
+                if (shown(i)) {
+                    _inputs[i].row = next++;
+                } else {
+                    hideOnHeader(&_inputs[i]);
+                }
+            }
+        } else {
+            std::set<std::size_t> placed;
+            int next = 0;
+            for (const std::string& page : pages) {
+                std::vector<std::size_t> members;
+                for (std::size_t i : order) {
+                    if ((_inputs[i].page == page) && shown(i)) {
+                        members.push_back(i);
+                    }
+                }
+                if (members.empty()) {
+                    continue;
+                }
+                PortGroupRow group;
+                group.page = page;
+                group.label = QString::fromUtf8(page.c_str());
+                group.row = next++;
+                group.collapsed = network->isGroupCollapsed(page);
+                group.portCount = (int)members.size();
+                for (std::size_t i : members) {
+                    placed.insert(i);
+                    if (group.collapsed) {
+                        _inputs[i].drawn = false;
+                        _inputs[i].row = group.row;
+                        group.holdsConnection = group.holdsConnection || connected(i);
+                    } else {
+                        _inputs[i].row = next++;
+                    }
+                }
+                _groups.push_back(group);
+            }
+            for (std::size_t i = 0; i < _inputs.size(); ++i) {
+                if (!placed.count(i)) {
+                    hideOnHeader(&_inputs[i]);
+                }
+            }
+        }
+    }
+
+    _hidesPorts = std::any_of(_inputs.begin(), _inputs.end(), [](const PortNodeRow& row) {
+                      return !row.drawn;
+                  })
+        || std::any_of(_outputs.begin(), _outputs.end(), [](const PortNodeRow& row) {
+                      return !row.drawn;
+                  });
+} // PortNodeGui::assignRows
+
+int
+PortNodeGui::rowCount() const
+{
+    int rows = 0;
+
+    for (const PortNodeRow& row : _inputs) {
+        if (row.drawn) {
+            rows = std::max(rows, row.row + 1);
+        }
+    }
+    for (const PortNodeRow& row : _outputs) {
+        if (row.drawn) {
+            rows = std::max(rows, row.row + 1);
+        }
+    }
+    for (const PortGroupRow& group : _groups) {
+        rows = std::max(rows, group.row + 1);
+    }
+
+    return rows;
+}
+
+bool
+PortNodeGui::rowsFollowConnections() const
+{
+    if (getPortFold() == NetworkPortFold::Connected) {
+        return true;
+    }
+
+    return std::any_of(_groups.begin(), _groups.end(), [](const PortGroupRow& group) {
+        return group.collapsed;
+    });
+}
+
+void
+PortNodeGui::queueRefresh()
+{
+    if (_refreshQueued) {
+        return;
+    }
+    _refreshQueued = true;
+    QMetaObject::invokeMethod(this, [this]() {
+        _refreshQueued = false;
+        refreshPresentation(); }, Qt::QueuedConnection);
+}
+
+void
+PortNodeGui::refreshPresentation()
+{
+    portLayout()->layoutInputs();
+    refreshDownstreamPipes();
+    updateBody();
+}
+
+NetworkPortFold
+PortNodeGui::getPortFold() const
+{
+    NetworkNode* network = portLayout()->getNetworkNode();
+
+    return network ? network->getPortFold() : NetworkPortFold::All;
+}
+
+NetworkPortFold
+PortNodeGui::nextPortFold(NetworkPortFold fold)
+{
+    switch (fold) {
+    case NetworkPortFold::All:
+        return NetworkPortFold::Connected;
+    case NetworkPortFold::Connected:
+        return NetworkPortFold::Header;
+    case NetworkPortFold::Header:
+        break;
+    }
+
+    return NetworkPortFold::All;
+}
+
+QString
+PortNodeGui::portFoldName(NetworkPortFold fold)
+{
+    switch (fold) {
+    case NetworkPortFold::All:
+        break;
+    case NetworkPortFold::Connected:
+        return QString::fromUtf8("connected");
+    case NetworkPortFold::Header:
+        return QString::fromUtf8("header");
+    }
+
+    return QString::fromUtf8("all");
+}
+
+QString
+PortNodeGui::portFoldLabel(NetworkPortFold fold)
+{
+    switch (fold) {
+    case NetworkPortFold::All:
+        break;
+    case NetworkPortFold::Connected:
+        return tr("Show Connected Ports");
+    case NetworkPortFold::Header:
+        return tr("Show Header Only");
+    }
+
+    return tr("Show All Ports");
+}
+
+QString
+PortNodeGui::groupRowText(const PortGroupRow& group)
+{
+    return group.collapsed ? QString::fromUtf8("%1 (%2)").arg(group.label).arg(group.portCount) : group.label;
+}
+
+QRectF
+PortNodeGui::groupRowClickRect(const PortGroupRow& group) const
+{
+    const QRectF body = bodyRect();
+    const double labelLeft = body.left() + portInset() + PortListLayout::portRadius() + textPadding();
+    const double textWidth = QFontMetricsF(textFont()).horizontalAdvance(groupRowText(group));
+    const double rowHeight = PortListLayout::rowHeight();
+
+    return QRectF(body.left(), body.top() + getRowsTop() + rowHeight * group.row, labelLeft + textWidth + textPadding() - body.left(), rowHeight);
+}
+
+bool
+PortNodeGui::handleClick(const QPointF& scenePos)
+{
+    NodePtr node = getNode();
+    if (!node || !portLayout()->getNetworkNode() || _revealing) {
+        return false;
+    }
+    const QPointF point = mapFromScene(scenePos);
+    if (_foldButton && _foldButton->isVisible() && _foldButton->boundingRect().contains(point)) {
+        setNetworkPortFold(node, nextPortFold(getPortFold()));
+
+        return true;
+    }
+    for (const PortGroupRow& group : _groups) {
+        if (groupRowClickRect(group).contains(point)) {
+            const std::string page = group.page;
+            const bool collapse = !group.collapsed;
+            setNetworkGroupCollapsed(node, page, collapse);
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+PortNodeGui::hidesPorts() const
+{
+    return _hidesPorts;
+}
+
+void
+PortNodeGui::revealPorts(const std::set<int>& inputs,
+                         bool outputs)
+{
+    if (_revealing && (inputs == _revealedInputs) && (outputs == _revealedOutputs)) {
+        return;
+    }
+    _revealing = true;
+    _revealedInputs = inputs;
+    _revealedOutputs = outputs;
+    refreshPresentation();
+}
+
+void
+PortNodeGui::endReveal()
+{
+    if (!_revealing) {
+        return;
+    }
+    _revealing = false;
+    _revealedInputs.clear();
+    _revealedOutputs = false;
+    refreshPresentation();
+}
+
+bool
+PortNodeGui::isInputDrawn(int inputNb) const
+{
+    return (inputNb >= 0) && (inputNb < (int)_inputs.size()) && _inputs[inputNb].drawn;
+}
+
+bool
+PortNodeGui::isOutputDrawn(int outputIndex) const
+{
+    return (outputIndex >= 0) && (outputIndex < (int)_outputs.size()) && _outputs[outputIndex].drawn;
+}
+
+bool
+PortNodeGui::isInputOnHeader(int inputNb) const
+{
+    return (inputNb >= 0) && (inputNb < (int)_inputs.size()) && _inputs[inputNb].onHeader;
+}
+
+bool
+PortNodeGui::isOutputOnHeader(int outputIndex) const
+{
+    return (outputIndex >= 0) && (outputIndex < (int)_outputs.size()) && _outputs[outputIndex].onHeader;
+}
+
+void
+PortNodeGui::refreshFoldButton()
+{
+    if (!_foldButton) {
+        return;
+    }
+    NetworkNode* network = portLayout()->getNetworkNode();
+    _foldButton->setVisible(network != 0);
+    if (!network) {
+        return;
+    }
+    const QRectF body = bodyRect();
+    const double side = PortListLayout::headerHeight() - stripeHeight();
+    _foldButton->setZValue(getBaseDepth() + 1);
+    _foldButton->setState(QRectF(body.right() - textPadding() / 2. - side, body.top() + stripeHeight(), side, side), network->getPortFold());
+}
+
+void
+PortNodeGui::rebuildGroupItems()
+{
+    for (PortGroupItem* item : _groupItems) {
+        delete item;
+    }
+    _groupItems.clear();
+
+    NodePtr node = getNode();
+    const QString nodeName = node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString();
+    for (const PortGroupRow& group : _groups) {
+        PortGroupItem* item = new PortGroupItem(this, group);
+        item->setZValue(getBaseDepth() + 0.8);
+        item->setData(kPortItemDataNode, nodeName);
+        _groupItems.push_back(item);
+    }
+}
 
 void
 PortNodeGui::rebuildPortItems()
@@ -920,9 +1455,11 @@ PortNodeGui::rebuildPortItems()
             item->setData(kPortItemDataName, QString::fromUtf8(row.name.c_str()));
             item->setData(kPortItemDataNode, nodeName);
             item->setToolTip(row.label);
+            item->setVisible(row.drawn);
             _portItems.push_back(item);
         }
     }
+    rebuildGroupItems();
     placePortItems();
 }
 
@@ -966,6 +1503,13 @@ PortNodeGui::placePortItems()
     for (std::size_t i = 0; (i < _outputs.size()) && (index < _portItems.size()); ++i, ++index) {
         _portItems[index]->setPos(layout->outputPortPosition((int)i));
     }
+    const QRectF body = bodyRect();
+    for (std::size_t i = 0; (i < _groups.size()) && (i < _groupItems.size()); ++i) {
+        _groupItems[i]->setPos(body.left() + portInset(), body.top() + getRowsTop() + PortListLayout::rowHeight() * (_groups[i].row + 0.5));
+    }
+    if (_foldButton && _foldButton->isVisible()) {
+        refreshFoldButton();
+    }
 }
 
 void
@@ -995,6 +1539,15 @@ PortNodeGui::connectPortKnobs()
         _knobConnections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, this, [this](ViewSpec, int, int) {
             refreshEdges();
         }));
+    }
+    for (const char* name : { kNetworkNodeParamPortFold, kNetworkNodeParamCollapsedGroups }) {
+        KnobIPtr knob = node ? node->getKnobByName(name) : KnobIPtr();
+        KnobSignalSlotHandlerPtr presentation = knob ? knob->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
+        if (presentation) {
+            _knobConnections.push_back(QObject::connect(presentation.get(), &KnobSignalSlotHandler::valueChanged, this, [this](ViewSpec, int, int) {
+                queueRefresh();
+            }));
+        }
     }
 }
 
@@ -1067,14 +1620,15 @@ PortNodeGui::computeSize(int* w,
     double width = left + right + columnGap();
 
     // A long name widens the node up to the widest a node gets, then is elided.
-    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding();
+    const double button = portLayout()->getNetworkNode() ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
+    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding() + button;
     width = std::max(width, std::min(titleWidth, (double)TO_DPIX(NODE_MAX_WIDTH)));
     width = std::max(width, (double)TO_DPIX(NODE_WIDTH) * 1.5);
 
     // The label wraps to the width the ports and title give the node, and only makes it taller.
     const double labelHeight = layoutLabel(width);
 
-    const std::size_t rows = std::max(_inputs.size(), _outputs.size());
+    const std::size_t rows = (std::size_t)rowCount();
     const double height = getHeaderHeight() + labelHeight + PortListLayout::rowHeight() * rows + (rows ? TO_DPIY(4) : 0);
 
     *w = (int)std::ceil(width);
@@ -1141,7 +1695,9 @@ PortNodeGui::refreshTitle()
         return;
     }
     const QRectF body = bodyRect();
-    const QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), body.width() - 2 * textPadding(), getHeaderHeight() - stripeHeight());
+    // The fold button takes the header's right end.
+    const double button = (_foldButton && _foldButton->isVisible()) ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
+    const QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), std::max(0., body.width() - 2 * textPadding() - button), getHeaderHeight() - stripeHeight());
     NodePtr node = getNode();
     const MissingPluginNode* placeholder = node ? dynamic_cast<const MissingPluginNode*>(node->getEffectInstance().get()) : 0;
     _title->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());

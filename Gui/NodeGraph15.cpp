@@ -621,6 +621,94 @@ NodeGraph::isPortGraph() const
     return dynamic_cast<NetworkBuilder*>(getGroup().get()) != NULL;
 }
 
+PortNodeGui*
+NodeGraph::portNodeAt(const QPointF& scenePos,
+                      double margin) const
+{
+    PortNodeGui* found = NULL;
+
+    for (const NodeGuiPtr& gui : getAllActiveNodes()) {
+        PortNodeGui* ports = dynamic_cast<PortNodeGui*>(gui.get());
+        if (!ports || !ports->isVisible()) {
+            continue;
+        }
+        const QRectF body = ports->mapToScene(ports->bodyRect()).boundingRect().adjusted(-margin, -margin, margin, margin);
+        if (body.contains(scenePos) && (!found || (ports->zValue() >= found->zValue()))) {
+            found = ports;
+        }
+    }
+
+    return found;
+}
+
+void
+NodeGraph::updatePortReveal()
+{
+    const NodeGraphPrivate::PortPipe* pipe = _imp->_portPipe ? &*_imp->_portPipe : NULL;
+    NodeGuiPtr anchor = pipe ? pipe->anchorNode.lock() : NodeGuiPtr();
+    NetworkNode* anchorNetwork = networkOf(anchor);
+    if (!anchorNetwork) {
+        endPortReveal();
+
+        return;
+    }
+    // The margin lets the pipe reach a revealed port that ends up past the folded node's edge.
+    PortNodeGui* target = portNodeAt(mapToScene(_imp->_lastMousePos), PortListLayout::rowHeight());
+    if (target == anchor.get()) {
+        target = NULL;
+    }
+    NodeGuiPtr previous = _imp->_revealedPortNode.lock();
+    if (previous && (previous.get() != target)) {
+        endPortReveal();
+    }
+    if (!target || (!target->hidesPorts() && !target->isRevealing())) {
+        return;
+    }
+    NodeGuiPtr targetPtr = target->shared_from_this();
+    NetworkNode* network = networkOf(targetPtr);
+    if (!network) {
+        return;
+    }
+    std::set<int> inputs;
+    bool outputs = false;
+    if (pipe->anchorIsOutput) {
+        const int inputCount = targetPtr->getNode()->getNInputs();
+        for (int i = 0; i < inputCount; ++i) {
+            if (network->canConnectPort(i, anchor->getNode(), pipe->anchorOutput)) {
+                inputs.insert(i);
+            }
+        }
+    } else {
+        for (const OutputPortDescriptor& output : network->getOutputPorts()) {
+            if (anchorNetwork->canConnectPort(pipe->anchorInput, targetPtr->getNode(), output.name)) {
+                outputs = true;
+                break;
+            }
+        }
+    }
+    if (inputs.empty() && !outputs) {
+        return;
+    }
+    const bool changed = !target->isRevealing() || (previous.get() != target);
+    target->revealPorts(inputs, outputs);
+    _imp->_revealedPortNode = targetPtr;
+    if (changed) {
+        // Revealing rebuilds the node's port items, which drops their highlights.
+        setPortPipeHighlights(true);
+    }
+} // NodeGraph::updatePortReveal
+
+void
+NodeGraph::endPortReveal()
+{
+    NodeGuiPtr revealed = _imp->_revealedPortNode.lock();
+    _imp->_revealedPortNode.reset();
+    PortNodeGui* ports = dynamic_cast<PortNodeGui*>(revealed.get());
+    if (ports && ports->isRevealing()) {
+        ports->endReveal();
+    }
+}
+
 bool
 NodeGraph::beginPortPipe(QMouseEvent* e)
 {
@@ -733,6 +821,11 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         }
     }
     const NodeGraphPrivate::PortPipe pipe = *_imp->_portPipe;
+    // The target is found before cancelling, which folds a revealed node back.
+    NodeGuiPtr target;
+    int targetInput = -1;
+    std::string targetOutput;
+    const bool onPort = portNearbyMouse(viewportPos, &target, &targetInput, &targetOutput);
     cancelPortPipe();
 
     NodeGuiPtr anchor = pipe.anchorNode.lock();
@@ -740,10 +833,7 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
     if (!anchor) {
         return;
     }
-    NodeGuiPtr target;
-    int targetInput = -1;
-    std::string targetOutput;
-    if (!portNearbyMouse(viewportPos, &target, &targetInput, &targetOutput)) {
+    if (!onPort) {
         if (lifted && lifted->getNode()->getInput(pipe.liftedInput)) {
             pushUndoCommand(new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput)),
                             NodesGuiList { lifted });
@@ -813,6 +903,7 @@ NodeGraph::cancelPortPipe()
     NodeGuiPtr lifted = _imp->_portPipe->liftedNode.lock();
     setPortPipeHighlights(false);
     _imp->_portPipe.reset();
+    endPortReveal();
     if (_imp->_portPipePreview) {
         _imp->_portPipePreview->hide();
     }
@@ -853,6 +944,10 @@ NodeGraph::updatePortPipePreview()
             color = rows[index].look.fill;
         }
         anchorPos = inputPortScenePos(anchor, index);
+    }
+    updatePortReveal();
+    if (!_imp->_portPipe) {
+        return;
     }
     if (!_imp->_portPipePreview) {
         _imp->_portPipePreview = new QGraphicsPathItem(_imp->_nodeRoot);

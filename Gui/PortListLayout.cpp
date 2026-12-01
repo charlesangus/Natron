@@ -148,6 +148,9 @@ PortListLayout::inputPortPosition(int inputNb) const
 {
     const QRectF body = _node->bodyRect();
     const PortNodeGui* portNode = dynamic_cast<const PortNodeGui*>(_node);
+    if (portNode && portNode->isInputOnHeader(inputNb)) {
+        return QPointF(body.left(), body.top() + headerHeight() / 2.);
+    }
     const int row = portNode ? portNode->getInputRow(inputNb) : std::max(0, inputNb);
 
     return QPointF(body.left() + PortNodeGui::portInset(), body.top() + rowsTop() + rowHeight() * (row + 0.5));
@@ -157,8 +160,14 @@ QPointF
 PortListLayout::outputPortPosition(int outputIndex) const
 {
     const QRectF body = _node->bodyRect();
+    const PortNodeGui* portNode = dynamic_cast<const PortNodeGui*>(_node);
+    if (portNode && portNode->isOutputOnHeader(outputIndex)) {
+        return QPointF(body.right(), body.top() + headerHeight() / 2.);
+    }
+    const std::vector<PortNodeRow>* outputs = portNode ? &portNode->getOutputRows() : nullptr;
+    const int row = (outputs && (outputIndex >= 0) && (outputIndex < (int)outputs->size())) ? (*outputs)[outputIndex].row : std::max(0, outputIndex);
 
-    return QPointF(body.right() - PortNodeGui::portInset(), body.top() + rowsTop() + rowHeight() * (std::max(0, outputIndex) + 0.5));
+    return QPointF(body.right() - PortNodeGui::portInset(), body.top() + rowsTop() + rowHeight() * (row + 0.5));
 }
 
 int
@@ -260,8 +269,13 @@ PortListLayout::hitTest(const QPointF& scenePos,
                         double unconnectedInputGrabRadius) const
 {
     ConnectorHit hit;
+    const PortNodeGui* portNode = dynamic_cast<const PortNodeGui*>(_node);
     const std::vector<Edge*>& inputEdges = _node->getInputsArrows();
     for (std::size_t i = 0; i < inputEdges.size(); ++i) {
+        // A port folded away has no port to grab; its pipe is picked up along its length.
+        if (portNode && !portNode->isInputDrawn((int)i)) {
+            continue;
+        }
         const bool connected = inputEdges[i] && inputEdges[i]->hasSource();
         const double radius = std::max(connected ? grabRadius : unconnectedInputGrabRadius, portRadius());
         const double d2 = sceneDist2(_node->mapToScene(inputPortPosition((int)i)), scenePos);
@@ -278,13 +292,17 @@ PortListLayout::hitTest(const QPointF& scenePos,
         for (const OutputPortDescriptor& output : network->getOutputPorts()) {
             outputNames.push_back(output.name);
         }
-    } else if (const PortNodeGui* portNode = dynamic_cast<const PortNodeGui*>(_node)) {
+    } else if (portNode) {
         for (const PortNodeRow& output : portNode->getOutputRows()) {
             outputNames.push_back(output.name);
         }
     }
     const double outputRadius = std::max(grabRadius, portRadius());
     for (std::size_t i = 0; i < outputNames.size(); ++i) {
+        // An output on the header's side can still start a pipe from there.
+        if (portNode && !portNode->isOutputDrawn((int)i) && !portNode->isOutputOnHeader((int)i)) {
+            continue;
+        }
         const double d2 = sceneDist2(_node->mapToScene(outputPortPosition((int)i)), scenePos);
         if ((d2 > outputRadius * outputRadius) || ((hit.kind != eConnectorKindNone) && (d2 >= hit.dist2))) {
             continue;

@@ -568,6 +568,17 @@ private:
      **/
     bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName);
 
+    // The topmost port node whose body holds scenePos, grown by margin on every side; null for none.
+    PortNodeGui* portNodeAt(const QPointF& scenePos, double margin = 0.) const;
+
+    /**
+     * @brief While a pipe is dragged, has the folded port node under the cursor list the ports
+     * that can take the pipe, and the node it last revealed, if another, restore its look.
+     **/
+    void updatePortReveal();
+
+    void endPortReveal();
+
     bool beginPortPipe(QMouseEvent* e);
 
     void releasePortPipe(QMouseEvent* e, bool dragged);

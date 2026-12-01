@@ -304,7 +304,7 @@ DeepDepthBlur::renderDeep(const DeepRenderActionArgs& args)
                 continue;
             }
             for (std::size_t i = 0; i < weights.size(); ++i) {
-                if (volumeAlphaOverFraction(a, weights[i]) >= kNegligibleAlpha) {
+                if (Natron::DeepPixelOps::volumeAlphaOverFraction(a, weights[i]) >= kNegligibleAlpha) {
                     ++out;
                 }
             }
@@ -336,7 +336,7 @@ DeepDepthBlur::renderDeep(const DeepRenderActionArgs& args)
             }
             const double baseZ = (double)front - halfSpread + halfStep;
             for (std::size_t i = 0; i < weights.size(); ++i) {
-                const float subAlpha = volumeAlphaOverFraction(a, weights[i]);
+                const float subAlpha = Natron::DeepPixelOps::volumeAlphaOverFraction(a, weights[i]);
                 if (subAlpha < kNegligibleAlpha) {
                     continue;
                 }

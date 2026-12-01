@@ -916,12 +916,36 @@ public:
     bool isSelectionTransformDrag() const;
 
     /**
+     * @brief How a drag snaps: mode is a SceneGizmo::SnapModeEnum, the steps are as in
+     * SceneGizmo::SnapSettings. Grid snapping uses getDragGridSpacing().
+     **/
+    struct TransformSnap {
+        // A constructor rather than member initializers, so TransformSnap() can be a default
+        // argument inside this class.
+        TransformSnap()
+            : mode(0)
+            , translateStep(0.)
+            , rotateStep(0.)
+            , scaleStep(0.)
+        {
+        }
+
+        int mode;
+        double translateStep;
+        double rotateStep;
+        double scaleStep;
+    };
+
+    // The spacing of the grid as drawn when the drag under way began, in scene units; 0 with none.
+    double getDragGridSpacing() const;
+
+    /**
      * @brief The change a drag to the pixel (x, y) makes since beginTransformDrag(), as
      * SceneGizmo::computeDragChange() measures it: the amount added to the translate or rotate
      * value of the handle's axis, the factor its scale value is multiplied by, or a plane's two
-     * amounts. False if the drag says nothing, as for a ring seen edge-on.
+     * amounts, rounded as snap says. False if the drag says nothing, as for a ring seen edge-on.
      **/
-    bool getTransformDragChange(double x, double y, int width, int height, SceneTransform::Change* change, bool* busy = nullptr) const;
+    bool getTransformDragChange(double x, double y, int width, int height, SceneTransform::Change* change, bool* busy = nullptr, const TransformSnap& snap = TransformSnap()) const;
 
     /**
      * @brief Draws the prims the drag under way moves as a change of change would leave them,
@@ -1491,6 +1515,18 @@ public:
     const QList<QAction*>& getPurposeActions() const;
     const QList<QAction*>& getLightingActions() const;
     QAction* getShowGridAction() const;
+    // Snapping, then its Grid and Increments modes, named snap, snapGrid and snapIncrements.
+    const QList<QAction*>& getSnapActions() const;
+
+    /**
+     * @brief Snapping, and its mode, as the Viewer 3D Snap preferences, shared by every scene
+     * viewer. A drag snaps to increments while Ctrl is down, and the other way from the preference
+     * while the snap hold key is down; isSnapping() says how a drag without Ctrl would snap now.
+     **/
+    void setSnap(bool snap);
+    void setSnapMode(int mode);
+    bool isSnapping() const;
+    void setSnapHeld(bool held);
 
     // Gives the shared actions the keys bound to them now, for a menu about to show them.
     void refreshActionShortcuts();
@@ -1849,6 +1885,9 @@ private:
      * natronSceneTransformPivot.
      **/
     void publishTransformState();
+
+    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode.
+    void publishSnapState();
 
     // Forgets the mouse gesture under way.
     void clearGesture();

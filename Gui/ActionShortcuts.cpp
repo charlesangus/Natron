@@ -555,6 +555,9 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DTogglePersistent, kShortcutDescActionViewer3DTogglePersistent, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DToggleDetach, kShortcutDescActionViewer3DToggleDetach, Qt::NoModifier, Qt::Key_Apostrophe, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DKeyTransform, kShortcutDescActionViewer3DKeyTransform, Qt::NoModifier, Qt::Key_K, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DToggleSnap, kShortcutDescActionViewer3DToggleSnap, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        // Shares V with Perspective View: held through a handle drag it snaps, tapped it changes the view.
+        { kShortcutIDActionViewer3DSnapHold, kShortcutDescActionViewer3DSnapHold, Qt::NoModifier, Qt::Key_V, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DSetSelectionOnNode, kShortcutDescActionViewer3DSetSelectionOnNode, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_E, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DCreateFromSelection, kShortcutDescActionViewer3DCreateFromSelection, Qt::NoModifier, Qt::Key_Tab, Qt::NoModifier, Qt::Key(0) },
         // Draw states of the picked box or the selection: down opens rows up, up boxes their parents.

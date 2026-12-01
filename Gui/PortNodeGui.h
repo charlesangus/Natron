@@ -209,6 +209,12 @@ public:
     // Where a group's row reacts to clicks, in node coordinates.
     QRectF groupRowClickRect(const PortGroupRow& group) const;
 
+    /**
+     * @brief The input whose port is drawn on the left side of the node at scenePos, -1 when
+     * none is, or while the node reveals ports.
+     **/
+    int inputAt(const QPointF& scenePos) const;
+
     // The node's fold; All for a node that is not a network node.
     NetworkPortFold getPortFold() const;
 

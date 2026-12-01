@@ -1344,6 +1344,30 @@ PortNodeGui::handleClick(const QPointF& scenePos)
     return false;
 }
 
+int
+PortNodeGui::inputAt(const QPointF& scenePos) const
+{
+    if (_revealing) {
+        return -1;
+    }
+    const QRectF body = bodyRect();
+    const QPointF point = mapFromScene(scenePos);
+    const double rowHeight = PortListLayout::rowHeight();
+    const double y = point.y() - body.top() - getRowsTop();
+
+    if ((point.x() > body.center().x()) || (y < 0.)) {
+        return -1;
+    }
+    const int row = (int)(y / rowHeight);
+    for (std::size_t i = 0; i < _inputs.size(); ++i) {
+        if (_inputs[i].drawn && (_inputs[i].row == row)) {
+            return (int)i;
+        }
+    }
+
+    return -1;
+}
+
 bool
 PortNodeGui::hidesPorts() const
 {

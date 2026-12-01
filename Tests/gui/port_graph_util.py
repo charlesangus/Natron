@@ -93,7 +93,7 @@ def trigger_edit(prefix):
 
 def context_menu_choose(graph, pos, menu_name, action_name):
     """Right-clicks the graph at pos and triggers the action named action_name in the submenu
-    named menu_name. A generator for gt.run(); returns whether the action was there."""
+    named menu_name, or in the menu itself when menu_name is None. A generator for gt.run(); returns whether the action was there."""
     state = {}
 
     def open_menu():
@@ -107,6 +107,11 @@ def context_menu_choose(graph, pos, menu_name, action_name):
     popup = QApplication.activePopupWidget()
     found = False
     for owner in popup.actions():
+        if menu_name is None:
+            if owner.objectName() == action_name:
+                owner.trigger()
+                found = True
+            continue
         if owner.objectName() != menu_name:
             continue
         submenu = gt.menu_of(owner)

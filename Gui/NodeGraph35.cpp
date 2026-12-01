@@ -42,6 +42,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QAction>
 #include <QFileSystemModel>
 #include <QMenu>
+#include <QStatusBar>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -67,6 +68,10 @@ CLANG_DIAG_ON(uninitialized)
 #include "Global/QtCompat.h"
 
 NATRON_NAMESPACE_ENTER
+
+// How long the status bar keeps the message of a refused hide.
+static const int kHidePortRefusedTimeoutMs = 5000;
+
 const NodesGuiList &
 NodeGraph::getAllActiveNodes() const
 {
@@ -515,6 +520,57 @@ NodeGraph::showMenu(const QPoint & pos)
                 }
             });
             foldMenu->addAction(action);
+        }
+
+        NetworkNode* network = dynamic_cast<NetworkNode*>(portNodePtr->getNode()->getEffectInstance().get());
+        const NodeGuiWPtr target = portNodePtr;
+        const int inputNb = portNode->inputAt(mapToScene(mapFromGlobal(pos)));
+        const std::vector<std::string> shownPorts = network->getPorts();
+        if ((inputNb >= 0) && (inputNb < (int)shownPorts.size()) && !shownPorts[inputNb].empty()) {
+            const std::string attribute = shownPorts[inputNb];
+            const NetworkAttribute* found = network->findAttribute(attribute);
+            if (found && NetworkNode::canHidePort(*found)) {
+                QAction* hide = new QAction(tr("Hide Port %1").arg(QString::fromUtf8(found->label.c_str())), _imp->_menu);
+                hide->setObjectName(QString::fromUtf8("hidePort"));
+                _imp->_menu->addAction(hide);
+                QObject::connect(hide, &QAction::triggered, this, [this, target, attribute, inputNb]() {
+                    NodeGuiPtr gui = target.lock();
+                    NodePtr node = gui ? gui->getNode() : NodePtr();
+                    if (!node) {
+                        return;
+                    }
+                    if (node->getInput(inputNb)) {
+                        getGui()->statusBar()->showMessage(tr("Cannot hide %1: it is connected. Disconnect it first.").arg(QString::fromUtf8(attribute.c_str())),
+                                                           kHidePortRefusedTimeoutMs);
+
+                        return;
+                    }
+                    hideNetworkPort(node, attribute);
+                });
+            }
+        }
+        std::vector<const NetworkAttribute*> hidden;
+        for (const NetworkAttribute& attribute : network->layout().attributes) {
+            if (NetworkNode::canShowPort(attribute) && (std::find(shownPorts.begin(), shownPorts.end(), attribute.name) == shownPorts.end())) {
+                hidden.push_back(&attribute);
+            }
+        }
+        if (!hidden.empty()) {
+            Menu* revealMenu = new Menu(tr("Show Port"), _imp->_menu);
+            revealMenu->menuAction()->setObjectName(QString::fromUtf8("showPort"));
+            _imp->_menu->addAction(revealMenu->menuAction());
+            for (const NetworkAttribute* attribute : hidden) {
+                QAction* action = new QAction(QString::fromUtf8(attribute->label.c_str()), revealMenu);
+                action->setObjectName(QString::fromUtf8("showPort_") + QString::fromUtf8(attribute->name.c_str()));
+                const std::string name = attribute->name;
+                QObject::connect(action, &QAction::triggered, this, [target, name]() {
+                    NodeGuiPtr gui = target.lock();
+                    if (gui && gui->getNode()) {
+                        showNetworkPort(gui->getNode(), name);
+                    }
+                });
+                revealMenu->addAction(action);
+            }
         }
     }
 

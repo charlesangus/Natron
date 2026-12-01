@@ -638,6 +638,8 @@ struct SessionClient::Implementation {
             return;
         }
         if (!joining) {
+            Q_EMIT publicInterface->projectReloaded();
+
             return;
         }
         userId = welcome.userId;

@@ -144,6 +144,11 @@ Q_SIGNALS:
     void joined();
 
     /**
+     * @brief The host's whole project was loaded again after the join, replacing this one.
+     **/
+    void projectReloaded();
+
+    /**
      * @brief The session ended for this app: it left, the host closed it, or the connection was
      * lost. reason is for the user.
      **/

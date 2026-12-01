@@ -361,12 +361,23 @@ try:
         yield from reset_edits()
 
         section("By Connectivity")
+        view().setProperty("natronGeoPublishBounds", True)
         require(merge.connectInput(0, cube) and merge.connectInput(1, shift), "connect Cube and Shift into Merge")
         edit.disconnectInput(0)
         require(edit.connectInput(0, merge), "connect Edit to Merge")
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
-        require(ok, "the 3D view shows the two cubes")
+
+        def both_cubes_shown():
+            bounds = prop("natronGeoBounds")
+            return scene_drawn() and bool(bounds) and len(bounds) == 6 and float(bounds[3]) > 2.0
+
+        # The view still reads as synced on the lone cube until the new graph's scene is requested,
+        # and A pressed then frames that cube, leaving the shifted one's far face off screen.
+        view().update()
+        ok = yield ("until", both_cubes_shown, POLL_TIMEOUT_S)
+        require(ok, "the 3D view shows the two cubes (%r)" % (prop("natronGeoBounds"),))
         key(Qt.Key_A)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the view frames the two cubes")
         yield settle()
         space.setValue(SPACE_BY_CONNECTIVITY)
         ok = yield marquee_all(2 * CUBE_POINTS)

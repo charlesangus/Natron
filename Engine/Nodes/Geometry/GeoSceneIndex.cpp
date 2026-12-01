@@ -26,6 +26,7 @@
 #include "GeoSceneIndex.h"
 
 #include <algorithm>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -39,6 +40,8 @@
 #undef emit
 #endif
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/quatd.h>
+#include <pxr/base/gf/quath.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/diagnostic.h>
@@ -113,7 +116,6 @@ servedKind(GeoUsdPrimKindEnum kind)
     return kind == eGeoUsdPrimMesh || kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimPoints || kind == eGeoUsdPrimInstancer || kind == eGeoUsdPrimNativeInstances;
 }
 
-// The Hydra instance primvar a point instancer attribute feeds, named as UsdImaging names it.
 bool
 instancePrimvarOf(const TfToken& property,
                   TfToken* primvar)
@@ -412,7 +414,6 @@ nativeInstancing(const GeoUsdConvert& convert,
     return true;
 }
 
-// Each native instance's local transform, which Hydra composes with the instancer's world transform.
 VtMatrix4dArray
 instanceTransforms(const GeoUsdConvert& convert,
                    const GeoUsdValueMap* values,
@@ -672,6 +673,9 @@ struct GeoSceneIndex::Snapshot {
     HdContainerDataSourceHandle buildInstancePrimvars(const Prim& prim, const GeoUsdValueMap* values) const;
     HdContainerDataSourceHandle buildInstancerTopology(const Prim& prim, const VtIntArray& protoIndices) const;
     HdContainerDataSourceHandle buildStandIn(const Prim& prim) const;
+    void gatherNested(const SdfPath& instancerPath,
+                      const GfMatrix4d& toRoot,
+                      const std::function<void(const SdfPath&, const SdfPath&, const GfMatrix4d&)>& gather) const;
     void splitByViewportLod(const SdfPath& instancerPath);
 };
 
@@ -885,43 +889,99 @@ GeoSceneIndex::Snapshot::splitByViewportLod(const SdfPath& instancerPath)
     }
 }
 
+void
+GeoSceneIndex::Snapshot::gatherNested(const SdfPath& instancerPath,
+                                      const GfMatrix4d& toRoot,
+                                      const std::function<void(const SdfPath&, const SdfPath&, const GfMatrix4d&)>& gather) const
+{
+    const GeoUsdConvert& c = *convert;
+    const Prim& instancer = *find(instancerPath);
+    VtIntArray protoIndices;
+    VtMatrix4dArray transforms;
+    if (instancer.native) {
+        protoIndices = instancer.protoIndices;
+        transforms = instanceTransforms(c, nullptr, instancer.instances);
+    } else {
+        VtVec3fArray positions, scales;
+        VtQuathArray orientations;
+        attributeAs(c, nullptr, instancer.source.AppendProperty(UsdGeomTokens->protoIndices), &protoIndices);
+        attributeAs(c, nullptr, instancer.source.AppendProperty(UsdGeomTokens->positions), &positions);
+        attributeAs(c, nullptr, instancer.source.AppendProperty(UsdGeomTokens->orientations), &orientations);
+        attributeAs(c, nullptr, instancer.source.AppendProperty(UsdGeomTokens->scales), &scales);
+        transforms = VtMatrix4dArray(protoIndices.size(), GfMatrix4d(1.0));
+        // UsdGeomPointInstancer's order: scale, then orient, then translate.
+        for (std::size_t i = 0; i < transforms.size(); ++i) {
+            GfMatrix4d& m = transforms[i];
+            if (i < scales.size()) {
+                m.SetScale(GfVec3d(scales[i]));
+            }
+            if (i < orientations.size()) {
+                m = m * GfMatrix4d(1.0).SetRotate(GfQuatd(orientations[i]));
+            }
+            if (i < positions.size()) {
+                m.SetTranslateOnly(GfVec3d(positions[i]));
+            }
+        }
+    }
+    const GfMatrix4d instancerToRoot = instancer.world * toRoot;
+    for (std::size_t i = 0; i < protoIndices.size() && i < transforms.size(); ++i) {
+        const int k = protoIndices[i];
+        const bool hidden = i < instancer.lodSlots.size() && instancer.lodSlots[i] < 0;
+        if (hidden || k < 0 || std::size_t(k) >= instancer.prototypes.size()) {
+            continue;
+        }
+        gather(instancer.prototypes[std::size_t(k)], instancerPath, transforms[i] * instancerToRoot);
+    }
+}
+
 HdContainerDataSourceHandle
 GeoSceneIndex::Snapshot::buildStandIn(const Prim& prim) const
 {
     const GeoUsdConvert& c = *convert;
-    // The prototype's gprims drawn by this instancer, in the prototype root's space, which is where
-    // Hydra puts a prototype's prims before the instance transform. Gprims of instancers nested in
-    // the prototype are left out: they are drawn per nested instance.
+    // The prototype's gprims in the prototype root's space, which is where Hydra puts a prototype's
+    // prims before the instance transform. An instance drawn by a stand-in no longer draws the full
+    // prototype, so instancers nested in it are flattened into the stand-in too.
     VtVec3fArray points;
     GfVec3f lo(0.f), hi(0.f);
     bool any = false;
-    for (auto it = prims.lower_bound(prim.lodPrototype); it != prims.end() && it->first.HasPrefix(prim.lodPrototype); ++it) {
-        const Prim& p = *it->second;
-        const bool gprim = p.type == HdPrimTypeTokens->mesh || p.type == HdPrimTypeTokens->basisCurves || p.type == HdPrimTypeTokens->points;
-        if (!gprim || !p.visible || p.instancer != prim.instancer) {
-            continue;
-        }
-        VtVec3fArray own;
-        if (!attributeAs(c, nullptr, p.source.AppendProperty(UsdGeomTokens->points), &own)) {
-            continue;
-        }
-        const bool identity = p.world == GfMatrix4d(1.0);
-        for (const GfVec3f& q : own) {
-            const GfVec3f v = identity ? q : GfVec3f(p.world.Transform(GfVec3d(q)));
-            if (any) {
-                for (int k = 0; k < 3; ++k) {
-                    lo[k] = std::min(lo[k], v[k]);
-                    hi[k] = std::max(hi[k], v[k]);
-                }
-            } else {
-                lo = hi = v;
-                any = true;
+    auto addPoint = [&](const GfVec3f& v) {
+        if (any) {
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], v[k]);
+                hi[k] = std::max(hi[k], v[k]);
             }
-            if (prim.lod == eViewportLodPoints) {
-                points.push_back(v);
+        } else {
+            lo = hi = v;
+            any = true;
+        }
+        if (prim.lod == eViewportLodPoints) {
+            points.push_back(v);
+        }
+    };
+    std::function<void(const SdfPath&, const SdfPath&, const GfMatrix4d&)> gather;
+    gather = [&](const SdfPath& root, const SdfPath& instancer, const GfMatrix4d& toRoot) {
+        for (auto it = prims.lower_bound(root); it != prims.end() && it->first.HasPrefix(root); ++it) {
+            const Prim& p = *it->second;
+            if (!p.visible || p.instancer != instancer || p.lod != eViewportLodFull) {
+                continue;
+            }
+            if (p.type == HdPrimTypeTokens->instancer) {
+                gatherNested(it->first, toRoot, gather);
+                continue;
+            }
+            const bool gprim = p.type == HdPrimTypeTokens->mesh || p.type == HdPrimTypeTokens->basisCurves || p.type == HdPrimTypeTokens->points;
+            VtVec3fArray own;
+            if (!gprim || !attributeAs(c, nullptr, p.source.AppendProperty(UsdGeomTokens->points), &own)) {
+                continue;
+            }
+            const GfMatrix4d m = p.world * toRoot;
+            const bool identity = m == GfMatrix4d(1.0);
+            for (const GfVec3f& q : own) {
+                addPoint(identity ? q : GfVec3f(m.Transform(GfVec3d(q))));
             }
         }
-    }
+    };
+    gather(prim.lodPrototype, prim.instancer, GfMatrix4d(1.0));
 
     TfTokenVector names;
     std::vector<HdDataSourceBaseHandle> sources;

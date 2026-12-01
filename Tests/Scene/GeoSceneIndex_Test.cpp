@@ -290,8 +290,6 @@ describe(const HdDataSourceLocatorSet& set)
     return s;
 }
 
-// Copies of a quad and a polyline at (2i + shift, 0, 0), as copy-to-points packs them: the quad,
-// the polyline, then @p lastPrototype (0 for the quad, 1 for the polyline).
 GeoDetailConstPtr
 makeCopies(double shift,
            int lastPrototype = 0)
@@ -327,7 +325,6 @@ curveRoot()
     return SdfPath("/geo/instancer_0/Prototypes/proto_1");
 }
 
-// Three copies of one quad at x = 0, 2 and 4 + @p lastShift.
 GeoDetailConstPtr
 makeQuadCopies(double lastShift)
 {
@@ -369,19 +366,17 @@ instanceXs(const HdSceneIndexPrim& instancer)
     return xs;
 }
 
-// Copies of one unit quad at x = 0, 2, 4, ..., the i-th packed primitive's viewportlod set to
-// lods[i] (left unset when empty).
 GeoDetailConstPtr
-makeLodCopies(const std::vector<std::string>& lods)
+makeLodCopies(const std::vector<std::string>& lods,
+              const GeoDetailConstPtr& prototype = makeQuads(0.))
 {
-    const GeoDetailConstPtr quad = makeQuads(0.);
     GeoDetailBuilder b;
     std::vector<GeoOffset> packed;
     for (std::size_t i = 0; i < lods.size(); ++i) {
         const double x = 2. * double(i);
         const GeoOffset pivot = b.appendPoints(1);
         b.setPointPosition(pivot, x, 0., 0.);
-        packed.push_back(geoAppendPackedGeometry(b, pivot, quad, translation(x, 0., 0.)));
+        packed.push_back(geoAppendPackedGeometry(b, pivot, prototype, translation(x, 0., 0.)));
     }
     GeoAttributeDesc desc;
     desc.name = "viewportlod";
@@ -396,7 +391,23 @@ makeLodCopies(const std::vector<std::string>& lods)
     return finish(b);
 }
 
-// The one prototype root of makeLodCopies() as a point instancer.
+GeoDetailConstPtr
+makeScaledQuadPair()
+{
+    const GeoDetailConstPtr quad = makeQuads(0.);
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(1);
+    b.setPointPosition(first, 0., 0., 0.);
+    geoAppendPackedGeometry(b, first, quad, translation(0., 0., 0.));
+    GeoMatrix4 scaled = translation(3., 0., 0.);
+    scaled[0] = scaled[5] = scaled[10] = 2.;
+    const GeoOffset second = b.appendPoints(1);
+    b.setPointPosition(second, 3., 0., 0.);
+    geoAppendPackedGeometry(b, second, quad, scaled);
+
+    return finish(b);
+}
+
 SdfPath
 lodRoot()
 {
@@ -426,8 +437,6 @@ pointsOf(const HdSceneIndexPrim& prim)
     return points.IsHolding<VtVec3fArray>() ? points.UncheckedGet<VtVec3fArray>() : VtVec3fArray();
 }
 
-// One copy per level of detail, as an instancer at @p instancer over the quad at @p root: each
-// level draws through its own prototype and the hidden copy through none.
 void
 expectOnePrototypePerLod(const HdSceneIndexBase& index,
                          const SdfPath& instancer,
@@ -1013,6 +1022,32 @@ TEST(GeoSceneIndex, EachViewportLodDrawsThroughItsOwnNativePrototype)
     pullAll(*index);
     expectOnePrototypePerLod(*index, nativeInstancerPath(), nativeRoot());
     EXPECT_EQ(instanceXs(index->GetPrim(nativeInstancerPath())), std::vector<double>({ 0., 2., 4., 6., 8. }));
+}
+
+TEST(GeoSceneIndex, AStandInFlattensInstancersNestedInItsPrototype)
+{
+    for (const GeoUsdConvertOptions& options : { GeoUsdConvertOptions(), nativeOptions() }) {
+        const bool native = options.packedMode == eGeoUsdPackedNativeInstances;
+        const GeoSceneIndexRefPtr index = serve(makeLodCopies({ "full", "points", "box", "centroid" }, makeScaledQuadPair()), SdfPath::AbsoluteRootPath(), options);
+        pullAll(*index);
+        const SdfPath root = native ? nativeRoot() : lodRoot();
+        const std::string mode = native ? "native" : "point instancer";
+
+        const HdSceneIndexPrim points = index->GetPrim(standInOf(root, "points"));
+        expectExtent(points, GfVec3d(0.), GfVec3d(5., 2., 0.), mode);
+        const VtVec3fArray scatter = pointsOf(points);
+        EXPECT_EQ(scatter.size(), 8u) << mode;
+        for (const GfVec3f& corner : { GfVec3f(1.f, 1.f, 0.f), GfVec3f(3.f, 0.f, 0.f), GfVec3f(5.f, 2.f, 0.f) }) {
+            EXPECT_NE(std::find(scatter.begin(), scatter.end(), corner), scatter.end()) << mode << " " << corner;
+        }
+
+        const VtVec3fArray corners = pointsOf(index->GetPrim(standInOf(root, "box")));
+        ASSERT_EQ(corners.size(), 8u) << mode;
+        EXPECT_EQ(corners[0], GfVec3f(0.f, 0.f, 0.f)) << mode;
+        EXPECT_EQ(corners[7], GfVec3f(5.f, 2.f, 0.f)) << mode;
+
+        EXPECT_EQ(pointsOf(index->GetPrim(standInOf(root, "centroid"))), VtVec3fArray({ GfVec3f(2.5f, 1.f, 0.f) })) << mode;
+    }
 }
 
 TEST(GeoSceneIndex, UnsetOrUnknownViewportLodDrawsInFull)

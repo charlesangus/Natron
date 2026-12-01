@@ -161,7 +161,6 @@ copyWithEdit(const HdSceneIndexBase& source,
     return copy;
 }
 
-// Three copies of a quad and a polyline at (2i, 0, 0): the quad, the polyline, the quad.
 GeoDetailConstPtr
 makeCopies()
 {
@@ -178,7 +177,6 @@ makeCopies()
     return finish(b);
 }
 
-// Three copies of one quad at (2i, 0, 0).
 GeoDetailConstPtr
 makeQuadCopies()
 {

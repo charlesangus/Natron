@@ -65,7 +65,6 @@ try:
     copy = app.createNode("GeoCopyToPoints")
     require(copy is not None, "create GeoCopyToPoints", plugin_problem("GeoCopyToPoints"))
 
-    # A grid of rows x columns quads is rows * columns polygons.
     source.getParam("type").setValue(1)
     source.getParam("gridRows").setValue(spec["rows"])
     source.getParam("gridColumns").setValue(spec["columns"])

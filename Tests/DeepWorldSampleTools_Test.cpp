@@ -508,10 +508,10 @@ TEST_F(DeepWorldSampleToolsTest, WorldPositionThroughACameraMatchesTheHandComput
                 };
                 const PixelSamples out = pixelSamples(*output, x, y);
                 ASSERT_EQ((std::size_t)1, out.z.size());
-                EXPECT_NEAR(expected[0] * c.weight, out.channels["R"][0], 1e-3) << x << "," << y << " mode " << c.mode;
-                EXPECT_NEAR(expected[1] * c.weight, out.channels["G"][0], 1e-3) << x << "," << y << " mode " << c.mode;
-                EXPECT_NEAR(expected[2] * c.weight, out.channels["B"][0], 1e-3) << x << "," << y << " mode " << c.mode;
-                EXPECT_FLOAT_EQ(alpha, out.channels["A"][0]);
+                EXPECT_NEAR(expected[0] * c.weight, out.channels.at("R")[0], 1e-3) << x << "," << y << " mode " << c.mode;
+                EXPECT_NEAR(expected[1] * c.weight, out.channels.at("G")[0], 1e-3) << x << "," << y << " mode " << c.mode;
+                EXPECT_NEAR(expected[2] * c.weight, out.channels.at("B")[0], 1e-3) << x << "," << y << " mode " << c.mode;
+                EXPECT_FLOAT_EQ(alpha, out.channels.at("A")[0]);
             }
         }
     }

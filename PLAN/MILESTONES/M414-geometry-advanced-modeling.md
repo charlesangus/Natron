@@ -52,7 +52,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - verify: `GeoRemesh_Test`: a stretched-triangle plane remeshed to length L has mean edge length within 10 % of L and minimum angle above 30°; a cube with hard edges keeps its corners.
   - size: L
 
-- [ ] M414.P2.T4 — PolyReduce rest and view geometry inputs
+- [x] M414.P2.T4 — PolyReduce rest and view geometry inputs
   - files: `Engine/Nodes/Geometry/GeoPolyReduce.{h,cpp}`, `Engine/Geo/GeoQuadric.{h,cpp}`, `Tests/GeoPolyReduce_Test.cpp`, `Engine/Nodes/Geometry/docs/GeoPolyReduce.md`
   - approach: Port the reference node's rest-geometry input (error measured on matching rest positions) and view-geometry input with its silhouette and front-facing weights, so every reference control exists.
   - verify: `GeoPolyReduce_Test`: with a rest input, reduction follows the rest shape's error; a high silhouette weight keeps more points on the silhouette seen from the view input than without it.
@@ -60,7 +60,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 414.3: Proof
 
-- [ ] M414.P3.T1 — GUI check and docs
+- [x] M414.P3.T1 — GUI check and docs
   - files: `Tests/gui/m414_advanced_modeling.py`, `Engine/Nodes/Geometry/docs/*.md`
   - approach: Bevel a box, reduce an imported scan-like OBJ, remesh it, viewed in the viewer with wireframe. Docs written fresh.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.

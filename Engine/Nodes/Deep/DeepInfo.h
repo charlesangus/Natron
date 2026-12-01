@@ -32,6 +32,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -59,9 +60,11 @@ inline constexpr InputSpec kDeepInfoInputs[] = {
  * counts. Its region of interest is the whole of the input's region of definition, so the
  * statistics never describe just the tile being rendered. Nothing is reported per pixel.
  *
- * Each render records its statistics against its time; the knobs show the entry for the current
- * frame and follow the timeline, and every entry is dropped when the node's hash changes, which
- * an upstream edit moves.
+ * Each render records its statistics against the node's hash and its time; the knobs show the
+ * entry for the current hash and frame, so they follow the timeline, and an upstream edit that is
+ * undone shows the earlier entry again even when the render comes from the cache. A frame without
+ * an entry shows zeros. Of the renders at one hash and time, the one at the finest render scale
+ * wins, so a reduced viewer render never replaces a full-resolution count.
  **/
 class DeepInfo
     : public NativeEffectBase {
@@ -97,7 +100,8 @@ public:
         , _layers()
         , _channels()
         , _statsMutex()
-        , _statsByTime()
+        , _recorded()
+        , _recordSequence(0)
         , _refreshPending(false)
     {
     }
@@ -115,8 +119,8 @@ public:
     static Stats computeStats(const DeepImage& image) WARN_UNUSED_RETURN;
 
     /**
-     * @brief Shows the statistics recorded for time in the knobs, when a render has recorded
-     * any. Main thread only.
+     * @brief Shows the statistics recorded for the node's current hash and time in the knobs, or
+     * zeros when no render has recorded any. Main thread only.
      **/
     void refreshStatsDisplay(double time);
 
@@ -128,8 +132,9 @@ private:
                        "nearest Z and the furthest ZBack of any sample, the total number of samples, "
                        "the most samples any one pixel holds, and the layers and channels present. "
                        "The image is passed through unchanged. The values follow the timeline and "
-                       "upstream changes, and are filled once the node has rendered. They do not "
-                       "describe individual pixels.",
+                       "upstream changes, and are filled once the node has rendered. A render at a "
+                       "reduced scale, such as in a zoomed-out viewer, counts the reduced image until "
+                       "the node renders at full resolution. They do not describe individual pixels.",
         .grouping = PLUGIN_GROUP_DEEP,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -156,7 +161,18 @@ private:
     virtual void refreshExtraStateAfterTimeChanged(bool isPlayback, double time) OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
-    void recordStats(double time, const Stats& stats);
+    struct Recorded {
+        Stats stats;
+        unsigned int mipmapLevel = 0;
+        int view = 0;
+        U64 sequence = 0;
+    };
+
+    typedef std::pair<U64, double> StatsKey;
+
+    void recordStats(U64 hash, double time, unsigned int mipmapLevel, int view, const Stats& stats);
+
+    void scheduleRefresh();
 
     KnobDoubleWPtr _minZ;
     KnobDoubleWPtr _maxZBack;
@@ -166,7 +182,8 @@ private:
     KnobStringWPtr _channels;
 
     std::mutex _statsMutex;
-    std::map<double, Stats> _statsByTime;
+    std::map<StatsKey, Recorded> _recorded;
+    U64 _recordSequence;
     std::atomic<bool> _refreshPending;
 };
 

@@ -30,7 +30,6 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,11 +54,7 @@ using TransformMath::Mat3;
 using TransformMath::Point3;
 
 namespace {
-using DeepContribution::clampAlpha;
-using DeepContribution::kRecDensity;
-using DeepContribution::kRecValues;
-using DeepContribution::kRecZ;
-using DeepContribution::kRecZBack;
+using DeepContribution::OutputRow;
 
 double
 snapToInteger(double v)
@@ -76,36 +71,31 @@ struct PixelWeight {
 
 struct Scratch {
     std::vector<PixelWeight> weights;
+    std::size_t compactAt = 0;
     std::vector<float> gather;
     DeepContribution::Scratch cut;
     std::vector<float> merged;
-    std::vector<const float*> channels;
-    DeepPixelScratch tidy;
-    DeepTidyWorkspace work;
+    DeepContribution::PixelScratch pixel;
 };
 
-struct OutputRow {
-    std::once_flag once;
-    std::atomic<int> pendingFills;
-    std::vector<U32> counts;
-    std::vector<std::size_t> offsets;
-    std::vector<float> data;
-
-    OutputRow()
-        : once()
-        , pendingFills(0)
-        , counts()
-        , offsets()
-        , data()
-    {
+// Sorts weights by input pixel and sums the entries of each pixel.
+void
+compactWeights(std::vector<PixelWeight>* weights)
+{
+    if (weights->size() < 2) {
+        return;
     }
-
-    void releaseSamples()
-    {
-        std::vector<std::size_t>().swap(offsets);
-        std::vector<float>().swap(data);
+    std::sort(weights->begin(), weights->end(), [](const PixelWeight& l, const PixelWeight& r) { return l.key < r.key; });
+    std::size_t kept = 0;
+    for (std::size_t i = 1; i < weights->size(); ++i) {
+        if ((*weights)[i].key == (*weights)[kept].key) {
+            (*weights)[kept].weight += (*weights)[i].weight;
+        } else {
+            (*weights)[++kept] = (*weights)[i];
+        }
     }
-};
+    weights->resize(kept + 1);
+}
 
 /**
  * The shared state of one render: the input's samples, the inverse pixel matrices sampled with
@@ -117,11 +107,7 @@ public:
     const EffectInstance* effect = nullptr;
     RectI inBounds;
     RectI outBounds;
-    const SampleTable* table = nullptr;
-    const float* inZ = nullptr;
-    const float* inZBack = nullptr;
-    std::vector<const float*> inChannels;
-    bool inputTidy = false;
+    DeepContribution::InputSamples input;
     int numValues = 0;
     int alphaIndex = 0;
     DeepTransform::FilterEnum filter = DeepTransform::eFilterBox;
@@ -134,11 +120,6 @@ public:
     TransformJob()
         : abortedFlag(false)
     {
-    }
-
-    int recordStride() const
-    {
-        return kRecValues + numValues;
     }
 
     int outputStride() const
@@ -182,33 +163,44 @@ public:
     }
 
     // The weight of every input pixel output pixel (x, y) reads, merged per pixel, and the total
-    // weight its samples would carry were each of them inside the input.
-    double gatherWeights(int x,
-                         int y,
-                         Scratch& s) const
+    // weight its samples would carry were each of them inside the input. False when the render
+    // was aborted part way.
+    bool gatherWeights(int x,
+                       int y,
+                       Scratch& s,
+                       double* total)
     {
-        double total = 0.;
-
+        *total = 0.;
         s.weights.clear();
+        s.compactAt = 4096;
         for (std::size_t m = 0; m < matrices.size(); ++m) {
             const Mat3& M = matrices[m];
             const double a = matrixWeights[m];
             if (filter == DeepTransform::eFilterBox) {
                 const int n = subsamples;
                 for (int j = 0; j < n; ++j) {
+                    // A strong shrink puts millions of points in one output pixel, so a render
+                    // must be able to stop inside a pixel and the weights must not hold every point.
+                    if ((n > 64) && checkAborted()) {
+                        return false;
+                    }
                     const double py = y + ((j + 0.5) / n);
                     for (int i = 0; i < n; ++i) {
                         const Point3 q = M * Point3(x + ((i + 0.5) / n), py, 1.);
-                        total += a;
+                        *total += a;
                         if (q.z > 0.) {
                             addWeight(q.x / q.z, q.y / q.z, a, s);
                         }
+                    }
+                    if (s.weights.size() > s.compactAt) {
+                        compactWeights(&s.weights);
+                        s.compactAt = std::max(s.compactAt, 2 * s.weights.size());
                     }
                 }
                 continue;
             }
             const Point3 q = M * Point3(x + 0.5, y + 0.5, 1.);
-            total += a;
+            *total += a;
             if (!(q.z > 0.)) {
                 continue;
             }
@@ -229,51 +221,9 @@ public:
             addWeight(x0, y0 + 1., a * (1. - tx) * ty, s);
             addWeight(x0 + 1., y0 + 1., a * tx * ty, s);
         }
+        compactWeights(&s.weights);
 
-        if (s.weights.size() > 1) {
-            std::sort(s.weights.begin(), s.weights.end(), [](const PixelWeight& l, const PixelWeight& r) { return l.key < r.key; });
-            std::size_t kept = 0;
-            for (std::size_t i = 1; i < s.weights.size(); ++i) {
-                if (s.weights[i].key == s.weights[kept].key) {
-                    s.weights[kept].weight += s.weights[i].weight;
-                } else {
-                    s.weights[++kept] = s.weights[i];
-                }
-            }
-            s.weights.resize(kept + 1);
-        }
-
-        return total;
-    }
-
-    // The samples of input pixel key, tidied when the input is not; false when it has none.
-    bool inputPixel(int key,
-                    Scratch& s,
-                    DeepPixelView* view) const
-    {
-        const U32 count = table->getCounts()[key];
-
-        if (count == 0) {
-            return false;
-        }
-        const U64 offset = table->getOffsets()[key];
-        s.channels.resize(numValues);
-        for (int v = 0; v < numValues; ++v) {
-            s.channels[v] = inChannels[v] + offset;
-        }
-        view->z = inZ + offset;
-        view->zback = inZBack ? (inZBack + offset) : nullptr;
-        view->channels = s.channels.data();
-        view->numChannels = numValues;
-        view->alphaChannelIndex = alphaIndex;
-        view->numSamples = (int)count;
-        if (!inputTidy) {
-            DeepPixelOps::tidySamples(*view, &s.tidy, &s.work);
-            const DeepPixelScratch& tidied = s.tidy;
-            *view = tidied.view();
-        }
-
-        return view->numSamples > 0;
+        return true;
     }
 
     U32 copyPixel(int key,
@@ -282,7 +232,7 @@ public:
     {
         DeepPixelView view;
 
-        if (!inputPixel(key, s, &view)) {
+        if (!input.pixel((std::size_t)key, s.pixel, &view)) {
             return 0;
         }
         const int outStride = outputStride();
@@ -302,91 +252,58 @@ public:
 
     U32 gatherPixel(double total,
                     Scratch& s,
-                    std::vector<float>* out) const
+                    std::vector<float>* out)
     {
-        const int stride = recordStride();
-
         s.gather.clear();
         for (std::size_t e = 0; e < s.weights.size(); ++e) {
+            if (((e & 1023) == 1023) && checkAborted()) {
+                return 0;
+            }
             const double weight = s.weights[e].weight / total;
             DeepPixelView view;
-            if ((weight == 0.) || !inputPixel(s.weights[e].key, s, &view)) {
+            if ((weight == 0.) || !input.pixel((std::size_t)s.weights[e].key, s.pixel, &view)) {
                 continue;
             }
-            const std::size_t at = s.gather.size();
-            s.gather.resize(at + ((std::size_t)view.numSamples * stride));
-            float* rec = s.gather.data() + at;
-            double transmittance = 1.;
-            for (int k = 0; k < view.numSamples; ++k, rec += stride) {
-                const double alpha = clampAlpha(view.channels[alphaIndex][k]);
-                rec[kRecZ] = view.z[k];
-                rec[kRecZBack] = std::max(view.zbackAt(k), view.z[k]);
-                rec[kRecDensity] = (float)alpha;
-                const double scale = transmittance * weight;
-                for (int v = 0; v < numValues; ++v) {
-                    rec[kRecValues + v] = (float)(view.channels[v][k] * scale);
-                }
-                transmittance *= 1. - alpha;
-            }
+            DeepContribution::appendContributions(view, weight, true, &s.gather);
         }
 
         const std::size_t count = DeepContribution::mergeCoincident(s.gather, numValues, alphaIndex, s.cut, &s.merged);
-        const int outStride = outputStride();
-        double transmittance = 1.;
-        U32 written = 0;
-        const float* rec = s.merged.data();
-        // Each contribution becomes a sample whose "over" behind the samples already written
-        // reproduces it.
-        for (std::size_t k = 0; (k < count) && (transmittance > 1e-9); ++k, rec += stride) {
-            const double alphaContribution = rec[kRecValues + alphaIndex];
-            const double inverse = 1. / transmittance;
-            const std::size_t at = out->size();
-            out->resize(at + outStride);
-            float* dst = out->data() + at;
-            dst[0] = rec[kRecZ];
-            dst[1] = rec[kRecZBack];
-            for (int v = 0; v < numValues; ++v) {
-                dst[2 + v] = (float)(rec[kRecValues + v] * inverse);
-            }
-            dst[2 + alphaIndex] = (float)clampAlpha(alphaContribution * inverse);
-            transmittance -= alphaContribution;
-            ++written;
-        }
 
-        return written;
-    } // gatherPixel
+        return DeepContribution::rebuildSamples(s.merged.data(), count, numValues, alphaIndex, out);
+    }
 
     void computeRow(int i)
     {
         OutputRow& row = rows[i];
+        DeepContribution::SampleRows& out = row.rows;
         const int width = outBounds.width();
         const int y = outBounds.y1 + i;
         const int outStride = outputStride();
         Scratch s;
         int nonEmpty = 0;
 
-        row.counts.assign(width, 0);
-        row.offsets.assign(width, 0);
+        out.counts.assign(width, 0);
+        out.offsets.assign(width, 0);
         for (int ix = 0; ix < width; ++ix) {
             if (((ix & 15) == 0) && checkAborted()) {
                 break;
             }
-            row.offsets[ix] = row.data.size() / outStride;
-            const double total = gatherWeights(outBounds.x1 + ix, y, s);
+            out.offsets[ix] = out.data.size() / outStride;
+            double total = 0.;
+            if (!gatherWeights(outBounds.x1 + ix, y, s, &total)) {
+                break;
+            }
             if (s.weights.empty() || !(total > 0.)) {
                 continue;
             }
-            const U32 count = ((s.weights.size() == 1) && (s.weights[0].weight == total)) ? copyPixel(s.weights[0].key, s, &row.data) : gatherPixel(total, s, &row.data);
-            row.counts[ix] = count;
+            const U32 count = ((s.weights.size() == 1) && (s.weights[0].weight == total)) ? copyPixel(s.weights[0].key, s, &out.data) : gatherPixel(total, s, &out.data);
+            out.counts[ix] = count;
             if (count > 0) {
                 ++nonEmpty;
             }
         }
 
-        row.pendingFills.store(nonEmpty, std::memory_order_relaxed);
-        if (nonEmpty == 0) {
-            row.releaseSamples();
-        }
+        row.finish(nonEmpty);
     }
 
     U32 count(int x,
@@ -397,28 +314,14 @@ public:
 
         std::call_once(row.once, [this, i]() { computeRow(i); });
 
-        return row.counts[x - outBounds.x1];
+        return row.rows.counts[x - outBounds.x1];
     }
 
     void fill(int x,
               int y,
               const MutableDeepPixelView& out)
     {
-        OutputRow& row = rows[y - outBounds.y1];
-        const int ix = x - outBounds.x1;
-        const int outStride = outputStride();
-        const float* rec = row.data.data() + (row.offsets[ix] * outStride);
-
-        for (int s = 0; s < out.numSamples; ++s, rec += outStride) {
-            out.z[s] = rec[0];
-            out.zback[s] = rec[1];
-            for (int v = 0; v < numValues; ++v) {
-                out.channels[v][s] = rec[2 + v];
-            }
-        }
-        if (row.pendingFills.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            row.releaseSamples();
-        }
+        rows[y - outBounds.y1].fill(x - outBounds.x1, numValues, out);
     }
 };
 } // anonymous namespace
@@ -619,7 +522,8 @@ DeepTransform::initializeKnobs()
     supersampling->setHintToolTip(tr("The Box filter's points per output pixel along each axis. When the "
                                      "transform shrinks the image, the count grows with the shrink so that the "
                                      "points stay at least this dense over the input pixels. Higher values give "
-                                     "finer subpixel coverage at edges; the cost grows with its square."));
+                                     "finer subpixel coverage at edges; the cost grows with its square and "
+                                     "with the square of the shrink."));
     page->addKnob(supersampling);
     _supersampling = supersampling;
 
@@ -1041,30 +945,6 @@ DeepTransform::renderDeep(const DeepRenderActionArgs& args)
         return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
     }
 
-    std::vector<std::string> channelNames;
-    int alphaIndex = -1;
-    for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if ((it->first == "Z") || (it->first == "ZBack")) {
-            continue;
-        }
-        if (it->first == "A") {
-            alphaIndex = (int)channelNames.size();
-        }
-        channelNames.push_back(it->first);
-    }
-    if (alphaIndex < 0) {
-        alphaIndex = (int)channelNames.size();
-        channelNames.push_back("A");
-    }
-
-    const SampleTable& table = input->getSampleTable();
-    std::vector<float> zeros;
-    const DeepChannelBuffer* zBuffer = input->getChannel("Z");
-    const DeepChannelBuffer* zBackBuffer = input->getChannel("ZBack");
-    if (!zBuffer || !input->getChannel("A")) {
-        zeros.assign((std::size_t)table.getTotalSampleCount(), 0.f);
-    }
-
     const auto metadata = getRenderMetadata(args.time, args.view);
     const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
     const OfxPointD rs = args.scale.toOfxPointD();
@@ -1075,17 +955,9 @@ DeepTransform::renderDeep(const DeepRenderActionArgs& args)
     job.effect = this;
     job.inBounds = input->getBounds();
     job.outBounds = args.outputDeepImage->getBounds();
-    job.table = &table;
-    job.inZ = zBuffer ? zBuffer->data() : zeros.data();
-    job.inZBack = zBackBuffer ? zBackBuffer->data() : nullptr;
-    job.inChannels.resize(channelNames.size());
-    for (std::size_t c = 0; c < channelNames.size(); ++c) {
-        const DeepChannelBuffer* buffer = input->getChannel(channelNames[c]);
-        job.inChannels[c] = buffer ? buffer->data() : zeros.data();
-    }
-    job.inputTidy = input->isTidy();
-    job.numValues = (int)channelNames.size();
-    job.alphaIndex = alphaIndex;
+    job.input.bind(*input);
+    job.numValues = job.input.numValues();
+    job.alphaIndex = job.input.alphaIndex();
     job.filter = settings.filter;
 
     // Every pixel uses the same evenly spread positions over the shutter rather than a per-pixel
@@ -1112,7 +984,7 @@ DeepTransform::renderDeep(const DeepRenderActionArgs& args)
     job.rows.reset(new OutputRow[std::max(job.outBounds.height(), 0)]);
 
     TransformJob* const jobPtr = &job;
-    const StatusEnum status = renderDeepTwoPass(args, channelNames, alphaIndex, [jobPtr](int x, int y) -> U32 { return jobPtr->count(x, y); }, [jobPtr](int x, int y, const MutableDeepPixelView& out) { jobPtr->fill(x, y, out); }, true);
+    const StatusEnum status = renderDeepTwoPass(args, job.input.channelNames(), job.alphaIndex, [jobPtr](int x, int y) -> U32 { return jobPtr->count(x, y); }, [jobPtr](int x, int y, const MutableDeepPixelView& out) { jobPtr->fill(x, y, out); }, true);
 
     if (job.abortedFlag.load()) {
         return eStatusFailed;

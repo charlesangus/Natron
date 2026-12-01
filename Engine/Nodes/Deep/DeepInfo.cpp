@@ -47,9 +47,9 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// Beyond this many frames the entries furthest from the one just rendered are dropped, so
-// scrubbing a long sequence does not grow the table without bound.
-const std::size_t kMaxRecordedFrames = 256;
+// Beyond this many entries the one recorded longest ago is dropped, so scrubbing a long sequence
+// or editing upstream many times does not grow the table without bound.
+const std::size_t kMaxRecordedEntries = 256;
 
 template <typename KnobPtr>
 void
@@ -102,13 +102,18 @@ DeepInfo::initializeKnobs()
 
     KnobStringPtr totalSamples = createKnob<KnobString>(tr("Total Samples"));
     totalSamples->setName(kDeepInfoParamTotalSamples);
-    setReadOnly(totalSamples, tr("The number of samples in the whole image at the current frame.").toStdString());
+    setReadOnly(totalSamples, tr("The number of samples in the whole image at the current frame, at the finest render scale "
+                                 "the node has rendered it at. A render at a reduced scale, such as in a zoomed-out "
+                                 "viewer, counts the reduced image.")
+                                  .toStdString());
     page->addKnob(totalSamples);
     _totalSamples = totalSamples;
 
     KnobIntPtr maxSamplesPerPixel = createKnob<KnobInt>(tr("Max Samples Per Pixel"));
     maxSamplesPerPixel->setName(kDeepInfoParamMaxSamplesPerPixel);
-    setReadOnly(maxSamplesPerPixel, tr("The most samples any single pixel holds at the current frame.").toStdString());
+    setReadOnly(maxSamplesPerPixel, tr("The most samples any single pixel holds at the current frame, at the finest render "
+                                       "scale the node has rendered it at.")
+                                        .toStdString());
     page->addKnob(maxSamplesPerPixel);
     _maxSamplesPerPixel = maxSamplesPerPixel;
 
@@ -215,22 +220,45 @@ DeepInfo::computeStats(const DeepImage& image)
 }
 
 void
-DeepInfo::recordStats(double time,
+DeepInfo::recordStats(U64 hash,
+                      double time,
+                      unsigned int mipmapLevel,
+                      int view,
                       const Stats& stats)
 {
     {
         std::lock_guard<std::mutex> lock(_statsMutex);
-        if ((_statsByTime.size() >= kMaxRecordedFrames) && (_statsByTime.find(time) == _statsByTime.end())) {
-            // The entry furthest in time from the one being added is the least likely to be shown again soon.
-            std::map<double, Stats>::iterator farthest = _statsByTime.begin();
-            std::map<double, Stats>::iterator last = _statsByTime.end();
-            --last;
-            farthest = (std::abs(farthest->first - time) > std::abs(last->first - time)) ? farthest : last;
-            _statsByTime.erase(farthest);
+        const StatsKey key(hash, time);
+        std::map<StatsKey, Recorded>::iterator found = _recorded.find(key);
+        if (found != _recorded.end()) {
+            const Recorded& old = found->second;
+            const bool finer = mipmapLevel < old.mipmapLevel;
+            const bool sameScalePreferredView = (mipmapLevel == old.mipmapLevel) && ((view == 0) || (old.view != 0));
+            if (!finer && !sameScalePreferredView) {
+                return;
+            }
+        } else if (_recorded.size() >= kMaxRecordedEntries) {
+            std::map<StatsKey, Recorded>::iterator oldest = _recorded.begin();
+            for (std::map<StatsKey, Recorded>::iterator it = _recorded.begin(); it != _recorded.end(); ++it) {
+                if (it->second.sequence < oldest->second.sequence) {
+                    oldest = it;
+                }
+            }
+            _recorded.erase(oldest);
         }
-        _statsByTime[time] = stats;
+        Recorded& entry = _recorded[key];
+        entry.stats = stats;
+        entry.mipmapLevel = mipmapLevel;
+        entry.view = view;
+        entry.sequence = ++_recordSequence;
     }
 
+    scheduleRefresh();
+}
+
+void
+DeepInfo::scheduleRefresh()
+{
     if (_refreshPending.exchange(true)) {
         return;
     }
@@ -247,12 +275,12 @@ DeepInfo::refreshStatsDisplay(double time)
 {
     Stats stats;
     {
+        const StatsKey key(getHash(), time);
         std::lock_guard<std::mutex> lock(_statsMutex);
-        const std::map<double, Stats>::const_iterator found = _statsByTime.find(time);
-        if (found == _statsByTime.end()) {
-            return;
+        const std::map<StatsKey, Recorded>::const_iterator found = _recorded.find(key);
+        if (found != _recorded.end()) {
+            stats = found->second.stats;
         }
-        stats = found->second;
     }
 
     std::vector<std::string> layerNames;
@@ -309,7 +337,7 @@ DeepInfo::renderDeep(const DeepRenderActionArgs& args)
         return eStatusFailed;
     }
 
-    recordStats(args.time, computeStats(*input));
+    recordStats(getContextFreeRenderHash(), args.time, args.mipmapLevel, (int)args.view, computeStats(*input));
 
     clearPersistentMessage(false);
 
@@ -328,8 +356,7 @@ void
 DeepInfo::onNodeHashChanged(U64 hash)
 {
     NativeEffectBase::onNodeHashChanged(hash);
-    std::lock_guard<std::mutex> lock(_statsMutex);
-    _statsByTime.clear();
+    scheduleRefresh();
 }
 
 NATRON_NAMESPACE_EXIT

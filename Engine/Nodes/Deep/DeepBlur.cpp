@@ -31,7 +31,6 @@
 #include <cstddef>
 #include <limits>
 #include <list>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -94,17 +93,8 @@ mapCoordinate(int v,
     return std::numeric_limits<int>::min();
 }
 
-struct SampleRows {
-    std::vector<U32> counts;
-    std::vector<std::size_t> offsets;
-    std::vector<float> data;
-
-    void releaseSamples()
-    {
-        std::vector<std::size_t>().swap(offsets);
-        std::vector<float>().swap(data);
-    }
-};
+using DeepContribution::OutputRow;
+using DeepContribution::SampleRows;
 
 struct MergeParams {
     int numValues = 0;
@@ -240,19 +230,6 @@ struct XRow {
     }
 };
 
-struct YRow {
-    std::once_flag once;
-    std::atomic<int> pendingFills;
-    SampleRows rows;
-
-    YRow()
-        : once()
-        , pendingFills(0)
-        , rows()
-    {
-    }
-};
-
 /**
  * The shared state of one render: the input's samples, the kernel, and the rows of each pass,
  * each computed once by whichever thread first needs it and freed once its last reader is done.
@@ -262,11 +239,7 @@ public:
     const EffectInstance* effect = nullptr;
     RectI inBounds;
     RectI outBounds;
-    const SampleTable* table = nullptr;
-    const float* inZ = nullptr;
-    const float* inZBack = nullptr;
-    std::vector<const float*> inChannels;
-    bool inputTidy = false;
+    DeepContribution::InputSamples input;
     bool alphaCorrection = true;
     std::vector<char> selected;
     std::vector<float> weightsX;
@@ -276,8 +249,9 @@ public:
     std::vector<int> columnKeys;
     std::vector<int> rowKeys;
     MergeParams merge;
+    MergeParams xMerge;
     std::unique_ptr<XRow[]> xrows;
-    std::unique_ptr<YRow[]> yrows;
+    std::unique_ptr<OutputRow[]> yrows;
     std::atomic<bool> abortedFlag;
 
     BlurJob()
@@ -329,57 +303,17 @@ public:
     {
         const int width = inBounds.width();
         const int stride = recordStride();
-        const int numValues = merge.numValues;
-        const int alphaIndex = merge.alphaIndex;
-        const std::vector<U32>& counts = table->getCounts();
-        const std::vector<U64>& offsets = table->getOffsets();
-        std::vector<const float*> channels(numValues);
-        DeepPixelScratch tidy;
-        DeepTidyWorkspace work;
+        DeepContribution::PixelScratch scratch;
 
         conv->counts.assign(width, 0);
         conv->offsets.assign(width, 0);
         for (int c = 0; c < width; ++c) {
-            const std::size_t index = ((std::size_t)key * width) + c;
-            const U32 count = counts[index];
             conv->offsets[c] = conv->data.size() / stride;
-            if (count == 0) {
+            DeepPixelView view;
+            if (!input.pixel(((std::size_t)key * width) + c, scratch, &view)) {
                 continue;
             }
-            const U64 offset = offsets[index];
-            DeepPixelView view;
-            view.z = inZ + offset;
-            view.zback = inZBack ? (inZBack + offset) : nullptr;
-            for (int v = 0; v < numValues; ++v) {
-                channels[v] = inChannels[v] + offset;
-            }
-            view.channels = channels.data();
-            view.numChannels = numValues;
-            view.alphaChannelIndex = alphaIndex;
-            view.numSamples = (int)count;
-            if (!inputTidy) {
-                DeepPixelOps::tidySamples(view, &tidy, &work);
-                const DeepPixelScratch& tidied = tidy;
-                view = tidied.view();
-            }
-
-            const std::size_t at = conv->data.size();
-            conv->data.resize(at + ((std::size_t)view.numSamples * stride));
-            float* rec = conv->data.data() + at;
-            double transmittance = 1.;
-            for (int s = 0; s < view.numSamples; ++s) {
-                const double alpha = clampAlpha(view.channels[alphaIndex][s]);
-                rec[kRecZ] = view.z[s];
-                rec[kRecZBack] = std::max(view.zbackAt(s), view.z[s]);
-                rec[kRecDensity] = (float)alpha;
-                for (int v = 0; v < numValues; ++v) {
-                    rec[kRecValues + v] = (float)(view.channels[v][s] * transmittance);
-                }
-                if (alphaCorrection) {
-                    transmittance *= 1. - alpha;
-                }
-                rec += stride;
-            }
+            DeepContribution::appendContributions(view, 1., alphaCorrection, &conv->data);
             conv->counts[c] = (U32)view.numSamples;
         }
     } // convertInputRow
@@ -440,13 +374,13 @@ public:
                 appendWeighted(conv.data.data() + (conv.offsets[c] * stride), conv.counts[c], weightsX[k + rx], k == 0, scratch);
             }
             out.offsets[i] = out.data.size() / stride;
-            out.counts[i] = mergeContributions(scratch, merge, false, &out.data);
+            out.counts[i] = mergeContributions(scratch, xMerge, false, &out.data);
         }
     }
 
     void computeYRow(int i)
     {
-        YRow& row = yrows[i];
+        OutputRow& row = yrows[i];
         SampleRows& out = row.rows;
         const int width = outBounds.width();
 
@@ -503,26 +437,7 @@ public:
                 }
                 continue;
             }
-            // Each contribution becomes a sample whose "over" behind the samples already written
-            // reproduces it.
-            double transmittance = 1.;
-            U32 written = 0;
-            const float* rec = merged.data();
-            for (U32 s = 0; (s < count) && (transmittance > 1e-9); ++s, rec += stride) {
-                const double alphaContribution = rec[kRecValues + alphaIndex];
-                const double inverse = 1. / transmittance;
-                const std::size_t at = out.data.size();
-                out.data.resize(at + outStride);
-                float* dst = out.data.data() + at;
-                dst[0] = rec[kRecZ];
-                dst[1] = rec[kRecZBack];
-                for (int v = 0; v < numValues; ++v) {
-                    dst[2 + v] = (float)(rec[kRecValues + v] * inverse);
-                }
-                dst[2 + alphaIndex] = (float)clampAlpha(alphaContribution * inverse);
-                transmittance -= alphaContribution;
-                ++written;
-            }
+            const U32 written = DeepContribution::rebuildSamples(merged.data(), count, numValues, alphaIndex, &out.data);
             out.counts[x] = written;
             if (written > 0) {
                 ++nonEmpty;
@@ -537,17 +452,14 @@ public:
             }
         }
 
-        row.pendingFills.store(nonEmpty, std::memory_order_relaxed);
-        if (nonEmpty == 0) {
-            out.releaseSamples();
-        }
+        row.finish(nonEmpty);
     } // computeYRow
 
     U32 count(int x,
               int y)
     {
         const int i = y - outBounds.y1;
-        YRow& row = yrows[i];
+        OutputRow& row = yrows[i];
 
         std::call_once(row.once, [this, i]() { computeYRow(i); });
 
@@ -558,22 +470,7 @@ public:
               int y,
               const MutableDeepPixelView& out)
     {
-        YRow& row = yrows[y - outBounds.y1];
-        const int ix = x - outBounds.x1;
-        const int outStride = outputStride();
-        const int numValues = merge.numValues;
-        const float* rec = row.rows.data.data() + (row.rows.offsets[ix] * outStride);
-
-        for (int s = 0; s < out.numSamples; ++s, rec += outStride) {
-            out.z[s] = rec[0];
-            out.zback[s] = rec[1];
-            for (int v = 0; v < numValues; ++v) {
-                out.channels[v][s] = rec[2 + v];
-            }
-        }
-        if (row.pendingFills.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            row.rows.releaseSamples();
-        }
+        yrows[y - outBounds.y1].fill(x - outBounds.x1, merge.numValues, out);
     }
 };
 } // anonymous namespace
@@ -989,43 +886,13 @@ DeepBlur::renderDeep(const DeepRenderActionArgs& args)
         return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
     }
 
-    std::vector<std::string> channelNames;
-    int alphaIndex = -1;
-    for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if ((it->first == "Z") || (it->first == "ZBack")) {
-            continue;
-        }
-        if (it->first == "A") {
-            alphaIndex = (int)channelNames.size();
-        }
-        channelNames.push_back(it->first);
-    }
-    if (alphaIndex < 0) {
-        alphaIndex = (int)channelNames.size();
-        channelNames.push_back("A");
-    }
-
-    const SampleTable& table = input->getSampleTable();
-    std::vector<float> zeros;
-    const DeepChannelBuffer* zBuffer = input->getChannel("Z");
-    const DeepChannelBuffer* zBackBuffer = input->getChannel("ZBack");
-    if (!zBuffer || !input->getChannel("A")) {
-        zeros.assign((std::size_t)table.getTotalSampleCount(), 0.f);
-    }
-
     BlurJob job;
     job.effect = this;
     job.inBounds = input->getBounds();
     job.outBounds = args.outputDeepImage->getBounds();
-    job.table = &table;
-    job.inZ = zBuffer ? zBuffer->data() : zeros.data();
-    job.inZBack = zBackBuffer ? zBackBuffer->data() : nullptr;
-    job.inChannels.resize(channelNames.size());
-    for (std::size_t c = 0; c < channelNames.size(); ++c) {
-        const DeepChannelBuffer* buffer = input->getChannel(channelNames[c]);
-        job.inChannels[c] = buffer ? buffer->data() : zeros.data();
-    }
-    job.inputTidy = input->isTidy();
+    job.input.bind(*input);
+    const std::vector<std::string>& channelNames = job.input.channelNames();
+    const int alphaIndex = job.input.alphaIndex();
     job.alphaCorrection = settings.alphaCorrection;
     job.selected = selectedChannels(args.time, args.view, channelNames);
     job.rx = rx;
@@ -1052,6 +919,11 @@ DeepBlur::renderDeep(const DeepRenderActionArgs& args)
     job.merge.mergeTolerance = settings.mergeTolerance;
     job.merge.colorTolerance = settings.colorTolerance;
     job.merge.maxSamples = settings.maxSamples;
+    // Folding in both passes would let a group reach twice Merge Tolerance and depend on the pass
+    // order, so the horizontal pass only merges coincident samples.
+    job.xMerge = job.merge;
+    job.xMerge.mergeTolerance = 0.;
+    job.xMerge.colorTolerance = 0.;
 
     RectI edges = job.inBounds;
     if (settings.edgeHandling != eEdgeHandlingPad) {
@@ -1079,7 +951,7 @@ DeepBlur::renderDeep(const DeepRenderActionArgs& args)
     }
 
     job.xrows.reset(new XRow[std::max(ib.height(), 0)]);
-    job.yrows.reset(new YRow[std::max(ob.height(), 0)]);
+    job.yrows.reset(new OutputRow[std::max(ob.height(), 0)]);
     job.countRowUses();
 
     BlurJob* const jobPtr = &job;

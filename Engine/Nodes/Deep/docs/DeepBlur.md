@@ -65,10 +65,12 @@ Within a pixel, the gathered samples are merged as follows:
   of the sample's alpha that its depth range accounts for.
 - Samples covering exactly the same depth range are summed into one, and samples that
   contribute nothing are dropped.
-- A run of samples whose fronts lie within Merge Tolerance of the run's first sample is folded
-  into one sample, when their unpremultiplied colours are within Color Tolerance of the first.
-  A Color Tolerance of 0 leaves colour out of the test. The folded sample spans from the first
-  front to the furthest back, and its contributions are summed.
+- After the vertical pass, a run of samples whose fronts lie within Merge Tolerance of the
+  run's first sample is folded into one sample, when their unpremultiplied colours are within
+  Color Tolerance of the first. A Color Tolerance of 0 leaves colour out of the test. The folded
+  sample spans from the first front to the furthest back, and its contributions are summed. The
+  horizontal pass folds nothing, so a folded run never spans more than Merge Tolerance and does
+  not depend on the order of the passes.
 - Max Samples (0 means no limit) folds every sample behind the last allowed one into that
   sample.
 

@@ -24,6 +24,13 @@ and the sample counts, and the output shares the Source's storage.
 
 ## When the values update
 
-The knobs fill when the node renders, and show the values recorded for the current frame. They
-follow the timeline, and an upstream change clears what was recorded and refills on the next
-render. They are not saved with the project. Nothing is reported per pixel.
+The knobs fill when the node renders, and show the values recorded for the current frame and
+the current state of the node and everything upstream of it. They follow the timeline. After an
+upstream change they read 0 until the node renders again, and undoing the change brings back
+the values recorded before it, even when the render comes from the cache. They are not saved
+with the project. Nothing is reported per pixel.
+
+The counts describe the image the node rendered. A render at a reduced scale, such as in a
+zoomed-out viewer, holds fewer pixels and so fewer samples. Once the node has rendered a frame at
+full resolution, the knobs keep that frame's full-resolution values whatever scale it renders at
+afterwards.

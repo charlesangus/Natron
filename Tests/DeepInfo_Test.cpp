@@ -76,7 +76,7 @@ frontAt(int x,
 }
 
 DeepImagePtr
-makeImage()
+makeImage(float zOffset = 0.f)
 {
     const RectI bounds(0, 0, kWidth, kHeight);
     DeepImagePtr image = std::make_shared<DeepImage>(bounds, RenderScale::identity, ViewIdx(0));
@@ -99,8 +99,8 @@ makeImage()
         for (int x = 0; x < kWidth; ++x) {
             const U64 offset = table.getOffset((std::size_t)((y * kWidth) + x));
             for (U32 s = 0; s < sampleCountAt(x, y); ++s) {
-                z[offset + s] = frontAt(x, (int)s);
-                zback[offset + s] = frontAt(x, (int)s) + 0.5f;
+                z[offset + s] = frontAt(x, (int)s) + zOffset;
+                zback[offset + s] = frontAt(x, (int)s) + zOffset + 0.5f;
                 r[offset + s] = 0.1f * (float)(s + 1);
                 g[offset + s] = 0.2f;
                 b[offset + s] = 0.3f;
@@ -148,7 +148,8 @@ protected:
     }
 
     // A DeepInfo reading image, or null when either node cannot be created.
-    NodePtr createInfoOf(const DeepImagePtr& image)
+    NodePtr createInfoOf(const DeepImagePtr& image,
+                         NodePtr* sourceOut = nullptr)
     {
         const int slot = _nextSlot++;
 
@@ -168,13 +169,17 @@ protected:
             return NodePtr();
         }
         connectNodes(source, info, 0, true);
+        if (sourceOut) {
+            *sourceOut = source;
+        }
 
         return info;
     }
 
     EffectInstance::RenderRoIRetCode renderDeepFrame(const NodePtr& node,
                                                      const RectI& roi,
-                                                     DeepImagePtr* outputDeepImage)
+                                                     DeepImagePtr* outputDeepImage,
+                                                     unsigned int mipmapLevel = 0)
     {
         AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         ParallelRenderArgsSetter frameRenderArgs(kTime,
@@ -190,8 +195,8 @@ protected:
                                                  false /*draftMode*/,
                                                  RenderStatsPtr());
         EffectInstance::RenderDeepRoIArgs args(kTime,
-                                               RenderScale::identity,
-                                               0 /*mipmapLevel*/,
+                                               RenderScale::fromMipmapLevel(mipmapLevel),
+                                               mipmapLevel,
                                                ViewIdx(0),
                                                false /*byPassCache*/,
                                                roi,
@@ -200,6 +205,41 @@ protected:
                                                kTime);
 
         return node->getEffectInstance()->renderDeepRoI(args, outputDeepImage);
+    }
+
+    // A new image slot holding image, for a source to switch to.
+    int addSlot(const DeepImagePtr& image)
+    {
+        const int slot = _nextSlot++;
+
+        deepSyntheticSourceImages()[slot] = image;
+
+        return slot;
+    }
+
+    static void setSlot(const NodePtr& source,
+                        int slot)
+    {
+        KnobInt* slotKnob = dynamic_cast<KnobInt*>(source->getKnobByName("slot").get());
+
+        ASSERT_TRUE(slotKnob != NULL);
+        slotKnob->setValue(slot);
+    }
+
+    static void expectKnobsShow(const NodePtr& info,
+                                const DeepInfo::Stats& expected)
+    {
+        KnobDouble* minZ = dynamic_cast<KnobDouble*>(info->getKnobByName(kDeepInfoParamMinZ).get());
+        KnobDouble* maxZBack = dynamic_cast<KnobDouble*>(info->getKnobByName(kDeepInfoParamMaxZBack).get());
+        KnobInt* maxSamples = dynamic_cast<KnobInt*>(info->getKnobByName(kDeepInfoParamMaxSamplesPerPixel).get());
+        ASSERT_TRUE(minZ != NULL);
+        ASSERT_TRUE(maxZBack != NULL);
+        ASSERT_TRUE(maxSamples != NULL);
+        EXPECT_DOUBLE_EQ((double)expected.minZ, minZ->getValue());
+        EXPECT_DOUBLE_EQ((double)expected.maxZBack, maxZBack->getValue());
+        EXPECT_EQ((int)expected.maxSamplesPerPixel, maxSamples->getValue());
+        EXPECT_EQ(std::to_string((unsigned long long)expected.totalSamples), stringValue(info, kDeepInfoParamTotalSamples));
+        EXPECT_EQ(expected.channels, stringValue(info, kDeepInfoParamChannels));
     }
 
     static std::string stringValue(const NodePtr& node,
@@ -291,17 +331,63 @@ TEST_F(DeepInfoTest, KnobsShowTheWholeImageStatsAfterARender)
     DeepInfo* effect = dynamic_cast<DeepInfo*>(info->getEffectInstance().get());
     ASSERT_TRUE(effect != NULL);
     effect->refreshStatsDisplay(kTime);
+    expectKnobsShow(info, DeepInfo::computeStats(*input));
+}
 
-    const DeepInfo::Stats expected = DeepInfo::computeStats(*input);
-    KnobDouble* minZ = dynamic_cast<KnobDouble*>(info->getKnobByName(kDeepInfoParamMinZ).get());
-    KnobDouble* maxZBack = dynamic_cast<KnobDouble*>(info->getKnobByName(kDeepInfoParamMaxZBack).get());
-    KnobInt* maxSamples = dynamic_cast<KnobInt*>(info->getKnobByName(kDeepInfoParamMaxSamplesPerPixel).get());
-    ASSERT_TRUE(minZ != NULL);
-    ASSERT_TRUE(maxZBack != NULL);
-    ASSERT_TRUE(maxSamples != NULL);
-    EXPECT_DOUBLE_EQ((double)expected.minZ, minZ->getValue());
-    EXPECT_DOUBLE_EQ((double)expected.maxZBack, maxZBack->getValue());
-    EXPECT_EQ((int)expected.maxSamplesPerPixel, maxSamples->getValue());
-    EXPECT_EQ(std::to_string((unsigned long long)expected.totalSamples), stringValue(info, kDeepInfoParamTotalSamples));
-    EXPECT_EQ(expected.channels, stringValue(info, kDeepInfoParamChannels));
+TEST_F(DeepInfoTest, UndoingAnUpstreamEditShowsTheEarlierStatsWithoutARender)
+{
+    const DeepImagePtr first = makeImage();
+    const DeepImagePtr second = makeImage(100.f);
+    NodePtr source;
+    NodePtr info = createInfoOf(first, &source);
+
+    ASSERT_TRUE(info != NULL);
+    ASSERT_TRUE(source != NULL);
+    DeepInfo* effect = dynamic_cast<DeepInfo*>(info->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const int firstSlot = (int)dynamic_cast<KnobInt*>(source->getKnobByName("slot").get())->getValue();
+    const int secondSlot = addSlot(second);
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(info, RectI(0, 0, kWidth, kHeight), &output));
+    effect->refreshStatsDisplay(kTime);
+    expectKnobsShow(info, DeepInfo::computeStats(*first));
+
+    setSlot(source, secondSlot);
+    effect->refreshStatsDisplay(kTime);
+    expectKnobsShow(info, DeepInfo::Stats());
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(info, RectI(0, 0, kWidth, kHeight), &output));
+    effect->refreshStatsDisplay(kTime);
+    expectKnobsShow(info, DeepInfo::computeStats(*second));
+
+    // Back at a state already rendered, a viewer would take the output from the cache and
+    // renderDeep would not run, so nothing is rendered here.
+    setSlot(source, firstSlot);
+    effect->refreshStatsDisplay(kTime);
+    expectKnobsShow(info, DeepInfo::computeStats(*first));
+}
+
+TEST_F(DeepInfoTest, AReducedRenderDoesNotReplaceTheFullResolutionStats)
+{
+    const DeepImagePtr full = makeImage();
+    NodePtr source;
+    NodePtr info = createInfoOf(full, &source);
+
+    ASSERT_TRUE(info != NULL);
+    ASSERT_TRUE(source != NULL);
+    DeepInfo* effect = dynamic_cast<DeepInfo*>(info->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const int slot = (int)dynamic_cast<KnobInt*>(source->getKnobByName("slot").get())->getValue();
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(info, RectI(0, 0, kWidth, kHeight), &output));
+
+    // The slot's image changes behind the hash, so whatever the half-scale render reads differs
+    // from the full-resolution image in depth as well as in sample count.
+    deepSyntheticSourceImages()[slot] = makeImage(100.f);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(info, RectI(0, 0, kWidth / 2, kHeight / 2), &output, 1));
+
+    effect->refreshStatsDisplay(kTime);
+    expectKnobsShow(info, DeepInfo::computeStats(*full));
 }

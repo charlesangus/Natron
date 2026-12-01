@@ -27,6 +27,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+
+#include "Engine/DeepImage.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -96,125 +99,271 @@ mergeCoincident(const std::vector<float>& gather,
 {
     const int stride = kRecValues + numValues;
     const std::size_t n = gather.size() / stride;
+    const float* src = gather.data();
 
     merged->clear();
     if (n == 0) {
         return 0;
     }
 
-    const float* src = gather.data();
-    bool anyVolume = false;
+    s.points.clear();
+    s.volumes.clear();
+    s.boundaries.clear();
     for (std::size_t i = 0; i < n; ++i) {
-        if (src[(i * stride) + kRecZBack] > src[(i * stride) + kRecZ]) {
-            anyVolume = true;
-            break;
+        const float* rec = src + (i * stride);
+        s.boundaries.push_back(rec[kRecZ]);
+        if (rec[kRecZBack] > rec[kRecZ]) {
+            s.volumes.push_back((int)i);
+            s.boundaries.push_back(rec[kRecZBack]);
+        } else {
+            s.points.push_back((int)i);
         }
     }
+    const auto byFront = [src, stride](int a, int b) {
+        return src[((std::size_t)a * stride) + kRecZ] < src[((std::size_t)b * stride) + kRecZ];
+    };
+    std::sort(s.points.begin(), s.points.end(), byFront);
+    std::sort(s.volumes.begin(), s.volumes.end(), byFront);
+    std::sort(s.boundaries.begin(), s.boundaries.end());
+    s.boundaries.erase(std::unique(s.boundaries.begin(), s.boundaries.end()), s.boundaries.end());
 
-    const float* frag = src;
-    std::size_t numFrag = n;
-    if (anyVolume) {
-        s.boundaries.clear();
-        for (std::size_t i = 0; i < n; ++i) {
-            s.boundaries.push_back(src[(i * stride) + kRecZ]);
-            s.boundaries.push_back(src[(i * stride) + kRecZBack]);
-        }
-        std::sort(s.boundaries.begin(), s.boundaries.end());
-        s.boundaries.erase(std::unique(s.boundaries.begin(), s.boundaries.end()), s.boundaries.end());
+    // Sweeping the boundaries with the set of volumes spanning each interval sums every interval's
+    // pieces as it goes, so memory follows the output rather than the pieces of every volume.
+    s.active.clear();
+    std::size_t nextPoint = 0;
+    std::size_t nextVolume = 0;
+    const std::size_t numBoundaries = s.boundaries.size();
+    for (std::size_t k = 0; k < numBoundaries; ++k) {
+        const float b = s.boundaries[k];
 
-        s.fragments.clear();
-        for (std::size_t i = 0; i < n; ++i) {
-            const float* rec = src + (i * stride);
-            const float z = rec[kRecZ];
-            const float zback = rec[kRecZBack];
-            if (zback <= z) {
-                const std::size_t at = s.fragments.size();
-                s.fragments.insert(s.fragments.end(), rec, rec + stride);
-                s.fragments[at + kRecZBack] = z;
-                continue;
-            }
-            const double a = clampAlpha(rec[kRecDensity]);
-            const double extent = (double)zback - (double)z;
-            std::vector<float>::const_iterator cut = std::upper_bound(s.boundaries.begin(), s.boundaries.end(), z);
-            float front = z;
-            for (;;) {
-                const float back = ((cut != s.boundaries.end()) && (*cut < zback)) ? *cut : zback;
-                const double f0 = ((double)front - z) / extent;
-                const double f1 = ((double)back - z) / extent;
-                const float share = (float)volumeShare(a, f0, f1);
-                const std::size_t at = s.fragments.size();
-                s.fragments.resize(at + stride);
-                float* piece = s.fragments.data() + at;
-                piece[kRecZ] = front;
-                piece[kRecZBack] = back;
-                piece[kRecDensity] = pieceDensity(a, f1 - f0);
+        if ((nextPoint < s.points.size()) && (src[((std::size_t)s.points[nextPoint] * stride) + kRecZ] == b)) {
+            const std::size_t at = merged->size();
+            const float* first = src + ((std::size_t)s.points[nextPoint] * stride);
+            merged->insert(merged->end(), first, first + stride);
+            float* dst = merged->data() + at;
+            dst[kRecZBack] = b;
+            double densityWeighted = (double)first[kRecDensity] * first[kRecValues + alphaIndex];
+            double alphaSum = first[kRecValues + alphaIndex];
+            float densityMax = first[kRecDensity];
+            for (++nextPoint; (nextPoint < s.points.size()) && (src[((std::size_t)s.points[nextPoint] * stride) + kRecZ] == b); ++nextPoint) {
+                const float* rec = src + ((std::size_t)s.points[nextPoint] * stride);
                 for (int v = 0; v < numValues; ++v) {
-                    piece[kRecValues + v] = rec[kRecValues + v] * share;
+                    dst[kRecValues + v] += rec[kRecValues + v];
                 }
-                if (back >= zback) {
-                    break;
-                }
-                front = back;
-                ++cut;
+                densityWeighted += (double)rec[kRecDensity] * rec[kRecValues + alphaIndex];
+                alphaSum += rec[kRecValues + alphaIndex];
+                densityMax = std::max(densityMax, rec[kRecDensity]);
+            }
+            dst[kRecDensity] = (alphaSum > 0.) ? (float)(densityWeighted / alphaSum) : densityMax;
+            if (allValuesZero(dst, numValues)) {
+                merged->resize(at);
             }
         }
-        frag = s.fragments.data();
-        numFrag = s.fragments.size() / stride;
-    } else if (n > 1) {
-        s.fragments.assign(src, src + (n * stride));
-        for (std::size_t i = 0; i < n; ++i) {
-            s.fragments[(i * stride) + kRecZBack] = s.fragments[(i * stride) + kRecZ];
-        }
-        frag = s.fragments.data();
-    }
 
-    s.order.resize(numFrag);
-    for (std::size_t i = 0; i < numFrag; ++i) {
-        s.order[i] = (int)i;
-    }
-    std::sort(s.order.begin(), s.order.end(), [frag, stride](int a, int b) {
-        const float* ra = frag + ((std::size_t)a * stride);
-        const float* rb = frag + ((std::size_t)b * stride);
-        if (ra[kRecZ] != rb[kRecZ]) {
-            return ra[kRecZ] < rb[kRecZ];
+        for (; (nextVolume < s.volumes.size()) && (src[((std::size_t)s.volumes[nextVolume] * stride) + kRecZ] <= b); ++nextVolume) {
+            s.active.push_back(s.volumes[nextVolume]);
+        }
+        const auto ended = [src, stride, b](int v) {
+            return src[((std::size_t)v * stride) + kRecZBack] <= b;
+        };
+        s.active.erase(std::remove_if(s.active.begin(), s.active.end(), ended), s.active.end());
+        if (s.active.empty() || (k + 1 >= numBoundaries)) {
+            continue;
         }
 
-        return ra[kRecZBack] < rb[kRecZBack];
-    });
-
-    for (std::size_t i = 0; i < numFrag;) {
-        const float* first = frag + ((std::size_t)s.order[i] * stride);
+        const float back = s.boundaries[k + 1];
         const std::size_t at = merged->size();
-        merged->insert(merged->end(), first, first + stride);
+        merged->resize(at + stride, 0.f);
         float* dst = merged->data() + at;
-        if (dst[kRecZBack] < dst[kRecZ]) {
-            dst[kRecZBack] = dst[kRecZ];
-        }
-        double densityWeighted = (double)first[kRecDensity] * first[kRecValues + alphaIndex];
-        double alphaSum = first[kRecValues + alphaIndex];
-        float densityMax = first[kRecDensity];
-        std::size_t j = i + 1;
-        for (; j < numFrag; ++j) {
-            const float* rec = frag + ((std::size_t)s.order[j] * stride);
-            if ((rec[kRecZ] != first[kRecZ]) || (rec[kRecZBack] != first[kRecZBack])) {
-                break;
-            }
+        dst[kRecZ] = b;
+        dst[kRecZBack] = back;
+        double densityWeighted = 0.;
+        double alphaSum = 0.;
+        float densityMax = 0.f;
+        for (std::size_t m = 0; m < s.active.size(); ++m) {
+            const float* rec = src + ((std::size_t)s.active[m] * stride);
+            const float z = rec[kRecZ];
+            const double a = clampAlpha(rec[kRecDensity]);
+            const double extent = (double)rec[kRecZBack] - (double)z;
+            const double f0 = ((double)b - z) / extent;
+            const double f1 = ((double)back - z) / extent;
+            const float share = (float)volumeShare(a, f0, f1);
+            const float density = pieceDensity(a, f1 - f0);
+            const float alpha = rec[kRecValues + alphaIndex] * share;
             for (int v = 0; v < numValues; ++v) {
-                dst[kRecValues + v] += rec[kRecValues + v];
+                dst[kRecValues + v] += rec[kRecValues + v] * share;
             }
-            densityWeighted += (double)rec[kRecDensity] * rec[kRecValues + alphaIndex];
-            alphaSum += rec[kRecValues + alphaIndex];
-            densityMax = std::max(densityMax, rec[kRecDensity]);
+            densityWeighted += (double)density * alpha;
+            alphaSum += alpha;
+            densityMax = std::max(densityMax, density);
         }
         dst[kRecDensity] = (alphaSum > 0.) ? (float)(densityWeighted / alphaSum) : densityMax;
         if (allValuesZero(dst, numValues)) {
             merged->resize(at);
         }
-        i = j;
     }
 
     return merged->size() / stride;
 } // mergeCoincident
+
+void
+InputSamples::bind(const DeepImage& image)
+{
+    _channelNames.clear();
+    _alphaIndex = -1;
+    for (std::map<std::string, DeepChannelBuffer>::const_iterator it = image.getChannels().begin(); it != image.getChannels().end(); ++it) {
+        if ((it->first == "Z") || (it->first == "ZBack")) {
+            continue;
+        }
+        if (it->first == "A") {
+            _alphaIndex = (int)_channelNames.size();
+        }
+        _channelNames.push_back(it->first);
+    }
+    if (_alphaIndex < 0) {
+        _alphaIndex = (int)_channelNames.size();
+        _channelNames.push_back("A");
+    }
+
+    _table = &image.getSampleTable();
+    const DeepChannelBuffer* zBuffer = image.getChannel("Z");
+    const DeepChannelBuffer* zBackBuffer = image.getChannel("ZBack");
+    _zeros.clear();
+    if (!zBuffer || !image.getChannel("A")) {
+        _zeros.assign((std::size_t)_table->getTotalSampleCount(), 0.f);
+    }
+    _z = zBuffer ? zBuffer->data() : _zeros.data();
+    _zback = zBackBuffer ? zBackBuffer->data() : nullptr;
+    _channels.resize(_channelNames.size());
+    for (std::size_t c = 0; c < _channelNames.size(); ++c) {
+        const DeepChannelBuffer* buffer = image.getChannel(_channelNames[c]);
+        _channels[c] = buffer ? buffer->data() : _zeros.data();
+    }
+    _tidy = image.isTidy();
+}
+
+bool
+InputSamples::pixel(std::size_t index,
+                    PixelScratch& s,
+                    DeepPixelView* view) const
+{
+    const U32 count = _table->getCounts()[index];
+
+    if (count == 0) {
+        return false;
+    }
+    const U64 offset = _table->getOffsets()[index];
+    const int numValues = (int)_channels.size();
+    s.channels.resize(numValues);
+    for (int v = 0; v < numValues; ++v) {
+        s.channels[v] = _channels[v] + offset;
+    }
+    view->z = _z + offset;
+    view->zback = _zback ? (_zback + offset) : nullptr;
+    view->channels = s.channels.data();
+    view->numChannels = numValues;
+    view->alphaChannelIndex = _alphaIndex;
+    view->numSamples = (int)count;
+    if (!_tidy) {
+        DeepPixelOps::tidySamples(*view, &s.tidy, &s.work);
+        const DeepPixelScratch& tidied = s.tidy;
+        *view = tidied.view();
+    }
+
+    return view->numSamples > 0;
+}
+
+void
+appendContributions(const DeepPixelView& view,
+                    double weight,
+                    bool alphaCorrection,
+                    std::vector<float>* gather)
+{
+    const int numValues = view.numChannels;
+    const int alphaIndex = view.alphaChannelIndex;
+    const int stride = kRecValues + numValues;
+    const std::size_t at = gather->size();
+
+    gather->resize(at + ((std::size_t)view.numSamples * stride));
+    float* rec = gather->data() + at;
+    double transmittance = 1.;
+    for (int k = 0; k < view.numSamples; ++k, rec += stride) {
+        const double alpha = clampAlpha(view.channels[alphaIndex][k]);
+        rec[kRecZ] = view.z[k];
+        rec[kRecZBack] = std::max(view.zbackAt(k), view.z[k]);
+        rec[kRecDensity] = (float)alpha;
+        const double scale = transmittance * weight;
+        for (int v = 0; v < numValues; ++v) {
+            rec[kRecValues + v] = (float)(view.channels[v][k] * scale);
+        }
+        if (alphaCorrection) {
+            transmittance *= 1. - alpha;
+        }
+    }
+}
+
+U32
+rebuildSamples(const float* merged,
+               std::size_t count,
+               int numValues,
+               int alphaIndex,
+               std::vector<float>* out)
+{
+    const int stride = kRecValues + numValues;
+    const int outStride = 2 + numValues;
+    double transmittance = 1.;
+    U32 written = 0;
+    const float* rec = merged;
+
+    // Each contribution becomes a sample whose "over" behind the samples already written
+    // reproduces it.
+    for (std::size_t k = 0; (k < count) && (transmittance > 1e-9); ++k, rec += stride) {
+        const double alphaContribution = rec[kRecValues + alphaIndex];
+        const double inverse = 1. / transmittance;
+        const std::size_t at = out->size();
+        out->resize(at + outStride);
+        float* dst = out->data() + at;
+        dst[0] = rec[kRecZ];
+        dst[1] = rec[kRecZBack];
+        for (int v = 0; v < numValues; ++v) {
+            dst[2 + v] = (float)(rec[kRecValues + v] * inverse);
+        }
+        dst[2 + alphaIndex] = (float)clampAlpha(alphaContribution * inverse);
+        transmittance -= alphaContribution;
+        ++written;
+    }
+
+    return written;
+}
+
+void
+OutputRow::finish(int nonEmpty)
+{
+    pendingFills.store(nonEmpty, std::memory_order_relaxed);
+    if (nonEmpty == 0) {
+        rows.releaseSamples();
+    }
+}
+
+void
+OutputRow::fill(int ix,
+                int numValues,
+                const MutableDeepPixelView& out)
+{
+    const int outStride = 2 + numValues;
+    const float* rec = rows.data.data() + (rows.offsets[ix] * outStride);
+
+    for (int s = 0; s < out.numSamples; ++s, rec += outStride) {
+        out.z[s] = rec[0];
+        out.zback[s] = rec[1];
+        for (int v = 0; v < numValues; ++v) {
+            out.channels[v][s] = rec[2 + v];
+        }
+    }
+    if (pendingFills.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        rows.releaseSamples();
+    }
+}
 } // namespace DeepContribution
 
 NATRON_NAMESPACE_EXIT

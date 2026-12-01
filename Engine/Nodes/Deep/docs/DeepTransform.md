@@ -76,3 +76,12 @@ Every other output pixel gathers contributions:
 Contributions add up where "over" does not. So the output pixel flattens to the weighted sum of
 the Source pixels' flattened values, and the output is tidy. Edge pixels the transformed image
 only partly covers gather less than full weight, and are partly transparent.
+
+## Cost
+
+An output pixel costs in proportion to what it gathers. With the Box filter, a transform that
+shrinks the image by a factor s spreads (s x Supersampling)² points over each output pixel, and
+gathers the samples of about s² Source pixels. Volumetric samples whose depth ranges overlap are
+cut against each other, so a pixel gathering n overlapping volumetric samples can take work
+proportional to n², though it never outputs more than about 2n samples. Nothing caps this: a
+strong shrink of a dense volumetric render is slow, and stays cancellable.

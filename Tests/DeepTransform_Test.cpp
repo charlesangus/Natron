@@ -261,6 +261,20 @@ layeredPixel(int x,
     return pixel;
 }
 
+// Two volumetric samples per pixel whose depth ranges overlap those of the neighbouring pixels,
+// so that gathering several pixels cuts them against each other.
+Pixel
+volumetricPixel(int x,
+                int y)
+{
+    Pixel pixel;
+
+    pixel.push_back(makeSample(2.f + (0.3f * x), 2.9f + (0.3f * x) + (0.1f * y), 0.04f * x, 0.2f, 0.1f * y, 0.2f + (0.03f * x)));
+    pixel.push_back(makeSample(8.f + (0.2f * y), 9.5f + (0.2f * y), 0.3f, 0.05f * y, 0.02f * x, 0.4f + (0.05f * y)));
+
+    return pixel;
+}
+
 std::size_t
 totalSamples(const DeepImage& image,
              const RectI& window)
@@ -355,6 +369,16 @@ protected:
         ASSERT_TRUE(knob != NULL);
         knob->setValue(x, ViewSpec::all(), 0);
         knob->setValue(y, ViewSpec::all(), 1);
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const char* name,
+                          int value)
+    {
+        KnobChoice* knob = dynamic_cast<KnobChoice*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue(value);
     }
 
     static void setDouble(const NodePtr& node,
@@ -515,4 +539,58 @@ TEST_F(DeepTransformTest, FractionalTranslatePreservesFlattenedAlpha)
             }
         }
     }
+}
+
+TEST_F(DeepTransformTest, RotatedVolumesFlattenToTheBilinearRotation)
+{
+    const DeepImagePtr input = makeImage(&volumetricPixel);
+    NodePtr transform = createTransformOf(input, 8., 4.);
+
+    ASSERT_TRUE(transform != NULL);
+    setDouble(transform, kDeepTransformParamRotate, 45.);
+    setChoice(transform, kDeepTransformParamFilter, (int)DeepTransform::eFilterBilinear);
+
+    DeepImagePtr output;
+    const RectI window(-8, -8, kWidth + 8, kHeight + 8);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(transform, window, &output));
+    ASSERT_TRUE(output != NULL);
+    EXPECT_TRUE(output->isTidy());
+
+    TransformMath::TransformParams params;
+    params.rotate = 45.;
+    params.centerX = 8.;
+    params.centerY = 4.;
+    const TransformMath::Mat3 inverse = TransformMath::inverseTransformCanonical(params, 1., false);
+    static const char* const names[] = { "R", "G", "B", "A" };
+    int volumetric = 0;
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            const std::vector<ReadSample> samples = samplesAt(*output, x, y);
+            EXPECT_TRUE(inDepthOrder(samples)) << "at " << x << "," << y;
+            for (std::size_t k = 0; k < samples.size(); ++k) {
+                if (samples[k].zback > samples[k].z) {
+                    ++volumetric;
+                }
+            }
+
+            const TransformMath::Point3 q = inverse * TransformMath::Point3(x + 0.5, y + 0.5, 1.);
+            const double fx = (q.x / q.z) - 0.5;
+            const double fy = (q.y / q.z) - 0.5;
+            const int x0 = (int)std::floor(fx);
+            const int y0 = (int)std::floor(fy);
+            const double tx = fx - x0;
+            const double ty = fy - y0;
+            std::map<std::string, double> in00 = flattenInOrder(samplesAt(*input, x0, y0));
+            std::map<std::string, double> in10 = flattenInOrder(samplesAt(*input, x0 + 1, y0));
+            std::map<std::string, double> in01 = flattenInOrder(samplesAt(*input, x0, y0 + 1));
+            std::map<std::string, double> in11 = flattenInOrder(samplesAt(*input, x0 + 1, y0 + 1));
+            std::map<std::string, double> out = flattenInOrder(samples);
+            for (int c = 0; c < 4; ++c) {
+                const std::string name = names[c];
+                const double expected = ((1. - tx) * (1. - ty) * in00[name]) + (tx * (1. - ty) * in10[name]) + ((1. - tx) * ty * in01[name]) + (tx * ty * in11[name]);
+                EXPECT_NEAR(expected, out[name], 1e-5) << name << " at " << x << "," << y;
+            }
+        }
+    }
+    EXPECT_GT(volumetric, 0);
 }

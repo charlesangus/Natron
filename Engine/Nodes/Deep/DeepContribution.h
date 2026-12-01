@@ -24,12 +24,20 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstddef>
+#include <mutex>
+#include <string>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
 
+#include "Engine/DeepPixelOps.h"
+
 NATRON_NAMESPACE_ENTER
+
+class DeepImage;
+class SampleTable;
 
 /**
  * The contribution form of a deep pixel: every sample is a record of its depths, the alpha it had
@@ -46,12 +54,121 @@ enum {
 };
 
 struct Scratch {
-    std::vector<float> fragments;
     std::vector<float> boundaries;
-    std::vector<int> order;
+    std::vector<int> points;
+    std::vector<int> volumes;
+    std::vector<int> active;
 };
 
 double clampAlpha(double a);
+
+struct PixelScratch {
+    std::vector<const float*> channels;
+    DeepPixelScratch tidy;
+    DeepTidyWorkspace work;
+};
+
+/**
+ * The value channels of a deep image, every channel but Z and ZBack with A added when it has
+ * none, and the buffers its samples are read from. A missing channel reads as 0, from a buffer
+ * this object owns, so it can be neither copied nor moved once bound.
+ **/
+class InputSamples {
+public:
+    InputSamples() = default;
+    InputSamples(const InputSamples&) = delete;
+    InputSamples& operator=(const InputSamples&) = delete;
+
+    void bind(const DeepImage& image);
+
+    const std::vector<std::string>& channelNames() const
+    {
+        return _channelNames;
+    }
+
+    int numValues() const
+    {
+        return (int)_channelNames.size();
+    }
+
+    int alphaIndex() const
+    {
+        return _alphaIndex;
+    }
+
+    /**
+     * Points view at the samples of the pixel at index in the image's sample table, tidied into
+     * s when the image is not tidy. Returns whether it has any.
+     **/
+    bool pixel(std::size_t index, PixelScratch& s, DeepPixelView* view) const;
+
+private:
+    std::vector<std::string> _channelNames;
+    int _alphaIndex = 0;
+    const SampleTable* _table = nullptr;
+    const float* _z = nullptr;
+    const float* _zback = nullptr;
+    std::vector<const float*> _channels;
+    bool _tidy = false;
+    std::vector<float> _zeros;
+};
+
+/**
+ * Appends a record per sample of the tidy pixel view to gather: its contribution times weight,
+ * which with alphaCorrection is its value times the transmittance of the samples in front of it,
+ * and without is its value alone.
+ **/
+void appendContributions(const DeepPixelView& view,
+                         double weight,
+                         bool alphaCorrection,
+                         std::vector<float>* gather);
+
+/**
+ * Appends to out, as z, zback then the values of each sample, the samples whose "over" front to
+ * back reproduces the count merged records, stopping once they are opaque. Returns how many it
+ * appended.
+ **/
+U32 rebuildSamples(const float* merged,
+                   std::size_t count,
+                   int numValues,
+                   int alphaIndex,
+                   std::vector<float>* out);
+
+/**
+ * Per-pixel sample lists of one row: counts[i] records starting at record offsets[i] of data.
+ **/
+struct SampleRows {
+    std::vector<U32> counts;
+    std::vector<std::size_t> offsets;
+    std::vector<float> data;
+
+    void releaseSamples()
+    {
+        std::vector<std::size_t>().swap(offsets);
+        std::vector<float>().swap(data);
+    }
+};
+
+/**
+ * An output row of samples stored as z, zback then the values, computed once by whichever
+ * thread first counts it, and freed when its last non-empty pixel has been filled.
+ **/
+struct OutputRow {
+    std::once_flag once;
+    std::atomic<int> pendingFills;
+    SampleRows rows;
+
+    OutputRow()
+        : once()
+        , pendingFills(0)
+        , rows()
+    {
+    }
+
+    void finish(int nonEmpty);
+
+    void fill(int ix, int numValues, const MutableDeepPixelView& out);
+};
 
 /**
  * Turns the n records in gather (kRecValues + numValues floats each) into merged, replacing its

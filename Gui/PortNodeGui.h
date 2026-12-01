@@ -215,6 +215,9 @@ public:
      **/
     int inputAt(const QPointF& scenePos) const;
 
+    // While the node reveals ports, the input whose row is at scenePos; -1 otherwise.
+    int revealedInputAt(const QPointF& scenePos) const;
+
     // The node's fold; All for a node that is not a network node.
     NetworkPortFold getPortFold() const;
 

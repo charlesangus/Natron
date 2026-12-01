@@ -585,8 +585,25 @@ private:
 
     bool handlePortPipePress(QMouseEvent* e);
 
-    // A shift-drop away from any port or node opens the tab menu instead; see launchShiftDropMenu().
+    /**
+     * @brief A shift-drop away from any port or node opens the tab menu instead; see
+     * launchShiftDropMenu(). A pipe held by its output end and dropped on another port node's body,
+     * not on a port, opens that node's attribute list; see openPortAttributeList().
+     **/
     void dropPortPipe(const QPoint& viewportPos, bool shiftDrop);
+
+    /**
+     * @brief Opens the list of target's attributes that output of source can feed. The one
+     * picked is shown as a port if it is not one and connected, in one undo step that also
+     * disconnects liftedInput of lifted, the input the pipe was picked up from, if any. Closing
+     * the list without a pick changes nothing.
+     **/
+    void openPortAttributeList(const NodeGuiPtr& target,
+                               const NodeGuiPtr& source,
+                               const std::string& output,
+                               const NodeGuiPtr& lifted,
+                               int liftedInput,
+                               const QPoint& viewportPos);
 
     /**
      * @brief Ends the pipe and opens the tab menu listing the node types with a target in common

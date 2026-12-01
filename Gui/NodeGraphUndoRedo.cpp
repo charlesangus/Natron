@@ -48,6 +48,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Project.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/TimeLine.h"
+#include "Engine/UndoCommand.h"
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/CurveEditor.h"
@@ -756,6 +757,83 @@ PortConnectCommand::apply(const NodeGuiWPtr& src,
     }
     _graph->getGui()->getApp()->triggerAutoSave();
     _graph->update();
+}
+
+PortPromoteConnectCommand::PortPromoteConnectCommand(NodeGraph* graph,
+                                                     const NodeGuiPtr& dst,
+                                                     const std::string& attribute,
+                                                     const NodeGuiPtr& newSrc,
+                                                     const std::string& newOutput,
+                                                     QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _graph(graph)
+    , _dst(dst)
+    , _attribute(attribute)
+    , _newSrc(newSrc)
+    , _newOutput(newOutput)
+    , _show()
+    , _connect()
+{
+    assert(dst && newSrc);
+    makeNetworkPortCommand(dst->getNode(), attribute, true, &_show);
+    setText(tr("Connect %1 to %2")
+                .arg(QString::fromUtf8(dst->getNode()->getLabel().c_str()))
+                .arg(QString::fromUtf8(newSrc->getNode()->getLabel().c_str())));
+}
+
+PortPromoteConnectCommand::~PortPromoteConnectCommand()
+{
+}
+
+void
+PortPromoteConnectCommand::undo()
+{
+    if (_connect) {
+        _connect->undo();
+    }
+    if (_show) {
+        _show->undo();
+    }
+    NodeGuiPtr dst = _dst.lock();
+    if (dst) {
+        dst->refreshEdges();
+        dst->refreshEdgesVisility();
+    }
+}
+
+void
+PortPromoteConnectCommand::redo()
+{
+    NodeGuiPtr dst = _dst.lock();
+    NodeGuiPtr src = _newSrc.lock();
+    NetworkNode* network = dst ? dynamic_cast<NetworkNode*>(dst->getNode()->getEffectInstance().get()) : NULL;
+
+    if (!network || !src) {
+        setObsolete(true);
+
+        return;
+    }
+    if (_show) {
+        _show->redo();
+    }
+    // The input the port gets is known only once it is shown; it keeps that number on every redo,
+    // since showing appends it after the same ports.
+    if (!_connect) {
+        const std::vector<std::string> ports = network->getPorts();
+        const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), _attribute);
+        if (it != ports.end()) {
+            _connect.reset(new PortConnectCommand(_graph, dst, (int)(it - ports.begin()), src, _newOutput));
+        }
+    }
+    if (_connect) {
+        _connect->redo();
+    }
+    if (!_connect || _connect->isObsolete()) {
+        if (_show) {
+            _show->undo();
+        }
+        setObsolete(true);
+    }
 }
 
 PortWireCommand::PortWireCommand(NodeGraph* graph,

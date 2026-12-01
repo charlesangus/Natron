@@ -92,3 +92,11 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 - from: bosley-executor-2 (seen in M416 - Geometry Deformers And Time's PR CI, run 46656182588; failed again on ctest's rerun in the same job; passed in M414's run; M416 touches nothing under USD)
 
 `Tests/Scene/USDRender_Test.cpp:1037-1038`: `settingsSummaryEvaluationCount()` was 28 against an expected 27, and `settingsSummaryReadCount()` was 19 against 18. A stray evaluation counts toward the totals, probably a background or secondary-thread evaluation (or a previous test's late work) landing between the baseline and the check. Find where the extra evaluation comes from. Then either make the test wait for the node to be idle before taking the baseline, or count only the evaluations that the edit caused.
+
+### 2026-12-01T15:15:00Z — change-request — Intermittent USDRenderStormTest and NatronUtilityCancelLatency failures
+- refs: F21 member gates (M362, M413, M414, M416)
+- from: bosley-executor-2
+
+Two more tests failed now and then in F21 member gates' debug ctest, unrelated to the diffs, and passed on rerun. They are not in the Cycles engine-construction entry above:
+- `USDRenderStormTest` crashed during a Hydra render. It may share the root cause with the engine-construction segfault; check that entry's fix against it first.
+- `NatronUtilityCancelLatency` missed its cancel-latency bound on a loaded runner, the same pattern as `SchedulerAbortLatency`. Make the bound deterministic, for example by measuring the time from cancel to the next check rather than wall time, or by giving debug CI a calibrated margin.

@@ -299,18 +299,21 @@ public:
                            int* capY);
 
     /**
-     * @brief Whether the GPU records the passes: an output other than Result, or an analytic
-     * kernel of no traced lens whose halo is within the GPU kernels' cap.
+     * @brief Whether the GPU records the passes, before any stages' pass: an output other than
+     * Result, or an analytic kernel, or a traced lens with its table, whose halo is within the GPU
+     * kernels' cap.
      **/
     static bool fitsGpu(const ZDefocusParams& params,
-                        const PassContext& context) WARN_UNUSED_RETURN;
+                        const PassContext& context,
+                        const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
      * @brief Records the passes for params at context's scale on the GPU over io.domain, reading
      * the depth from io.layerInputs; with lens aberrations over format, every slice's kernel per
-     * channel group and cell of io.output, from cache when there is one. Fails, so that the CPU
-     * renders, without a GPU, for an image kernel, when a buffer exceeds the kernels' 32-bit
-     * indices, or when the lens kernels' runs exceed the upload cap.
+     * channel group and cell of io.output, from cache when there is one, and with a traced lens
+     * table's kernels, blended across the cells as the CPU does. Fails, so that the CPU renders,
+     * without a GPU, for an image kernel, for a traced lens without its table, when a buffer
+     * exceeds the kernels' 32-bit indices, or when the lens kernels' runs exceed the upload cap.
      **/
     static StatusEnum recordPassesGpu(const PassGpuIO& io,
                                       const ZDefocusParams& params,
@@ -318,7 +321,8 @@ public:
                                       const ImageLayerDesc& depthLayer,
                                       int depthChannel,
                                       const RectI& format,
-                                      const std::shared_ptr<BokehRunCache>& cache) WARN_UNUSED_RETURN;
+                                      const std::shared_ptr<BokehRunCache>& cache,
+                                      const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>()) WARN_UNUSED_RETURN;
 
     virtual bool readsGpuInput(int inputNb,
                                const ImageLayerDesc& plane,

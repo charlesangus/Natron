@@ -142,6 +142,13 @@ protected:
         return defocus;
     }
 
+    // Traces defocus through the database's Double-Gauss 50 mm at High quality or Draft.
+    bool setTracedLens(const NodePtr& defocus,
+                       bool high)
+    {
+        return setKnobValue(defocus, "lensModel", std::string("database")) && setKnobValue(defocus, "lens", std::string("Classic Designs/dgauss50")) && setKnobValue(defocus, kDefocusParamLensQuality, std::string(high ? kTracedLensParamQualityHigh : kDefocusParamLensQualityDraft));
+    }
+
     static Defocus* effectOf(const NodePtr& node)
     {
         return node ? dynamic_cast<Defocus*>(node->getEffectInstance().get()) : NULL;
@@ -350,4 +357,54 @@ TEST_F(NativeDefocusGpuTest, EdgeModesMatchTheCpu)
         ASSERT_TRUE(setKnobValue(defocus, kEdgeModeParam, std::string(mode)));
         expectParity(defocus, std::string("edge mode ") + mode);
     }
+}
+
+// A traced lens's kernels, cell by cell and blended across the cells' edges, at either quality's
+// cell size, with the lens's colour on so that each channel group has its own kernels.
+TEST_F(NativeDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+
+    expectParity(defocus, "traced, draft", kLensTolerance);
+
+    ASSERT_TRUE(setTracedLens(defocus, true));
+    expectParity(defocus, "traced, high", kLensTolerance);
+}
+
+// Each image stage at 1 on its own, without a defocus, then distortion after one: the GPU's
+// resampling positions are float throughout, the CPU's double until the filter.
+TEST_F(NativeDefocusGpuTest, TracedImageStagesMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 0.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+    expectParity(defocus, "distortion", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+    expectParity(defocus, "breathing", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 0., 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+    expectParity(defocus, "lateral chromatic aberration", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+    ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamVignettingMode, std::string(kTracedLensParamVignettingModeRelative)));
+    expectParity(defocus, "vignetting, relative", kLensTolerance);
+    ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamVignettingMode, std::string(kTracedLensParamVignettingModeAbsolute)));
+    expectParity(defocus, "vignetting, absolute", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSize, { 6. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+    expectParity(defocus, "distortion after the defocus", kLensTolerance);
 }

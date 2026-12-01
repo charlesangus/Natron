@@ -29,6 +29,7 @@
 #ifndef Engine_Nodes_Filter_LensStages_h
 #define Engine_Nodes_Filter_LensStages_h
 
+#include <algorithm>
 #include <vector>
 
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -86,6 +87,14 @@ namespace LensTrace {
         // The farthest any source position lies from its output position, over the frame: how far the
         // region of interest grows.
         double maxDisplacement() const { return _maxDisplacement; }
+
+        // What radialScale() and illumination() interpolate, for a device that samples them the same
+        // way: values at knots evenly spaced over field radius 0 .. rhoMax(), empty without the maps.
+        double rhoMax() const { return _rhoMax; }
+        const std::vector<double>& scaleKnots(int channel) const { return _scale[std::clamp(channel, 0, 2)]; }
+        std::vector<double> illuminationKnots() const;
+        // illumination() reads the knots at rho^(1 / (1 + vignettingSpread())).
+        double vignettingSpread() const { return _spread; }
 
     private:
         static double sample(const std::vector<double>& v,

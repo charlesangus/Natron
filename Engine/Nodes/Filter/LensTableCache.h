@@ -42,7 +42,8 @@ namespace LensTrace {
 
         static LensTableCache& global();
 
-        // As LensTable::build(). Concurrent requests for one table trace it once; the others wait
+        // As LensTable::build(), tracing the sampling grids on the application's GPU when it has one
+        // with double-precision shaders. Concurrent requests for one table trace it once; the others wait
         // for it, still polling their own cancelled(). A failure is kept like a table, a cancelled
         // build is not.
         std::shared_ptr<const LensTable> get(const Optics::Prescription& lens,

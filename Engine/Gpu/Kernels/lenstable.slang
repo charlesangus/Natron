@@ -1,0 +1,483 @@
+// The ray sampling of LensTable::build (Engine/Nodes/Filter/LensTable.cpp), one task an object point:
+// the chief-ray solve, the coarse grid over the front element, the window the rays that reach the
+// stop pass through, and the fine grid over that window. The CPU fits the kernels to the fine grid's
+// rays. Each pass mirrors the sampler's statements so that its rays land where the CPU's do; see
+// opticsTrace.slang for where they can still differ. GpuLensTablePush in Engine/Gpu/GpuLensTable.h
+// mirrors the parameters.
+
+import opticsTrace;
+
+// The header, then the lens as opticsTrace.slang lays it out.
+StructuredBuffer<double> lens;
+// kTaskWords a task.
+StructuredBuffer<double> tasks;
+// kSolvedWords a task.
+RWStructuredBuffer<double> solved;
+// One a ray of the coarse grid's upper half: whether it crossed the stop within reach.
+RWStructuredBuffer<uint> coarseHits;
+// kRayWords a ray of the fine grid's upper half.
+RWStructuredBuffer<double> rays;
+// kFlagWords a ray of the fine grid's upper half.
+RWStructuredBuffer<uint> rayFlags;
+
+struct LensTablePush
+{
+    uint surfaces;
+    uint wavelengths;
+    uint iorOffset;
+    uint taskCount;
+    uint grid;
+    uint pad;
+};
+[[vk::push_constant]] ConstantBuffer<LensTablePush> pc;
+
+static const uint kHeaderImagePlaneZ = 0;
+static const uint kHeaderSensorZ = 1;
+static const uint kHeaderStopRadius = 2;
+static const uint kHeaderPupilZ = 3;
+static const uint kHeaderFocusDistance = 4;
+static const uint kHeaderFocalLength = 5;
+static const uint kHeaderFrontSemi = 6;
+static const uint kHeaderReach = 7;
+static const uint kHeaderWords = 8;
+
+static const uint kTaskWavelength = 0;
+static const uint kTaskU = 1;
+static const uint kTaskHeight = 2;
+static const uint kTaskGrid = 3;
+static const uint kTaskWords = 4;
+
+static const uint kSolvedStatus = 0;
+static const uint kSolvedObjX = 1;
+static const uint kSolvedChiefX = 2;
+static const uint kSolvedFrontX = 3;
+static const uint kSolvedCentreX = 4;
+static const uint kSolvedHalfX = 5;
+static const uint kSolvedHalfY = 6;
+static const uint kSolvedWords = 8;
+
+static const uint kRayStopX = 0;
+static const uint kRayStopY = 1;
+static const uint kRayHitX = 2;
+static const uint kRayHitY = 3;
+static const uint kRayWords = 4;
+
+static const uint kFlagValid = 0;
+static const uint kFlagBlockedLo = 1;
+static const uint kFlagBlockedHi = 2;
+static const uint kFlagWords = 3;
+
+// The sampler's statuses.
+static const double kTraced = 0.0l;
+static const double kNoChief = 1.0l;
+static const double kNoStop = 2.0l;
+
+double header(uint word)
+{
+    return lens[word];
+}
+
+OpticsLens opticsLens()
+{
+    OpticsLens l;
+    l.surfaces = pc.surfaces;
+    l.surfaceOffset = kHeaderWords;
+    l.wavelengths = pc.wavelengths;
+    l.iorOffset = pc.iorOffset;
+    l.imagePlaneZ = header(kHeaderImagePlaneZ);
+    return l;
+}
+
+bool isFiniteValue(double v)
+{
+    return !isnan(v) && !isinf(v);
+}
+
+// LensTable.cpp's normalised(): a division by the length, unlike Optics'.
+double3 sampleNormalised(double3 v)
+{
+    const double l = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    return double3(v.x / l, v.y / l, v.z / l);
+}
+
+struct SensorHit
+{
+    double x;
+    double y;
+    double stopX;
+    double stopY;
+    uint blockedLo;
+    uint blockedHi;
+};
+
+// Channel::trace: the exit ray projected to the sensor plane.
+bool traceToSensor(double3 origin, double3 direction, uint wavelength, out SensorHit hit)
+{
+    hit.x = 0.0l;
+    hit.y = 0.0l;
+    hit.stopX = 0.0l;
+    hit.stopY = 0.0l;
+    hit.blockedLo = 0;
+    hit.blockedHi = 0;
+    const OpticsTraceResult r = opticsTraceSequential(lens, opticsLens(), origin, direction, wavelength);
+    if (!r.valid || r.direction.z <= 1e-12l) {
+        return false;
+    }
+    const double t = (header(kHeaderSensorZ) - r.position.z) / r.direction.z;
+    hit.x = r.position.x + t * r.direction.x;
+    hit.y = r.position.y + t * r.direction.y;
+    hit.stopX = r.stopX;
+    hit.stopY = r.stopY;
+    hit.blockedLo = r.blockedLo;
+    hit.blockedHi = r.blockedHi;
+    return true;
+}
+
+// Where the ray from (X, 0, zObj) at slope crosses the stop, in mm; false where it does not get
+// through. A ray that gets through updates hit even when the crossing is not finite, as on the CPU.
+bool stopMm(double X, double zObj, double slope, uint wavelength, out double value, inout SensorHit hit)
+{
+    value = 0.0l;
+    SensorHit h;
+    if (!traceToSensor(double3(X, 0.0l, zObj), sampleNormalised(double3(slope, 0.0l, 1.0l)), wavelength, h)) {
+        return false;
+    }
+    hit = h;
+    value = hit.stopX * header(kHeaderStopRadius);
+    return isFiniteValue(value);
+}
+
+// stopMm at slope, retried up to `retries` times with the slope scaled by 0.85 (shrink) or halved
+// towards anchor until a ray gets through.
+bool seekStop(double X, double zObj, uint wavelength, inout double slope, double anchor, int retries, bool shrink,
+              out double value, inout SensorHit hit)
+{
+    value = 0.0l;
+    for (int h = 0; h <= retries; ++h) {
+        if (h > 0) {
+            slope = shrink ? slope * 0.85l : 0.5l * (anchor + slope);
+        }
+        if (stopMm(X, zObj, slope, wavelength, value, hit)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const int kAimFirst = 0;
+static const int kAimSecond = 1;
+static const int kAimSecant = 2;
+static const int kAimFinal = 3;
+
+// The sampler's chief(): the ray from (X, 0, zObj) through the stop centre, by secant on its slope.
+// Its retries and secant steps run as one loop over phases, so the trace is inlined once.
+bool chief(double X, double zObj, uint wavelength, out double hImg, out double frontX)
+{
+    hImg = 0.0l;
+    frontX = 0.0l;
+    SensorHit hit;
+    hit.x = 0.0l;
+    hit.y = 0.0l;
+    hit.stopX = 0.0l;
+    hit.stopY = 0.0l;
+    hit.blockedLo = 0;
+    hit.blockedHi = 0;
+    double s0 = -X / (header(kHeaderPupilZ) - zObj);
+    double s1 = 0.0l;
+    double f0 = 0.0l;
+    double f1 = 0.0l;
+    int it = 0;
+    int phase = kAimFirst;
+    for (;;) {
+        double slope = s1;
+        double anchor = s1;
+        int retries = 0;
+        if (phase == kAimFirst) {
+            slope = s0;
+            retries = 12;
+        } else if (phase == kAimSecond) {
+            slope = s0 * 0.995l - 1e-6l;
+            anchor = s0;
+            retries = 20;
+        } else if (phase == kAimSecant) {
+            slope = s1 - f1 * (s1 - s0) / (f1 - f0);
+            retries = 20;
+        }
+        double f;
+        const bool ok = seekStop(X, zObj, wavelength, slope, anchor, retries, phase == kAimFirst, f, hit);
+        if (!ok) {
+            return false;
+        }
+        if (phase == kAimFirst) {
+            s0 = slope;
+            f0 = f;
+            phase = kAimSecond;
+            continue;
+        }
+        if (phase == kAimFinal) {
+            break;
+        }
+        if (phase == kAimSecant) {
+            s0 = s1;
+            f0 = f1;
+            ++it;
+        }
+        s1 = slope;
+        f1 = f;
+        phase = it < 20 && abs(f1) > 1e-9l && f1 != f0 ? kAimSecant : kAimFinal;
+    }
+    hImg = hit.x;
+    const double3 dd = sampleNormalised(double3(s1, 0.0l, 1.0l));
+    const double tf = (0.0l - zObj) / dd.z;
+    frontX = X + tf * dd.x;
+    return true;
+}
+
+double taskWord(uint task, uint word)
+{
+    return tasks[task * kTaskWords + word];
+}
+
+double solvedWord(uint task, uint word)
+{
+    return solved[task * kSolvedWords + word];
+}
+
+double objectZ(uint task)
+{
+    const double d = header(kHeaderFocusDistance) / (1.0l - taskWord(task, kTaskU));
+    return header(kHeaderPupilZ) - d;
+}
+
+static const int kSolveFirst = 0;
+static const int kSolveSecond = 1;
+static const int kSolveSecant = 2;
+static const int kSolveAxis = 3;
+
+// One thread a task: the object point whose chief ray images at the task's height, by secant on its
+// height. Like chief(), one loop over phases.
+[numthreads(64, 1, 1)]
+void lenstable_chief(uint3 id: SV_DispatchThreadID)
+{
+    const uint task = id.x;
+    if (task >= pc.taskCount) {
+        return;
+    }
+    const uint wavelength = uint(taskWord(task, kTaskWavelength));
+    const double hTarget = taskWord(task, kTaskHeight);
+    const double d = header(kHeaderFocusDistance) / (1.0l - taskWord(task, kTaskU));
+    const double zObj = header(kHeaderPupilZ) - d;
+    const uint base = task * kSolvedWords;
+    for (uint w = 0; w < kSolvedWords; ++w) {
+        solved[base + w] = 0.0l;
+    }
+    solved[base + kSolvedStatus] = kNoChief;
+    double X0 = hTarget * d / header(kHeaderFocalLength);
+    double X1 = X0 * 1.02l;
+    double X2 = 0.0l;
+    double h0c = 0.0l;
+    double h1c = 0.0l;
+    double f1x = 0.0l;
+    double dir0 = 0.0l;
+    int it = 0;
+    int halvings = 0;
+    int phase = hTarget > 0.0l ? kSolveFirst : kSolveAxis;
+    for (;;) {
+        const double X = phase == kSolveFirst ? X0 : (phase == kSolveSecond ? X1 : (phase == kSolveSecant ? X2 : 0.0l));
+        double hq;
+        double fq;
+        const bool ok = chief(X, zObj, wavelength, hq, fq);
+        if (phase == kSolveAxis) {
+            if (!ok) {
+                return;
+            }
+            solved[base + kSolvedChiefX] = hq;
+            break;
+        }
+        if (phase == kSolveFirst) {
+            if (!ok) {
+                return;
+            }
+            h0c = hq;
+            phase = kSolveSecond;
+            continue;
+        }
+        if (phase == kSolveSecond) {
+            if (!ok) {
+                return;
+            }
+            h1c = hq;
+            f1x = fq;
+            dir0 = (h1c - h0c) / (X1 - X0);
+        } else {
+            if (!ok) {
+                if (halvings < 16) {
+                    X2 = 0.5l * (X1 + X2);
+                    ++halvings;
+                    continue;
+                }
+                return;
+            }
+            X0 = X1;
+            h0c = h1c;
+            X1 = X2;
+            h1c = hq;
+            f1x = fq;
+            ++it;
+        }
+        if (it < 20 && abs(h1c - hTarget) > 1e-4l && h1c != h0c) {
+            X2 = X1 - (h1c - hTarget) * (X1 - X0) / (h1c - h0c);
+            halvings = 0;
+            phase = kSolveSecant;
+            continue;
+        }
+        // Not reached, or reached past the lens's largest image height, where the image folds back.
+        if (abs(h1c - hTarget) > 1e-3l * opticsMax(1.0l, hTarget) || (h1c - h0c) / (X1 - X0) * dir0 <= 0.0l) {
+            return;
+        }
+        solved[base + kSolvedObjX] = X1;
+        solved[base + kSolvedChiefX] = h1c;
+        solved[base + kSolvedFrontX] = f1x;
+        break;
+    }
+    solved[base + kSolvedStatus] = kTraced;
+}
+
+// Rows grid / 2 .. grid - 1 of each task's grid, the half the sampler traces; ray k of the
+// dispatch is task k / (rows * grid).
+uint upperRows()
+{
+    return pc.grid - pc.grid / 2;
+}
+
+bool gridRay(uint k, out uint task, out uint gx, out uint gy, out uint slot)
+{
+    const uint perTask = upperRows() * pc.grid;
+    task = k / perTask;
+    slot = k % perTask;
+    gy = pc.grid / 2 + slot / pc.grid;
+    gx = slot % pc.grid;
+    return task < pc.taskCount;
+}
+
+bool wantsGrid(uint task)
+{
+    return solvedWord(task, kSolvedStatus) == kTraced && taskWord(task, kTaskGrid) != 0.0l;
+}
+
+double gridX(double cx, double hx, uint gx)
+{
+    return cx + hx * (2.0l * (double(gx) + 0.5l) / double(pc.grid) - 1.0l);
+}
+
+double gridY(double hy, uint gy)
+{
+    return hy * (2.0l * (double(gy) + 0.5l) / double(pc.grid) - 1.0l);
+}
+
+// One thread a ray of the coarse grids' upper halves, over 1.6 front semi-diameters around the chief
+// ray's front crossing.
+[numthreads(64, 1, 1)]
+void lenstable_coarse(uint3 id: SV_DispatchThreadID)
+{
+    uint task;
+    uint gx;
+    uint gy;
+    uint slot;
+    if (!gridRay(id.x, task, gx, gy, slot)) {
+        return;
+    }
+    coarseHits[id.x] = 0;
+    if (!wantsGrid(task)) {
+        return;
+    }
+    const double gr = 1.6l * header(kHeaderFrontSemi);
+    const double X = solvedWord(task, kSolvedObjX);
+    const double zObj = objectZ(task);
+    const double fx = gridX(solvedWord(task, kSolvedFrontX), gr, gx);
+    const double fy = gridY(gr, gy);
+    SensorHit hit;
+    const uint wavelength = uint(taskWord(task, kTaskWavelength));
+    if (!traceToSensor(double3(X, 0.0l, zObj), sampleNormalised(double3(fx - X, fy, 0.0l - zObj)), wavelength, hit)) {
+        return;
+    }
+    const double reach = header(kHeaderReach);
+    if (hit.stopX * hit.stopX + hit.stopY * hit.stopY <= reach * reach) {
+        coarseHits[id.x] = 1;
+    }
+}
+
+// One thread a task: the fine grid's window, the coarse rays within reach widened by a coarse cell.
+[numthreads(64, 1, 1)]
+void lenstable_bounds(uint3 id: SV_DispatchThreadID)
+{
+    const uint task = id.x;
+    if (task >= pc.taskCount || !wantsGrid(task)) {
+        return;
+    }
+    const double gr = 1.6l * header(kHeaderFrontSemi);
+    const double cx = solvedWord(task, kSolvedFrontX);
+    const uint perTask = upperRows() * pc.grid;
+    double bx0 = 1e30l;
+    double bx1 = -1e30l;
+    double by1 = 0.0l;
+    for (uint slot = 0; slot < perTask; ++slot) {
+        if (coarseHits[task * perTask + slot] == 0) {
+            continue;
+        }
+        const double fx = gridX(cx, gr, slot % pc.grid);
+        const double fy = gridY(gr, pc.grid / 2 + slot / pc.grid);
+        bx0 = opticsMin(bx0, fx);
+        bx1 = opticsMax(bx1, fx);
+        by1 = opticsMax(by1, abs(fy));
+    }
+    const uint base = task * kSolvedWords;
+    if (bx1 < bx0) {
+        solved[base + kSolvedStatus] = kNoStop;
+        return;
+    }
+    const double cell = 2.0l * gr / double(pc.grid);
+    solved[base + kSolvedCentreX] = 0.5l * (bx0 + bx1);
+    solved[base + kSolvedHalfX] = 0.5l * (bx1 - bx0) + cell;
+    solved[base + kSolvedHalfY] = by1 + cell;
+}
+
+// One thread a ray of the fine grids' upper halves.
+[numthreads(64, 1, 1)]
+void lenstable_fine(uint3 id: SV_DispatchThreadID)
+{
+    uint task;
+    uint gx;
+    uint gy;
+    uint slot;
+    if (!gridRay(id.x, task, gx, gy, slot)) {
+        return;
+    }
+    const uint ray = id.x * kRayWords;
+    const uint flag = id.x * kFlagWords;
+    for (uint w = 0; w < kRayWords; ++w) {
+        rays[ray + w] = 0.0l;
+    }
+    for (uint w = 0; w < kFlagWords; ++w) {
+        rayFlags[flag + w] = 0;
+    }
+    if (!wantsGrid(task)) {
+        return;
+    }
+    const double X = solvedWord(task, kSolvedObjX);
+    const double zObj = objectZ(task);
+    const double fx = gridX(solvedWord(task, kSolvedCentreX), solvedWord(task, kSolvedHalfX), gx);
+    const double fy = gridY(solvedWord(task, kSolvedHalfY), gy);
+    SensorHit hit;
+    const uint wavelength = uint(taskWord(task, kTaskWavelength));
+    if (!traceToSensor(double3(X, 0.0l, zObj), sampleNormalised(double3(fx - X, fy, 0.0l - zObj)), wavelength, hit)) {
+        return;
+    }
+    rays[ray + kRayStopX] = hit.stopX;
+    rays[ray + kRayStopY] = hit.stopY;
+    rays[ray + kRayHitX] = hit.x - solvedWord(task, kSolvedChiefX);
+    rays[ray + kRayHitY] = hit.y;
+    rayFlags[flag + kFlagValid] = 1;
+    rayFlags[flag + kFlagBlockedLo] = hit.blockedLo;
+    rayFlags[flag + kFlagBlockedHi] = hit.blockedHi;
+}

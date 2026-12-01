@@ -67,6 +67,9 @@ set(_natron_long_suite_timeouts
     # Fast build under ctest -j: about 50 s, half of it wide22's and fisheye10's wide spot-mesh
     # kernels past the table's ends; debug under ctest -j runs about 4x that, close to the default.
     LensTraceReachWideOpen 600
+    # Builds each Classic Designs Draft table twice, once from the GPU's rays; on llvmpipe the
+    # double-precision kernels trace at CPU speed or slower, and debug runs 3 to 4x that.
+    LensTableGpu 600
 )
 
 set(_natron_long_suites "")

@@ -548,15 +548,22 @@ void lensBlendGatherRow(const LensAberration& lens,
 constexpr double kLensBlendBand = 0.4;
 
 /**
- * @brief Appends band's kernels to words, the uint buffer a GPU gather reads: from *table, two
- * words per kernel in LensBandRuns order, the word index of its first run and its run count, 0 for
- * a null kernel; then the runs, four words each: dy, dx0, length and the weight's bits, a kernel
- * several cells share stored once. The caller checks that words stays within 32-bit indices.
+ * @brief Appends band's kernels to words, the uint buffer a GPU gather reads: from *table,
+ * lensRunTableWords() words per kernel in LensBandRuns order, the word index of its first run and
+ * its run count, 0 for a null kernel, and with a margin its centre: x and y as float bits, then
+ * loX, hiX, loY and hiY; then the runs, four words each: dy, dx0, length and the weight's bits, a
+ * kernel several cells share stored once. The caller checks that words stays within 32-bit indices.
  **/
 void appendLensRunTable(const LensBandRuns& runs,
                         const LensBand& band,
                         std::vector<uint32_t>* words,
                         std::size_t* table);
+
+inline std::size_t
+lensRunTableWords(const LensBandRuns& runs)
+{
+    return (runs.margin > 0) ? 8 : 2;
+}
 
 /**
  * @brief The bytes of a GPU upload of run tables, tallied while their kernels are built on several
@@ -600,6 +607,20 @@ void appendLensCellMaps(const LensAberration& lens,
                         std::vector<uint32_t>* words,
                         std::size_t* columnMap,
                         std::size_t* rowMap);
+
+/**
+ * @brief The maps of a GPU gather that blends as lensBlendGatherRow() does, appended to words:
+ * from *columnMap, three words per pixel column of output, the held column i0 of the cell to its
+ * lower left counted from cells.i1 - 1, then the column's fraction tx of the way to the next cell
+ * and its band weight bx as float bits; from *rowMap the same per pixel row, from cells.j1 - 1.
+ * cells are those of the window output is, which runs holds with a margin of 1.
+ **/
+void appendLensBlendMaps(const LensAberration& lens,
+                         const LensCells& cells,
+                         const RectI& output,
+                         std::vector<uint32_t>* words,
+                         std::size_t* columnMap,
+                         std::size_t* rowMap);
 
 NATRON_NAMESPACE_EXIT
 

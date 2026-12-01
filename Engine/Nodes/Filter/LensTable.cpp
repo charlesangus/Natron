@@ -125,6 +125,83 @@ namespace LensTrace {
             Channel channel;
         };
 
+        // One ray of a grid: where it crosses the stop (stop radii), where it lands relative to the
+        // chief ray (mm) and the rims it crosses outside.
+        struct GridRay {
+            double sx = 0., sy = 0., hx = 0., hy = 0.;
+            std::uint64_t blk = 0;
+        };
+
+        // Fills out's n x n grid of rays from the object point (X, 0, zObj) to the front vertex plane,
+        // centred at (cx, 0) with half extents hx and hy, and the solid angle of those that pass every
+        // aperture. ray(k, fx, fy, &r) gives ray k of the grid's upper half, rows n / 2 on: the object
+        // point is on the x axis of a rotationally symmetric lens, so the bundle is mirror symmetric in
+        // y and the upper half's rays give the lower half's.
+        template <typename TraceRay>
+        void
+        fillGrid(PointRays& out,
+                 int n,
+                 double cx,
+                 double hx,
+                 double hy,
+                 double X,
+                 double zObj,
+                 const TraceRay& ray)
+        {
+            out.grid = n;
+            out.sx.assign(n * n, 0.);
+            out.sy.assign(n * n, 0.);
+            out.hx.assign(n * n, 0.);
+            out.hy.assign(n * n, 0.);
+            out.fx.assign(n * n, 0.);
+            out.fy.assign(n * n, 0.);
+            out.blk.assign(n * n, 0);
+            out.val.assign(n * n, 0);
+            out.cellX = 2. * hx / n;
+            out.cellY = 2. * hy / n;
+            // Solid angle of each grid cell seen from the object point: dA cos / r^2.
+            const double dA = out.cellX * out.cellY;
+            out.omega = 0.;
+            for (int gy = n / 2; gy < n; ++gy) {
+                const int my = n - 1 - gy;
+                const double weight = my == gy ? 1. : 2.;
+                for (int gx = 0; gx < n; ++gx) {
+                    const int i = gy * n + gx;
+                    const double fx = cx + hx * (2. * (gx + 0.5) / n - 1.);
+                    const double fy = hy * (2. * (gy + 0.5) / n - 1.);
+                    GridRay r;
+                    out.val[i] = 0;
+                    out.fx[i] = fx;
+                    out.fy[i] = fy;
+                    if (ray((gy - n / 2) * n + gx, fx, fy, &r)) {
+                        out.val[i] = 1;
+                        out.sx[i] = r.sx;
+                        out.sy[i] = r.sy;
+                        out.hx[i] = r.hx;
+                        out.hy[i] = r.hy;
+                        out.blk[i] = r.blk;
+                        if (r.blk == 0 && r.sx * r.sx + r.sy * r.sy <= 1.) {
+                            const double rx = fx - X, ry = fy, rz = 0. - zObj;
+                            const double r2 = rx * rx + ry * ry + rz * rz;
+                            out.omega += weight * dA * rz / (r2 * std::sqrt(r2));
+                        }
+                    }
+                    const int m = my * n + gx;
+                    if (m == i) {
+                        continue;
+                    }
+                    out.val[m] = out.val[i];
+                    out.fx[m] = fx;
+                    out.fy[m] = -fy;
+                    out.sx[m] = out.sx[i];
+                    out.sy[m] = -out.sy[i];
+                    out.hx[m] = out.hx[i];
+                    out.hy[m] = -out.hy[i];
+                    out.blk[m] = out.blk[i];
+                }
+            }
+        }
+
         // The ray from the object point through front-plane point (fx, fy): where it crosses the stop
         // and where it lands relative to the chief ray.
         bool
@@ -1166,7 +1243,8 @@ namespace LensTrace {
                      const Optics::GlassCatalogue& catalogue,
                      const LensTableParams& p,
                      std::string* error,
-                     const std::function<bool()>& cancelled)
+                     const std::function<bool()>& cancelled,
+                     const LensGridTracer& gridTracer)
     {
         auto fail = [&](const std::string& m) {
             if (error) {
@@ -1467,62 +1545,20 @@ namespace LensTrace {
             out.origin = Vec3 { X, 0., zObj };
             out.chiefX = hc;
             out.channel = oc;
-            // The object point is on the x axis of a rotationally symmetric lens, so the bundle is
-            // mirror symmetric in y: the rays of the grid's upper half give the lower half's.
             auto sample = [&](int n, double cx, double hx, double hy) {
-                out.grid = n;
-                out.sx.assign(n * n, 0.);
-                out.sy.assign(n * n, 0.);
-                out.hx.assign(n * n, 0.);
-                out.hy.assign(n * n, 0.);
-                out.fx.assign(n * n, 0.);
-                out.fy.assign(n * n, 0.);
-                out.blk.assign(n * n, 0);
-                out.val.assign(n * n, 0);
-                out.cellX = 2. * hx / n;
-                out.cellY = 2. * hy / n;
-                // Solid angle of each grid cell seen from the object point: dA cos / r^2.
-                const double dA = out.cellX * out.cellY;
-                out.omega = 0.;
-                for (int gy = n / 2; gy < n; ++gy) {
-                    const int my = n - 1 - gy;
-                    const double weight = my == gy ? 1. : 2.;
-                    for (int gx = 0; gx < n; ++gx) {
-                        const int i = gy * n + gx;
-                        const double fx = cx + hx * (2. * (gx + 0.5) / n - 1.);
-                        const double fy = hy * (2. * (gy + 0.5) / n - 1.);
-                        const Vec3 dd = normalised(Vec3 { fx - X, fy, 0. - zObj });
-                        SensorHit hit;
-                        out.val[i] = 0;
-                        out.fx[i] = fx;
-                        out.fy[i] = fy;
-                        if (oc.trace(Vec3 { X, 0., zObj }, dd, &hit)) {
-                            out.val[i] = 1;
-                            out.sx[i] = hit.stopX;
-                            out.sy[i] = hit.stopY;
-                            out.hx[i] = hit.position.x - hc;
-                            out.hy[i] = hit.position.y;
-                            out.blk[i] = hit.blocked;
-                            if (hit.blocked == 0 && hit.stopX * hit.stopX + hit.stopY * hit.stopY <= 1.) {
-                                const double rx = fx - X, ry = fy, rz = 0. - zObj;
-                                const double r2 = rx * rx + ry * ry + rz * rz;
-                                out.omega += weight * dA * rz / (r2 * std::sqrt(r2));
-                            }
-                        }
-                        const int m = my * n + gx;
-                        if (m == i) {
-                            continue;
-                        }
-                        out.val[m] = out.val[i];
-                        out.fx[m] = fx;
-                        out.fy[m] = -fy;
-                        out.sx[m] = out.sx[i];
-                        out.sy[m] = -out.sy[i];
-                        out.hx[m] = out.hx[i];
-                        out.hy[m] = -out.hy[i];
-                        out.blk[m] = out.blk[i];
+                fillGrid(out, n, cx, hx, hy, X, zObj, [&](int, double fx, double fy, GridRay* r) {
+                    SensorHit hit;
+                    if (!oc.trace(Vec3 { X, 0., zObj }, normalised(Vec3 { fx - X, fy, 0. - zObj }), &hit)) {
+                        return false;
                     }
-                }
+                    r->sx = hit.stopX;
+                    r->sy = hit.stopY;
+                    r->hx = hit.position.x - hc;
+                    r->hy = hit.position.y;
+                    r->blk = hit.blocked;
+
+                    return true;
+                });
             };
             const double gr = 1.6 * frontSemi;
             const int coarse = std::min(grid, kCoarseGrid);
@@ -1551,10 +1587,45 @@ namespace LensTrace {
         const int meshN = tab->_meshN;
         std::atomic<int> failChief(0), failSample(0), failFit(0);
         std::atomic<bool> stopped(false);
-        auto entry = [&](int c, int iu, int ir) {
+        // Filled when gridTracer traced every task (map samples first, then entries, both channel by
+        // channel), which then stand in for the sampler's.
+        std::vector<LensGridPoint> gridPoints;
+        const auto fromTracer = [&](int task, int c, double u, bool wantGrid, PointRays* out) -> int {
+            const LensGridPoint& pt = gridPoints[task];
+            if (pt.status != 0) {
+                return pt.status;
+            }
+            const double d = S / (1. - u);
+            const double zObj = zEP - d;
+            out->objX = pt.objectX;
+            out->objD = d;
+            out->omega = 0.;
+            if (!wantGrid) {
+                return 0;
+            }
+            out->origin = Vec3 { pt.objectX, 0., zObj };
+            out->chiefX = pt.chiefX;
+            out->channel = chCopy[c];
+            fillGrid(*out, grid, pt.centreX, pt.halfX, pt.halfY, pt.objectX, zObj, [&](int k, double, double, GridRay* r) {
+                if (!pt.valid[k]) {
+                    return false;
+                }
+                r->sx = pt.stopX[k];
+                r->sy = pt.stopY[k];
+                r->hx = pt.hitX[k];
+                r->hy = pt.hitY[k];
+                r->blk = pt.blocked[k];
+
+                return true;
+            });
+
+            return 0;
+        };
+        auto entry = [&](int c, int iu, int ir, int task) {
             const double u = tab->_u[iu];
             PointRays pr;
-            const int r = tab->_sampler(c, u, tab->_rho[ir] * p.fieldRadiusMm, grid, kBakeReach, &pr);
+            const int r = gridPoints.empty() ? tab->_sampler(c, u, tab->_rho[ir] * p.fieldRadiusMm, grid, kBakeReach, &pr)
+                                             : fromTracer(task, c, u, true, &pr);
             if (r == 1) {
                 ++failChief;
                 return;
@@ -1591,11 +1662,12 @@ namespace LensTrace {
             double objX = 0., objD = 0., omega = 0.;
         };
         std::vector<MapSample> mapSamples((size_t)3 * nMap);
-        const auto mapSample = [&](int c, int i) {
-            const double h = std::max(rho0, tab->_mapRhoMax * i / (nMap - 1.)) * p.fieldRadiusMm;
+        const auto mapHeight = [&](int i) { return std::max(rho0, tab->_mapRhoMax * i / (nMap - 1.)) * p.fieldRadiusMm; };
+        const auto mapSample = [&](int c, int i, int task) {
             PointRays pr;
             MapSample& m = mapSamples[(size_t)c * nMap + i];
-            m.result = tab->_sampler(c, 0., h, c == 1 ? grid : 0, kBakeReach, &pr);
+            m.result = gridPoints.empty() ? tab->_sampler(c, 0., mapHeight(i), c == 1 ? grid : 0, kBakeReach, &pr)
+                                          : fromTracer(task, c, 0., c == 1, &pr);
             m.objX = pr.objX;
             m.objD = pr.objD;
             m.omega = pr.omega;
@@ -1603,6 +1675,69 @@ namespace LensTrace {
         const int nMapTasks = nChannels * nMap;
 
         const int nEntries = (int)(nChannels * nU * nR);
+        if (gridTracer) {
+            LensGridJob job;
+            for (size_t i = 0; i < work.surfaces.size(); ++i) {
+                const Optics::Surface& s = work.surfaces[i];
+                LensGridJob::Surface js;
+                if (s.isAspheric()) {
+                    js.kind = s.type == Optics::SurfaceType::ExtendedOddAsphere ? LensGridJob::SurfaceKind::OddAsphere : LensGridJob::SurfaceKind::EvenAsphere;
+                    js.coefficients = s.coefficients;
+                } else {
+                    js.kind = s.curvature == 0. ? LensGridJob::SurfaceKind::Plane : LensGridJob::SurfaceKind::Sphere;
+                }
+                js.stop = s.type == Optics::SurfaceType::Stop;
+                js.vertexZ = layout[i].vertexZ;
+                js.centreZ = layout[i].centreZ;
+                js.curvature = s.curvature;
+                js.conic = s.conic;
+                js.semiDiameter = s.semiDiameter;
+                job.surfaces.push_back(std::move(js));
+            }
+            job.wavelengths = (int)wavelengths.size();
+            for (size_t i = 0; i < work.surfaces.size(); ++i) {
+                for (int w = 0; w < job.wavelengths; ++w) {
+                    job.ior.push_back(shared->ior((int)i, w));
+                }
+            }
+            job.imagePlaneZ = shared->imagePlaneZ();
+            job.sensorZ = g.sensorZ;
+            job.stopRadius = stopR;
+            job.entrancePupilZ = zEP;
+            job.focusDistanceMm = S;
+            job.focalLengthMm = focal;
+            job.frontSemiDiameter = frontSemi;
+            job.reach = kBakeReach;
+            job.grid = grid;
+            for (int c = firstChannel; c <= lastChannel; ++c) {
+                for (int i = 0; i < nMap; ++i) {
+                    job.tasks.push_back(LensGridJob::Task { chCopy[c].wavelength, 0., mapHeight(i), c == 1 });
+                }
+            }
+            for (int c = firstChannel; c <= lastChannel; ++c) {
+                for (size_t iu = 0; iu < nU; ++iu) {
+                    for (size_t ir = 0; ir < nR; ++ir) {
+                        job.tasks.push_back(LensGridJob::Task { chCopy[c].wavelength, tab->_u[iu], tab->_rho[ir] * p.fieldRadiusMm, true });
+                    }
+                }
+            }
+            const size_t upper = (size_t)(grid - grid / 2) * grid;
+            const auto complete = [&](const LensGridPoint& pt, const LensGridJob::Task& t) {
+                return pt.status != 0 || !t.grid
+                    || (pt.stopX.size() == upper && pt.stopY.size() == upper && pt.hitX.size() == upper && pt.hitY.size() == upper
+                        && pt.blocked.size() == upper && pt.valid.size() == upper);
+            };
+            if (gridTracer(job, &gridPoints, cancelled) && gridPoints.size() == job.tasks.size()) {
+                for (size_t t = 0; t < job.tasks.size() && !gridPoints.empty(); ++t) {
+                    if (!complete(gridPoints[t], job.tasks[t])) {
+                        gridPoints.clear();
+                    }
+                }
+            } else {
+                gridPoints.clear();
+            }
+            tab->_gridsFromTracer = !gridPoints.empty();
+        }
         const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
         std::vector<std::thread> pool;
         std::atomic<int> next(0);
@@ -1616,17 +1751,17 @@ namespace LensTrace {
                         stopped = true;
                         return;
                     }
-                    int e = next.fetch_add(1);
-                    if (e < nMapTasks) {
-                        mapSample(firstChannel + e / nMap, e % nMap);
+                    const int task = next.fetch_add(1);
+                    if (task < nMapTasks) {
+                        mapSample(firstChannel + task / nMap, task % nMap, task);
                         continue;
                     }
-                    e -= nMapTasks;
+                    const int e = task - nMapTasks;
                     if (e >= nEntries) {
                         return;
                     }
                     const int c = firstChannel + e / (int)(nU * nR), rem = e % (int)(nU * nR);
-                    entry(c, rem / (int)nR, rem % (int)nR);
+                    entry(c, rem / (int)nR, rem % (int)nR, task);
                 }
             });
         }

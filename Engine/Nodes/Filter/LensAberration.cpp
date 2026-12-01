@@ -521,8 +521,9 @@ appendLensRunTable(const LensBandRuns& runs,
                    std::size_t* table)
 {
     const std::size_t n = runs.size(band);
+    const std::size_t stride = lensRunTableWords(runs);
     *table = words->size();
-    words->resize(*table + 2 * n, 0u);
+    words->resize(*table + stride * n, 0u);
     std::map<const std::vector<BokehRun>*, std::pair<uint32_t, uint32_t>> stored;
     for (std::size_t k = 0; k < n; ++k) {
         const BokehRunCache::Runs& kernel = runs.runs[k];
@@ -541,8 +542,18 @@ appendLensRunTable(const LensBandRuns& runs,
             }
             found = stored.emplace(kernel.get(), entry).first;
         }
-        (*words)[*table + 2 * k] = found->second.first;
-        (*words)[*table + 2 * k + 1] = found->second.second;
+        uint32_t* const entry = words->data() + *table + stride * k;
+        entry[0] = found->second.first;
+        entry[1] = found->second.second;
+        if (stride > 2) {
+            const LensCellCentre& c = runs.centres[k];
+            entry[2] = std::bit_cast<uint32_t>((float)c.x);
+            entry[3] = std::bit_cast<uint32_t>((float)c.y);
+            entry[4] = (uint32_t)c.loX;
+            entry[5] = (uint32_t)c.hiX;
+            entry[6] = (uint32_t)c.loY;
+            entry[7] = (uint32_t)c.hiY;
+        }
     }
 }
 
@@ -715,6 +726,39 @@ appendLensCellMaps(const LensAberration& lens,
     *rowMap = words->size();
     for (int y = output.y1; y < output.y2; ++y) {
         words->push_back((uint32_t)(lens.rowOf(y) - cells.j1));
+    }
+}
+
+void
+appendLensBlendMaps(const LensAberration& lens,
+                    const LensCells& cells,
+                    const RectI& output,
+                    std::vector<uint32_t>* words,
+                    std::size_t* columnMap,
+                    std::size_t* rowMap)
+{
+    const int iLo = cells.i1 - 1;
+    const int iHi = cells.i1 + cells.columns - 1;
+    const int jLo = cells.j1 - 1;
+    const int jHi = cells.j1 + cells.rows - 1;
+    double fx = 0.;
+    double fy = 0.;
+    const auto append = [words](int k, double t) {
+        words->push_back((uint32_t)k);
+        words->push_back(std::bit_cast<uint32_t>((float)t));
+        words->push_back(std::bit_cast<uint32_t>((float)bandWeight(t)));
+    };
+    *columnMap = words->size();
+    for (int x = output.x1; x < output.x2; ++x) {
+        lens.gridPosition(x, output.y1, &fx, &fy);
+        const int i0 = std::clamp((int)std::floor(fx), iLo, iHi);
+        append(i0 - iLo, std::clamp(fx - i0, 0., 1.));
+    }
+    *rowMap = words->size();
+    for (int y = output.y1; y < output.y2; ++y) {
+        lens.gridPosition(output.x1, y, &fx, &fy);
+        const int j0 = std::clamp((int)std::floor(fy), jLo, jHi);
+        append(j0 - jLo, std::clamp(fy - j0, 0., 1.));
     }
 }
 

@@ -16,6 +16,12 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
 #include "Engine/Nodes/Filter/LensTableCache.h"
 
 #include <algorithm>
@@ -30,6 +36,12 @@
 
 #include "Engine/Optics/ZemaxParser.h"
 
+#ifdef NATRON_HAVE_GPU
+#include "Engine/AppManager.h"
+#include "Engine/Gpu/GpuLensTable.h"
+#include "Engine/GpuContext.h"
+#endif
+
 namespace Natron {
 namespace LensTrace {
 
@@ -37,6 +49,27 @@ namespace LensTrace {
 
         // How often a request waiting on another's trace checks its own cancellation.
         const std::chrono::milliseconds kWaitPoll(10);
+
+        // The application's device when it has one, holding its runtime through the trace; empty, so
+        // the build traces on its own threads, otherwise.
+        LensGridTracer deviceTracer()
+        {
+#ifdef NATRON_HAVE_GPU
+            return [](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+                Natron::GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
+                const std::shared_ptr<void> held = gpu ? gpu->holdRuntime() : std::shared_ptr<void>();
+                gpu::GpuRuntime* runtime = held ? gpu->runtime() : nullptr;
+                if (!runtime || !gpu::lensGridsSupported(*runtime)) {
+                    return false;
+                }
+                std::string error;
+
+                return gpu::traceLensGrids(*runtime, job, points, &error, cancelled);
+            };
+#else
+            return {};
+#endif
+        }
 
         template <typename T>
         void append(std::string* key, const T& v)
@@ -195,7 +228,7 @@ namespace LensTrace {
             if (build) {
                 ++_builds;
                 std::string buildError;
-                std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &buildError, cancelled);
+                std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &buildError, cancelled, deviceTracer());
                 const bool wasCancelled = !table && cancelled && cancelled();
                 if (wasCancelled) {
                     // Out of the map before the waiters wake, so that their retry traces again.

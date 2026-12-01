@@ -196,15 +196,88 @@ namespace LensTrace {
         bool spotMeshes = true;
     };
 
+    // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
+    // gpu::traceLensGrids): one task an object point, each the sampler's chief-ray solve and, for a task
+    // with a grid, its coarse grid over the front element and its fine grid over the window whose rays
+    // reach the stop. The lens is the build's, scaled to the focal length and stopped down; z is along
+    // the axis from the first vertex, in mm.
+    struct LensGridJob {
+        enum class SurfaceKind {
+            Plane,
+            Sphere,
+            EvenAsphere,
+            OddAsphere,
+        };
+        struct Surface {
+            SurfaceKind kind = SurfaceKind::Plane;
+            bool stop = false;
+            double vertexZ = 0.;
+            double centreZ = 0.;
+            double curvature = 0.;
+            double conic = 0.;
+            double semiDiameter = 0.;
+            std::vector<double> coefficients;
+        };
+        struct Task {
+            int wavelength = 0;
+            // Signed relative defocus: the object point sits at focusDistance / (1 - u) from the
+            // entrance pupil.
+            double u = 0.;
+            // Where its chief ray lands on the sensor; 0 is on the axis.
+            double heightMm = 0.;
+            bool grid = false;
+        };
+        std::vector<Surface> surfaces;
+        int wavelengths = 1;
+        // [surface * wavelengths + wavelength]: the medium after each surface.
+        std::vector<double> ior;
+        double imagePlaneZ = 0.;
+        double sensorZ = 0.;
+        double stopRadius = 1.;
+        double entrancePupilZ = 0.;
+        double focusDistanceMm = 0.;
+        double focalLengthMm = 0.;
+        double frontSemiDiameter = 0.;
+        // The coarse grid's rays that cross the stop within reach stop radii set the fine window.
+        double reach = 1.;
+        // Rays a side of both grids.
+        int grid = 0;
+        std::vector<Task> tasks;
+    };
+
+    // One task's result. Of the fine grid only the upper half is kept, rows grid / 2 to grid - 1 in
+    // order, each grid rays; the sampler mirrors it to the lower half.
+    struct LensGridPoint {
+        // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop.
+        int status = 1;
+        double objectX = 0.;
+        double chiefX = 0.;
+        // The fine grid's centre in x and half extents on the front vertex plane.
+        double centreX = 0.;
+        double halfX = 0.;
+        double halfY = 0.;
+        // Per ray: the stop crossing in stop radii, the sensor hit minus the chief ray's (mm), the
+        // surfaces whose rims it crossed outside, and whether it got through at all.
+        std::vector<double> stopX, stopY, hitX, hitY;
+        std::vector<std::uint64_t> blocked;
+        std::vector<unsigned char> valid;
+    };
+
+    // Traces job into one point a task; false when it could not, and the build traces on its own.
+    // cancelled may be polled between batches.
+    using LensGridTracer = std::function<bool(const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled)>;
+
     class LensTable {
     public:
         // Null with *error set when the lens cannot be focused or traced, is anamorphic, or
-        // cancelled() returned true. cancelled is polled from the worker threads.
+        // cancelled() returned true. cancelled is polled from the worker threads. gridTracer, when
+        // given, traces the sampling grids; the build fits and outlines the kernels either way.
         static std::shared_ptr<const LensTable> build(const Optics::Prescription& lens,
                                                       const Optics::GlassCatalogue& catalogue,
                                                       const LensTableParams& p,
                                                       std::string* error,
-                                                      const std::function<bool()>& cancelled = {});
+                                                      const std::function<bool()>& cancelled = {},
+                                                      const LensGridTracer& gridTracer = {});
 
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
@@ -282,6 +355,8 @@ namespace LensTrace {
         int failedChief() const { return _failChief; }
         int failedSample() const { return _failSample; }
         int failedFit() const { return _failFit; }
+        // Whether build()'s gridTracer traced the sampling grids, rather than the build itself.
+        bool gridsFromTracer() const { return _gridsFromTracer; }
 
     private:
         friend struct LensTableBuilder;
@@ -290,6 +365,7 @@ namespace LensTrace {
         double _fNumber = 2.8, _widestF = 1., _bfd = 0., _rInfMm = 0.;
         bool _chromatic = false;
         int _failChief = 0, _failSample = 0, _failFit = 0;
+        bool _gridsFromTracer = false;
         double _absMax = 0., _relEnd = 0.;
         uint64_t _serial = 0;
         size_t _meshBytes = 0;

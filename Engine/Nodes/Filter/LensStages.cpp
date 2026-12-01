@@ -133,5 +133,16 @@ namespace LensTrace {
         return 1. + _vignetting * (sample(_curve, _rhoMax, eff) - 1.);
     }
 
+    std::vector<double>
+    LensStages::illuminationKnots() const
+    {
+        std::vector<double> knots(_curve.size());
+        for (std::size_t i = 0; i < _curve.size(); ++i) {
+            knots[i] = 1. + _vignetting * (_curve[i] - 1.);
+        }
+
+        return knots;
+    }
+
 } // namespace LensTrace
 } // namespace Natron

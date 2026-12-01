@@ -177,22 +177,28 @@ public:
                                const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
-     * @brief Whether the GPU records passes(): an analytic kernel, not a traced lens, whose halo, that of the largest
-     * channel's radii under the lens aberrations, is within the GPU kernels' cap.
+     * @brief Whether the GPU records passes(), before any stages' pass: an analytic kernel, or a
+     * traced lens with its table, whose halo, that of the largest channel's radii under the lens
+     * aberrations or where table puts its kernels' light, is within the GPU kernels' cap.
      **/
-    static bool fitsGpu(const DefocusParams& params, const PassList& passes) WARN_UNUSED_RETURN;
+    static bool fitsGpu(const DefocusParams& params,
+                        const PassList& passes,
+                        const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
      * @brief Records passes() for params at context's scale on the GPU over io.domain; with lens
      * aberrations over format, each group's kernel per cell of io.output, from cache when there is
-     * one. Fails, so that the CPU renders, without a GPU, for an image kernel, when a buffer
-     * exceeds the kernels' 32-bit indices, or when the lens kernels' runs exceed the upload cap.
+     * one, and with a traced lens table's kernels, blended across the cells as the CPU does. Fails,
+     * so that the CPU renders, without a GPU, for an image kernel, for a traced lens without its
+     * table, when a buffer exceeds the kernels' 32-bit indices, or when the lens kernels' runs
+     * exceed the upload cap.
      **/
     static StatusEnum recordPassesGpu(const PassGpuIO& io,
                                       const DefocusParams& params,
                                       const PassContext& context,
                                       const RectI& format,
-                                      const std::shared_ptr<BokehRunCache>& cache) WARN_UNUSED_RETURN;
+                                      const std::shared_ptr<BokehRunCache>& cache,
+                                      const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>()) WARN_UNUSED_RETURN;
 
     /**
      * @brief The texts of the warnings an Image kernel posts while the Kernel input is

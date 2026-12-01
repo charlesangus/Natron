@@ -182,6 +182,14 @@ protected:
         return zdefocus;
     }
 
+    // Traces zdefocus through the database's Double-Gauss 50 mm at 50 mm f/2 on a 32 mm film back,
+    // depths in distance, at High quality or Draft.
+    bool setTracedDoubleGauss(const NodePtr& zdefocus,
+                              bool high)
+    {
+        return setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)) && setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)) && setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }) && setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }) && setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(high ? kZDefocusParamLensQualityHigh : kZDefocusParamLensQualityDraft)) && setKnobValue(zdefocus, "lensModel", std::string("database")) && setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50"));
+    }
+
     static ZDefocus* effectOf(const NodePtr& node)
     {
         return node ? dynamic_cast<ZDefocus*>(node->getEffectInstance().get()) : NULL;
@@ -563,4 +571,24 @@ TEST_F(NativeZDefocusGpuTest, EdgeModesMatchTheCpu)
         ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(mode)));
         expectParity(zdefocus, std::string("edge mode ") + mode);
     }
+}
+
+// A traced lens's kernels per slice, cell by cell and blended across the cells' edges, at either
+// quality's cell size, with the lens's colour on so that each channel group has its own kernels;
+// then distortion after the defocus.
+TEST_F(NativeZDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+
+    expectParity(zdefocus, "traced, draft");
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityHigh)));
+    expectParity(zdefocus, "traced, high");
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamDistortion, { 1. }));
+    expectParity(zdefocus, "traced, high, distortion");
 }

@@ -129,6 +129,8 @@ struct GpuDeviceInfo {
     bool validationEnabled = false;
     bool debugMessenger = false;
     bool shaderFloat16 = false;
+    // Double-precision arithmetic in shaders, enabled whenever the device offers it.
+    bool shaderFloat64 = false;
     bool externalMemoryFd = false;
     bool externalSemaphoreFd = false;
     bool externalMemoryHost = false;

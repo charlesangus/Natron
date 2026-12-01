@@ -153,6 +153,14 @@ try:
         mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
         QApplication.processEvents()
 
+    def handle_drag(what, start, end, before_release=None):
+        """A drag from a handle, noting where it pressed and what the view dragged: the
+        natronSceneDraggedHandle left by the last move is -1 when the drag missed or was dropped."""
+        drawn = sorted((h, round(p.x(), 1), round(p.y(), 1)) for h, p in handles().items())
+        drag(start, end, before_release=before_release)
+        report("NOTE %s: pressed %.1f,%.1f; handles %r; dragged handle %r"
+               % (what, start.x(), start.y(), drawn, prop("natronSceneDraggedHandle")))
+
     def key(k, modifiers=Qt.NoModifier):
         v = view()
         v.activateWindow()
@@ -246,7 +254,7 @@ try:
         require(ok, "picked points get the translate arrows and the Peak handle (%r)" % sorted(handles()))
         before = framebuffer()
         start = handles()[TRANSLATE_X]
-        drag(start, start + QPointF(60.0, 0.0))
+        handle_drag("X arrow", start, start + QPointF(60.0, 0.0))
         yield from wait_scene("the X arrow drag")
         moved = offsets()
         check(len(moved) == count() and all(o[0] > TOL and small(o[1:]) for o in moved.values()),
@@ -265,7 +273,7 @@ try:
         require(length > 1.0, "the Z ring is off the centre")
         tangent = QPointF(-radial.y() / length, radial.x() / length) * 40.0
         before = framebuffer()
-        drag(ring, ring + tangent)
+        handle_drag("Z ring", ring, ring + tangent)
         yield from wait_scene("the Z ring drag")
         turned = offsets()
         report("NOTE rotate offsets %r" % (turned,))
@@ -283,7 +291,7 @@ try:
         ok = yield wait_handles([SCALE_X])
         require(ok, "the Scale tool draws the X box (%r)" % sorted(handles()))
         box = handles()[SCALE_X]
-        drag(box, box + QPointF(40.0, 0.0))
+        handle_drag("X box", box, box + QPointF(40.0, 0.0))
         yield from wait_scene("the X box drag")
         stretched = offsets()
         report("NOTE scale offsets %r" % (stretched,))
@@ -308,7 +316,7 @@ try:
         outward = peak - QPointF(v.width() / 2.0, v.height() / 2.0)
         length = math.hypot(outward.x(), outward.y())
         require(length > 1.0, "the Peak handle is off the centre in the top view")
-        drag(peak, peak + outward * (30.0 / length))
+        handle_drag("Peak", peak, peak + outward * (30.0 / length))
         yield from wait_scene("the Peak drag")
         raised = offsets()
         report("NOTE peak offsets %r" % (raised,))
@@ -338,7 +346,7 @@ try:
             ok = yield wait_handles([TRANSLATE_X])
             require(ok, "the picked point has the translate arrows")
             start = handles()[TRANSLATE_X]
-            drag(start, start + QPointF(60.0, 0.0), before_release=lambda: shot("m605-soft-falloff.png"))
+            handle_drag("soft X arrow", start, start + QPointF(60.0, 0.0), before_release=lambda: shot("m605-soft-falloff.png"))
             yield from wait_scene("the soft drag")
             soft = offsets()
             report("NOTE soft offsets %r" % (soft,))
@@ -364,7 +372,7 @@ try:
         ok = yield wait_handles([SCALE_X])
         require(ok, "the X box is drawn")
         box = handles()[SCALE_X]
-        drag(box, box + QPointF(40.0, 0.0))
+        handle_drag("By Connectivity X box", box, box + QPointF(40.0, 0.0))
         yield from wait_scene("the By Connectivity drag")
         pieces = offsets()
         report("NOTE by connectivity offsets %r" % (pieces,))

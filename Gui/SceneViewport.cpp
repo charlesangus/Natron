@@ -6065,7 +6065,9 @@ void
 SceneViewportRenderer::clearTransformHandles()
 {
     _imp->hasHandles = false;
-    if (!_imp->dragSelection) {
+    // Only an op's drag goes with its handles: every paint clears them while a GeoEdit is shown,
+    // and a selection or component drag has to outlive that.
+    if (!_imp->dragSelection && !_imp->dragComponents) {
         _imp->highlightedHandle = SceneGizmo::kNoHandle;
         _imp->dragHandle = SceneGizmo::kNoHandle;
     }
@@ -14684,6 +14686,8 @@ bool
 SceneViewport::beginHandleDrag(const QPoint& pos,
                                bool* busy)
 {
+    // For scripts: the handle the press, then each move, dragged; -1 when none did.
+    setProperty("natronSceneDraggedHandle", SceneGizmo::kNoHandle);
     refreshTransformHandles();
     _imp->refreshEditedPivot();
     const qreal dpr = devicePixelRatio();
@@ -14730,9 +14734,6 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
 
         return false;
     }
-    if (_imp->renderer.isComponentTransformDrag()) {
-        showComponentFalloff();
-    }
     _imp->previewClearOwed = false;
     _imp->handleMoveOwed = false;
     _imp->handleChangeStale = false;
@@ -14743,6 +14744,10 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     _imp->handleNode = node;
     _imp->handleChange = SceneTransform::Change();
     _imp->handleChanged = false;
+    if (_imp->renderer.isComponentTransformDrag()) {
+        showComponentFalloff();
+    }
+    setProperty("natronSceneDraggedHandle", handle);
     update();
 
     return true;
@@ -14763,6 +14768,8 @@ SceneViewport::dragHandle(const QPoint& pos)
             _imp->handleMoveOwed = true;
             _imp->handleChangeStale = true;
             _imp->handleMovePos = pos;
+        } else {
+            setProperty("natronSceneDraggedHandle", SceneGizmo::kNoHandle);
         }
 
         return;

@@ -38,3 +38,4 @@ Code (on the F11 - Texture Painting branch since M313 merged into it):
 
 - 2026-11-30 — Filed from the inbox (M313 review r1, PR #422): small follow-up under F11 - Texture Painting.
 - 2026-11-30 — Freshness check: the rebinding and the copied abort lambda live in USDWrite.cpp (review findings on PR #422 anchored there), not USDBakeTextures.cpp; T1/T2 re-targeted, USDTexturePaint.cpp dropped from T2.
+- 2026-11-30 — perpendicular() stays duplicated in MaterialBakeMaps.cpp and SceneRaster.cpp: the copies differ on degenerate cross products (1e-12/non-finite guard vs >0 check), so unifying would change behaviour, which is Out.

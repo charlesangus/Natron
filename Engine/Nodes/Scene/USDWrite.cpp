@@ -1234,13 +1234,28 @@ USDWrite::USDWrite(NodePtr node)
     , _writeCount(0)
     , _checkGeneration(0)
     , _checkRequestPending(false)
+    , _hashReadPending(false)
+    , _hashMarkListener(0)
     , _checkRunning(false)
     , _checkRerun(false)
 {
+    _hashMarkListener = Node::addHashMarkListener([this]() {
+        if (_hashReadPending.exchange(true)) {
+            return;
+        }
+        QMetaObject::invokeMethod(this, [this]() {
+            _hashReadPending = false;
+            NodePtr node = getNode();
+            if (node && node->isNodeCreated() && node->isActivated()) {
+                // A changed hash calls onNodeHashChanged(), which schedules the check.
+                (void)node->getHashValue();
+            } }, Qt::QueuedConnection);
+    });
 }
 
 USDWrite::~USDWrite()
 {
+    Node::removeHashMarkListener(_hashMarkListener);
     quitBackgroundWork(true);
 }
 

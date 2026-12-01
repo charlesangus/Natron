@@ -225,6 +225,10 @@ private:
     // Bumped by every request and by a quit: a check started under an older value is stale.
     std::atomic<U64> _checkGeneration;
     std::atomic<bool> _checkRequestPending;
+    // Edits upstream mark hashes without recomputing them, so the node reads its own hash after
+    // any mark to learn whether its input changed.
+    std::atomic<bool> _hashReadPending;
+    U64 _hashMarkListener;
     // Main thread only, as is everything below.
     bool _checkRunning;
     // A debounced request came due while a check ran: it starts once that one is done.

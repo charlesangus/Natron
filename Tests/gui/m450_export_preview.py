@@ -10,9 +10,11 @@ USDLayerEnd -> D -> USDWrite(shot.usda). A to D are USDSetAttributes: A on /Worl
 
 Checks:
  1. The preview lists one row per prim of the fixture, and the File(s) and Node Layer(s) cells of
-    Geo, Cam and Asset name the files and nodes that author them.
- 2. Clicking a single-node cell selects that node; a cell naming two nodes opens a menu, and
-    choosing an entry selects that node.
+    Geo, Cam and Asset name the files and nodes that author them, strongest first. The reader is
+    above the break, so it is context that authors every fixture prim, and a written ancestor
+    holds an over in every file that edits a prim below it.
+ 2. A node cell names several nodes, so clicking it opens a menu, and choosing an entry selects
+    that node.
  3. Selecting a prim row selects the prim in the viewer, and neither a file-filter change nor a
     live refresh changes that selection.
  4. Giving the two regions one Save Path shows an error row, and the USDWrite node carries the error
@@ -279,13 +281,23 @@ try:
         QApplication.processEvents()
         QTest.mouseClick(t.viewport(), Qt.LeftButton, Qt.NoModifier, t.visualRect(index).center())
 
-    def pick_first_menu_entry():
+    def pick_menu_entry(name, tries=50):
+        """Chooses the entry named name of the menu a click opens, as a user would; a menu without
+        it is dismissed, so that the click returns."""
         popup = QApplication.activePopupWidget()
-        if popup is not None and popup.actions():
-            popup.actions()[0].trigger()
-            popup.close()
+        if popup is None or not popup.actions():
+            if tries > 0:
+                QTimer.singleShot(100, lambda: pick_menu_entry(name, tries - 1))
+            return
+        held.append(popup)
+        entries = [act for act in popup.actions() if act.text() == name]
+        if entries:
+            # QMenu.exec() only returns an entry the menu itself activated, not a triggered one.
+            popup.setActiveAction(entries[0])
+            QTest.keyClick(popup, Qt.Key_Return)
         else:
-            QTimer.singleShot(100, pick_first_menu_entry)
+            report("NOTE the node menu has no %s entry (%r)" % (name, [act.text() for act in popup.actions()]))
+            QTest.keyClick(popup, Qt.Key_Escape)
 
     def steps():
         # 1. The preview.
@@ -298,28 +310,26 @@ try:
         listed = rows()
         check(len(listed) == fixture_prims, "the preview lists one row per prim of the fixture (%d, expected %d: %r)"
               % (len(listed), fixture_prims, sorted(listed)))
-        for prim, files, nodes in ((GEO, ["lighting.usda", "shot.usda"], [a, d]),
-                                   (CAM, ["lighting.usda"], [b]),
-                                   (ASSET, [os.path.join("key", "lights_key.usda")], [c])):
-            check(prim in listed and sorted(files_of(prim)) == sorted(files),
+        key_file = os.path.join("key", "lights_key.usda")
+        for prim, files, nodes in ((GEO, ["shot.usda", "lighting.usda"], [d, a, read]),
+                                   (CAM, ["lighting.usda"], [b, read]),
+                                   (ASSET, ["shot.usda", key_file, "lighting.usda"], [d, c, a, read])):
+            check(prim in listed and files_of(prim) == files,
                   "%s File(s) is %r (got %r)" % (prim, files, listed.get(prim)))
             names = nodes_of(prim) if prim in listed else []
-            check(sorted(names) == sorted(n.getScriptName() for n in nodes),
+            check(names == [n.getScriptName() for n in nodes],
                   "%s Node Layer(s) is %r (got %r)" % (prim, [n.getScriptName() for n in nodes], names))
         yield ("sleep", SETTLE_MS)
         gt.shot("m450_preview_normal.png")
 
         # 2. Node cells.
-        app.clearSelection()
-        click_cell(CAM, COLUMN_NODES)
-        ok = yield ("until", lambda: selected_names() == [b.getScriptName()], PANEL_TIMEOUT_S)
-        check(ok, "clicking the Cam node cell selects B (selected %r)" % (selected_names(),))
-        app.clearSelection()
-        QTimer.singleShot(300, pick_first_menu_entry)
-        click_cell(GEO, COLUMN_NODES)
-        both = sorted(n.getScriptName() for n in (a, d))
-        ok = yield ("until", lambda: len(selected_names()) == 1 and selected_names()[0] in both, PANEL_TIMEOUT_S)
-        check(ok, "choosing an entry of the Geo node menu selects one of A and D (selected %r)" % (selected_names(),))
+        for prim, node in ((CAM, b), (GEO, d)):
+            app.clearSelection()
+            QTimer.singleShot(300, lambda name=node.getScriptName(): pick_menu_entry(name))
+            click_cell(prim, COLUMN_NODES)
+            ok = yield ("until", lambda name=node.getScriptName(): selected_names() == [name], PANEL_TIMEOUT_S)
+            check(ok, "choosing %s from the %s node menu selects it (selected %r)"
+                  % (node.getScriptName(), prim, selected_names()))
 
         # 3. Prim rows select in the viewer.
         ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)

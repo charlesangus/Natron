@@ -171,7 +171,7 @@ protected:
         KnobFile* file = dynamic_cast<KnobFile*>(_reader->getKnobByName(kUSDReadParamFile).get());
         KnobString* pattern = dynamic_cast<KnobString*>(_pruned->getKnobByName(kUSDPruneParamPrimPattern).get());
         KnobString* primPath = dynamic_cast<KnobString*>(_key->getKnobByName(kSceneParamPrimPath).get());
-        KnobFile* output = dynamic_cast<KnobFile*>(_writer->getKnobByName(kUSDWriteParamFile).get());
+        KnobOutputFile* output = dynamic_cast<KnobOutputFile*>(_writer->getKnobByName(kUSDWriteParamFile).get());
         ASSERT_TRUE(file && pattern && primPath && output);
         file->setValue(std::string(kLayerStackScene));
         pattern->setValue(std::string("/World/Cam"));

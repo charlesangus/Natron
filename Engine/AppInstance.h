@@ -682,6 +682,12 @@ public:
      * @brief Who is in the live session hosted or joined, or null without one.
      **/
     SessionPresence* getLiveSessionPresence() const;
+
+    /**
+     * @brief This user's own viewer in the live session hosted or joined, found, claimed or made
+     * on hosting, on joining and when the host's project is reloaded; null without one.
+     **/
+    NodePtr getLiveSessionPersonalViewer() const;
     virtual AppInstancePtr loadProject(const std::string& filename);
 
     ///Close the current project but keep the window
@@ -806,6 +812,12 @@ Q_SIGNALS:
      **/
     void liveSessionRemoteEdit(const QStringList& deleted, const QStringList& edited);
 
+    /**
+     * @brief getLiveSessionPersonalViewer() was found, claimed or made again, or the session
+     * ended.
+     **/
+    void liveSessionPersonalViewerChanged();
+
 protected:
     virtual void onGroupCreationFinished(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect);
     virtual void createNodeGui(const NodePtr& /*node*/,
@@ -816,6 +828,8 @@ protected:
 
 private:
     void forwardPresence(SessionPresence* presence);
+
+    void ensureLiveSessionPersonalViewer(bool claimUnowned);
 
     void startNextQueuedRender(OutputEffectInstance* finishedWriter, const ProcessHandler* finishedProcess);
 

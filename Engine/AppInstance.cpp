@@ -47,6 +47,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QSettings>
 #include <QStringList>
 #include <QTextStream>
@@ -80,6 +81,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/KnobFile.h"
 #include "Engine/LiveSession/SessionClient.h"
 #include "Engine/LiveSession/SessionHost.h"
+#include "Engine/LiveSession/SessionPersonalViewer.h"
 #include "Engine/LiveSession/SessionPresence.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
@@ -334,12 +336,27 @@ public:
     SessionHost* sessionHost = nullptr;
     SessionClient* sessionClient = nullptr;
     QString sessionAddress;
+    QString sessionDisplayName;
+    NodeWPtr personalViewer;
+
+    void forgetPersonalViewer(bool quiet);
 
     void onClientLeft(SessionClient* client, const QString& reason);
 
     // Ends the session without telling the app's listeners, which are going away.
     void endLiveSessionQuietly();
 };
+
+void
+AppInstancePrivate::forgetPersonalViewer(bool quiet)
+{
+    sessionDisplayName.clear();
+    const bool had = !personalViewer.expired();
+    personalViewer.reset();
+    if (had && !quiet) {
+        Q_EMIT _publicInterface->liveSessionPersonalViewerChanged();
+    }
+}
 
 void
 AppInstancePrivate::onClientLeft(SessionClient* client,
@@ -352,6 +369,7 @@ AppInstancePrivate::onClientLeft(SessionClient* client,
     sessionAddress.clear();
     client->disconnect(_publicInterface);
     client->scheduleDeletion();
+    forgetPersonalViewer(false);
     if (_currentProject->getLiveSessionRole() == Project::LiveSessionRole::eClient) {
         _currentProject->detachFromLiveSession();
     }
@@ -377,6 +395,7 @@ AppInstancePrivate::endLiveSessionQuietly()
         host->scheduleDeletion();
     }
     sessionAddress.clear();
+    forgetPersonalViewer(true);
 }
 
 AppInstance::AppInstance(int appID)
@@ -2957,8 +2976,16 @@ AppInstance::hostLiveSession(const QString& bindAddress,
 
         return false;
     }
+    const QString hostName = displayName.trimmed();
+    if (hostName.isEmpty()) {
+        if (error) {
+            *error = tr("The Display Name is empty: host with a Display Name.");
+        }
+
+        return false;
+    }
     SessionHost* host = new SessionHost(shared_from_this());
-    if (!host->start(bindAddress, port, displayName, error)) {
+    if (!host->start(bindAddress, port, hostName, error)) {
         delete host;
 
         return false;
@@ -2966,11 +2993,24 @@ AppInstance::hostLiveSession(const QString& bindAddress,
     _imp->sessionHost = host;
     _imp->sessionAddress = QString::fromUtf8("%1:%2").arg(bindAddress.isEmpty() ? QString::fromUtf8("0.0.0.0") : bindAddress).arg(host->serverPort());
     QObject::connect(host, &SessionHost::peerCountChanged, this, [this](int) { Q_EMIT liveSessionChanged(); });
+    // Queued: a bye or dropped connection can be handled while a peer's edit is being applied,
+    // when the deletion would be taken for that peer's.
+    QPointer<SessionHost> hostGuard(host);
+    QObject::connect(host, &SessionHost::peerLeft, this, [this, hostGuard](const QString& name) {
+        if (!hostGuard) {
+            return;
+        }
+        if ((_imp->sessionHost == hostGuard) && (name.trimmed() != _imp->sessionDisplayName)) {
+            LiveSession::removePersonalViewer(shared_from_this(), name);
+        }
+        hostGuard->releaseName(name); }, Qt::QueuedConnection);
     QObject::connect(host, &SessionHost::sessionMessage, this, &AppInstance::liveSessionMessage);
     QObject::connect(host, &SessionHost::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
     forwardPresence(host->presence());
     _imp->_currentProject->setLiveSessionRole(Project::LiveSessionRole::eHost, QString());
+    _imp->sessionDisplayName = hostName;
     Q_EMIT liveSessionChanged();
+    ensureLiveSessionPersonalViewer(true);
 
     return true;
 }
@@ -2986,11 +3026,22 @@ AppInstance::joinLiveSession(const QString& host,
     SessionClient* client = new SessionClient(shared_from_this());
     _imp->sessionClient = client;
     _imp->sessionAddress = QString::fromUtf8("%1:%2").arg(host).arg(port);
+    _imp->sessionDisplayName = displayName;
     QObject::connect(client, &SessionClient::joined, this, [this, host]() {
         ProjectPtr project = _imp->_currentProject;
         project->setLiveSessionRole(Project::LiveSessionRole::eClient, tr("Live: %1 @ %2").arg(project->getProjectFilename(), host));
         Q_EMIT liveSessionChanged();
     });
+    // Queued: both signals come while the host's project is being applied, when nothing done is
+    // this user's own edit, and the personal viewer is.
+    QPointer<SessionClient> joinedClient(client);
+    auto ensureJoinedViewer = [this, joinedClient]() {
+        if (joinedClient && (_imp->sessionClient == joinedClient) && (getLiveSessionState() == LiveSessionState::eJoined)) {
+            ensureLiveSessionPersonalViewer(false);
+        }
+    };
+    QObject::connect(client, &SessionClient::joined, this, ensureJoinedViewer, Qt::QueuedConnection);
+    QObject::connect(client, &SessionClient::projectReloaded, this, ensureJoinedViewer, Qt::QueuedConnection);
     QObject::connect(client, &SessionClient::sessionMessage, this, &AppInstance::liveSessionMessage);
     QObject::connect(client, &SessionClient::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
     forwardPresence(client->presence());
@@ -3017,6 +3068,7 @@ AppInstance::leaveLiveSession(const QString& reason)
         host->disconnect(this);
         host->stop();
         host->scheduleDeletion();
+        _imp->forgetPersonalViewer(false);
         _imp->_currentProject->setLiveSessionRole(Project::LiveSessionRole::eNone, QString());
         Q_EMIT liveSessionEnded(reason.isEmpty() ? tr("You stopped hosting the live session.") : reason);
         Q_EMIT liveSessionChanged();
@@ -3040,6 +3092,20 @@ AppInstance::forwardPresence(SessionPresence* presence)
     QObject::connect(presence, &SessionPresence::usersChanged, this, &AppInstance::liveSessionUsersChanged);
     QObject::connect(presence, &SessionPresence::userChanged, this, &AppInstance::liveSessionPresenceChanged);
     QObject::connect(presence, &SessionPresence::viewerChanged, this, &AppInstance::liveSessionViewerChanged);
+}
+
+void
+AppInstance::ensureLiveSessionPersonalViewer(bool claimUnowned)
+{
+    NodePtr viewer = LiveSession::ensurePersonalViewer(shared_from_this(), _imp->sessionDisplayName, claimUnowned);
+    _imp->personalViewer = viewer;
+    Q_EMIT liveSessionPersonalViewerChanged();
+}
+
+NodePtr
+AppInstance::getLiveSessionPersonalViewer() const
+{
+    return _imp->personalViewer.lock();
 }
 
 SessionPresence*

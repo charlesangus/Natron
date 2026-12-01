@@ -41,10 +41,11 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <QMenuBar>
 #include <QUrl>
 
+#include "Engine/LiveSession/SessionRemoteEdits.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
-#include "Engine/ViewerInstance.h"
 #include "Engine/Settings.h"
+#include "Engine/ViewerInstance.h"
 
 #include "Global/StrUtils.h"
 
@@ -397,7 +398,8 @@ Gui::createViewerGui(NodePtr viewer)
     ViewerInstance* v = viewer->isEffectViewer();
     assert(v);
 
-    ViewerTab* tab = addNewViewerTab(v, where);
+    const bool remoteEdit = LiveSession::RemoteApply::isApplying();
+    ViewerTab* tab = addNewViewerTab(v, where, !remoteEdit);
     NodeGraph* graph = 0;
     NodeCollectionPtr collection = viewer->getGroup();
     if (!collection) {
@@ -415,7 +417,9 @@ Gui::createViewerGui(NodePtr viewer)
     if (!graph) {
         throw std::logic_error("");
     }
-    graph->setLastSelectedViewer(tab);
+    if (!remoteEdit) {
+        graph->setLastSelectedViewer(tab);
+    }
 }
 
 const NodesGuiList &

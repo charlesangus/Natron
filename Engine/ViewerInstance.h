@@ -87,6 +87,7 @@
 #define kViewerParamRenderEverything "renderEverything"
 #define kViewerParamRefinementPaused "refinementPaused"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
+#define kViewerParamOwner "owner"
 
 NATRON_NAMESPACE_ENTER
 
@@ -714,6 +715,11 @@ public:
      * @brief The script name of the node the input is locked to, empty if it is not locked.
      **/
     std::string getLockedInput(int inputNb) const;
+
+    /**
+     * @brief The display name of the live-session user this viewer belongs to, empty for nobody.
+     **/
+    std::string getOwner() const;
 
     /**
      * @brief Also keeps the viewer's label and colour in step with its locks. Main thread only.

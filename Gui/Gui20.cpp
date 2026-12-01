@@ -297,7 +297,8 @@ Gui::minimize()
 
 ViewerTab*
 Gui::addNewViewerTab(ViewerInstance* viewer,
-                     TabWidget* where)
+                     TabWidget* where,
+                     bool makeCurrent)
 {
     if (!viewer) {
         return 0;
@@ -339,7 +340,7 @@ Gui::addNewViewerTab(ViewerInstance* viewer,
         QMutexLocker l(&_imp->_viewerTabsMutex);
         _imp->_viewerTabs.push_back(tab);
     }
-    where->appendTab(tab, tab);
+    where->appendTab(tab, tab, makeCurrent);
     Q_EMIT viewersChanged();
 
     return tab;

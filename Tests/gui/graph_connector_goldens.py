@@ -6,17 +6,19 @@ exactly against Tests/fixtures/graph_connectors/<case>.png. A mismatch fails nam
 writes <case>-actual.png next to results.txt. Edge anchors, tangents and pens must stay
 pixel-identical to these images.
 
-Recording: a case whose golden is missing is recorded instead of compared (NOTE RECORDED). Setting
-GUI_TEST_RECORD_GOLDENS=1 re-records every case; NATRON_GOLDEN_RECORD_DIR, when set, redirects the
+Recording: setting GUI_TEST_RECORD_GOLDENS=1 records every case instead of comparing (NOTE RECORDED).
+Without it a case whose golden is missing fails, naming the file, and its capture is still copied to
+graph_connectors-recorded so it can be harvested; NATRON_GOLDEN_RECORD_DIR, when set, redirects the
 recorded files to $NATRON_GOLDEN_RECORD_DIR/graph_connectors. Recorded files are always copied to
 $NATRON_GUI_TEST_OUT/graph_connectors-recorded too, for a run that cannot write the checkout. No
 other GUI script records goldens, so there is no shared helper to reuse.
 
 Cases whose state Python cannot set directly are driven through the real input path: selection
 through app.selectNode, bend points through the Control key press, and the highlight through the
-Ctrl-drag cut line (which highlights the pipes it crosses). The rendering-coloured edge is not
-covered: it is a transient state latched from a finished render's input execution counts, so it
-cannot be held still for an exact comparison. Network edges are drawn as port pipes, not classic
+Ctrl-drag cut line (which highlights the pipes it crosses). The rendering-coloured edge is a
+transient state latched from a finished render's input execution counts, so the rendering_colour
+case pins it through the NodeGraph::setNodeRenderingIndicatorForced test hook and releases it
+afterwards. Network edges are drawn as port pipes, not classic
 connectors, so they have no case here.
 """
 import os
@@ -38,7 +40,7 @@ BOTTOM_PAD = 30.0
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Q_ARG, Q_RETURN_ARG, QRectF, Qt
     from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter
     from PySide6.QtWidgets import QApplication
 
@@ -117,7 +119,13 @@ try:
 
     def compare_or_record(case, image):
         golden_path = os.path.join(GOLDEN_DIR, case + ".png")
-        if RECORD_ALL or not os.path.isfile(golden_path):
+        if not RECORD_ALL and not os.path.isfile(golden_path):
+            save_png(image, RECORDED_COPY_DIR, case)
+            check(False, "case %s: golden Tests/fixtures/graph_connectors/%s.png is missing; run with "
+                         "GUI_TEST_RECORD_GOLDENS=1 to record it (the capture is in graph_connectors-recorded)"
+                  % (case, case))
+            return
+        if RECORD_ALL:
             wrote = save_png(image, RECORD_DIR, case)
             save_png(image, RECORDED_COPY_DIR, case)
             report("NOTE RECORDED golden for case %s to %s" % (case, RECORD_DIR))
@@ -252,6 +260,18 @@ try:
         connect(subdivide, 0, prim)
         return [prim, subdivide], None
 
+    def build_rendering_colour():
+        src = create("Constant", "src", 0, 0)
+        grade = create("Grade", "grade", 0, ROW_STEP)
+        connect(grade, 0, src)
+        return [src, grade], ("render", grade)
+
+    def force_rendering(graph, node, forced):
+        ok = QMetaObject.invokeMethod(graph, "setNodeRenderingIndicatorForced", Qt.DirectConnection,
+                                      Q_RETURN_ARG("bool"), Q_ARG(str, node.getScriptName()), Q_ARG(bool, forced))
+        check(ok, "rendering indicator %s on %s" % ("forced" if forced else "released", node.getScriptName()))
+        QApplication.processEvents()
+
     def build_kind_polymorphic():
         dot = create("Dot", "dot", 0, 0)
         grade = create("Grade", "grade", 0, ROW_STEP)
@@ -274,6 +294,7 @@ try:
         ("kind_raw", build_kind_raw),
         ("kind_geometry", build_kind_geometry),
         ("kind_polymorphic", build_kind_polymorphic),
+        ("rendering_colour", build_rendering_colour),
     ]
 
     def steps():
@@ -295,6 +316,8 @@ try:
             cleanup = None
             if isinstance(mode, tuple) and mode[0] == "select":
                 app.selectNode(mode[1], True)
+            elif isinstance(mode, tuple) and mode[0] == "render":
+                force_rendering(graph, mode[1], True)
             elif mode == "bend":
                 QApplication.sendEvent(graph, key_event(QEvent.KeyPress, Qt.Key_Control, Qt.ControlModifier))
                 cleanup = lambda: QApplication.sendEvent(graph, key_event(QEvent.KeyRelease, Qt.Key_Control, Qt.NoModifier))
@@ -313,6 +336,11 @@ try:
             image, fits = render_scene(graph, nodes)
             check(fits, "case %s: the nodes fit the %d px crop" % (case, CROP_PX))
             compare_or_record(case, image)
+
+            if isinstance(mode, tuple) and mode[0] == "render":
+                force_rendering(graph, mode[1], False)
+                released, _fits = render_scene(graph, nodes)
+                check(released != image, "case %s: releasing the hook returns the normal connector colour" % case)
 
             if cleanup is not None:
                 cleanup()

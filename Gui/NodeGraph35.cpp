@@ -71,6 +71,21 @@ NodeGraph::getAllActiveNodes() const
     return _imp->_nodes;
 }
 
+bool
+NodeGraph::setNodeRenderingIndicatorForced(const QString& scriptName,
+                                           bool forced)
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        if (gui->getNode() && (QString::fromStdString(gui->getNode()->getScriptName()) == scriptName)) {
+            gui->setRenderingIndicatorForced(forced);
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
 NodesGuiList
 NodeGraph::getAllActiveNodes_mt_safe() const
 {

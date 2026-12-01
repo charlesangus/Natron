@@ -145,6 +145,10 @@ public:
     void repaintLowDetailItem(QGraphicsItem* item);
 
     const NodesGuiList & getAllActiveNodes() const;
+
+    // Test hook for GUI scripts: pins the named node's input edges in the rendering colour, or releases them.
+    // Returns false when no active node has that script name.
+    Q_INVOKABLE bool setNodeRenderingIndicatorForced(const QString& scriptName, bool forced);
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);

@@ -810,6 +810,9 @@ public Q_SLOTS:
 
     void refreshRenderingIndicator();
 
+    // Test hook: while set, refreshRenderingIndicator() lights every input edge and ignores the render state.
+    void setRenderingIndicatorForced(bool forced);
+
     // Queues refreshRenderingIndicator() on the graph when a render starts or ends here.
     void onRenderingStateChanged();
 
@@ -1021,6 +1024,7 @@ private:
     // took the counts.
     bool _ranOnCpu = false;
     bool _ranOnGpu = false;
+    bool _renderingIndicatorForced = false;
     std::uint64_t _stackingSerial = 0;
 
     QGraphicsItem* edgeParent() const;

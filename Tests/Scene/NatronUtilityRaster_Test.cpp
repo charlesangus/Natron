@@ -2066,7 +2066,16 @@ GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWait
     WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
     const std::atomic<bool> stop(false);
 
-    executor.fixPassTime(kFastPassNsPerWork);
+    // The fixed time below would hide passes never timed, which leave every pass a submission of its own. That one
+    // frame learns a time holds however fast the device is.
+    {
+        DeviceFilm timed;
+
+        ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), batchedRasterFrame(), openShutter(), timed, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+        EXPECT_GT(executor.passTimeForTesting(true), 0.);
+    }
+
+    executor.fixPassTimeForTesting(kFastPassNsPerWork);
 
     for (const bool interactive : { false, true }) {
         SCOPED_TRACE(interactive ? "interactive" : "final");
@@ -2107,7 +2116,7 @@ GPU_TEST_F(NatronUtilityRaster, AStopBetweenBatchedSubmissionsEndsTheFrameAndThe
     const WavefrontFrame frame = batchedRasterFrame();
     DeviceFilm waited;
 
-    executor.fixPassTime(kFastPassNsPerWork);
+    executor.fixPassTimeForTesting(kFastPassNsPerWork);
 
     ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
 

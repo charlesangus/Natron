@@ -204,11 +204,23 @@ public:
      **/
     static void setIdleTransitionDelayForTesting(int milliseconds);
 
+    // Where a stop and the thread taking a task meet.
+    enum StopWindowPointEnum {
+        // On the thread, before it looks for a task.
+        eStopWindowBeforeTakingTask = 0,
+        // On the thread, once it has taken a task, before the task runs.
+        eStopWindowTaskTaken,
+        // On a stopping thread, in quitThread() or dropPendingTasks(), before it drops the queued tasks.
+        eStopWindowBeforeDroppingTasks,
+        // On a stopping thread, once it has dropped them and before it aborts the task found running.
+        eStopWindowTasksDropped
+    };
+
     /**
-     * @brief Test-only: every thread of this class calls hook with itself on taking a task, once it
-     * counts as active and before the task runs. nullptr disables it.
+     * @brief Test-only: hook is called at every StopWindowPointEnum point, with no lock of this class
+     * held, and with the thread it concerns. nullptr disables it.
      **/
-    static void setTaskTakenHookForTesting(void (*hook)(GenericSchedulerThread*));
+    static void setStopWindowHookForTesting(void (*hook)(GenericSchedulerThread*, StopWindowPointEnum));
 
     /**
      * @brief Requests the thread to execute the given task. Inherit GenericThreadStartArgs to customize the action.
@@ -242,8 +254,10 @@ public:
      * @brief Drops every task enqueued that the thread has not started, including the ones held
      * back until a pending abort is processed. A task the thread already took is not touched.
      * Returns true if any task was dropped.
+     * If working is given, it receives whether the thread is running a task, read with the drop: a
+     * caller that aborts on it then reaches every task, whether the thread took it before or after.
      **/
-    bool dropPendingTasks();
+    bool dropPendingTasks(bool* working = nullptr);
 
 Q_SIGNALS:
 

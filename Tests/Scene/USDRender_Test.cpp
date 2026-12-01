@@ -998,18 +998,29 @@ namespace {
 void
 settleSceneJobs()
 {
-    const int kRounds = 50;
-    for (int round = 0; round < kRounds; ++round) {
+    // One deadline for the whole settle, well inside the test's ctest timeout, so that a graph that never rests
+    // fails here with a message rather than being killed.
+    const std::chrono::seconds kSettleBound(30);
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + kSettleBound;
+    const auto remainingMs = [&deadline]() {
+        return static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count()));
+    };
+
+    for (;;) {
         const std::uint64_t ended = SceneWorker::jobsEnded();
         QCoreApplication::processEvents();
-        ASSERT_TRUE(SceneWorker::waitAllIdle(10000));
+        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
         QCoreApplication::processEvents();
-        ASSERT_TRUE(SceneWorker::waitAllIdle(10000));
+        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
         if (ended == SceneWorker::jobsEnded()) {
             return;
         }
+        if (remainingMs() == 0) {
+            ADD_FAILURE() << "the scene jobs still posted one another after " << kSettleBound.count() << " s";
+
+            return;
+        }
     }
-    ADD_FAILURE() << "the scene jobs still posted one another after " << kRounds << " rounds";
 }
 } // namespace
 

@@ -2932,11 +2932,17 @@ WavefrontGpu::alwaysTraceRasterFrames(bool on)
 }
 
 void
-WavefrontGpu::fixPassTime(double nsPerWork)
+WavefrontGpu::fixPassTimeForTesting(double nsPerWork)
 {
     _imp->passNsPerWork[0] = nsPerWork;
     _imp->passNsPerWork[1] = nsPerWork;
     _imp->passTimeFixed = nsPerWork > 0.;
+}
+
+double
+WavefrontGpu::passTimeForTesting(bool raster) const
+{
+    return _imp->passNsPerWork[raster ? 1 : 0];
 }
 
 bool

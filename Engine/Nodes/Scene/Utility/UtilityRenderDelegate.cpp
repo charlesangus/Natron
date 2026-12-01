@@ -485,7 +485,7 @@ UtilityRenderParam::stopLatencyMs() const
     const std::chrono::steady_clock::rep ended = _stoppedFrameEndedAt.load();
 
     if ((requested == 0) || (ended < requested)) {
-        return 0.;
+        return -1.;
     }
 
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::duration(ended - requested)).count();

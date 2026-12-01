@@ -428,8 +428,8 @@ public:
     struct StopTimes {
         // From the stop to the return of the frame it ended, as the delegate timed them: what the renderer
         // takes to see the stop, without the stopping thread's waits to be woken, which a loaded machine
-        // stretches.
-        double rendererMs = 0.;
+        // stretches. -1 when no frame was running for the stop to end.
+        double rendererMs = -1.;
         // The blocking stop as its caller waited for it.
         std::chrono::milliseconds wall { 0 };
     };
@@ -442,7 +442,6 @@ public:
         EXPECT_TRUE(_engine->StopRenderer());
         times.wall = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
         times.rendererMs = VtDictionaryGet<double>(_engine->GetRenderStats(), kUtilityStatStopLatencyMs, VtDefault = -1.);
-        EXPECT_GE(times.rendererMs, 0.) << "the delegate reports no stop latency";
 
         return times;
     }
@@ -518,7 +517,9 @@ checkCancelLatency(const UsdStageRefPtr& stage,
         render.render();
         EXPECT_FALSE(render.isConverged()) << "a stopped frame finished, " << delayMs << " ms into the frame";
         render.restart();
-        ++stopsOfARunningFrame;
+        if (took.rendererMs >= 0.) {
+            ++stopsOfARunningFrame;
+        }
     }
     EXPECT_GT(stopsOfARunningFrame, 0) << "the scene is too light to test this";
 

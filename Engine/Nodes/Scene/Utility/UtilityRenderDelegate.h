@@ -78,7 +78,7 @@
 // A bool: whether a frame is drawing on the delegate's thread now.
 #define kUtilityStatFrameRunning "utilityFrameRunning"
 // A double: the milliseconds from the last stop to the return of the frame it ended, as the delegate's threads saw
-// them, so that no wait of the stopping thread's counts; 0 when no frame was running.
+// them, so that no wait of the stopping thread's counts; -1 when no frame ended after it.
 #define kUtilityStatStopLatencyMs "utilityStopLatencyMs"
 // Why some motion does not blur, naming the prims, as a std::string; empty when all of it does.
 #define kUtilityStatMotionWarning "utilityMotionWarning"

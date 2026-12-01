@@ -33,7 +33,6 @@
 #include <QtCore/QMutexLocker>
 
 #include "Engine/ImageLayerDesc.h"
-#include "Engine/Nodes/Channel/Shuffle.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -297,7 +296,7 @@ ShuffleSource
 KnobShuffleMap::implicitDefault(int outSlot,
                                 int outIndex) const
 {
-    const Shuffle* shuffle = dynamic_cast<const Shuffle*>(getHolder());
+    const ShuffleMapHolder* shuffle = dynamic_cast<const ShuffleMapHolder*>(getHolder());
 
     if (shuffle) {
         const std::string outLayer = shuffle->getOutputLayer(outSlot);

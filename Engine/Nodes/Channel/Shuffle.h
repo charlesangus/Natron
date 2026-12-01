@@ -77,7 +77,8 @@ inline constexpr InputSpec kShuffleCopyInputs[] = {
  * Both the CPU and the GPU render a plane from the route channelRoute() describes.
  **/
 class Shuffle
-    : public ChannelRouteEffect {
+    : public ChannelRouteEffect,
+      public ShuffleMapHolder {
 public:
     enum InputEnum {
         eInputMain = 0,
@@ -153,14 +154,14 @@ public:
     /**
      * @brief The layer ID slot (1 or 2) reads, empty for None.
      **/
-    std::string getSlotLayer(int slot) const WARN_UNUSED_RETURN;
+    virtual std::string getSlotLayer(int slot) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The layer ID output slot (1 or 2) writes, empty for None. out2 resolves to None
      * when it names the same layer as out1, or when both are colour views sharing a channel bit
      * (rgba and alpha overlap; rgb and alpha do not, and merge into the one colour plane).
      **/
-    std::string getOutputLayer(int slot) const WARN_UNUSED_RETURN;
+    virtual std::string getOutputLayer(int slot) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The colour bits (see ResolvedLayer::channelBit) the colour-view outputs write: the
@@ -181,7 +182,7 @@ public:
      * does not cover that bit. Otherwise it is inK.i (i = outIndex), even when slot K's layer
      * lacks that channel: checkExtraChannelsPresent() then fails the render on it.
      **/
-    ShuffleSource getEffectiveSource(int outSlot, int outIndex, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+    virtual ShuffleSource getEffectiveSource(int outSlot, int outIndex, double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief Each component of plane through its output's effective source, as resolved at

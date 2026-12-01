@@ -138,6 +138,33 @@ struct ShuffleMapRow {
 };
 
 /**
+ * @brief The slot and output layers of a node holding a KnobShuffleMap, which the knob and its
+ * matrix interface read to lay out and resolve the table. Implemented by Shuffle and DeepShuffle.
+ **/
+class ShuffleMapHolder {
+public:
+    virtual ~ShuffleMapHolder()
+    {
+    }
+
+    /**
+     * @brief The layer ID slot (1 or 2) reads, empty for None.
+     **/
+    virtual std::string getSlotLayer(int slot) const WARN_UNUSED_RETURN = 0;
+
+    /**
+     * @brief The layer ID output slot (1 or 2) writes, empty for None.
+     **/
+    virtual std::string getOutputLayer(int slot) const WARN_UNUSED_RETURN = 0;
+
+    /**
+     * @brief The source outSlot's channel outIndex renders from: its explicit row, or the
+     * implicit source it falls back to.
+     **/
+    virtual ShuffleSource getEffectiveSource(int outSlot, int outIndex, double time, ViewIdx view) const WARN_UNUSED_RETURN = 0;
+};
+
+/**
  * @brief A table mapping Shuffle output channels to their sources.
  *
  * Rows are persisted as one KnobTable string with the columns Out/Src, e.g.
@@ -219,10 +246,10 @@ public:
 
     /**
      * @brief (outSlot, outIndex)'s implicit source absent any stored row: defaultSource()
-     * ordinarily, but when this knob's holder is a Shuffle node whose outSlot output and
+     * ordinarily, but when this knob's holder is a ShuffleMapHolder whose outSlot output and
      * slot are both colour views (rgba, rgb, alpha, xy), the slot's channel on the colour
      * bit outIndex occupies in the output view instead -- the same bit wiring
-     * Shuffle::getEffectiveSource() falls back to when there is no explicit row, so the two
+     * ShuffleMapHolder::getEffectiveSource() falls back to when there is no explicit row, so the two
      * always agree on which value is redundant. setSource() uses this, not defaultSource(),
      * to decide whether a row is worth storing.
      **/

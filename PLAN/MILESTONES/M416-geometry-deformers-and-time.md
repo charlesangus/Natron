@@ -43,8 +43,8 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 ## Phase 416.2: Time
 
 - [ ] M416.P2.T1 — `GeoTimeShift` and `GeoTrail`
-  - files: `Engine/Nodes/Geometry/GeoTimeShift.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoTrail.{h,cpp,reg.inc}`, `Tests/GeoTrail_Test.cpp`
-  - approach: Both declare their extra frames through `getFramesNeeded()` so `evaluateGeometry()` pulls them. TimeShift returns the input at the target frame. Trail computes `v` by differences matched by `id` (or number), keeps N trailing copies with `trailframe`, or connects them as polylines per point.
+  - files: `Engine/Nodes/Geometry/GeoTimeShift.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoTrail.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoUsdConvert.cpp` (`v` → `velocities`), `Tests/GeoTrail_Test.cpp`
+  - approach: Both declare their extra frames through `getFramesNeeded()` so `evaluateGeometry()` pulls them. TimeShift returns the input at the target frame. Trail computes `v` by differences matched by `id` (or number), keeps N trailing copies with `trailframe`, or connects them as polylines per point. The USD bridge writes point `v` as the `velocities` attribute (Mesh, Points, BasisCurves) so it feeds motion blur, and reads it back.
   - verify: `GeoTrail_Test`: a point moving +1 per frame at 24 fps gets `v = 24` (central); Preserve Original with 3 trails has 4× points; Connect makes one polyline per point; TimeShift −1 equals the previous frame.
   - size: M
 
@@ -62,5 +62,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 - 2026-11-12 — **`GeoTrail` has all three SOP modes (user, /cat-plan grill).**
 - 2026-11-12 — **Capture-based deformers cache rest-input weights (user):** scrubbing the deformed input only re-applies them.
+
+- 2026-12-01 — F21 lands before F19 - Particles (still open), so M416.P2.T1 adds the `v` → `velocities` bridge mapping (freshness check, PM).
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

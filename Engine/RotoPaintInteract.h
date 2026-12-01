@@ -367,7 +367,9 @@ public:
      * size knob's value is multiplied by sizeScale into that space. False, with nothing begun,
      * when the selected tool is not a brush. Main thread.
      **/
-    bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale = 1., const SourceOverride& source = SourceOverride());
+    bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale, const SourceOverride& source);
+    // A separate overload: SourceOverride's member initializers are not usable in a default argument inside its own enclosing class.
+    bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale = 1.);
 
     // Adds a point to the stroke beginPaintStroke() began. False when none is open.
     bool continuePaintStroke(const QPointF& pos, double pressure, double timestamp);

@@ -1726,6 +1726,17 @@ RotoPaintInteract::beginPaintStroke(const RotoLayerPtr& layer,
 } // RotoPaintInteract::beginPaintStroke
 
 bool
+RotoPaintInteract::beginPaintStroke(const RotoLayerPtr& layer,
+                                    const QPointF& pos,
+                                    double pressure,
+                                    double time,
+                                    double timestamp,
+                                    double sizeScale)
+{
+    return beginPaintStroke(layer, pos, pressure, time, timestamp, sizeScale, SourceOverride());
+}
+
+bool
 RotoPaintInteract::continuePaintStroke(const QPointF& pos,
                                        double pressure,
                                        double timestamp)

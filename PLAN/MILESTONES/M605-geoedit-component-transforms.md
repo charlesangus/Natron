@@ -29,22 +29,22 @@ Member of F40 - 3D Viewer Tools.
 
 ## Phase 605.1: Transforms
 
-- [ ] M605.P1.T1 — Rotate and scale component edits in GeoEdit's data model
+- [x] M605.P1.T1 — Rotate and scale component edits in GeoEdit's data model
   - files: `Engine/Nodes/Geometry/GeoEdit.{h,cpp}`, `Tests/Geometry/GeoEdit_Test.cpp`
   - approach: Add `GeoEdit::transform(selection, matrix, pivot frame, weights)` next to `translate`. It folds a full 4x4 into point offsets (P' = M·P − P, accumulated) and into packed-primitive transforms. Keep the encode/decode format readable and exact (`GeoEditData::encode`), with no old-format import.
   - verify: gtest: a 90° rotate about a pivot moves the selected points exactly and round-trips through encode/decode; a weighted transform scales the offsets by the weights.
   - size: M
-- [ ] M605.P1.T2 — Transform spaces and local frames, including by connectivity
+- [x] M605.P1.T2 — Transform spaces and local frames, including by connectivity
   - files: `Engine/Nodes/Geometry/GeoEdit.{h,cpp}`, `Engine/Geo/GeoOpUtils.{h,cpp}` (connectivity helper if none exists), `Tests/Geometry/GeoEdit_Test.cpp`
   - approach: Knobs `transformSpace` (Global/Local Frame/Local Frame by Connectivity) and `localFrameMethod` (Component/Normal/Oriented Bounding Box). Compute one frame for the selection, or one per connected island. In By Connectivity mode a drag applies the same local-space change in each island's frame. Reuse an existing connectivity routine if `Engine/Geo` has one; otherwise add a union-find over primitive vertices.
   - verify: gtest: two separate cubes selected, By Connectivity, scale 2 → each scales about its own centre; Oriented Bounding Box on a rotated box gives its axes.
   - size: M
-- [ ] M605.P1.T3 — Soft radius, falloff and Peak
+- [x] M605.P1.T3 — Soft radius, falloff and Peak
   - files: `Engine/Nodes/Geometry/GeoEdit.{h,cpp}`, `Gui/GeoDisplay.cpp` (falloff colouring), `Tests/Geometry/GeoEdit_Test.cpp`
   - approach: Knobs `softRadius` and `falloff` (Linear/Quadratic/Cubic/Metaball). Weights by Euclidean distance to the nearest selected point; use a spatial grid for large details. Peak is a translate along each point's normal by the drag amount, weighted the same way. During a drag, the viewer colours weighted points through the guide layer.
   - verify: gtest: radius 1, Linear, a point at distance 0.5 moves half as far; Peak moves points along N.
   - size: M
-- [ ] M605.P1.T4 — Viewer drags for every tool on components
+- [x] M605.P1.T4 — Viewer drags for every tool on components
   - files: `Gui/SceneViewport.cpp` (`componentBase`/`componentTargets`/`findComponentEdit` ~:8196-8311, `writeComponentDrag` ~:13530), `Gui/SceneTransformWidget.cpp`, `Tests/gui/m605_geoedit_transforms.py`
   - approach: Replace the single-axis path with the full gizmo for components. The frame comes from T2's space settings and drags call `GeoEdit::transform` with T3's weights. Register GeoEdit's new knobs as viewer-context knobs.
   - verify: Xvfb script: select points on a grid, rotate with R, scale with E, and check the GeoEdit `edits` change and the displayed points; By Connectivity with two islands scales both about their own centres.

@@ -324,7 +324,12 @@ try:
         bsdf = sg.create(app, BSDF, x - 300, y, builder)
         texture = sg.create(app, TEXTURE, x - 600, y, builder)
         inner_input = sg.create(app, "Input", x - 900, y, builder)
-        dwa = sg.create(app, DWA, x - 300, y + 200, builder)
+        row1 = [output, bsdf, texture, inner_input]
+        # Node sizes are zero until the graph view lays the nodes out.
+        sized = yield ("until", lambda: all(n.getSize()[1] > 0 for n in row1), POLL_TIMEOUT_S)
+        require(sized, "the first row's nodes are laid out")
+        row2_y = y + max(n.getSize()[1] for n in row1) + 80
+        dwa = sg.create(app, DWA, x - 300, row2_y, builder)
         sg.connect(texture, "color", bsdf, "base_color")
         connect_input_node(inner_input, texture, "filename")
         connect_terminal(bsdf, output, "cycles_surface")

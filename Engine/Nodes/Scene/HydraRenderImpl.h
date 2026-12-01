@@ -475,6 +475,14 @@ std::size_t getCpuEngineCount();
 // How many engines, of every delegate, have been made in this process.
 std::uint64_t getEngineBuildCount();
 
+/**
+ * @brief Makes an engine of renderer, any but Cycles, with the CPU only, as the render threads
+ * make theirs, then destroys it, both on the calling thread. False with *error set if the delegate
+ * did not start. For tests.
+ **/
+bool buildCpuEngineForTests(const std::string& renderer,
+                            std::string* error);
+
 // How many frames engines of every delegate have rendered in this process, not counting a request
 // served by the owner's last render.
 std::uint64_t getEngineRenderCount();

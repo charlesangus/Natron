@@ -101,6 +101,7 @@
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HeadlessGLContext.h"
 #include "Engine/Nodes/Scene/HydraGLContext.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
@@ -906,10 +907,14 @@ struct EngineDeleter {
 
     void operator()(UsdImagingGLEngine* engine) const
     {
-        if (stormIds) {
-            delete static_cast<StormIdEngine*>(engine);
-        } else {
-            delete engine;
+        {
+            const EngineLifecycle::Section section;
+
+            if (stormIds) {
+                delete static_cast<StormIdEngine*>(engine);
+            } else {
+                delete engine;
+            }
         }
         if (cyclesSession) {
             CyclesThreads::instance().close();
@@ -939,15 +944,21 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
     EnginePtr engine(nullptr, EngineDeleter { cycles, stormIds });
     std::unique_ptr<SceneDrawFilter::EngineScope> scope;
     if (wantFilter) {
-        SceneDrawFilter::registerForAllRenderers();
         scope.reset(new SceneDrawFilter::EngineScope);
     }
     const std::function<void()> make = [&]() {
-        if (stormIds) {
-            engine.reset(new StormIdEngine(parameters));
-        } else {
-            engine.reset(new UsdImagingGLEngine(parameters));
+        UsdImagingGLEngine* made = nullptr;
+        {
+            const EngineLifecycle::Section section;
+
+            EngineLifecycle::registerAllSceneIndices();
+            if (stormIds) {
+                made = new StormIdEngine(parameters);
+            } else {
+                made = new UsdImagingGLEngine(parameters);
+            }
         }
+        engine.reset(made);
         if (scope && filterId) {
             *filterId = scope->getInstanceId();
         }
@@ -2050,11 +2061,6 @@ RenderThread::makeEngine(EngineEntry& entry,
         // touches GL.
         parameters.gpuEnabled = false;
     }
-    CyclesAovs::registerSceneIndices();
-    MoonRayAovs::registerSceneIndices();
-    StormPtexBindingFilter::registerForStorm();
-    StormTextureBudget::registerForStorm();
-    LiveTextureSceneIndex::registerSceneIndices();
     int threads = 0;
     if (cycles && !openCyclesSession(cancel, &threads, error)) {
         return false;
@@ -4380,6 +4386,32 @@ getEngineBuildCount()
     return gEngineBuilds.load();
 }
 
+bool
+buildCpuEngineForTests(const std::string& renderer,
+                       std::string* error)
+{
+    // A Cycles engine needs a session open, which the render threads keep.
+    if (CyclesAovs::isCycles(renderer)) {
+        *error = "a Cycles engine is not made outside the render threads";
+
+        return false;
+    }
+    UsdImagingGLEngine::Parameters parameters;
+    parameters.rendererPluginId = TfToken(renderer);
+    parameters.gpuEnabled = false;
+    TfErrorMark mark;
+    EnginePtr engine = newEngine(parameters, false, 0, false, false, false);
+    ++gEngineBuilds;
+    if (engine->GetCurrentRendererId() != TfToken(renderer)) {
+        *error = "the renderer " + renderer + " could not be started";
+        mark.Clear();
+
+        return false;
+    }
+
+    return true;
+}
+
 std::uint64_t
 getEngineRenderCount()
 {
@@ -4826,9 +4858,6 @@ struct ProgressiveRender::Implementation {
         UsdImagingGLEngine::Parameters parameters;
         parameters.rendererPluginId = TfToken(id);
         parameters.gpuEnabled = false;
-        CyclesAovs::registerSceneIndices();
-        MoonRayAovs::registerSceneIndices();
-        LiveTextureSceneIndex::registerSceneIndices();
         // The renderer's engine defaults, the prim's settings, then those set for tests, as a USDRender's engine takes them.
         RendererSettings settings = RenderSettingsKnobs::engineDefaults(id);
         for (const std::pair<const std::string, VtValue>& setting : primSettings) {

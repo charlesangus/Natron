@@ -88,6 +88,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/SceneViewport.h"
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ThemedIcon.h"
@@ -232,6 +233,8 @@ GuiApplicationManager::GuiApplicationManager()
 {
     StartupGLDiag::setQtGLStateQuery(&currentQtGLState);
     StartupGLDiag::installMessageHandler();
+    // Before AppManager::load() registers the engine's scene indices.
+    SceneViewportRenderer::addSceneIndexRegistration();
 
     // A colour knob reports each channel separately and a colour picker reports every drag
     // step, and reapplying the stylesheet repolishes every widget, so the changes are

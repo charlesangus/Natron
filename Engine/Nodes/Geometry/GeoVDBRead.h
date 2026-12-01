@@ -30,22 +30,27 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/IO/ReadTimeDomainKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOVDBREAD "GeoVDBRead"
 
 #define kGeoVDBReadParamFile "file"
+#define kGeoVDBReadParamReload "reload"
 #define kGeoVDBReadParamGrids "grids"
 
 NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Reads the grids of an OpenVDB file into VDB primitives, one per grid, named after the
- * grid. A file that cannot be read is a node error; an empty file name gives empty geometry.
+ * grid: one file, or one file per frame. Frame tokens, the time domain knobs, missing frames and
+ * file stamping are GeoFile's (GeoFile::readFrameAt()), black frames being empty geometry. A file
+ * that exists but cannot be read is a node error; an empty file name gives empty geometry.
  **/
 class GeoVDBRead
     : public NativeEffectBase {
@@ -53,9 +58,9 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOVDBREAD,
         .label = "GeoVDBRead",
-        .description = "Read volumes from an OpenVDB (.vdb) file or a sequence of them: each selected grid "
-                       "becomes one VDB primitive on one point at the grid's origin, its name in the primitive "
-                       "attribute name.",
+        .description = "Read volumes from an OpenVDB (.vdb) file, or a sequence with the frame number in "
+                       "the name as ####, %04d or $F4: each selected grid becomes one VDB primitive on one "
+                       "point at the grid's origin, its name in the primitive attribute name.",
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -85,14 +90,32 @@ public:
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+    virtual bool refreshFileDependencies(const std::vector<std::string>& paths) OVERRIDE FINAL;
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
                                               NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void getFrameRange(double* first, double* last) OVERRIDE FINAL;
+    virtual void onEffectCreated(bool mayCreateFileDialog,
+                                 const CreateNodeArgs& args) OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void onFilesReloaded() OVERRIDE FINAL;
+
+    std::string currentPattern() const;
+    void refreshOriginalFrameRange();
 
     KnobFileWPtr _file;
+    KnobButtonWPtr _reload;
+    KnobIntWPtr _originalFrameRange;
+    ReadTimeDomainKnobs _timeDomain;
     KnobStringWPtr _grids;
 };
 

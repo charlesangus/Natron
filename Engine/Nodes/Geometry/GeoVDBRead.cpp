@@ -25,22 +25,19 @@
 
 #include "GeoVDBRead.h"
 
-#include <cmath>
 #include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Engine/Geo/GeoOpenVDB.h"
 
-#include <SequenceParsing.h>
-
-#include "Engine/AppInstance.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeMetadata.h"
-#include "Engine/Nodes/Geometry/GeoImportOBJ.h"
-#include "Engine/Project.h"
+#include "Engine/Nodes/Geometry/GeoFile.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -87,13 +84,23 @@ GeoVDBRead::initializeKnobs()
 
     KnobFilePtr file = createKnob<KnobFile>(tr("File").toStdString());
     file->setName(kGeoVDBReadParamFile);
-    file->setHintToolTip(tr("The OpenVDB file to read, or a sequence of them with a # or %04d frame number. "
-                            "A file that cannot be read is an error; an empty name gives empty geometry.")
+    file->setHintToolTip(tr("The OpenVDB file to read. For a sequence, write the frame number as #### (one # per "
+                            "digit), %04d, $F (unpadded) or $F4 (padded to 4 digits). A file that exists but cannot "
+                            "be read is an error; an empty name gives empty geometry.")
                              .toStdString());
     file->setFileExtensions({ "vdb" });
+    file->setOpensSequences();
     file->setAnimationEnabled(false);
     page->addKnob(file);
     _file = file;
+
+    KnobButtonPtr reload = file->createReloadButton(kGeoVDBReadParamReload,
+                                                    tr("Reads the files again, so volumes changed on disk are what the node outputs."));
+    page->addKnob(reload);
+    _reload = reload;
+
+    _timeDomain.create(this, page);
+    _originalFrameRange = getKnobByNameAndType<KnobInt>(kReaderParamNameOriginalFrameRange);
 
     KnobStringPtr grids = createKnob<KnobString>(tr("Grids").toStdString());
     grids->setName(kGeoVDBReadParamGrids);
@@ -106,14 +113,102 @@ GeoVDBRead::initializeKnobs()
     _grids = grids;
 }
 
+std::string
+GeoVDBRead::currentPattern() const
+{
+    const KnobFilePtr file = _file.lock();
+
+    // getValue() is not const; it only reads the stored value.
+    return file ? GeoFile::expandPattern(const_cast<GeoVDBRead*>(this), file->getValue()) : std::string();
+}
+
+void
+GeoVDBRead::refreshOriginalFrameRange()
+{
+    GeoFile::refreshOriginalFrameRange(_originalFrameRange.lock(), currentPattern());
+}
+
+void
+GeoVDBRead::onEffectCreated(bool /*mayCreateFileDialog*/,
+                            const CreateNodeArgs& /*args*/)
+{
+    _timeDomain.refreshKnobState();
+}
+
+void
+GeoVDBRead::onKnobsLoaded()
+{
+    _timeDomain.refreshKnobState();
+    refreshOriginalFrameRange();
+}
+
+void
+GeoVDBRead::onFilesReloaded()
+{
+    refreshOriginalFrameRange();
+}
+
+void
+GeoVDBRead::getFrameRange(double* first,
+                          double* last)
+{
+    GeoFile::frameRange(currentPattern(), _timeDomain.settingsAt(0.), first, last);
+}
+
+bool
+GeoVDBRead::knobChanged(KnobI* k,
+                        ValueChangedReasonEnum reason,
+                        ViewSpec /*view*/,
+                        double /*time*/,
+                        bool /*originatedFromMainThread*/)
+{
+    const KnobFilePtr fileKnob = _file.lock();
+    if (fileKnob && (k == fileKnob.get())) {
+        if (reason != eValueChangedReasonTimeChanged) {
+            refreshOriginalFrameRange();
+        }
+
+        return false;
+    }
+    if (_timeDomain.knobChanged(k, reason)) {
+        return true;
+    }
+    const KnobButtonPtr reload = _reload.lock();
+    if (!reload || (k != reload.get())) {
+        return false;
+    }
+    GeoFile::reloadPattern(this, fileKnob, currentPattern());
+    refreshOriginalFrameRange();
+
+    return true;
+}
+
+void
+GeoVDBRead::appendNodeContentHash(ContentHasher& h) const
+{
+    h.appendU64(GeoFile::patternStamp(currentPattern()));
+}
+
+bool
+GeoVDBRead::refreshFileDependencies(const std::vector<std::string>& paths)
+{
+    if (!GeoFile::invalidatePatternIfCovered(currentPattern(), paths)) {
+        return false;
+    }
+    purgeCaches();
+    clearActionsCache();
+    clearPersistentMessage(false);
+    refreshOriginalFrameRange();
+
+    return true;
+}
+
 StatusEnum
-GeoVDBRead::getPreferredMetadataAt(double /*time*/,
+GeoVDBRead::getPreferredMetadataAt(double time,
                                    ViewIdx /*view*/,
                                    NodeMetadata& metadata)
 {
-    // The geometry cache keys on time only for frame-varying nodes.
-    const KnobFilePtr file = _file.lock();
-    metadata.setIsFrameVarying(file && GeoImportOBJ::isFrameSequencePattern(file->getValue()));
+    metadata.setIsFrameVarying(GeoFile::isFrameVarying(currentPattern(), _timeDomain.settingsAt(time)));
 
     return eStatusOK;
 }
@@ -123,43 +218,41 @@ GeoVDBRead::renderGeometry(const GeoRenderActionArgs& args,
                            GeoDetailConstPtr* outputDetail,
                            std::string* errorMessage)
 {
-    std::string path;
-    if (const KnobFilePtr file = _file.lock()) {
-        const int frame = (int)std::floor(args.time + 0.5);
-        path = file->getFileName(frame, args.view);
-        // getFileName substitutes frame numbers only for image-reader knobs, which this is not.
-        if (GeoImportOBJ::isFrameSequencePattern(path)) {
-            std::vector<std::string> views;
-            if (getApp()) {
-                views = getApp()->getProject()->getProjectViewNames();
-            }
-            path = SequenceParsing::generateFileNameFromPattern(path, views, frame, args.view);
-        }
-    }
     std::string grids = "*";
     if (const KnobStringPtr knob = _grids.lock()) {
         grids = knob->getValue();
     }
-
-    return renderGeometryGenerator([this, &path, &grids](GeoDetailBuilder& detail, std::string* error) {
+    const GeoFile::ReadFunc read = [this, &grids](const std::string& path, GeoDetailConstPtr* detail, std::string* error) {
+        GeoDetailBuilder builder;
         try {
-            if (readFile(path, grids, detail, error, [this]() { return aborted(); })) {
-                return eStatusOK;
-            }
-            if (error && aborted()) {
-                *error = "aborted";
-            }
+            if (!readFile(path, grids, builder, error, [this]() { return aborted(); })) {
+                if (error && aborted()) {
+                    *error = "aborted";
+                }
 
-            return eStatusFailed;
+                return false;
+            }
         } catch (const std::exception& e) {
             if (error) {
                 *error = e.what();
             }
 
-            return eStatusFailed;
+            return false;
         }
-    },
-                                   outputDetail, errorMessage);
+        *detail = std::make_shared<const GeoDetail>(builder.finish());
+
+        return true;
+    };
+    std::string error;
+    if (!GeoFile::readFrameAt(this, currentPattern(), _timeDomain.settingsAt(args.time), args.time, args.view, read, outputDetail, &error)) {
+        if (errorMessage) {
+            *errorMessage = error;
+        }
+
+        return eStatusFailed;
+    }
+
+    return eStatusOK;
 }
 
 NATRON_NAMESPACE_EXIT

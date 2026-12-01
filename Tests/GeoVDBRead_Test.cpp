@@ -26,6 +26,8 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <climits>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -43,9 +45,11 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoVDBRead.h"
+#include "Engine/Nodes/IO/ReadTimeDomain.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -283,17 +287,82 @@ protected:
     }
 
     // Through the geometry cache, so a key without the frame serves the other frame's grids.
-    std::vector<std::string> gridsAt(double time)
+    bool evaluate(double time,
+                  std::vector<std::string>* names,
+                  std::string* error)
     {
         GeoDetailConstPtr detail;
-        std::string error;
-        const EffectInstance::RenderRoIRetCode ret = _read->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), false /*byPassCache*/), &detail, &error);
-        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, ret) << error;
-        if (!detail) {
-            return std::vector<std::string>();
+        const EffectInstance::RenderRoIRetCode ret = _read->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), false /*byPassCache*/), &detail, error);
+        if ((ret != EffectInstance::eRenderRoIRetCodeOk) || !detail) {
+            return false;
         }
+        *names = sorted(primNames(*detail));
 
-        return sorted(primNames(*detail));
+        return true;
+    }
+
+    std::vector<std::string> gridsAt(double time)
+    {
+        std::vector<std::string> names;
+        std::string error;
+        EXPECT_TRUE(evaluate(time, &names, &error)) << "frame " << time << ": " << error;
+
+        return names;
+    }
+
+    std::string path(const char* name) const
+    {
+        return _tmp.filePath(QString::fromUtf8(name)).toStdString();
+    }
+
+    // Frame n of the sequence holds one grid, named "f<n>", so a frame's grids say which file it read.
+    void writeFrame(const char* prefix,
+                    int frame)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "%s.%04d.vdb", prefix, frame);
+        writeGrids(path(name), { "f" + std::to_string(frame) });
+    }
+
+    static std::vector<std::string> frameGrids(int frame)
+    {
+        return std::vector<std::string> { "f" + std::to_string(frame) };
+    }
+
+    KnobFilePtr fileKnob() const
+    {
+        return std::dynamic_pointer_cast<KnobFile>(_read->getKnobByName(kGeoVDBReadParamFile));
+    }
+
+    void setChoice(const char* name,
+                   int value)
+    {
+        const KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(_read->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    // As the user edits it, so the time domain no longer follows the files.
+    void editInt(const char* name,
+                 int value)
+    {
+        const KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(_read->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    }
+
+    int intValue(const char* name,
+                 int dimension = 0) const
+    {
+        const KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(_read->getKnobByName(name));
+
+        return knob ? knob->getValue(dimension) : INT_MIN;
+    }
+
+    void frameRange(double* first,
+                    double* last) const
+    {
+        _read->getEffectInstance()->getFrameRange_public(0, first, last, true);
     }
 
     QTemporaryDir _tmp;
@@ -312,4 +381,118 @@ TEST_F(GeoVDBReadNodeTest, ASequenceReadsEachFramesFile)
     EXPECT_EQ(gridsAt(1.), (std::vector<std::string> { "density" }));
     EXPECT_EQ(gridsAt(2.), (std::vector<std::string> { "density", "temperature" }));
     EXPECT_EQ(gridsAt(1.), (std::vector<std::string> { "density" }));
+}
+
+TEST_F(GeoVDBReadNodeTest, TheFileParameterOpensSequences)
+{
+    const KnobFilePtr file = fileKnob();
+    ASSERT_TRUE(file != NULL);
+    EXPECT_TRUE(file->opensSequences());
+    EXPECT_TRUE(_read->getKnobByName(kGeoVDBReadParamReload) != NULL);
+}
+
+TEST_F(GeoVDBReadNodeTest, EveryFrameTokenReadsTheSequence)
+{
+    writeFrame("smoke", 1);
+    writeFrame("smoke", 2);
+    const KnobFilePtr file = fileKnob();
+    ASSERT_TRUE(file != NULL);
+
+    for (const char* pattern : { "smoke.$F4.vdb", "smoke.%04d.vdb", "smoke.####.vdb" }) {
+        file->setValue(path(pattern));
+        EXPECT_TRUE(_read->getEffectInstance()->getTimeInvariantMetadata()->getIsFrameVarying()) << pattern;
+        EXPECT_EQ(gridsAt(1.), frameGrids(1)) << pattern;
+        EXPECT_EQ(gridsAt(2.), frameGrids(2)) << pattern;
+    }
+}
+
+TEST_F(GeoVDBReadNodeTest, TheFrameRangeFollowsTheFilesOnDisk)
+{
+    writeFrame("smoke", 2);
+    writeFrame("smoke", 5);
+    const KnobFilePtr file = fileKnob();
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path("smoke.####.vdb"));
+
+    EXPECT_EQ(2, intValue(kReaderParamNameOriginalFrameRange, 0));
+    EXPECT_EQ(5, intValue(kReaderParamNameOriginalFrameRange, 1));
+    EXPECT_EQ(2, intValue("firstFrame"));
+    EXPECT_EQ(5, intValue("lastFrame"));
+    double first = 0.;
+    double last = 0.;
+    frameRange(&first, &last);
+    EXPECT_EQ(2., first);
+    EXPECT_EQ(5., last);
+}
+
+TEST_F(GeoVDBReadNodeTest, TheFrameOffsetShiftsTheSequence)
+{
+    writeFrame("smoke", 1);
+    writeFrame("smoke", 2);
+    const KnobFilePtr file = fileKnob();
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path("smoke.####.vdb"));
+
+    editInt("startAt", 10);
+    EXPECT_EQ(9, intValue("frameOffset"));
+    EXPECT_EQ(gridsAt(10.), frameGrids(1));
+    EXPECT_EQ(gridsAt(11.), frameGrids(2));
+    double first = 0.;
+    double last = 0.;
+    frameRange(&first, &last);
+    EXPECT_EQ(10., first);
+    EXPECT_EQ(11., last);
+
+    setChoice("frameOffsetMode", (int)ReadTimeDomain::eFrameModeTimeOffset);
+    editInt("frameOffset", -1);
+    EXPECT_EQ(gridsAt(0.), frameGrids(1));
+    EXPECT_EQ(gridsAt(1.), frameGrids(2));
+}
+
+TEST_F(GeoVDBReadNodeTest, BeforeAndAfterTheRangeHoldLoopOrAreEmpty)
+{
+    for (int frame = 1; frame <= 3; ++frame) {
+        writeFrame("smoke", frame);
+    }
+    const KnobFilePtr file = fileKnob();
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path("smoke.####.vdb"));
+
+    EXPECT_EQ(gridsAt(-4.), frameGrids(1));
+    EXPECT_EQ(gridsAt(9.), frameGrids(3));
+
+    setChoice("afterLastFrame", (int)ReadTimeDomain::eBeforeAfterLoop);
+    EXPECT_EQ(gridsAt(4.), frameGrids(1));
+    EXPECT_EQ(gridsAt(5.), frameGrids(2));
+
+    setChoice("beforeFirstFrame", (int)ReadTimeDomain::eBeforeAfterBlack);
+    EXPECT_TRUE(gridsAt(0.).empty());
+
+    setChoice("beforeFirstFrame", (int)ReadTimeDomain::eBeforeAfterError);
+    std::vector<std::string> names;
+    std::string error;
+    EXPECT_FALSE(evaluate(0., &names, &error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST_F(GeoVDBReadNodeTest, AMissingFrameIsAnErrorNamingTheFileOrLoadsTheNearest)
+{
+    writeFrame("smoke", 1);
+    writeFrame("smoke", 4);
+    const KnobFilePtr file = fileKnob();
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path("smoke.####.vdb"));
+
+    std::vector<std::string> names;
+    std::string error;
+    EXPECT_FALSE(evaluate(2., &names, &error));
+    EXPECT_NE(std::string::npos, error.find("smoke.0002.vdb")) << error;
+
+    setChoice("onMissingFrame", (int)ReadTimeDomain::eMissingNearest);
+    EXPECT_EQ(gridsAt(2.), frameGrids(1));
+    EXPECT_EQ(gridsAt(3.), frameGrids(4));
+
+    setChoice("onMissingFrame", (int)ReadTimeDomain::eMissingBlack);
+    EXPECT_TRUE(gridsAt(2.).empty());
+    EXPECT_EQ(gridsAt(4.), frameGrids(4));
 }

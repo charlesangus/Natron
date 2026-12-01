@@ -409,6 +409,8 @@ private:
     bool tryFlip(std::int32_t h, bool delaunay);
     void flip(std::int32_t h);
     void relaxPass();
+    double ringMinAngle(std::int32_t v, const std::vector<std::int32_t>& around, const Vec3& p) const;
+    void shapePass();
 
     const GeoDetail& _src;
     const GeoDetail* _rest;
@@ -1825,6 +1827,91 @@ Remesher::relaxPass()
     _seg.swap(nextSeg);
 } // Remesher::relaxPass
 
+double
+Remesher::ringMinAngle(std::int32_t v,
+                       const std::vector<std::int32_t>& around,
+                       const Vec3& p) const
+{
+    double worst = kPi;
+    for (std::int32_t e : around) {
+        const Vec3& q1 = _pos[idx(_fv[idx(nextHalfEdge(e))])];
+        const Vec3& q2 = _pos[idx(_fv[idx(prevHalfEdge(e))])];
+        const Vec3 before = triangleNormal(_pos[idx(v)], q1, q2);
+        const Vec3 after = triangleNormal(p, q1, q2);
+        if (!(dot(normalized(after), normalized(before)) > kCollapseNormalCos)) {
+            return -1.;
+        }
+        worst = std::min({ worst, angleBetween(sub(q1, p), sub(q2, p)), angleBetween(sub(p, q1), sub(q2, q1)), angleBetween(sub(p, q2), sub(q1, q2)) });
+    }
+
+    return worst;
+}
+
+void
+Remesher::shapePass()
+{
+    // Centroid relaxation settles on even spacing, not on good angles: near a pinned boundary it
+    // can rest with a corner well under 30 degrees. Each interior point is pulled towards the
+    // average of the apexes of equilateral triangles raised on its opposite edges, and the move is
+    // kept only if the worst angle around the point improves.
+    const double lambda = std::clamp(_p.smoothing, 0., 1.);
+    if (!(lambda > 0.)) {
+        return;
+    }
+    const double apexHeight = std::sqrt(3.) / 2.;
+    std::vector<Vec3> candPos(_pos);
+    std::vector<Vec3> candLpos(_lpos);
+    std::vector<double> candSize(_size);
+    std::vector<char> moved(_pos.size(), 0);
+    geoParallelFor(_pos.size(), [&](std::size_t v) {
+        if (!_alive[v] || _kind[v] != kInterior) {
+            return;
+        }
+        std::vector<std::int32_t> around;
+        if (ring(static_cast<std::int32_t>(v), around) || around.empty()) {
+            return;
+        }
+        const Vec3& p = _pos[v];
+        Vec3 sum { 0., 0., 0. };
+        for (std::int32_t e : around) {
+            const Vec3& q1 = _pos[idx(_fv[idx(nextHalfEdge(e))])];
+            const Vec3& q2 = _pos[idx(_fv[idx(prevHalfEdge(e))])];
+            const Vec3 edge = sub(q2, q1);
+            const Vec3 mid = lerp(q1, q2, 0.5);
+            Vec3 up = normalized(cross(triangleNormal(p, q1, q2), edge));
+            if (dot(up, sub(p, mid)) < 0.) {
+                up = scale(up, -1.);
+            }
+            sum = add(sum, add(mid, scale(up, apexHeight * norm(edge))));
+        }
+        const Vec3 target = lerp(p, scale(sum, 1. / static_cast<double>(around.size())), lambda);
+        const GeoBVH::Hit hit = _bvh->closest(target, std::numeric_limits<double>::infinity(), filter());
+        Vec3 lpos;
+        double size = 0.;
+        if (hit.primitive >= 0 && sampleSurface(hit, &lpos, &size)) {
+            candPos[v] = hit.position;
+            candLpos[v] = lpos;
+            candSize[v] = size;
+            moved[v] = 1;
+        }
+    });
+    // Accepting in index order against the positions already accepted keeps every ring's worst
+    // angle from getting worse, which a simultaneous move of neighbours cannot promise.
+    std::vector<std::int32_t> around;
+    for (std::size_t v = 0; v < _pos.size(); ++v) {
+        if (!moved[v]) {
+            continue;
+        }
+        ring(static_cast<std::int32_t>(v), around);
+        const std::int32_t vertex = static_cast<std::int32_t>(v);
+        if (ringMinAngle(vertex, around, candPos[v]) > ringMinAngle(vertex, around, _pos[v])) {
+            _pos[v] = candPos[v];
+            _lpos[v] = candLpos[v];
+            _size[v] = candSize[v];
+        }
+    }
+} // Remesher::shapePass
+
 void
 Remesher::remesh()
 {
@@ -1836,6 +1923,16 @@ Remesher::remesh()
         flipPass(false);
         if (!_p.useInputPointsOnly) {
             relaxPass();
+        }
+    }
+    if (_p.iterations > 0 && !_p.useInputPointsOnly) {
+        // Splits and collapses keep reshaping the mesh until the last round, so the angles are
+        // only settled here, with the point count fixed: as many rounds again as the user asked for.
+        for (int round = 0; round < _p.iterations; ++round) {
+            for (int pass = 0; pass < kDelaunayPasses && flipPass(true); ++pass) {
+            }
+            relaxPass();
+            shapePass();
         }
     }
     if (_p.iterations > 0) {

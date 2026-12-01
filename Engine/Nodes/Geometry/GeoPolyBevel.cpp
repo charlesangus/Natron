@@ -1556,9 +1556,14 @@ GeoPolyBevel::initializeKnobs()
                                 "corner and 0 dips in as far.")
                                  .toStdString());
         knob->setParametricRange(0., 1.);
-        const double points[3][2] = { { 0., 0.5 }, { 0.5, 0.75 }, { 1., 0.5 } };
-        for (const auto& point : points) {
-            StatusEnum stat = knob->addControlPoint(eValueChangedReasonPluginEdited, 0, point[0], point[1], eKeyframeTypeSmooth);
+        // A curve edit refreshes the tangents of the edited key before its neighbours', so a smooth
+        // end key would read the middle key's stale slope. A flat-topped middle key has a slope that
+        // never changes, and adding it last refreshes both ends against it, so the default curve is
+        // the same however it is reached.
+        const double points[3][2] = { { 0., 0.5 }, { 1., 0.5 }, { 0.5, 0.75 } };
+        const KeyframeTypeEnum types[3] = { eKeyframeTypeSmooth, eKeyframeTypeSmooth, eKeyframeTypeHorizontal };
+        for (int i = 0; i < 3; ++i) {
+            StatusEnum stat = knob->addControlPoint(eValueChangedReasonPluginEdited, 0, points[i][0], points[i][1], types[i]);
             Q_UNUSED(stat);
         }
         knob->setDefaultCurvesFromCurves();

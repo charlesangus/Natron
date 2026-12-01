@@ -34,22 +34,22 @@ Member of F40 - 3D Viewer Tools.
 
 ## Phase 607.1: Markers
 
-- [ ] M607.P1.T1 — Size multipliers and label size
+- [x] M607.P1.T1 — Size multipliers and label size
   - files: `Engine/ViewerInstance.{h,cpp}`, `Gui/GeoDisplay.{h,cpp}` (~:858-910), `Gui/SceneDisplayBar.cpp` (popup), `Tests/gui/m607_marker_controls.py`
   - approach: Add `pointSize`, `lineSize`, `vectorScale` (default 1) and `labelSize` (default today's font size). `markerWidth` and `lineWidth` multiply by them, and the highlighted ×2 rule stays. Changing a size re-authors widths only. Popup spin boxes bind through `editViewerKnobs`.
   - verify: Xvfb script: Point Size 3 triples guide-point widths (read the guide layer's `widths` through a test hook) and label size changes the text height; a 1M-point grid stays interactive while the slider is dragged.
   - size: M
-- [ ] M607.P1.T2 — The core marker set
+- [x] M607.P1.T2 — The core marker set
   - files: `Engine/ViewerInstance.{h,cpp}`, `Gui/GeoDisplay.{h,cpp}`, `Gui/SceneDisplayBar.cpp`, `Gui/Resources/Images/`
   - approach: Vertex markers (inset points) and numbers; primitive normals (a line from each primitive centre); point UV and XYZ labels; hulls (polygon outlines, as `basisCurves` guides); backface tint (a guide display-colour override on backfaces, or the renderer's backface option if Storm has one). Each is a guide prim or a label set built like the existing ones, with a bar button.
   - verify: the script turns each on for a GeoPrimitive sphere and checks the guide layer or label list contains it; screenshots of each are taken.
   - size: L
-- [ ] M607.P1.T3 — Per-marker visibility mode
+- [x] M607.P1.T3 — Per-marker visibility mode
   - files: `Engine/ViewerInstance.{h,cpp}`, `Gui/GeoDisplay.{h,cpp}`, `Gui/SceneViewport.cpp` (pointer position to the display), `Gui/SceneDisplayBar.cpp`
   - approach: A `<marker>Visibility` choice (Always / Selected Only / Near Pointer) for each marker type. Selected Only filters by the component selection. Near Pointer filters by projected distance to the pointer, re-evaluated at most once per frame on pointer move.
   - verify: the script with point numbers on Selected Only labels only the selected points; Near Pointer labels only points within the radius of a scripted pointer position.
   - size: M
-- [ ] M607.P1.T4 — Display categories
+- [x] M607.P1.T4 — Display categories
   - files: `Engine/ViewerInstance.{h,cpp}`, `Gui/GeoDisplay.{h,cpp}`, `Gui/SceneDisplayBar.cpp`, `Tests/ViewerMarkerCategories_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: Store each marker knob per category, as one knob per category or a multi-dimensional knob, whichever the knob system makes cheaper. Add `markerCategory` and per-category "Use Displayed Settings". `GeoDisplay` resolves settings for each displayed detail by its category: Displayed for the viewed node; Selected for selected components' overrides; Template and Ghost for M363's later use. The bar and popup edit the selected category.
   - verify: gtest: Selected category point size 2 with Displayed 1 gives the selected points twice the width; "Use Displayed Settings" on Template returns the Displayed values.

@@ -235,8 +235,8 @@ public:
      **/
     void setDefersWhileRendering(bool defers);
 
-    static const int kInteractiveQuietMs = 200;
-    static const int kMaxDeferralMs = 1000;
+    static constexpr int kInteractiveQuietMs = 200;
+    static constexpr int kMaxDeferralMs = 1000;
 
     // Marks a viewer render running for the deferring workers, from construction to destruction. Any thread.
     class InteractiveRender {

@@ -23,6 +23,8 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
 #include "Global/Macros.h"
 
 #include <future>
@@ -50,9 +52,12 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
+#include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -516,6 +521,65 @@ TEST_F(ViewerSceneTest, View3DEvaluatesTheSourcesSceneInputAndPublishesItsCamera
     EXPECT_FALSE(_viewer->getLastEvaluatedScene(0, &cleared, NULL));
     EXPECT_TRUE(cleared.isEmpty());
     EXPECT_FALSE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, NULL));
+}
+
+TEST_F(ViewerSceneTest, View3DOfATexturePaintBindsItsOutputAndFollowsItsKnobs)
+{
+    NodePtr reader = createUsdRead(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad.usda");
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(reader && paint);
+    connectNodes(reader, paint, 0, true);
+
+    // What USDRead alone shows, for the stack the binding layer is added to.
+    connectNodes(reader, _viewerNode, 0, true);
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload readerScene;
+    std::string error;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &readerScene, &error)) << error;
+
+    _viewerNode->disconnectInput(0);
+    connectNodes(paint, _viewerNode, 0, true);
+    KnobBoolPtr view3D = view3DKnob(_viewerNode);
+    ASSERT_TRUE(bool(view3D));
+    view3D->setValue(true);
+    ASSERT_EQ(ViewerInstance::eActiveDisplayImageScene, _viewer->getActiveInputDisplay());
+
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload scene;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &scene, &error)) << error;
+    EXPECT_EQ(readerScene.getNumLayers() + 1, scene.getNumLayers());
+    EXPECT_TRUE(_viewer->getLastEvaluatedSceneMessages(0).empty());
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterialBindingAPI binding(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Quad")));
+    EXPECT_NE(std::string::npos, binding.ComputeBoundMaterial().GetPath().GetString().find(kSceneDisplayBindingRootPath));
+
+    // A bake lands: the output's content hash moves, and the texture's URI version with it.
+    const LiveTextureSourceList before = SceneOps::getLiveTextures(scene);
+    ASSERT_FALSE(before.empty());
+    const std::string uriBefore = before.front().getUri(1.);
+    KnobIntPtr generation = std::dynamic_pointer_cast<KnobInt>(paint->getKnobByName(kUSDTexturePaintParamBakeGeneration));
+    ASSERT_TRUE(bool(generation));
+    generation->setValue(generation->getValue() + 1);
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload rebaked;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &rebaked, &error)) << error;
+    const LiveTextureSourceList after = SceneOps::getLiveTextures(rebaked);
+    ASSERT_FALSE(after.empty());
+    EXPECT_NE(uriBefore, after.front().getUri(1.));
+
+    // A pattern matching nothing leaves the scene as USDRead shows it, and says why.
+    KnobStringPtr pattern = std::dynamic_pointer_cast<KnobString>(paint->getKnobByName(kUSDTexturePaintParamPrimPattern));
+    ASSERT_TRUE(bool(pattern));
+    pattern->setValue("/World/Nothing*");
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload unbound;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &unbound, &error)) << error;
+    EXPECT_EQ(readerScene.getNumLayers(), unbound.getNumLayers());
+    const std::vector<std::string> messages = _viewer->getLastEvaluatedSceneMessages(0);
+    ASSERT_FALSE(messages.empty());
+    EXPECT_NE(std::string::npos, messages.front().find("/World/Nothing*"));
 }
 
 TEST_F(ViewerSceneTest, View3DOfAnUnconnectedSceneInputReportsIt)

@@ -111,6 +111,7 @@
 #include "Engine/RotoPoint.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/RotoUndoCommand.h"
+#include "Engine/SceneDisplaySource.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewIdx.h"
 
@@ -1139,6 +1140,30 @@ TEST_F(USDTexturePaintTest, PlanePurposesReachMetadataDownstream)
     const std::optional<std::string> purpose = metadata.getString(kUSDTexturePaintMetadataPurposePrefix "rgba");
     ASSERT_TRUE(purpose.has_value());
     EXPECT_EQ(std::string(kUSDTexturePaintPurposeDiffuseColor), *purpose);
+}
+
+TEST_F(USDTexturePaintTest, DeclaresItsOutputAsTheBindingOfItsSceneInput)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    getKnob<KnobString>(paint, kUSDTexturePaintParamPrimPattern)->setValue(std::string("/World/Red"));
+    getKnob<KnobString>(paint, kUSDTexturePaintParamUvPrimvar)->setValue(std::string("uv"));
+
+    SceneDisplaySource source;
+    source.sceneInput = 5;
+    source.cameraPath = "/World/Cam";
+    ASSERT_TRUE(paint->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &source));
+    EXPECT_EQ(0, source.sceneInput);
+    EXPECT_TRUE(source.cameraPath.empty());
+    ASSERT_TRUE(source.bindOutput.has_value());
+    EXPECT_EQ(std::string("/World/Red"), source.bindOutput->primPattern);
+    EXPECT_EQ(std::string("uv"), source.bindOutput->uvPrimvar);
+    ASSERT_EQ(1u, source.bindOutput->textures.size());
+    EXPECT_EQ(std::string("rgba"), source.bindOutput->textures[0].imageLayer);
+    EXPECT_EQ(std::string(kUSDTexturePaintPurposeDiffuseColor), source.bindOutput->textures[0].surfaceInput);
 }
 
 TEST_F(USDTexturePaintTest, OverlappingUvLayoutsWarnNamingBothMeshes)

@@ -4203,6 +4203,7 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     std::unique_lock<std::mutex> publish(_imp->scenePublishMutex, std::defer_lock);
     bool superseded = false;
     std::string displayCamera;
+    std::vector<std::string> displayMessages;
     if (inArgs.displaySource && !inArgs.displaySceneConnected) {
         error = inArgs.displaySource->getScriptName_mt_safe() + ": " + inArgs.displaySource->getInputLabel(inArgs.displaySceneInput) + " input is not connected";
     } else if (inArgs.geometryUpstream) {
@@ -4235,7 +4236,13 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
         }
         ok = (code == EffectInstance::eRenderRoIRetCodeOk);
         if (ok && inArgs.displaySource) {
-            completeDisplaySourceScene(inArgs.displaySource, inArgs.params->time, inArgs.params->view, context, &scene, &displayCamera);
+            const UpdateViewerParamsPtr params = inArgs.params;
+            const bool completed = completeDisplaySourceScene(inArgs.displaySource, textureIndex, params->time, params->view, context, [params]() { return params->abortInfo->isAborted(); }, &scene, &displayCamera, &displayMessages);
+            if (!completed) {
+                renderEndedWithoutImage(textureIndex, params->abortInfo->getRenderAge());
+
+                return eViewerRenderRetCodeRedraw;
+            }
         }
     }
     if (!ok && error.empty()) {
@@ -4258,6 +4265,7 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
             _imp->lastSceneReach[textureIndex] = context.reach;
             _imp->lastSceneDisplaySource[textureIndex] = inArgs.displaySource ? inArgs.displaySource->getNode() : NodePtr();
             _imp->lastSceneDisplayCamera[textureIndex] = displayCamera;
+            _imp->lastSceneMessages[textureIndex] = displayMessages;
         }
         publish.unlock();
         Q_EMIT sceneEvaluated(textureIndex);
@@ -7327,19 +7335,48 @@ ViewerInstance::getLastEvaluatedSceneDisplay(int textureIndex,
     return bool(source);
 }
 
-void
+bool
 ViewerInstance::completeDisplaySourceScene(const EffectInstancePtr& sourceEffect,
+                                           int textureIndex,
                                            double time,
                                            ViewIdx view,
-                                           const SceneEvaluationContext& /*context*/,
-                                           ScenePayload* /*scene*/,
-                                           std::string* cameraPath) const
+                                           const SceneEvaluationContext& context,
+                                           const std::function<bool()>& aborted,
+                                           ScenePayload* scene,
+                                           std::string* cameraPath,
+                                           std::vector<std::string>* messages) const
 {
     cameraPath->clear();
+    messages->clear();
     SceneDisplaySource declared;
-    if (sourceEffect && sourceEffect->getSceneDisplaySource(time, view, &declared)) {
-        *cameraPath = declared.cameraPath;
+    if (!sourceEffect || !sourceEffect->getSceneDisplaySource(time, view, &declared)) {
+        return true;
     }
+    *cameraPath = declared.cameraPath;
+    if (!declared.bindOutput || ((textureIndex != 0) && (textureIndex != 1))) {
+        return true;
+    }
+    // The viewer is the consumer of the source's textures: it answers the project's frame range
+    // and current time the textures are read over, as a node reading its own input would.
+    ScenePayload bound;
+    const SceneDisplayBinding::ResultEnum result = _imp->displayBinding[textureIndex].apply(*scene, *sourceEffect, *this, *declared.bindOutput, context, time, aborted, &bound, messages);
+    if (result == SceneDisplayBinding::eResultAborted) {
+        return false;
+    }
+    *scene = bound;
+
+    return true;
+}
+
+std::vector<std::string>
+ViewerInstance::getLastEvaluatedSceneMessages(int textureIndex) const
+{
+    if ((textureIndex != 0) && (textureIndex != 1)) {
+        return std::vector<std::string>();
+    }
+    std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
+
+    return _imp->lastSceneMessages[textureIndex];
 }
 
 bool
@@ -7497,7 +7534,14 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
     }
     if (displaySource) {
         std::string cameraPath;
-        completeDisplaySourceScene(displaySource, time, view, context, scene, &cameraPath);
+        std::vector<std::string> messages;
+        if (!completeDisplaySourceScene(displaySource, 0, time, view, context, std::function<bool()>(), scene, &cameraPath, &messages)) {
+            *scene = ScenePayload();
+
+            return false;
+        }
+        std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
+        _imp->lastSceneMessages[0] = messages;
     }
     if (reach) {
         *reach = context.reach;
@@ -7539,6 +7583,7 @@ ViewerInstance::refreshActiveInputDataKind()
                 _imp->lastSceneOk[i] = false;
                 _imp->lastSceneLoadSet[i].reset();
                 _imp->lastSceneReach[i].reset();
+                _imp->lastSceneMessages[i].clear();
             }
             if (!shows3D[i] || ((i == 0) && (display != eActiveDisplayImageScene))) {
                 _imp->lastSceneDisplaySource[i].reset();

@@ -963,19 +963,53 @@ USDTexturePaint::getPreferredMetadataAt(double /*time*/,
     return eStatusOK;
 }
 
+std::vector<std::pair<std::string, std::string>>
+USDTexturePaint::getPlanePurposes(double time,
+                                  ViewIdx view) const
+{
+    std::vector<std::pair<std::string, std::string>> purposes;
+
+    for (const ImageLayerDesc& plane : getOutputPlanes(time, view)) {
+        if (plane.isColorLayer()) {
+            purposes.push_back(std::make_pair(std::string("rgba"), std::string(kUSDTexturePaintPurposeDiffuseColor)));
+        } else {
+            purposes.push_back(std::make_pair(plane.getLayerID(), plane.getLayerID()));
+        }
+    }
+
+    return purposes;
+}
+
+bool
+USDTexturePaint::getSceneDisplaySource(double time,
+                                       ViewIdx view,
+                                       SceneDisplaySource* source) const
+{
+    source->sceneInput = 0;
+    source->cameraPath.clear();
+    OutputBinding binding;
+    binding.primPattern = _primPattern.getExpression();
+    const KnobStringPtr uvPrimvar = _uvPrimvar.lock();
+    binding.uvPrimvar = uvPrimvar ? uvPrimvar->getValue() : std::string();
+    static const char* const kBound[] = { kUSDTexturePaintPurposeDiffuseColor, "roughness", "metallic", "normal", "emissiveColor" };
+    for (const std::pair<std::string, std::string>& purpose : getPlanePurposes(time, view)) {
+        if (std::find(std::begin(kBound), std::end(kBound), purpose.second) != std::end(kBound)) {
+            binding.textures.push_back(OutputBinding::Texture { purpose.first, purpose.second });
+        }
+    }
+    source->bindOutput = binding;
+
+    return true;
+}
+
 ImageMetadata
 USDTexturePaint::deriveOutputMetadata(double time,
                                       ViewIdx view)
 {
     ImageMetadata metadata;
-    const std::list<ImageLayerDesc> planes = getOutputPlanes(time, view);
 
-    for (const ImageLayerDesc& plane : planes) {
-        if (plane.isColorLayer()) {
-            metadata.setString(kUSDTexturePaintMetadataPurposePrefix "rgba", kUSDTexturePaintPurposeDiffuseColor);
-        } else {
-            metadata.setString(kUSDTexturePaintMetadataPurposePrefix + plane.getLayerID(), plane.getLayerID());
-        }
+    for (const std::pair<std::string, std::string>& purpose : getPlanePurposes(time, view)) {
+        metadata.setString(kUSDTexturePaintMetadataPurposePrefix + purpose.first, purpose.second);
     }
     std::set<int> tiles;
     std::string error;

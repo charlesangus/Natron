@@ -56,6 +56,7 @@
 #include "Engine/FrameEntry.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/ScenePayload.h"
@@ -703,6 +704,9 @@ public:
     // through. Unset for a scene evaluated from the input itself.
     NodeWPtr lastSceneDisplaySource[2];
     std::string lastSceneDisplayCamera[2];
+    std::vector<std::string> lastSceneMessages[2];
+    // One per texture, so each keeps its own memoized binding layers.
+    mutable SceneDisplayBinding displayBinding[2];
 
     // Keeps the nodes' memoized layers for this viewer's evaluations apart from other evaluators'.
     const U64 sceneContextId = SceneEvaluationContext::makeId();

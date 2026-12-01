@@ -873,6 +873,13 @@ public:
                                       NodePtr* sourceNode) const;
 
     /**
+     * @brief What the 3D view's HUD says about the scene last shown on the given texture's input:
+     * why a display source's output is not bound, or what its binding leaves untextured. Empty
+     * otherwise. MT-safe.
+     **/
+    std::vector<std::string> getLastEvaluatedSceneMessages(int textureIndex) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief What the last evaluation of a scene on the given texture's input produced. Returns
      * false when that input is not a scene or has not been evaluated yet, or when the evaluation
      * failed, in which case *error carries the message. *loadSet and *reach get the load set it
@@ -1159,14 +1166,20 @@ private:
                                                 EffectInstancePtr* sourceEffect,
                                                 SceneDisplaySource* source) const WARN_UNUSED_RETURN;
 
-    // Completes the scene a display source's input evaluated for the 3D view, and gives the camera
-    // the source renders through. Both evaluation paths finish their display source scene here.
-    void completeDisplaySourceScene(const EffectInstancePtr& sourceEffect,
+    // Completes the scene a display source's input evaluated for the 3D view: gives the camera the
+    // source renders through, and when the source binds its output, puts the binding layer of
+    // textureIndex on *scene and gives what the HUD says about it in *messages. Both evaluation
+    // paths finish their display source scene here. False when aborted returned true, leaving
+    // *scene as it was.
+    bool completeDisplaySourceScene(const EffectInstancePtr& sourceEffect,
+                                    int textureIndex,
                                     double time,
                                     ViewIdx view,
                                     const SceneEvaluationContext& context,
+                                    const std::function<bool()>& aborted,
                                     ScenePayload* scene,
-                                    std::string* cameraPath) const;
+                                    std::string* cameraPath,
+                                    std::vector<std::string>* messages) const;
 
     bool evaluateGeometryInput(ViewerArgs& inArgs,
                                ScenePayload* scene,

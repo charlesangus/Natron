@@ -29,11 +29,12 @@ PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 
 GEOMETRY_IDS = [
     "GeoAttribBlur", "GeoAttribCreate", "GeoAttribNoise", "GeoAttribPromote", "GeoAttribRandomize",
-    "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoConnectivity", "GeoCopyToPoints", "GeoDelete",
-    "GeoDisplace", "GeoEdit", "GeoFuse", "GeoGroup", "GeoImportOBJ", "GeoLattice", "GeoMeasure", "GeoMerge",
-    "GeoMountain", "GeoNormals", "GeoPointDeform", "GeoPolyExtrude", "GeoPrimitive", "GeoPython", "GeoRay", "GeoScatter", "GeoSort",
-    "GeoSubdivide", "GeoTimeShift", "GeoToUSD", "GeoTrail",
-    "GeoTransform", "GeoUVProject", "GeoWrangle",
+    "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoCarve", "GeoClean", "GeoConnectivity",
+    "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoDivide", "GeoEdit", "GeoFuse", "GeoGroup",
+    "GeoImportOBJ", "GeoLattice", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",
+    "GeoPointDeform", "GeoPolyExtrude", "GeoPrimitive", "GeoPython", "GeoRay", "GeoResample",
+    "GeoRevolve", "GeoScatter", "GeoSmooth", "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTimeShift",
+    "GeoToUSD", "GeoTrail", "GeoTransform", "GeoTriangulate", "GeoUVProject", "GeoWrangle",
     "USDToGeo",
 ]
 

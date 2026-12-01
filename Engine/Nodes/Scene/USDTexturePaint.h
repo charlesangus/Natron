@@ -791,6 +791,13 @@ public:
     void setPaintThroughPlacement(int inputNb, const PaintThrough::Placement& placement, double time);
 
     /**
+     * @brief Creates the view renderPaintThroughPreview() renders input inputNb with, unless it
+     * exists, and connects it to the Scene and to that input, so that the renders can then run on
+     * any thread. Main thread. False when inputNb is not a Bg input or the view could not be created.
+     **/
+    bool ensurePaintThroughPreviewNode(int inputNb);
+
+    /**
      * @brief Renders input inputNb as Screen mode places it (or Camera mode projects it) through
      * camera, over the paint space of camera's aspect, resampled to w by h pixels: 4 floats per
      * pixel, row-major and bottom-up. Uses a view of its own, so no session is touched. The first
@@ -1110,6 +1117,9 @@ private:
     void enqueueDirectPaint();
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
     void landDirectPaint(bool final);
+
+    // The preview view of input inputNb, created when it has none, which only the main thread may do.
+    NodePtr paintThroughPreviewNode(int inputNb);
 
     // Views are looked up from render threads while the main thread creates them.
     mutable std::mutex _viewsMutex;

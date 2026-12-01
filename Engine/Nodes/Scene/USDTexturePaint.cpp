@@ -1338,6 +1338,67 @@ USDTexturePaint::setPaintThroughPlacement(int inputNb,
     }
 }
 
+NodePtr
+USDTexturePaint::paintThroughPreviewNode(int inputNb)
+{
+    AppInstancePtr app = getApp();
+    NodePtr viewNode;
+    {
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        std::map<int, NodePtr>::const_iterator found = _previewViews.find(inputNb);
+        if (found != _previewViews.end()) {
+            viewNode = found->second;
+        }
+    }
+    if (!viewNode && app) {
+        CreateNodeArgs args(PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW, NodeCollectionPtr());
+        args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+        args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+        args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
+                                      getNode()->getScriptName_mt_safe() + "_Bg" + std::to_string(inputNb + 1) + "Preview");
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        viewNode = app->createNode(args);
+        if (!viewNode) {
+            return NodePtr();
+        }
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        _previewViews[inputNb] = viewNode;
+    }
+
+    return viewNode;
+}
+
+bool
+USDTexturePaint::ensurePaintThroughPreviewNode(int inputNb)
+{
+    if ((inputNb < kFirstPaintThroughInput) || (inputNb >= kFirstPaintThroughInput + kPaintThroughInputCount)) {
+        return false;
+    }
+
+    const NodePtr viewNode = paintThroughPreviewNode(inputNb);
+    if (!viewNode) {
+        return false;
+    }
+    // Wired here too, so that a render on another thread finds its inputs as they are and rewires nothing.
+    const NodePtr scene = getNode()->getInput(0);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputScene) != scene) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputScene);
+        if (scene) {
+            viewNode->connectInputBase(scene, kUSDTexturePaintThroughViewInputScene);
+        }
+    }
+    const NodePtr image = getNode()->getInput(inputNb);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputImage) != image) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputImage);
+        if (image) {
+            viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
+        }
+    }
+
+    return true;
+}
+
 bool
 USDTexturePaint::renderPaintThroughPreview(int inputNb,
                                            const SceneRaster::ExplicitCamera& camera,
@@ -1353,28 +1414,9 @@ USDTexturePaint::renderPaintThroughPreview(int inputNb,
     if (!image || !app || (w <= 0) || (h <= 0) || (abortInfo && abortInfo->isAborted())) {
         return false;
     }
-    NodePtr viewNode;
-    {
-        std::lock_guard<std::mutex> lock(_viewsMutex);
-        std::map<int, NodePtr>::const_iterator found = _previewViews.find(inputNb);
-        if (found != _previewViews.end()) {
-            viewNode = found->second;
-        }
-    }
+    const NodePtr viewNode = paintThroughPreviewNode(inputNb);
     if (!viewNode) {
-        CreateNodeArgs args(PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW, NodeCollectionPtr());
-        args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
-        args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
-        args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
-        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
-                                      getNode()->getScriptName_mt_safe() + "_Bg" + std::to_string(inputNb + 1) + "Preview");
-        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-        viewNode = app->createNode(args);
-        if (!viewNode) {
-            return false;
-        }
-        std::lock_guard<std::mutex> lock(_viewsMutex);
-        _previewViews[inputNb] = viewNode;
+        return false;
     }
     USDTexturePaintThroughView* view = dynamic_cast<USDTexturePaintThroughView*>(viewNode->getEffectInstance().get());
     if (!view) {

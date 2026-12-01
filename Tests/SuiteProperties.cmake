@@ -56,6 +56,8 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # About 110 s in the release gate under load; the debug PR CI run timed out at the 300 s default.
+    LensTrace 900
     # Fast build under ctest -j: about 106 s, almost all of it building each Classic Designs
     # table three times (spot meshes, none, Draft) to record the cost; debug runs 3 to 4x that.
     LensTraceCost 600

@@ -161,8 +161,10 @@ public:
     void update(std::shared_ptr<GeoUsdConvert> next);
 
     /**
-     * @brief How many prims update() has sent as removed and as added since this scene index was
-     * made. Either rising means Hydra rebuilt prims rather than editing them in place.
+     * @brief How many prims update() has removed and added since this scene index was made,
+     * whether sent as notices or, before anything observed it, left for the first observer to
+     * find. Either rising once it is observed means Hydra rebuilt prims rather than editing them
+     * in place.
      **/
     std::size_t removedNoticeCount() const;
     std::size_t addedNoticeCount() const;

@@ -1401,7 +1401,10 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
     HdSceneIndexObserver::RemovedPrimEntries removed;
     HdSceneIndexObserver::AddedPrimEntries added;
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
-    if (_IsObserved()) {
+    // Diffed even with no observer, so that the counts include the prims a later observer finds
+    // by traversal; dirtied locators matter to observers only.
+    const bool observed = _IsObserved();
+    {
         auto retyped = [&](const Prim& a, const Prim& b) {
             return a.type != b.type || (a.partition >= 0) != (b.partition >= 0) || a.source.IsEmpty() != b.source.IsEmpty() || a.instancer != b.instancer || a.prototypeRoot != b.prototypeRoot || a.native != b.native;
         };
@@ -1444,6 +1447,9 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
             const Prim* a = before->find(path);
             if (!a || underRemoved(path)) {
                 added.emplace_back(path, b.type);
+                continue;
+            }
+            if (!observed) {
                 continue;
             }
             HdDataSourceLocatorSet locators;
@@ -1519,6 +1525,9 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
     }
     _removedNotices += removed.size();
     _addedNotices += added.size();
+    if (!observed) {
+        return;
+    }
     if (!removed.empty()) {
         _SendPrimsRemoved(removed);
     }

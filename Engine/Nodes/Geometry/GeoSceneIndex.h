@@ -58,8 +58,32 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * UsdImaging: one mesh, basisCurves or points prim per partition at the convert's path, its
  * GeomSubsets as geomSubset child prims, and the shared ancestors as typeless prims. Each prim
  * sits at the convert's path under the prefix, and its primOrigin scenePath is the convert's path,
- * which is where the staged path reported it. Packed geometry partitions (instancers, native
- * instances, overrides of packed USD) are left out.
+ * which is where the staged path reported it.
+ *
+ * A point instancer partition is a Hydra instancer: its instancerTopology lists the prototype
+ * roots under its Prototypes child, with each prototype's instance indices taken from
+ * protoIndices, and its positions, orientations and scales are the instance-rate primvars
+ * hydra:instanceTranslations, hydra:instanceRotations and hydra:instanceScales, as UsdImaging
+ * names them. Every prim inside a prototype carries instancedBy (the instancer and the prototype
+ * root), and its xform starts afresh at the prototype root, since Hydra applies the instance and
+ * instancer transforms on top. An instancer with no instances still has a topology.
+ *
+ * Native instances are served as UsdImaging's native instancing would draw them: the prim holding
+ * them is an instancer whose prototypes are the roots under its class child, each instance adding
+ * its local transform to the instance-rate primvar hydra:instanceTransforms and its index to the
+ * referenced prototype's instanceIndices. The instance prims themselves are not served. Overrides
+ * of packed USD serve no geometry.
+ *
+ * An instance draws as its level of detail asks: the viewportlod string of its packed primitive,
+ * else primvars:viewportlod or model:drawMode on its instance prim, else on its prototype root.
+ * full (or nothing) draws the prototype; points, box and centroid draw a stand-in prototype the
+ * instancer lists after its real ones, a sibling of prototype proto_<k> named proto_<k>_points,
+ * proto_<k>_box or proto_<k>_centroid. The points stand-in is a points prim of the prototype's
+ * points, the box stand-in the linear curves a bounds draw mode outlines the prototype's bounds
+ * with, and the centroid stand-in one point at the centre of those bounds. A hidden instance is in
+ * no prototype's instance indices. A stand-in is served while an instance uses it. Instancers
+ * inside a prototype only see levels of detail authored on prims, since their packed primitives
+ * belong to the prototype's detail.
  *
  * The data is already flattened, since renderer plugins see it after UsdImaging's flattening:
  * xform carries the world matrix with resetXformStack, and visibility and purpose the inherited
@@ -103,7 +127,11 @@ public:
      * options, sends nothing.
      * Otherwise it is dirtied at the locators of what differs: primvars/<name> per primvar,
      * mesh/topology or basisCurves/topology for the topology, extent, geomSubset, and xform,
-     * visibility or purpose when the flattened value moved. An identical detail sends nothing.
+     * visibility or purpose when the flattened value moved. An instancer is dirtied at
+     * primvars/hydra:instance* for moved instances, instancerTopology/instanceIndices for new
+     * protoIndices or levels of detail, and instancerTopology for a new prototype list, stand-ins
+     * included; its prototypes and stand-ins, when built from the same details, send nothing, and a
+     * stand-in of a changed prototype is dirtied whole. An identical detail sends nothing.
      **/
     void update(std::shared_ptr<GeoUsdConvert> next);
 

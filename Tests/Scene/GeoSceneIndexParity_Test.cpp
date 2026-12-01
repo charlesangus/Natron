@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,11 +40,24 @@
 #include "Tests/Scene/GeoSceneIndexFixtures.h"
 #include "Tests/Scene/GeoSceneIndexParity.h"
 
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/quatd.h>
+#include <pxr/base/gf/quath.h>
+#include <pxr/base/gf/rotation.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/vt/array.h>
+#include <pxr/imaging/hd/basisCurvesSchema.h>
+#include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
+#include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/meshSchema.h>
+#include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usdImaging/usdImaging/sceneIndex.h>
@@ -57,13 +72,14 @@ namespace {
 class Reference {
 public:
     Reference(const std::string& key,
-              const GeoDetailConstPtr& detail)
+              const GeoDetailConstPtr& detail,
+              const std::string& packedMode = std::string())
         : _key(key)
     {
         std::string error;
         EXPECT_TRUE(GeoLayers::registerPlugin(&error)) << error;
         GeoLayers::setProvider(_key, [detail]() { return detail; });
-        const SdfLayerRefPtr layer = SdfLayer::FindOrOpen(GeoLayers::identifier(_key));
+        const SdfLayerRefPtr layer = SdfLayer::FindOrOpen(GeoLayers::identifier(_key, std::string(), packedMode));
         EXPECT_NE(layer, nullptr) << key;
         if (layer) {
             _stage = UsdStage::Open(layer);
@@ -145,6 +161,214 @@ copyWithEdit(const HdSceneIndexBase& source,
     return copy;
 }
 
+GeoDetailConstPtr
+makeCopies()
+{
+    const GeoDetailConstPtr prototypes[] = { makeQuads(0.), makeCurve() };
+    const int uses[] = { 0, 1, 0 };
+    GeoDetailBuilder b;
+    for (int i = 0; i < 3; ++i) {
+        const double x = 2. * double(i);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, 0., 0.);
+        geoAppendPackedGeometry(b, pivot, prototypes[uses[i]], translation(x, 0., 0.));
+    }
+
+    return finish(b);
+}
+
+GeoDetailConstPtr
+makeQuadCopies()
+{
+    const GeoDetailConstPtr quad = makeQuads(0.);
+    GeoDetailBuilder b;
+    for (int i = 0; i < 3; ++i) {
+        const double x = 2. * double(i);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, 0., 0.);
+        geoAppendPackedGeometry(b, pivot, quad, translation(x, 0., 0.));
+    }
+
+    return finish(b);
+}
+
+template <typename T, typename Handle>
+T
+valueOr(const Handle& source,
+        const T& fallback)
+{
+    return source ? source->GetTypedValue(0.f) : fallback;
+}
+
+VtValue
+flattenedPrimvar(const HdSceneIndexPrim& prim,
+                 const TfToken& name)
+{
+    const HdSampledDataSourceHandle value = HdPrimvarsSchema::GetFromParent(prim.dataSource).GetPrimvar(name).GetFlattenedPrimvarValue();
+
+    return value ? value->GetValue(0.f) : VtValue();
+}
+
+GfMatrix4d
+localMatrix(const HdSceneIndexBase& index,
+            const SdfPath& path)
+{
+    return valueOr(HdXformSchema::GetFromParent(index.GetPrim(path).dataSource).GetMatrix(), GfMatrix4d(1.0));
+}
+
+GfMatrix4d
+worldMatrix(const HdSceneIndexBase& index,
+            const SdfPath& path)
+{
+    GfMatrix4d world(1.0);
+    for (SdfPath p = path; !p.IsAbsoluteRootPath() && !p.IsEmpty(); p = p.GetParentPath()) {
+        world = world * localMatrix(index, p);
+    }
+
+    return world;
+}
+
+// Instance i of an instancer as Hydra composes it: scale, rotate, translate, then the full transform.
+GfMatrix4d
+instanceMatrix(const HdSceneIndexPrim& instancer,
+               int i)
+{
+    GfMatrix4d m(1.0);
+    const VtValue scales = flattenedPrimvar(instancer, HdInstancerTokens->instanceScales);
+    if (scales.IsHolding<VtVec3fArray>()) {
+        GfMatrix4d s(1.0);
+        s.SetScale(GfVec3d(scales.UncheckedGet<VtVec3fArray>()[i]));
+        m = m * s;
+    }
+    const VtValue rotations = flattenedPrimvar(instancer, HdInstancerTokens->instanceRotations);
+    if (rotations.IsHolding<VtQuathArray>()) {
+        const GfQuath q = rotations.UncheckedGet<VtQuathArray>()[i];
+        GfMatrix4d r(1.0);
+        r.SetRotate(GfQuatd(q.GetReal(), GfVec3d(q.GetImaginary())));
+        m = m * r;
+    }
+    const VtValue translations = flattenedPrimvar(instancer, HdInstancerTokens->instanceTranslations);
+    if (translations.IsHolding<VtVec3fArray>()) {
+        GfMatrix4d t(1.0);
+        t.SetTranslate(GfVec3d(translations.UncheckedGet<VtVec3fArray>()[i]));
+        m = m * t;
+    }
+    const VtValue transforms = flattenedPrimvar(instancer, HdInstancerTokens->instanceTransforms);
+    if (transforms.IsHolding<VtMatrix4dArray>()) {
+        m = m * transforms.UncheckedGet<VtMatrix4dArray>()[i];
+    }
+
+    return m;
+}
+
+std::string
+numbers(const VtIntArray& values)
+{
+    std::string s;
+    for (const int v : values) {
+        s += std::to_string(v) + ",";
+    }
+
+    return s;
+}
+
+std::string
+pointsIn(const GfMatrix4d& matrix,
+         const VtVec3fArray& points)
+{
+    std::string s;
+    for (const GfVec3f& p : points) {
+        const GfVec3d w = matrix.Transform(GfVec3d(p));
+        char buffer[96];
+        std::snprintf(buffer, sizeof buffer, "(%.4f %.4f %.4f)", w[0] + 0., w[1] + 0., w[2] + 0.);
+        s += buffer;
+    }
+
+    return s;
+}
+
+// One line per geometry prim at or under @p root: type, topology and points in instancer space.
+std::vector<std::string>
+prototypeGeometry(const HdSceneIndexBase& index,
+                  const SdfPath& root,
+                  const GfMatrix4d& instance)
+{
+    std::vector<std::string> lines;
+    std::vector<std::pair<SdfPath, GfMatrix4d>> stack { { root, localMatrix(index, root) } };
+    while (!stack.empty()) {
+        const std::pair<SdfPath, GfMatrix4d> entry = stack.back();
+        stack.pop_back();
+        const HdSceneIndexPrim prim = index.GetPrim(entry.first);
+        std::string topology;
+        if (prim.primType == HdPrimTypeTokens->mesh) {
+            const HdMeshTopologySchema t = HdMeshSchema::GetFromParent(prim.dataSource).GetTopology();
+            topology = numbers(valueOr(t.GetFaceVertexCounts(), VtIntArray())) + "/" + numbers(valueOr(t.GetFaceVertexIndices(), VtIntArray()));
+        } else if (prim.primType == HdPrimTypeTokens->basisCurves) {
+            const HdBasisCurvesTopologySchema t = HdBasisCurvesSchema::GetFromParent(prim.dataSource).GetTopology();
+            topology = numbers(valueOr(t.GetCurveVertexCounts(), VtIntArray())) + "/" + numbers(valueOr(t.GetCurveIndices(), VtIntArray()));
+        }
+        if (prim.primType == HdPrimTypeTokens->mesh || prim.primType == HdPrimTypeTokens->basisCurves || prim.primType == HdPrimTypeTokens->points) {
+            const VtValue points = flattenedPrimvar(prim, HdPrimvarsSchemaTokens->points);
+            lines.push_back(prim.primType.GetString() + " " + topology + " " + (points.IsHolding<VtVec3fArray>() ? pointsIn(entry.second * instance, points.UncheckedGet<VtVec3fArray>()) : std::string("no points")));
+        }
+        for (const SdfPath& child : index.GetChildPrimPaths(entry.first)) {
+            stack.push_back({ child, localMatrix(index, child) * entry.second });
+        }
+    }
+
+    return lines;
+}
+
+// Every instance of every instancer as geometry in world space, sorted: paths and the split between
+// prototype transforms and instance transforms differ between the two scene indices, the result does not.
+std::vector<std::string>
+flattenedInstances(const HdSceneIndexBase& index)
+{
+    std::vector<std::string> lines;
+    std::vector<SdfPath> stack { SdfPath::AbsoluteRootPath() };
+    while (!stack.empty()) {
+        const SdfPath path = stack.back();
+        stack.pop_back();
+        for (const SdfPath& child : index.GetChildPrimPaths(path)) {
+            stack.push_back(child);
+            const HdSceneIndexPrim instancer = index.GetPrim(child);
+            if (instancer.primType != HdPrimTypeTokens->instancer) {
+                continue;
+            }
+            const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(instancer.dataSource);
+            const VtArray<SdfPath> prototypes = valueOr(topology.GetPrototypes(), VtArray<SdfPath>());
+            const GfMatrix4d instancerWorld = worldMatrix(index, child);
+            for (const SdfPath& prototype : prototypes) {
+                for (const int i : topology.ComputeInstanceIndicesForProto(prototype)) {
+                    const std::vector<std::string> geometry = prototypeGeometry(index, prototype, instanceMatrix(instancer, i) * instancerWorld);
+                    lines.insert(lines.end(), geometry.begin(), geometry.end());
+                }
+            }
+        }
+    }
+    std::sort(lines.begin(), lines.end());
+
+    return lines;
+}
+
+void
+expectSameInstances(const char* key,
+                    const GeoDetailConstPtr& detail,
+                    const GeoUsdConvertOptions& options,
+                    const std::string& packedMode)
+{
+    const Reference reference(key, detail, packedMode);
+    const GeoSceneIndexRefPtr ours = GeoSceneIndex::New();
+    ours->update(std::make_shared<GeoUsdConvert>(detail, options));
+    const std::vector<std::string> mine = flattenedInstances(*ours);
+    const std::vector<std::string> theirs = flattenedInstances(reference.index());
+    EXPECT_EQ(mine.size(), 3u) << key << ":\n"
+                               << joined(mine);
+    EXPECT_EQ(mine, theirs) << key << " ours:\n"
+                            << joined(mine) << "UsdImaging:\n"
+                            << joined(theirs);
+}
+
 } // anonymous namespace
 
 TEST(GeoSceneIndexParity, ABoxMatchesUsdImaging)
@@ -176,6 +400,18 @@ TEST(GeoSceneIndexParity, PathsAndSubsetsMatchUsdImagingUnderAPrefix)
 TEST(GeoSceneIndexParity, AnAncestorTransformMatchesUsdImaging)
 {
     expectParity("parity-xformed", makeTransformedParent(1., 2., 3.));
+}
+
+TEST(GeoSceneIndexParity, PointInstancerCopiesMatchUsdImaging)
+{
+    expectSameInstances("parity-instancer", makeCopies(), GeoUsdConvertOptions(), "instancer");
+}
+
+TEST(GeoSceneIndexParity, NativeInstancesMatchUsdImaging)
+{
+    GeoUsdConvertOptions options;
+    options.packedMode = eGeoUsdPackedNativeInstances;
+    expectSameInstances("parity-native", makeQuadCopies(), options, "native");
 }
 
 TEST(GeoSceneIndexParity, AMismatchNamesThePrimAndTheField)

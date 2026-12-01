@@ -27,7 +27,7 @@ Sections:
     DwaBaseMaterial, whose interface input both roughnesses read, and whose texture reads the
     CheckerBoard through a natron:// URI.
 
-Shots: material_builder_workflow_inner.png (the builder's graph), material_builder_workflow_viewer.png
+Shots, each framed on all it shows: material_builder_workflow_inner.png (the builder's graph), material_builder_workflow_viewer.png
 (the scene view alone) and material_builder_workflow_main.png (the main graph).
 """
 import os
@@ -41,6 +41,10 @@ STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 700
 SCREEN_SIZE = (1920, 1080)
+HEADLIGHT = 2
+HUD_MARGIN = 40
+MIN_CARD_FRACTION = 0.1
+COLOUR_DISTANCE = 24
 BUILDER = "USDMaterialBuilder"
 OUTPUT = "ShaderOutput"
 BSDF = "cycles_principled_bsdf"
@@ -60,8 +64,10 @@ VALUE = 0.35
 
 try:
     import NatronGui
-    from PySide6.QtCore import QPointF
+    import NatronEngine
+    from PySide6.QtCore import QMetaObject, Qt
     from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from pxr import Sdf, Usd, UsdShade
 
@@ -142,11 +148,18 @@ try:
         yield ("until", lambda: len(new_nodes(before)) > 0, POLL_TIMEOUT_S)
         return new_nodes(before)
 
-    def centre_on(view, nodes):
-        xs = [n.getPosition()[0] + n.getSize()[0] / 2.0 for n in nodes]
-        ys = [n.getPosition()[1] + n.getSize()[1] / 2.0 for n in nodes]
-        view.centerOn(QPointF(sum(xs) / len(xs), sum(ys) / len(ys)))
+    def frame_all(graph):
+        """Frames every node of a node graph; the selection must be empty or the graph frames only it."""
+        app.clearSelection()
+        QMetaObject.invokeMethod(graph, "centerOnAllNodes")
         QApplication.processEvents()
+
+    def rects_overlap(nodes):
+        """The script-name pairs of nodes whose position and size rectangles intersect."""
+        boxes = [(n.getScriptName(), n.getPosition()[0], n.getPosition()[1], n.getSize()[0], n.getSize()[1])
+                 for n in nodes]
+        return [(a[0], b[0]) for i, a in enumerate(boxes) for b in boxes[i + 1:]
+                if a[1] < b[1] + b[3] and b[1] < a[1] + a[3] and a[2] < b[2] + b[4] and b[2] < a[2] + a[4]]
 
     def scene_view():
         views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
@@ -157,18 +170,45 @@ try:
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
 
-    def viewer_shot(name):
-        """Saves the scene view alone, cropped from a screen grab: a widget grab of a GL view can
-        come out blank under llvmpipe."""
+    def frame_scene():
+        """Presses the scene view's Frame All key (A)."""
         v = scene_view()
         if v is None:
-            report("NOTE no scene view to save as " + name)
+            return
+        v.activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, Qt.Key_A)
+        QApplication.processEvents()
+
+    def viewer_shot(name):
+        """Saves the scene view alone, cropped from a screen grab: a widget grab of a GL view can
+        come out blank under llvmpipe. Checks that the framed card fills part of the view's
+        centre with a colour other than the background's, as a blank view fails to."""
+        v = scene_view()
+        if v is None:
+            check(False, "a scene view exists to save as " + name)
             return
         QApplication.processEvents()
         top_left = v.mapToGlobal(v.rect().topLeft())
         image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        image = image.copy(top_left.x(), top_left.y(), v.width(), v.height())
+        background = image.pixelColor(2, image.height() - 3)
+        x0, x1 = image.width() // 4, image.width() * 3 // 4
+        y0, y1 = max(HUD_MARGIN, image.height() // 4), image.height() * 3 // 4
+        total = differing = 0
+        for y in range(y0, y1, 3):
+            for x in range(x0, x1, 3):
+                c = image.pixelColor(x, y)
+                total += 1
+                if (abs(c.red() - background.red()) > COLOUR_DISTANCE or abs(c.green() - background.green()) > COLOUR_DISTANCE
+                        or abs(c.blue() - background.blue()) > COLOUR_DISTANCE):
+                    differing += 1
+        fraction = differing / float(max(total, 1))
+        check(fraction >= MIN_CARD_FRACTION, "the card differs from the background over %.0f%% of the view's centre (need %.0f%%)"
+              % (fraction * 100, MIN_CARD_FRACTION * 100))
         path = os.path.join(gt.OUT, name)
-        if image.copy(top_left.x(), top_left.y(), v.width(), v.height()).save(path):
+        if image.save(path):
             report("SHOT " + path)
 
     def read_stage(source):
@@ -281,10 +321,10 @@ try:
         inner_view = sg.graph_of(builder)
         require(inner_view is not None and inner_view.isVisible(), "the builder's graph is shown")
         x, y = output.getPosition()[0:2]
-        bsdf = sg.create(app, BSDF, x - 300, y - 120, builder)
-        texture = sg.create(app, TEXTURE, x - 600, y - 120, builder)
-        inner_input = sg.create(app, "Input", x - 900, y - 120, builder)
-        dwa = sg.create(app, DWA, x - 300, y + 120, builder)
+        bsdf = sg.create(app, BSDF, x - 300, y, builder)
+        texture = sg.create(app, TEXTURE, x - 600, y, builder)
+        inner_input = sg.create(app, "Input", x - 900, y, builder)
+        dwa = sg.create(app, DWA, x - 300, y + 200, builder)
         sg.connect(texture, "color", bsdf, "base_color")
         connect_input_node(inner_input, texture, "filename")
         connect_terminal(bsdf, output, "cycles_surface")
@@ -302,7 +342,10 @@ try:
         promoted.setValue(VALUE)
 
         inner_view = sg.graph_of(builder)
-        centre_on(inner_view, [inner_input, texture, bsdf, dwa, output])
+        inner_nodes = [inner_input, texture, bsdf, output, dwa]
+        overlaps = rects_overlap(inner_nodes)
+        check(not overlaps, "the builder's nodes do not overlap (%r)" % (overlaps,))
+        frame_all(inner_view)
         inner_view = None
         yield ("sleep", SETTLE_MS)
         gt.shot("material_builder_workflow_inner.png")
@@ -318,6 +361,11 @@ try:
         assign.getParam("primPattern").setValue(CARD)
         require(assign.connectInput(0, card), "connect the card to the assign's Scene input")
         require(assign.connectInput(1, builder), "connect the builder to the assign's Material input")
+        # Scene Lights, the default, draws Storm's surfaces black on a stage with no light.
+        lighting = NatronEngine.natron.getSettings().getParam("viewer3DLighting")
+        require(lighting is not None, "Preferences have a viewer3DLighting parameter")
+        original_lighting = lighting.getValue()
+        lighting.setValue(HEADLIGHT)
         viewer = app.getNode("Viewer1")
         if viewer is None:
             viewer = app.createNode("Viewer")
@@ -332,9 +380,15 @@ try:
               % (v.property("natronSceneError") if v is not None else None,))
         renderer = v.property("natronSceneRenderer") if v is not None else None
         check(renderer == STORM_ID, "the scene view renders with Storm (got %r)" % renderer)
+        check(v is not None and v.property("natronSceneLighting") == "headlight", "the scene view uses the headlight")
         v = None
+        frame_scene()
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok, "the framed scene view is drawn")
         yield ("sleep", SETTLE_MS)
         viewer_shot("material_builder_workflow_viewer.png")
+        lighting.setValue(original_lighting)
 
         gt.section("stage")
         stage = read_stage(assign)
@@ -347,7 +401,7 @@ try:
         root = sg.show_root_graph(app)
         require(root is not None, "the main graph is shown again")
         app.clearSelection()
-        centre_on(root, [checker, builder, card, assign, viewer])
+        frame_all(root)
         root = None
         yield ("sleep", SETTLE_MS)
         gt.shot("material_builder_workflow_main.png")

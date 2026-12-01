@@ -28,6 +28,24 @@ Edge Handling decides what the kernel reads past the input's region of definitio
 - **Clamp** repeats the edge pixels.
 - **Wrap** reads from the opposite edge.
 
+## Subpixel precision, depth and coverage
+
+- **Subpixel precision.** Blur Width and Blur Height take fractional radii. The end pixels of
+  the kernel are weighted by the part of them the radius covers, so the blur grows smoothly
+  with the radius rather than in whole-pixel steps.
+- **Sample depth.** A gathered sample keeps the depth range of the input sample it came from,
+  so the output stays a deep image. Samples are never moved in depth. They are only cut,
+  merged or folded, and Merge Tolerance trades depth precision for fewer samples.
+- **Coverage.** Alpha is blurred like any other channel and a sample's alpha counts towards
+  the coverage of the pixel's flattened value, so the blur of a partly covered edge is partly
+  transparent rather than darker.
+- **Why Alpha Correction is on by default.** Deep samples composite "over" one another, so
+  scaling each neighbouring sample by the kernel and compositing the result does not give the
+  blur of the flattened image: it flattens darker and less covered wherever samples from
+  different depths meet. Gathering contributions first keeps the flattened result equal to the
+  flat blur and a fully covered region fully covered. Turn it off only to get the raw,
+  scaled-sample result.
+
 ## How samples are merged
 
 1. Each input pixel's samples are tidied, then turned into contributions. A sample's

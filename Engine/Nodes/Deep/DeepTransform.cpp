@@ -432,7 +432,9 @@ DeepTransform::initializeKnobs()
     translate->setName(kDeepTransformParamTranslate);
     translate->setValueRole(eValueRoleTranslate);
     translate->setHintToolTip(tr("Translation along the x and y axes in pixels. Whole-pixel translations move "
-                                 "every sample exactly, without resampling. Can also be adjusted by dragging "
+                                 "every sample exactly, without resampling; fractional translations are "
+                                 "honoured to subpixel precision by splitting each sample's contribution "
+                                 "between the pixels it lands on, keeping its depth. Can also be adjusted by dragging "
                                  "the center handle in the Viewer."));
     translate->setSpatial(true);
     translate->setDefaultValuesAreNormalized(true);
@@ -598,7 +600,9 @@ DeepTransform::initializeKnobs()
     }
     filter->setDefaultValue((int)eFilterBox);
     filter->setHintToolTip(tr("How the input pixels an output pixel maps onto are weighted. Samples are never "
-                              "interpolated: each keeps its depth, and the weights only scale what it contributes. "
+                              "interpolated: each keeps its depth, and the weights only scale what it contributes, "
+                              "so coverage is preserved: a pixel the image only partly covers becomes "
+                              "partly transparent rather than darker. "
                               "Filters with negative lobes are not offered, as a negative contribution has no "
                               "meaning for a deep sample."));
     filter->setAddNewLine(false);
@@ -615,7 +619,7 @@ DeepTransform::initializeKnobs()
     supersampling->setHintToolTip(tr("The Box filter's points per output pixel along each axis. When the "
                                      "transform shrinks the image, the count grows with the shrink so that the "
                                      "points stay at least this dense over the input pixels. Higher values give "
-                                     "finer edge coverage; the cost grows with its square."));
+                                     "finer subpixel coverage at edges; the cost grows with its square."));
     page->addKnob(supersampling);
     _supersampling = supersampling;
 

@@ -679,9 +679,11 @@ DeepBlur::initializeKnobs()
     blurWidth->setDisplayMinimum(0.);
     blurWidth->setDisplayMaximum(100.);
     blurWidth->setDefaultValue(1.);
-    blurWidth->setHintToolTip(tr("Horizontal blur radius in pixels. The Gaussian's standard deviation is a third "
-                                 "of it. The cost of a pixel grows with the radius and with the number of "
-                                 "distinct depths it gathers."));
+    blurWidth->setHintToolTip(tr("Horizontal blur radius in pixels, at full resolution. Fractional radii are "
+                                 "honoured: the kernel's end pixels are weighted by the part of them the radius "
+                                 "covers, so the blur grows smoothly rather than in whole-pixel steps. The "
+                                 "Gaussian's standard deviation is a third of it. The cost of a pixel grows with "
+                                 "the radius and with the number of distinct depths it gathers."));
     page->addKnob(blurWidth);
     _blurWidth = blurWidth;
 
@@ -691,7 +693,8 @@ DeepBlur::initializeKnobs()
     blurHeight->setDisplayMinimum(0.);
     blurHeight->setDisplayMaximum(100.);
     blurHeight->setDefaultValue(1.);
-    blurHeight->setHintToolTip(tr("Vertical blur radius in pixels. The Gaussian's standard deviation is a third of it."));
+    blurHeight->setHintToolTip(tr("Vertical blur radius in pixels, at full resolution. Fractional radii are honoured, as for "
+                                  "Blur Width. The Gaussian's standard deviation is a third of it."));
     page->addKnob(blurHeight);
     _blurHeight = blurHeight;
 
@@ -719,11 +722,12 @@ DeepBlur::initializeKnobs()
     KnobBoolPtr alphaCorrection = createKnob<KnobBool>(tr("Alpha Correction"));
     alphaCorrection->setName(kDeepBlurParamAlphaCorrection);
     alphaCorrection->setDefaultValue(true);
-    alphaCorrection->setHintToolTip(tr("Gather what each neighbouring sample contributes to its pixel's flattened value, "
-                                       "so that the result flattens to the blur of the flattened Source and a fully "
-                                       "covered region stays fully covered. Off, the neighbours' samples are gathered "
-                                       "as they are, scaled by the kernel, and composite over one another: the result "
-                                       "flattens darker and less covered wherever samples from different depths meet."));
+    alphaCorrection->setHintToolTip(tr("On by default because it preserves coverage: each neighbouring sample is gathered as "
+                                       "what it contributes to its pixel's flattened value, so the result flattens to "
+                                       "the blur of the flattened Source and a fully covered region stays fully "
+                                       "covered. Off, the neighbours' samples are gathered as they are, scaled by the "
+                                       "kernel, and composite over one another: the result flattens darker and less "
+                                       "covered wherever samples from different depths meet."));
     page->addKnob(alphaCorrection);
     _alphaCorrection = alphaCorrection;
 
@@ -767,8 +771,9 @@ DeepBlur::initializeKnobs()
     mergeTolerance->setDisplayMaximum(1.);
     mergeTolerance->setDefaultValue(0.001);
     mergeTolerance->setHintToolTip(tr("Neighbouring samples whose front depth lies within this distance of the front "
-                                      "of the first of them are merged into one sample spanning their depths. 0 "
-                                      "merges only samples at the same depth."));
+                                      "of the first of them are merged into one sample spanning their depths, "
+                                      "which trades depth precision for fewer samples. 0 merges only samples at the "
+                                      "same depth."));
     page->addKnob(mergeTolerance);
     _mergeTolerance = mergeTolerance;
 

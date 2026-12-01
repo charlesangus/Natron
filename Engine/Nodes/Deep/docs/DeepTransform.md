@@ -20,6 +20,18 @@ filtered with the chosen Filter. The controls match the 2D Transform node's:
 The output's region of definition is the transformed Source region. A transform that leaves the
 image unchanged passes the Source through untouched.
 
+## Subpixel precision, depth and coverage
+
+- **Subpixel precision.** Translations, rotations and scales that do not land on whole pixels
+  are honoured exactly. Each output pixel gathers the Source pixels its filter footprint covers,
+  weighted by the part of the footprint on each, and Supersampling sets how finely the Box
+  filter measures that part.
+- **Sample depth.** Depth is never transformed or interpolated. Each gathered sample keeps its
+  own depth range, and the weight only scales what it contributes.
+- **Coverage.** The weights of one output pixel sum to the share of its footprint the image
+  covers, so the transformed image flattens to the transform of the flattened Source. A pixel
+  on the edge of the transformed image is partly transparent rather than darker.
+
 ## Filters
 
 Each output pixel is mapped back into the Source through the inverse transform. The filter turns

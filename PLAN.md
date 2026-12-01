@@ -622,7 +622,7 @@ future core work has solid ground to build on.
 | M558 | Scene Graph Expand Commands | done | M556 | bosley-executor | E9 | F37 | | [M558-scene-graph-expand-commands.md](PLAN/MILESTONES/M558-scene-graph-expand-commands.md) |
 | M559 | Native Geometry UAT Round 1 | done | - | | E9 | F15 | | [M559-native-geometry-uat-round-1.md](PLAN/MILESTONES/M559-native-geometry-uat-round-1.md) |
 | M560 | USDMerge Opinion Order | done | - | bosley-executor | E9 | |  | [M560-usdmerge-opinion-order.md](PLAN/MILESTONES/M560-usdmerge-opinion-order.md) |
-| M561 | Live Session Personal Viewers | todo | M106 |  | E11 | F5 | | [M561-live-session-personal-viewers.md](PLAN/MILESTONES/M561-live-session-personal-viewers.md) |
+| M561 | Live Session Personal Viewers | doing | M106 | natron-executor-3 | E11 | F5 | | [M561-live-session-personal-viewers.md](PLAN/MILESTONES/M561-live-session-personal-viewers.md) |
 | M562 | USDEditPrim Relationship Knobs | todo | - |  | E27 | F38 | | [M562-usdeditprim-relationship-knobs.md](PLAN/MILESTONES/M562-usdeditprim-relationship-knobs.md) |
 | M563 | USDSetAttribute Tweak Modes | todo | - |  | E27 | F38 | | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
 | M564 | USDConfigurePrim Node | todo | M449 |  | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
@@ -734,7 +734,7 @@ future core work has solid ground to build on.
 | M673 | Connected IOR In Delegates | todo | M650 |  | E9 |  | | [M673-connected-ior-in-delegates.md](PLAN/MILESTONES/M673-connected-ior-in-delegates.md) |
 | M674 | ContentBasedFill Node | todo | M238 |  | E3 |  | | [M674-contentbasedfill-node.md](PLAN/MILESTONES/M674-contentbasedfill-node.md) |
 | M675 | Connector Goldens Follow-up | todo | M351 |  | E9 | F2 | | [M675-connector-goldens-follow-up.md](PLAN/MILESTONES/M675-connector-goldens-follow-up.md) |
-| M676 | USDBakeTextures Binding Follow-ups | todo | M313 |  | E9 | F11 | | [M676-usdbaketextures-binding-follow-ups.md](PLAN/MILESTONES/M676-usdbaketextures-binding-follow-ups.md) |
+| M676 | USDBakeTextures Binding Follow-ups | doing | M313 | natron-executor-3 | E9 | F11 | | [M676-usdbaketextures-binding-follow-ups.md](PLAN/MILESTONES/M676-usdbaketextures-binding-follow-ups.md) |
 | M677 | Utility CPU Shade Profiling | todo | M650 |  | E19 |  | | [M677-utility-cpu-shade-profiling.md](PLAN/MILESTONES/M677-utility-cpu-shade-profiling.md) |
 | M678 | MoonRay Hang And SceneWorker Threads | todo | - |  | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
 | M679 | Viewer Budget Orbit Performance | todo | M481 |  | E9 |  | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |

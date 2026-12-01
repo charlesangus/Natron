@@ -995,8 +995,13 @@ NetworkNode::checkConnection(const NetworkNode& upstream,
         check = eConnectionNoSuchOutput;
     } else if (!attribute || (std::find(ports.begin(), ports.end(), inputLabel) == ports.end())) {
         check = eConnectionNoSuchInput;
-    } else if (!canConnectPorts(upstream.layout().targets, *output, downstream.layout().targets, attribute->port, &why)) {
-        check = eConnectionTypeMismatch;
+    } else {
+        const std::vector<std::string>& inputTargets = attribute->targets.empty() ? downstream.layout().targets : attribute->targets;
+        if (!portTargetsShared(upstream.layout().targets, inputTargets)) {
+            check = eConnectionNoCommonTarget;
+        } else if (!canConnectPorts(upstream.layout().targets, *output, inputTargets, attribute->port, &why)) {
+            check = eConnectionTypeMismatch;
+        }
     }
     if (reason) {
         *reason = (check == eConnectionTypeMismatch) ? why : connectionCheckReason(check);

@@ -173,6 +173,7 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Nodes/Test/OverlayImageGuiTestNode.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
@@ -2287,6 +2288,7 @@ AppManager::loadBuiltinNodePlugins()
 
     // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
     (void)registerBuiltinShaderPlugins();
+    registerShaderOutputPlugin();
 
     // Registered in the background too, so that a script that loads and saves a project keeps its
     // viewers. Without a viewer widget a viewer never renders.

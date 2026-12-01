@@ -30,6 +30,7 @@
 #include <mutex>
 
 #include "Engine/EffectInstance.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
@@ -110,6 +111,38 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
     }
 
     return false;
+}
+
+NodePtr
+NetworkBuilder::getResultNode() const
+{
+    NodesList nodes;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        if (network && network->layout().builderResult) {
+            return node;
+        }
+    }
+
+    return NodePtr();
+}
+
+bool
+NetworkBuilder::refusesNewNode(const std::string& pluginId,
+                               std::string* reason) const
+{
+    const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);
+
+    if (!layout || !layout->builderResult || !getResultNode()) {
+        return false;
+    }
+    if (reason) {
+        *reason = "A builder holds one " + layout->label + " node.";
+    }
+
+    return true;
 }
 
 void

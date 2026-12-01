@@ -1572,6 +1572,16 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
 
             return node;
         }
+        std::string refusal;
+        if (builder && builder->refusesNewNode(plugin->getPluginID().toStdString(), &refusal)) {
+            *status = eCreateNodeStatusRefused;
+            std::cerr << refusal << std::endl;
+            if (!isSilentCreation) {
+                errorDialog("Cannot create node", refusal, false);
+            }
+
+            return node;
+        }
     }
 
     _imp->applyNodeCreationContext(plugin, args);

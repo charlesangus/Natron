@@ -117,6 +117,9 @@ struct NetworkAttribute {
     bool portOnly = false;
     // shown is false here: whether it is shown is the node's state.
     PortDescriptor port;
+    // The targets whose nodes the port takes, when narrower than the node's: a node holding one
+    // port per target refuses another target's node on each.
+    std::vector<std::string> targets;
 };
 
 /**
@@ -139,6 +142,9 @@ struct NetworkNodeLayout {
     std::vector<std::string> defaultPorts;
     // Lowercase words the Tab menu matches like the label, so that a type name finds the node.
     std::vector<std::string> searchAliases;
+    // The node a builder reads its result from (see NetworkBuilder::getResultNode()): a builder
+    // holds one, and users cannot delete it.
+    bool builderResult = false;
 };
 
 /**
@@ -209,6 +215,11 @@ public:
     }
 
     const NetworkAttribute* findAttribute(const std::string& name) const;
+
+    bool isUserDeletable() const
+    {
+        return !_layout->builderResult;
+    }
 
     /**
      * @brief The output named name, the first output for an empty name; null when there is none.
@@ -287,9 +298,9 @@ public:
 
     /**
      * @brief Whether input inputLabel of downstream may read output outputName of upstream: the
-     * nodes must share a target, the output must exist, the input must be a shown port, and
-     * canConnectPorts() must accept the two. *reason, if given, receives why a refused
-     * connection is refused.
+     * nodes must share a target, the output must exist, the input must be a shown port taking
+     * upstream's targets (NetworkAttribute::targets), and canConnectPorts() must accept the two.
+     * *reason, if given, receives why a refused connection is refused.
      **/
     static ConnectionCheckEnum checkConnection(const NetworkNode& upstream,
                                                const std::string& outputName,

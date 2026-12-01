@@ -72,6 +72,19 @@ public:
     bool acceptsPlugin(const std::string& pluginId) const;
 
     /**
+     * @brief The active node of the graph the result is read from, one of a
+     * NetworkNodeLayout::builderResult type; null when there is none. Any thread.
+     **/
+    NodePtr getResultNode() const;
+
+    /**
+     * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
+     * result node when the graph holds one already. *reason, if given, receives why.
+     **/
+    bool refusesNewNode(const std::string& pluginId,
+                        std::string* reason) const;
+
+    /**
      * @brief Records pluginId as a NetworkBuilder subclass building for targets, so that it can
      * be nested inside builders sharing one of them. Called once per builder type at startup.
      **/

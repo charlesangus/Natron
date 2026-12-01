@@ -75,11 +75,11 @@ USDGeoModify::getPluginGrouping(std::list<std::string>* grouping) const
 void
 USDGeoModify::initializeKnobs()
 {
-    KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    KnobPagePtr page = AppManager::createKnob<KnobPage>(this, tr("Controls").toStdString());
 
     _primitives.create(this, page, kUSDGeoModifyParamPrimitives, tr("Primitives"), tr("The prims to edit."));
 
-    KnobBoolPtr unpack = createKnob<KnobBool>(tr("Unpack To Polygons").toStdString());
+    KnobBoolPtr unpack = AppManager::createKnob<KnobBool>(this, tr("Unpack To Polygons").toStdString());
     unpack->setName(kUSDGeoModifyParamUnpackToPolygons);
     unpack->setHintToolTip(tr("Off, each prim comes in as one packed primitive, so transforming it moves the whole prim "
                               "and is written back as the prim's transform. On, meshes, points and curves come in as "
@@ -90,7 +90,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(unpack);
     _unpackToPolygons = unpack;
 
-    KnobStringPtr importPrimvars = createKnob<KnobString>(tr("Import Primvars"));
+    KnobStringPtr importPrimvars = AppManager::createKnob<KnobString>(this, tr("Import Primvars"));
     importPrimvars->setName(kUSDGeoModifyParamImportPrimvars);
     importPrimvars->setHintToolTip(tr("When unpacked, the primvars read, as space-separated globs over their USD names "
                                       "(displayColor, st); a glob starting with ^ removes what it matches. displayColor "
@@ -101,7 +101,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(importPrimvars);
     _importPrimvars = importPrimvars;
 
-    KnobStringPtr importAttributes = createKnob<KnobString>(tr("Import Attributes"));
+    KnobStringPtr importAttributes = AppManager::createKnob<KnobString>(this, tr("Import Attributes"));
     importAttributes->setName(kUSDGeoModifyParamImportAttributes);
     importAttributes->setHintToolTip(tr("When unpacked, the custom attributes read besides the primvars, as globs over "
                                         "their names. Schema attributes are not matched.")
@@ -111,7 +111,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(importAttributes);
     _importAttributes = importAttributes;
 
-    KnobChoicePtr timeSample = createKnob<KnobChoice>(tr("Time Sample"));
+    KnobChoicePtr timeSample = AppManager::createKnob<KnobChoice>(this, tr("Time Sample"));
     timeSample->setName(kUSDGeoModifyParamTimeSample);
     timeSample->setHintToolTip(tr("Whether the prims are read at the current frame or at one fixed frame.").toStdString());
     {
@@ -128,7 +128,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(timeSample);
     _timeSample = timeSample;
 
-    KnobBoolPtr applyInverse = createKnob<KnobBool>(tr("Apply Inverse USD Transform"));
+    KnobBoolPtr applyInverse = AppManager::createKnob<KnobBool>(this, tr("Apply Inverse USD Transform"));
     applyInverse->setName(kUSDGeoModifyParamApplyInverseUsdTransform);
     applyInverse->setHintToolTip(tr("When unpacked, the points are in each prim's own space, so writing them back does "
                                     "not apply the prim's transform twice. Off, they are read as the prim holds them.")
@@ -138,7 +138,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(applyInverse);
     _applyInverseUsdTransform = applyInverse;
 
-    KnobChoicePtr topology = createKnob<KnobChoice>(tr("Topology Attributes"));
+    KnobChoicePtr topology = AppManager::createKnob<KnobChoice>(this, tr("Topology Attributes"));
     topology->setName(kUSDGeoModifyParamTopologyAttributes);
     topology->setHintToolTip(tr("How the face and curve vertex counts and the face vertex indices are written back.").toStdString());
     {
@@ -158,7 +158,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(topology);
     _topologyAttributes = topology;
 
-    KnobBoolPtr deactivate = createKnob<KnobBool>(tr("Deactivate Removed Primitives"));
+    KnobBoolPtr deactivate = AppManager::createKnob<KnobBool>(this, tr("Deactivate Removed Primitives"));
     deactivate->setName(kUSDGeoModifyParamDeactivateRemovedPrimitives);
     deactivate->setHintToolTip(tr("On, a prim whose geometry is deleted inside is deactivated. Off, it is left as the "
                                   "Scene input has it.")
@@ -168,7 +168,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(deactivate);
     _deactivateRemovedPrimitives = deactivate;
 
-    KnobStringPtr pathPrefix = createKnob<KnobString>(tr("Path Prefix"));
+    KnobStringPtr pathPrefix = AppManager::createKnob<KnobString>(this, tr("Path Prefix"));
     pathPrefix->setName(kUSDGeoModifyParamPathPrefix);
     pathPrefix->setHintToolTip(tr("Where geometry with no source prim goes: a relative path is resolved against it, and "
                                   "geometry without a path goes under it as mesh_0, curves_0, points_0 and so on. "
@@ -179,7 +179,7 @@ USDGeoModify::initializeKnobs()
     page->addKnob(pathPrefix);
     _pathPrefix = pathPrefix;
 
-    KnobBoolPtr showStage = createKnob<KnobBool>(tr("Show Stage In Geometry"));
+    KnobBoolPtr showStage = AppManager::createKnob<KnobBool>(this, tr("Show Stage In Geometry"));
     showStage->setName(kUSDGeoModifyParamShowStageInGeometry);
     showStage->setHintToolTip(tr("On, while a node inside is viewed, the viewer also draws the rest of the Scene input "
                                  "around it, which cannot be selected, and offers its cameras to look through.")

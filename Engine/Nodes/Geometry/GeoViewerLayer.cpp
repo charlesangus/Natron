@@ -402,7 +402,7 @@ GeoViewerLayer::serveOverScene(const GeoDetailConstPtr& detail,
     ScenePayload composed = context.scene;
     for (const ScenePayload* stack : { &geometry, &deactivated }) {
         for (const SceneLayerEntry& entry : SceneOps::getLayers(*stack)) {
-            composed = SceneOps::appendLayer(composed, entry.layer, entry.hash);
+            composed = SceneOps::appendEntry(composed, entry);
         }
     }
     {

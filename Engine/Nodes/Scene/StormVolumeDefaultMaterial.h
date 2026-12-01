@@ -50,7 +50,7 @@ NATRON_NAMESPACE_ENTER
  * chooseField() picks, so one material serves every volume whatever its fields are named. Both
  * the material and the bindings exist only in Storm's render index: the stage, USDWrite and the
  * other renderers never see them. A volume none of whose fields chooseField() takes keeps
- * Storm's fallback.
+ * Storm's fallback; so does one whose only fields are level sets.
  **/
 namespace StormVolumeDefaultMaterial {
 struct Field {
@@ -58,12 +58,16 @@ struct Field {
     PXR_NS::TfToken name;
     // The field's fieldDataType, empty where it is not authored.
     PXR_NS::TfToken dataType;
+    // Whether the grid the field reads is a level set (SDF) by its class in the OpenVDB file;
+    // false when the file cannot be read. Hydra's volume field schema carries no class.
+    bool isLevelSet = false;
 };
 
 /**
- * Returns the name of the field the default material reads: the field named density when there
- * is one, else the first scalar floating-point field (half, float or double), else the first
- * field with no data type authored, empty if none of these. First is in the order USD lists a
+ * Returns the name of the field the default material reads, never a level set, whose values are
+ * signed distances rather than densities: the field named density when there is one, else the
+ * first scalar floating-point field (half, float or double), else the first field with no data
+ * type authored, empty if none of these. First is in the order USD lists a
  * prim's properties, dictionary order of the names, which is the order a volume's field
  * relationships come in; the order the grids have in their files is not known to Hydra.
  **/

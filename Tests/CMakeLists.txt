@@ -319,6 +319,8 @@ target_link_libraries(Tests
         lensfun::lensfun
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}
+        # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.
+        OpenVDB::openvdb
 )
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an

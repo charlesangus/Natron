@@ -50,6 +50,7 @@
 #include <pxr/usd/sdr/registry.h>
 
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
+#include "Engine/Nodes/Scene/VolumeFields.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -78,6 +79,36 @@ namespace {
         static const TfToken kDouble("double");
 
         return (dataType == kHalf) || (dataType == kFloat) || (dataType == kDouble);
+    }
+
+    bool
+    readsLevelSet(const HdVolumeFieldSchema& schema)
+    {
+        const HdAssetPathDataSourceHandle filePath = schema.GetFilePath();
+        const HdTokenDataSourceHandle fieldName = schema.GetFieldName();
+        if (!filePath || !fieldName) {
+            return false;
+        }
+        const SdfAssetPath asset = filePath->GetTypedValue(0.f);
+        const std::string& path = asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+        if (path.empty()) {
+            return false;
+        }
+        const HdIntDataSourceHandle fieldIndex = schema.GetFieldIndex();
+        std::vector<VolumeFields::Grid> grids;
+        std::string error;
+        if (!VolumeFields::readGridsCached(path, &grids, &error)) {
+            return false;
+        }
+        static const std::string kLevelSet("level set");
+        const std::vector<const VolumeFields::Grid*> bound = VolumeFields::boundGrids(grids, fieldName->GetTypedValue(0.f).GetString(), fieldIndex ? fieldIndex->GetTypedValue(0.f) : -1);
+        for (const VolumeFields::Grid* grid : bound) {
+            if (grid->gridClass != kLevelSet) {
+                return false;
+            }
+        }
+
+        return !bound.empty();
     }
 
     HdDataSourceBaseHandle
@@ -221,10 +252,12 @@ namespace {
                 }
                 Field field;
                 field.name = name;
-                const HdTokenDataSourceHandle dataType = HdVolumeFieldSchema::GetFromParent(_GetInputSceneIndex()->GetPrim(fieldPath).dataSource).GetFieldDataType();
+                const HdVolumeFieldSchema schema = HdVolumeFieldSchema::GetFromParent(_GetInputSceneIndex()->GetPrim(fieldPath).dataSource);
+                const HdTokenDataSourceHandle dataType = schema.GetFieldDataType();
                 if (dataType) {
                     field.dataType = dataType->GetTypedValue(0.f);
                 }
+                field.isLevelSet = readsLevelSet(schema);
                 fields.push_back(field);
                 fieldPaths[name] = fieldPath;
             }
@@ -459,6 +492,9 @@ chooseField(const std::vector<Field>& fields)
     static const TfToken kDensity("density");
     std::vector<Field> ordered;
     for (const Field& field : fields) {
+        if (field.isLevelSet) {
+            continue;
+        }
         if (field.name == kDensity) {
             return field.name;
         }

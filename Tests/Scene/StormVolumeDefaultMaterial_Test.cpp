@@ -33,6 +33,12 @@
 
 #include <gtest/gtest.h>
 
+#include <openvdb/io/File.h>
+#include <openvdb/openvdb.h>
+#include <openvdb/tools/LevelSetSphere.h>
+
+#include <QTemporaryDir>
+
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialConnectionSchema.h>
@@ -47,6 +53,7 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usdImaging/usdImaging/sceneIndices.h>
 #include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
@@ -174,6 +181,71 @@ fieldOfType(const char* dataType)
                                               HdVolumeFieldSchema::Builder()
                                                   .SetFieldDataType(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken(dataType)))
                                                   .Build());
+}
+
+HdContainerDataSourceHandle
+fieldIn(const std::string& file,
+        const char* name)
+{
+    return HdRetainedContainerDataSource::New(HdVolumeFieldSchema::GetSchemaToken(),
+                                              HdVolumeFieldSchema::Builder()
+                                                  .SetFilePath(HdRetainedTypedSampledDataSource<SdfAssetPath>::New(SdfAssetPath(file, file)))
+                                                  .SetFieldName(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken(name)))
+                                                  .SetFieldDataType(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("float")))
+                                                  .Build());
+}
+
+// A volume at /V whose fields, one per name, read the grid of that name in file.
+HdSceneIndexBaseRefPtr
+volumeReading(const std::string& file,
+              const std::vector<const char*>& names)
+{
+    const SdfPath volume("/V");
+    const HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    TfTokenVector fieldNames;
+    std::vector<HdDataSourceBaseHandle> fieldPaths;
+    for (const char* name : names) {
+        const SdfPath field = volume.AppendChild(TfToken(name));
+        scene->AddPrims({ { field, TfToken("openvdbAsset"), fieldIn(file, name) } });
+        fieldNames.push_back(TfToken(name));
+        fieldPaths.push_back(HdRetainedTypedSampledDataSource<SdfPath>::New(field));
+    }
+    scene->AddPrims({ { volume, HdPrimTypeTokens->volume, HdRetainedContainerDataSource::New(HdVolumeFieldBindingSchema::GetSchemaToken(), HdVolumeFieldBindingSchema::BuildRetained(fieldNames.size(), fieldNames.data(), fieldPaths.data())) } });
+
+    return StormVolumeDefaultMaterial::New(scene);
+}
+
+openvdb::GridBase::Ptr
+levelSet(const char* name)
+{
+    const openvdb::FloatGrid::Ptr grid = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(0.f), 0.25f);
+    grid->setName(name);
+
+    return grid;
+}
+
+openvdb::GridBase::Ptr
+fog(const char* name)
+{
+    const openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->tree().setValue(openvdb::Coord(0, 0, 0), 1.f);
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+    grid->setName(name);
+
+    return grid;
+}
+
+std::string
+writeVdb(const QTemporaryDir& dir,
+         const char* fileName,
+         const openvdb::GridPtrVec& grids)
+{
+    const std::string path = dir.filePath(QString::fromUtf8(fileName)).toStdString();
+    openvdb::io::File file(path);
+    file.write(grids);
+    file.close();
+
+    return path;
 }
 
 class DirtyRecorder
@@ -356,4 +428,53 @@ TEST(StormVolumeDefaultMaterial, AFieldTypeChangeRebindsItsVolume)
     EXPECT_TRUE(contains(recorder.rebound, volume));
     EXPECT_EQ(smoke, defaultField(filter, volume));
     filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+}
+
+TEST(StormVolumeDefaultMaterial, ALevelSetIsNeverChosenEvenWhenNamedDensity)
+{
+    std::vector<StormVolumeDefaultMaterial::Field> fields(2);
+    fields[0].name = TfToken("density");
+    fields[0].dataType = TfToken("float");
+    fields[0].isLevelSet = true;
+    fields[1].name = TfToken("heat");
+    fields[1].dataType = TfToken("float");
+    EXPECT_EQ(TfToken("heat"), StormVolumeDefaultMaterial::chooseField(fields));
+
+    fields.resize(1);
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(fields).IsEmpty());
+}
+
+// surface sorts before temperature, so only its class in the file keeps it from being chosen.
+TEST(StormVolumeDefaultMaterial, TheGridClassInTheFileRulesOutLevelSets)
+{
+    openvdb::initialize();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeVdb(dir, "mixed.vdb", openvdb::GridPtrVec { levelSet("surface"), fog("temperature") });
+    const HdSceneIndexBaseRefPtr filter = volumeReading(file, { "surface", "temperature" });
+
+    EXPECT_EQ(StormVolumeDefaultMaterial::getMaterialPath(), boundMaterial(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/temperature"), defaultField(filter, SdfPath("/V")));
+}
+
+TEST(StormVolumeDefaultMaterial, AVolumeOfOnlyLevelSetsKeepsStormsFallback)
+{
+    openvdb::initialize();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeVdb(dir, "sdf.vdb", openvdb::GridPtrVec { levelSet("density") });
+    const HdSceneIndexBaseRefPtr filter = volumeReading(file, { "density" });
+
+    EXPECT_TRUE(boundMaterial(filter, SdfPath("/V")).IsEmpty());
+    EXPECT_TRUE(defaultField(filter, SdfPath("/V")).IsEmpty());
+}
+
+TEST(StormVolumeDefaultMaterial, AFieldWhoseFileCannotBeReadIsStillChosen)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const HdSceneIndexBaseRefPtr filter = volumeReading(dir.filePath(QString::fromUtf8("missing.vdb")).toStdString(), { "density" });
+
+    EXPECT_EQ(StormVolumeDefaultMaterial::getMaterialPath(), boundMaterial(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/density"), defaultField(filter, SdfPath("/V")));
 }

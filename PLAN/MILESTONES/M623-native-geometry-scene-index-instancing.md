@@ -31,7 +31,7 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
   - approach: for GeoUsdConvert's native-instance mode (`instanceable` + internal references, ~1511-1513), emit one prototype per distinct source and one instancer whose instance transforms are the packed prims' transforms. This is the job UsdImaging's native-instancing propagation does today. Packed USD prims emit no geometry.
   - verify: GeoSceneIndex_Test checks that a packed native detail with three instances of one prototype gives one prototype and one instancer with three transforms.
   - size: L
-- [ ] M623.P1.T3 — Instancing fixtures in the parity oracle
+- [x] M623.P1.T3 — Instancing fixtures in the parity oracle
   - files: `Tests/Scene/GeoSceneIndexParity_Test.cpp`
   - approach: add the M623.P1.T1 and T2 fixtures. Compare flattened per-instance world transforms and prototype geometry, not raw prim layout, because UsdImaging's propagated prototypes use different paths.
   - verify: the parity test passes for both instancing modes.

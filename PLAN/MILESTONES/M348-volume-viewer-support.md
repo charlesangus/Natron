@@ -74,3 +74,4 @@ Make volumes first-class in the 3D viewer and inspection tools: a bounds guide, 
 ## Decisions
 
 - 2026-11-05 — Keep USD's default Storm texture memory limit, expose it, and tell the artist when it downsamples (user): it only affects the preview, and final Cycles and MoonRay renders stay at full resolution. This limit isn't a Natron safety cap, so the no-caps rule doesn't call for removing it.
+- 2026-12-01 (user, F1/F22 UAT) — Volumes with no bound material render in Storm (viewer and USDRender) with a Natron default smoke material instead of Storm's near-black fallback; the default reads `density`, else the volume's first float field. Cycles and MoonRay keep their own defaults. (A real-GPU repro showed the viewer draws volumes; the fallback was simply too dark to see.)

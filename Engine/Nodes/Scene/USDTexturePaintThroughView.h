@@ -55,6 +55,9 @@
 #define kUSDTexturePaintThroughViewParamMode "mode"
 #define kUSDTexturePaintThroughViewParamCameraPath "cameraPath"
 #define kUSDTexturePaintThroughViewParamFitMode "fitMode"
+#define kUSDTexturePaintThroughViewParamTranslate "translate"
+#define kUSDTexturePaintThroughViewParamRotate "rotate"
+#define kUSDTexturePaintThroughViewParamScale "scale"
 
 NATRON_NAMESPACE_ENTER
 
@@ -144,6 +147,12 @@ public:
     void setCameraPath(const std::string& path);
     void setFitMode(PaintThrough::FitModeEnum fit);
 
+    /**
+     * @brief Places the Image input in Screen mode. A session's view is never placed: its strokes
+     * carry their own Transform. Only a preview sets this.
+     **/
+    void setPlacement(const PaintThrough::Placement& placement);
+
     // The session camera's aspect, width over height.
     double getAspect() const WARN_UNUSED_RETURN;
 
@@ -188,6 +197,9 @@ private:
     KnobChoiceWPtr _mode;
     KnobStringWPtr _cameraPath;
     KnobChoiceWPtr _fitMode;
+    KnobDoubleWPtr _translate;
+    KnobDoubleWPtr _rotate;
+    KnobDoubleWPtr _scale;
 };
 
 NATRON_NAMESPACE_EXIT

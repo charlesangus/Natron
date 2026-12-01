@@ -5377,3 +5377,153 @@ TEST_F(USDTexturePaintTest, ACancelledDirectPaintThroughReturnsQuicklyWithThePag
     EXPECT_TRUE(effect->paintDirectForTesting(session, 1., ViewIdx(0), std::function<bool()>(), &pagesWritten, &error)) << error;
     EXPECT_TRUE(pagesWritten);
 }
+
+namespace {
+void
+pickPaintTool(USDTexturePaint* effect,
+              const KnobButtonPtr& tool)
+{
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+
+    interact->setCurrentTool(tool);
+    interact->onRoleChangedInternal(interact->paintBrushToolGroup.lock());
+    interact->onToolChangedInternal(tool);
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, ActivePaintThroughInputFollowsToolAndSource)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    const KnobChoicePtr source = interact->sourceTypeChoice.lock();
+    ASSERT_TRUE(bool(source));
+
+    pickPaintTool(effect, interact->brushAction.lock());
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "Solid";
+    source->setValue(4);
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "a tool that paints no source";
+
+    pickPaintTool(effect, interact->revealAction.lock());
+    EXPECT_EQ(1, effect->getActivePaintThroughInput()) << "Reveal starts on background 2";
+    source->setValue(5);
+    EXPECT_EQ(4, effect->getActivePaintThroughInput());
+    source->setValue(10);
+    EXPECT_EQ(9, effect->getActivePaintThroughInput());
+    source->setValue(1);
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "background";
+    source->setValue(0);
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "foreground";
+
+    pickPaintTool(effect, interact->cloneAction.lock());
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput()) << "Clone starts on background";
+    source->setValue(3);
+    EXPECT_EQ(2, effect->getActivePaintThroughInput());
+
+    pickPaintTool(effect, interact->brushAction.lock());
+    EXPECT_EQ(-1, effect->getActivePaintThroughInput());
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughPlacementIsOneUndoStep)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    std::vector<UndoCommandPtr> commands;
+    effect->setUndoCommandSinkForTesting([&commands](const UndoCommandPtr& command) {
+        commands.push_back(command);
+    });
+
+    PaintThrough::Placement placement;
+    placement.translate[0] = 0.25;
+    placement.translate[1] = -0.5;
+    placement.rotateDegrees = 30.;
+    placement.scale[0] = 2.;
+    placement.scale[1] = 0.5;
+    effect->setPaintThroughPlacement(3, placement, 1.);
+    ASSERT_EQ(1u, commands.size());
+    PaintThrough::Placement now = effect->getPaintThroughPlacement(3, 1.);
+    EXPECT_EQ(0.25, now.translate[0]);
+    EXPECT_EQ(-0.5, now.translate[1]);
+    EXPECT_EQ(30., now.rotateDegrees);
+    EXPECT_EQ(2., now.scale[0]);
+    EXPECT_EQ(0.5, now.scale[1]);
+    EXPECT_EQ(0., effect->getPaintThroughPlacement(2, 1.).translate[0]) << "another input is untouched";
+
+    commands[0]->undo();
+    now = effect->getPaintThroughPlacement(3, 1.);
+    EXPECT_EQ(0., now.translate[0]);
+    EXPECT_EQ(0., now.translate[1]);
+    EXPECT_EQ(0., now.rotateDegrees);
+    EXPECT_EQ(1., now.scale[0]);
+    EXPECT_EQ(1., now.scale[1]);
+    effect->setUndoCommandSinkForTesting(std::function<void(const UndoCommandPtr&)>());
+}
+
+TEST_F(USDTexturePaintTest, PaintThroughPreviewMatchesTheView)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    ASSERT_TRUE(bool(checker));
+    connectNodes(checker, paint, 1, true);
+
+    NodePtr view = createPaintThroughView(getApp());
+    USDTexturePaintThroughView* viewEffect = getPaintThroughView(view);
+    ASSERT_TRUE(viewEffect);
+    ASSERT_TRUE(view->connectInputBase(checker, kUSDTexturePaintThroughViewInputImage));
+
+    SceneRaster::ExplicitCamera camera = viewCamera();
+    camera.aspect = 2.;
+    viewEffect->setCamera(camera);
+    viewEffect->setMode(PaintThrough::eModeScreen);
+
+    const unsigned int level = 3;
+    const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(camera.aspect).toPixelEnclosing(level, 1.);
+
+    for (int placed = 0; placed < 2; ++placed) {
+        SCOPED_TRACE(placed);
+        PaintThrough::Placement placement;
+        if (placed) {
+            placement.translate[0] = 0.1;
+            placement.rotateDegrees = 20.;
+            placement.scale[0] = 0.6;
+            placement.scale[1] = 0.6;
+            effect->setPaintThroughPlacement(1, placement, 1.);
+        }
+        viewEffect->setPlacement(placement);
+
+        const std::vector<float> expected = renderPixels(view, 1., level, viewPixels);
+        ASSERT_FALSE(expected.empty());
+        std::vector<float> preview;
+        ASSERT_TRUE(effect->renderPaintThroughPreview(1, camera, viewPixels.width(), viewPixels.height(), 1., AbortableRenderInfo::create(true, 0), &preview));
+        ASSERT_EQ(expected.size(), preview.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            ASSERT_NEAR(expected[i], preview[i], 1e-5) << "float " << i;
+        }
+    }
+
+    std::vector<float> small;
+    ASSERT_TRUE(effect->renderPaintThroughPreview(1, camera, 64, 32, 1., AbortableRenderInfo::create(true, 0), &small));
+    EXPECT_EQ((std::size_t)64 * 32 * 4, small.size());
+    EXPECT_FALSE(effect->renderPaintThroughPreview(2, camera, 64, 32, 1., AbortableRenderInfo::create(true, 0), &small)) << "no image on Bg3";
+}
+
+TEST_F(USDTexturePaintTest, AbortedPaintThroughPreviewReturnsAtOnce)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    ASSERT_TRUE(bool(checker));
+    connectNodes(checker, paint, 1, true);
+
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    abortInfo->setAborted();
+    std::vector<float> rgba;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(effect->renderPaintThroughPreview(1, viewCamera(), 1024, 1024, 1., abortInfo, &rgba));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
+}

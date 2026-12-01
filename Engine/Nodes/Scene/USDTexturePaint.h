@@ -775,6 +775,36 @@ public:
      **/
     std::vector<int> getPaintThroughInputsInUse() const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The Bg input, 1 to 9, that the selected Reveal or Clone tool's Source names; -1 for
+     * any other tool and for a Source that is not a Bg input (Solid, foreground, background).
+     **/
+    int getActivePaintThroughInput() const WARN_UNUSED_RETURN;
+
+    // The Screen placement of input inputNb at time; the default placement for an input out of range.
+    PaintThrough::Placement getPaintThroughPlacement(int inputNb, double time) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Sets the Screen placement of input inputNb at time, as one undo step. A knob that is
+     * animated gets a key at time. Main thread.
+     **/
+    void setPaintThroughPlacement(int inputNb, const PaintThrough::Placement& placement, double time);
+
+    /**
+     * @brief Renders input inputNb as Screen mode places it (or Camera mode projects it) through
+     * camera, over the paint space of camera's aspect, resampled to w by h pixels: 4 floats per
+     * pixel, row-major and bottom-up. Uses a view of its own, so no session is touched. The first
+     * call creates that view and so runs on the main thread. False when the input is not
+     * connected, w or h is not positive, the render failed or abortInfo aborted it.
+     **/
+    bool renderPaintThroughPreview(int inputNb,
+                                   const SceneRaster::ExplicitCamera& camera,
+                                   int w,
+                                   int h,
+                                   double time,
+                                   const AbortableRenderInfoPtr& abortInfo,
+                                   std::vector<float>* rgba) WARN_UNUSED_RETURN;
+
     U64 getTileCacheKeyForTesting(double time) const WARN_UNUSED_RETURN;
 
     // Starts the refresh of the camera menu of input inputNb's paint-through group. Main thread.
@@ -1085,6 +1115,8 @@ private:
     mutable std::mutex _viewsMutex;
     std::map<const RotoLayer*, SessionView> _views;
     std::map<std::pair<const RotoLayer*, int>, SessionView> _throughViews;
+    // The preview-only views of renderPaintThroughPreview(), by input.
+    std::map<int, NodePtr> _previewViews;
 
     struct TileBuild {
         U64 key = 0;

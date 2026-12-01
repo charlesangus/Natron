@@ -199,7 +199,24 @@ USDTexturePaintThroughView::initializeKnobs()
     fitMode->setDefaultValue((int)PaintThrough::eFitModeFill);
     _fitMode = fitMode;
 
-    for (const KnobIPtr& knob : std::vector<KnobIPtr> { cameraToWorld, viewHeight, aspect, orthographic, nearClip, farClip, primPattern, mode, cameraPath, fitMode }) {
+    KnobDoublePtr translate = createKnob<KnobDouble>(tr("Translate"), 2);
+    translate->setName(kUSDTexturePaintThroughViewParamTranslate);
+    translate->setDefaultValue(0., 0);
+    translate->setDefaultValue(0., 1);
+    _translate = translate;
+
+    KnobDoublePtr rotate = createKnob<KnobDouble>(tr("Rotate"));
+    rotate->setName(kUSDTexturePaintThroughViewParamRotate);
+    rotate->setDefaultValue(0.);
+    _rotate = rotate;
+
+    KnobDoublePtr scale = createKnob<KnobDouble>(tr("Scale"), 2);
+    scale->setName(kUSDTexturePaintThroughViewParamScale);
+    scale->setDefaultValue(1., 0);
+    scale->setDefaultValue(1., 1);
+    _scale = scale;
+
+    for (const KnobIPtr& knob : std::vector<KnobIPtr> { cameraToWorld, viewHeight, aspect, orthographic, nearClip, farClip, primPattern, mode, cameraPath, fitMode, translate, rotate, scale }) {
         knob->setAnimationEnabled(false);
         page->addKnob(knob);
     }
@@ -244,6 +261,16 @@ void
 USDTexturePaintThroughView::setFitMode(PaintThrough::FitModeEnum fit)
 {
     setIfDifferent(_fitMode.lock(), (int)fit);
+}
+
+void
+USDTexturePaintThroughView::setPlacement(const PaintThrough::Placement& placement)
+{
+    for (int d = 0; d < 2; ++d) {
+        setIfDifferent(_translate.lock(), placement.translate[d], d);
+        setIfDifferent(_scale.lock(), placement.scale[d], d);
+    }
+    setIfDifferent(_rotate.lock(), placement.rotateDegrees);
 }
 
 double
@@ -381,7 +408,16 @@ USDTexturePaintThroughView::renderView(double time,
 
     KnobChoicePtr modeKnob = _mode.lock();
     if (!modeKnob || (modeKnob->getValue() != (int)PaintThrough::eModeCamera)) {
-        const PaintThrough::Matrix3 m = PaintThrough::placementToPaintSpace(PaintThrough::Placement(), inputAspect, getAspect());
+        PaintThrough::Placement placement;
+        KnobDoublePtr translateKnob = _translate.lock();
+        KnobDoublePtr scaleKnob = _scale.lock();
+        KnobDoublePtr rotateKnob = _rotate.lock();
+        for (int d = 0; d < 2; ++d) {
+            placement.translate[d] = translateKnob ? translateKnob->getValue(d) : 0.;
+            placement.scale[d] = scaleKnob ? scaleKnob->getValue(d) : 1.;
+        }
+        placement.rotateDegrees = rotateKnob ? rotateKnob->getValue() : 0.;
+        const PaintThrough::Matrix3 m = PaintThrough::placementToPaintSpace(placement, inputAspect, getAspect());
         const double det = m[0] * m[4] - m[1] * m[3];
         if (!(std::abs(det) > 0.)) {
             return true;

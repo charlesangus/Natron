@@ -1237,6 +1237,225 @@ USDTexturePaint::getPaintThroughKnobs(int inputNb) const
     return ((index >= 0) && (index < kPaintThroughInputCount)) ? _paintThrough[index] : PaintThrough::Knobs();
 }
 
+namespace {
+void
+applyPlacement(const PaintThrough::Knobs& knobs,
+               const PaintThrough::Placement& placement,
+               double time)
+{
+    const KnobDoublePtr translate = knobs.translate.lock();
+    const KnobDoublePtr rotate = knobs.rotate.lock();
+    const KnobDoublePtr scale = knobs.scale.lock();
+    // A knob with keys takes the value as a key at time; setValue would move the key under the playhead.
+    const auto set = [time](const KnobDoublePtr& knob, double value, int dimension) {
+        if (!knob) {
+            return;
+        }
+        if (knob->isAnimated(dimension, ViewSpec::current())) {
+            knob->setValueAtTime(time, value, ViewSpec::all(), dimension);
+        } else {
+            knob->setValue(value, ViewSpec::all(), dimension);
+        }
+    };
+
+    for (int d = 0; d < 2; ++d) {
+        set(translate, placement.translate[d], d);
+        set(scale, placement.scale[d], d);
+    }
+    set(rotate, placement.rotateDegrees, 0);
+}
+
+class PaintThroughPlacementUndoCommand
+    : public UndoCommand {
+public:
+    PaintThroughPlacementUndoCommand(const PaintThrough::Knobs& knobs,
+                                     const PaintThrough::Placement& before,
+                                     const PaintThrough::Placement& after,
+                                     double time)
+        : UndoCommand(EffectInstance::tr("Place Paint-Through Input").toStdString())
+        , _knobs(knobs)
+        , _before(before)
+        , _after(after)
+        , _time(time)
+    {
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        applyPlacement(_knobs, _before, _time);
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        applyPlacement(_knobs, _after, _time);
+    }
+
+private:
+    PaintThrough::Knobs _knobs;
+    PaintThrough::Placement _before;
+    PaintThrough::Placement _after;
+    double _time;
+};
+} // anon namespace
+
+int
+USDTexturePaint::getActivePaintThroughInput() const
+{
+    if (!_paintInteract || ((_paintInteract->selectedTool != eRotoToolReveal) && (_paintInteract->selectedTool != eRotoToolClone))) {
+        return -1;
+    }
+    const KnobChoicePtr source = _paintInteract->sourceTypeChoice.lock();
+    // The Source menu is foreground, background, background2 ...: entry N reads input N - 1.
+    const int input = source ? source->getValue() - 1 : -1;
+
+    return ((input >= kFirstPaintThroughInput) && (input < kFirstPaintThroughInput + kPaintThroughInputCount)) ? input : -1;
+}
+
+PaintThrough::Placement
+USDTexturePaint::getPaintThroughPlacement(int inputNb,
+                                          double time) const
+{
+    return getPaintThroughKnobs(inputNb).getPlacement(time);
+}
+
+void
+USDTexturePaint::setPaintThroughPlacement(int inputNb,
+                                          const PaintThrough::Placement& placement,
+                                          double time)
+{
+    const PaintThrough::Knobs knobs = getPaintThroughKnobs(inputNb);
+
+    if (!knobs.translate.lock()) {
+        return;
+    }
+    const UndoCommandPtr command = std::make_shared<PaintThroughPlacementUndoCommand>(knobs, knobs.getPlacement(time), placement, time);
+
+    if (_undoSinkForTesting) {
+        command->redo();
+        _undoSinkForTesting(command);
+    } else {
+        pushUndoCommand(command);
+    }
+}
+
+bool
+USDTexturePaint::renderPaintThroughPreview(int inputNb,
+                                           const SceneRaster::ExplicitCamera& camera,
+                                           int w,
+                                           int h,
+                                           double time,
+                                           const AbortableRenderInfoPtr& abortInfo,
+                                           std::vector<float>* rgba)
+{
+    const NodePtr image = ((inputNb >= kFirstPaintThroughInput) && (inputNb < kFirstPaintThroughInput + kPaintThroughInputCount)) ? getNode()->getInput(inputNb) : NodePtr();
+    AppInstancePtr app = getApp();
+
+    if (!image || !app || (w <= 0) || (h <= 0) || (abortInfo && abortInfo->isAborted())) {
+        return false;
+    }
+    NodePtr viewNode;
+    {
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        std::map<int, NodePtr>::const_iterator found = _previewViews.find(inputNb);
+        if (found != _previewViews.end()) {
+            viewNode = found->second;
+        }
+    }
+    if (!viewNode) {
+        CreateNodeArgs args(PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW, NodeCollectionPtr());
+        args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+        args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+        args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
+                                      getNode()->getScriptName_mt_safe() + "_Bg" + std::to_string(inputNb + 1) + "Preview");
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        viewNode = app->createNode(args);
+        if (!viewNode) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        _previewViews[inputNb] = viewNode;
+    }
+    USDTexturePaintThroughView* view = dynamic_cast<USDTexturePaintThroughView*>(viewNode->getEffectInstance().get());
+    if (!view) {
+        return false;
+    }
+
+    const PaintThrough::Knobs through = getPaintThroughKnobs(inputNb);
+    view->beginChanges();
+    view->setCamera(camera);
+    view->setPrimPattern(_primPattern.getExpression());
+    view->setMode(through.getMode());
+    view->setCameraPath(through.camera.getPath());
+    view->setFitMode(through.getFitMode());
+    view->setPlacement(through.getPlacement(time));
+    view->endChanges();
+    const NodePtr scene = getNode()->getInput(0);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputScene) != scene) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputScene);
+        if (scene) {
+            viewNode->connectInputBase(scene, kUSDTexturePaintThroughViewInputScene);
+        }
+    }
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputImage) != image) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputImage);
+        viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
+    }
+
+    // The coarsest level that still has w by h pixels to resample from.
+    const RectD bounds = USDTexturePaintView::paintSpaceBounds(camera.aspect);
+    unsigned int level = 0;
+    while ((level < 8) && ((int)std::ceil(bounds.width() / (double)(1u << (level + 1))) >= w) && ((int)std::ceil(bounds.height() / (double)(1u << (level + 1))) >= h)) {
+        ++level;
+    }
+    const RectI pixels = bounds.toPixelEnclosing(level, 1.);
+    ImagePtr rendered;
+    RectI renderedRect;
+    const bool ok = renderNodeImageIfAny(viewNode, time, ViewIdx(0), level, pixels, ImageLayerDesc::getRGBAComponents(), &rendered, &renderedRect, abortInfo);
+    if (!ok || (abortInfo && abortInfo->isAborted())) {
+        return false;
+    }
+
+    const int sw = pixels.width();
+    const int sh = pixels.height();
+    std::vector<float> source((std::size_t)sw * (std::size_t)sh * 4, 0.f);
+    if (rendered) {
+        const RectI inside = pixels.intersect(rendered->getBounds());
+        const int nComps = (int)rendered->getComponentsCount();
+        Image::ReadAccess access(rendered.get());
+        for (int y = inside.y1; y < inside.y2; ++y) {
+            const float* row = reinterpret_cast<const float*>(access.pixelAt(inside.x1, y));
+            if (!row) {
+                continue;
+            }
+            float* out = source.data() + ((std::size_t)(y - pixels.y1) * (std::size_t)sw + (std::size_t)(inside.x1 - pixels.x1)) * 4;
+            for (int x = inside.x1; x < inside.x2; ++x, row += nComps, out += 4) {
+                for (int c = 0; c < std::min(nComps, 4); ++c) {
+                    out[c] = row[c];
+                }
+            }
+        }
+    }
+    if ((sw == w) && (sh == h)) {
+        rgba->swap(source);
+
+        return true;
+    }
+    rgba->assign((std::size_t)w * (std::size_t)h * 4, 0.f);
+    for (int y = 0; y < h; ++y) {
+        if (abortInfo && abortInfo->isAborted()) {
+            return false;
+        }
+        const float v = (float)(((double)y + 0.5) / (double)h);
+        float* out = rgba->data() + (std::size_t)y * (std::size_t)w * 4;
+        for (int x = 0; x < w; ++x, out += 4) {
+            PaintThrough::sampleBilinear(source.data(), sw, sh, (float)(((double)x + 0.5) / (double)w), v, out);
+        }
+    }
+
+    return true;
+}
+
 double
 USDTexturePaint::getPreviewOpacity() const
 {

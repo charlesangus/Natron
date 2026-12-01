@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <system_error>
@@ -213,41 +214,60 @@ readComponent(const GeoAttribute& attribute,
                                                        : double(attribute.get<float>(std::size_t(offset), component));
 }
 
-// Unit point normals by point offset: N on points, or normals computed from the polygons; zero
-// for a point with none.
-std::vector<Vec3>
-pointNormals(const GeoDetail& detail)
-{
-    std::vector<Vec3> out(detail.elementOffsetSize(eGeoAttribClassPoint), Vec3 { 0., 0., 0. });
-    const GeoAttribute* n = detail.findAttribute(eGeoAttribClassPoint, kNormalName);
-    std::optional<GeoDetailBuilder> computed;
-    if (!isUsableNormal(n)) {
-        computed.emplace(detail);
-        GeoNormalsParams params;
-        params.target = eGeoNormalsTargetPoints;
-        std::string ignored;
-        if (!GeoNormals::computeNormals(*computed, params, &ignored)) {
-            return out;
-        }
-        n = computed->detail().findAttribute(eGeoAttribClassPoint, kNormalName);
-        if (!isUsableNormal(n)) {
-            return out;
-        }
-    }
-    const GeoIndexMap& points = detail.pointMap();
-    for (GeoIndex i = 0; i < detail.pointCount(); ++i) {
-        const GeoOffset o = points.offsetFromIndex(i);
-        if ((o < 0) || (std::size_t(o) >= out.size())) {
-            continue;
-        }
-        Vec3 v { readComponent(*n, o, 0), readComponent(*n, o, 1), readComponent(*n, o, 2) };
-        if (normalize(&v)) {
-            out[std::size_t(o)] = v;
+// Unit point normals, worked out per point asked for: N on points, or what GeoNormals computes
+// for points from the polygons; zero for a point with none.
+class PointNormals {
+public:
+    explicit PointNormals(const GeoDetail& detail)
+        : _detail(detail)
+        , _n(detail.findAttribute(eGeoAttribClassPoint, kNormalName))
+    {
+        if (!isUsableNormal(_n)) {
+            _n = nullptr;
+            _reverse = detail.reverseTopology();
         }
     }
 
-    return out;
-}
+    Vec3 at(GeoOffset point) const
+    {
+        Vec3 v { 0., 0., 0. };
+        if ((point < 0) || (std::size_t(point) >= _detail.elementOffsetSize(eGeoAttribClassPoint))) {
+            return v;
+        }
+        if (_n) {
+            v = Vec3 { readComponent(*_n, point, 0), readComponent(*_n, point, 1), readComponent(*_n, point, 2) };
+        } else {
+            // Summed in GeoNormals' order, polygons by number, so the result matches it exactly.
+            std::vector<std::pair<GeoIndex, GeoOffset>> vertices;
+            for (GeoOffset vertex : _reverse->pointVertices(point)) {
+                vertices.emplace_back(_detail.primitiveMap().indexFromOffset(_detail.vertexPrimitive(vertex)), vertex);
+            }
+            std::sort(vertices.begin(), vertices.end());
+            Vec3 sum { 0., 0., 0. };
+            for (const auto& [index, vertex] : vertices) {
+                const Vec3 area = GeoNormals::polygonAreaNormal(_detail, _detail.vertexPrimitive(vertex));
+                for (std::size_t k = 0; k < 3; ++k) {
+                    sum[k] += area[k];
+                }
+            }
+            const double length = std::sqrt(dot(sum, sum));
+            if (!(length > 0.)) {
+                return v;
+            }
+            // GeoNormals stores N in single precision.
+            for (std::size_t k = 0; k < 3; ++k) {
+                v[k] = double(float(sum[k] / length));
+            }
+        }
+
+        return normalize(&v) ? v : Vec3 { 0., 0., 0. };
+    }
+
+private:
+    const GeoDetail& _detail;
+    const GeoAttribute* _n;
+    std::shared_ptr<const GeoReverseTopology> _reverse;
+};
 
 GeoOffset
 packedPivot(const GeoDetail& detail,
@@ -271,7 +291,7 @@ struct Component {
 std::vector<Component>
 pickedComponents(const GeoDetail& detail,
                  const GeoComponentSelection& selection,
-                 const std::vector<Vec3>* normals)
+                 const PointNormals* normals)
 {
     std::vector<Component> out;
     const GeoIndexMap& pointMap = detail.pointMap();
@@ -279,7 +299,7 @@ pickedComponents(const GeoDetail& detail,
         return ((index >= 0) && (index < detail.pointCount())) ? pointMap.offsetFromIndex(index) : GeoOffset(-1);
     };
     auto normalOf = [&](GeoOffset o) {
-        return (normals && (std::size_t(o) < normals->size())) ? (*normals)[std::size_t(o)] : Vec3 { 0., 0., 0. };
+        return normals ? normals->at(o) : Vec3 { 0., 0., 0. };
     };
     switch (selection.type) {
     case eGeoComponentObjects:
@@ -824,9 +844,9 @@ GeoEdit::translate(GeoEditData* data,
 {
     data->pointCount = detail.pointCount();
     data->primitiveCount = detail.primitiveCount();
-    for (std::size_t i = 0; i < targets.points.size(); ++i) {
-        std::array<double, 3>& offset = data->pointOffsets.try_emplace(targets.points[i], std::array<double, 3> { 0., 0., 0. }).first->second;
-        addScaled(&offset, delta, targets.weight(i));
+    for (GeoIndex point : targets.points) {
+        std::array<double, 3>& offset = data->pointOffsets.try_emplace(point, std::array<double, 3> { 0., 0., 0. }).first->second;
+        addScaled(&offset, delta, 1.);
     }
     const GeoMatrix4 t = translation(delta);
     for (GeoIndex primitive : targets.packedPrimitives) {
@@ -883,8 +903,11 @@ GeoEdit::islands(const GeoDetail& detail,
     const bool local = (options.space != eGeoEditSpaceGlobal);
     const bool byConnectivity = (options.space == eGeoEditSpaceLocalFrameByConnectivity);
     const bool needsNormals = local && (options.frameMethod != eGeoEditFrameMethodOrientedBoundingBox);
-    const std::vector<Vec3> normals = needsNormals ? pointNormals(detail) : std::vector<Vec3>();
-    const std::vector<Component> components = pickedComponents(detail, selection, needsNormals ? &normals : nullptr);
+    std::optional<PointNormals> normals;
+    if (needsNormals) {
+        normals.emplace(detail);
+    }
+    const std::vector<Component> components = pickedComponents(detail, selection, normals ? &*normals : nullptr);
 
     GeoConnectivity connectivity;
     if (byConnectivity) {
@@ -958,7 +981,9 @@ GeoEdit::islands(const GeoDetail& detail,
         }
     }
     // A point within reach of several islands follows the one holding its nearest selected point.
-    std::map<GeoIndex, std::pair<double, std::size_t>> reached;
+    const double unreached = std::numeric_limits<double>::infinity();
+    std::vector<double> reachDistance(selected.size(), unreached);
+    std::vector<std::size_t> reachIsland(selected.size(), 0);
     const std::shared_ptr<const GeoPointTree> tree = detail.pointTree();
     std::vector<GeoIndex> found;
     for (std::size_t i = 0; i < out.size(); ++i) {
@@ -972,9 +997,9 @@ GeoEdit::islands(const GeoDetail& detail,
                 }
                 const Vec3 d = sub(detail.pointPosition(o), p);
                 const double distance = std::sqrt(dot(d, d));
-                auto it = reached.find(near);
-                if ((it == reached.end()) || (distance < it->second.first)) {
-                    reached[near] = std::make_pair(distance, i);
+                if (distance < reachDistance[std::size_t(o)]) {
+                    reachDistance[std::size_t(o)] = distance;
+                    reachIsland[std::size_t(o)] = i;
                 }
             }
         }
@@ -982,11 +1007,18 @@ GeoEdit::islands(const GeoDetail& detail,
     for (GeoEditIsland& island : out) {
         island.targets.pointWeights.assign(island.targets.points.size(), 1.);
     }
-    for (const auto& [point, reach] : reached) {
-        GeoEditTargets& targets = out[reach.second].targets;
-        targets.points.push_back(point);
-        targets.pointWeights.push_back(falloffWeight(options.falloff, reach.first / options.softRadius));
-    }
+    pointMap.forEachLive([&](GeoIndex point, GeoOffset o) {
+        if (reachDistance[std::size_t(o)] == unreached) {
+            return;
+        }
+        const double weight = falloffWeight(options.falloff, reachDistance[std::size_t(o)] / options.softRadius);
+        // The tree's reach includes the radius itself, where the weight is 0.
+        if (weight > 0.) {
+            GeoEditTargets& targets = out[reachIsland[std::size_t(o)]].targets;
+            targets.points.push_back(point);
+            targets.pointWeights.push_back(weight);
+        }
+    });
 
     return out;
 } // GeoEdit::islands
@@ -1017,21 +1049,32 @@ GeoEdit::transformIslands(GeoEditData* data,
     }
 }
 
+std::vector<std::array<double, 3>>
+GeoEdit::peakNormals(const GeoDetail& detail,
+                     const GeoEditTargets& targets)
+{
+    const PointNormals normals(detail);
+    std::vector<std::array<double, 3>> out;
+    out.reserve(targets.points.size());
+    for (GeoIndex point : targets.points) {
+        const bool known = (point >= 0) && (point < detail.pointCount());
+        out.push_back(known ? normals.at(detail.pointMap().offsetFromIndex(point)) : Vec3 { 0., 0., 0. });
+    }
+
+    return out;
+}
+
 void
 GeoEdit::peak(GeoEditData* data,
               const GeoDetail& detail,
               const GeoEditTargets& targets,
+              const std::vector<std::array<double, 3>>& normals,
               double amount)
 {
     data->pointCount = detail.pointCount();
     data->primitiveCount = detail.primitiveCount();
-    const std::vector<Vec3> normals = pointNormals(detail);
-    for (std::size_t i = 0; i < targets.points.size(); ++i) {
-        const GeoOffset o = detail.pointMap().offsetFromIndex(targets.points[i]);
-        if ((o < 0) || (std::size_t(o) >= normals.size())) {
-            continue;
-        }
-        const Vec3& n = normals[std::size_t(o)];
+    for (std::size_t i = 0; (i < targets.points.size()) && (i < normals.size()); ++i) {
+        const Vec3& n = normals[i];
         if (dot(n, n) == 0.) {
             continue;
         }

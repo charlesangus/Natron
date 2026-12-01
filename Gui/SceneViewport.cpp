@@ -9107,9 +9107,10 @@ struct SceneViewport::Implementation {
     std::string componentBaseText;
     GeoEditData componentBase;
     GeoDetailConstPtr componentDetail;
-    GeoEditTargets componentTargets;
     // The pieces the drag moves, each in its own frame, and the frame the handles had.
     std::vector<GeoEditIsland> componentIslands;
+    // For a Peak drag, each island's GeoEdit::peakNormals(), as they would cost each write.
+    std::vector<std::vector<std::array<double, 3>>> componentPeakNormals;
     SceneGizmo::Frame componentHandleFrame;
     QTimer* componentWriteTimer = nullptr;
     // The pieces last found for the picked components, worked out again only when what they
@@ -9120,7 +9121,7 @@ struct SceneViewport::Implementation {
     GeoEditOptions islandsOptions;
     std::vector<GeoEditIsland> islandsCache;
     // The GeoEdit whose drag options repaint the view as they change.
-    const Node* optionsNode = nullptr;
+    NodeWPtr optionsNode;
     std::vector<QMetaObject::Connection> optionConnections;
     // The last edits text read, decoded, as each paint looks at it.
     std::string componentCacheText;
@@ -9267,14 +9268,14 @@ struct SceneViewport::Implementation {
     void watchOptions(const NodePtr& node,
                       SceneViewport* view)
     {
-        if (node.get() == optionsNode) {
+        if (node && (optionsNode.lock() == node)) {
             return;
         }
         for (const QMetaObject::Connection& connection : optionConnections) {
             QObject::disconnect(connection);
         }
         optionConnections.clear();
-        optionsNode = node.get();
+        optionsNode = node;
         const GeoEdit* effect = node ? dynamic_cast<const GeoEdit*>(node->getEffectInstance().get()) : nullptr;
         if (!effect) {
             return;
@@ -14701,7 +14702,8 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     NodePtr node;
     if (_imp->renderer.hasComponentHandles()) {
         KnobStringPtr knob;
-        if (!_imp->findComponentEdit(&node, &knob, &_imp->componentBase, &_imp->componentDetail, &_imp->componentTargets)) {
+        GeoEditTargets targets;
+        if (!_imp->findComponentEdit(&node, &knob, &_imp->componentBase, &_imp->componentDetail, &targets)) {
             return false;
         }
         const GeoEdit* effect = dynamic_cast<const GeoEdit*>(node->getEffectInstance().get());
@@ -14714,6 +14716,12 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
         }
         _imp->componentHandleFrame = Implementation::toGizmoFrame(_imp->componentIslands.front().frame);
         _imp->componentBaseText = knob->getValue();
+        _imp->componentPeakNormals.clear();
+        if (handle == kComponentPeakHandle) {
+            for (const GeoEditIsland& island : _imp->componentIslands) {
+                _imp->componentPeakNormals.push_back(GeoEdit::peakNormals(*_imp->componentDetail, island.targets));
+            }
+        }
     } else {
         bool selectionBusy = false;
         const bool selection = _imp->renderer.hasSelectionHandles(&selectionBusy);
@@ -14731,6 +14739,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     if (!_imp->renderer.beginTransformDrag(handle, pixel[0], pixel[1], w, h, busy)) {
         _imp->componentDetail.reset();
         _imp->componentIslands.clear();
+        _imp->componentPeakNormals.clear();
 
         return false;
     }
@@ -14871,8 +14880,8 @@ SceneViewport::endHandleDrag()
         setTransformPivot(SceneTransform::ePivotEdited);
     }
     _imp->componentDetail.reset();
-    _imp->componentTargets = GeoEditTargets();
     _imp->componentIslands.clear();
+    _imp->componentPeakNormals.clear();
     if (written && !components && (_imp->syncedSerial <= serial)) {
         // The preview stays until the scene with the written drag is shown.
         _imp->renderer.clearTransformPreviewAfter(serial);
@@ -14959,8 +14968,8 @@ SceneViewport::writeComponentDrag(const SceneTransform::Change& change,
     if ((change.value != 0.) || (change.second != 0.)) {
         GeoEditData data = _imp->componentBase;
         if (_imp->handle == kComponentPeakHandle) {
-            for (const GeoEditIsland& island : _imp->componentIslands) {
-                GeoEdit::peak(&data, *_imp->componentDetail, island.targets, change.value);
+            for (std::size_t i = 0; (i < _imp->componentIslands.size()) && (i < _imp->componentPeakNormals.size()); ++i) {
+                GeoEdit::peak(&data, *_imp->componentDetail, _imp->componentIslands[i].targets, _imp->componentPeakNormals[i], change.value);
             }
         } else {
             const GfMatrix4d delta = SceneTransformWidget::computeDelta(_imp->componentHandleFrame, _imp->handle, change.value, change.second);

@@ -218,8 +218,8 @@ public:
                        std::array<double, 3>* centre);
 
     /**
-     * @brief Adds a translation by @p delta of the targets, scaled by each point's weight, to
-     * @p data, recording @p detail's counts. @p detail must be geometry the edits apply to (see
+     * @brief Adds a translation by @p delta of the targets, whatever their weights, to @p data,
+     * recording @p detail's counts. @p detail must be geometry the edits apply to (see
      * GeoEditData::matches()), as shown with the edits already in @p data.
      **/
     static void translate(GeoEditData* data,
@@ -242,7 +242,8 @@ public:
      * island, Local Frame by Connectivity one per connected piece the selection touches. The
      * island holding @p lead's first element comes first, so a handle drawn at its frame follows
      * the latest pick. A soft radius adds the points around each island, weighted by their
-     * distance to its nearest selected point. Empty for a selection that drags nothing.
+     * distance to its nearest selected point, leaving out those the falloff gives no weight.
+     * Empty for a selection that drags nothing.
      **/
     static std::vector<GeoEditIsland> islands(const GeoDetail& detail,
                                               const GeoComponentSelection& selection,
@@ -260,13 +261,22 @@ public:
                                  const GeoMatrix4& worldDelta);
 
     /**
-     * @brief Adds a move of each target point by its weight times @p amount along its unit
-     * normal: N on points when the detail has it, otherwise normals computed from the polygons.
-     * Points without a normal and packed primitives stay.
+     * @brief The unit normal of each of the targets' points, in their order: N on points when
+     * the detail has it, otherwise normals computed from the polygons; zero for a point without
+     * one. Worked out for those points only, so a drag can keep them for its whole length.
+     **/
+    static std::vector<std::array<double, 3>> peakNormals(const GeoDetail& detail,
+                                                          const GeoEditTargets& targets);
+
+    /**
+     * @brief Adds a move of each target point by its weight times @p amount along its normal in
+     * @p normals, peakNormals()'s result for @p targets. Points with a zero normal and packed
+     * primitives stay.
      **/
     static void peak(GeoEditData* data,
                      const GeoDetail& detail,
                      const GeoEditTargets& targets,
+                     const std::vector<std::array<double, 3>>& normals,
                      double amount);
 
     // The weight of a point at @p t, its distance over the soft radius, in [0, 1].

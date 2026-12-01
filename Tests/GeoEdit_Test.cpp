@@ -409,12 +409,6 @@ TEST(GeoEditTest, WeightsScaleTheOffsets)
     EXPECT_EQ((std::array<double, 3> { 1., 0., 0. }), scaled.pointOffsets[0]);
     EXPECT_EQ((std::array<double, 3> { 1., 0., 0. }), scaled.pointOffsets[1]);
     EXPECT_EQ((std::array<double, 3> { 0., 0., 0. }), scaled.pointOffsets[2]);
-
-    GeoEditData moved;
-    GeoEdit::translate(&moved, input, targets, { 0., 2., 0. });
-    EXPECT_EQ((std::array<double, 3> { 0., 2., 0. }), moved.pointOffsets[0]);
-    EXPECT_EQ((std::array<double, 3> { 0., 1., 0. }), moved.pointOffsets[1]);
-    EXPECT_EQ((std::array<double, 3> { 0., 0., 0. }), moved.pointOffsets[2]);
 }
 
 TEST(GeoEditTest, ByConnectivityScalesEachPieceAboutItsOwnCentre)
@@ -552,7 +546,7 @@ TEST(GeoEditTest, PeakMovesPointsAlongN)
     GeoEditTargets targets;
     targets.points = { point };
     GeoEditData data;
-    GeoEdit::peak(&data, input, targets, 0.25);
+    GeoEdit::peak(&data, input, targets, GeoEdit::peakNormals(input, targets), 0.25);
     ASSERT_EQ(1u, data.pointOffsets.size());
     const GeoOffset o = input.pointMap().offsetFromIndex(point);
     std::array<double, 3> expected { n->get<float>(std::size_t(o), 0), n->get<float>(std::size_t(o), 1), n->get<float>(std::size_t(o), 2) };
@@ -565,9 +559,38 @@ TEST(GeoEditTest, PeakMovesPointsAlongN)
     // Without N, normals come from the polygons: a grid faces +Y.
     const GeoDetail grid = shape(eGeoShapeGrid);
     GeoEditData flat;
-    GeoEdit::peak(&flat, grid, targets, 0.5);
+    GeoEdit::peak(&flat, grid, targets, GeoEdit::peakNormals(grid, targets), 0.5);
     ASSERT_EQ(1u, flat.pointOffsets.size());
     EXPECT_NEAR(0., flat.pointOffsets[point][0], 1e-6);
     EXPECT_NEAR(0.5, flat.pointOffsets[point][1], 1e-6);
     EXPECT_NEAR(0., flat.pointOffsets[point][2], 1e-6);
+}
+
+TEST(GeoEditTest, PeakNormalsWithoutNMatchComputedN)
+{
+    const GeoDetail bare = shape(eGeoShapeSphere);
+    GeoDetailBuilder builder(bare);
+    GeoNormalsParams normals;
+    normals.target = eGeoNormalsTargetPoints;
+    std::string error;
+    ASSERT_TRUE(GeoNormals::computeNormals(builder, normals, &error)) << error;
+    const GeoDetail withN = builder.finish();
+
+    GeoEditTargets targets;
+    for (GeoIndex i = 0; i < bare.pointCount(); ++i) {
+        targets.points.push_back(i);
+    }
+    EXPECT_EQ(GeoEdit::peakNormals(withN, targets), GeoEdit::peakNormals(bare, targets));
+}
+
+TEST(GeoEditTest, SoftRadiusLeavesOutPointsAtTheRadius)
+{
+    const GeoDetail input = pointCloud({ { 0., 0., 0. }, { 1., 0., 0. }, { 0.5, 0., 0. } });
+    GeoEditOptions options;
+    options.softRadius = 1.;
+    options.falloff = eGeoEditFalloffLinear;
+    const std::vector<GeoEditIsland> islands = GeoEdit::islands(input, pointSelection({ 0 }), options);
+    ASSERT_EQ(1u, islands.size());
+    EXPECT_EQ((std::vector<GeoIndex> { 0, 2 }), islands[0].targets.points);
+    EXPECT_EQ((std::vector<double> { 1., 0.5 }), islands[0].targets.pointWeights);
 }

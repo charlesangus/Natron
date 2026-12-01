@@ -192,10 +192,14 @@ try:
         v = view()
         return QPoint(3, 3), QPoint(v.width() - 4, v.height() - 4)
 
-    def marquee_all():
+    def marquee_all(want=None):
+        """A marquee over the whole view; with want, waits for exactly that many picked points,
+        as a selection left from an earlier pick would satisfy a looser wait."""
         start, end = whole_view()
         drag(start, end)
-        return ("until", lambda: count() >= 1, PICK_TIMEOUT_S)
+        if want is None:
+            return ("until", lambda: count() >= 1, PICK_TIMEOUT_S)
+        return ("until", lambda: count() == want, PICK_TIMEOUT_S)
 
     def square_centre():
         """The cube's square in the front view: its centre, and its right and top extents."""
@@ -365,7 +369,7 @@ try:
         key(Qt.Key_A)
         yield settle()
         space.setValue(SPACE_BY_CONNECTIVITY)
-        ok = yield marquee_all()
+        ok = yield marquee_all(2 * CUBE_POINTS)
         require(ok, "a marquee picks the two cubes' points (%d)" % count())
         ok = yield tool_key(Qt.Key_E, "scale")
         require(ok, "E picks the Scale tool")

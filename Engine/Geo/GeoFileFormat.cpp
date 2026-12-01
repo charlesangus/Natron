@@ -515,18 +515,34 @@ writeAttribute(Sink& sink,
     }
 }
 
+// A grid flagged to save as half is written at full precision instead, its flag kept beside the
+// blob: OpenVDB would quantise the values, and the loaded grid would no longer match the hash.
 std::string
 encodeGrid(const GeoVDBGridBaseConstPtr& grid)
 {
-    std::ostringstream out(std::ios_base::out | std::ios_base::binary);
-    openvdb::io::Stream stream(out);
-    // The writer's file_* statistics would otherwise come back as grid metadata on read.
-    stream.setGridStatsMetadataEnabled(false);
-    openvdb::GridCPtrVec grids;
-    grids.push_back(grid);
-    stream.write(grids);
+    try {
+        geoInitializeOpenVDB();
+        GeoVDBGridBaseConstPtr written = grid;
+        if (grid->saveFloatAsHalf()) {
+            openvdb::MetaMap meta(*grid);
+            meta.removeMeta(openvdb::GridBase::META_SAVE_HALF_FLOAT);
+            meta.insertMeta(openvdb::GridBase::META_SAVE_HALF_FLOAT, openvdb::BoolMetadata(false));
+            written = grid->copyGridReplacingMetadata(meta);
+        }
+        std::ostringstream out(std::ios_base::out | std::ios_base::binary);
+        openvdb::io::Stream stream(out);
+        // The writer's file_* statistics would otherwise come back as grid metadata on read.
+        stream.setGridStatsMetadataEnabled(false);
+        openvdb::GridCPtrVec grids;
+        grids.push_back(written);
+        stream.write(grids);
 
-    return out.str();
+        return out.str();
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::exception& e) {
+        throw GeoFileError("Cannot write the VDB grid '" + grid->getName() + "' to a geometry file: " + e.what());
+    }
 }
 
 void
@@ -566,6 +582,7 @@ writeDetail(Sink& sink,
     sink.u64(grids.size());
     for (const GeoVDBGridConstPtr& grid : grids) {
         const std::string blob = encodeGrid(grid->grid());
+        sink.u8(grid->grid()->saveFloatAsHalf() ? 1 : 0);
         sink.u64(blob.size());
         sink.write(blob.data(), blob.size());
     }
@@ -635,7 +652,13 @@ sameContent(const GeoDetail& a,
         return false;
     }
     for (std::size_t i = 0; i < ga.size(); ++i) {
-        if (ga[i] != gb[i] && ga[i]->contentHash() != gb[i]->contentHash()) {
+        if (ga[i] == gb[i]) {
+            continue;
+        }
+        // The content hash leaves out the name and the other metadata.
+        const openvdb::MetaMap& ma = *ga[i]->grid();
+        const openvdb::MetaMap& mb = *gb[i]->grid();
+        if (ga[i]->contentHash() != gb[i]->contentHash() || !(ma == mb)) {
             return false;
         }
     }
@@ -921,6 +944,11 @@ struct ParsedGroup {
     ParsedColumn bits;
 };
 
+struct ParsedGrid {
+    std::span<const unsigned char> blob;
+    bool saveFloatAsHalf = false;
+};
+
 struct ParsedDetail {
     bool precision64 = false;
     GeoIndex points = 0;
@@ -931,7 +959,7 @@ struct ParsedDetail {
     ParsedColumn vertexCounts;
     ParsedColumn vertexPoints;
     std::array<std::vector<ParsedAttribute>, kGeoAttribClassCount> attributes;
-    std::vector<std::span<const unsigned char>> grids;
+    std::vector<ParsedGrid> grids;
     std::string gridSection;
     std::array<std::vector<ParsedGroup>, 3> groups;
     std::vector<ParsedGroup> edgeGroups;
@@ -1045,13 +1073,20 @@ parseDetail(Cursor& c,
 
     d.gridSection = record + " shared grids";
     c.setSection(d.gridSection);
-    const std::uint64_t gridCount = c.count(sizeof(std::uint64_t));
+    const std::uint64_t gridCount = c.count(1 + sizeof(std::uint64_t));
     for (std::uint64_t i = 0; i < gridCount; ++i) {
+        ParsedGrid g;
+        const std::uint8_t half = c.u8();
+        if (half > 1) {
+            c.fail("bad half-float flag " + std::to_string(half));
+        }
+        g.saveFloatAsHalf = half == 1;
         const std::uint64_t size = c.u64();
         if (size > c.remaining()) {
             c.fail("the file is truncated");
         }
-        d.grids.emplace_back(c.bytes(std::size_t(size)), std::size_t(size));
+        g.blob = std::span<const unsigned char>(c.bytes(std::size_t(size)), std::size_t(size));
+        d.grids.push_back(g);
     }
 
     for (int cls = 0; cls < 3; ++cls) {
@@ -1315,18 +1350,21 @@ protected:
 };
 
 GeoVDBGridConstPtr
-decodeGrid(std::span<const unsigned char> blob,
+decodeGrid(const ParsedGrid& parsed,
            const Cursor& errors,
            const std::string& section)
 {
     try {
         geoInitializeOpenVDB();
-        MemoryBuf buf(blob);
+        MemoryBuf buf(parsed.blob);
         std::istream in(&buf);
         openvdb::io::Stream stream(in, false);
         const openvdb::GridPtrVecPtr grids = stream.getGrids();
         if (!grids || grids->size() != 1 || !(*grids)[0]) {
             throw GeoFileError(errors.error(section, "a grid blob does not hold exactly one grid"));
+        }
+        if (parsed.saveFloatAsHalf) {
+            (*grids)[0]->setSaveFloatAsHalf(true);
         }
 
         return std::make_shared<const GeoVDBGrid>(GeoVDBGridBaseConstPtr((*grids)[0]));
@@ -1335,6 +1373,36 @@ decodeGrid(std::span<const unsigned char> blob,
     } catch (const std::exception& e) {
         throw GeoFileError(errors.error(section, std::string("a grid fails to decode: ") + e.what()));
     }
+}
+
+// finish() and geoVDB() trust every VDB primitive to name a grid of the table.
+void
+checkGridRefs(const GeoDetail& d,
+              std::size_t gridCount,
+              const Cursor& errors,
+              const std::string& section)
+{
+    const GeoAttribute* refs = d.findAttribute(eGeoAttribClassPrimitive, kGeoVDBGridAttr);
+    const bool typed = refs && refs->storage() == eGeoStorageInt32 && refs->tupleSize() == 1 && !refs->isArray();
+    if (refs && !typed && gridCount > 0) {
+        throw GeoFileError(errors.error(section, std::string("the ") + kGeoVDBGridAttr + " attribute is not a single int32"));
+    }
+    d.primitiveMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        if (d.primitiveType(offset) != eGeoPrimitiveVDB) {
+            return;
+        }
+        const std::string prim = "VDB primitive " + std::to_string(offset);
+        if (!refs) {
+            throw GeoFileError(errors.error(section, prim + " has no " + kGeoVDBGridAttr + " attribute"));
+        }
+        if (!typed) {
+            throw GeoFileError(errors.error(section, std::string("the ") + kGeoVDBGridAttr + " attribute is not a single int32"));
+        }
+        const std::int32_t ref = refs->get<std::int32_t>(std::size_t(offset));
+        if (ref < 1 || std::size_t(ref) > gridCount) {
+            throw GeoFileError(errors.error(section, prim + " refers to grid " + std::to_string(ref) + " of " + std::to_string(gridCount)));
+        }
+    });
 }
 
 GeoDetail
@@ -1418,6 +1486,9 @@ buildDetail(const ParsedDetail& pd,
                 }
             }
         }
+
+        section = pd.gridSection;
+        checkGridRefs(b.detail(), pd.grids.size(), errors, section);
 
         for (int cls = 0; cls < 3; ++cls) {
             for (const ParsedGroup& pg : pd.groups[std::size_t(cls)]) {

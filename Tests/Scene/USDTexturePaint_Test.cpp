@@ -5366,7 +5366,7 @@ TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
     const std::vector<float> missing = tileTexels(renderTile(paint));
     ASSERT_FALSE(missing.empty());
     const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
-    EXPECT_LT(missing[centre + 1], 0.05f) << "an unresolved camera reveals nothing of the plate";
+    EXPECT_NEAR(0.18f, missing[centre + 1], 0.01f) << "an unresolved camera reveals nothing of the plate, so the base shows";
     ASSERT_TRUE(paint->hasPersistentMessage());
     QString message;
     int type = -1;
@@ -5377,7 +5377,7 @@ TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
     cameraPath->setValue(std::string("/World/Projector"));
     const std::vector<float> resolved = tileTexels(renderTile(paint));
     ASSERT_FALSE(resolved.empty());
-    EXPECT_GT(resolved[centre + 1], 0.05f);
+    EXPECT_GT(std::fabs(resolved[centre + 1] - missing[centre + 1]), 0.05f) << "a resolved camera reveals the plate";
     message.clear();
     if (paint->hasPersistentMessage()) {
         paint->getPersistentMessage(&message, &type, false);
@@ -5413,7 +5413,7 @@ TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
     const std::vector<float> missing = tileTexels(renderTile(paint));
     ASSERT_FALSE(missing.empty());
     const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
-    EXPECT_LT(missing[centre + 1], 0.05f) << "an unresolved camera reveals nothing of the plate";
+    EXPECT_NEAR(0.18f, missing[centre + 1], 0.01f) << "an unresolved camera reveals nothing of the plate, so the base shows";
     ASSERT_TRUE(paint->hasPersistentMessage());
     QString message;
     int type = -1;
@@ -5424,7 +5424,7 @@ TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
     cameraPath->setValue(std::string("/World/Projector"));
     const std::vector<float> resolved = tileTexels(renderTile(paint));
     ASSERT_FALSE(resolved.empty());
-    EXPECT_GT(resolved[centre + 1], 0.05f);
+    EXPECT_GT(std::fabs(resolved[centre + 1] - missing[centre + 1]), 0.05f) << "a resolved camera reveals the plate";
     message.clear();
     if (paint->hasPersistentMessage()) {
         paint->getPersistentMessage(&message, &type, false);

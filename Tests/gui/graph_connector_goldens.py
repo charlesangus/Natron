@@ -42,7 +42,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Q_ARG, Q_RETURN_ARG, QRectF, Qt
     from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
     from guitest import check, report
@@ -144,18 +144,24 @@ try:
             save_png(image, gt.OUT, golden_name + "-actual")
         check(same, message)
 
-    def trigger_edit(prefix):
+    def edit_menu_action(prefix):
         for w in QApplication.topLevelWidgets():
-            if w.metaObject().className() == "Gui" and w.menuBar() is not None:
+            if isinstance(w, QMainWindow) and gt.class_name(w) == "Gui" and w.menuBar() is not None:
                 for act in w.menuBar().actions():
-                    if act.menu() is not None and act.text().lower().startswith("edit"):
-                        for a in act.menu().actions():
-                            if a.text().lower().startswith(prefix):
-                                check(a.isEnabled(), "the Edit menu %s action is enabled" % prefix)
-                                a.trigger()
-                                QApplication.processEvents()
-                                return
-        check(False, "an Edit menu %s action exists" % prefix)
+                    menu = gt.menu_of(act)
+                    if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                        for a in menu.actions():
+                            if a.text().replace("&", "").lower().startswith(prefix):
+                                return a
+        return None
+
+    def trigger_edit(prefix):
+        a = edit_menu_action(prefix)
+        if not check(a is not None, "an Edit menu %s action exists" % prefix):
+            return
+        check(a.isEnabled(), "the Edit menu %s action is enabled" % prefix)
+        a.trigger()
+        QApplication.processEvents()
 
     def key_event(kind, key, mods):
         return QKeyEvent(kind, key, mods)
@@ -171,9 +177,11 @@ try:
     # its processing has quit, so its GUI can outlive the call; the names tell when it has gone.
     def clear_all(nodes):
         app.clearSelection()
-        names = [n.getScriptName() for n in nodes]
-        for n in nodes:
-            n.destroy(False)
+        names = [n.getScriptName() for n in nodes if n is not None]
+        for name in names:
+            live = app.getNode(name)
+            if live is not None:
+                live.destroy(False)
         QApplication.processEvents()
         return names
 

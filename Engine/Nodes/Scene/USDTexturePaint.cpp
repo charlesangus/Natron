@@ -3943,6 +3943,7 @@ USDTexturePaint::render(const RenderActionArgs& args)
             }
         }
     }
+    collectBufferThroughWarnings(&throughWarnings);
     for (const std::string& warning : throughWarnings) {
         note += (note.empty() ? std::string() : std::string("\n")) + warning;
     }
@@ -4566,7 +4567,7 @@ USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
             return false;
         }
         if (!resolved) {
-            *warning = QString::fromUtf8("%1: %2").arg(QString::fromStdString(input->getLabel()), QString::fromStdString(unresolved)).toStdString();
+            *warning = throughWarningText(input, unresolved);
             direct.throughWarnings[key] = *warning;
             direct.throughSamplers[key] = emptyThroughSampler();
             stroke->through = emptyThroughSampler();
@@ -5603,6 +5604,44 @@ USDTexturePaint::findThroughView(const RotoLayer* session,
     std::map<std::pair<const RotoLayer*, int>, SessionView>::const_iterator found = _throughViews.find(std::make_pair(session, inputNb));
 
     return ((found != _throughViews.end()) && !found->second.session.expired()) ? found->second.node : NodePtr();
+}
+
+std::string
+USDTexturePaint::throughWarningText(const NodePtr& input,
+                                    const std::string& reason)
+{
+    return QString::fromUtf8("%1: %2").arg(QString::fromStdString(input->getLabel()), QString::fromStdString(reason)).toStdString();
+}
+
+void
+USDTexturePaint::collectBufferThroughWarnings(std::vector<std::string>* warnings) const
+{
+    std::vector<std::pair<int, NodePtr>> views;
+    {
+        std::lock_guard<std::mutex> lock(_viewsMutex);
+        for (std::map<std::pair<const RotoLayer*, int>, SessionView>::const_iterator it = _throughViews.begin(); it != _throughViews.end(); ++it) {
+            const RotoLayerPtr session = it->second.session.lock();
+            if (session && (getSessionPaintModel(session) != ePaintModelDirect)) {
+                views.push_back(std::make_pair(it->first.second, it->second.node));
+            }
+        }
+    }
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        const NodePtr input = getNode()->getInput(views[i].first);
+        if (!input || !views[i].second->hasPersistentMessage()) {
+            continue;
+        }
+        QString message;
+        int type = -1;
+        views[i].second->getPersistentMessage(&message, &type, false);
+        if (type != (int)eMessageTypeWarning) {
+            continue;
+        }
+        const std::string text = throughWarningText(input, message.toStdString());
+        if (std::find(warnings->begin(), warnings->end(), text) == warnings->end()) {
+            warnings->push_back(text);
+        }
+    }
 }
 
 void

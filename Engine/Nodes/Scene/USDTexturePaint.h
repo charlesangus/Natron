@@ -917,6 +917,12 @@ private:
 
     NodePtr findThroughView(const RotoLayer* session, int inputNb) const WARN_UNUSED_RETURN;
 
+    // How a paint-through input that reveals transparent black is named on the node, for Direct and Buffer sessions alike.
+    static std::string throughWarningText(const NodePtr& input, const std::string& reason) WARN_UNUSED_RETURN;
+
+    // Appends the warning each Buffer session's through view posted for its input, named by throughWarningText.
+    void collectBufferThroughWarnings(std::vector<std::string>* warnings) const;
+
     void syncThroughView(const RotoLayerPtr& session, int inputNb, const NodePtr& viewNode);
 
     // Gives every session a paint-through view for each connected Bg input and drops the views

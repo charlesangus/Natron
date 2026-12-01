@@ -5385,6 +5385,53 @@ TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
     EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << message.toStdString();
 }
 
+TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    KnobStringPtr cameraPath = getKnob<KnobString>(paint, "bg2CameraPath");
+    cameraPath->setValue(std::string("/World/NoSuchCamera"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    ASSERT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(session));
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    const std::vector<float> missing = tileTexels(renderTile(paint));
+    ASSERT_FALSE(missing.empty());
+    const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
+    EXPECT_LT(missing[centre + 1], 0.05f) << "an unresolved camera reveals nothing of the plate";
+    ASSERT_TRUE(paint->hasPersistentMessage());
+    QString message;
+    int type = -1;
+    paint->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/NoSuchCamera"))) << message.toStdString();
+
+    cameraPath->setValue(std::string("/World/Projector"));
+    const std::vector<float> resolved = tileTexels(renderTile(paint));
+    ASSERT_FALSE(resolved.empty());
+    EXPECT_GT(resolved[centre + 1], 0.05f);
+    message.clear();
+    if (paint->hasPersistentMessage()) {
+        paint->getPersistentMessage(&message, &type, false);
+    }
+    EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << message.toStdString();
+}
+
 TEST_F(USDTexturePaintTest, ClosingADirectSessionDropsItsPaintThroughPlates)
 {
     QTemporaryDir dir;

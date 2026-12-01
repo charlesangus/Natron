@@ -91,7 +91,7 @@ Acceptance sketch:
 
 ## Phase 430.3: Viewer GUI
 
-- [ ] M430.P3.T1 — Toolbar switch and the 3D route in `ViewerTab`
+- [x] M430.P3.T1 — Toolbar switch and the 3D route in `ViewerTab`
   - files: `Gui/ViewerTab.cpp`, `Gui/ViewerTab.h`, `Gui/ViewerTabPrivate.h`
   - approach: a checkable `Button` "3D" (`objectName` `viewer3DButton`, fixed `buttonSize`) sits after the second row's stretch, before `pickerButton`. Its tooltip says it shows the scene the viewed node renders or paints, and that the button is disabled for nodes without one. Clicking sets `view3D`. `refreshAllFromViewerKnobs` and `onActiveInputDataKindChanged` set its checked state from the effective display and its enabled state from `canSwitchTo3D()`. `onActiveInputDataKindChanged` decides `scene` from `getActiveInputDisplay() != eActiveDisplayImage`. In ImageScene mode, `getSceneViewedNode()` (`:1735`) returns the node feeding the source's scene input, so the scene graph, selection actions, transform target and camera lookup act on that scene node.
   - verify: covered by the P3.T4 GUI script. Also check by hand that the 2D path is unchanged for a plain image node.

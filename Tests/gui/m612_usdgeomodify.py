@@ -91,7 +91,7 @@ def Camera "cam"
 """
 
 try:
-    from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QModelIndex, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QTreeView
@@ -248,20 +248,33 @@ try:
         return hold(graphs[-1]) if graphs else None
 
     def go_inside(group):
-        """Makes the group's graph the current tab of the pane holding it."""
+        """Shift-double-clicks the group in the main node graph and waits for its graph to show."""
         graph = group_graph(group)
         require(graph is not None, "the node has its own graph")
-        pane = ancestor_of_class(graph, "TabWidget")
-        require(pane is not None, "the node's graph is in a pane")
-        tabs = app.getTabWidget(pane.objectName())
-        require(tabs is not None, "the pane holding the node's graph is scriptable")
-        for i in range(tabs.count()):
-            tabs.setCurrentIndex(i)
-            if tabs.currentWidget() is graph or (tabs.currentWidget() is not None
-                                                 and tabs.currentWidget().objectName() == graph.objectName()):
-                break
-        ok = yield ("until", lambda: graph.isVisible(), POLL_TIMEOUT_S)
-        check(ok, "going inside shows the node's graph")
+        roots = [g for g in widgets_of("NodeGraph") if g.isVisible() and g.objectName() != group.getLabel()]
+        require(roots, "the main node graph is visible")
+        root = hold(roots[0])
+        # A group made outside the node graph gets no pane; the double-click handler appends its
+        # graph beside the graph that last took focus, which a synthetic event does not give.
+        main = root.window()
+        main.activateWindow()
+        main.raise_()
+        root.setFocus()
+        ok = yield ("until", lambda: root.hasFocus(), POLL_TIMEOUT_S)
+        require(ok, "the main node graph takes focus")
+        QMetaObject.invokeMethod(root, "centerOnAllNodes")
+        QApplication.processEvents()
+        x, y = group.getPosition()
+        w, h = group.getSize()
+        at = root.mapFromScene(QPointF(x + w / 2.0, y + h / 2.0))
+        port = root.viewport()
+        QApplication.sendEvent(port, QMouseEvent(QEvent.MouseButtonDblClick, QPointF(at),
+                                                 QPointF(port.mapToGlobal(at)), Qt.LeftButton, Qt.LeftButton,
+                                                 Qt.ShiftModifier))
+        QApplication.processEvents()
+        ok = yield ("until", lambda: ancestor_of_class(graph, "TabWidget") is not None and graph.isVisible(),
+                    POLL_TIMEOUT_S)
+        require(ok, "shift-double-click opens the node's graph in a pane")
         return graph
 
     def read_stage(node):

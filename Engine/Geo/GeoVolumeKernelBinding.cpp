@@ -742,7 +742,8 @@ VolumeRun::prepareSlot(const KernelProgramBinding& b)
             grid = geoVDBGrid(*detail, primitive);
         }
     }
-    if (grid && b.read) {
+    // A masked or partial write gathers the grid too, so lanes the write skips keep their value.
+    if (grid && (b.read || b.needsGather)) {
         slot.channel = addChannel(grid, "the grid '" + b.name + "' of input " + std::to_string(b.input));
         const int components = b.type.base == B::eVector ? 3 : 1;
         if (_channels[std::size_t(slot.channel)].components != components) {

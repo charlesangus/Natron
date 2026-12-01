@@ -188,6 +188,7 @@ TEST(VolumeWrangleKernel, ActivateByValueDeactivatesVoxelsSetToTheBackground)
     const GeoVolumeKernelRunResult kept = run(source, input);
     ASSERT_EQ(kept.status, KernelRunStatus::eDone) << kept.error;
     EXPECT_EQ(floatGrid(kept.detail, "density")->activeVoxelCount(), openvdb::Index64(3));
+    EXPECT_FLOAT_EQ(2.5f, floatGrid(kept.detail, "density")->getConstAccessor().getValue(openvdb::Coord(1, 2, 3)));
 
     GeoVolumeKernelRunOptions options;
     options.activation = eGeoVolumeActivationByValue;
@@ -196,6 +197,20 @@ TEST(VolumeWrangleKernel, ActivateByValueDeactivatesVoxelsSetToTheBackground)
     const openvdb::FloatGrid::ConstPtr out = floatGrid(cleared.detail, "density");
     EXPECT_EQ(out->activeVoxelCount(), openvdb::Index64(2));
     EXPECT_FALSE(out->getConstAccessor().isValueOn(openvdb::Coord(0, 0, 0)));
+}
+
+TEST(VolumeWrangleKernel, AMaskedWriteLeavesTheUnmaskedVoxelsUnchanged)
+{
+    const GeoDetail input = detailWith({ { smallDensity(), "density" } });
+
+    const GeoVolumeKernelRunResult r = run("if (@ix == 0) @density = 9;", input);
+    ASSERT_EQ(r.status, KernelRunStatus::eDone) << r.error;
+    const openvdb::FloatGrid::ConstPtr out = floatGrid(r.detail, "density");
+    ASSERT_TRUE(out != NULL);
+    const openvdb::FloatGrid::ConstAccessor access = out->getConstAccessor();
+    EXPECT_FLOAT_EQ(9.f, access.getValue(openvdb::Coord(0, 0, 0)));
+    EXPECT_FLOAT_EQ(2.5f, access.getValue(openvdb::Coord(1, 2, 3)));
+    EXPECT_FLOAT_EQ(-3.f, access.getValue(openvdb::Coord(20, -4, 9)));
 }
 
 TEST(VolumeWrangleKernel, ResultsAreTheSameAtOneAndEightThreads)

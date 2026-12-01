@@ -106,6 +106,7 @@ public Q_SLOTS:
     virtual void accept() OVERRIDE;
 
 protected:
+    virtual bool eventFilter(QObject* watched, QEvent* event) OVERRIDE;
     virtual void closeEvent(QCloseEvent* e) OVERRIDE;
 
 private:

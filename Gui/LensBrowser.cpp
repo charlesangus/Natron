@@ -53,6 +53,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
@@ -386,6 +387,8 @@ struct PreviewTab {
     QFutureWatcher<QImage>* watcher = 0;
     std::shared_ptr<std::atomic<bool>> cancelled;
     QString lensId;
+    QSize renderSize;
+    QImage image;
 };
 
 QString
@@ -419,7 +422,57 @@ struct LensBrowserPrivate {
     LensDiagram* diagram = 0;
     QDialogButtonBox* buttons = 0;
     std::vector<PreviewTab> previews;
+    // The selected lens, kept so that a resized preview can be rendered again.
+    Prescription selected;
+    bool selectedLoaded = false;
+    QTimer* resizeTimer = 0;
+
+    void startPreview(PreviewTab& tab);
 };
+
+namespace {
+
+QSize
+previewSize(const QLabel* label)
+{
+    return label->contentsRect().size().expandedTo(QSize(256, 256));
+}
+
+// Shows tab's image, scaled down where the label has shrunk since it was rendered.
+void
+showPreview(PreviewTab& tab)
+{
+    if (tab.image.isNull()) {
+        tab.label->setPixmap(QPixmap());
+
+        return;
+    }
+    const QSize room = tab.label->contentsRect().size();
+    if ((tab.image.width() <= room.width()) && (tab.image.height() <= room.height())) {
+        tab.label->setPixmap(QPixmap::fromImage(tab.image));
+    } else {
+        tab.label->setPixmap(QPixmap::fromImage(tab.image.scaled(room, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+    }
+}
+
+} // namespace
+
+void
+LensBrowserPrivate::startPreview(PreviewTab& tab)
+{
+    if (tab.cancelled) {
+        *tab.cancelled = true;
+    }
+    tab.label->setProperty("previewState", QString::fromUtf8("rendering"));
+    tab.cancelled = std::make_shared<std::atomic<bool>>(false);
+    const std::shared_ptr<std::atomic<bool>> cancelled = tab.cancelled;
+    const LensBrowser::PreviewProvider provider = tab.provider;
+    const Optics::LensPreviewContext previewContext = context;
+    const Prescription lens = selected;
+    const QSize size = previewSize(tab.label);
+    tab.renderSize = size;
+    tab.watcher->setFuture(QtConcurrent::run([provider, lens, previewContext, size, cancelled]() { return provider(lens, previewContext, size, *cancelled); }));
+}
 
 void
 LensBrowser::addPreviewProvider(const QString& name,
@@ -625,6 +678,10 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
         tab.label = new QLabel(_imp->tabs);
         tab.label->setAlignment(Qt::AlignCenter);
         tab.label->setMinimumSize(480, 260);
+        // The pixmap must not size the label: a preview rendered for a larger label would hold
+        // the panel open, then overflow it.
+        tab.label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        tab.label->installEventFilter(this);
         QString objectName = QString::fromUtf8("lensPreview");
         for (const QChar c : p.name) {
             if (c.isLetterOrNumber()) {
@@ -638,6 +695,20 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
         _imp->tabs->addTab(tab.label, p.name);
     }
     rightLayout->addWidget(_imp->tabs, 3);
+    // A drag resizes the labels many times a second; render once it pauses.
+    _imp->resizeTimer = new QTimer(this);
+    _imp->resizeTimer->setSingleShot(true);
+    _imp->resizeTimer->setInterval(150);
+    QObject::connect(_imp->resizeTimer, &QTimer::timeout, this, [this]() {
+        if (!_imp->selectedLoaded) {
+            return;
+        }
+        for (PreviewTab& tab : _imp->previews) {
+            if (!tab.lensId.isEmpty() && tab.cancelled && (previewSize(tab.label) != tab.renderSize)) {
+                _imp->startPreview(tab);
+            }
+        }
+    });
     _imp->details = new QLabel(right);
     _imp->details->setObjectName(QString::fromUtf8("lensDetails"));
     _imp->details->setWordWrap(true);
@@ -688,6 +759,7 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
 LensBrowser::~LensBrowser()
 {
     for (PreviewTab& tab : _imp->previews) {
+        tab.label->removeEventFilter(this);
         if (tab.cancelled) {
             *tab.cancelled = true;
         }
@@ -755,6 +827,8 @@ LensBrowser::onSelectionChanged()
     std::string error;
     const LensInfo* info = id.isEmpty() ? 0 : _imp->database->find(id.toStdString());
     const bool loaded = info && _imp->database->prescription(info->id, &lens, &error);
+    _imp->selected = loaded ? lens : Prescription();
+    _imp->selectedLoaded = loaded;
 
     for (PreviewTab& tab : _imp->previews) {
         if (tab.lensId == id && tab.cancelled && !*tab.cancelled) {
@@ -764,6 +838,7 @@ LensBrowser::onSelectionChanged()
             *tab.cancelled = true;
         }
         tab.lensId = id;
+        tab.image = QImage();
         tab.label->clear();
         tab.label->setProperty("lensId", id);
         tab.label->setProperty("previewError", QString());
@@ -771,12 +846,7 @@ LensBrowser::onSelectionChanged()
         if (!loaded) {
             continue;
         }
-        tab.cancelled = std::make_shared<std::atomic<bool>>(false);
-        const std::shared_ptr<std::atomic<bool>> cancelled = tab.cancelled;
-        const PreviewProvider provider = tab.provider;
-        const Optics::LensPreviewContext context = _imp->context;
-        const QSize size = tab.label->size().expandedTo(QSize(256, 256));
-        tab.watcher->setFuture(QtConcurrent::run([provider, lens, context, size, cancelled]() { return provider(lens, context, size, *cancelled); }));
+        _imp->startPreview(tab);
     }
 
     if (!info) {
@@ -833,9 +903,9 @@ LensBrowser::onPreviewReady()
         if (tab.watcher != watcher || !tab.cancelled || *tab.cancelled) {
             continue;
         }
-        const QImage image = watcher->result();
-        tab.label->setPixmap(image.isNull() ? QPixmap() : QPixmap::fromImage(image));
-        tab.label->setProperty("previewError", image.text(QString::fromUtf8("error")));
+        tab.image = watcher->result();
+        showPreview(tab);
+        tab.label->setProperty("previewError", tab.image.text(QString::fromUtf8("error")));
         tab.label->setProperty("previewState", QString::fromUtf8("ready"));
         Q_EMIT previewFinished(tab.name, tab.lensId);
     }
@@ -869,6 +939,22 @@ LensBrowser::accept()
         }
     }
     QDialog::accept();
+}
+
+bool
+LensBrowser::eventFilter(QObject* watched,
+                         QEvent* event)
+{
+    if ((event->type() == QEvent::Resize) && _imp->resizeTimer) {
+        for (PreviewTab& tab : _imp->previews) {
+            if (tab.label == watched) {
+                showPreview(tab);
+                _imp->resizeTimer->start();
+            }
+        }
+    }
+
+    return QDialog::eventFilter(watched, event);
 }
 
 void
@@ -907,6 +993,38 @@ displayLevel(float v)
     return (int)std::lround(255. * std::pow(std::clamp((double)v, 0., 1.), 1. / 2.2));
 }
 
+// The largest |dx| and |dy| at which any of rgb's weights is non-zero.
+void
+kernelReach(const std::array<BokehKernel, 3>& rgb,
+            int* reachX,
+            int* reachY)
+{
+    *reachX = 0;
+    *reachY = 0;
+    for (const BokehKernel& kernel : rgb) {
+        const std::vector<float>& weights = kernel.weights();
+        const int w = kernel.width();
+        for (std::size_t i = 0; i < weights.size(); ++i) {
+            if (weights[i] > 0.f) {
+                *reachX = std::max(*reachX, std::abs((int)(i % w) - kernel.haloX()));
+                *reachY = std::max(*reachY, std::abs((int)(i / w) - kernel.haloY()));
+            }
+        }
+    }
+}
+
+// The radius a probe kernel of radius probe and reach (reachX, reachY) scales by to fit within
+// halfX and halfY, kept a little short of them for the rounding of the kernel's edge.
+double
+fittedRadius(double probe,
+             int reachX,
+             int reachY,
+             int halfX,
+             int halfY)
+{
+    return 0.97 * probe * std::min((double)halfX / std::max(1, reachX), (double)halfY / std::max(1, reachY));
+}
+
 } // namespace
 
 QImage
@@ -930,17 +1048,59 @@ lensBokehPreview(const Prescription& lens,
     const QStringList captions = QStringList() << QCoreApplication::translate("LensBrowser", "Centre")
                                                << QCoreApplication::translate("LensBrowser", "Corner");
     const std::vector<double> rhos = { 0., 0.8 };
+    const int columns = (int)rhos.size();
     const int captionHeight = 22;
-    const int cell = std::max(32, std::min(size.width() / (int)rhos.size(), size.height() - 2 * captionHeight));
-    const int half = cell / 2 - 2;
-    const double aspect = (std::isfinite(preview.aspectRatio) && (preview.aspectRatio > 0.)) ? preview.aspectRatio : 1.;
-    // Room for kernels that reach past the thin-lens radius, as rim cuts and coma move them.
-    const double radius = 0.3 * cell / std::max(1., aspect);
+    const int margin = 6;
+    const int cellWidth = std::max(32, size.width() / columns);
+    const int cellHeight = std::max(32, size.height() - 2 * captionHeight);
+    const int halfX = cellWidth / 2 - margin;
+    const int halfY = cellHeight / 2 - margin;
+    const std::function<bool()> isCancelled = [&cancelled]() { return cancelled.load(); };
 
     std::vector<std::array<BokehKernel, 3>> kernels;
     std::string error;
-    if (!tracedPreviewKernels(lens, preview, rhos, radius, half, [&cancelled]() { return cancelled.load(); }, &kernels, &error)) {
+    const auto failed = [&cancelled, &size, &error]() {
         return cancelled ? QImage() : bokehErrorImage(size, QString::fromStdString(error));
+    };
+
+    // Rim cuts, coma and the corner's cat's eye move a traced kernel well past its thin-lens radius,
+    // so the radius each panel can take is measured on a small probe and scaled up from it.
+    const double probe = 32.;
+    if (!tracedPreviewKernels(lens, preview, rhos, probe, (int)(16 * probe), isCancelled, &kernels, &error)) {
+        return failed();
+    }
+    std::vector<double> fit(rhos.size());
+    for (std::size_t n = 0; n < rhos.size(); ++n) {
+        int reachX, reachY;
+        kernelReach(kernels[n], &reachX, &reachY);
+        fit[n] = fittedRadius(probe, reachX, reachY, halfX, halfY);
+    }
+    // One radius for both panels keeps their sizes comparable, unless the smaller kernel would then
+    // fill under a quarter of its panel; each then fills its own.
+    const double shared = *std::min_element(fit.begin(), fit.end());
+    const bool toScale = shared >= 0.25 * *std::max_element(fit.begin(), fit.end());
+    std::vector<double> radii(rhos.size(), shared);
+    if (!toScale) {
+        radii = fit;
+    }
+
+    kernels.clear();
+    for (std::size_t n = 0; n < rhos.size(); ++n) {
+        std::vector<std::array<BokehKernel, 3>> one;
+        // The probe's reach scales with the radius only up to the rounding of the kernel's edge, and
+        // the probe may itself have been cut at its halo; a kernel still too large is drawn smaller.
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            if (!tracedPreviewKernels(lens, preview, std::vector<double>(1, rhos[n]), radii[n], std::max(halfX, halfY), isCancelled, &one, &error)) {
+                return failed();
+            }
+            int reachX, reachY;
+            kernelReach(one.front(), &reachX, &reachY);
+            if ((reachX <= halfX) && (reachY <= halfY)) {
+                break;
+            }
+            radii[n] = fittedRadius(radii[n], reachX, reachY, halfX, halfY);
+        }
+        kernels.push_back(one.front());
     }
 
     // A caustic's few hot pixels would leave the rest of a kernel black at its peak.
@@ -963,21 +1123,21 @@ lensBokehPreview(const Prescription& lens,
 
     QImage image(size, QImage::Format_RGB32);
     image.fill(kBokehBackground);
-    const int left = (size.width() - (int)rhos.size() * cell) / 2;
+    const int left = (size.width() - columns * cellWidth) / 2;
     for (std::size_t n = 0; n < kernels.size(); ++n) {
         if (cancelled) {
             return QImage();
         }
-        const int cx = left + (int)n * cell + cell / 2;
-        const int cy = captionHeight + cell / 2;
-        for (int dy = -half; dy <= half; ++dy) {
+        const int cx = left + (int)n * cellWidth + cellWidth / 2;
+        const int cy = captionHeight + cellHeight / 2;
+        for (int dy = -halfY; dy <= halfY; ++dy) {
             // Kernel offsets have y up.
             const int py = cy - dy;
             if ((py < 0) || (py >= size.height())) {
                 continue;
             }
             QRgb* row = reinterpret_cast<QRgb*>(image.scanLine(py));
-            for (int dx = -half; dx <= half; ++dx) {
+            for (int dx = -halfX; dx <= halfX; ++dx) {
                 const int px = cx + dx;
                 if ((px < 0) || (px >= size.width())) {
                     continue;
@@ -994,11 +1154,12 @@ lensBokehPreview(const Prescription& lens,
 
     QPainter painter(&image);
     painter.setPen(QColor(200, 200, 200));
-    for (int n = 0; n < (int)rhos.size(); ++n) {
-        painter.drawText(QRect(left + n * cell, 0, cell, captionHeight), Qt::AlignCenter, captions[n]);
+    for (int n = 0; n < columns; ++n) {
+        painter.drawText(QRect(left + n * cellWidth, 0, cellWidth, captionHeight), Qt::AlignCenter, captions[n]);
     }
     const LensTrace::LensTableParams& table = preview.settings.table;
-    const QString footer = QCoreApplication::translate("LensBrowser", "%1 mm, f/%2, a highlight at infinity")
+    const QString footer = (toScale ? QCoreApplication::translate("LensBrowser", "%1 mm, f/%2, a highlight at infinity")
+                                    : QCoreApplication::translate("LensBrowser", "%1 mm, f/%2, a highlight at infinity, not to scale"))
                                .arg(QString::number(table.focalLengthMm, 'g', 4), QString::number(table.fNumber, 'g', 3));
     painter.drawText(QRect(0, size.height() - captionHeight, size.width(), captionHeight), Qt::AlignCenter, footer);
     painter.end();

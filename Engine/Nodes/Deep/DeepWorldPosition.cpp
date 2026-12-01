@@ -230,7 +230,9 @@ DeepWorldPosition::outputChannels(double time,
         return names;
     }
     if (ImageLayerDesc::isColorViewID(layerID) || ImageLayerDesc::isColorLayer(layerID)) {
-        const ImageLayerDesc& rgb = ImageLayerDesc::getColorView(kNatronColorViewRGB);
+        // The colour storage, not the "rgb" colour view: channelName() maps only storage to the
+        // bare R, G and B deep channels, and names a view's channels "rgb.R" and so on.
+        const ImageLayerDesc& rgb = ImageLayerDesc::getRGBComponents();
         for (int c = 0; c < 3; ++c) {
             names.push_back(DeepLayers::channelName(rgb, c));
         }

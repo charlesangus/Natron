@@ -285,10 +285,10 @@ protected:
         size->setValueAtTime(first, 1., ViewSpec::all(), 0);
         size->setValueAtTime(last, last, ViewSpec::all(), 0);
         KnobChoice* copy = knob<KnobChoice>(_toUSD, kGeoToUSDParamLayerStyle);
-        KnobBool* samples = knob<KnobBool>(_toUSD, kGeoToUSDParamAuthorTimeSamples);
+        KnobChoice* samples = knob<KnobChoice>(_toUSD, kGeoToUSDParamAuthorTimeSamples);
         ASSERT_TRUE(copy && samples);
         copy->setValueFromID("copy", 0);
-        samples->setValue(true);
+        samples->setValueFromID("ifNotExcluded", 0);
         KnobInt* range = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
         ASSERT_TRUE(range != NULL);
         range->setValue((int)first, ViewSpec::all(), 0);

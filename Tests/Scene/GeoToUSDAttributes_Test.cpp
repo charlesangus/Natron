@@ -365,7 +365,8 @@ TEST(GeoToUSDAttributes, AssetPathAttributesAuthorAssets)
     ASSERT_EQ(size_t(1), assets.size());
     EXPECT_EQ(std::string("textures/wood.png"), assets[0].GetAssetPath());
 
-    const SdfAttributeSpecHandle plain = authoredWith(GeoUsdConvertOptions(), quadWithAttributes())->GetAttributeAtPath(meshProperty("primvars:tex"));
+    const SdfLayerRefPtr plainLayer = authoredWith(GeoUsdConvertOptions(), quadWithAttributes());
+    const SdfAttributeSpecHandle plain = plainLayer->GetAttributeAtPath(meshProperty("primvars:tex"));
     ASSERT_TRUE(bool(plain));
     EXPECT_EQ(SdfValueTypeNames->StringArray, plain->GetTypeName());
 }

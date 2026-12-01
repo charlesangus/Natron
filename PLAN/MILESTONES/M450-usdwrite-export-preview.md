@@ -91,3 +91,4 @@ Both the preview and the write run on one **export plan**: `writeFrameRange`'s l
 - 2026-11-15 — Node cells jump to the node; prim rows select in the scene (user, grill).
 - 2026-11-15 — Plan errors show inline and as a persistent USDWrite node error before render (user, grill).
 - 2026-11-15 — Preview and write share one extracted `planExport`, so the preview can never disagree with the write (planner).
+- 2026-12-01 — UI screenshots approved (user, 2026-12-01).

@@ -380,7 +380,7 @@ private:
     // The committed cache of the last cook, with the hash of the strokes it holds.
     CacheEntry _committed;
     // The cache bakedGeometry holds or is about to hold.
-    std::shared_ptr<const GeoPaintCache> _persisted;
+    mutable std::shared_ptr<const GeoPaintCache> _persisted;
     std::optional<std::string> _pendingBaked;
     mutable StrokeSet _strokesMemo;
     mutable std::pair<U64, CacheEntry> _bakedMemo;

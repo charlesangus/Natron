@@ -55,7 +55,7 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
 
 ## Viewing in 3D
 
-With USDRender in the Viewer, the 3D button in the Viewer's second toolbar row
+With USDRender in the Viewer, the 3D button at the left of the Viewer's first toolbar row
 (the Viewer's View 3D setting) switches from the rendered image to the 3D view
 of the scene on its Scene input. The view keeps its own camera and renderer, not
 the render's, and the setting stays on while the Viewer shows other nodes: a

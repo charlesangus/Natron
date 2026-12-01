@@ -81,8 +81,8 @@ Tolerance: none recorded.
 
 ## Viewing in 3D
 
-With USDTexturePaint in the Viewer, the 3D button in the Viewer's second toolbar
-row (the Viewer's View 3D setting) switches from the node's image to the 3D view
+With USDTexturePaint in the Viewer, the 3D button at the left of the Viewer's first
+toolbar row (the Viewer's View 3D setting) switches from the node's image to the 3D view
 of its Scene input, with the node's output shown on the meshes Prim Pattern
 matches, through the UV Primvar. This preview replaces the matched meshes' own
 materials in the Viewer only: nothing is added to the scene the graph carries,

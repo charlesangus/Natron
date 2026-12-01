@@ -497,6 +497,23 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->firstRowLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     _imp->mainLayout->addWidget(_imp->firstSettingsRow);
 
+    const int pixmapIconSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
+    const QSize buttonSize(TO_DPIX(NATRON_MEDIUM_BUTTON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE));
+    const QSize buttonIconSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_ICON_SIZE));
+
+    QIcon view3DIcon;
+    appPTR->getIcon(NATRON_PIXMAP_3D_GROUPING, pixmapIconSize, &view3DIcon);
+
+    _imp->view3DButton = new Button(view3DIcon, QString(), _imp->firstSettingsRow);
+    _imp->view3DButton->setObjectName(QString::fromUtf8("viewer3DButton"));
+    _imp->view3DButton->setFocusPolicy(Qt::NoFocus);
+    _imp->view3DButton->setCheckable(true);
+    _imp->view3DButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("View 3D: show the 3D scene of the viewed node in the viewer, instead of its image. Disabled for nodes without one."), NATRON_NAMESPACE::WhiteSpaceNormal));
+    _imp->view3DButton->setFixedSize(buttonSize);
+    _imp->view3DButton->setIconSize(buttonIconSize);
+    QObject::connect(_imp->view3DButton, SIGNAL(clicked(bool)), this, SLOT(onView3DButtonClicked(bool)));
+    _imp->firstRowLayout->addWidget(_imp->view3DButton);
+
     _imp->layerChoice = new ComboBox(_imp->firstSettingsRow);
     _imp->layerChoice->setToolTip( QString::fromUtf8("<p><b>") + tr("Layer:") + QString::fromUtf8("</b></p><p>")
                                    + tr("The layer that the Viewer node will fetch upstream in the tree. "
@@ -569,9 +586,6 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     _imp->firstRowLayout->addWidget(_imp->zoomCombobox);
 
-    const int pixmapIconSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
-    const QSize buttonSize( TO_DPIX(NATRON_MEDIUM_BUTTON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE) );
-    const QSize buttonIconSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_ICON_SIZE));
     QIcon lockIcon;
     appPTR->getIcon(NATRON_PIXMAP_UNLOCKED, NATRON_PIXMAP_LOCKED, pixmapIconSize, &lockIcon);
 
@@ -905,15 +919,6 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     updateViewsMenu( gui->getApp()->getProject()->getProjectViewNames() );
 
     _imp->secondRowLayout->addStretch();
-
-    _imp->view3DButton = new Button(tr("3D"), _imp->secondSettingsRow);
-    _imp->view3DButton->setObjectName(QString::fromUtf8("viewer3DButton"));
-    _imp->view3DButton->setFocusPolicy(Qt::NoFocus);
-    _imp->view3DButton->setCheckable(true);
-    _imp->view3DButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Shows the scene the viewed node renders or paints, instead of its image. Disabled for nodes without one."), NATRON_NAMESPACE::WhiteSpaceNormal));
-    _imp->view3DButton->setFixedSize(buttonSize);
-    QObject::connect(_imp->view3DButton, SIGNAL(clicked(bool)), this, SLOT(onView3DButtonClicked(bool)));
-    _imp->secondRowLayout->addWidget(_imp->view3DButton);
 
     QIcon colorPickerIcon;
     appPTR->getIcon(NATRON_PIXMAP_COLOR_PICKER, pixmapIconSize, &colorPickerIcon);

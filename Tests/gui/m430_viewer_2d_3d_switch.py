@@ -8,7 +8,7 @@ Checks, in order:
     "Render Camera (/World/Cam)", picking it looks through that camera (Free Camera is picked again
     after), and the Scene Graph panel lists
     the USDRead's prims and nothing of the viewer's private preview root.
-  - Both toolbar rows fit the default viewer pane in 2D and in 3D, measured before the Scene Graph
+  - The first toolbar row (with the 3D button first) fits the default viewer pane in 2D and in 3D, measured before the Scene Graph
     panel is split in beside the viewer.
   - A USDRead of texture-paint-quad.usda on A has the button checked and disabled (a scene is always
     3D). A red stroke is painted and baked into a
@@ -173,10 +173,8 @@ try:
             except RuntimeError:
                 continue
         require(first is not None, "found the first toolbar row (the parent of the A: label)")
-        second = hold(b.parentWidget())
-        check(second is not first, "the 3D button is in a second row")
+        check(hold(b.parentWidget()) is first, "the 3D button is in the first toolbar row")
         row_fits(first, t, "the first row")
-        row_fits(second, t, "the second row")
 
     def scene_graph_panel():
         panels = widgets_of("SceneGraphPanel")

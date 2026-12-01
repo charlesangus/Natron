@@ -7,8 +7,9 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         Tests/gui/run-gui-test.sh Tests/gui/shader_graph_show_port.py <AppImage or build/fast/App/Natron>'
 
 The port toggle beside a BSDF's diffuse roughness (not a default port) shows it; a math node is connected to the new port,
-which greys the roughness fields out; the toggle then asks before hiding the connected port, the
-question is answered Yes, and the port goes with its connection, leaving the fields editable.
+which greys the roughness fields out; the toggle then refuses to hide the connected port, asking
+nothing and saying why in the status bar; once disconnected, the toggle hides the port, leaving the
+fields editable.
 """
 import os
 import sys
@@ -136,6 +137,19 @@ try:
         fields = fields_of(knob)
         return [f.isReadOnly() for f in fields]
 
+    def main_window():
+        found = [w for w in QApplication.topLevelWidgets() if w.inherits("QMainWindow") and w.isVisible()]
+        return found[0] if found else None
+
+    def status_text():
+        win = main_window()
+        return win.statusBar().currentMessage() if win is not None else ""
+
+    def clear_status():
+        win = main_window()
+        if win is not None:
+            win.statusBar().clearMessage()
+
     def answer_question(seen):
         """Polls, from inside the question's own modal loop, for the question (a QMessageBox) and
         answers Yes; closes whatever modal is up instead once the polls run out, so the click returns."""
@@ -211,7 +225,8 @@ try:
         check(bool(read_only) and all(read_only), "the panel greys %s's fields out (got %r)" % (PORT, read_only))
         gt.shot("shader_graph_show_port_connected.png")
 
-        gt.section("hide through the question")
+        gt.section("a connected port refuses to hide")
+        clear_status()
         seen = {}
         timer = answer_question(seen)
         button = port_button(builder, bsdf, PORT)
@@ -219,9 +234,23 @@ try:
         button.click()
         timer.stop()
         yield ("sleep", SETTLE_MS)
-        check(seen.get("question", False), "hiding a connected port asks first")
-        check(seen.get("yes", False), "the question offers Yes")
-        check(PORT not in list(bsdf.getPorts()), "the answered question hides %s" % PORT)
+        check(not seen.get("question", False), "hiding a connected port asks nothing")
+        check(PORT in list(bsdf.getPorts()), "%s is still a port" % PORT)
+        check(bsdf.getInput(index) is not None, "the connection is kept")
+        button = port_button(builder, bsdf, PORT)
+        check(button is not None and button.isChecked(), "the toggle stays checked")
+        message = status_text()
+        check("connected" in message.lower(), "the status bar says why (%r)" % message)
+
+        gt.section("hide once disconnected")
+        bsdf.disconnectInput(index)
+        yield ("sleep", SETTLE_MS)
+        check(bsdf.getInput(index) is None, "%s is disconnected" % PORT)
+        button = port_button(builder, bsdf, PORT)
+        gt.require(button is not None, "the toggle is still there")
+        button.click()
+        yield ("sleep", SETTLE_MS)
+        check(PORT not in list(bsdf.getPorts()), "the toggle hides %s" % PORT)
         check(input_index(bsdf, PORT) < 0, "%s is no longer an input" % PORT)
         check(bsdf.getParam(PORT).getIsEnabled(0), "the hidden parameter is enabled again")
         read_only = fields_read_only(PORT)

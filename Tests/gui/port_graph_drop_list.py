@@ -100,15 +100,20 @@ try:
         return shown_list() if ok else None
 
     def pick(popup, attribute):
-        """Picks attribute with Return in the filter field, through the pick slot when a shortcut
-        took the key first. A generator for gt.run()."""
-        sg.key_click(popup.findChild(QLineEdit, "portAttributeFilter"), Qt.Key_Return)
+        """Presses Return where Qt routes a key while the list is the active popup, which must be
+        the filter field, and checks that it picks; through the pick slot only so the rest of the
+        test can go on after a failure. A generator for gt.run()."""
+        active = QApplication.activePopupWidget()
+        check(active is popup, "the list is the active popup (%r)" % active)
+        target = (active.focusWidget() or active) if active is not None else popup
+        check(target.objectName() == "portAttributeFilter", "the filter field has the popup's focus (%r)" % target.objectName())
+        sg.key_click(target, Qt.Key_Return)
         QApplication.processEvents()
-        if shown_list() is not None:
-            report("NOTE Return left the list open; picking through the slot")
-            QMetaObject.invokeMethod(popup, "pick", Q_ARG(str, attribute))
         ok = yield ("until", lambda: shown_list() is None, pg.POLL_TIMEOUT_S)
-        check(ok, "picking %s closes the list" % attribute)
+        check(ok, "Return picks %s and closes the list" % attribute)
+        if not ok:
+            QMetaObject.invokeMethod(popup, "pick", Q_ARG(str, attribute))
+            yield ("until", lambda: shown_list() is None, pg.POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
 
     def check_bound(stage, node, source, attribute, bound):
@@ -187,10 +192,7 @@ try:
         QApplication.processEvents()
         names = attributes(popup)
         check(HIDDEN in names, "filtering by %s lists it (%r)" % (HIDDEN, names))
-        QMetaObject.invokeMethod(popup, "pick", Q_ARG(str, HIDDEN))
-        ok = yield ("until", lambda: shown_list() is None, pg.POLL_TIMEOUT_S)
-        check(ok, "picking %s closes the list" % HIDDEN)
-        yield ("sleep", SETTLE_MS)
+        yield from pick(popup, HIDDEN)
         check_bound("hidden picked", material, source, HIDDEN, True)
         check_bound("hidden picked", material, source, UNSHOWN, True)
 

@@ -8,7 +8,8 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 
 A texture's colour output dragged over a BSDF folded to its header lists the BSDF's ports that can
 take it, each with a halo; dropped on base colour, it connects and the BSDF folds back. A pipe
-carried over the folded BSDF and away folds it back mid-drag. A BSDF input dragged over a texture
+carried over a BSDF folded to its connected ports and away folds it back mid-drag, its
+drawn ports keeping their halo or dimming. A BSDF input dragged over a texture
 folded to its header lists the texture's outputs, and dropped on one connects to it.
 """
 import os
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 WATCHDOG_S = 280
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 30.0
+CONNECTED = 1
 HEADER = 2
 TEXTURE = "cycles_image_texture"
 BSDF = "cycles_principled_bsdf"
@@ -102,6 +104,9 @@ try:
         check(folded.getParam("portFold").getValue() == HEADER, "the drop keeps the header fold")
 
         gt.section("carry past")
+        folded.getParam("portFold").setValue(CONNECTED)
+        yield ("sleep", SETTLE_MS)
+        check(pg.names(graph, "input", folded_name) == ["base_color"], "the connected fold draws base_color (%r)" % pg.names(graph, "input", folded_name))
         start = port_point(graph, tex_name, "output", "alpha")
         over = body_centre(graph, folded_name)
         away = over + QPointF(0, -260)
@@ -111,7 +116,9 @@ try:
         check(bool(pg.names(graph, "input", folded_name)), "over the BSDF its ports are listed")
         pg.move_to(graph, over, away)
         yield ("sleep", SETTLE_MS)
-        check(not pg.names(graph, "input", folded_name), "carried away, the BSDF folds back mid-drag")
+        check(pg.names(graph, "input", folded_name) == ["base_color"], "carried away, the BSDF folds back mid-drag (%r)" % pg.names(graph, "input", folded_name))
+        lit = dict(halos(graph, folded_name, "input"), **{"out:" + k: v for k, v in halos(graph, folded_name, "output").items()})
+        check(lit and all(h in ("halo", "dimmed") for h in lit.values()), "folded back, its drawn ports keep the pipe highlights (%r)" % lit)
         pg.release(graph, away)
         yield ("sleep", SETTLE_MS)
         check(sg.input_source(folded, "alpha") is None, "a drop on empty space connects nothing")

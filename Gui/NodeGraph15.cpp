@@ -622,6 +622,18 @@ NodeGraph::isPortGraph() const
     return dynamic_cast<NetworkBuilder*>(getGroup().get()) != NULL;
 }
 
+bool
+NodeGraph::handlePortNodeClick(QMouseEvent* e)
+{
+    if (!buttonDownIsLeft(e) || !modCASIsNone(e) || !isPortGraph()) {
+        return false;
+    }
+    const QPointF scenePos = mapToScene(e->pos());
+    PortNodeGui* ports = portNodeAt(scenePos);
+
+    return ports && ports->handleClick(scenePos);
+}
+
 PortNodeGui*
 NodeGraph::portNodeAt(const QPointF& scenePos,
                       double margin) const
@@ -661,6 +673,8 @@ NodeGraph::updatePortReveal()
     NodeGuiPtr previous = _imp->_revealedPortNode.lock();
     if (previous && (previous.get() != target)) {
         endPortReveal();
+        // Folding the node back rebuilds its port items, which drops their highlights.
+        setPortPipeHighlights(true);
     }
     if (!target || (!target->hidesPorts() && !target->isRevealing())) {
         return;

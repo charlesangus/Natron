@@ -149,6 +149,10 @@ public:
     // Test hook for GUI scripts: pins the named node's input edges in the rendering colour, or releases them.
     // Returns false when no active node has that script name.
     Q_INVOKABLE bool setNodeRenderingIndicatorForced(const QString& scriptName, bool forced);
+
+    // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
+    // node's port attribute ends; empty when no such pipe is drawn.
+    Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);
@@ -570,6 +574,9 @@ private:
 
     // The topmost port node whose body holds scenePos, grown by margin on every side; null for none.
     PortNodeGui* portNodeAt(const QPointF& scenePos, double margin = 0.) const;
+
+    // A plain left click on a port node's fold button or group row; true when it handled it.
+    bool handlePortNodeClick(QMouseEvent* e);
 
     /**
      * @brief While a pipe is dragged, has the folded port node under the cursor list the ports

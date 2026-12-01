@@ -1,9 +1,9 @@
 """Helpers the port graph GUI scripts share: the items a port node draws, mouse events sent to a
-graph's viewport, the Edit menu's undo and redo, a graph's context menu, and saving and reloading
+graph's viewport, where a pipe ends, the Edit menu's undo and redo, a graph's context menu, and saving and reloading
 the project. Scene items are read through the graph's scene() and never walked up with
 parentItem().
 """
-from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
@@ -16,6 +16,7 @@ SETTLE_MS = 500
 LOAD_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 10.0
 FOLDS = ("all", "connected", "header")
+PIPE_TOLERANCE = 1.5
 
 
 def full_name(builder, node):
@@ -38,6 +39,17 @@ def names(graph, side, name):
     found = items(graph, side, name)
     found.sort(key=lambda item: item.scenePos().y())
     return [item.data(1) for item in found]
+
+
+def pipe_end(graph, node, attribute):
+    """Where the drawn pipe into node's port attribute ends, in scene coordinates, or None."""
+    end = QMetaObject.invokeMethod(graph, "portPipeEnd", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                   Q_ARG(str, node.getScriptName()), Q_ARG(str, attribute))
+    return QPointF(end[0], end[1]) if end else None
+
+
+def near(a, b, tolerance=PIPE_TOLERANCE):
+    return abs(a.x() - b.x()) <= tolerance and abs(a.y() - b.y()) <= tolerance
 
 
 def view_point(graph, item):

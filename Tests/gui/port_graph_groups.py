@@ -8,7 +8,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 
 A Principled BSDF lists its ports under one group row per knob page, in page order, while a math
 node, whose ports share one page, has no group rows. A click on the Base row collapses it: its
-ports go and the texture's connection stays. The Edit menu undoes
+ports go and the texture's connection stays, its pipe ending on the row. The Edit menu undoes
 and redoes the collapse, and the collapse comes back when the project is saved and loaded.
 """
 import os
@@ -61,6 +61,9 @@ try:
         check(sg.input_source(bsdf, "base_color") == texture.getScriptName(),
               "%s: base_color keeps its connection" % stage)
         row = pg.item_named(graph, "group", name, GROUP)
+        end = pg.pipe_end(graph, bsdf, "base_color")
+        check(end is not None and row is not None and pg.near(end, row.scenePos()),
+              "%s: the base_color pipe ends on the %s row (end %r, row %r)" % (stage, GROUP, end, row.scenePos() if row is not None else None))
         tip = row.toolTip() if row is not None else None
         report("NOTE %s: %s row tool tip %r" % (stage, GROUP, tip))
 
@@ -70,6 +73,10 @@ try:
               "%s: the %s row is expanded (got %r)" % (stage, GROUP, group_state(graph, name, GROUP)))
         drawn = pg.names(graph, "input", name)
         check("base_color" in drawn, "%s: base_color is drawn again (%r)" % (stage, drawn))
+        port = pg.item_named(graph, "input", name, "base_color")
+        end = pg.pipe_end(graph, bsdf, "base_color")
+        check(end is not None and port is not None and pg.near(end, port.scenePos()),
+              "%s: the base_color pipe ends on its port (end %r, port %r)" % (stage, end, port.scenePos() if port is not None else None))
 
     def steps():
         if app.getNode("Viewer1") is None:

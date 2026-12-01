@@ -176,6 +176,14 @@ NodeGraph::mouseDoubleClickEvent(QMouseEvent* e)
         return;
     }
 
+    // Two quick clicks on a fold button or group row are two steps, not a request for the panel.
+    if (handlePortNodeClick(e)) {
+        _imp->_evtState = eEventStateNone;
+        e->accept();
+
+        return;
+    }
+
     NodeGui* nearbyNode;
     Edge* nearbyEdge;
     NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);

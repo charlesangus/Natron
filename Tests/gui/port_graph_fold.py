@@ -8,8 +8,9 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 
 A material with more default ports than fit starts showing its connected ports only, a smaller one
 all of them. The header's fold button steps a Principled BSDF from all ports to the connected
-ones, which a new connection adds to, to the header alone and back; the graph's context menu sets
-the fold too, the Edit menu undoes it, and the fold comes back when the project is saved and loaded.
+ones, which a new connection adds to, to the header alone and back, every connection's pipe
+ending on its port or on the header; the graph's context menu sets the fold too, the Edit menu
+undoes it, and the fold comes back when the project is saved and loaded.
 """
 import os
 import sys
@@ -24,6 +25,8 @@ TEXTURE = "cycles_image_texture"
 BSDF = "cycles_principled_bsdf"
 LARGE = "DwaMixMaterial"
 SMALL = "DwaBaseMaterial"
+ONE = ("base_color",)
+BOTH = ("base_color", "alpha")
 
 try:
     from PySide6.QtWidgets import QApplication
@@ -44,7 +47,24 @@ try:
         found = pg.items(graph, "fold", name)
         return found[0].data(1) if found else None
 
-    def check_fold(stage, graph, node, name, fold, inputs=None):
+    def check_pipes(stage, graph, node, name, attributes):
+        """Checks that the pipe into each of attributes is drawn and ends on its port, or on the
+        header's left side when the port is not drawn."""
+        body = pg.items(graph, "body", name, visible_only=False)
+        rect = body[0].sceneBoundingRect() if body else None
+        for attribute in attributes:
+            end = pg.pipe_end(graph, node, attribute)
+            port = pg.item_named(graph, "input", name, attribute)
+            if port is not None:
+                ok = end is not None and pg.near(end, port.scenePos())
+                where = "on its port at %r" % port.scenePos()
+            else:
+                ok = (end is not None and rect is not None and abs(end.x() - rect.left()) <= pg.PIPE_TOLERANCE
+                      and rect.top() <= end.y() <= rect.bottom())
+                where = "on the header's left side (body %r)" % rect
+            check(ok, "%s: the %s pipe is drawn and ends %s (end %r)" % (stage, attribute, where, end))
+
+    def check_fold(stage, graph, node, name, fold, inputs=None, pipes=()):
         check(fold_of(node) == fold, "%s: portFold is %s (got %s)" % (stage, fold, fold_of(node)))
         check(button_state(graph, name) == fold, "%s: the fold button shows %s (got %r)" % (stage, fold, button_state(graph, name)))
         drawn = pg.names(graph, "input", name)
@@ -56,6 +76,7 @@ try:
                   "%s: the header only draws no ports or groups (%r, %r)" % (stage, drawn, outputs))
         else:
             check(bool(outputs), "%s: the outputs are drawn (%r)" % (stage, outputs))
+        check_pipes(stage, graph, node, name, pipes)
 
     def click_fold(graph, name):
         found = pg.items(graph, "fold", name)
@@ -88,7 +109,7 @@ try:
         report("NOTE %s shows %d ports, %s %d" % (LARGE, len(list(large.getPorts())), SMALL, len(list(small.getPorts()))))
         check_fold("large material", graph, large, pg.full_name(builder, large), "connected", inputs=[])
         check_fold("small material", graph, small, pg.full_name(builder, small), "all")
-        check_fold("principled", graph, bsdf, name, "all")
+        check_fold("principled", graph, bsdf, name, "all", pipes=ONE)
         pg.frame(graph, large)
         gt.shot("port_graph_fold_default.png")
 
@@ -100,21 +121,21 @@ try:
         all_w = bsdf.getSize()[0]
         click_fold(graph, name)
         yield ("sleep", SETTLE_MS)
-        check_fold("one click", graph, bsdf, name, "connected", inputs=["base_color"])
+        check_fold("one click", graph, bsdf, name, "connected", inputs=["base_color"], pipes=ONE)
         check(bsdf.getSize()[0] == all_w, "folding keeps the node's width (%r -> %r)" % (all_w, bsdf.getSize()[0]))
         gt.shot("port_graph_fold_connected.png")
         sg.connect(texture, "alpha", bsdf, "alpha")
         yield ("sleep", SETTLE_MS)
-        check_fold("new connection", graph, bsdf, name, "connected", inputs=["base_color", "alpha"])
+        check_fold("new connection", graph, bsdf, name, "connected", inputs=["base_color", "alpha"], pipes=BOTH)
         click_fold(graph, name)
         yield ("sleep", SETTLE_MS)
-        check_fold("two clicks", graph, bsdf, name, "header")
+        check_fold("two clicks", graph, bsdf, name, "header", pipes=BOTH)
         check(bsdf.getSize()[1] < all_h, "the header only is shorter (%r -> %r)" % (all_h, bsdf.getSize()[1]))
         check(sg.input_source(bsdf, "base_color") == texture.getScriptName(), "the header only keeps the connections")
         gt.shot("port_graph_fold_header.png")
         click_fold(graph, name)
         yield ("sleep", SETTLE_MS)
-        check_fold("three clicks", graph, bsdf, name, "all")
+        check_fold("three clicks", graph, bsdf, name, "all", pipes=BOTH)
         check(bsdf.getSize()[1] == all_h, "all ports bring the height back (%r -> %r)" % (all_h, bsdf.getSize()[1]))
 
         gt.section("context menu and undo")
@@ -123,14 +144,14 @@ try:
         found = yield from pg.context_menu_choose(graph, pg.view_point(graph, body[0]), "portFold", "portFoldHeader")
         check(found, "the context menu has Port Fold > Show Header Only")
         yield ("sleep", SETTLE_MS)
-        check_fold("menu", graph, bsdf, name, "header")
+        check_fold("menu", graph, bsdf, name, "header", pipes=BOTH)
         text = pg.trigger_edit("undo")
         yield ("sleep", SETTLE_MS)
         check("Header" in text, "the undo names the fold (%r)" % text)
-        check_fold("undo", graph, bsdf, name, "all")
+        check_fold("undo", graph, bsdf, name, "all", pipes=BOTH)
         pg.trigger_edit("redo")
         yield ("sleep", SETTLE_MS)
-        check_fold("redo", graph, bsdf, name, "header")
+        check_fold("redo", graph, bsdf, name, "header", pipes=BOTH)
 
         gt.section("save and load")
         large.getParam("portFold").setValue(0)
@@ -144,7 +165,7 @@ try:
         graph = yield from pg.show_builder(host, builder)
         yield ("sleep", SETTLE_MS)
         pg.frame(graph, bsdf)
-        check_fold("reload", graph, bsdf, name, "header")
+        check_fold("reload", graph, bsdf, name, "header", pipes=BOTH)
         check_fold("reloaded large material", graph, large, pg.full_name(builder, large), "all")
         gt.shot("port_graph_fold_reloaded.png")
 

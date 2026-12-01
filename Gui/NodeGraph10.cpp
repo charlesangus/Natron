@@ -791,14 +791,11 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         }
     }
 
-    if (groupEdited && buttonDownIsLeft(e) && modCASIsNone(e) && isPortGraph()) {
-        PortNodeGui* ports = portNodeAt(mapToScene(e->pos()));
-        if (ports && ports->handleClick(mapToScene(e->pos()))) {
-            _imp->_evtState = eEventStateNone;
-            e->accept();
+    if (groupEdited && handlePortNodeClick(e)) {
+        _imp->_evtState = eEventStateNone;
+        e->accept();
 
-            return;
-        }
+        return;
     }
 
     if (groupEdited && buttonDownIsLeft(e) && !modCASIsControl(e) && isPortGraph() && beginPortPipe(e)) {

@@ -82,7 +82,8 @@ struct GeoScatterParams {
  * bilinear (u, v) with corner 0 at (0, 0), 1 at (1, 0), 2 at (1, 1) and 3 at (0, 1). On larger
  * polygons it holds the barycentric weights of the fan triangle's second and third corners,
  * with the triangle's place in the fan as the third component. Every single-valued string
- * primitive attribute, such as path, is copied to the points from their polygon. Relaxing spreads points apart but keeps each on its own triangle. Fails,
+ * primitive attribute, such as path, is copied to the points from their polygon, except the ones
+ * that author prim types, metadata or instancers (kGeoUsdPrimTypeAttr and the like). Relaxing spreads points apart but keeps each on its own triangle. Fails,
  * with *errorMessage set, for a group name that names no primitive group.
  **/
 bool scatterGeometry(const GeoDetail& input,

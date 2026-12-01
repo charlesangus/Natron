@@ -60,16 +60,24 @@ USDGeoModify::getPluginDescription() const
               "input at the paths the prims came from, as overrides. The prims keep their place in "
               "the hierarchy, their parents' transforms, their material bindings and every property "
               "the edit leaves alone. Prims whose geometry is deleted inside are deactivated. New "
-              "geometry with a relative path goes beside the prim it came from, and geometry with no "
-              "source goes under Path Prefix.")
+              "geometry with a relative or no path goes beside the prim it came from, suffixed _0, _1 "
+              "when a sibling already has its name, and geometry with no source goes under Path "
+              "Prefix. Prims beneath an instance are read through its prototype: moving one packed "
+              "moves the instance, and any other edit of it, such as of its points, leaves the "
+              "instance as it is, with a warning.")
         .toStdString();
 }
 
 void
 USDGeoModify::getPluginGrouping(std::list<std::string>* grouping) const
 {
-    grouping->push_back(PLUGIN_GROUP_USD);
-    grouping->push_back("Edit");
+    const std::string path(PLUGIN_GROUP_USD_EDIT);
+    std::size_t start = 0;
+    for (std::size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', start)) {
+        grouping->push_back(path.substr(start, slash - start));
+        start = slash + 1;
+    }
+    grouping->push_back(path.substr(start));
 }
 
 void
@@ -189,13 +197,18 @@ USDGeoModify::initializeKnobs()
     showStage->setEvaluateOnChange(false);
     page->addKnob(showStage);
     _showStageInGeometry = showStage;
-    // Evaluating on change would only render the viewers downstream of the group, not those
-    // viewing a node inside it.
-    const KnobSignalSlotHandlerPtr handler = showStage->getSignalSlotHandler();
-    if (handler) {
-        const KnobBoolWPtr weakShowStage = showStage;
-        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, handler.get(), [weakShowStage](ViewSpec, int, int) {
-            const KnobBoolPtr knob = weakShowStage.lock();
+    // A viewer looking at a node inside composes its stage from these controls, but the node it
+    // views is upstream of the Output, so its hash does not change with them; evaluating on change
+    // would only render the viewers downstream of the group.
+    const KnobIPtr outerKnobs[] = { _primitives.getKnob(), unpack, importPrimvars, importAttributes, timeSample, applyInverse, topology, deactivate, pathPrefix, showStage };
+    for (const KnobIPtr& outer : outerKnobs) {
+        const KnobSignalSlotHandlerPtr handler = outer ? outer->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
+        if (!handler) {
+            continue;
+        }
+        const KnobIWPtr weakOuter = outer;
+        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, handler.get(), [weakOuter](ViewSpec, int, int) {
+            const KnobIPtr knob = weakOuter.lock();
             KnobHolder* holder = knob ? knob->getHolder() : nullptr;
             AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
             if (app) {
@@ -212,9 +225,44 @@ USDGeoModify::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
 }
 
 NodePtr
-USDGeoModify::getInnerNode(const char* scriptName) const
+USDGeoModify::getInnerNode(const char* scriptName,
+                           const char* pluginID,
+                           NodeWPtr* found) const
 {
-    return getNodeByName(scriptName);
+    std::lock_guard<std::mutex> lock(_innerNodesMutex);
+    const NodePtr known = found->lock();
+    const NodeCollectionPtr knownGroup = known ? known->getGroup() : NodeCollectionPtr();
+    if (known && known->isActivated() && (knownGroup.get() == static_cast<const NodeCollection*>(this))) {
+        return known;
+    }
+    NodePtr node = getNodeByName(scriptName);
+    if (!node || !node->isActivated() || (node->getPluginID() != pluginID)) {
+        node.reset();
+        for (const NodePtr& candidate : getNodes()) {
+            if (!candidate || !candidate->isActivated() || (candidate->getPluginID() != pluginID)) {
+                continue;
+            }
+            if (node) {
+                return NodePtr();
+            }
+            node = candidate;
+        }
+    }
+    *found = node;
+
+    return node;
+}
+
+NodePtr
+USDGeoModify::getInputNode() const
+{
+    return getInnerNode(kUSDGeoModifyInputNodeName, PLUGINID_NATRON_USDTOGEO, &_inputNode);
+}
+
+NodePtr
+USDGeoModify::getOutputNode() const
+{
+    return getInnerNode(kUSDGeoModifyOutputNodeName, PLUGINID_NATRON_GEOTOUSD, &_outputNode);
 }
 
 void
@@ -270,10 +318,19 @@ USDGeoModify::createFixedSubGraph()
     output->connectInput(input, kGeoToUSDInputGeometry);
     output->connectInput(scene, kGeoToUSDInputScene);
     groupOutput->connectInput(output, 0);
+    {
+        std::lock_guard<std::mutex> lock(_innerNodesMutex);
+        _inputNode = input;
+        _outputNode = output;
+    }
 
     KnobBoolPtr writeSourcePath = std::dynamic_pointer_cast<KnobBool>(input->getKnobByName(kUSDToGeoParamWriteSourcePath));
     if (writeSourcePath) {
         writeSourcePath->setValue(true);
+    }
+    KnobBoolPtr readInstanceProxies = std::dynamic_pointer_cast<KnobBool>(input->getKnobByName(kUSDToGeoParamReadInstanceProxies));
+    if (readInstanceProxies) {
+        readInstanceProxies->setValue(true);
     }
     KnobChoicePtr otherPrimitives = std::dynamic_pointer_cast<KnobChoice>(output->getKnobByName(kGeoToUSDParamOtherPrimitives));
     if (otherPrimitives) {
@@ -302,13 +359,23 @@ USDGeoModify::createFixedSubGraph()
 EffectInstancePtr
 USDGeoModify::getEditSource(const GeoToUSD* output) const
 {
-    NodePtr outputNode = getInnerNode(kUSDGeoModifyOutputNodeName);
+    NodePtr outputNode = getOutputNode();
     if (!output || !outputNode || (outputNode->getEffectInstance().get() != static_cast<const EffectInstance*>(output))) {
         return EffectInstancePtr();
     }
-    NodePtr input = getInnerNode(kUSDGeoModifyInputNodeName);
+    NodePtr input = getInputNode();
+    if (!input) {
+        // Without it nothing says which prims the geometry came from, so the edit would silently
+        // become a plain overlay.
+        const_cast<USDGeoModify*>(this)->setPersistentMessage(eMessageTypeError,
+                                                              tr("The %1 node inside is missing, so the edit cannot be put back in place.")
+                                                                  .arg(QString::fromUtf8(PLUGINID_NATRON_USDTOGEO))
+                                                                  .toStdString());
 
-    return input ? input->getEffectInstance() : EffectInstancePtr();
+        return EffectInstancePtr();
+    }
+
+    return input->getEffectInstance();
 }
 
 void
@@ -375,11 +442,16 @@ USDGeoModify::evaluateViewerContext(const GeoDetailConstPtr& detail,
 {
     const NodePtr sceneNode = getSceneInputNode();
     const EffectInstancePtr scene = sceneNode ? sceneNode->getEffectInstance() : EffectInstancePtr();
-    const NodePtr outputNode = getInnerNode(kUSDGeoModifyOutputNodeName);
+    const NodePtr outputNode = getOutputNode();
     const EffectInstancePtr outputEffect = outputNode ? outputNode->getEffectInstance() : EffectInstancePtr();
     GeoToUSD* output = dynamic_cast<GeoToUSD*>(outputEffect.get());
-    if (!scene || !scene->producesSceneData() || !output) {
+    if (!scene || !scene->producesSceneData()) {
         *errorMessage = tr("Nothing is connected to the Scene input.").toStdString();
+
+        return eRenderRoIRetCodeFailed;
+    }
+    if (!output) {
+        *errorMessage = tr("The %1 node inside is missing.").arg(QString::fromUtf8(PLUGINID_NATRON_GEOTOUSD)).toStdString();
 
         return eRenderRoIRetCodeFailed;
     }

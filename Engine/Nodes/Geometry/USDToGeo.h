@@ -58,6 +58,7 @@
 #define kUSDToGeoParamTranslateStToUv "translateStToUv"
 #define kUSDToGeoParamImportMaterialPath "importMaterialPath"
 #define kUSDToGeoParamWriteSourcePath "writeSourcePath"
+#define kUSDToGeoParamReadInstanceProxies "readInstanceProxies"
 
 NATRON_NAMESPACE_ENTER
 
@@ -166,6 +167,7 @@ private:
     KnobBoolWPtr _translateStToUv;
     KnobBoolWPtr _importMaterialPath;
     KnobBoolWPtr _writeSourcePath;
+    KnobBoolWPtr _readInstanceProxies;
 
     // Whether the geometry read at the node hash _varyingHash may differ between frames, learnt
     // by a render: metadata cannot compose the input scene to ask.

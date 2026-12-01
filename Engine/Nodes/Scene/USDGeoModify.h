@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -107,13 +108,10 @@ public:
     virtual void setEditMessage(MessageTypeEnum type,
                                 const std::string& message) OVERRIDE FINAL;
 
-    // Whether the viewer shows the rest of the Scene input around a node viewed inside.
     bool isStageShownInGeometry() const;
 
-    // The Scene input's node, or null when nothing is connected.
     NodePtr getSceneInputNode() const;
 
-    // The pattern of the prims edited.
     std::string getPrimitivesPattern() const;
 
     // The innermost USDGeoModify @p node is inside, through nested groups; null for none.
@@ -138,7 +136,13 @@ private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
 
-    NodePtr getInnerNode(const char* scriptName) const;
+    // The fixed node of @p pluginID inside: the one created or last found, else the one named
+    // @p scriptName, else the only node of that plugin inside, so a rename keeps it.
+    NodePtr getInnerNode(const char* scriptName,
+                         const char* pluginID,
+                         NodeWPtr* found) const;
+    NodePtr getInputNode() const;
+    NodePtr getOutputNode() const;
 
     // Gives the inner knob the outer one's value and makes the outer one its alias.
     void aliasInnerKnob(const KnobIPtr& outer,
@@ -155,6 +159,9 @@ private:
     KnobBoolWPtr _deactivateRemovedPrimitives;
     KnobStringWPtr _pathPrefix;
     KnobBoolWPtr _showStageInGeometry;
+    mutable std::mutex _innerNodesMutex;
+    mutable NodeWPtr _inputNode;
+    mutable NodeWPtr _outputNode;
 };
 
 NATRON_NAMESPACE_EXIT

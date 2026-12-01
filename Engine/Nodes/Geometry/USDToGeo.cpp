@@ -263,16 +263,20 @@ hasKind(const PXR_NS::UsdPrim& prim,
 // UsdPrimIsLoaded is false on every inactive prim, so it cannot be part of the predicate that
 // reads them; the read stage loads every payload, so dropping it loses nothing.
 PXR_NS::Usd_PrimFlagsPredicate
-readPredicate(bool includeInactive)
+readPredicate(bool includeInactive,
+              bool instanceProxies)
 {
-    return includeInactive ? PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract)
-                           : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate);
+    const PXR_NS::Usd_PrimFlagsPredicate predicate = includeInactive ? PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract)
+                                                                     : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate);
+
+    return instanceProxies ? PXR_NS::UsdTraverseInstanceProxies(predicate) : predicate;
 }
 
 struct TraversalWalk {
     USDToGeoTraversalEnum traversal = eUSDToGeoTraversalNone;
     PXR_NS::TfTokenVector purposes;
     bool includeInactive = false;
+    bool instanceProxies = false;
     std::vector<PXR_NS::UsdPrim>* out = nullptr;
     std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> seen;
 
@@ -348,7 +352,7 @@ struct TraversalWalk {
 
             return;
         }
-        for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(readPredicate(includeInactive))) {
+        for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(readPredicate(includeInactive, instanceProxies))) {
             visit(child, purposeInfo);
         }
     }
@@ -805,6 +809,17 @@ USDToGeo::initializeKnobs()
     page->addKnob(writeSourcePath);
     _writeSourcePath = writeSourcePath;
 
+    KnobBoolPtr readInstanceProxies = createKnob<KnobBool>(tr("Read Instance Proxies"));
+    readInstanceProxies->setName(kUSDToGeoParamReadInstanceProxies);
+    readInstanceProxies->setHintToolTip(tr("Reads the prims beneath instances, through their prototypes, rather than "
+                                           "skipping them.")
+                                            .toStdString());
+    readInstanceProxies->setDefaultValue(false);
+    readInstanceProxies->setAnimationEnabled(false);
+    readInstanceProxies->setSecretByDefault(true);
+    page->addKnob(readInstanceProxies);
+    _readInstanceProxies = readInstanceProxies;
+
     updateEnabled();
 }
 
@@ -944,6 +959,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
     const USDToGeoTraversalEnum traversal = (USDToGeoTraversalEnum)choiceOf(_traversal);
     const USDToGeoPivotLocationEnum pivotLocation = (USDToGeoPivotLocationEnum)choiceOf(_pivotLocation);
     const bool includeInactive = !boolAt(_excludeInactive, args.time, args.view);
+    const bool instanceProxies = boolAt(_readInstanceProxies, args.time, args.view);
     const bool pointInstances = !unpack && boolAt(_importPointInstances, args.time, args.view);
     const bool writeXform = unpack && boolAt(_writeUsdXform, args.time, args.view);
     const std::string pathAttribute = stringOf(_pathAttribute);
@@ -1002,7 +1018,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             return eStatusFailed;
         }
         std::vector<PXR_NS::SdfPath> matches;
-        const bool selected = SceneOps::selectPrimsWithPredicate(stage, pattern, &matches, error, readPredicate(includeInactive));
+        const bool selected = SceneOps::selectPrimsWithPredicate(stage, pattern, &matches, error, readPredicate(includeInactive, instanceProxies));
         if (!selected) {
             return eStatusFailed;
         }
@@ -1012,10 +1028,11 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             walk.traversal = traversal;
             walk.purposes = purposes;
             walk.includeInactive = includeInactive;
+            walk.instanceProxies = instanceProxies;
             walk.out = &prims;
             for (const PXR_NS::SdfPath& path : matches) {
                 const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
-                if (!prim || prim.IsInstanceProxy()) {
+                if (!prim || (prim.IsInstanceProxy() && !instanceProxies)) {
                     skipped.push_back(path.GetString());
                     continue;
                 }

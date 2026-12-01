@@ -101,6 +101,34 @@ const char* const kScene = "#usda 1.0\n"
                            "    }\n"
                            "}\n";
 
+// The instance /World/inst, translated by (0, 0, 2), of a prototype holding the quad m,
+// translated by (0, 1, 0).
+const char* const kInstancedScene = "#usda 1.0\n"
+                                    "\n"
+                                    "class Xform \"Proto\"\n"
+                                    "{\n"
+                                    "    def Mesh \"m\"\n"
+                                    "    {\n"
+                                    "        double3 xformOp:translate = (0, 1, 0)\n"
+                                    "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                    "        int[] faceVertexCounts = [4]\n"
+                                    "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                    "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                    "    }\n"
+                                    "}\n"
+                                    "\n"
+                                    "def Xform \"World\"\n"
+                                    "{\n"
+                                    "    def Xform \"inst\" (\n"
+                                    "        instanceable = true\n"
+                                    "        references = </Proto>\n"
+                                    "    )\n"
+                                    "    {\n"
+                                    "        double3 xformOp:translate = (0, 0, 2)\n"
+                                    "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                    "    }\n"
+                                    "}\n";
+
 // The points of @p path in world space, empty when it is no point-based prim.
 std::vector<PXR_NS::GfVec3d>
 worldPoints(const PXR_NS::UsdStageRefPtr& stage,
@@ -142,6 +170,34 @@ worldTranslate(const PXR_NS::UsdStageRefPtr& stage)
     stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).GetAttribute(PXR_NS::TfToken("xformOp:translate")).Get(&translate);
 
     return translate;
+}
+
+PXR_NS::GfVec3d
+worldTranslation(const PXR_NS::UsdStageRefPtr& stage,
+                 const char* path)
+{
+    PXR_NS::UsdGeomXformCache cache;
+
+    return cache.GetLocalToWorldTransform(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).ExtractTranslation();
+}
+
+PXR_NS::VtVec3fArray
+localPoints(const PXR_NS::UsdStageRefPtr& stage,
+            const char* path)
+{
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::UsdGeomPointBased(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).GetPointsAttr().Get(&points);
+
+    return points;
+}
+
+void
+expectNear(const PXR_NS::GfVec3d& expected,
+           const PXR_NS::GfVec3d& actual)
+{
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(expected[c], actual[c], 1e-5) << "component " << c;
+    }
 }
 
 std::string
@@ -202,13 +258,13 @@ protected:
         return k;
     }
 
-    NodePtr reader()
+    NodePtr reader(const char* scene)
     {
         const std::string path = _dir.path().toStdString() + "/modify.usda";
         {
             QFile f(QString::fromStdString(path));
             EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            f.write(kScene);
+            f.write(scene);
         }
         const NodePtr node = make(PLUGINID_NATRON_USDREAD);
         if (node) {
@@ -221,16 +277,17 @@ protected:
         return node;
     }
 
-    // A USDGeoModify on the scene file editing /World/a and /World/b.
-    void build()
+    // A USDGeoModify on @p scene editing the prims @p pattern selects.
+    void build(const char* scene = kScene,
+               const char* pattern = "/World/*")
     {
-        _reader = reader();
+        _reader = reader(scene);
         _modify = make(PLUGINID_NATRON_USDGEOMODIFY);
         ASSERT_TRUE(_reader != nullptr);
         ASSERT_TRUE(_modify != nullptr);
         KnobString* primitives = knob<KnobString>(_modify, kUSDGeoModifyParamPrimitives);
         ASSERT_TRUE(primitives != NULL);
-        primitives->setValue(std::string("/World/*"));
+        primitives->setValue(std::string(pattern));
         connectNodes(_reader, _modify, 0, true);
     }
 
@@ -715,6 +772,109 @@ TEST_F(USDGeoModifyTest, TheNodeIsCreatedFromASelectionThroughItsPrimitivesKnob)
     ASSERT_TRUE(plugin != NULL);
     EXPECT_EQ(std::string(kUSDGeoModifyParamPrimitives), plugin->getPrimPathKnob());
     EXPECT_TRUE(plugin->getPrimPathKnobTakesPattern());
+}
+
+TEST_F(USDGeoModifyTest, PackedATransformInsideMovesThePrimAndKeepsTheParentAndBinding)
+{
+    build();
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    knob<KnobDouble>(transform, kGeoTransformParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    for (const char* path : { "/World/a", "/World/b" }) {
+        SCOPED_TRACE(path);
+        expectSamePoints(worldPoints(input, path), worldPoints(output, path), PXR_NS::GfVec3d(1., 0., 0.));
+        // Packed, the prim's transform moves and its points stay as they were.
+        EXPECT_EQ(localPoints(input, path), localPoints(output, path));
+        EXPECT_TRUE(isActive(output, path));
+    }
+    EXPECT_EQ(PXR_NS::GfVec3d(0., 0., 2.), worldTranslate(output));
+    EXPECT_EQ("/Looks/M", boundMaterial(output, "/World/a"));
+}
+
+TEST_F(USDGeoModifyTest, RenamingTheNodeMovesThePathPrefixInside)
+{
+    build();
+    const NodePtr grid = createInside(PLUGINID_NATRON_GEOPRIMITIVE);
+    const NodePtr output = inner(kUSDGeoModifyOutputNodeName);
+    ASSERT_TRUE(grid != nullptr);
+    ASSERT_TRUE(output != nullptr);
+    knob<KnobChoice>(grid, kGeoPrimitiveParamType)->setValueFromID("grid", 0);
+    output->disconnectInput(kGeoToUSDInputGeometry);
+    ASSERT_TRUE(output->connectInput(grid, kGeoToUSDInputGeometry));
+
+    _modify->setScriptName("Edited");
+    EXPECT_EQ(std::string("/Edited"), knob<KnobString>(_modify, kUSDGeoModifyParamPathPrefix)->getValue());
+    EXPECT_EQ(std::string("/Edited"), knob<KnobString>(output, kGeoToUSDParamPathPrefix)->getValue());
+    const PXR_NS::UsdStageRefPtr stage = stageOf(_modify);
+    ASSERT_TRUE(stage);
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Edited/mesh_0")).IsValid());
+}
+
+TEST_F(USDGeoModifyTest, ChangingPrimitivesWithTheInputDisconnectedInsideChangesWhatIsReplaced)
+{
+    build(kScene, "/World/a");
+    const NodePtr grid = createInside(PLUGINID_NATRON_GEOPRIMITIVE);
+    const NodePtr output = inner(kUSDGeoModifyOutputNodeName);
+    ASSERT_TRUE(grid != nullptr);
+    ASSERT_TRUE(output != nullptr);
+    knob<KnobChoice>(grid, kGeoPrimitiveParamType)->setValueFromID("grid", 0);
+    output->disconnectInput(kGeoToUSDInputGeometry);
+    ASSERT_TRUE(output->connectInput(grid, kGeoToUSDInputGeometry));
+
+    PXR_NS::UsdStageRefPtr stage = stageOf(_modify);
+    ASSERT_TRUE(stage);
+    EXPECT_FALSE(isActive(stage, "/World/a"));
+    EXPECT_TRUE(isActive(stage, "/World/b"));
+
+    knob<KnobString>(_modify, kUSDGeoModifyParamPrimitives)->setValue(std::string("/World/b"));
+    stage = stageOf(_modify);
+    ASSERT_TRUE(stage);
+    EXPECT_TRUE(isActive(stage, "/World/a"));
+    EXPECT_FALSE(isActive(stage, "/World/b"));
+}
+
+TEST_F(USDGeoModifyTest, PackedMovingAnInstanceProxyMovesItsInstance)
+{
+    build(kInstancedScene, "/World/inst/m");
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    knob<KnobDouble>(transform, kGeoTransformParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    expectSamePoints(worldPoints(input, "/World/inst/m"), worldPoints(output, "/World/inst/m"), PXR_NS::GfVec3d(1., 0., 0.));
+    expectNear(PXR_NS::GfVec3d(1., 0., 2.), worldTranslation(output, "/World/inst"));
+    EXPECT_TRUE(output->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")).IsInstance());
+    EXPECT_TRUE(isActive(output, "/World/inst/m"));
+    int type = 0;
+    const QString text = message(&type);
+    EXPECT_FALSE(text.contains(QString::fromUtf8("Instance proxies"))) << text.toStdString();
+}
+
+TEST_F(USDGeoModifyTest, EditingThePointsOfAnInstanceProxyWarnsAndLeavesItsInstance)
+{
+    build(kInstancedScene, "/World/inst/m");
+    knob<KnobBool>(_modify, kUSDGeoModifyParamUnpackToPolygons)->setValue(true);
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    knob<KnobDouble>(transform, kGeoTransformParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    expectSamePoints(worldPoints(input, "/World/inst/m"), worldPoints(output, "/World/inst/m"), PXR_NS::GfVec3d(0.));
+    expectNear(PXR_NS::GfVec3d(0., 0., 2.), worldTranslation(output, "/World/inst"));
+    EXPECT_TRUE(isActive(output, "/World/inst/m"));
+    int type = 0;
+    const QString text = message(&type);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("Instance proxies can't be overridden"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/World/inst/m"))) << text.toStdString();
 }
 
 } // anonymous namespace

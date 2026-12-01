@@ -307,3 +307,38 @@ TEST(GeoScatter, WritesPscaleOnEveryPoint)
     });
     EXPECT_EQ(50, seen);
 }
+
+TEST(GeoScatter, CopiesPathStringsButNotPrimAuthoringOnes)
+{
+    GeoDetailBuilder builder(xyGrid(2));
+    GeoAttributeDesc desc;
+    desc.storage = eGeoStorageString;
+    desc.name = "path";
+    GeoAttribute& path = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    desc.name = "usdsourcepath";
+    GeoAttribute& source = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    desc.name = "usdprimtype";
+    GeoAttribute& type = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    desc.name = "usdinstancerpath";
+    GeoAttribute& instancer = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    builder.detail().primitiveMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        path.setString(std::size_t(p), "/World/a");
+        source.setString(std::size_t(p), "/World/a");
+        type.setString(std::size_t(p), "Xform");
+        instancer.setString(std::size_t(p), "/World/instancer");
+    });
+    GeoScatterParams params;
+    params.count = 20;
+    const GeoDetail points = scatter(builder.finish(), params);
+
+    const GeoAttribute* pointPath = points.findAttribute(eGeoAttribClassPoint, "path");
+    const GeoAttribute* pointSource = points.findAttribute(eGeoAttribClassPoint, "usdsourcepath");
+    ASSERT_NE(nullptr, pointPath);
+    ASSERT_NE(nullptr, pointSource);
+    EXPECT_EQ(nullptr, points.findAttribute(eGeoAttribClassPoint, "usdprimtype"));
+    EXPECT_EQ(nullptr, points.findAttribute(eGeoAttribClassPoint, "usdinstancerpath"));
+    points.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        EXPECT_EQ("/World/a", std::string(pointPath->getString(std::size_t(offset))));
+        EXPECT_EQ("/World/a", std::string(pointSource->getString(std::size_t(offset))));
+    });
+}

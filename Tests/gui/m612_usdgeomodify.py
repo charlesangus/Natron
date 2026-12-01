@@ -131,7 +131,6 @@ try:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     viewer.setPosition(0, 300)
-    # Kept for the whole run: the child wrappers die with their parent wrapper.
     probe = make("USDWrite", 300, 300)
     counter = [0]
 

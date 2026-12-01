@@ -34,6 +34,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoPacked.h"
@@ -190,6 +191,9 @@ struct GeoUsdInputPrim {
     PXR_NS::GfMatrix4d world { 1. };
     PXR_NS::GfMatrix4d parentWorld { 1. };
     bool resetsXformStack = false;
+    // The instance prim itself for an instance, and for an instance proxy the nearest instance
+    // above it, which an edit of the proxy has to go to; empty elsewhere.
+    PXR_NS::SdfPath instance;
     // Attribute values at the conversion's time, primvars flattened; "<primvar>:indices" is
     // present when the primvar is indexed. Only captured for prims the detail itself names.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::VtValue, PXR_NS::TfToken::HashFunctor> values;
@@ -210,6 +214,14 @@ struct GeoUsdInputScene {
         const auto it = prims.find(path);
 
         return it == prims.end() ? nullptr : &it->second;
+    }
+
+    /** @brief Whether the prim at @p path is read through the prototype of an instance above it. */
+    bool isInstanceProxy(const PXR_NS::SdfPath& path) const
+    {
+        const GeoUsdInputPrim* prim = find(path);
+
+        return prim && !prim->instance.IsEmpty() && (prim->instance != path);
     }
 };
 
@@ -422,6 +434,24 @@ public:
     }
 
     /**
+     * @brief With options.editInPlace, the instance proxies whose packed USD primitive moved
+     * nothing but their transform, paired with the instance that transform was put on instead.
+     **/
+    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& instanceProxyEdits() const
+    {
+        return _instanceProxyEdits;
+    }
+
+    /**
+     * @brief With options.editInPlace, the instance proxies, and the paths beneath instances,
+     * whose geometry is not written because an over there would not compose.
+     **/
+    const std::vector<PXR_NS::SdfPath>& untouchedInstanceProxies() const
+    {
+        return _untouchedInstanceProxies;
+    }
+
+    /**
      * @brief The partitions on prims the input holds whose topology differs from the input's while
      * the topology is not authored (eGeoUsdTopologyNone): their counts no longer match the points.
      **/
@@ -450,6 +480,13 @@ public:
 
     std::size_t partitionCount() const;
     const PXR_NS::SdfPath& partitionPath(std::size_t partition) const;
+
+    /**
+     * @brief The partitionPath()s a conversion of @p detail under @p options would have, found
+     * without planning or authoring any prim.
+     **/
+    static std::vector<PXR_NS::SdfPath> partitionPaths(GeoDetailConstPtr detail,
+                                                       GeoUsdConvertOptions options);
     GeoUsdPrimKindEnum partitionKind(std::size_t partition) const;
 
     /** @brief Whether the partition's prim is an over rather than a def. */
@@ -515,9 +552,11 @@ private:
     struct SpecEntry;
     struct PropertyPlan;
 
+    // With pathsOnly, stops once every partition has its final path.
     GeoUsdConvert(GeoDetailConstPtr detail,
                   GeoUsdConvertOptions options,
-                  bool nested);
+                  bool nested,
+                  bool pathsOnly = false);
 
     void build(bool nested);
     // Whether options.matrixTransforms lists path.
@@ -569,9 +608,12 @@ private:
     std::vector<PXR_NS::SdfPath> _matrixTransforms;
     std::vector<PXR_NS::SdfPath> _overlaysWithoutPrim;
     std::vector<PXR_NS::SdfPath> _droppedTopology;
+    std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _instanceProxyEdits;
+    std::vector<PXR_NS::SdfPath> _untouchedInstanceProxies;
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
+    bool _pathsOnly = false;
 };
 
 /**
@@ -632,7 +674,6 @@ struct GeoUsdReadOptions {
     const PXR_NS::GfMatrix4d* usdXform = nullptr;
     // Writes kGeoUsdMaterialPathAttr from the prim's resolved binding, and per GeomSubset.
     bool importMaterialPath = false;
-    // Writes kGeoUsdSourcePathAttr.
     bool writeSourcePath = false;
 };
 

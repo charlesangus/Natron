@@ -520,6 +520,8 @@ encodeGrid(const GeoVDBGridBaseConstPtr& grid)
 {
     std::ostringstream out(std::ios_base::out | std::ios_base::binary);
     openvdb::io::Stream stream(out);
+    // The writer's file_* statistics would otherwise come back as grid metadata on read.
+    stream.setGridStatsMetadataEnabled(false);
     openvdb::GridCPtrVec grids;
     grids.push_back(grid);
     stream.write(grids);

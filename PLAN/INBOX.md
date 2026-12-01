@@ -99,3 +99,7 @@ New milestone, E14: build the viewport engine without blocking paint. Do the bui
 - from: natron-executor-4 (deferred from M612 - USDGeoModify Node review round 1, PR #463)
 
 Once F40 - 3D Viewer Tools (with M604 - GeoTransform Viewer Handles) and F42 - Geometry USD Bridge Controls are both on main, change `Tests/gui/m612_usdgeomodify.py` to move the inner GeoTransform by dragging its viewer handle (model on `m604_geo_handles.py`) instead of setting translate through the knob, keeping the knob check. Small follow-up task; depends on F40 and F42 landing.
+
+### 2026-12-01T23:30:00Z — change-request — USDVolume Level-Set Isosurface Display
+
+New milestone in F22 - Native VDB (after F1 lands on main): level-set fields read by USDVolume (and any UsdVolVolume whose OpenVDBAsset `fieldClass` is `levelSet`) display in the viewer as an isosurface mesh, the same mesher, cache and async path F22 adds for native VDB prims. Needs a viewer-side loader for the field's grid (from `filePath` + `fieldName`, honouring time-sampled paths for sequences). Viewer-only; renders unchanged. User decision 2026-12-01 ("Isosurface mesh").

@@ -49,7 +49,7 @@ try:
           G("cyclesClamping", False, "cyclesSampleClampDirect", "cyclesSampleClampIndirect"),
           G("cyclesCaustics", False, "cyclesCausticsReflective", "cyclesCausticsRefractive", "cyclesFilterGlossy"),
           G("cyclesFastGi", False, "cyclesAoBounces", "cyclesAoFactor", "cyclesAoDistance", "cyclesAoAdditiveFactor")),
-        G("cyclesLights", False, "cyclesUseLightTree", "cyclesLightSamplingThreshold"),
+        G("cyclesLights", False, "cyclesMatchLightLevels", "cyclesUseLightTree", "cyclesLightSamplingThreshold"),
         G("cyclesVolumes", False, "cyclesVolumeRayMarching", "cyclesVolumeMaxSteps", "cyclesVolumeStepRate"),
         G("cyclesSubdivision", False, "cyclesSubdivisionSurfaces", "cyclesDicingRate", "cyclesMaxSubdivisionLevel",
           "cyclesAdaptiveSpace", "cyclesDicingCamera"),
@@ -80,7 +80,7 @@ try:
         G("moonrayFiltering", True, "moonrayPixelFilter", "moonrayPixelFilterWidth"),
         G("moonrayDenoise", True, "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding",
           "moonrayDenoiseNormalGuiding"),
-        G("moonraySceneToggles", False, "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayDoubleSided",
+        G("moonraySceneToggles", False, "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces",
           "moonrayDecodeNormals",
           G("moonrayPrune", False, "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume",
             "moonrayPruneWrapDeform", "moonrayPruneCurveDeform")),
@@ -384,7 +384,18 @@ try:
     def storm_tree():
         """The Storm tab's table from its parameters: groups, with their knobs, in layout order."""
         everything = [hold(p) for p in settings.getParams()]
-        mine = [p for p in everything if p.getScriptName().startswith("storm") and p.getScriptName() != "storm"]
+
+        def page_of(p):
+            top = p
+            while True:
+                parent = top.getParent()
+                if parent is None:
+                    return top.getScriptName()
+                top = hold(parent)
+
+        # The AOVs tab holds a stormAovs group too, so the prefix alone takes in knobs of other tabs.
+        mine = [p for p in everything
+                if p.getScriptName().startswith("storm") and p.getScriptName() != "storm" and page_of(p) == "storm"]
         by_name = {p.getScriptName(): p for p in mine}
         children = {}
         for p in mine:

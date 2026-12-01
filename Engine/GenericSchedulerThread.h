@@ -232,6 +232,13 @@ public:
      **/
     bool isBeingAborted() const;
 
+    /**
+     * @brief Drops every task enqueued that the thread has not started, including the ones held
+     * back until a pending abort is processed. A task the thread already took is not touched.
+     * Returns true if any task was dropped.
+     **/
+    bool dropPendingTasks();
+
 Q_SIGNALS:
 
     /**

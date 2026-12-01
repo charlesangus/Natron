@@ -33,6 +33,9 @@
 #include <system_error>
 #include <thread>
 
+#include <QtCore/QDebug>
+#include <QtCore/QString>
+
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/imaging/hd/aov.h>
@@ -115,7 +118,46 @@ UtilityRenderParam::UtilityRenderParam(UtilityScene* scene,
 UtilityRenderParam::~UtilityRenderParam()
 {
     cancelFrameAndWait();
+    {
+        const std::lock_guard<std::mutex> l(_workMutex);
+
+        _workerQuit = true;
+    }
+    _workPosted.notify_all();
+    if (_worker.joinable()) {
+        _worker.join();
+    }
     dropGpuExecutor();
+}
+
+void
+UtilityRenderParam::workerLoop()
+{
+    std::unique_lock<std::mutex> l(_workMutex);
+
+    for (;;) {
+        _workPosted.wait(l, [this]() { return _workerQuit || static_cast<bool>(_work); });
+        if (!_work) {
+            return;
+        }
+
+        std::function<void()> work = std::move(_work);
+
+        _work = nullptr;
+        l.unlock();
+        work();
+        l.lock();
+        _workBusy = false;
+        _workDone.notify_all();
+    }
+}
+
+void
+UtilityRenderParam::waitForWorkerIdle()
+{
+    std::unique_lock<std::mutex> l(_workMutex);
+
+    _workDone.wait(l, [this]() { return !_workBusy; });
 }
 
 UtilityScene*
@@ -184,7 +226,7 @@ UtilityRenderParam::gpuExecutor(std::string* unavailable)
                 std::string failure;
 
                 try {
-                    executor.reset(new WavefrontGpu(runtime->registry(), runtime->pool(), pending->hold));
+                    executor.reset(new WavefrontGpu(runtime->registry(), runtime->pool(), pending->hold, &runtime->pipelines()));
                 } catch (const std::exception& e) {
                     failure = e.what();
                 }
@@ -342,6 +384,26 @@ UtilityRenderParam::setFrameReport(const std::string& device,
 }
 
 void
+UtilityRenderParam::logFrameDevice(const std::string& device,
+                                   const std::string& reason)
+{
+    {
+        const std::lock_guard<std::mutex> l(_reportMutex);
+
+        if (_deviceLogged && (device == _loggedDevice) && (reason == _loggedReason)) {
+            return;
+        }
+        _deviceLogged = true;
+        _loggedDevice = device;
+        _loggedReason = reason;
+    }
+
+    const std::string line = "Natron Utility renders on " + device + (reason.empty() ? std::string() : ": " + reason);
+
+    qInfo().noquote() << QString::fromStdString(line);
+}
+
+void
 UtilityRenderParam::frameReport(std::string* device,
                                 std::string* warning) const
 {
@@ -369,6 +431,28 @@ UtilityRenderParam::sampleProgress(std::size_t* done,
 
     *done = _samplesDone;
     *wanted = _samplesWanted;
+}
+
+void
+UtilityRenderParam::beginFrameProgress(std::size_t wanted,
+                                       bool progressive)
+{
+    const std::lock_guard<std::mutex> l(_reportMutex);
+
+    _samplesDone = 0;
+    _samplesWanted = wanted;
+    ++_framesBegun;
+    _frameProgressive = progressive;
+}
+
+void
+UtilityRenderParam::frameProgress(std::uint64_t* frame,
+                                  bool* progressive) const
+{
+    const std::lock_guard<std::mutex> l(_reportMutex);
+
+    *frame = _framesBegun;
+    *progressive = _frameProgressive;
 }
 
 const std::atomic<bool>&
@@ -426,9 +510,7 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
 {
     const std::lock_guard<std::mutex> l(_threadMutex);
 
-    if (_thread.joinable()) {
-        _thread.join();
-    }
+    waitForWorkerIdle();
     // In this order, or a stop landing between the two could be wiped out.
     _cancel.store(false);
     if (_stop.load()) {
@@ -438,14 +520,23 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
     }
     _frameRunning.store(true);
     try {
-        _thread = std::thread([this, body]() {
+        const std::lock_guard<std::mutex> w(_workMutex);
+
+        if (!_worker.joinable()) {
+            _worker = std::thread([this]() { workerLoop(); });
+        }
+        _work = [this, body]() {
             body();
             _frameRunning.store(false);
-        });
+            // A frame that ended without converging leaves a caller waiting for it to start the next one.
+            UtilityRenderBuffer::wakeConvergedWaiters();
+        };
+        _workBusy = true;
     } catch (...) {
         _frameRunning.store(false);
         throw;
     }
+    _workPosted.notify_one();
 
     return true;
 }
@@ -474,9 +565,7 @@ UtilityRenderParam::waitForFrame()
 {
     const std::lock_guard<std::mutex> l(_threadMutex);
 
-    if (_thread.joinable()) {
-        _thread.join();
-    }
+    waitForWorkerIdle();
 }
 
 UtilityRenderDelegate::UtilityRenderDelegate()
@@ -752,6 +841,8 @@ UtilityRenderDelegate::GetRenderSettingDescriptors() const
 {
     return {
         HdRenderSettingDescriptor { "Device", TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceAuto)) },
+        HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)) },
+        HdRenderSettingDescriptor { "Raster Samples", TfToken(kUtilitySettingRasterSamples), VtValue(int(kWavefrontDefaultRasterSamples)) },
         HdRenderSettingDescriptor { "Pixel Samples", TfToken(kUtilitySettingPixelSamples), VtValue(int(kUtilityDefaultPixelSamples)) },
         HdRenderSettingDescriptor { "Pixel Filter", TfToken(kUtilitySettingPixelFilter), VtValue(TfToken(kUtilityFilterBlackmanHarris)) },
         HdRenderSettingDescriptor { "Filter Width", TfToken(kUtilitySettingFilterWidth), VtValue(kUtilityDefaultFilterWidth) },
@@ -792,6 +883,7 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatPointUpdates] = VtValue(stats.pointUpdates);
     dictionary[kUtilityStatColorUpdates] = VtValue(stats.colorUpdates);
     dictionary[kUtilityStatSceneVersion] = VtValue(stats.version);
+    dictionary[kUtilityStatPrimSyncs] = VtValue(stats.primSyncs);
 
     std::string device;
     std::string warning;
@@ -810,6 +902,14 @@ UtilityRenderDelegate::GetRenderStats() const
     _renderParam->sampleProgress(&samples, &samplesWanted);
     dictionary[kUtilityStatSamples] = VtValue(samples);
     dictionary[kUtilityStatSamplesWanted] = VtValue(samplesWanted);
+
+    std::uint64_t frame = 0;
+    bool progressive = false;
+
+    _renderParam->frameProgress(&frame, &progressive);
+    dictionary[kUtilityStatFrame] = VtValue(frame);
+    dictionary[kUtilityStatProgressive] = VtValue(progressive);
+    dictionary[kUtilityStatFrameRunning] = VtValue(_renderParam->frameRunning());
 
     std::string motionWarning;
 

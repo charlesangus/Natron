@@ -29,7 +29,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 416.1: Deformers
 
-- [ ] M416.P1.T1 — `GeoBend` and `GeoMountain`
+- [x] M416.P1.T1 — `GeoBend` and `GeoMountain`
   - files: `Engine/Nodes/Geometry/GeoBend.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoMountain.{h,cpp,reg.inc}`, `Tests/GeoBend_Test.cpp`
   - approach: Bend: map points into the capture frame, apply bend/twist/taper/squash per the SOP's parametrisation along the capture length, map back. Mountain: fractal noise along `N` or a direction, amplitude, frequency, octaves, seed.
   - verify: `GeoBend_Test`: bending a unit-length line by 90° gives a quarter arc of radius 2/π; twist of 180° rotates the end by 180°; mountain is deterministic per seed.

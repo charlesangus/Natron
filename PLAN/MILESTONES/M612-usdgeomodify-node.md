@@ -52,7 +52,7 @@ Registered in the `PLUGIN_GROUP_USD_*` Edit submenu (PLAN.md context, M520 - USD
   - approach: After the inner cook, compare the matched set with the paths present in the output detail. With `deactivateRemovedPrimitives`, author `active=false` overs on the missing ones. For partitions with relative paths, resolve each against its source prim's parent, taken from the primitive's source-path attribute. With no source, use `pathPrefix`.
   - verify: gtest: GeoDelete of one of two matched prims deactivates it (and leaves it alone with the toggle off); a GeoScatter whose points keep the source path lands beside the source prim; a GeoPrimitive with no path lands under `/<node name>`.
   - size: M
-- [ ] M612.P1.T3 — Stage context in the viewer while inside
+- [x] M612.P1.T3 — Stage context in the viewer while inside
   - files: `Gui/SceneViewport.cpp`, `Gui/GeoDisplay.{h,cpp}`, `Gui/ViewerTab.cpp`, `Engine/Nodes/Scene/USDGeoModify.cpp`
   - approach: When the viewed node is inside a USDGeoModify with `showStageInGeometry` on, the 3D view also loads the group's input stage with the matched prims hidden (a session-layer deactivation in the viewer's private layer). It is non-selectable, drawn as context, and its cameras are offered in Look Through. The geometry display and picking stay on the viewed detail.
   - verify: Xvfb script `Tests/gui/m612_usdgeomodify.py`: dive in, view the inner GeoTransform; the rest of the stage draws, a scene camera is listed in Look Through, and clicking a context prim selects nothing.
@@ -78,7 +78,7 @@ Registered in the `PLUGIN_GROUP_USD_*` Edit submenu (PLAN.md context, M520 - USD
   - Apply Inverse USD Transform to Unpacked Geometry — In, outer `applyInverseUsdTransform`, default on (the Input's own default stays off).
   - Topology Attributes — In, outer `topologyAttributes`, default Animated, linked to Output.
   - Import Path Prefix — In, outer `pathPrefix`, default `/<node name>`, follows renames, linked to Output.
-  - Show LOP Stage in SOPs — In, outer `showStageInGeometry`, default on. Its viewer behaviour (P1.T3) is not implemented yet.
+  - Show LOP Stage in SOPs — In, outer `showStageInGeometry`, default on. Its viewer behaviour (P1.T3) is implemented (M612.P1.T3).
   - Deactivate removed prims — In, outer `deactivateRemovedPrimitives`, default on (a user decision above, no reference control).
   - Path Attribute, Name Attribute, Static Import Frame, Traversal, Pivot Location, Purpose, Import Inherited Primvars, Non-transforming Primvars, Translate ST primvar to UV — In, inside on the Input (`pathAttribute`, `nameAttribute`, `importFrame`, `traversal`, `pivotLocation`, `purpose`, `importInheritedPrimvars`, `nonTransformingPrimvars`, `translateStToUv`). Import Frame (animated) is folded into Animated as in M611 - USDToGeo Source Controls.
   - Create Path Attribute, Create Name Attribute (unpack) — Folded into the Input's `pathAttribute`/`nameAttribute`, which apply packed or unpacked.

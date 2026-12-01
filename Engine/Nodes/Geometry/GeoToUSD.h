@@ -71,12 +71,13 @@
 #define kGeoToUSDParamSetDefaultValueAttributes "setDefaultValueAttributes"
 #define kGeoToUSDParamDefaultPointWidth "defaultPointWidth"
 #define kGeoToUSDParamUseXformCommonAPI "useXformCommonAPI"
-#define kGeoToUSDParamPolygonsAsSubdivision "polygonsAsSubdivision"
+#define kGeoToUSDParamPolygonsAsSubdivision "treatPolygonsAsSubdivisionSurfaces"
 #define kGeoToUSDParamSubdivisionGroup "subdivisionGroup"
-#define kGeoToUSDParamReversePolygons "reversePolygons"
+#define kGeoToUSDParamReversePolygons "reversePolygonVertexOrdering"
 #define kGeoToUSDParamSetMissingWidths "setMissingWidths"
 #define kGeoToUSDParamSetDefaultPrimitive "setDefaultPrimitive"
 #define kGeoToUSDParamConstantAttributes "constantAttributes"
+#define kGeoToUSDParamSingleValueAttributes "singleValueAttributes"
 #define kGeoToUSDParamSubsetAttributes "subsetAttributes"
 #define kGeoToUSDParamPrefixSubsets "prefixSubsets"
 #define kGeoToUSDParamSubsetGroups "subsetGroups"
@@ -249,6 +250,7 @@ private:
     KnobBoolWPtr _setMissingWidths;
     KnobBoolWPtr _setDefaultPrimitive;
     KnobStringWPtr _constantAttributes;
+    KnobStringWPtr _singleValueAttributes;
     KnobStringWPtr _subsetAttributes;
     KnobBoolWPtr _prefixSubsets;
     KnobStringWPtr _subsetGroups;

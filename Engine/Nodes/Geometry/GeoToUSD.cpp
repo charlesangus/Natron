@@ -659,8 +659,8 @@ GeoToUSD::initializeKnobs()
 
     KnobBoolPtr missingWidths = createKnob<KnobBool>(tr("Set Missing Widths"));
     missingWidths->setName(kGeoToUSDParamSetMissingWidths);
-    missingWidths->setHintToolTip(tr("On, points with no pscale attribute are given Default Point Width as their width. Off, "
-                                     "they have no widths, and take whatever width the renderer falls back to.")
+    missingWidths->setHintToolTip(tr("On, points and curves with no pscale attribute are given Default Point Width as their "
+                                     "width. Off, they have no widths, and take whatever width the renderer falls back to.")
                                       .toStdString());
     missingWidths->setDefaultValue(true);
     missingWidths->setAnimationEnabled(false);
@@ -669,8 +669,8 @@ GeoToUSD::initializeKnobs()
 
     KnobDoublePtr pointWidth = createKnob<KnobDouble>(tr("Default Point Width"));
     pointWidth->setName(kGeoToUSDParamDefaultPointWidth);
-    pointWidth->setHintToolTip(tr("The width of points that have no pscale attribute. USD's own fallback is 1.0, "
-                                  "which draws each point a unit wide.")
+    pointWidth->setHintToolTip(tr("The width of points and curves that have no pscale attribute. USD's own fallback is 1.0, "
+                                  "which draws each point, or each curve, a unit wide.")
                                    .toStdString());
     pointWidth->setDefaultValue(0.01);
     pointWidth->setDisplayMinimum(0.);
@@ -723,7 +723,8 @@ GeoToUSD::initializeKnobs()
     KnobBoolPtr subdivision = createKnob<KnobBool>(tr("Treat Polygons As Subdivision Surfaces"));
     subdivision->setName(kGeoToUSDParamPolygonsAsSubdivision);
     subdivision->setHintToolTip(tr("On, polygon meshes are written with the Catmull-Clark subdivision scheme, so renderers "
-                                   "smooth them. Off, they are written as plain polygons.")
+                                   "smooth them. A mesh the input scene already gives another subdivision scheme keeps it. "
+                                   "Off, they are written as plain polygons.")
                                     .toStdString());
     subdivision->setDefaultValue(false);
     subdivision->setAnimationEnabled(false);
@@ -792,6 +793,11 @@ GeoToUSD::initializeKnobs()
                    "first element. %1")
                     .arg(patternRules),
                 &_constantAttributes);
+    patternKnob(tr("Single Value Attributes"), kGeoToUSDParamSingleValueAttributes, "",
+                tr("The attributes written as one constant value per prim, taken from its first element, and authored "
+                   "as a single value rather than as an array of one. %1")
+                    .arg(patternRules),
+                &_singleValueAttributes);
     patternKnob(tr("USD Custom Attributes"), kGeoToUSDParamCustomAttributes, "",
                 tr("The attributes written as custom attributes, without the primvars: namespace or an interpolation, "
                    "and with no special handling of N, uv, Cd or pscale. %1")
@@ -956,6 +962,7 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     options.relationshipAttributes = patternValue(node->_relationshipAttributes, "");
     options.setDefaultValueAttributes = patternValue(node->_setDefaultValueAttributes, "");
     options.constantAttributes = patternValue(node->_constantAttributes, "");
+    options.singleValueAttributes = patternValue(node->_singleValueAttributes, "");
     options.subsetAttributes = patternValue(node->_subsetAttributes, "");
     options.subsetGroups = patternValue(node->_subsetGroups, "*");
     options.customAttributes = patternValue(node->_customAttributes, "");
@@ -1222,6 +1229,7 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendBool(options.setMissingWidths);
     h.appendBool(options.setDefaultPrim);
     h.appendString(options.constantAttributes);
+    h.appendString(options.singleValueAttributes);
     h.appendString(options.subsetAttributes);
     h.appendBool(options.prefixSubsets);
     h.appendString(options.subsetGroups);
@@ -1598,6 +1606,9 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     const bool referenceCopy = settings.reference && copy && !isEmptyDetail(gathered.front().detail);
 
     std::vector<std::unique_ptr<const GeoUsdConvert>> converts;
+    std::vector<PXR_NS::SdfPath> matrixTransforms;
+    // The attribute subsets some frames of the range lack: their indices hold over those frames.
+    std::vector<PXR_NS::SdfPath> partialSubsets;
     std::vector<std::string> sheared;
     const auto noteSheared = [&](const GeoUsdConvert& convert) {
         for (const PXR_NS::SdfPath& path : convert.shearedInstances()) {
@@ -1619,15 +1630,50 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         if (cancel.check()) {
             return eStatusFailed;
         }
+        // The time samples of one prim share one xformOpOrder, so a transform that shears on any
+        // frame is a matrix on every frame.
+        std::vector<const GeoUsdConvert*> frameConverts;
+        for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
+            frameConverts.push_back(convert.get());
+        }
+        matrixTransforms = geoUsdRangeMatrixTransforms(frameConverts);
+        if (!matrixTransforms.empty()) {
+            parallelForCancellable((int)gathered.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, [&](int i) {
+                if (!converts[i] || (converts[i]->matrixTransforms() == matrixTransforms)) {
+                    return;
+                }
+                GeoUsdConvertOptions options = settings.options;
+                options.inputScene = gathered[i].inputScene;
+                options.matrixTransforms = matrixTransforms;
+                converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
+            });
+            if (cancel.check()) {
+                return eStatusFailed;
+            }
+        }
+        std::map<PXR_NS::SdfPath, std::size_t> subsetFrames;
+        std::size_t convertedFrames = 0;
         for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
             if (convert) {
                 noteSheared(*convert);
+                ++convertedFrames;
+                for (const PXR_NS::SdfPath& path : convert->attributeSubsetPaths()) {
+                    ++subsetFrames[path];
+                }
+            }
+        }
+        for (const std::pair<const PXR_NS::SdfPath, std::size_t>& subset : subsetFrames) {
+            if (subset.second < convertedFrames) {
+                partialSubsets.push_back(subset.first);
             }
         }
     }
     const std::shared_ptr<const GeoUsdConvert> served = geoLayer ? geoLayerConvert(geoLayer) : std::shared_ptr<const GeoUsdConvert>();
     if (served) {
         noteSheared(*served);
+        if (settings.options.useXformCommonAPI) {
+            matrixTransforms = served->matrixTransforms();
+        }
     }
     const GeoUsdConvert* reported = served.get();
     for (std::size_t i = 0; !reported && (i < converts.size()); ++i) {
@@ -1665,6 +1711,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     facts.appendDouble(settings.options.defaultPointWidth);
     facts.appendBool(settings.options.setDefaultPrim);
     facts.appendString(settings.options.constantAttributes);
+    facts.appendString(settings.options.singleValueAttributes);
     facts.appendString(settings.options.subsetAttributes);
     facts.appendBool(settings.options.prefixSubsets);
     facts.appendString(settings.options.subsetGroups);
@@ -1821,7 +1868,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     const std::vector<PXR_NS::SdfPath> noPaths;
     const std::vector<PXR_NS::SdfPath>& overlaysWithoutPrim = reported ? reported->overlaysWithoutPrim() : noPaths;
     const std::vector<PXR_NS::SdfPath>& droppedTopology = reported ? reported->droppedTopology() : noPaths;
-    const bool warn = !missing.empty() || !sheared.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty();
+    const bool warn = !missing.empty() || !sheared.empty() || !matrixTransforms.empty() || !partialSubsets.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty();
     QString message;
     const auto section = [&](const QString& heading) {
         if (!message.isEmpty()) {
@@ -1870,6 +1917,24 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
                    "shear:"));
         for (const std::string& path : sheared) {
             message += QString::fromUtf8("\n  ") + QString::fromStdString(path);
+        }
+    }
+    if (!matrixTransforms.empty()) {
+        section(tr("Use XformCommonAPI is on, but these transforms shear on at least one frame, so they are written "
+                   "as matrices on every frame:"));
+        const std::size_t kListed = 20;
+        for (std::size_t i = 0; (i < matrixTransforms.size()) && (i < kListed); ++i) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(matrixTransforms[i].GetString());
+        }
+        if (matrixTransforms.size() > kListed) {
+            message += QString::fromUtf8("\n  ") + tr("and %1 more").arg((qulonglong)(matrixTransforms.size() - kListed));
+        }
+    }
+    if (!partialSubsets.empty()) {
+        section(tr("Subset Attributes values differ between frames. These subsets are missing on some frames, where "
+                   "they keep faces from another frame:"));
+        for (const PXR_NS::SdfPath& path : partialSubsets) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
         }
     }
     if (!referenceWarning.empty()) {

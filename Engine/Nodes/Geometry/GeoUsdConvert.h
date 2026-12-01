@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -230,15 +231,21 @@ struct GeoUsdConvertOptions {
     // Transforms are authored as XformCommonAPI translate, rotateXYZ and scale ops rather than
     // one matrix op; a transform that shears, which those ops cannot hold, stays a matrix.
     bool useXformCommonAPI = false;
+    // Sorted prim paths whose transform is written as a matrix op even with useXformCommonAPI:
+    // the prims, and native instances, that shear on any frame of a time-sampled range, so that
+    // every frame authors the same ops.
+    std::vector<PXR_NS::SdfPath> matrixTransforms;
     // Meshes get the catmullClark subdivision scheme instead of none. With subdivisionGroup set,
     // only polygons in a primitive group it matches (a geoNameMatchesPattern() pattern) do, and
-    // the others become a sibling mesh.
+    // the others become a sibling mesh. A mesh the input scene already gives another subdivision
+    // scheme keeps it.
     bool polygonsAsSubdivision = false;
     std::string subdivisionGroup;
     // Each polygon's vertices (and faceVarying values) are written in reverse order, with a
     // leftHanded orientation, so the faces keep facing the same way.
     bool reversePolygons = false;
-    // When set, UsdGeomPoints that carry no pscale get defaultPointWidth; USD's own fallback is 1.0.
+    // When set, UsdGeomPoints and UsdGeomBasisCurves that carry no pscale get defaultPointWidth;
+    // USD's own fallback is 1.0.
     bool setMissingWidths = true;
     double defaultPointWidth = 0.01;
     // The layer's defaultPrim is the first component of rootPath, when the conversion writes it.
@@ -260,6 +267,9 @@ struct GeoUsdConvertOptions {
     std::string setDefaultValueAttributes;
     // Matching attributes are written as constant primvars holding one element, the first value.
     std::string constantAttributes;
+    // Matching attributes are written as constant primvars holding the first value as a scalar,
+    // not as a one-element array.
+    std::string singleValueAttributes;
     // Matching string or integer primitive attributes of a mesh split its faces into one
     // GeomSubset per distinct value, in a family named after the attribute. Integer values, and
     // string values with prefixSubsets, are prefixed with the attribute name.
@@ -406,11 +416,23 @@ public:
         return _droppedTopology;
     }
 
+    /**
+     * @brief The sorted prim paths, own prims and native instances, whose transform is a matrix op
+     * although options.useXformCommonAPI is set: for their shear, or by options.matrixTransforms.
+     **/
+    const std::vector<PXR_NS::SdfPath>& matrixTransforms() const
+    {
+        return _matrixTransforms;
+    }
+
     /** @brief The prims holding packed geometry written as native instances for its shear. */
     const std::vector<PXR_NS::SdfPath>& shearedInstances() const
     {
         return _shearedInstances;
     }
+
+    /** @brief The sorted paths of the GeomSubsets options.subsetAttributes makes. */
+    std::vector<PXR_NS::SdfPath> attributeSubsetPaths() const;
 
     std::size_t partitionCount() const;
     const PXR_NS::SdfPath& partitionPath(std::size_t partition) const;
@@ -484,12 +506,17 @@ private:
                   bool nested);
 
     void build(bool nested);
+    // Whether options.matrixTransforms lists path.
+    bool forcedMatrix(const PXR_NS::SdfPath& path) const;
     SpecEntry& ensurePrim(const PXR_NS::SdfPath& path,
                           PXR_NS::SdfSpecifier specifier,
                           const PXR_NS::TfToken& typeName);
     SpecEntry& addProperty(const PXR_NS::SdfPath& primPath,
                            const PropertyPlan& plan);
     void planProperties(Partition& partition);
+    // The child names already used beneath the partition's prim: its group subsets, and the
+    // prims of other partitions or prototypes below it.
+    std::set<PXR_NS::TfToken> usedChildNames(const Partition& partition) const;
     void planAttributeSubsets(Partition& partition);
     void authorAttributeSubsets(Partition& partition,
                                 std::size_t index);
@@ -525,12 +552,19 @@ private:
     GeoUsdConvertOptions _options;
     std::vector<std::string> _warnings;
     std::vector<PXR_NS::SdfPath> _shearedInstances;
+    std::vector<PXR_NS::SdfPath> _matrixTransforms;
     std::vector<PXR_NS::SdfPath> _overlaysWithoutPrim;
     std::vector<PXR_NS::SdfPath> _droppedTopology;
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
 };
+
+/**
+ * @brief The options.matrixTransforms under which the converts of one time-sampled range author
+ * the same transform ops on every frame: every path any of them writes as a matrix, sorted.
+ **/
+std::vector<PXR_NS::SdfPath> geoUsdRangeMatrixTransforms(const std::vector<const GeoUsdConvert*>& converts);
 
 /** @brief GeoMatrix4 (column vectors) as a GfMatrix4d (row vectors), and back. */
 PXR_NS::GfMatrix4d geoUsdMatrix(const GeoMatrix4& m);

@@ -132,6 +132,16 @@ packArray(const void* flat,
     return VtValue(std::move(a));
 }
 
+template <class Elem>
+VtValue
+packScalar(const void* flat)
+{
+    Elem e;
+    std::memcpy(static_cast<void*>(&e), flat, sizeof(Elem));
+
+    return VtValue(e);
+}
+
 // Accepts the array type and, for constant primvars authored as scalars, the element type.
 template <class Elem>
 bool
@@ -167,6 +177,7 @@ struct GeoUsdType {
     SdfValueTypeName scalar;
     std::size_t elementBytes;
     VtValue (*pack)(const void*, std::size_t);
+    VtValue (*packOne)(const void*);
     bool (*unpack)(const VtValue&, std::vector<std::uint64_t>*, std::size_t*);
     // Export only picks a row whose exportable flag is set; the others are read-only aliases.
     bool exportable;
@@ -180,7 +191,7 @@ row(GeoStorageEnum storage,
     const SdfValueTypeName& scalar,
     bool exportable = true)
 {
-    return GeoUsdType { storage, tupleSize, typeInfo, scalar, sizeof(Elem), &packArray<Elem>, &unpackArray<Elem>, exportable };
+    return GeoUsdType { storage, tupleSize, typeInfo, scalar, sizeof(Elem), &packArray<Elem>, &packScalar<Elem>, &unpackArray<Elem>, exportable };
 }
 
 const std::vector<GeoUsdType>&
@@ -919,6 +930,8 @@ struct GeoUsdConvert::PropertyPlan {
     bool defaultOnly = false;
     // One element, the first, for the whole prim.
     bool firstOnly = false;
+    // With firstOnly, that element as a scalar rather than a one-element array.
+    bool singleValue = false;
     // A custom attribute rather than a schema property or primvar.
     bool custom = false;
 };
@@ -1505,7 +1518,35 @@ GeoUsdConvert::build(bool nested)
             _specs[_topPath].set(SdfFieldKeys->DefaultPrim, VtValue(prefixes.front().GetNameToken()));
         }
     }
+    for (const std::unique_ptr<Partition>& p : _partitions) {
+        for (const std::shared_ptr<const GeoUsdConvert>& proto : p->prototypes) {
+            _matrixTransforms.insert(_matrixTransforms.end(), proto->_matrixTransforms.begin(), proto->_matrixTransforms.end());
+        }
+    }
+    std::sort(_matrixTransforms.begin(), _matrixTransforms.end());
+    _matrixTransforms.erase(std::unique(_matrixTransforms.begin(), _matrixTransforms.end()), _matrixTransforms.end());
     finishSpecs();
+}
+
+bool
+GeoUsdConvert::forcedMatrix(const SdfPath& path) const
+{
+    return std::binary_search(_options.matrixTransforms.begin(), _options.matrixTransforms.end(), path);
+}
+
+std::vector<SdfPath>
+geoUsdRangeMatrixTransforms(const std::vector<const GeoUsdConvert*>& converts)
+{
+    std::vector<SdfPath> paths;
+    for (const GeoUsdConvert* convert : converts) {
+        if (convert) {
+            paths.insert(paths.end(), convert->matrixTransforms().begin(), convert->matrixTransforms().end());
+        }
+    }
+    std::sort(paths.begin(), paths.end());
+    paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+
+    return paths;
 }
 
 SdfSpecifier
@@ -1689,9 +1730,10 @@ GeoUsdConvert::planProperties(Partition& p)
     // The prim's ops replace the input's op order, which would otherwise lose its reset.
     auto transformPlans = [&]() {
         const Tokens& tk = tokens();
-        p.commonTransform = _options.useXformCommonAPI && !shears(ownTransform(p));
+        p.commonTransform = _options.useXformCommonAPI && !forcedMatrix(p.path) && !shears(ownTransform(p));
         if (_options.useXformCommonAPI && !p.commonTransform) {
-            _warnings.push_back("The transform of " + p.path.GetString() + " shears, which XformCommonAPI cannot hold; it is written as a matrix");
+            _warnings.push_back("The transform of " + p.path.GetString() + " shears on at least one frame, which XformCommonAPI cannot hold; it is written as a matrix");
+            _matrixTransforms.push_back(p.path);
         }
         VtTokenArray ops;
         const GeoUsdInputPrim* input = inputPrim(p.path);
@@ -1919,9 +1961,15 @@ GeoUsdConvert::planProperties(Partition& p)
                     }
                     plan.typeName = plan.type->scalar.GetArrayType();
                 }
+                if (!plan.custom && (plan.elementSize <= 1) && geoNameMatchesPattern(_options.singleValueAttributes, name)) {
+                    plan.singleValue = true;
+                    plan.firstOnly = true;
+                    plan.interpolation = UsdGeomTokens->constant;
+                    plan.typeName = plan.typeName.GetScalarType();
+                }
             }
             plan.defaultOnly = geoNameMatchesPattern(_options.setDefaultValueAttributes, name);
-            plan.indexed = !plan.toFloat32 && plan.name.GetString().rfind("primvars:", 0) == 0 && geoNameMatchesPattern(_options.indexedAttributes, name);
+            plan.indexed = !plan.toFloat32 && !plan.singleValue && plan.name.GetString().rfind("primvars:", 0) == 0 && geoNameMatchesPattern(_options.indexedAttributes, name);
             if (!used.insert(plan.name).second) {
                 _warnings.push_back("The attribute " + name + " maps to " + plan.name.GetString() + ", which another attribute already fills; it is not exported");
                 continue;
@@ -1947,8 +1995,8 @@ GeoUsdConvert::planProperties(Partition& p)
     if (attributesOnly) {
         return;
     }
-    if (p.kind == eGeoUsdPrimPoints && _options.setMissingWidths && !used.count(UsdGeomTokens->widths)) {
-        // USD's fallback width of 1.0 would draw each point a unit wide.
+    if ((p.kind == eGeoUsdPrimPoints || p.kind == eGeoUsdPrimCurves) && _options.setMissingWidths && !used.count(UsdGeomTokens->widths)) {
+        // USD's fallback width of 1.0 would draw each point, or each curve, a unit wide.
         PropertyPlan width;
         width.name = UsdGeomTokens->widths;
         width.typeName = n->FloatArray;
@@ -1998,6 +2046,37 @@ GeoUsdConvert::planProperties(Partition& p)
     }
 }
 
+std::set<TfToken>
+GeoUsdConvert::usedChildNames(const Partition& p) const
+{
+    std::set<TfToken> names;
+    for (const auto& subset : p.subsets) {
+        names.insert(subset.first);
+    }
+    const auto addChildName = [&](SdfPath at) {
+        if (at.IsEmpty() || at == p.path || !at.HasPrefix(p.path)) {
+            return;
+        }
+        while (at.GetParentPath() != p.path) {
+            at = at.GetParentPath();
+        }
+        names.insert(at.GetNameToken());
+    };
+    for (const auto& other : _partitions) {
+        if (other.get() != &p) {
+            addChildName(other->path);
+            addChildName(other->prototypesPath);
+        }
+    }
+    if (const SpecEntry* own = findEntry(p.path)) {
+        for (const TfToken& child : own->primChildren) {
+            names.insert(child);
+        }
+    }
+
+    return names;
+}
+
 void
 GeoUsdConvert::planAttributeSubsets(Partition& p)
 {
@@ -2005,10 +2084,7 @@ GeoUsdConvert::planAttributeSubsets(Partition& p)
         return;
     }
     const GeoDetail& d = *_detail;
-    std::set<TfToken> names;
-    for (const auto& subset : p.subsets) {
-        names.insert(subset.first);
-    }
+    std::set<TfToken> names = usedChildNames(p);
     struct Value {
         std::string text;
         VtValue raw;
@@ -2142,34 +2218,9 @@ GeoUsdConvert::planMaterials(Partition& p)
             _warnings.push_back(text);
         }
     };
-    // The child names already used beneath the prim: subsets, and the prims of other partitions
-    // or prototypes below it.
-    std::set<TfToken> names;
-    for (const auto& subset : p.subsets) {
-        names.insert(subset.first);
-    }
+    std::set<TfToken> names = usedChildNames(p);
     for (const Partition::AttributeSubset& subset : p.attributeSubsets) {
         names.insert(subset.name);
-    }
-    const auto addChildName = [&](SdfPath at) {
-        if (at.IsEmpty() || at == p.path || !at.HasPrefix(p.path)) {
-            return;
-        }
-        while (at.GetParentPath() != p.path) {
-            at = at.GetParentPath();
-        }
-        names.insert(at.GetNameToken());
-    };
-    for (const auto& other : _partitions) {
-        if (other.get() != &p) {
-            addChildName(other->path);
-            addChildName(other->prototypesPath);
-        }
-    }
-    if (const SpecEntry* own = findEntry(p.path)) {
-        for (const TfToken& child : own->primChildren) {
-            names.insert(child);
-        }
     }
     std::map<std::string, SdfPath> resolved;
     const auto resolveTarget = [&](const std::string& text) -> SdfPath {
@@ -2547,8 +2598,11 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
         if (plan.name == UsdGeomTokens->points) {
             keep = true;
         } else if (plan.name == UsdGeomTokens->subdivisionScheme && p.subdivision) {
-            // USD's own fallback scheme subdivides too, but the input may have set another.
-            keep = true;
+            // Only polygon meshes become subdivision surfaces: a mesh the input already gives
+            // another scheme (loop, bilinear) keeps it.
+            const VtValue* before = inputValue(plan.name);
+            const TfToken scheme = before ? before->GetWithDefault<TfToken>() : TfToken();
+            keep = scheme.IsEmpty() || (scheme == UsdGeomTokens->none) || (scheme == UsdGeomTokens->catmullClark);
         } else if (isTopology(plan.name) || plan.source == eGeoUsdSourceStatic) {
             keep = !sameTopology;
         } else {
@@ -2806,10 +2860,13 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         instance.set(SdfFieldKeys->References, VtValue(refs));
         if (_options.useXformCommonAPI) {
             const GfMatrix4d world = geoUsdMatrix(geoPackedTransform(*_detail, GeoOffset(p.primitives[i])));
-            p.instanceCommon[i] = !shears(relativeTo(world, frame));
-            if (!p.instanceCommon[i] && !warnedShear) {
-                _warnings.push_back("Some instances under " + p.path.GetString() + " shear, which XformCommonAPI cannot hold; they are written as matrices");
-                warnedShear = true;
+            p.instanceCommon[i] = !forcedMatrix(instancePath) && !shears(relativeTo(world, frame));
+            if (!p.instanceCommon[i]) {
+                _matrixTransforms.push_back(instancePath);
+                if (!warnedShear) {
+                    _warnings.push_back("Some instances under " + p.path.GetString() + " shear on at least one frame, which XformCommonAPI cannot hold; they are written as matrices");
+                    warnedShear = true;
+                }
             }
         }
         VtTokenArray ops;
@@ -2860,6 +2917,20 @@ const GeoUsdConvert*
 GeoUsdConvert::delegateFor(const SpecEntry& entry) const
 {
     return _partitions[std::size_t(entry.partition)]->prototypes[std::size_t(entry.prototype)].get();
+}
+
+std::vector<SdfPath>
+GeoUsdConvert::attributeSubsetPaths() const
+{
+    std::vector<SdfPath> paths;
+    for (const std::unique_ptr<Partition>& p : _partitions) {
+        for (const Partition::AttributeSubset& subset : p->attributeSubsets) {
+            paths.push_back(p->path.AppendChild(subset.name));
+        }
+    }
+    std::sort(paths.begin(), paths.end());
+
+    return paths;
 }
 
 std::size_t
@@ -3003,6 +3074,10 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     h.append(U64(_options.bindMaterials));
     h.append(U64(_options.useXformCommonAPI) | (U64(p.subdivision) << 1) | (U64(_options.reversePolygons) << 2) | (U64(_options.setMissingWidths) << 3) | (U64(_options.prefixSubsets) << 4) | (U64(_options.translateUvToSt) << 5) | (U64(_options.polygonsAsSubdivision) << 6) | (U64(_options.setDefaultPrim) << 7));
     h.append(U64(std::hash<double>()(_options.defaultPointWidth)));
+    h.append(U64(p.commonTransform));
+    for (char common : p.instanceCommon) {
+        h.append(U64(common));
+    }
     for (const Partition::AttributeSubset& subset : p.attributeSubsets) {
         h.append(U64(TfToken::HashFunctor()(subset.name)));
         h.append(U64(VtValue(subset.indices).GetHash()));
@@ -3018,7 +3093,7 @@ GeoUsdConvert::computeSignature(const Partition& p) const
         h.append(U64(std::hash<std::string>()(ref.file)));
         h.append(U64(SdfPath::Hash()(ref.prim)));
     }
-    for (const std::string* pattern : { &_options.attributes, &_options.indexedAttributes, &_options.booleanAttributes, &_options.assetPathAttributes, &_options.relationshipAttributes, &_options.setDefaultValueAttributes, &_options.subdivisionGroup, &_options.constantAttributes, &_options.subsetAttributes, &_options.subsetGroups, &_options.customAttributes }) {
+    for (const std::string* pattern : { &_options.attributes, &_options.indexedAttributes, &_options.booleanAttributes, &_options.assetPathAttributes, &_options.relationshipAttributes, &_options.setDefaultValueAttributes, &_options.subdivisionGroup, &_options.constantAttributes, &_options.singleValueAttributes, &_options.subsetAttributes, &_options.subsetGroups, &_options.customAttributes }) {
         h.append(U64(std::hash<std::string>()(*pattern)));
     }
     for (const std::string& name : _options.pathAttributes) {
@@ -3246,7 +3321,11 @@ GeoUsdConvert::buildValues(const Partition& p,
                 strings = std::move(distinct);
                 values[indicesPath] = VtValue(indices);
             }
-            if (plan.asset) {
+            if (plan.singleValue) {
+                if (!strings.empty()) {
+                    values[path] = plan.asset ? VtValue(SdfAssetPath(strings.front())) : VtValue(strings.front());
+                }
+            } else if (plan.asset) {
                 VtArray<SdfAssetPath> assets(strings.size());
                 for (std::size_t i = 0; i < strings.size(); ++i) {
                     assets[i] = SdfAssetPath(strings[i]);
@@ -3318,7 +3397,11 @@ GeoUsdConvert::buildValues(const Partition& p,
                     flags[i] = reinterpret_cast<const char*>(flat.data())[i] != 0;
                 }
             }
-            values[path] = VtValue(flags);
+            if (!plan.singleValue) {
+                values[path] = VtValue(flags);
+            } else if (!flags.empty()) {
+                values[path] = VtValue(bool(flags[0]));
+            }
             continue;
         }
         if (plan.toFloat32) {
@@ -3353,7 +3436,11 @@ GeoUsdConvert::buildValues(const Partition& p,
         }
         const std::size_t scalars = distinctElements * elementScalars;
         const std::size_t count = scalars * storageBytes(a->storage()) / plan.type->elementBytes;
-        values[path] = plan.type->pack(flat.data(), count);
+        if (!plan.singleValue) {
+            values[path] = plan.type->pack(flat.data(), count);
+        } else if (count > 0) {
+            values[path] = plan.type->packOne(flat.data());
+        }
     }
 
     for (const auto& [name, groupName] : p.subsets) {
@@ -4629,7 +4716,8 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         }
         GeoUsdInputPrim& input = capture(prim);
         for (const TfToken& name : { UsdGeomTokens->points, UsdGeomTokens->extent, UsdGeomTokens->normals, UsdGeomTokens->widths,
-                                     UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts }) {
+                                     UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts,
+                                     UsdGeomTokens->subdivisionScheme }) {
             const UsdAttribute attribute = prim.GetAttribute(name);
             VtValue value;
             if (attribute && attribute.Get(&value, time)) {

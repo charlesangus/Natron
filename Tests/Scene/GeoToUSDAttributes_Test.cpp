@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <set>
 #include <span>
@@ -40,6 +41,7 @@
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4d.h>
@@ -51,6 +53,8 @@
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/reference.h>
 #include <pxr/usd/sdf/schema.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/xformable.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -350,6 +354,27 @@ packedQuads(const std::vector<std::pair<const char*, const char*>>& routes)
     return std::make_shared<const GeoDetail>(b.finish());
 }
 
+// One quad packed once per matrix, each with that transform.
+GeoDetailConstPtr
+quadPackedAt(const std::vector<GfMatrix4d>& transforms)
+{
+    GeoDetailBuilder inner;
+    const GeoOffset first = inner.appendPoints(4);
+    GeoOffset corners[4];
+    for (int i = 0; i < 4; ++i) {
+        inner.setPointPosition(first + i, double(i % 2), double(i / 2), 0.);
+        corners[i] = first + kQuad[i];
+    }
+    inner.appendPrimitive(eGeoPrimitivePolygon, corners);
+    const GeoDetailConstPtr contained = std::make_shared<const GeoDetail>(inner.finish());
+    GeoDetailBuilder b;
+    for (const GfMatrix4d& m : transforms) {
+        geoAppendPackedGeometry(b, b.appendPoints(1), contained, geoMatrixFromUsd(m));
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
 bool
 hasWarning(const GeoUsdConvert& convert,
            const std::string& part)
@@ -399,6 +424,40 @@ defaultOf(const SdfLayerRefPtr& layer,
     }
 
     return value.GetWithDefault<T>();
+}
+
+// Every xformOp the layer holds on a prim is in that prim's xformOpOrder, and every op the order
+// lists is held; returns the xformOp:transform properties.
+std::vector<SdfPath>
+expectOpsMatchOrder(const SdfLayerRefPtr& layer)
+{
+    std::map<SdfPath, std::set<TfToken>> held;
+    std::vector<SdfPath> matrices;
+    std::vector<SdfPath> ordered;
+    layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath& path) {
+        if (!path.IsPrimPropertyPath()) {
+            return;
+        }
+        const std::string& name = path.GetName();
+        if (name == "xformOpOrder") {
+            ordered.push_back(path.GetPrimPath());
+        } else if (name.rfind("xformOp:", 0) == 0) {
+            held[path.GetPrimPath()].insert(path.GetNameToken());
+            if (name == "xformOp:transform") {
+                matrices.push_back(path);
+            }
+        }
+    });
+    for (const SdfPath& prim : ordered) {
+        const VtTokenArray order = defaultOf<VtTokenArray>(layer, prim.AppendProperty(TfToken("xformOpOrder")));
+        const std::set<TfToken> listed(order.begin(), order.end());
+        EXPECT_EQ(listed, held[prim]) << prim.GetString();
+        held.erase(prim);
+    }
+    EXPECT_TRUE(held.empty());
+    std::sort(matrices.begin(), matrices.end());
+
+    return matrices;
 }
 
 } // anonymous namespace
@@ -819,12 +878,114 @@ TEST(GeoToUSDAttributes, XformCommonAPIKeepsAShearedInstanceAsAMatrix)
     EXPECT_FALSE(layer->HasSpec(instances[1].AppendProperty(TfToken("xformOp:translate"))));
 }
 
+TEST(GeoToUSDAttributes, XformCommonAPIUsesAMatrixOnEveryFrameWhenOneFrameShears)
+{
+    GfMatrix4d sheared(1.);
+    sheared.SetRow(1, GfVec4d(0.5, 1., 0., 0.));
+    GfMatrix4d moved(1.);
+    moved.SetTranslateOnly(GfVec3d(2., 0., 0.));
+    const std::vector<GfMatrix4d> frames = { GfMatrix4d(1.), sheared, moved };
+    for (GeoUsdPackedModeEnum mode : { eGeoUsdPackedNativeInstances, eGeoUsdPackedCreateXforms }) {
+        GeoUsdConvertOptions options;
+        options.useXformCommonAPI = true;
+        options.packedMode = mode;
+        std::vector<std::unique_ptr<const GeoUsdConvert>> converts;
+        std::vector<const GeoUsdConvert*> range;
+        for (const GfMatrix4d& m : frames) {
+            converts.push_back(std::make_unique<const GeoUsdConvert>(quadPackedAt({ m }), options));
+            range.push_back(converts.back().get());
+        }
+        EXPECT_TRUE(converts.front()->matrixTransforms().empty());
+        options.matrixTransforms = geoUsdRangeMatrixTransforms(range);
+        ASSERT_EQ(size_t(1), options.matrixTransforms.size());
+        SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("animated.usda");
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const GeoUsdConvert convert(quadPackedAt({ frames[i] }), options);
+            EXPECT_TRUE(hasWarning(convert, "XformCommonAPI cannot hold"));
+            EXPECT_EQ(options.matrixTransforms, convert.matrixTransforms());
+            std::string err;
+            ASSERT_TRUE(convert.author(layer, UsdTimeCode(double(i + 1)), &err)) << err;
+        }
+        const std::vector<SdfPath> matrices = expectOpsMatchOrder(layer);
+        ASSERT_EQ(size_t(1), matrices.size());
+        EXPECT_EQ(options.matrixTransforms.front(), matrices.front().GetPrimPath());
+        EXPECT_EQ((std::set<double> { 1., 2., 3. }), layer->ListTimeSamplesForPath(matrices.front()));
+        VtValue last;
+        ASSERT_TRUE(layer->QueryTimeSample(matrices.front(), 3., &last));
+        EXPECT_EQ(moved, last.GetWithDefault<GfMatrix4d>());
+    }
+}
+
+TEST(GeoToUSDAttributes, XformCommonAPIComponentsRebuildARotatedScaledMirroredTransform)
+{
+    GfMatrix4d scale(1.);
+    scale.SetScale(GfVec3d(-2., 3., 0.5));
+    GfMatrix4d rotate(1.);
+    rotate.SetRotate(GfRotation(GfVec3d(1., 2., 3.).GetNormalized(), 37.));
+    GfMatrix4d translate(1.);
+    translate.SetTranslate(GfVec3d(4., -5., 6.));
+    const GfMatrix4d m = scale * rotate * translate;
+    GeoUsdConvertOptions options;
+    options.useXformCommonAPI = true;
+    options.packedMode = eGeoUsdPackedNativeInstances;
+    const GeoUsdConvert convert(quadPackedAt({ m }), options);
+    EXPECT_FALSE(hasWarning(convert, "XformCommonAPI cannot hold"));
+    const SdfLayerRefPtr layer = authoredBy(convert);
+    EXPECT_TRUE(expectOpsMatchOrder(layer).empty());
+    SdfPath instance;
+    layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath& path) {
+        if (path.IsPrimPath() && path.GetName() == "instance_0") {
+            instance = path;
+        }
+    });
+    ASSERT_FALSE(instance.IsEmpty());
+    const UsdStageRefPtr stage = UsdStage::Open(layer);
+    GfMatrix4d local(1.);
+    bool resets = false;
+    ASSERT_TRUE(UsdGeomXformable(stage->GetPrimAtPath(instance)).GetLocalTransformation(&local, &resets, UsdTimeCode::Default()));
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            EXPECT_NEAR(m[row][column], local[row][column], 1e-5) << row << "," << column;
+        }
+    }
+}
+
 TEST(GeoToUSDAttributes, PolygonsAsSubdivisionSetsTheScheme)
 {
     EXPECT_EQ(TfToken("none"), defaultOf<TfToken>(authoredWith(GeoUsdConvertOptions(), quadAt(0.)), meshProperty("subdivisionScheme")));
     GeoUsdConvertOptions options;
     options.polygonsAsSubdivision = true;
     EXPECT_EQ(TfToken("catmullClark"), defaultOf<TfToken>(authoredWith(options, quadAt(0.)), meshProperty("subdivisionScheme")));
+}
+
+TEST(GeoToUSDAttributes, PolygonsAsSubdivisionKeepsTheInputsOtherScheme)
+{
+    for (const char* scheme : { "loop", "none" }) {
+        SdfLayerRefPtr input = SdfLayer::CreateAnonymous("input.usda");
+        ASSERT_TRUE(input->ImportFromString(std::string("#usda 1.0\n"
+                                                        "def Xform \"geo\"\n"
+                                                        "{\n"
+                                                        "    def Mesh \"mesh_0\"\n"
+                                                        "    {\n"
+                                                        "        int[] faceVertexCounts = [4]\n"
+                                                        "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                                        "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                                        "        uniform token subdivisionScheme = \"")
+                                            + scheme + "\"\n"
+                                                       "    }\n"
+                                                       "}\n"));
+        const UsdStageRefPtr stage = UsdStage::Open(input);
+        GeoUsdConvertOptions options;
+        options.otherPrimitives = eGeoUsdOtherOverlay;
+        options.polygonsAsSubdivision = true;
+        options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath> { kMesh }, std::vector<SdfPath>());
+        const SdfLayerRefPtr layer = authoredBy(GeoUsdConvert(quadAt(0.), options));
+        if (std::string(scheme) == "loop") {
+            EXPECT_FALSE(layer->HasSpec(meshProperty("subdivisionScheme")));
+        } else {
+            EXPECT_EQ(TfToken("catmullClark"), defaultOf<TfToken>(layer, meshProperty("subdivisionScheme")));
+        }
+    }
 }
 
 TEST(GeoToUSDAttributes, SubdivisionGroupSplitsAPrim)
@@ -898,6 +1059,27 @@ TEST(GeoToUSDAttributes, SetMissingWidthsOffLeavesPointsWithoutWidths)
     EXPECT_FALSE(authoredWith(options, points)->HasSpec(widths));
 }
 
+TEST(GeoToUSDAttributes, SetMissingWidthsCoversCurves)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(3);
+    GeoOffset vertices[3];
+    for (int i = 0; i < 3; ++i) {
+        b.setPointPosition(first + i, double(i), 0., 0.);
+        vertices[i] = first + i;
+    }
+    b.appendPrimitive(eGeoPrimitivePolyline, vertices);
+    GeoAttribute& path = addAttribute(b, eGeoAttribClassPrimitive, "path", eGeoStorageString);
+    path.setString(0, "/crv");
+    const GeoDetailConstPtr curves = std::make_shared<const GeoDetail>(b.finish());
+    const SdfPath widths("/crv.widths");
+    GeoUsdConvertOptions options;
+    options.defaultPointWidth = 0.25;
+    EXPECT_EQ(VtFloatArray({ 0.25f }), defaultOf<VtFloatArray>(authoredWith(options, curves), widths));
+    options.setMissingWidths = false;
+    EXPECT_FALSE(authoredWith(options, curves)->HasSpec(widths));
+}
+
 TEST(GeoToUSDAttributes, SetDefaultPrimitiveNamesThePathPrefixRoot)
 {
     EXPECT_EQ(TfToken(), authoredWith(GeoUsdConvertOptions(), quadAt(0.))->GetDefaultPrim());
@@ -917,6 +1099,29 @@ TEST(GeoToUSDAttributes, ConstantAttributesTakeTheFirstElement)
     EXPECT_EQ(VtVec3fArray({ GfVec3f(0.f, 0.5f, 1.f) }), cd->GetDefaultValue().GetWithDefault<VtVec3fArray>());
 }
 
+TEST(GeoToUSDAttributes, SingleValueAttributesAuthorAScalar)
+{
+    GeoUsdConvertOptions options;
+    options.singleValueAttributes = "name flag tex";
+    options.assetPathAttributes = "tex";
+    options.indexedAttributes = "name";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    const SdfAttributeSpecHandle name = layer->GetAttributeAtPath(meshProperty("primvars:name"));
+    ASSERT_TRUE(bool(name));
+    EXPECT_EQ(SdfValueTypeNames->String, name->GetTypeName());
+    EXPECT_EQ(TfToken("constant"), name->GetField(TfToken("interpolation")).GetWithDefault<TfToken>());
+    EXPECT_EQ(std::string("a"), name->GetDefaultValue().GetWithDefault<std::string>());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:name:indices")));
+    const SdfAttributeSpecHandle flag = layer->GetAttributeAtPath(meshProperty("primvars:flag"));
+    ASSERT_TRUE(bool(flag));
+    EXPECT_EQ(SdfValueTypeNames->Int, flag->GetTypeName());
+    EXPECT_EQ(0, flag->GetDefaultValue().GetWithDefault<int>(-1));
+    const SdfAttributeSpecHandle tex = layer->GetAttributeAtPath(meshProperty("primvars:tex"));
+    ASSERT_TRUE(bool(tex));
+    EXPECT_EQ(SdfValueTypeNames->Asset, tex->GetTypeName());
+    EXPECT_EQ(std::string("textures/wood.png"), tex->GetDefaultValue().GetWithDefault<SdfAssetPath>().GetAssetPath());
+}
+
 TEST(GeoToUSDAttributes, SubsetAttributesSplitTheMeshByValue)
 {
     GeoUsdConvertOptions options;
@@ -933,6 +1138,28 @@ TEST(GeoToUSDAttributes, SubsetAttributesSplitTheMeshByValue)
     EXPECT_EQ(VtIntArray({ 0 }), defaultOf<VtIntArray>(layer, left.AppendProperty(TfToken("indices"))));
     EXPECT_EQ(VtIntArray({ 1 }), defaultOf<VtIntArray>(layer, kMesh.AppendChild(TfToken("right")).AppendProperty(TfToken("indices"))));
     EXPECT_TRUE(layer->HasSpec(meshProperty("primvars:part")));
+}
+
+TEST(GeoToUSDAttributes, SubsetAttributeNamesSkipChildPrims)
+{
+    GeoDetailBuilder b;
+    addTwoQuads(b);
+    GeoAttribute& path = addAttribute(b, eGeoAttribClassPrimitive, "path", eGeoStorageString);
+    path.setString(0, "/m");
+    path.setString(1, "/m/left");
+    GeoAttribute& part = addAttribute(b, eGeoAttribClassPrimitive, "part", eGeoStorageString);
+    part.setString(0, "left");
+    part.setString(1, "");
+    GeoUsdConvertOptions options;
+    options.subsetAttributes = "part";
+    const SdfLayerRefPtr layer = authoredWith(options, std::make_shared<const GeoDetail>(b.finish()));
+    const SdfPrimSpecHandle child = layer->GetPrimAtPath(SdfPath("/m/left"));
+    ASSERT_TRUE(bool(child));
+    EXPECT_EQ(TfToken("Mesh"), child->GetTypeName());
+    const SdfPrimSpecHandle subset = layer->GetPrimAtPath(SdfPath("/m/left_1"));
+    ASSERT_TRUE(bool(subset));
+    EXPECT_EQ(TfToken("GeomSubset"), subset->GetTypeName());
+    EXPECT_EQ(std::string("left"), customDataValue(subset, "partitionValue").Get<std::string>());
 }
 
 TEST(GeoToUSDAttributes, SubsetAttributesLeaveEmptyValuesOutOfTheFamily)

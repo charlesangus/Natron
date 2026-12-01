@@ -129,6 +129,7 @@
 #include "Engine/RectI.h"
 #endif
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
 #include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/PoolParallelFor.h"
@@ -2145,6 +2146,7 @@ RenderThread::makeEngine(EngineEntry& entry,
     StormPtexBindingFilter::registerForStorm();
     StormTextureBudget::registerForStorm();
     StormVolumeMaterialFilter::registerForStorm();
+    StormVolumeDefaultMaterial::registerForStorm();
     LiveTextureSceneIndex::registerSceneIndices();
     int threads = 0;
     if (cycles && !openCyclesSession(cancel, &threads, error)) {

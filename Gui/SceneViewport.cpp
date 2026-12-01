@@ -112,6 +112,7 @@
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
 #include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
@@ -2593,6 +2594,7 @@ struct SceneViewportRenderer::Implementation {
             StormPtexBindingFilter::registerForStorm();
             StormTextureBudget::registerForStorm();
             StormVolumeMaterialFilter::registerForStorm();
+            StormVolumeDefaultMaterial::registerForStorm();
             LiveTextureSceneIndex::registerSceneIndices();
             {
                 TfErrorMark mark;

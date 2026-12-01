@@ -7,6 +7,7 @@ from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
+import NatronGui
 import guitest as gt
 import shader_graph_util as sg
 
@@ -128,7 +129,8 @@ def context_menu_choose(graph, pos, menu_name, action_name):
 
 def save_and_reload(app, path, builder_name):
     """Saves the project to path, resets and loads it again. A generator for gt.run(); returns the
-    builder once it is back. Node wrappers taken before the call point at deleted nodes afterwards
+    (GuiApp, builder) once it is back. loadProject() hands back a plain engine App, which has no
+    getTabWidget, so the GuiApp is looked up again from its id. Node wrappers taken before the call point at deleted nodes afterwards
     and segfault on any method call, so read their script names first."""
     gt.require(app.saveProjectAs(path), "saved the project to " + path)
     reset, asked = sg.answering(app.resetProject)
@@ -136,6 +138,8 @@ def save_and_reload(app, path, builder_name):
     yield ("sleep", SETTLE_MS)
     host, asked = sg.answering(lambda: app.loadProject(path))
     gt.require(host is not None, "loaded " + path)
+    host = NatronGui.natron.getGuiInstance(host.getAppID())
+    gt.require(host is not None, "the loaded project has a GUI app")
     ok = yield ("until", lambda: host.getNode(builder_name) is not None, LOAD_TIMEOUT_S)
     gt.require(ok, "the builder is back after loading " + path)
     yield ("sleep", SETTLE_MS)

@@ -1334,6 +1334,9 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
+    // Informational lines under the HUD, such as what a display source's binding leaves untextured. Replaces the previous lines.
+    void setHudMessages(const QStringList& messages);
+
     // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
     // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
     // work's name, empty once current) and natronSceneStaleCueText (the line shown).

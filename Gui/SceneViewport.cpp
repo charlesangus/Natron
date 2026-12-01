@@ -10509,6 +10509,7 @@ struct SceneViewport::Implementation {
     // URI that does not change, so after the store was emptied it draws nothing until this sync.
     U64 paintHeldUntilSerial = 0;
     QString requestedError;
+    QStringList hudMessages;
     ScenePayload requestedPayload;
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
@@ -13529,9 +13530,19 @@ SceneViewport::setError(const QString& message)
 }
 
 void
+SceneViewport::setHudMessages(const QStringList& messages)
+{
+    if (_imp->hudMessages != messages) {
+        _imp->hudMessages = messages;
+        update();
+    }
+}
+
+void
 SceneViewport::clearScene()
 {
     _imp->error.clear();
+    _imp->hudMessages.clear();
     // A viewer showing images hides this, and a hidden view is not painted to let its refinement
     // engine go.
     _imp->renderer.releaseRefinement();
@@ -16108,6 +16119,13 @@ SceneViewport::paintGL()
         if (!heldHud.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, heldHud);
+        }
+        if (!heldHud.isEmpty()) {
+            ++hudLines;
+        }
+        if (!_imp->hudMessages.isEmpty()) {
+            painter.setPen(QColor(200, 200, 200));
+            painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, _imp->hudMessages.join(QLatin1Char('\n')));
         }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));

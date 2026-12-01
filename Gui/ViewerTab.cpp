@@ -137,6 +137,7 @@ const char* const kViewerKnobNames[] = {
     kViewerParamFractionPercent,
     kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
+    kViewerParamView3D,
     kViewerParamPointMarkers,
     kViewerParamPointNumbers,
     kViewerParamPrimitiveNumbers,
@@ -905,6 +906,15 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     _imp->secondRowLayout->addStretch();
 
+    _imp->view3DButton = new Button(tr("3D"), _imp->secondSettingsRow);
+    _imp->view3DButton->setObjectName(QString::fromUtf8("viewer3DButton"));
+    _imp->view3DButton->setFocusPolicy(Qt::NoFocus);
+    _imp->view3DButton->setCheckable(true);
+    _imp->view3DButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Shows the scene the viewed node renders or paints, instead of its image. Disabled for nodes without one."), NATRON_NAMESPACE::WhiteSpaceNormal));
+    _imp->view3DButton->setFixedSize(buttonSize);
+    QObject::connect(_imp->view3DButton, SIGNAL(clicked(bool)), this, SLOT(onView3DButtonClicked(bool)));
+    _imp->secondRowLayout->addWidget(_imp->view3DButton);
+
     QIcon colorPickerIcon;
     appPTR->getIcon(NATRON_PIXMAP_COLOR_PICKER, pixmapIconSize, &colorPickerIcon);
 
@@ -1589,7 +1599,8 @@ ViewerTab::onActiveInputDataKindChanged()
     refreshCompositingOperatorFromKnob();
 
     const DataKindEnum kind = node->getActiveInputDataKind();
-    const bool scene = (kind == eDataKindScene) || (kind == eDataKindGeometry);
+    const bool scene = node->getActiveInputDisplay() != ViewerInstance::eActiveDisplayImage;
+    refreshView3DButton();
     if (!scene && isShowingScene() && !getSceneViewedNode()) {
         // An empty input keeps the scene view and its stage: showing the image viewer builds its GL
         // context on the main thread, and a reconnect would flip straight back and reload.
@@ -1787,7 +1798,44 @@ ViewerTab::getSceneViewedNode() const
     _imp->viewerNode->getActiveInputs(a, b);
     EffectInstancePtr input = (a >= 0) ? _imp->viewerNode->getInput(a) : EffectInstancePtr();
 
+    if (_imp->viewerNode->getActiveInputDisplay() == ViewerInstance::eActiveDisplayImageScene) {
+        // The scene tools belong to the scene the image node reads: an edit cannot land downstream of the image node.
+        NodePtr source;
+        if (_imp->viewerNode->getLastEvaluatedSceneDisplay(0, NULL, &source) && source) {
+            SceneDisplaySource declared;
+            EffectInstancePtr effect = source->getEffectInstance();
+            if (effect && effect->getSceneDisplaySource(_imp->viewerNode->getCurrentTime(), ViewIdx(0), &declared) && (declared.sceneInput >= 0) && (declared.sceneInput < effect->getNInputs())) {
+                EffectInstancePtr sceneInput = effect->getInput(declared.sceneInput);
+                if (sceneInput) {
+                    return sceneInput->getNode();
+                }
+            }
+        }
+    }
+
     return input ? input->getNode() : NodePtr();
+}
+
+void
+ViewerTab::onView3DButtonClicked(bool checked)
+{
+    editViewerKnobs(tr("View 3D"), [this, checked]() {
+        _imp->setViewerValue<bool>(kViewerParamView3D, checked);
+    });
+    refreshView3DButton();
+}
+
+void
+ViewerTab::refreshView3DButton()
+{
+    if (!_imp->view3DButton || !_imp->viewerNode) {
+        return;
+    }
+    const bool shown = _imp->viewerNode->getActiveInputDisplay() != ViewerInstance::eActiveDisplayImage;
+    QSignalBlocker blocker(_imp->view3DButton);
+    _imp->view3DButton->setChecked(shown);
+    _imp->view3DButton->setDown(shown);
+    _imp->view3DButton->setEnabled(_imp->viewerNode->canSwitchTo3D());
 }
 
 void
@@ -1896,6 +1944,11 @@ ViewerTab::showEvaluatedScene(int frame,
 
         return;
     }
+    QStringList messages;
+    for (const std::string& message : _imp->viewerNode->getLastEvaluatedSceneMessages(0)) {
+        messages << QString::fromStdString(message);
+    }
+    _imp->sceneViewport->setHudMessages(messages);
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
         if (!changed && onlyNewGeometry) {
@@ -2007,6 +2060,8 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         }
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
+    } else if (name == kViewerParamView3D) {
+        refreshView3DButton();
     }
 }
 
@@ -2029,6 +2084,7 @@ ViewerTab::refreshAllFromViewerKnobs()
         _imp->sceneViewport->refreshPolygonBudget();
     }
     refreshMapSiblingOverlaysFromKnob();
+    refreshView3DButton();
 }
 
 void

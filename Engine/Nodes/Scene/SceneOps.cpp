@@ -209,12 +209,17 @@ createNodeLayer(const std::string& tag)
 ScenePayload
 appendLayer(const ScenePayload& base,
             const PXR_NS::SdfLayerRefPtr& layer,
-            U64 layerHash)
+            U64 layerHash,
+            const NodePtr& author)
 {
     SceneLayerEntry entry;
 
     entry.layer = layer;
     entry.hash = layerHash;
+    if (author) {
+        entry.author = author;
+        entry.authorName = author->getFullyQualifiedName();
+    }
     entry.links = shareLinks(findLayerLinks(layer));
 
     return appendEntry(base, entry);
@@ -2382,6 +2387,10 @@ SceneLayerMemo::produce(const Key& key,
     edit.upAxis = key.upAxis;
     edit.metersPerUnit = key.metersPerUnit;
     edit.materialsScope = key.materialsScope;
+    if (const NodePtr owner = _imp->owner.lock()) {
+        edit.author = owner;
+        edit.authorName = owner->getFullyQualifiedName();
+    }
     SceneLinkIndex sublayerLinks;
     edit.sublayerLinks = &sublayerLinks;
     LiveTextureSourceList liveTextures;
@@ -2421,6 +2430,8 @@ SceneLayerMemo::produce(const Key& key,
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;
+    entry.author = edit.author;
+    entry.authorName = edit.authorName;
     if (keyStillValid && !keyStillValid(key)) {
         // The layer is not what key describes, so it must not hash like one authored under it:
         // stack hashes key what downstream caches hold.

@@ -4210,26 +4210,94 @@ struct ReadElementCounts {
     std::size_t primitives = 0;
 };
 
-// The element counts geoUsdReadPrim() makes of the prim, without reading it.
+struct PrimTopology {
+    VtVec3fArray points;
+    VtIntArray counts;
+    VtIntArray indices;
+    bool cubic = false;
+};
+
+// geoUsdReadConstants() goes by the same checks as geoUsdReadPrim(), so a prim the read skips
+// holds no value in the Primitive If Different decision.
+bool
+readTopology(const UsdPrim& prim,
+             UsdTimeCode time,
+             PrimTopology* topology,
+             std::string* error)
+{
+    const bool isMesh = prim.IsA<UsdGeomMesh>();
+    const bool isCurves = prim.IsA<UsdGeomBasisCurves>();
+    if (!isMesh && !isCurves && !prim.IsA<UsdGeomPoints>()) {
+        *error = "only meshes, basis curves and points can be unpacked, not " + prim.GetTypeName().GetString();
+
+        return false;
+    }
+    VtVec3fArray& points = topology->points;
+    VtIntArray& counts = topology->counts;
+    VtIntArray& indices = topology->indices;
+    UsdGeomPointBased(prim).GetPointsAttr().Get(&points, time);
+    if (isMesh) {
+        const UsdGeomMesh mesh(prim);
+        mesh.GetFaceVertexCountsAttr().Get(&counts, time);
+        mesh.GetFaceVertexIndicesAttr().Get(&indices, time);
+        std::size_t total = 0;
+        for (int c : counts) {
+            if (c < 3) {
+                *error = "a face has fewer than three vertices";
+
+                return false;
+            }
+            total += std::size_t(c);
+        }
+        if (total != indices.size()) {
+            *error = "faceVertexCounts and faceVertexIndices disagree";
+
+            return false;
+        }
+        for (int i : indices) {
+            if (i < 0 || std::size_t(i) >= points.size()) {
+                *error = "a face vertex index is out of range";
+
+                return false;
+            }
+        }
+    } else if (isCurves) {
+        const UsdGeomBasisCurves curves(prim);
+        curves.GetCurveVertexCountsAttr().Get(&counts, time);
+        std::size_t total = 0;
+        for (int c : counts) {
+            if (c < 2) {
+                *error = "a curve has fewer than two vertices";
+
+                return false;
+            }
+            total += std::size_t(c);
+        }
+        if (total != points.size()) {
+            *error = "curveVertexCounts does not match the point count";
+
+            return false;
+        }
+        TfToken curveType;
+        curves.GetTypeAttr().Get(&curveType, time);
+        topology->cubic = curveType != UsdGeomTokens->linear;
+        indices.resize(points.size());
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            indices[i] = int(i);
+        }
+    }
+
+    return true;
+}
+
 ReadElementCounts
-readElementCounts(const UsdPrim& prim,
-                  UsdTimeCode time)
+elementCountsOf(const PrimTopology& topology)
 {
     ReadElementCounts counts;
-    VtVec3fArray points;
-    UsdGeomPointBased(prim).GetPointsAttr().Get(&points, time);
-    counts.points = points.size();
-    VtIntArray perPrimitive;
-    if (prim.IsA<UsdGeomMesh>()) {
-        VtIntArray indices;
-        UsdGeomMesh(prim).GetFaceVertexCountsAttr().Get(&perPrimitive, time);
-        UsdGeomMesh(prim).GetFaceVertexIndicesAttr().Get(&indices, time);
-        counts.vertices = indices.size();
-        counts.primitives = perPrimitive.size();
-    } else if (prim.IsA<UsdGeomBasisCurves>()) {
-        UsdGeomBasisCurves(prim).GetCurveVertexCountsAttr().Get(&perPrimitive, time);
-        counts.vertices = points.size();
-        counts.primitives = perPrimitive.size();
+    counts.points = topology.points.size();
+    if (!topology.counts.empty()) {
+        counts.vertices = topology.indices.size();
+        counts.primitives = topology.counts.size();
     }
 
     return counts;
@@ -4259,6 +4327,111 @@ customAttributeClass(const VtValue& value,
     }
 
     return eGeoAttribClassDetail;
+}
+
+struct ConstantRead {
+    std::string name;
+    SdfValueTypeName typeName;
+    int elementSize = 1;
+    VtValue value;
+    bool nonTransforming = false;
+};
+
+// The one place that decides which values of a prim are constants, so that the Primitive If
+// Different decision weighs exactly what geoUsdReadPrim() then reads.
+std::vector<ConstantRead>
+collectConstants(const UsdPrim& prim,
+                 UsdTimeCode time,
+                 const GeoUsdReadOptions& options,
+                 const ReadElementCounts& counts)
+{
+    std::vector<ConstantRead> constants;
+    const bool isCurves = prim.IsA<UsdGeomBasisCurves>();
+    const bool isPoints = prim.IsA<UsdGeomPoints>();
+    const UsdGeomPrimvarsAPI primvars(prim);
+    const std::vector<UsdGeomPrimvar> primvarList = options.importInheritedPrimvars ? primvars.FindPrimvarsWithInheritance() : primvars.GetPrimvarsWithValues();
+    for (const UsdGeomPrimvar& pv : primvarList) {
+        const std::string usdName = pv.GetPrimvarName().GetString();
+        if (pv.GetInterpolation() != UsdGeomTokens->constant || !pv.HasValue() || !geoNameMatchesPattern(options.importPrimvars, usdName)) {
+            continue;
+        }
+        ConstantRead c;
+        if (!pv.ComputeFlattened(&c.value, time)) {
+            continue;
+        }
+        c.name = geoUsdPrimvarAttributeName(usdName, options);
+        c.typeName = pv.GetTypeName();
+        c.elementSize = pv.GetElementSize();
+        c.nonTransforming = geoNameMatchesPattern(options.nonTransformingPrimvars, usdName);
+        constants.push_back(std::move(c));
+    }
+    if (!options.importAttributes.empty()) {
+        for (const UsdAttribute& attribute : prim.GetAuthoredAttributes()) {
+            const std::string name = attribute.GetName().GetString();
+            if (!isCustomReadable(attribute) || !geoNameMatchesPattern(options.importAttributes, name)) {
+                continue;
+            }
+            ConstantRead c;
+            if (!attribute.Get(&c.value, time) || customAttributeClass(c.value, counts) != eGeoAttribClassDetail) {
+                continue;
+            }
+            c.name = name;
+            c.typeName = attribute.GetTypeName();
+            constants.push_back(std::move(c));
+        }
+    }
+    const UsdGeomPointBased pointBased(prim);
+    const UsdAttribute normals = pointBased.GetNormalsAttr();
+    if (normals.HasAuthoredValue() && pointBased.GetNormalsInterpolation() == UsdGeomTokens->constant) {
+        ConstantRead c;
+        if (normals.Get(&c.value, time)) {
+            c.name = "N";
+            c.typeName = normals.GetTypeName();
+            constants.push_back(std::move(c));
+        }
+    }
+    if (isCurves || isPoints) {
+        const UsdAttribute widths = isCurves ? UsdGeomCurves(prim).GetWidthsAttr() : UsdGeomPoints(prim).GetWidthsAttr();
+        const TfToken interpolation = isCurves ? UsdGeomCurves(prim).GetWidthsInterpolation() : UsdGeomPoints(prim).GetWidthsInterpolation();
+        ConstantRead c;
+        if (widths.HasAuthoredValue() && interpolation == UsdGeomTokens->constant && widths.Get(&c.value, time)) {
+            c.name = "pscale";
+            c.typeName = widths.GetTypeName();
+            constants.push_back(std::move(c));
+        }
+    }
+
+    return constants;
+}
+
+// Flattening carries a direction constant into world space, so two prims with one local value
+// but different rotations end up with different values and must not share the detail.
+VtValue
+worldValueOf(const ConstantRead& c,
+             const GfMatrix4d& world)
+{
+    const GeoUsdType* type = findReadType(c.typeName.GetScalarType());
+    if (c.nonTransforming || !type || type->tupleSize != 3 || c.elementSize > 1 || !isDirection(type->typeInfo) || (type->storage != eGeoStorageFloat32 && type->storage != eGeoStorageFloat64)) {
+        return c.value;
+    }
+    std::vector<std::uint64_t> flat;
+    std::size_t count = 0;
+    if (!type->unpack(c.value, &flat, &count)) {
+        return c.value;
+    }
+    carryDirections(flat.data(), type->storage, count, directionMatrix(world, type->typeInfo), type->typeInfo);
+    VtVec3dArray carried(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (type->storage == eGeoStorageFloat32) {
+            const float* f = reinterpret_cast<const float*>(flat.data()) + i * 3;
+            carried[i] = GfVec3d(f[0], f[1], f[2]);
+        } else {
+            const double* d = reinterpret_cast<const double*>(flat.data()) + i * 3;
+            carried[i] = GfVec3d(d[0], d[1], d[2]);
+        }
+    }
+
+    return VtValue(carried);
 }
 
 } // namespace
@@ -4305,58 +4478,33 @@ geoUsdPrimvarAttributeName(const std::string& usdName,
     return usdName;
 }
 
-std::map<std::string, VtValue>
+bool
+geoUsdConstantStaysOnDetail(const std::string& name,
+                            const SdfValueTypeName& typeName,
+                            const GeoUsdReadOptions& options)
+{
+    // A bool value can only be read as a group, which the detail cannot hold.
+    if (typeName.GetScalarType() == SdfValueTypeNames->Bool) {
+        return false;
+    }
+
+    return options.detailConstants && options.detailConstants->count(name) != 0;
+}
+
+std::optional<std::map<std::string, VtValue>>
 geoUsdReadConstants(const UsdPrim& prim,
                     UsdTimeCode time,
+                    const GfMatrix4d* worldTransform,
                     const GeoUsdReadOptions& options)
 {
+    PrimTopology topology;
+    std::string error;
+    if (!readTopology(prim, time, &topology, &error)) {
+        return std::nullopt;
+    }
     std::map<std::string, VtValue> constants;
-    const bool isMesh = prim.IsA<UsdGeomMesh>();
-    const bool isCurves = prim.IsA<UsdGeomBasisCurves>();
-    const bool isPoints = prim.IsA<UsdGeomPoints>();
-    if (!isMesh && !isCurves && !isPoints) {
-        return constants;
-    }
-    const UsdGeomPrimvarsAPI primvars(prim);
-    const std::vector<UsdGeomPrimvar> primvarList = options.importInheritedPrimvars ? primvars.FindPrimvarsWithInheritance() : primvars.GetPrimvarsWithValues();
-    for (const UsdGeomPrimvar& pv : primvarList) {
-        const std::string usdName = pv.GetPrimvarName().GetString();
-        if (pv.GetInterpolation() != UsdGeomTokens->constant || !pv.HasValue() || !geoNameMatchesPattern(options.importPrimvars, usdName)) {
-            continue;
-        }
-        VtValue value;
-        if (pv.ComputeFlattened(&value, time)) {
-            constants[geoUsdPrimvarAttributeName(usdName, options)] = value;
-        }
-    }
-    const UsdGeomPointBased pointBased(prim);
-    if (!options.importAttributes.empty()) {
-        const ReadElementCounts counts = readElementCounts(prim, time);
-        for (const UsdAttribute& attribute : prim.GetAuthoredAttributes()) {
-            const std::string name = attribute.GetName().GetString();
-            if (!isCustomReadable(attribute) || !geoNameMatchesPattern(options.importAttributes, name)) {
-                continue;
-            }
-            VtValue value;
-            if (attribute.Get(&value, time) && customAttributeClass(value, counts) == eGeoAttribClassDetail) {
-                constants[name] = value;
-            }
-        }
-    }
-    const UsdAttribute normals = pointBased.GetNormalsAttr();
-    if (normals.HasAuthoredValue() && pointBased.GetNormalsInterpolation() == UsdGeomTokens->constant) {
-        VtValue value;
-        if (normals.Get(&value, time)) {
-            constants["N"] = value;
-        }
-    }
-    if (isCurves || isPoints) {
-        const UsdAttribute widths = isCurves ? UsdGeomCurves(prim).GetWidthsAttr() : UsdGeomPoints(prim).GetWidthsAttr();
-        const TfToken interpolation = isCurves ? UsdGeomCurves(prim).GetWidthsInterpolation() : UsdGeomPoints(prim).GetWidthsInterpolation();
-        VtValue value;
-        if (widths.HasAuthoredValue() && interpolation == UsdGeomTokens->constant && widths.Get(&value, time)) {
-            constants["pscale"] = value;
-        }
+    for (const ConstantRead& c : collectConstants(prim, time, options, elementCountsOf(topology))) {
+        constants[c.name] = worldTransform ? worldValueOf(c, *worldTransform) : c.value;
     }
 
     return constants;
@@ -4399,61 +4547,21 @@ geoUsdReadPrim(const UsdPrim& prim,
 
         return false;
     };
+    PrimTopology topology;
+    std::string topologyError;
+    if (!readTopology(prim, time, &topology, &topologyError)) {
+        return fail(topologyError);
+    }
     const bool isMesh = prim.IsA<UsdGeomMesh>();
     const bool isCurves = prim.IsA<UsdGeomBasisCurves>();
     const bool isPoints = prim.IsA<UsdGeomPoints>();
-    if (!isMesh && !isCurves && !isPoints) {
-        return fail("only meshes, basis curves and points can be unpacked, not " + prim.GetTypeName().GetString());
+    if (topology.cubic && warnings) {
+        warnings->push_back(prim.GetPath().GetString() + ": cubic curves are read as polylines through their control points");
     }
     const UsdGeomPointBased pointBased(prim);
-    VtVec3fArray points;
-    pointBased.GetPointsAttr().Get(&points, time);
-    VtIntArray counts;
-    VtIntArray indices;
-    if (isMesh) {
-        const UsdGeomMesh mesh(prim);
-        mesh.GetFaceVertexCountsAttr().Get(&counts, time);
-        mesh.GetFaceVertexIndicesAttr().Get(&indices, time);
-        std::size_t total = 0;
-        for (int c : counts) {
-            if (c < 3) {
-                return fail("a face has fewer than three vertices");
-            }
-            total += std::size_t(c);
-        }
-        if (total != indices.size()) {
-            return fail("faceVertexCounts and faceVertexIndices disagree");
-        }
-        for (int i : indices) {
-            if (i < 0 || std::size_t(i) >= points.size()) {
-                return fail("a face vertex index is out of range");
-            }
-        }
-    } else if (isCurves) {
-        const UsdGeomBasisCurves curves(prim);
-        curves.GetCurveVertexCountsAttr().Get(&counts, time);
-        std::size_t total = 0;
-        for (int c : counts) {
-            if (c < 2) {
-                return fail("a curve has fewer than two vertices");
-            }
-            total += std::size_t(c);
-        }
-        if (total != points.size()) {
-            return fail("curveVertexCounts does not match the point count");
-        }
-        TfToken curveType;
-        curves.GetTypeAttr().Get(&curveType, time);
-        if (curveType != UsdGeomTokens->linear) {
-            if (warnings) {
-                warnings->push_back(prim.GetPath().GetString() + ": cubic curves are read as polylines through their control points");
-            }
-        }
-        indices.resize(points.size());
-        for (std::size_t i = 0; i < points.size(); ++i) {
-            indices[i] = int(i);
-        }
-    }
+    const VtVec3fArray& points = topology.points;
+    const VtIntArray& counts = topology.counts;
+    const VtIntArray& indices = topology.indices;
 
     ReadTarget target { builder, warnings, prim.GetPath().GetString() };
     const GeoOffset firstPoint = builder.appendPoints(GeoIndex(points.size()));
@@ -4548,9 +4656,9 @@ geoUsdReadPrim(const UsdPrim& prim,
     const std::vector<std::size_t> detailOffsets { 0 };
     std::vector<std::string> detailNames;
 
-    auto constantFor = [&](const std::string& name, GeoAttribClassEnum* cls) -> const std::vector<std::size_t>* {
+    auto constantFor = [&](const std::string& name, const SdfValueTypeName& typeName, GeoAttribClassEnum* cls) -> const std::vector<std::size_t>* {
         *cls = options.constantClass;
-        if (options.detailConstants && options.detailConstants->count(name)) {
+        if (geoUsdConstantStaysOnDetail(name, typeName, options)) {
             *cls = eGeoAttribClassDetail;
         } else if (isPoints && *cls != eGeoAttribClassDetail) {
             *cls = eGeoAttribClassPoint;
@@ -4568,16 +4676,18 @@ geoUsdReadPrim(const UsdPrim& prim,
             return &detailOffsets;
         }
     };
-    // A promoted constant has a copy on each element; a constant read into the detail keeps one.
-    auto readConstant = [&](const std::string& name, const SdfValueTypeName& typeName, int elementSize, const VtValue& value, bool nonTransforming) {
+    auto readConstant = [&](const ConstantRead& c) {
         GeoAttribClassEnum cls = eGeoAttribClassDetail;
-        const std::vector<std::size_t>* offsets = constantFor(name, &cls);
+        const std::vector<std::size_t>* offsets = constantFor(c.name, c.typeName, &cls);
         if (offsets->empty()) {
+            const char* elements = cls == eGeoAttribClassPrimitive ? "primitives" : (cls == eGeoAttribClassVertex ? "vertices" : "points");
+            target.warn("the constant " + c.name + " is skipped: the prim has no " + elements + " to promote it onto");
+
             return;
         }
-        readValue(target, cls, name, typeName, elementSize, value, *offsets, nonTransforming, cls != eGeoAttribClassDetail);
+        readValue(target, cls, c.name, c.typeName, c.elementSize, c.value, *offsets, c.nonTransforming, cls != eGeoAttribClassDetail);
         if (cls == eGeoAttribClassDetail) {
-            detailNames.push_back(name);
+            detailNames.push_back(c.name);
         }
     };
 
@@ -4606,7 +4716,7 @@ geoUsdReadPrim(const UsdPrim& prim,
     const std::vector<UsdGeomPrimvar> primvarList = options.importInheritedPrimvars ? primvars.FindPrimvarsWithInheritance() : primvars.GetPrimvarsWithValues();
     for (const UsdGeomPrimvar& pv : primvarList) {
         const std::string usdName = pv.GetPrimvarName().GetString();
-        if (!pv.HasValue() || !geoNameMatchesPattern(options.importPrimvars, usdName)) {
+        if (pv.GetInterpolation() == UsdGeomTokens->constant || !pv.HasValue() || !geoNameMatchesPattern(options.importPrimvars, usdName)) {
             continue;
         }
         VtValue value;
@@ -4615,10 +4725,6 @@ geoUsdReadPrim(const UsdPrim& prim,
         }
         const std::string name = geoUsdPrimvarAttributeName(usdName, options);
         const bool nonTransforming = geoNameMatchesPattern(options.nonTransformingPrimvars, usdName);
-        if (pv.GetInterpolation() == UsdGeomTokens->constant) {
-            readConstant(name, pv.GetTypeName(), pv.GetElementSize(), value, nonTransforming);
-            continue;
-        }
         GeoAttribClassEnum cls = eGeoAttribClassDetail;
         const std::vector<std::size_t>* offsets = classFor(pv.GetInterpolation(), &cls);
         if (!offsets) {
@@ -4627,8 +4733,8 @@ geoUsdReadPrim(const UsdPrim& prim,
         }
         readValue(target, cls, name, pv.GetTypeName(), pv.GetElementSize(), value, *offsets, nonTransforming);
     }
+    const ReadElementCounts elementCounts { pointOffsets.size(), vertexOffsets.size(), primOffsets.size() };
     if (!options.importAttributes.empty()) {
-        const ReadElementCounts counts { pointOffsets.size(), vertexOffsets.size(), primOffsets.size() };
         for (const UsdAttribute& attribute : prim.GetAuthoredAttributes()) {
             const std::string name = attribute.GetName().GetString();
             if (!isCustomReadable(attribute) || !geoNameMatchesPattern(options.importAttributes, name)) {
@@ -4638,9 +4744,8 @@ geoUsdReadPrim(const UsdPrim& prim,
             if (!attribute.Get(&value, time)) {
                 continue;
             }
-            const GeoAttribClassEnum cls = customAttributeClass(value, counts);
+            const GeoAttribClassEnum cls = customAttributeClass(value, elementCounts);
             if (cls == eGeoAttribClassDetail) {
-                readConstant(name, attribute.GetTypeName(), 1, value, false);
                 continue;
             }
             const std::vector<std::size_t>& offsets = cls == eGeoAttribClassPoint ? pointOffsets : (cls == eGeoAttribClassVertex ? vertexOffsets : primOffsets);
@@ -4649,15 +4754,16 @@ geoUsdReadPrim(const UsdPrim& prim,
     }
 
     const UsdAttribute normals = pointBased.GetNormalsAttr();
-    if (normals.HasAuthoredValue()) {
+    if (normals.HasAuthoredValue() && pointBased.GetNormalsInterpolation() != UsdGeomTokens->constant) {
         VtValue value;
         normals.Get(&value, time);
         GeoAttribClassEnum cls = eGeoAttribClassPoint;
-        if (pointBased.GetNormalsInterpolation() == UsdGeomTokens->constant) {
-            readConstant("N", normals.GetTypeName(), 1, value, false);
-        } else if (const std::vector<std::size_t>* offsets = classFor(pointBased.GetNormalsInterpolation(), &cls)) {
+        if (const std::vector<std::size_t>* offsets = classFor(pointBased.GetNormalsInterpolation(), &cls)) {
             readValue(target, cls, "N", normals.GetTypeName(), 1, value, *offsets);
         }
+    }
+    for (const ConstantRead& c : collectConstants(prim, time, options, elementCounts)) {
+        readConstant(c);
     }
     if (worldTransform) {
         // The detail element is shared by every prim read, so only what this prim wrote to it moves.
@@ -4704,13 +4810,11 @@ geoUsdReadPrim(const UsdPrim& prim,
     if (isCurves || isPoints) {
         const UsdAttribute widths = isCurves ? UsdGeomCurves(prim).GetWidthsAttr() : UsdGeomPoints(prim).GetWidthsAttr();
         const TfToken interpolation = isCurves ? UsdGeomCurves(prim).GetWidthsInterpolation() : UsdGeomPoints(prim).GetWidthsInterpolation();
-        if (widths.HasAuthoredValue()) {
+        if (widths.HasAuthoredValue() && interpolation != UsdGeomTokens->constant) {
             VtValue value;
             widths.Get(&value, time);
             GeoAttribClassEnum cls = eGeoAttribClassPoint;
-            if (interpolation == UsdGeomTokens->constant) {
-                readConstant("pscale", widths.GetTypeName(), 1, value, false);
-            } else if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
+            if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
                 readValue(target, cls, "pscale", widths.GetTypeName(), 1, value, *offsets);
             }
         }

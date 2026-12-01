@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -624,7 +625,8 @@ struct GeoUsdReadOptions {
     // vertex of the prim. A points prim, which has neither primitives nor vertices, takes them on
     // its points.
     GeoAttribClassEnum constantClass = eGeoAttribClassDetail;
-    // Constants read into the detail whatever constantClass says, by attribute name.
+    // Constants read into the detail whatever constantClass says, by attribute name, bool values
+    // aside (geoUsdConstantStaysOnDetail()).
     const std::set<std::string>* detailConstants = nullptr;
 };
 
@@ -633,13 +635,24 @@ std::string geoUsdPrimvarAttributeName(const std::string& usdName,
                                        const GeoUsdReadOptions& options);
 
 /**
+ * @brief Whether the constant @p name of @p typeName is read into the detail by
+ * GeoUsdReadOptions::detailConstants, whatever constantClass says; never for a bool, which is read
+ * as a group.
+ **/
+bool geoUsdConstantStaysOnDetail(const std::string& name,
+                                 const PXR_NS::SdfValueTypeName& typeName,
+                                 const GeoUsdReadOptions& options);
+
+/**
  * @brief The constant values geoUsdReadPrim() reads from @p prim under @p options, keyed by the
  * attribute names they are read into, so that callers can tell which constants every prim
- * shares before reading any.
+ * shares before reading any. With @p worldTransform, direction values are given as carried into
+ * world space. std::nullopt when geoUsdReadPrim() would skip the prim.
  **/
-std::map<std::string, PXR_NS::VtValue> geoUsdReadConstants(const PXR_NS::UsdPrim& prim,
-                                                           PXR_NS::UsdTimeCode time,
-                                                           const GeoUsdReadOptions& options);
+std::optional<std::map<std::string, PXR_NS::VtValue>> geoUsdReadConstants(const PXR_NS::UsdPrim& prim,
+                                                                          PXR_NS::UsdTimeCode time,
+                                                                          const PXR_NS::GfMatrix4d* worldTransform,
+                                                                          const GeoUsdReadOptions& options);
 
 /**
  * @brief The names present in every map of @p perPrim with the same value in each; empty when

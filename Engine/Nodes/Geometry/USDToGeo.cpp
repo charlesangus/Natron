@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -491,14 +492,84 @@ instancerConstants(const PXR_NS::UsdPrim& prim,
 }
 
 GeoAttribClassEnum
-constantClassFor(const std::string& name,
+constantClassFor(const InstancerPrimvar& entry,
                  const GeoUsdReadOptions& readOptions)
 {
-    if (readOptions.detailConstants && readOptions.detailConstants->count(name)) {
+    if (geoUsdConstantStaysOnDetail(entry.name, entry.typeName, readOptions)) {
         return eGeoAttribClassDetail;
     }
 
     return readOptions.constantClass;
+}
+
+struct InstancerInstances {
+    PXR_NS::VtArray<PXR_NS::GfMatrix4d> transforms;
+    PXR_NS::VtIntArray protoIndices;
+    PXR_NS::SdfPathVector prototypes;
+    PXR_NS::VtInt64Array ids;
+    std::unordered_set<std::int64_t> inactive;
+    std::size_t count = 0;
+
+    std::int64_t idOf(std::size_t i) const
+    {
+        return (i < ids.size()) ? ids[i] : std::int64_t(i);
+    }
+
+    PXR_NS::UsdPrim prototypeOf(const PXR_NS::UsdStagePtr& stage,
+                                std::size_t i) const
+    {
+        const int protoIndex = protoIndices[i];
+
+        return (protoIndex >= 0 && std::size_t(protoIndex) < prototypes.size()) ? stage->GetPrimAtPath(prototypes[std::size_t(protoIndex)]) : PXR_NS::UsdPrim();
+    }
+};
+
+// False when the instance transforms cannot be computed, and no instance is read.
+bool
+readInstances(const PXR_NS::UsdGeomPointInstancer& instancer,
+              PXR_NS::UsdTimeCode time,
+              InstancerInstances* out)
+{
+    const PXR_NS::UsdPrim prim = instancer.GetPrim();
+    // The mask is applied by hand so that instance i keeps index i in the per-instance arrays.
+    if (!instancer.ComputeInstanceTransformsAtTime(&out->transforms, time, time, PXR_NS::UsdGeomPointInstancer::IncludeProtoXform, PXR_NS::UsdGeomPointInstancer::IgnoreMask)) {
+        return false;
+    }
+    instancer.GetProtoIndicesAttr().Get(&out->protoIndices, time);
+    instancer.GetPrototypesRel().GetForwardedTargets(&out->prototypes);
+    instancer.GetIdsAttr().Get(&out->ids, time);
+    // ComputeMaskAtTime also masks invisibleIds, which are read as hidden instances rather than
+    // dropped, so only inactiveIds decide whether an instance is active.
+    PXR_NS::SdfInt64ListOp inactiveIdsOp;
+    prim.GetMetadata(PXR_NS::UsdGeomTokens->inactiveIds, &inactiveIdsOp);
+    const std::vector<std::int64_t> inactiveIdList = inactiveIdsOp.GetAppliedItems();
+    out->inactive.insert(inactiveIdList.begin(), inactiveIdList.end());
+    out->count = std::min(out->transforms.size(), out->protoIndices.size());
+
+    return true;
+}
+
+// Whether appendPointInstances() writes the instancer's constants onto an instance it keeps; an
+// instancer that does not must not weigh in on Primitive If Different.
+bool
+instancerWritesConstants(const PXR_NS::UsdGeomPointInstancer& instancer,
+                         PXR_NS::UsdTimeCode time,
+                         bool includeInactive)
+{
+    InstancerInstances instances;
+    if (!readInstances(instancer, time, &instances) || instances.count == 0) {
+        return false;
+    }
+    const PXR_NS::UsdStagePtr stage = instancer.GetPrim().GetStage();
+    bool kept = false;
+    for (std::size_t i = 0; i < instances.count; ++i) {
+        if (!instances.prototypeOf(stage, i)) {
+            return false;
+        }
+        kept = kept || includeInactive || instances.inactive.count(instances.idOf(i)) == 0;
+    }
+
+    return kept;
 }
 
 // One packed primitive per instance, on its prototype, with the instancer's per-instance data on
@@ -513,44 +584,31 @@ appendPointInstances(PackedContext& c,
 {
     const PXR_NS::UsdPrim prim = instancer.GetPrim();
     const std::string context = prim.GetPath().GetString();
-    PXR_NS::VtArray<PXR_NS::GfMatrix4d> transforms;
-    // The mask is applied by hand so that instance i keeps index i in the per-instance arrays.
-    if (!instancer.ComputeInstanceTransformsAtTime(&transforms, c.time, c.time, PXR_NS::UsdGeomPointInstancer::IncludeProtoXform, PXR_NS::UsdGeomPointInstancer::IgnoreMask)) {
+    InstancerInstances instances;
+    if (!readInstances(instancer, c.time, &instances)) {
         warnings->push_back(context + ": the instance transforms could not be computed; no instance is read");
 
         return;
     }
-    PXR_NS::VtIntArray protoIndices;
-    instancer.GetProtoIndicesAttr().Get(&protoIndices, c.time);
-    PXR_NS::SdfPathVector prototypes;
-    instancer.GetPrototypesRel().GetForwardedTargets(&prototypes);
-    PXR_NS::VtInt64Array ids;
-    instancer.GetIdsAttr().Get(&ids, c.time);
-    // ComputeMaskAtTime also masks invisibleIds, which are read as hidden instances rather than
-    // dropped, so only inactiveIds decide whether an instance is active.
-    PXR_NS::SdfInt64ListOp inactiveIdsOp;
-    prim.GetMetadata(PXR_NS::UsdGeomTokens->inactiveIds, &inactiveIdsOp);
-    const std::vector<std::int64_t> inactiveIdList = inactiveIdsOp.GetAppliedItems();
-    const std::unordered_set<std::int64_t> inactive(inactiveIdList.begin(), inactiveIdList.end());
+    const PXR_NS::VtArray<PXR_NS::GfMatrix4d>& transforms = instances.transforms;
     PXR_NS::VtInt64Array invisibleIds;
     instancer.GetInvisibleIdsAttr().Get(&invisibleIds, c.time);
     const std::unordered_set<std::int64_t> invisible(invisibleIds.begin(), invisibleIds.end());
 
     const PXR_NS::GfMatrix4d instancerWorld = c.xforms.GetLocalToWorldTransform(prim);
     const PXR_NS::UsdStagePtr stage = prim.GetStage();
-    const std::size_t count = std::min(transforms.size(), protoIndices.size());
+    const std::size_t count = instances.count;
     std::vector<std::size_t> pivots;
     std::vector<std::size_t> instancePrimitives;
     std::vector<std::size_t> instanceVertices;
     for (std::size_t i = 0; i < count; ++i) {
-        const int protoIndex = protoIndices[i];
-        const PXR_NS::UsdPrim prototype = (protoIndex >= 0 && std::size_t(protoIndex) < prototypes.size()) ? stage->GetPrimAtPath(prototypes[std::size_t(protoIndex)]) : PXR_NS::UsdPrim();
+        const PXR_NS::UsdPrim prototype = instances.prototypeOf(stage, i);
         if (!prototype) {
             warnings->push_back(context + ": instance " + std::to_string(i) + " has no prototype and is skipped");
             continue;
         }
-        const std::int64_t id = (i < ids.size()) ? ids[i] : std::int64_t(i);
-        const bool active = inactive.count(id) == 0;
+        const std::int64_t id = instances.idOf(i);
+        const bool active = instances.inactive.count(id) == 0;
         const GeoOffset primitive = appendPacked(c, prototype, instancerWorld, transforms[i] * instancerWorld, active);
         PackedRecord& record = c.records.back();
         pivots.push_back(std::size_t(record.point));
@@ -592,7 +650,7 @@ appendPointInstances(PackedContext& c,
         }
         // An instance is one packed primitive on one point with one vertex, so a promoted
         // constant gets one copy per instance whatever the class.
-        GeoAttribClassEnum cls = constantClassFor(entry.name, readOptions);
+        GeoAttribClassEnum cls = constantClassFor(entry, readOptions);
         const std::vector<std::size_t>* offsets = &detailOffsets;
         switch (cls) {
         case eGeoAttribClassPoint:
@@ -807,7 +865,8 @@ USDToGeo::initializeKnobs()
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("primitiveIfDifferent", tr("Primitive If Different").toStdString(),
                                        tr("A detail attribute when every prim read holds the same value, otherwise a "
-                                          "primitive attribute holding each prim's value.")
+                                          "primitive attribute holding each prim's value. A bool value becomes a group, "
+                                          "which the detail cannot hold, so it is always promoted.")
                                            .toStdString()));
         options.push_back(ChoiceOption("primitive", tr("Primitive").toStdString(),
                                        tr("A primitive attribute on every primitive of the prim, so prims read the same "
@@ -1149,7 +1208,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             if (pointInstances && promoteIfDifferent) {
                 std::vector<std::map<std::string, PXR_NS::VtValue>> perInstancer;
                 for (const PXR_NS::UsdPrim& prim : prims) {
-                    if (prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
+                    if (prim.IsA<PXR_NS::UsdGeomPointInstancer>() && instancerWritesConstants(PXR_NS::UsdGeomPointInstancer(prim), time, includeInactive)) {
                         perInstancer.push_back(instancerConstants(prim, time, readOptions));
                     }
                 }
@@ -1182,8 +1241,12 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         if (promoteIfDifferent) {
             std::vector<std::map<std::string, PXR_NS::VtValue>> perPrim;
             for (const PXR_NS::UsdPrim& prim : prims) {
-                if (isReadableUnpacked(prim)) {
-                    perPrim.push_back(geoUsdReadConstants(prim, time, readOptions));
+                if (!isReadableUnpacked(prim)) {
+                    continue;
+                }
+                const PXR_NS::GfMatrix4d world = flatten ? xforms.GetLocalToWorldTransform(prim) : PXR_NS::GfMatrix4d(1.);
+                if (std::optional<std::map<std::string, PXR_NS::VtValue>> constants = geoUsdReadConstants(prim, time, flatten ? &world : nullptr, readOptions)) {
+                    perPrim.push_back(std::move(*constants));
                 }
             }
             sharedConstants = geoUsdSharedConstants(perPrim);

@@ -33,7 +33,7 @@ Ships on its own under E9 - USD And 3D.
 
 ## Phase 610.1: Controls
 
-- [ ] M610.P1.T1 — Time-sample and topology modes
+- [x] M610.P1.T1 — Time-sample and topology modes
   - files: `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}`, `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}`, `Tests/Geometry/GeoToUSDAttributes_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: Turn `authorTimeSamples` into the three-mode choice (time dependency read from the detail's cook, as today). `topologyAttributes` controls whether `faceVertexCounts`/`faceVertexIndices` (and curve counts) are time-sampled, authored as defaults, or skipped. Keep the parallel, cancellable range cook from M376.P2.T3.
   - verify: gtest: Static topology on an animated-P chain authors counts once and points per frame; None authors no counts.
@@ -58,3 +58,4 @@ Ships on its own under E9 - USD And 3D.
 
 ## Decisions
 - 2026-11-25 — Split from M609 - GeoToUSD Path And Placement for size; together they cover the full SOP Import audit (user chose full coverage, grill).
+- 2026-12-01 — Task verifies run in one remote gate for Phase 610.1 (one build per phase; Docker unavailable this session), so tasks are checked off on commit and the gate proves them together. The new test lives at `Tests/Scene/GeoToUSDAttributes_Test.cpp`: `Tests/Geometry/` does not exist and `Tests/CMakeLists.txt` globs `Scene/*_Test.cpp`.

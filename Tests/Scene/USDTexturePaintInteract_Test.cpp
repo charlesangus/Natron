@@ -210,7 +210,8 @@ protected:
         const RotoLayerPtr session = _effect->getViewInteract()->getCurrentSession();
         const std::list<RotoStrokeItemPtr> strokes = session ? strokesIn(session) : std::list<RotoStrokeItemPtr>();
 
-        return strokes.empty() ? RotoStrokeItemPtr() : strokes.back();
+        // A new item goes on top of its layer, which lists it first.
+        return strokes.empty() ? RotoStrokeItemPtr() : strokes.front();
     }
 
     NodePtr _node;
@@ -439,6 +440,7 @@ TEST_F(USDTexturePaintInteractTest, MovingThePlacementLeavesEarlierStrokes)
     ASSERT_TRUE(bool(session));
     EXPECT_TRUE(pumpUntil([&]() { return subStrokesIn(session) >= 2u; }, 30000));
 
+    EXPECT_EQ(2u, strokesIn(session).size());
     const RotoStrokeItemPtr second = lastStroke();
     ASSERT_TRUE(bool(second));
     EXPECT_NE(first, second) << "a stroke with another placement does not join the first one's item";

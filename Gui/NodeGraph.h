@@ -555,6 +555,51 @@ private:
 
     bool handlePickUpPress(QMouseEvent* e);
 
+    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
+    bool isPortGraph() const;
+
+    /**
+     * @brief The port of a port node nearest viewportPos, within the reach a connector has. For an
+     * output, *outputName receives its name and *inputNb -1; for an input, *inputNb its number.
+     **/
+    bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName);
+
+    bool beginPortPipe(QMouseEvent* e);
+
+    void releasePortPipe(QMouseEvent* e, bool dragged);
+
+    bool handlePortPipePress(QMouseEvent* e);
+
+    // A shift-drop away from any port or node opens the tab menu instead; see launchShiftDropMenu().
+    void dropPortPipe(const QPoint& viewportPos, bool shiftDrop);
+
+    /**
+     * @brief Ends the pipe and opens the tab menu listing the node types with a target in common
+     * with the pipe's fixed end and a port that can take it. The node chosen lands at the cursor,
+     * connected by its first such port, and starts a port cycle. False, leaving the pipe as is,
+     * when no node type qualifies.
+     **/
+    bool launchShiftDropMenu();
+
+    void beginPortCycle(const NodeGuiPtr& created);
+
+    // Whether the port cycle is still the history's newest entry and its node is alive; ends it otherwise.
+    bool isPortCycleLive();
+
+    void stepPortCycle(int step);
+
+    // Keeps the node and its connection, or undoes and forgets both and disconnects the lifted pipe.
+    void endPortCycle(bool keep);
+
+    // Whether e was the port cycle's to take.
+    bool handlePortCycleKey(QKeyEvent* e);
+
+    void cancelPortPipe();
+
+    void updatePortPipePreview();
+
+    void setPortPipeHighlights(bool highlighted);
+
     void moveSelectedNodesBy(bool shiftdown, bool controlDown, const QPointF& lastMousePosScene, const QPointF& newPos, const QRectF& visibleSceneR, bool userEdit);
 
     void scrollViewIfNeeded(const QPointF& scenePos);

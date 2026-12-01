@@ -44,7 +44,9 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
 
 #include "Scene/ShaderManifestTestUtils.h"
@@ -329,6 +331,34 @@ TEST_F(ShaderNodeTest, DwaBaseMaterialHasEveryManifestAttribute)
     EXPECT_EQ(PortTypeClass::Closure, outputs[0].typeClass);
 }
 
+TEST_F(ShaderNodeTest, AnEmptyKeyPortListStartsWithThePortOnlyAttributesAlone)
+{
+    int checked = 0;
+
+    for (const char* renderer : { "cycles", "moonray" }) {
+        const QJsonObject layouts = shaderLayoutFile(renderer).value(QLatin1String("nodes")).toObject();
+        for (QJsonObject::const_iterator it = layouts.begin(); it != layouts.end(); ++it) {
+            const QJsonValue keyPorts = it.value().toObject().value(QLatin1String("key_ports"));
+            if (!keyPorts.isArray() || !keyPorts.toArray().isEmpty()) {
+                continue;
+            }
+            const std::string id = it.key().toStdString();
+            std::vector<std::string> expected;
+            for (const QJsonValue& item : shaderManifestNode(renderer, id).value(QLatin1String("attributes")).toArray()) {
+                if (item.toObject().value(QLatin1String("port_only")).toBool()) {
+                    expected.push_back(item.toObject().value(QLatin1String("name")).toString().toStdString());
+                }
+            }
+            NodePtr node = create(id);
+            ASSERT_TRUE(bool(node)) << id;
+            ASSERT_TRUE(shaderEffect(node)) << id;
+            EXPECT_EQ(expected, shaderEffect(node)->getPorts()) << id;
+            ++checked;
+        }
+    }
+    EXPECT_GT(checked, 0);
+}
+
 TEST_F(ShaderNodeTest, ARampIsOneCurveKnobSeededFromItsArrays)
 {
     NodePtr node = create("RampMap");
@@ -484,6 +514,44 @@ TEST_F(ShaderNodeTest, ASaveAndLoadRestoresEditedValues)
     EXPECT_DOUBLE_EQ(0.75, std::dynamic_pointer_cast<KnobDouble>(bsdf2->getKnobByName("tangent"))->getValue(1));
     EXPECT_DOUBLE_EQ(0.625, std::dynamic_pointer_cast<KnobDouble>(dwa2->getKnobByName("clearcoat_roughness"))->getValue());
     EXPECT_EQ(std::string("chrome"), std::dynamic_pointer_cast<KnobString>(dwa2->getKnobByName("label"))->getValue());
+}
+
+TEST_F(ShaderNodeTest, ABuilderNestsInsideABuilderAndSurvivesASaveAndLoad)
+{
+    ProjectPtr project = getApp()->getProject();
+    NodePtr outer = create(PLUGINID_NATRON_USDMATERIALBUILDER);
+
+    ASSERT_TRUE(bool(outer));
+    NodeCollectionPtr outerGraph = std::dynamic_pointer_cast<NodeCollection>(outer->getEffectInstance());
+    ASSERT_TRUE(bool(outerGraph));
+    NodePtr inner = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, outerGraph);
+    ASSERT_TRUE(bool(inner));
+    NodeCollectionPtr innerGraph = std::dynamic_pointer_cast<NodeCollection>(inner->getEffectInstance());
+    ASSERT_TRUE(bool(innerGraph));
+    NodePtr bsdf = createShaderNode(getApp(), kPrincipledBsdf, innerGraph);
+    ASSERT_TRUE(bool(bsdf));
+    EXPECT_EQ(innerGraph, bsdf->getGroup());
+
+    const std::string innerName = inner->getFullyQualifiedName();
+    const std::string bsdfName = bsdf->getFullyQualifiedName();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string yaml;
+    ASSERT_TRUE(saveProjectBundle(project, tmp, QString::fromUtf8("nested.ntpz"), &yaml));
+
+    bsdf.reset();
+    innerGraph.reset();
+    inner.reset();
+    outerGraph.reset();
+    outer.reset();
+    project->reset(false, true);
+
+    ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("nested.ntpz")));
+    NodePtr inner2 = project->getNodeByFullySpecifiedName(innerName);
+    NodePtr bsdf2 = project->getNodeByFullySpecifiedName(bsdfName);
+    ASSERT_TRUE(inner2 && bsdf2);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_USDMATERIALBUILDER), inner2->getPluginID());
+    EXPECT_EQ(std::dynamic_pointer_cast<NodeCollection>(inner2->getEffectInstance()), bsdf2->getGroup());
 }
 
 TEST_F(ShaderNodeTest, AShaderKnobAnimatesAndTakesAnExpression)

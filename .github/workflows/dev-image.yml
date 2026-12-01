@@ -70,15 +70,30 @@ jobs:
 
       # The image's renderers must still produce the committed shader
       # manifests; the script and manifests come from this checkout,
-      # mounted read-only, and the Cycles headers from the image.
+      # mounted read-only, and the Cycles headers from the image. The
+      # check runs before the push because a published tag skips it from
+      # then on; on drift the regenerated manifests are uploaded instead,
+      # to be committed, since no other image has the new renderers.
       - name: Check shader manifests against the image's renderers
+        id: drift
         if: steps.exists.outputs.present != 'true'
         env:
           IMAGE: ${{ steps.tag.outputs.image }}
         run: |
+          mkdir -p "$RUNNER_TEMP/manifest-drift"
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace \
-            "$IMAGE" tools/shaders/check_manifest_drift.sh
+            -v "$RUNNER_TEMP/manifest-drift:/manifest-drift" \
+            "$IMAGE" tools/shaders/check_manifest_drift.sh --output-dir /manifest-drift
+
+      - name: Upload regenerated shader manifests
+        if: failure() && steps.drift.outcome == 'failure'
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: shader-manifests-${{ github.sha }}
+          path: ${{ runner.temp }}/manifest-drift
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Push
         if: steps.exists.outputs.present != 'true'

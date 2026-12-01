@@ -41,12 +41,14 @@
 #include <QJsonParseError>
 #include <QJsonValue>
 
+#include "Engine/Nodes/Network/PortTypes.h"
+
 NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-const char* const kRendererCycles = "cycles";
-const char* const kRendererMoonRay = "moonray";
+const char* const kRendererCycles = kShaderTargetCycles;
+const char* const kRendererMoonRay = kShaderTargetMoonRay;
 
 // Attributes no group lists go on this page, or on kControlsPage when the node has no groups.
 const char* const kOtherPage = "Other";
@@ -529,7 +531,7 @@ rampCurves(const QJsonArray& attributes,
     }
 }
 
-// What registering a node's plug-in reads: its plug-in ID, label and grouping.
+// What registering a node's plug-in reads: its plug-in ID, label, grouping, category and targets.
 void
 setIdentity(const std::string& renderer,
             const QJsonObject& node,
@@ -538,6 +540,11 @@ setIdentity(const std::string& renderer,
     layout->pluginId = toStd(node.value(QLatin1String("id")));
     layout->label = shaderLabelFromScriptName(toStd(node.value(QLatin1String("name"))));
     layout->grouping = (renderer == kRendererCycles) ? kShaderGroupCycles : kShaderGroupMoonRay;
+    layout->category = shaderLabelFromScriptName(toStd(node.value(QLatin1String("kind"))));
+    layout->targets.clear();
+    for (const QJsonValue& target : node.value(QLatin1String("targets")).toArray()) {
+        layout->targets.push_back(toStd(target));
+    }
 }
 
 bool
@@ -552,9 +559,6 @@ buildLayout(const std::string& renderer,
 
     setIdentity(renderer, node, layout);
     layout->description = std::string(cycles ? "Cycles" : "MoonRay") + " " + toStd(node.value(QLatin1String("kind"))) + " " + name + ".";
-    for (const QJsonValue& target : node.value(QLatin1String("targets")).toArray()) {
-        layout->targets.push_back(toStd(target));
-    }
 
     // The page of each attribute a layout group lists, and the pages in their order.
     std::map<std::string, std::string> listedPage;
@@ -630,15 +634,19 @@ buildLayout(const std::string& renderer,
         layout->outputs.push_back(output);
     }
 
-    const QJsonArray keyPorts = nodeLayout.value(QLatin1String("key_ports")).toArray();
-    if (keyPorts.isEmpty()) {
+    for (const QJsonValue& alias : nodeLayout.value(QLatin1String("search_aliases")).toArray()) {
+        layout->searchAliases.push_back(toStd(alias));
+    }
+
+    // An empty list is a node whose only default ports are its port-only attributes.
+    if (!nodeLayout.contains(QLatin1String("key_ports"))) {
         for (const NetworkAttribute& attribute : layout->attributes) {
             if (attribute.linkable) {
                 layout->defaultPorts.push_back(attribute.name);
             }
         }
     } else {
-        for (const QJsonValue& port : keyPorts) {
+        for (const QJsonValue& port : nodeLayout.value(QLatin1String("key_ports")).toArray()) {
             layout->defaultPorts.push_back(toStd(port));
         }
         for (const NetworkAttribute& attribute : layout->attributes) {
@@ -849,6 +857,25 @@ registerShaderPortTypeTables()
 {
     registerPortTypeTable(kRendererCycles, cyclesTypeTable());
     registerPortTypeTable(kRendererMoonRay, moonRayTypeTable());
+
+    PortColor cycles;
+    cycles.r = 232;
+    cycles.g = 125;
+    cycles.b = 13;
+    registerNetworkTargetColor(kRendererCycles, cycles);
+    PortColor moonRay;
+    moonRay.r = 64;
+    moonRay.g = 140;
+    moonRay.b = 224;
+    registerNetworkTargetColor(kRendererMoonRay, moonRay);
+    registerNetworkTargetLabel(kRendererCycles, "Cycles");
+    registerNetworkTargetLabel(kRendererMoonRay, "MoonRay");
+
+    PortConversions conversions;
+    conversions.classes = numericPortConversions();
+    conversions.textureFeedsVarying = true;
+    registerPortConversions(kRendererCycles, conversions);
+    registerPortConversions(kRendererMoonRay, conversions);
 }
 
 std::size_t

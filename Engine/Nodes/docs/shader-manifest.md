@@ -38,7 +38,10 @@ The image keeps the headers of hdCycles' Cycles commit in `/usr/local/share/cycl
 `tools/shaders/check_manifest_drift.sh` regenerates both manifests in the image and compares them
 with the committed files, naming every node, attribute and output that changed, so a renderer
 upgrade cannot change shaders unnoticed. `.github/workflows/dev-image.yml` runs it in every newly
-built image before pushing it, with the checkout mounted; by hand, in the image:
+built image before pushing it, with the checkout mounted. When it fails, the image is not pushed and
+the run uploads the regenerated manifests as the `shader-manifests-<sha>` artifact: commit them
+(after any layout table and doc updates) and the next run builds and pushes the image. By hand, in
+the image:
 
 ```
 tools/shaders/check_manifest_drift.sh
@@ -79,7 +82,7 @@ nothing above is specific to shaders.
 | `type` | The renderer's type name. Cycles: `SocketType::type_name` (`float`, `color`, `enum`, `closure`, `array_float`, ...). MoonRay: the rdl2 `attrType` (`Float`, `Rgb`, `SceneObject*`, `FloatVector`, ...). |
 | `default` | The renderer's default. Absent for attributes with no value (`port_only`). Vectors and colours are lists, matrices are lists of rows (MoonRay) or the 12 floats of a 3×4 transform (Cycles). An enum default is the value as it is authored: the enum name for Cycles, the integer for MoonRay. |
 | `enum` | Optional. The choices, `{name, value}`, sorted by value. |
-| `linkable` | The attribute can be driven by a connection, so it can be promoted to a port. |
+| `linkable` | The attribute can be driven by a connection, so it can be shown as a port. |
 | `port_only` | The attribute has no value and is always a port: Cycles closures, MoonRay `SceneObject` bindings. Implies `linkable`. |
 | `array` | The attribute holds a list (ramps, curves, tile lists). |
 | `group` | Optional. MoonRay's group for the attribute. Absent means the node's main page. |
@@ -141,7 +144,11 @@ Optional renderer metadata, kept so later milestones need not regenerate:
   attributes. MoonRay groups come from the manifest.
 - `key_ports` (both renderers): for a node with more than 12 ports (linkable attributes), the
   attributes shown as ports by default, at most 12. Port-only attributes are always ports and are
-  not listed. A node with 12 ports or fewer shows every linkable attribute and has no list.
+  not listed, so an empty list shows only those. A node with 12 ports or fewer shows every linkable
+  attribute and has no list.
+- `search_aliases` (both renderers, optional): lowercase words the Tab menu matches like the node's
+  label, so that a type name finds it ("float" finds the scalar constant). The menu still shows the
+  node's own name.
 
 `check_manifest.py` fails when a table names a node or attribute the manifest does not have, puts
 an attribute in two groups, misses a node, or lists key ports that are not linkable, and it reports
@@ -158,4 +165,4 @@ regenerate the pages whenever a manifest or layout table changes.
 The same script audits the nodes Natron builds: `Tests/Scene/ShaderAudit_Test.cpp` runs its
 `audit()` in the test application, which creates every shader of both renderers by ID and checks
 each manifest attribute's knob (type, dimensions, label, default, options) or port, which
-attributes can be promoted, and the ports a new node starts with. It must report no problem.
+attributes can be shown as ports, and the ports a new node starts with. It must report no problem.

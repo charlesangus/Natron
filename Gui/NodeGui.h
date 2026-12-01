@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -390,6 +391,12 @@ public:
     Edge* getOutputArrow() const;
     Edge* getInputArrow(int inputNb) const;
 
+    // Never null: every node is built with a RadialLayout.
+    ConnectorLayout* getConnectorLayout() const
+    {
+        return _connectorLayout.get();
+    }
+
     /*Returns true if the point is included in the rectangle +10px on all edges.*/
     bool isNearby(QPointF &point);
 
@@ -626,6 +633,11 @@ public:
     static QColor contrastingLabelTextColor(const QColor& background);
 
     /**
+     * @brief The dashed outline a node whose plug-in is missing is drawn with.
+     **/
+    static QPen missingPluginOutline();
+
+    /**
      * @brief Recomputes the data-kind colour of this node's input and output edges; @p force
      * recomputes it even when the kind itself is unchanged, e.g. after its colour preference changed.
      **/
@@ -646,6 +658,38 @@ protected:
     virtual bool mustAddResizeHandle() const { return false; }
 
     virtual bool wantsLabelWrap() const { return true; }
+
+    NodeGraphTextItem* getNameItem() const { return _nameItem; }
+
+    /**
+     * @brief Text as the node graph draws it on a node: HTML for a text item, the font it is set
+     * in, and a font colour the user picked, which wins over a colour contrasting with the body.
+     **/
+    struct NodeLabelText {
+        QString html;
+        QFont font;
+        bool hasUserFontColor = false;
+        QColor userFontColor;
+    };
+
+    /**
+     * @brief The name, then the label knob's text, then the channels summary, as the name item
+     * shows them; an empty name or summary is left out.
+     **/
+    static NodeLabelText makeNodeLabelText(const QString& name,
+                                           const QString& label,
+                                           const QString& channelsExtraLabel,
+                                           bool framed,
+                                           bool antialias);
+
+    // The label knob's text alone, set as the name item sets it under the name.
+    NodeLabelText getUserLabelText() const;
+
+    // Gives the lines of label text that wrap the hanging indent the name item's lines get.
+    static void indentWrappedLabelLines(NodeGraphTextItem* item);
+
+    // Called once the name item holds new text, before the node is resized to it.
+    virtual void nameItemTextChanged() { }
 
     virtual void getInitialSize(int *w, int *h) const;
 
@@ -819,6 +863,9 @@ Q_SIGNALS:
 protected:
 
     virtual void createGui();
+
+    // Call before the inputs are initialized, which is when a layout places them.
+    void setConnectorLayout(std::unique_ptr<ConnectorLayout> layout);
     // The panel is created hidden and outside the properties bin; buildPanel() docks an open one.
     virtual NodeSettingsPanel* createPanel(QVBoxLayout* container, const NodeGuiPtr& thisAsShared);
 
@@ -840,6 +887,14 @@ protected:
      * @brief True when the user colour is painted as the body instead of as a border.
      **/
     virtual bool drawsUserColorAsBody() const { return false; }
+
+    /**
+     * @brief False for a subclass that draws its own selection look instead of the state
+     * indicator's selected fill; selectionLookChanged() then tells it when to show it.
+     **/
+    virtual bool showsSelectionInStateIndicator() const { return true; }
+
+    virtual void selectionLookChanged(bool /*selected*/) { }
 
     /**
      * @brief Called whenever the node's colours are refreshed, for a subclass whose label is not
@@ -983,6 +1038,7 @@ private:
     /*the graphical input arrows*/
     std::vector<Edge*> _inputEdges;
     Edge* _outputEdge;
+    std::unique_ptr<ConnectorLayout> _connectorLayout;
     NodeSettingsPanel* _settingsPanel;
 
     ///This is valid only if the node is a multi-instance and this is the main instance.

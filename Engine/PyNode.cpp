@@ -464,8 +464,9 @@ Effect::connectInput(int inputNumber,
                      const Effect* input)
 {
     if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_incompatiblePorts)) {
-        const NetworkNode::ConnectionCheckEnum check = NetworkNode::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber);
-        const std::string message = "Cannot connect " + input->getInternalNode()->getScriptName_mt_safe() + " to " + getInternalNode()->getScriptName_mt_safe() + ": " + NetworkNode::connectionCheckReason(check) + ".";
+        std::string reason;
+        (void)NetworkNode::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
+        const std::string message = "Cannot connect " + input->getInternalNode()->getScriptName_mt_safe() + " to " + getInternalNode()->getScriptName_mt_safe() + ": " + reason + ".";
         // A warning, not an error: a refused connection returns False, as for any other reason,
         // even when a warnings filter turns the warning into an exception.
         if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
@@ -631,7 +632,7 @@ Effect::getPortAttributes() const
 static bool
 editNetworkPortFromPython(const NodePtr& node,
                           const QString& attribute,
-                          bool promote)
+                          bool show)
 {
     NetworkNode* effect = networkEffectOf(node);
 
@@ -642,7 +643,7 @@ editNetworkPortFromPython(const NodePtr& node,
         return false;
     }
     UndoCommandPtr command;
-    if (!makeNetworkPortCommand(node, attribute.toStdString(), promote, &command)) {
+    if (!makeNetworkPortCommand(node, attribute.toStdString(), show, &command)) {
         return false;
     }
     runPythonUndoCommand(node, command);
@@ -651,13 +652,13 @@ editNetworkPortFromPython(const NodePtr& node,
 }
 
 bool
-Effect::promotePort(const QString& attribute)
+Effect::showPort(const QString& attribute)
 {
     return editNetworkPortFromPython(getInternalNode(), attribute, true);
 }
 
 bool
-Effect::demotePort(const QString& attribute)
+Effect::hidePort(const QString& attribute)
 {
     return editNetworkPortFromPython(getInternalNode(), attribute, false);
 }

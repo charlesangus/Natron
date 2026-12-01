@@ -43,7 +43,9 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Project.h"
+#include "Engine/UndoCommand.h"
 
 #include "Serialization/ProjectBundleTestHelpers.h"
 
@@ -124,6 +126,9 @@ registerPortDescriptorTestPluginOnce()
         const NetworkNodeLayout* layout = NetworkNode::addLayout(portDescriptorTestLayout());
         testRegisteredPluginIds().insert(layout->pluginId);
         (void)NetworkNode::registerPlugin(*layout);
+        PortConversions conversions;
+        conversions.classes = numericPortConversions();
+        registerPortConversions("test", conversions);
     });
 }
 
@@ -180,18 +185,18 @@ TEST_F(PortDescriptorTest, ANetworkNodeDescribesEachInputAndOutput)
     EXPECT_EQ(std::string("color"), color->type);
     EXPECT_EQ(PortTypeClass::Color, color->typeClass);
     EXPECT_EQ(std::string("Surface"), color->page);
-    EXPECT_TRUE(color->promoted);
+    EXPECT_TRUE(color->shown);
     EXPECT_FALSE(color->array);
     EXPECT_TRUE(color->varying);
     EXPECT_EQ(std::string("base_color"), node->getInputLabel(0));
 
-    // A port-only attribute is always an input, after the promoted ones.
+    // A port-only attribute is always an input, after the shown ones.
     const std::optional<PortDescriptor> normal = node->getInputPortDescriptor(1);
     ASSERT_TRUE(normal.has_value());
     EXPECT_EQ(std::string("normal"), normal->attribute);
     EXPECT_EQ(PortTypeClass::Normal, normal->typeClass);
     EXPECT_EQ(std::string("Surface"), normal->page);
-    EXPECT_TRUE(normal->promoted);
+    EXPECT_TRUE(normal->shown);
     EXPECT_FALSE(normal->array);
     EXPECT_FALSE(normal->varying);
 
@@ -205,10 +210,10 @@ TEST_F(PortDescriptorTest, ANetworkNodeDescribesEachInputAndOutput)
     EXPECT_EQ(std::string("Alpha"), outputs[1].name);
     EXPECT_EQ(PortTypeClass::Float, outputs[1].typeClass);
 
-    // The array attribute is described once promoted.
+    // The array attribute is described once shown.
     NetworkNode* effect = networkEffect(node);
     ASSERT_TRUE(effect);
-    ASSERT_TRUE(effect->promotePort("ramp"));
+    ASSERT_TRUE(effect->showPort("ramp"));
     ASSERT_EQ(3, node->getNInputs());
     const std::optional<PortDescriptor> ramp = node->getInputPortDescriptor(2);
     ASSERT_TRUE(ramp.has_value());
@@ -217,13 +222,13 @@ TEST_F(PortDescriptorTest, ANetworkNodeDescribesEachInputAndOutput)
     EXPECT_TRUE(ramp->array);
     EXPECT_TRUE(ramp->varying);
 
-    // Every linkable attribute is described, promoted or not; a knob-only one is not.
+    // Every linkable attribute is described, shown or not; a knob-only one is not.
     effect->setPorts({});
     const std::vector<PortDescriptor> all = effect->getPortDescriptors();
     ASSERT_EQ(3u, all.size());
-    EXPECT_FALSE(all[0].promoted);
-    EXPECT_TRUE(all[1].promoted);
-    EXPECT_FALSE(all[2].promoted);
+    EXPECT_FALSE(all[0].shown);
+    EXPECT_TRUE(all[1].shown);
+    EXPECT_FALSE(all[2].shown);
 }
 
 TEST_F(PortDescriptorTest, AClassicNodeDescribesNoPorts)
@@ -243,7 +248,7 @@ TEST_F(PortDescriptorTest, AClassicNodeDescribesNoPorts)
     EXPECT_TRUE(write->getOutputPorts().empty());
 }
 
-TEST_F(PortDescriptorTest, PromotedPortsAndOutputNamesSurviveASaveAndLoad)
+TEST_F(PortDescriptorTest, ShownPortsAndOutputNamesSurviveASaveAndLoad)
 {
     ProjectPtr project = getApp()->getProject();
     NodePtr upstream = createNetworkNode();
@@ -252,7 +257,7 @@ TEST_F(PortDescriptorTest, PromotedPortsAndOutputNamesSurviveASaveAndLoad)
     ASSERT_TRUE(upstream && downstream);
     NetworkNode* effect = networkEffect(downstream);
     ASSERT_TRUE(effect);
-    ASSERT_TRUE(effect->promotePort("ramp"));
+    ASSERT_TRUE(effect->showPort("ramp"));
     const int rampInput = downstream->getInputNumberFromLabel("ramp");
     ASSERT_EQ(2, rampInput);
     ASSERT_TRUE(downstream->connectInput(upstream, rampInput));
@@ -283,7 +288,36 @@ TEST_F(PortDescriptorTest, PromotedPortsAndOutputNamesSurviveASaveAndLoad)
     EXPECT_EQ(upstream2, downstream2->getInput(2));
     const std::optional<PortDescriptor> ramp = downstream2->getInputPortDescriptor(2);
     ASSERT_TRUE(ramp.has_value());
-    EXPECT_TRUE(ramp->promoted);
+    EXPECT_TRUE(ramp->shown);
     EXPECT_EQ(std::string("ramp"), ramp->attribute);
     EXPECT_EQ(std::string("Alpha"), loaded->getOutputForInput("ramp"));
+}
+
+// The upstream's first output, a closure, cannot feed the colour port; only the named Alpha can.
+TEST_F(PortDescriptorTest, UndoingHidePortReconnectsThroughTheSavedOutput)
+{
+    NodePtr upstream = createNetworkNode();
+    NodePtr downstream = createNetworkNode();
+
+    ASSERT_TRUE(upstream && downstream);
+    NetworkNode* effect = networkEffect(downstream);
+    ASSERT_TRUE(effect);
+    const int baseColor = downstream->getInputNumberFromLabel("base_color");
+    ASSERT_EQ(0, baseColor);
+    EXPECT_EQ(NetworkNode::eConnectionTypeMismatch, NetworkNode::checkConnection(*networkEffect(upstream), "BSDF", *effect, "base_color"));
+    ASSERT_TRUE(effect->connectPort(baseColor, upstream, "Alpha"));
+    ASSERT_EQ(upstream, downstream->getInput(baseColor));
+    const std::vector<std::string> before = effect->getPorts();
+
+    UndoCommandPtr hide;
+    ASSERT_TRUE(makeNetworkPortCommand(downstream, "base_color", false, &hide));
+    ASSERT_TRUE(bool(hide));
+    hide->redo();
+    EXPECT_EQ(-1, downstream->getInputNumberFromLabel("base_color"));
+    EXPECT_TRUE(upstream->getOutputs().empty());
+
+    hide->undo();
+    EXPECT_EQ(before, effect->getPorts());
+    EXPECT_EQ(upstream, downstream->getInput(downstream->getInputNumberFromLabel("base_color")));
+    EXPECT_EQ(std::string("Alpha"), effect->getOutputForInput("base_color"));
 }

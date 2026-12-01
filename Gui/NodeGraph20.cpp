@@ -423,7 +423,7 @@ kissConnectionIsOk(Node::CanConnectInputReturnValue ret)
 void
 NodeGraph::setKissAiming(bool aiming)
 {
-    if (_imp->_evtState != eEventStateDraggingNode) {
+    if ((_imp->_evtState != eEventStateDraggingNode) || isPortGraph()) {
         return;
     }
     if (aiming) {
@@ -971,6 +971,12 @@ NodeGraph::moveSelectedNodesBy(bool /*shiftdown*/,
     //Start auto-scolling if nearby the edges
     checkAndStartAutoScrollTimer(newPos);
 
+    // Kisses, shakes and splices join nodes through a main input and output, which the nodes of a
+    // port graph do not have.
+    if (isPortGraph()) {
+        return;
+    }
+
     // A move without Ctrl after one with it means Ctrl was let go, even if its key release went
     // to another widget.
     setKissAiming(controlDown);
@@ -1141,7 +1147,12 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
             // The cursor should clearly indicate when will happen if mouse is pressed
             NodeGui* nearbyNode = NULL;
             Edge* nearbyEdge = NULL;
-            NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+            NodeGuiPtr portNode;
+            int portInput = -1;
+            std::string portOutput;
+            // A press on a port picks up a pipe rather than the node, so the node's hand would
+            // promise the wrong gesture.
+            NearbyItemEnum nearbyItemCode = portNearbyMouse(e->pos(), &portNode, &portInput, &portOutput) ? eNearbyItemNone : hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
 
             switch (nearbyItemCode) {
             case eNearbyItemNode:

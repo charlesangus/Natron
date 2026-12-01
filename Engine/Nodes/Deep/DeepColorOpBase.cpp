@@ -455,7 +455,11 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
         return eStatusFailed;
     }
     const DeepColorOp* const colorOp = op.get();
-    const bool readsSampleColor = colorOp->readsSampleColor();
+    if (colorOp->passesThrough()) {
+        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+    }
+    const bool mapsSampleColor = colorOp->mapsSampleColor();
+    const bool readsSampleColor = mapsSampleColor || colorOp->readsSampleColor();
 
     return renderDeepFromInput(args, input, channelsToWrite, -1, [&](int x, int y, const DeepPixelView& in, const MutableDeepPixelView& out) {
         double side = 1.;
@@ -510,18 +514,24 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
                     continue;
                 }
                 double perSampleData = 0.;
+                double mapped[3] = { 0., 0., 0. };
                 if (readsSampleColor) {
                     double color[3];
                     for (int k = 0; k < 3; ++k) {
                         const double v = (layer.colorIn[k] >= 0) ? (double)in.channels[layer.colorIn[k]][s] : 0.;
                         color[k] = unpremult ? quotientOrInfinity(v, alpha) : v;
                     }
-                    perSampleData = colorOp->perSample(color);
+                    if (mapsSampleColor) {
+                        colorOp->mapSampleColor(color, mapped);
+                    } else {
+                        perSampleData = colorOp->perSample(color);
+                    }
                 }
                 for (std::size_t c = 0; c < layer.outIndex.size(); ++c) {
                     const double original = in.channels[layer.inIndex[c]][s];
                     const double value = unpremult ? quotientOrInfinity(original, alpha) : original;
-                    double result = blendByMask(colorOp->perChannel(value, layer.colorIndex[c], perSampleData), value, mask);
+                    const double processed = mapsSampleColor ? mapped[layer.colorIndex[c]] : colorOp->perChannel(value, layer.colorIndex[c], perSampleData);
+                    double result = blendByMask(processed, value, mask);
                     if (unpremult) {
                         result = productOrInfinity(result, alpha);
                     }

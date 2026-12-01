@@ -25,6 +25,7 @@
 #include "CountingTestEffect.h"
 #include "CurveHostTestEffect.h"
 #include "DataKindTestEffect.h"
+#include "DeepColorOpTestEffect.h"
 #include "DeepRenderTestEffect.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 #include "GeoRenderTestEffect.h"
@@ -122,6 +123,7 @@ registerDeepRenderTestPlugins()
     registerTestBuiltInPlugin<DeepSyntheticSource>();
     registerTestBuiltInPlugin<DeepLayersStub>();
     registerTestBuiltInPlugin<ImageRenderTestSource>();
+    registerTestBuiltInPlugin<DeepColorOpTest>();
 }
 
 void

@@ -73,6 +73,7 @@ set(Tests_SOURCES
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
     GeoBVH_Test.cpp
+    GeoBend_Test.cpp
     GeoBezier_Test.cpp
     GeoBench_Test.cpp
     GeoClean_Test.cpp
@@ -84,6 +85,7 @@ set(Tests_SOURCES
     GeoHalfEdge_Test.cpp
     GeoDict_Test.cpp
     GeoDictOps_Test.cpp
+    GeoDeformCapture_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
     GeoDivide_Test.cpp
@@ -117,6 +119,7 @@ set(Tests_SOURCES
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoTrail_Test.cpp
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp

@@ -38,13 +38,13 @@ Both the preview and the write run on one **export plan**: `writeFrameRange`'s l
 
 ## Phase 450.1: Export plan
 
-- [ ] M450.P1.T1 — Author node on every stack entry
+- [x] M450.P1.T1 — Author node on every stack entry
   - files: `Engine/Nodes/Scene/ScenePayloadImpl.h`, `Engine/Nodes/Scene/SceneOps.h`/`.cpp` (`SceneLayerEdit`, `appendLayer`), `Engine/Nodes/Scene/SceneLayerMemo.h`/`.cpp`, `Tests/Scene/USDMergePrune_Test.cpp`
   - approach: add an author identity to `SceneLayerEntry`: a weak node pointer plus the node's fully qualified script name, for display after deletion. Every node layer reaches the stack through `SceneLayerEdit` and `appendLayer`, so set it there from the memo's owning node rather than in each node. `appendEntry` copies it. It is not part of the hash.
   - verify: unit test. In Read → USDPrune → USDLight, each entry names its node, and the entries kept through a USDMerge keep their author.
   - size: M
 
-- [ ] M450.P1.T2 — Extract the export plan from `writeFrameRange`
+- [x] M450.P1.T2 — Extract the export plan from `writeFrameRange`
   - files: `Engine/Nodes/Scene/USDWrite.h`/`.cpp`, `Engine/Nodes/Scene/USDWriteExportPlan.h`/`.cpp` (new), `Tests/Scene/USDWrite_Test.cpp`
   - approach: move the layout part of `writeFrameRange` into `planExport(scene, settings) → ExportPlan`. The settings are output path, export mode, `stripLayerBreaks`, `saveCollisions` and path mode. The layout part covers stack items, context skipping, regions, the run and sidecar layout, referenced stacks and the collision and overwrite checks. `ExportPlan` lists the written files (path, source entries, external sublayers) and the errors, each error naming its nodes. It does no file I/O, no live-texture export and no projection bake. `writeFrameRange` then calls `planExport` and writes the result. Behaviour must not change: same files, same names, same errors.
   - verify: every existing `USDWrite_Test` case, plus the M448 and M449 tests, passes unchanged. A new test checks that `planExport` on M449.P2.T1's graph lists the same file set that writing produces, and writes nothing.

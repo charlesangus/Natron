@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <list>
 #include <string>
@@ -45,6 +46,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
@@ -187,7 +189,32 @@ protected:
         landNeatRender();
     }
 
+    // Reveal with Bg2 as the Source, a Constant on Bg2, and the session's texture mode.
+    void revealFromBg2(int textureMode)
+    {
+        const RotoPaintInteractPtr paint = _effect->getPaintInteract();
+
+        pickTool(paint->revealAction.lock());
+        paint->sourceTypeChoice.lock()->setValue(2);
+        NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+        ASSERT_TRUE(bool(constant));
+        connectNodes(constant, _node, 1, true);
+        _constant = constant;
+        KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_node->getKnobByName(kUSDTexturePaintParamTextureMode));
+        ASSERT_TRUE(bool(mode));
+        mode->setValue(textureMode);
+    }
+
+    RotoStrokeItemPtr lastStroke() const
+    {
+        const RotoLayerPtr session = _effect->getViewInteract()->getCurrentSession();
+        const std::list<RotoStrokeItemPtr> strokes = session ? strokesIn(session) : std::list<RotoStrokeItemPtr>();
+
+        return strokes.empty() ? RotoStrokeItemPtr() : strokes.back();
+    }
+
     NodePtr _node;
+    NodePtr _constant;
     USDTexturePaint* _effect = nullptr;
 };
 
@@ -389,4 +416,52 @@ TEST_F(USDTexturePaintInteractTest, BrushSizeAndPositionMapIntoPaintSpace)
     ASSERT_FALSE(points.front().empty());
     EXPECT_NEAR(x, points.front().front().first.x, 1e-3);
     EXPECT_NEAR(y, points.front().front().first.y, 1e-3);
+}
+
+TEST_F(USDTexturePaintInteractTest, MovingThePlacementLeavesEarlierStrokes)
+{
+    ASSERT_TRUE(_effect != nullptr);
+    revealFromBg2(USDTexturePaint::eTextureModeStatic);
+    const SceneRaster::ExplicitCamera camera = cameraAt(5.);
+
+    stroke(camera, 0.25, 0.5);
+    const RotoStrokeItemPtr first = lastStroke();
+    ASSERT_TRUE(bool(first));
+    const double firstX = first->getBrushCloneTranslateKnob()->getValue(0);
+    EXPECT_NEAR(0., firstX, 1e-6) << "identity placement";
+
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(_node->getKnobByName("bg2Translate"));
+    ASSERT_TRUE(bool(translate));
+    translate->setValues(0.25, 0., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    stroke(camera, 0.5, 0.5);
+
+    const RotoStrokeItemPtr second = lastStroke();
+    ASSERT_TRUE(bool(second));
+    EXPECT_NE(first, second) << "a stroke with another placement does not join the first one's item";
+    EXPECT_DOUBLE_EQ(firstX, first->getBrushCloneTranslateKnob()->getValue(0));
+    EXPECT_GT(second->getBrushCloneTranslateKnob()->getValue(0), 0.);
+}
+
+TEST_F(USDTexturePaintInteractTest, StaticModeRevealsTheFramePaintedAt)
+{
+    ASSERT_TRUE(_effect != nullptr);
+    revealFromBg2(USDTexturePaint::eTextureModeStatic);
+
+    stroke(cameraAt(5.), 0.25, 0.5);
+    const RotoStrokeItemPtr painted = lastStroke();
+    ASSERT_TRUE(bool(painted));
+    EXPECT_EQ(1, painted->getTimeOffsetModeKnob()->getValue()) << "absolute";
+    EXPECT_EQ((int)std::floor(time() + 0.5), painted->getTimeOffsetKnob()->getValue());
+}
+
+TEST_F(USDTexturePaintInteractTest, AnimatedModeFollowsTheCameraPerFrame)
+{
+    ASSERT_TRUE(_effect != nullptr);
+    revealFromBg2(USDTexturePaint::eTextureModeAnimated);
+
+    stroke(cameraAt(5.), 0.25, 0.5);
+    const RotoStrokeItemPtr painted = lastStroke();
+    ASSERT_TRUE(bool(painted));
+    EXPECT_EQ(0, painted->getTimeOffsetModeKnob()->getValue()) << "relative";
+    EXPECT_EQ(0, painted->getTimeOffsetKnob()->getValue());
 }

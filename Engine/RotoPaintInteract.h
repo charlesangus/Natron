@@ -341,6 +341,24 @@ public:
     virtual void removeCurve(const RotoDrawableItemPtr& curve) OVERRIDE FINAL;
 
     /**
+     * @brief What a Reveal or Clone stroke reads its source with, when the caller sets it instead
+     * of the toolbar: a Transform of the source (p' = center + translate + R(rotate) S(scale) (p - center),
+     * to which a Clone stroke adds its offset) and a time offset.
+     **/
+    struct SourceOverride {
+        bool placed = false;
+        double translate[2] = { 0., 0. };
+        double rotateDegrees = 0.;
+        double scale[2] = { 1., 1. };
+        double center[2] = { 0., 0. };
+        bool timed = false;
+        int timeOffsetMode = 0;
+        int timeOffset = 0;
+
+        bool operator==(const SourceOverride& other) const;
+    };
+
+    /**
      * @brief Begins a stroke as a pen-down with the selected brush tool does, for a caller other
      * than the viewer overlay. The stroke takes the tool and brush knobs' settings, starts its
      * life at frame time and goes into layer, or into the deepest selected layer (else the base
@@ -349,7 +367,7 @@ public:
      * size knob's value is multiplied by sizeScale into that space. False, with nothing begun,
      * when the selected tool is not a brush. Main thread.
      **/
-    bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale = 1.);
+    bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale = 1., const SourceOverride& source = SourceOverride());
 
     // Adds a point to the stroke beginPaintStroke() began. False when none is open.
     bool continuePaintStroke(const QPointF& pos, double pressure, double timestamp);
@@ -436,6 +454,7 @@ private:
         RotoLayerWPtr targetLayer;
         bool multiStroke = false;
         quint64 multiStrokeBreak = 0;
+        SourceOverride sourceOverride;
 
         /// Whether a multi-stroke item made with other can take a stroke with this configuration.
         bool paintsSameItemAs(const StrokeConfig& other) const;

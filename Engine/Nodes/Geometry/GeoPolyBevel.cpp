@@ -191,6 +191,8 @@ originalId(GeoOffset point)
 struct Sample {
     Vec3 position {};
     Weights pointWeights;
+    // The bevelled point whose fan made this sample.
+    GeoOffset owner = -1;
 };
 
 // A cut point at a bevelled point, at v + d * delta for the offset d.
@@ -220,7 +222,7 @@ struct Fan {
     bool closed = true;
     int faceCount = 0;
     int edgeCount = 0;
-    std::vector<std::int32_t> halfEdges;
+    std::vector<GeoHalfEdge::Id> halfEdges;
     std::vector<GeoOffset> faces;
     std::vector<GeoOffset> far;
     std::vector<double> lengths;
@@ -317,6 +319,7 @@ private:
     std::vector<char> _edgeBevelled;
     bool _edgeMode = true;
     std::vector<Sample> _samples;
+    GeoOffset _owner = -1;
     std::vector<OutputPolygon> _output;
     // Per half-edge leaving a bevelled point along a bevelled edge: its profile at that point.
     std::vector<std::vector<Ref>> _profiles;
@@ -398,7 +401,7 @@ Beveller::select(std::vector<char>* processed,
         _edgeBevelled.assign(he.edgeCount(), 0);
         const double flatCos = std::cos(_params.flatAngle * kPi / 180.);
         for (std::size_t i = 0; i < he.halfEdgeCount(); ++i) {
-            const GeoHalfEdge::HalfEdge& h = he.halfEdge(static_cast<std::int32_t>(i));
+            const GeoHalfEdge::HalfEdge& h = he.halfEdge(static_cast<GeoHalfEdge::Id>(i));
             if (h.edge < 0 || !edges.count(GeoEdge(h.source, h.target))) {
                 continue;
             }
@@ -440,7 +443,7 @@ Beveller::select(std::vector<char>* processed,
         }
         bool shared = false;
         if (_params.ignoreSharedPoints) {
-            for (const std::int32_t h : he.outgoing(static_cast<GeoOffset>(p))) {
+            for (const GeoHalfEdge::Id h : he.outgoing(static_cast<GeoOffset>(p))) {
                 const GeoHalfEdge::HalfEdge& e = he.halfEdge(h);
                 const GeoOffset previous = he.halfEdge(e.prev).source;
                 if (mask[static_cast<std::size_t>(e.target)] || mask[static_cast<std::size_t>(previous)]) {
@@ -460,7 +463,7 @@ Beveller::buildFan(GeoOffset v,
                    std::string* errorMessage) const
 {
     const GeoHalfEdge& he = *_he;
-    const std::span<const std::int32_t> out = he.outgoing(v);
+    const std::span<const GeoHalfEdge::Id> out = he.outgoing(v);
     auto fail = [this, v, errorMessage](const char* problem) {
         if (errorMessage) {
             *errorMessage = "Point " + std::to_string(_src.pointMap().indexFromOffset(v)) + " cannot be bevelled: " + problem
@@ -469,8 +472,8 @@ Beveller::buildFan(GeoOffset v,
 
         return false;
     };
-    std::int32_t start = GeoHalfEdge::kNone;
-    for (const std::int32_t h : out) {
+    GeoHalfEdge::Id start = GeoHalfEdge::kNone;
+    for (const GeoHalfEdge::Id h : out) {
         const GeoHalfEdge::HalfEdge& e = he.halfEdge(h);
         if (e.isNonManifold() || he.halfEdge(e.prev).isNonManifold()) {
             return fail("it touches an edge shared by more than two polygons or used twice in the same direction");
@@ -484,13 +487,13 @@ Beveller::buildFan(GeoOffset v,
     if (fan->closed) {
         start = out.front();
     }
-    std::int32_t h = start;
+    GeoHalfEdge::Id h = start;
     while (true) {
         fan->halfEdges.push_back(h);
         if (fan->halfEdges.size() > out.size()) {
             break;
         }
-        const std::int32_t next = he.halfEdge(he.halfEdge(h).prev).twin;
+        const GeoHalfEdge::Id next = he.halfEdge(he.halfEdge(h).prev).twin;
         if (next == GeoHalfEdge::kNone || next == start) {
             break;
         }
@@ -727,7 +730,7 @@ Beveller::clampedOffset(const std::vector<Fan>& fans) const
     const GeoHalfEdge& he = *_he;
     double d = _params.offset;
     std::vector<char> seen(he.halfEdgeCount(), 0);
-    auto endDelta = [&](std::int32_t h, bool first) -> Vec3 {
+    auto endDelta = [&](GeoHalfEdge::Id h, bool first) -> Vec3 {
         const std::pair<int, int>& at = _chainOf[static_cast<std::size_t>(h)];
         if (at.first < 0) {
             return Vec3 { 0., 0., 0. };
@@ -737,7 +740,7 @@ Beveller::clampedOffset(const std::vector<Fan>& fans) const
 
         return fan.points[static_cast<std::size_t>(first ? chain.front() : chain.back())].delta;
     };
-    auto check = [&](std::int32_t h) {
+    auto check = [&](GeoHalfEdge::Id h) {
         if (seen[static_cast<std::size_t>(h)]) {
             return;
         }
@@ -752,7 +755,7 @@ Beveller::clampedOffset(const std::vector<Fan>& fans) const
         }
     };
     for (const Fan& fan : fans) {
-        for (const std::int32_t h : fan.halfEdges) {
+        for (const GeoHalfEdge::Id h : fan.halfEdges) {
             check(h);
             check(he.halfEdge(h).prev);
         }
@@ -768,6 +771,7 @@ Beveller::addSample(const Vec3& p,
     Sample s;
     s.position = p;
     s.pointWeights = normalized(std::move(pointWeights));
+    s.owner = _owner;
     _samples.push_back(std::move(s));
 
     return static_cast<int>(_samples.size()) - 1;
@@ -1005,6 +1009,7 @@ Beveller::emit(const Fan& fan,
                double d,
                std::vector<std::vector<Ref>>* chainRefs)
 {
+    _owner = fan.v;
     const Vec3 v = position(fan.v);
     const GeoHalfEdge& he = *_he;
     // Only points some polygon uses become samples: averaged slides leave their two parts unused.
@@ -1287,6 +1292,38 @@ Beveller::write(GeoDetailBuilder& builder,
     if (!unused.empty()) {
         builder.deletePoints(unused, eGeoPointDeleteDegenerate);
     }
+
+    if (_src.edgeGroupNames().empty()) {
+        return;
+    }
+    std::vector<char> replacedPoints(_src.elementOffsetSize(eGeoAttribClassPoint), 0);
+    for (GeoOffset prim : replaced) {
+        const GeoVertexRange range = _src.primitiveVertices(prim);
+        for (GeoOffset c = 0; c < range.count; ++c) {
+            replacedPoints[static_cast<std::size_t>(_src.vertexPoint(range.start + c))] = 1;
+        }
+    }
+    auto ownerOf = [this](const Ref& r) {
+        return r.id < 0 ? static_cast<GeoOffset>(-r.id - 1) : _samples[static_cast<std::size_t>(r.id)].owner;
+    };
+    // An output edge between pieces of two different source points descends from the source edge
+    // joining them: a shortened edge, or a side of the strip that replaced a bevelled edge.
+    std::vector<std::pair<GeoEdge, GeoEdge>> lineage;
+    for (const OutputPolygon& poly : _output) {
+        const std::size_t n = poly.corners.size();
+        for (std::size_t c = 0; c < n; ++c) {
+            const Ref& r1 = poly.corners[c];
+            const Ref& r2 = poly.corners[(c + 1) % n];
+            const GeoOffset o1 = ownerOf(r1);
+            const GeoOffset o2 = ownerOf(r2);
+            const GeoOffset p1 = pointOf(r1.id);
+            const GeoOffset p2 = pointOf(r2.id);
+            if (o1 >= 0 && o2 >= 0 && o1 != o2 && p1 != p2) {
+                lineage.push_back({ GeoEdge(o1, o2), GeoEdge(p1, p2) });
+            }
+        }
+    }
+    geoRemapEdgeGroups(builder, _src, replacedPoints, lineage);
 } // Beveller::write
 
 bool
@@ -1348,7 +1385,7 @@ Beveller::run(GeoDetailBuilder& builder,
     if (_edgeMode) {
         const int n = _params.divisions;
         for (std::size_t i = 0; i < he.halfEdgeCount(); ++i) {
-            const std::int32_t h = static_cast<std::int32_t>(i);
+            const GeoHalfEdge::Id h = static_cast<GeoHalfEdge::Id>(i);
             const GeoHalfEdge::HalfEdge& e = he.halfEdge(h);
             if (e.twin == GeoHalfEdge::kNone || e.twin < h || e.edge < 0 || !_edgeBevelled[static_cast<std::size_t>(e.edge)]) {
                 continue;
@@ -1377,7 +1414,7 @@ Beveller::run(GeoDetailBuilder& builder,
         poly.source = static_cast<GeoOffset>(prim);
         for (GeoOffset c = 0; c < range.count; ++c) {
             const GeoOffset vertex = range.start + c;
-            const std::int32_t h = he.halfEdgeOfVertex(vertex);
+            const GeoHalfEdge::Id h = he.halfEdgeOfVertex(vertex);
             const std::pair<int, int> at = h == GeoHalfEdge::kNone ? std::make_pair(-1, -1) : _chainOf[static_cast<std::size_t>(h)];
             if (at.first < 0) {
                 Ref r;

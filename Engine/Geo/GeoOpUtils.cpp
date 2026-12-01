@@ -1097,6 +1097,57 @@ geoAllEdges(const GeoDetail& detail)
     return edges;
 }
 
+void
+geoRemapEdgeGroups(GeoDetailBuilder& builder,
+                   const GeoDetail& source,
+                   const std::vector<char>& replacedPoints,
+                   std::span<const std::pair<GeoEdge, GeoEdge>> lineage)
+{
+    const std::vector<std::string> names = source.edgeGroupNames();
+    if (names.empty()) {
+        return;
+    }
+    std::vector<GeoEdge> live;
+    geoForEachEdge(builder.detail(), [&live](const GeoEdge& e, GeoOffset /*prim*/) {
+        live.push_back(e);
+    });
+    std::sort(live.begin(), live.end());
+    live.erase(std::unique(live.begin(), live.end()), live.end());
+    auto isLive = [&live](const GeoEdge& e) {
+        return std::binary_search(live.begin(), live.end(), e);
+    };
+    auto replaced = [&replacedPoints](GeoOffset p) {
+        return p >= 0 && std::size_t(p) < replacedPoints.size() && replacedPoints[std::size_t(p)] != 0;
+    };
+    std::vector<GeoEdge> members;
+    for (const std::string& name : names) {
+        const GeoEdgeGroup* from = source.findEdgeGroup(name);
+        GeoEdgeGroup* to = builder.edgeGroupForWriting(name);
+        if (!from || !to) {
+            continue;
+        }
+        members.clear();
+        bool changed = false;
+        for (const GeoEdge& e : to->edges()) {
+            if (replaced(e.p0) && replaced(e.p1) && !isLive(e)) {
+                changed = true;
+            } else {
+                members.push_back(e);
+            }
+        }
+        for (const std::pair<GeoEdge, GeoEdge>& step : lineage) {
+            if (from->contains(step.first.p0, step.first.p1) && isLive(step.second)) {
+                members.push_back(step.second);
+                changed = true;
+            }
+        }
+        if (changed) {
+            to->clear();
+            to->add(std::span<const GeoEdge>(members));
+        }
+    }
+}
+
 namespace {
 
 bool

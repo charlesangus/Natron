@@ -51,12 +51,15 @@ NATRON_NAMESPACE_ENTER
  *
  * An edge is a boundary edge when exactly one half-edge uses it. It is non-manifold when more than
  * two half-edges use it, or two use it in the same direction (inconsistent winding). Non-manifold
- * half-edges are flagged, never rejected, and have no twin. Immutable once built and safe to query
- * from many threads.
+ * half-edges are flagged, never rejected, and have no twin. A point is non-manifold when the
+ * polygons around it form more than one fan (they meet only at the point, as in a bow-tie), or
+ * when it touches a non-manifold edge. Immutable once built and safe to query from many threads.
  **/
 class GeoHalfEdge {
 public:
-    static constexpr std::int32_t kNone = -1;
+    typedef std::int64_t Id;
+
+    static constexpr Id kNone = -1;
 
     enum Flags : std::uint8_t {
         eBoundary = 1,
@@ -68,10 +71,10 @@ public:
         GeoOffset target = -1;
         GeoOffset primitive = -1;
         GeoOffset vertex = -1;
-        std::int32_t next = kNone;
-        std::int32_t prev = kNone;
-        std::int32_t twin = kNone;
-        std::int32_t edge = kNone;
+        Id next = kNone;
+        Id prev = kNone;
+        Id twin = kNone;
+        Id edge = kNone;
         std::uint8_t flags = 0;
 
         bool isBoundary() const
@@ -101,7 +104,7 @@ public:
         return _edgeCount;
     }
 
-    const HalfEdge& halfEdge(std::int32_t id) const
+    const HalfEdge& halfEdge(Id id) const
     {
         return _halfEdges[std::size_t(id)];
     }
@@ -112,24 +115,37 @@ public:
     }
 
     /** @brief Ids of the half-edges leaving the point at @p pointOffset, in ascending order. */
-    std::span<const std::int32_t> outgoing(GeoOffset pointOffset) const;
+    std::span<const Id> outgoing(GeoOffset pointOffset) const;
 
     /** @brief The half-edge for the vertex at @p vertexOffset, or kNone if it is not in a polygon. */
-    std::int32_t halfEdgeOfVertex(GeoOffset vertexOffset) const;
+    Id halfEdgeOfVertex(GeoOffset vertexOffset) const;
 
-    /** @brief True if any half-edge is flagged non-manifold. */
+    /** @brief True if the point at @p pointOffset is non-manifold, see the class description. */
+    bool isNonManifoldPoint(GeoOffset pointOffset) const
+    {
+        return pointOffset >= 0 && std::size_t(pointOffset) < _nonManifoldPoint.size() && _nonManifoldPoint[std::size_t(pointOffset)] != 0;
+    }
+
+    std::size_t nonManifoldPointCount() const
+    {
+        return _nonManifoldPointCount;
+    }
+
+    /** @brief True if any half-edge is flagged non-manifold or any point is non-manifold. */
     bool hasNonManifold() const
     {
-        return _nonManifoldCount != 0;
+        return _nonManifoldCount != 0 || _nonManifoldPointCount != 0;
     }
 
 private:
     std::vector<HalfEdge> _halfEdges;
-    std::vector<std::int32_t> _outgoingStart;
-    std::vector<std::int32_t> _outgoing;
-    std::vector<std::int32_t> _vertexToHalfEdge;
+    std::vector<Id> _outgoingStart;
+    std::vector<Id> _outgoing;
+    std::vector<Id> _vertexToHalfEdge;
+    std::vector<std::uint8_t> _nonManifoldPoint;
     std::size_t _edgeCount = 0;
     std::size_t _nonManifoldCount = 0;
+    std::size_t _nonManifoldPointCount = 0;
 };
 
 NATRON_NAMESPACE_EXIT

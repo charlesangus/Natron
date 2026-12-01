@@ -43,6 +43,7 @@
 #include <QString>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoHalfEdge.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoQuadric.h"
@@ -107,91 +108,6 @@ bool
 isBlank(const std::string& pattern)
 {
     return geoSplitPattern(pattern).empty();
-}
-
-/** Ear clipping in the plane of the polygon's Newell normal; falls back to a fan when no ear is found. */
-void
-triangulatePolygon(const std::vector<Vec3>& points,
-                   std::vector<std::array<int, 3>>& out)
-{
-    out.clear();
-    const int n = static_cast<int>(points.size());
-    if (n == 3) {
-        out.push_back({ 0, 1, 2 });
-
-        return;
-    }
-    Vec3 normal { 0., 0., 0. };
-    for (int i = 0; i < n; ++i) {
-        const Vec3& c = points[static_cast<std::size_t>(i)];
-        const Vec3& x = points[static_cast<std::size_t>((i + 1) % n)];
-        normal[0] += (c[1] - x[1]) * (c[2] + x[2]);
-        normal[1] += (c[2] - x[2]) * (c[0] + x[0]);
-        normal[2] += (c[0] - x[0]) * (c[1] + x[1]);
-    }
-    int axis = 0;
-    for (int a = 1; a < 3; ++a) {
-        if (std::abs(normal[static_cast<std::size_t>(a)]) > std::abs(normal[static_cast<std::size_t>(axis)])) {
-            axis = a;
-        }
-    }
-    std::size_t u = static_cast<std::size_t>((axis + 1) % 3);
-    std::size_t v = static_cast<std::size_t>((axis + 2) % 3);
-    if (normal[static_cast<std::size_t>(axis)] < 0.) {
-        std::swap(u, v);
-    }
-    std::vector<std::array<double, 2>> q(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) {
-        q[static_cast<std::size_t>(i)] = { points[static_cast<std::size_t>(i)][u], points[static_cast<std::size_t>(i)][v] };
-    }
-    auto turn = [&q](int a, int b, int c) {
-        const std::array<double, 2>& pa = q[static_cast<std::size_t>(a)];
-        const std::array<double, 2>& pb = q[static_cast<std::size_t>(b)];
-        const std::array<double, 2>& pc = q[static_cast<std::size_t>(c)];
-
-        return (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-    };
-    std::vector<int> remaining(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) {
-        remaining[static_cast<std::size_t>(i)] = i;
-    }
-    while (remaining.size() > 3) {
-        const std::size_t m = remaining.size();
-        bool clipped = false;
-        for (std::size_t i = 0; i < m && !clipped; ++i) {
-            const int ip = remaining[(i + m - 1) % m];
-            const int ic = remaining[i];
-            const int in = remaining[(i + 1) % m];
-            if (!(turn(ip, ic, in) > 0.)) {
-                continue;
-            }
-            bool blocked = false;
-            for (int r : remaining) {
-                if (r == ip || r == ic || r == in || q[static_cast<std::size_t>(r)] == q[static_cast<std::size_t>(ip)]
-                    || q[static_cast<std::size_t>(r)] == q[static_cast<std::size_t>(ic)] || q[static_cast<std::size_t>(r)] == q[static_cast<std::size_t>(in)]) {
-                    continue;
-                }
-                if (turn(ip, ic, r) >= 0. && turn(ic, in, r) >= 0. && turn(in, ip, r) >= 0.) {
-                    blocked = true;
-                    break;
-                }
-            }
-            if (blocked) {
-                continue;
-            }
-            out.push_back({ ip, ic, in });
-            remaining.erase(remaining.begin() + static_cast<std::ptrdiff_t>(i));
-            clipped = true;
-        }
-        if (!clipped) {
-            for (std::size_t k = 1; k + 1 < remaining.size(); ++k) {
-                out.push_back({ remaining[0], remaining[k], remaining[k + 1] });
-            }
-
-            return;
-        }
-    }
-    out.push_back({ remaining[0], remaining[1], remaining[2] });
 }
 
 struct NumericColumn {
@@ -275,6 +191,7 @@ private:
     bool reached() const;
     void pairQuads();
     void write(GeoDetailBuilder& builder);
+    void remapEdgeGroups(GeoDetailBuilder& builder) const;
 
     void neighbours(int p,
                     std::vector<int>& out) const;
@@ -366,6 +283,7 @@ private:
     std::vector<Vec3> _pos;
     std::vector<Vec3> _outPos;
     std::vector<char> _alive;
+    std::vector<int> _mergedInto;
     std::vector<char> _locked;
     std::vector<char> _soft;
     std::vector<char> _boundary;
@@ -385,6 +303,7 @@ private:
     std::vector<NumericColumn> _pointColumns;
     std::vector<NumericColumn> _vertexColumns;
     std::vector<int> _seamColumns;
+    std::vector<const GeoAttribute*> _seamOther;
     int _pointStride = 0;
     int _vertexStride = 0;
     std::vector<double> _pointData;
@@ -452,7 +371,8 @@ Reducer::collect(std::string* errorMessage)
     std::vector<Vec3> polygon;
     std::vector<int> locals;
     std::vector<GeoOffset> vertices;
-    std::vector<std::array<int, 3>> ears;
+    std::vector<std::uint32_t> scratch;
+    std::vector<std::array<std::uint32_t, 3>> ears;
     for (GeoOffset prim : _faces) {
         const GeoVertexRange range = _src.primitiveVertices(prim);
         polygon.clear();
@@ -476,8 +396,8 @@ Reducer::collect(std::string* errorMessage)
             locals.push_back(local);
             vertices.push_back(vertex);
         }
-        triangulatePolygon(polygon, ears);
-        for (const std::array<int, 3>& ear : ears) {
+        geoTriangulatePolygon(polygon, scratch, ears);
+        for (const std::array<std::uint32_t, 3>& ear : ears) {
             Tri t;
             for (std::size_t c = 0; c < 3; ++c) {
                 t.p[c] = locals[static_cast<std::size_t>(ear[c])];
@@ -516,6 +436,7 @@ Reducer::collect(std::string* errorMessage)
         }
     }
     _alive.assign(n, 1);
+    _mergedInto.assign(n, -1);
     _locked.assign(n, 0);
     _soft.assign(n, 0);
     _boundary.assign(n, 0);
@@ -730,6 +651,9 @@ Reducer::buildAttributes(std::vector<std::string>* notes)
     for (std::size_t i = 0; i < _src.attributeCount(eGeoAttribClassVertex); ++i) {
         const GeoAttribute& a = _src.attribute(eGeoAttribClassVertex, i);
         if (!geoIsNumeric(a)) {
+            if (geoNameMatchesPattern(_params.seamAttributes, a.name())) {
+                _seamOther.push_back(&a);
+            }
             continue;
         }
         const NumericColumn column { &a, _vertexStride, a.tupleSize(), a.typeInfo() == eGeoTypeInfoNormal || a.typeInfo() == eGeoTypeInfoQuaternion };
@@ -842,6 +766,11 @@ Reducer::buildWedges()
     auto sameSeamValues = [&](std::size_t x, std::size_t y) {
         for (int c : _seamColumns) {
             if (corners[x * stride + static_cast<std::size_t>(c)] != corners[y * stride + static_cast<std::size_t>(c)]) {
+                return false;
+            }
+        }
+        for (const GeoAttribute* attribute : _seamOther) {
+            if (!geoElementsEqual(*attribute, static_cast<std::size_t>(_cornerVertex[x]), static_cast<std::size_t>(_cornerVertex[y]), 0.)) {
                 return false;
             }
         }
@@ -1488,6 +1417,7 @@ Reducer::apply(const Collapse& c)
     }
     _pointTris[ir].clear();
     _alive[ir] = 0;
+    _mergedInto[ir] = keep;
     --_livePoints;
 
     for (int k = 0; k < _pointStride; ++k) {
@@ -1565,7 +1495,8 @@ Reducer::reduce()
 {
     const double tolerance = std::max(0., _params.tolerance);
     const double continueBelow = tolerance * tolerance * _totalArea;
-    for (;;) {
+    // Every round that continues has removed at least one point.
+    for (std::size_t round = 0; round <= _pointTris.size(); ++round) {
         if (reached() && !_params.continueReducing) {
             return;
         }
@@ -1782,6 +1713,40 @@ Reducer::pairQuads()
 } // Reducer::pairQuads
 
 void
+Reducer::remapEdgeGroups(GeoDetailBuilder& builder) const
+{
+    if (_src.edgeGroupNames().empty()) {
+        return;
+    }
+    // Each collapse merges a point into a live one, so a chain is at most one link per point.
+    auto survivor = [this](int p) {
+        for (std::size_t step = 0; step < _mergedInto.size() && _mergedInto[static_cast<std::size_t>(p)] >= 0; ++step) {
+            p = _mergedInto[static_cast<std::size_t>(p)];
+        }
+
+        return p;
+    };
+    std::vector<char> replaced(_src.elementOffsetSize(eGeoAttribClassPoint), 0);
+    for (GeoOffset point : _pointOffset) {
+        replaced[static_cast<std::size_t>(point)] = 1;
+    }
+    std::vector<std::pair<GeoEdge, GeoEdge>> lineage;
+    for (GeoOffset prim : _faces) {
+        const GeoVertexRange range = _src.primitiveVertices(prim);
+        for (GeoOffset i = 0; i < range.count; ++i) {
+            const GeoOffset a = _src.vertexPoint(range.start + i);
+            const GeoOffset b = _src.vertexPoint(range.start + (i + 1) % range.count);
+            const int la = survivor(_localOf[static_cast<std::size_t>(a)]);
+            const int lb = survivor(_localOf[static_cast<std::size_t>(b)]);
+            if (la != lb) {
+                lineage.push_back({ GeoEdge(a, b), GeoEdge(_pointOffset[static_cast<std::size_t>(la)], _pointOffset[static_cast<std::size_t>(lb)]) });
+            }
+        }
+    }
+    geoRemapEdgeGroups(builder, _src, replaced, lineage);
+} // Reducer::remapEdgeGroups
+
+void
 Reducer::write(GeoDetailBuilder& builder)
 {
     for (std::size_t p = 0; p < _pos.size(); ++p) {
@@ -1808,6 +1773,7 @@ Reducer::write(GeoDetailBuilder& builder)
     }
     const GeoOffset firstPrimitive = counts.empty() ? GeoOffset(-1) : builder.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
     builder.deletePrimitives(_faces, true);
+    remapEdgeGroups(builder);
 
     std::array<double, GeoAttribute::kMaxTupleSize> value {};
     auto writeValues = [&value](GeoAttribute& attribute, std::size_t offset, const double* row, const NumericColumn& column) {

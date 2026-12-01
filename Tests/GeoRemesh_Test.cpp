@@ -38,6 +38,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoPolyReduce.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
@@ -151,6 +152,42 @@ solve3(const std::array<Vec3, 3>& m,
     }
 
     return x;
+}
+// An n x n grid of unit quads in XZ from the origin; when label is set, a string vertex attribute
+// "side" reads "a" on the quads left of x = n / 2 and "b" on the others.
+GeoDetail
+quadGrid(int n,
+         bool label)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(static_cast<GeoIndex>((n + 1) * (n + 1)));
+    auto at = [first, n](int i, int j) {
+        return first + static_cast<GeoOffset>(j * (n + 1) + i);
+    };
+    for (int j = 0; j <= n; ++j) {
+        for (int i = 0; i <= n; ++i) {
+            builder.setPointPosition(at(i, j), static_cast<double>(i), 0., static_cast<double>(j));
+        }
+    }
+    std::vector<GeoOffset> prims;
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            const std::array<GeoOffset, 4> quad { at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j) };
+            prims.push_back(builder.appendPrimitive(eGeoPrimitivePolygon, quad));
+        }
+    }
+    if (label) {
+        GeoAttribute& side = builder.addAttribute(eGeoAttribClassVertex, GeoAttributeDesc { "side", eGeoStorageString, 1, eGeoTypeInfoNone, false });
+        for (std::size_t k = 0; k < prims.size(); ++k) {
+            const bool left = static_cast<int>(k) % n < n / 2;
+            const GeoVertexRange range = builder.detail().primitiveVertices(prims[k]);
+            for (GeoOffset c = 0; c < range.count; ++c) {
+                side.setString(static_cast<std::size_t>(range.start + c), left ? "a" : "b");
+            }
+        }
+    }
+
+    return builder.finish();
 }
 } // namespace
 
@@ -337,6 +374,78 @@ TEST(GeoRemesh, NonManifoldInputFails)
     std::string info;
     EXPECT_FALSE(geoRemesh(target, nullptr, GeoRemeshParams(), &error, &info));
     EXPECT_NE(error.find("GeoClean"), std::string::npos) << error;
+}
+
+TEST(GeoRemesh, VertexAttributeSeamStaysAnEdge)
+{
+    const GeoDetail input = quadGrid(4, true);
+    GeoRemeshParams params;
+    params.targetSize = 0.45;
+    const GeoDetail out = remesh(input, params);
+    ASSERT_GT(out.primitiveCount(), input.primitiveCount());
+    out.primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
+        double lo = 1e9;
+        double hi = -1e9;
+        for (GeoOffset point : corners(out, prim)) {
+            const double x = out.pointPosition(point)[0];
+            lo = std::min(lo, x);
+            hi = std::max(hi, x);
+        }
+        EXPECT_TRUE(hi <= 2. + 1e-4 || lo >= 2. - 1e-4) << "triangle " << prim << " spans x = 2: " << lo << " to " << hi;
+    });
+}
+
+TEST(GeoRemesh, AnEdgeWithTwoUsesOutsideTheGroupFails)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(5);
+    builder.setPointPosition(first + 0, 0., 0., 0.);
+    builder.setPointPosition(first + 1, 1., 0., 0.);
+    builder.setPointPosition(first + 2, 0.5, 1., 0.);
+    builder.setPointPosition(first + 3, 0.5, -1., 0.);
+    builder.setPointPosition(first + 4, 0.5, 0., 1.);
+    const std::array<GeoOffset, 3> t0 { first + 0, first + 1, first + 2 };
+    const std::array<GeoOffset, 3> t1 { first + 1, first + 0, first + 3 };
+    const std::array<GeoOffset, 3> t2 { first + 1, first + 0, first + 4 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, t0);
+    builder.appendPrimitive(eGeoPrimitivePolygon, t1);
+    builder.appendPrimitive(eGeoPrimitivePolygon, t2);
+    GeoDetailBuilder target(builder.finish());
+
+    GeoRemeshParams params;
+    params.group = "0";
+    std::string error;
+    std::string info;
+    EXPECT_FALSE(geoRemesh(target, nullptr, params, &error, &info));
+    EXPECT_NE(error.find("GeoClean"), std::string::npos) << error;
+}
+
+TEST(GeoRemesh, GroupedInteriorEdgesFollowTheNewEdges)
+{
+    GeoDetailBuilder builder(quadGrid(4, false));
+    GeoEdgeGroup& line = builder.addEdgeGroup("line");
+    for (int j = 0; j < 4; ++j) {
+        line.add(static_cast<GeoOffset>(j * 5 + 2), static_cast<GeoOffset>((j + 1) * 5 + 2));
+    }
+    const GeoDetail input = builder.finish();
+    GeoRemeshParams params;
+    params.targetSize = 0.45;
+    const GeoDetail out = remesh(input, params);
+
+    const GeoEdgeGroup* group = out.findEdgeGroup("line");
+    ASSERT_TRUE(group != nullptr);
+    const std::set<GeoEdge> live = geoAllEdges(out);
+    double total = 0.;
+    for (const GeoEdge& e : group->edges()) {
+        EXPECT_TRUE(live.count(e) != 0) << "member " << e.p0 << "-" << e.p1 << " is not an edge of the output";
+        const Vec3 a = out.pointPosition(e.p0);
+        const Vec3 b = out.pointPosition(e.p1);
+        EXPECT_NEAR(a[0], 2., 1e-4);
+        EXPECT_NEAR(b[0], 2., 1e-4);
+        total += length(a, b);
+    }
+    EXPECT_GT(group->edges().size(), 4u);
+    EXPECT_NEAR(total, 4., 1e-3);
 }
 
 TEST(GeoRemeshTiming, DISABLED_MillionFaceRemeshAndReduce)

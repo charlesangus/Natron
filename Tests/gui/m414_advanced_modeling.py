@@ -153,7 +153,9 @@ try:
         primitives = yield from count(node, "Primitives")
         vertices = yield from count(node, "Vertices")
         message = node.getPersistentMessage() or ""
-        check(not message, "%s cooks without error (%r)" % (node.getScriptName(), message))
+        # Python sees only the message text, not its severity, so the one informational message a
+        # successful cook leaves (GeoRemesh's summary) is recognised by its wording.
+        check(not message or message.startswith("Remeshed "), "%s cooks without error (%r)" % (node.getScriptName(), message))
         report("NOTE %s: %d primitives, %d vertices" % (node.getScriptName(), primitives, vertices))
         shot(picture)
         return primitives, vertices

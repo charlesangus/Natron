@@ -30,11 +30,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoPolyBevel.h"
 
@@ -456,4 +458,43 @@ TEST(GeoPolyBevel, ZeroOffsetLeavesTheInputAlone)
     const GeoDetail out = bevelled(cube(), params, &info);
     EXPECT_EQ(livePrimitives(out).size(), 6u);
     EXPECT_EQ(livePoints(out).size(), 8u);
+}
+
+TEST(GeoPolyBevel, EdgeGroupsFollowTheBevel)
+{
+    GeoDetailBuilder builder(cube());
+    GeoEdgeGroup& rim = builder.addEdgeGroup("rim");
+    rim.add(0, 1);
+    rim.add(1, 3);
+    rim.add(6, 7);
+    const GeoDetail input = builder.finish();
+
+    GeoPolyBevelParams params;
+    params.group = "p0-1";
+    params.groupType = eGeoPolyBevelGroupTypeEdges;
+    params.offset = 0.1;
+    params.divisions = 1;
+    std::string info;
+    const GeoDetail out = bevelled(input, params, &info);
+
+    const GeoEdgeGroup* group = out.findEdgeGroup("rim");
+    ASSERT_TRUE(group != nullptr);
+    const std::set<GeoEdge> live = geoAllEdges(out);
+    bool shortened = false;
+    int alongBevel = 0;
+    for (const GeoEdge& e : group->edges()) {
+        EXPECT_TRUE(live.count(e) != 0) << "member " << e.p0 << "-" << e.p1 << " is not an edge of the output";
+        EXPECT_TRUE(e.p0 > 1) << "member " << e.p0 << "-" << e.p1 << " uses a bevelled point";
+        if (e.p0 == 3 || e.p1 == 3) {
+            shortened = true;
+        } else if (e.p0 >= 8) {
+            const Vec3 a = out.pointPosition(e.p0);
+            const Vec3 b = out.pointPosition(e.p1);
+            EXPECT_NEAR(std::abs(a[0] - b[0]), 1., kTolerance);
+            ++alongBevel;
+        }
+    }
+    EXPECT_TRUE(group->contains(6, 7));
+    EXPECT_TRUE(shortened);
+    EXPECT_EQ(alongBevel, 2);
 }

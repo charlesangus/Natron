@@ -30,7 +30,9 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -80,12 +82,99 @@ copyArray(GeoAttribute& destination,
     source.getArray<T>(sourceOffset, values);
     destination.setArray<T>(destinationOffset, std::span<const T>(values.data(), values.size()));
 }
+
+template <typename T>
+bool
+arraysEqual(const GeoAttribute& attribute,
+            std::size_t a,
+            std::size_t b,
+            double tolerance)
+{
+    std::vector<T> x;
+    std::vector<T> y;
+    attribute.getArray<T>(a, x);
+    attribute.getArray<T>(b, y);
+    if (x.size() != y.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (!(std::abs(double(x[i]) - double(y[i])) <= tolerance)) {
+            return false;
+        }
+    }
+
+    return true;
+}
 } // anonymous namespace
 
 bool
 geoIsNumeric(const GeoAttribute& attribute)
 {
     return !attribute.isArray() && (attribute.storage() != eGeoStorageString) && (attribute.tupleSize() <= kMaxTuple);
+}
+
+bool
+geoElementsEqual(const GeoAttribute& attribute,
+                 std::size_t a,
+                 std::size_t b,
+                 double tolerance)
+{
+    if (a == b) {
+        return true;
+    }
+    if (attribute.isArray()) {
+        switch (attribute.storage()) {
+        case eGeoStorageInt32:
+            return arraysEqual<std::int32_t>(attribute, a, b, tolerance);
+        case eGeoStorageInt64:
+            return arraysEqual<std::int64_t>(attribute, a, b, tolerance);
+        case eGeoStorageFloat32:
+            return arraysEqual<float>(attribute, a, b, tolerance);
+        case eGeoStorageFloat64:
+            return arraysEqual<double>(attribute, a, b, tolerance);
+        case eGeoStorageString: {
+            std::vector<std::string> x;
+            std::vector<std::string> y;
+            attribute.getStringArray(a, x);
+            attribute.getStringArray(b, y);
+
+            return x == y;
+        }
+        }
+
+        return false;
+    }
+    if (attribute.storage() == eGeoStorageString) {
+        for (int c = 0; c < attribute.tupleSize(); ++c) {
+            if (attribute.getString(a, c) != attribute.getString(b, c)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+    auto component = [&attribute](std::size_t offset, int c) {
+        switch (attribute.storage()) {
+        case eGeoStorageInt32:
+            return double(attribute.get<std::int32_t>(offset, c));
+        case eGeoStorageInt64:
+            return double(attribute.get<std::int64_t>(offset, c));
+        case eGeoStorageFloat32:
+            return double(attribute.get<float>(offset, c));
+        case eGeoStorageFloat64:
+        case eGeoStorageString:
+            break;
+        }
+
+        return attribute.get<double>(offset, c);
+    };
+    for (int c = 0; c < attribute.tupleSize(); ++c) {
+        if (!(std::abs(component(a, c) - component(b, c)) <= tolerance)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 void

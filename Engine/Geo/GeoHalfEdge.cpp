@@ -26,8 +26,6 @@
 #include "GeoHalfEdge.h"
 
 #include <algorithm>
-#include <limits>
-#include <stdexcept>
 
 #include "Engine/Geo/GeoPage.h"
 
@@ -43,36 +41,33 @@ GeoHalfEdge::GeoHalfEdge(const GeoDetail& detail)
         if (range.count < 3) {
             return;
         }
-        const std::int32_t first = std::int32_t(_halfEdges.size());
+        const Id first = Id(_halfEdges.size());
         for (GeoOffset k = 0; k < range.count; ++k) {
             HalfEdge h;
             h.vertex = range.start + k;
             h.primitive = offset;
             h.source = detail.vertexPoint(h.vertex);
             h.target = detail.vertexPoint(range.start + (k + 1) % range.count);
-            h.next = first + std::int32_t((k + 1) % range.count);
-            h.prev = first + std::int32_t((k + range.count - 1) % range.count);
+            h.next = first + Id((k + 1) % range.count);
+            h.prev = first + Id((k + range.count - 1) % range.count);
             _halfEdges.push_back(h);
         }
     });
-    if (_halfEdges.size() > std::size_t(std::numeric_limits<std::int32_t>::max())) {
-        throw std::runtime_error("GeoHalfEdge: too many half-edges");
-    }
 
     const std::size_t count = _halfEdges.size();
-    std::vector<std::int32_t> order(count);
+    std::vector<Id> order(count);
     for (std::size_t i = 0; i < count; ++i) {
-        order[i] = std::int32_t(i);
+        order[i] = Id(i);
     }
-    auto lowKey = [&](std::int32_t id) {
+    auto lowKey = [&](Id id) {
         const HalfEdge& h = _halfEdges[std::size_t(id)];
         return std::min(h.source, h.target);
     };
-    auto highKey = [&](std::int32_t id) {
+    auto highKey = [&](Id id) {
         const HalfEdge& h = _halfEdges[std::size_t(id)];
         return std::max(h.source, h.target);
     };
-    std::sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
+    std::sort(order.begin(), order.end(), [&](Id a, Id b) {
         const GeoOffset la = lowKey(a);
         const GeoOffset lb = lowKey(b);
         if (la != lb) {
@@ -92,7 +87,7 @@ GeoHalfEdge::GeoHalfEdge(const GeoDetail& detail)
         while (end < count && lowKey(order[end]) == lowKey(order[begin]) && highKey(order[end]) == highKey(order[begin])) {
             ++end;
         }
-        const std::int32_t edge = std::int32_t(_edgeCount++);
+        const Id edge = Id(_edgeCount++);
         for (std::size_t i = begin; i < end; ++i) {
             _halfEdges[std::size_t(order[i])].edge = edge;
         }
@@ -124,14 +119,58 @@ GeoHalfEdge::GeoHalfEdge(const GeoDetail& detail)
         _outgoingStart[i + 1] += _outgoingStart[i];
     }
     _outgoing.resize(count);
-    std::vector<std::int32_t> cursor(_outgoingStart.begin(), _outgoingStart.end() - 1);
+    std::vector<Id> cursor(_outgoingStart.begin(), _outgoingStart.end() - 1);
     for (std::size_t i = 0; i < count; ++i) {
-        _outgoing[std::size_t(cursor[std::size_t(_halfEdges[i].source)]++)] = std::int32_t(i);
+        _outgoing[std::size_t(cursor[std::size_t(_halfEdges[i].source)]++)] = Id(i);
     }
 
     _vertexToHalfEdge.assign(std::size_t(detail.vertexMap().offsetSize()), kNone);
     for (std::size_t i = 0; i < count; ++i) {
-        _vertexToHalfEdge[std::size_t(_halfEdges[i].vertex)] = std::int32_t(i);
+        _vertexToHalfEdge[std::size_t(_halfEdges[i].vertex)] = Id(i);
+    }
+
+    // The half-edges leaving a point are joined into fans through twin(prev(h)), which leaves the
+    // same point; more than one fan means the polygons around the point meet only at the point.
+    // Every parent is at or below its own slot, so each root search only moves down.
+    _nonManifoldPoint.assign(pointSlots, 0);
+    std::vector<std::size_t> parent(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        parent[i] = i;
+    }
+    auto root = [&parent](std::size_t x) {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    std::vector<std::size_t> slotOf(count, 0);
+    for (std::size_t i = 0; i < count; ++i) {
+        slotOf[std::size_t(_outgoing[i])] = i;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const Id t = _halfEdges[std::size_t(_halfEdges[i].prev)].twin;
+        if (t == kNone) {
+            continue;
+        }
+        const std::size_t a = root(slotOf[i]);
+        const std::size_t b = root(slotOf[std::size_t(t)]);
+        if (a != b) {
+            parent[std::max(a, b)] = std::min(a, b);
+        }
+    }
+    for (std::size_t p = 0; p < pointSlots; ++p) {
+        const std::size_t from = std::size_t(_outgoingStart[p]);
+        const std::size_t to = std::size_t(_outgoingStart[p + 1]);
+        bool nonManifold = false;
+        for (std::size_t i = from; i < to && !nonManifold; ++i) {
+            const HalfEdge& h = _halfEdges[std::size_t(_outgoing[i])];
+            nonManifold = h.isNonManifold() || _halfEdges[std::size_t(h.prev)].isNonManifold() || root(i) != root(from);
+        }
+        if (nonManifold) {
+            _nonManifoldPoint[p] = 1;
+            ++_nonManifoldPointCount;
+        }
     }
 }
 
@@ -141,7 +180,7 @@ GeoHalfEdge::forDetail(const GeoDetail& detail)
     return detail.halfEdges();
 }
 
-std::span<const std::int32_t>
+std::span<const GeoHalfEdge::Id>
 GeoHalfEdge::outgoing(GeoOffset pointOffset) const
 {
     if (pointOffset < 0 || std::size_t(pointOffset) + 1 >= _outgoingStart.size()) {
@@ -149,10 +188,10 @@ GeoHalfEdge::outgoing(GeoOffset pointOffset) const
     }
     const std::size_t from = std::size_t(_outgoingStart[std::size_t(pointOffset)]);
     const std::size_t to = std::size_t(_outgoingStart[std::size_t(pointOffset) + 1]);
-    return std::span<const std::int32_t>(_outgoing).subspan(from, to - from);
+    return std::span<const Id>(_outgoing).subspan(from, to - from);
 }
 
-std::int32_t
+GeoHalfEdge::Id
 GeoHalfEdge::halfEdgeOfVertex(GeoOffset vertexOffset) const
 {
     if (vertexOffset < 0 || std::size_t(vertexOffset) >= _vertexToHalfEdge.size()) {

@@ -116,13 +116,13 @@ TEST(GeoHalfEdgeTest, ACubeIsClosedAndFullyTwinned)
     EXPECT_EQ(0u, countIf(view, isNonManifold));
     EXPECT_FALSE(view.hasNonManifold());
     for (std::size_t i = 0; i < view.halfEdgeCount(); ++i) {
-        const GeoHalfEdge::HalfEdge& h = view.halfEdge(std::int32_t(i));
+        const GeoHalfEdge::HalfEdge& h = view.halfEdge(GeoHalfEdge::Id(i));
         const GeoHalfEdge::HalfEdge& twin = view.halfEdge(h.twin);
-        EXPECT_EQ(std::int32_t(i), twin.twin);
+        EXPECT_EQ(GeoHalfEdge::Id(i), twin.twin);
         EXPECT_EQ(h.source, twin.target);
         EXPECT_EQ(h.target, twin.source);
         EXPECT_EQ(h.edge, twin.edge);
-        EXPECT_EQ(std::int32_t(i), view.halfEdge(h.next).prev);
+        EXPECT_EQ(GeoHalfEdge::Id(i), view.halfEdge(h.next).prev);
         EXPECT_EQ(h.target, view.halfEdge(h.next).source);
     }
     for (GeoOffset p = 0; p < 8; ++p) {
@@ -156,12 +156,12 @@ TEST(GeoHalfEdgeTest, ThreeTrianglesOnOneEdgeAreNonManifold)
     for (const GeoHalfEdge::HalfEdge& h : view.halfEdges()) {
         if (h.isNonManifold()) {
             EXPECT_FALSE(h.isBoundary());
-            EXPECT_EQ(std::int32_t(GeoHalfEdge::kNone), h.twin);
+            EXPECT_EQ(GeoHalfEdge::kNone, h.twin);
         }
     }
 }
 
-TEST(GeoHalfEdgeTest, ABowtieHasNoNonManifoldEdge)
+TEST(GeoHalfEdgeTest, ABowtieHasANonManifoldPointButNoNonManifoldEdge)
 {
     const GeoDetail detail = build(5, { { 0, 1, 2 }, { 0, 3, 4 } });
     const GeoHalfEdge view(detail);
@@ -170,6 +170,33 @@ TEST(GeoHalfEdgeTest, ABowtieHasNoNonManifoldEdge)
     EXPECT_EQ(0u, countIf(view, isNonManifold));
     EXPECT_EQ(6u, countIf(view, isBoundary));
     EXPECT_EQ(2u, view.outgoing(0).size());
+    EXPECT_TRUE(view.hasNonManifold());
+    EXPECT_EQ(1u, view.nonManifoldPointCount());
+    EXPECT_TRUE(view.isNonManifoldPoint(0));
+    for (GeoOffset p = 1; p < 5; ++p) {
+        EXPECT_FALSE(view.isNonManifoldPoint(p)) << p;
+    }
+}
+
+TEST(GeoHalfEdgeTest, TwoClosedFansMeetingAtAnApexAreNonManifold)
+{
+    // Two square pyramids, apex to apex at point 0: every edge is twinned, yet the apex joins two
+    // separate closed fans.
+    const GeoDetail detail = build(9, { { 0, 1, 2 }, { 0, 2, 3 }, { 0, 3, 4 }, { 0, 4, 1 }, { 1, 4, 3, 2 }, { 0, 6, 5 }, { 0, 7, 6 }, { 0, 8, 7 }, { 0, 5, 8 }, { 5, 6, 7, 8 } });
+    const GeoHalfEdge view(detail);
+    EXPECT_EQ(0u, countIf(view, isNonManifold));
+    EXPECT_EQ(view.halfEdgeCount(), countIf(view, isTwinned));
+    EXPECT_TRUE(view.hasNonManifold());
+    EXPECT_TRUE(view.isNonManifoldPoint(0));
+    EXPECT_EQ(1u, view.nonManifoldPointCount());
+}
+
+TEST(GeoHalfEdgeTest, ManifoldMeshesHaveNoNonManifoldPoints)
+{
+    const GeoDetail detail = grid(3);
+    const GeoHalfEdge view(detail);
+    EXPECT_EQ(0u, view.nonManifoldPointCount());
+    EXPECT_FALSE(view.hasNonManifold());
 }
 
 TEST(GeoHalfEdgeTest, InconsistentWindingIsNonManifold)

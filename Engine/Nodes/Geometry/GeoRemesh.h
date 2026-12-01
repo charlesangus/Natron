@@ -74,9 +74,8 @@
 NATRON_NAMESPACE_ENTER
 
 enum GeoRemeshUVSeamsEnum {
-    eGeoRemeshUVSeamsIgnore = 0,
+    eGeoRemeshUVSeamsResample = 0,
     eGeoRemeshUVSeamsHarden,
-    eGeoRemeshUVSeamsResample,
 };
 
 enum GeoRemeshEdgeLengthsEnum {
@@ -100,7 +99,7 @@ struct GeoRemeshParams {
     // hard-edge line past which a point stays where it is.
     double hardAngle = 60.;
     bool preserveBoundary = true;
-    GeoRemeshUVSeamsEnum uvSeams = eGeoRemeshUVSeamsIgnore;
+    GeoRemeshUVSeamsEnum uvSeams = eGeoRemeshUVSeamsResample;
     std::string uvAttribute = "uv";
     int iterations = 3;
     // Strength of the tangential relaxation, 0 to 1.

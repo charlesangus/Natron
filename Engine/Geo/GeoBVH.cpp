@@ -235,13 +235,26 @@ boxArea(const Vec3& lo, const Vec3& hi)
     return x * y + y * z + z * x;
 }
 
-/**
- * Splits a polygon into n - 2 triangles of corner numbers by ear clipping in the plane of its
- * Newell normal. A corner the clipping cannot classify (a degenerate or self-intersecting
- * outline) is clipped anyway so every polygon yields n - 2 triangles.
- **/
+bool
+barycentric2(const std::array<double, 2>& a, const std::array<double, 2>& b, const std::array<double, 2>& c,
+             const std::array<double, 2>& q, std::array<double, 3>& w)
+{
+    const double det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    if (det == 0.) {
+        return false;
+    }
+    w[1] = ((q[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (q[1] - a[1])) / det;
+    w[2] = ((b[0] - a[0]) * (q[1] - a[1]) - (q[0] - a[0]) * (b[1] - a[1])) / det;
+    w[0] = 1. - w[1] - w[2];
+    return true;
+}
+
+} // namespace
+
 void
-earClip(const std::vector<Vec3>& points, std::vector<std::uint32_t>& remaining, std::vector<std::array<std::uint32_t, 3>>& out)
+geoTriangulatePolygon(const std::vector<std::array<double, 3>>& points,
+                      std::vector<std::uint32_t>& remaining,
+                      std::vector<std::array<std::uint32_t, 3>>& out)
 {
     const std::size_t n = points.size();
     out.clear();
@@ -315,22 +328,6 @@ earClip(const std::vector<Vec3>& points, std::vector<std::uint32_t>& remaining, 
     }
     out.push_back({ remaining[0], remaining[1], remaining[2] });
 }
-
-bool
-barycentric2(const std::array<double, 2>& a, const std::array<double, 2>& b, const std::array<double, 2>& c,
-             const std::array<double, 2>& q, std::array<double, 3>& w)
-{
-    const double det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-    if (det == 0.) {
-        return false;
-    }
-    w[1] = ((q[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (q[1] - a[1])) / det;
-    w[2] = ((b[0] - a[0]) * (q[1] - a[1]) - (q[0] - a[0]) * (b[1] - a[1])) / det;
-    w[0] = 1. - w[1] - w[2];
-    return true;
-}
-
-} // namespace
 
 struct GeoBVH::Build {
     struct Pending {
@@ -633,7 +630,7 @@ GeoBVH::GeoBVH(const GeoDetail& detail)
             for (std::uint32_t v = 0; v < prim.vertexCount; ++v) {
                 points[v] = detail.pointPosition(detail.vertexPoint(prim.vertexStart + GeoOffset(v)));
             }
-            earClip(points, remaining, ears);
+            geoTriangulatePolygon(points, remaining, ears);
             for (std::uint32_t k = 0; k < prim.triangleCount; ++k) {
                 const std::size_t t = std::size_t(prim.firstTriangle) + k;
                 Triangle& tri = _triangles[t];

@@ -44,6 +44,16 @@ NATRON_NAMESPACE_ENTER
 class GeoElementGroup;
 
 /**
+ * @brief Splits a polygon into n - 2 triangles of corner numbers by ear clipping in the plane of
+ * its Newell normal. A corner the clipping cannot classify (a degenerate or self-intersecting
+ * outline) is clipped anyway so every polygon yields n - 2 triangles. GeoBVH triangulates with it,
+ * so operators that sample through a GeoBVH see the same triangles. @p remaining is scratch.
+ **/
+void geoTriangulatePolygon(const std::vector<std::array<double, 3>>& points,
+                           std::vector<std::uint32_t>& remaining,
+                           std::vector<std::array<std::uint32_t, 3>>& out);
+
+/**
  * @brief A bounding volume hierarchy over the triangles of a detail's live polygons, answering by
  * dense primitive number. Each polygon of n >= 3 vertices is split into n - 2 triangles (ear
  * clipping in the polygon's plane, so concave polygons stay inside their outline).

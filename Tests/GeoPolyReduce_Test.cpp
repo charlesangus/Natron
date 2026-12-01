@@ -30,12 +30,14 @@
 #include <cmath>
 #include <cstddef>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoPolyReduce.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
@@ -524,4 +526,95 @@ TEST(GeoPolyReduce, FrontFacingWeightKeepsTheVisibleSide)
     params.frontFacingWeight = 100.;
     const int with = facingPoints(reduceWith(input, nullptr, &view, params));
     EXPECT_GT(2 * with, 3 * without) << "with weight " << with << ", without " << without;
+}
+
+namespace {
+// An n x n grid of unit quads in XZ from the origin; when label is set, a string vertex attribute
+// "side" reads "a" on the quads left of x = n / 2 and "b" on the others.
+GeoDetail
+quadGrid(int n,
+         bool label)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(static_cast<GeoIndex>((n + 1) * (n + 1)));
+    auto at = [first, n](int i, int j) {
+        return first + static_cast<GeoOffset>(j * (n + 1) + i);
+    };
+    for (int j = 0; j <= n; ++j) {
+        for (int i = 0; i <= n; ++i) {
+            builder.setPointPosition(at(i, j), static_cast<double>(i), 0., static_cast<double>(j));
+        }
+    }
+    std::vector<GeoOffset> prims;
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            const std::array<GeoOffset, 4> quad { at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j) };
+            prims.push_back(builder.appendPrimitive(eGeoPrimitivePolygon, quad));
+        }
+    }
+    if (label) {
+        GeoAttribute& side = builder.addAttribute(eGeoAttribClassVertex, GeoAttributeDesc { "side", eGeoStorageString, 1, eGeoTypeInfoNone, false });
+        for (std::size_t k = 0; k < prims.size(); ++k) {
+            const bool left = static_cast<int>(k) % n < n / 2;
+            const GeoVertexRange range = builder.detail().primitiveVertices(prims[k]);
+            for (GeoOffset c = 0; c < range.count; ++c) {
+                side.setString(static_cast<std::size_t>(range.start + c), left ? "a" : "b");
+            }
+        }
+    }
+
+    return builder.finish();
+}
+} // namespace
+
+TEST(GeoPolyReduce, StringVertexSeamSurvives)
+{
+    const GeoDetail input = quadGrid(8, true);
+    GeoPolyReduceParams params;
+    params.target = eGeoPolyReduceTargetPercentPolygons;
+    params.percentage = 20.;
+    std::string info;
+    const GeoDetail output = reduce(input, params, &info);
+    ASSERT_LT(output.primitiveCount(), input.primitiveCount());
+
+    const GeoAttribute* side = output.findAttribute(eGeoAttribClassVertex, "side");
+    ASSERT_TRUE(side != nullptr);
+    for (GeoOffset prim : livePrimitives(output)) {
+        const GeoVertexRange range = output.primitiveVertices(prim);
+        double lo = 1e9;
+        double hi = -1e9;
+        for (GeoOffset i = 0; i < range.count; ++i) {
+            const GeoOffset vertex = range.start + i;
+            const double x = output.pointPosition(output.vertexPoint(vertex))[0];
+            lo = std::min(lo, x);
+            hi = std::max(hi, x);
+            EXPECT_EQ(std::string(side->getString(static_cast<std::size_t>(vertex))), std::string(side->getString(static_cast<std::size_t>(range.start))))
+                << "polygon " << prim << " mixes both sides";
+        }
+        EXPECT_TRUE(hi <= 4. + 1e-4 || lo >= 4. - 1e-4) << "polygon " << prim << " spans x = 4: " << lo << " to " << hi;
+    }
+}
+
+TEST(GeoPolyReduce, EdgeGroupsKeepOnlyLiveEdges)
+{
+    GeoDetailBuilder builder(quadGrid(8, false));
+    GeoEdgeGroup& line = builder.addEdgeGroup("line");
+    for (int j = 0; j < 8; ++j) {
+        line.add(static_cast<GeoOffset>(j * 9 + 4), static_cast<GeoOffset>((j + 1) * 9 + 4));
+    }
+    const GeoDetail input = builder.finish();
+    GeoPolyReduceParams params;
+    params.target = eGeoPolyReduceTargetPercentPolygons;
+    params.percentage = 20.;
+    std::string info;
+    const GeoDetail output = reduce(input, params, &info);
+    ASSERT_LT(livePoints(output).size(), livePoints(input).size());
+
+    const GeoEdgeGroup* group = output.findEdgeGroup("line");
+    ASSERT_TRUE(group != nullptr);
+    EXPECT_FALSE(group->edges().empty());
+    const std::set<GeoEdge> live = geoAllEdges(output);
+    for (const GeoEdge& e : group->edges()) {
+        EXPECT_TRUE(live.count(e) != 0) << "member " << e.p0 << "-" << e.p1 << " is not an edge of the output";
+    }
 }

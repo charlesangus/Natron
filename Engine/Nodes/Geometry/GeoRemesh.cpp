@@ -197,83 +197,6 @@ isBlank(const std::string& pattern)
     return geoSplitPattern(pattern).empty();
 }
 
-/** Ear clipping in the plane of the polygon's Newell normal; falls back to a fan when no ear is found. */
-void
-triangulatePolygon(const std::vector<Vec3>& points,
-                   std::vector<std::array<int, 3>>& out)
-{
-    out.clear();
-    const int n = static_cast<int>(points.size());
-    if (n == 3) {
-        out.push_back({ 0, 1, 2 });
-
-        return;
-    }
-    const Vec3 normal = newellNormal(points);
-    int axis = 0;
-    for (int a = 1; a < 3; ++a) {
-        if (std::abs(normal[idx(a)]) > std::abs(normal[idx(axis)])) {
-            axis = a;
-        }
-    }
-    std::size_t u = idx((axis + 1) % 3);
-    std::size_t v = idx((axis + 2) % 3);
-    if (normal[idx(axis)] < 0.) {
-        std::swap(u, v);
-    }
-    std::vector<std::array<double, 2>> q(idx(n));
-    for (int i = 0; i < n; ++i) {
-        q[idx(i)] = { points[idx(i)][u], points[idx(i)][v] };
-    }
-    auto turn = [&q](int a, int b, int c) {
-        const std::array<double, 2>& pa = q[idx(a)];
-        const std::array<double, 2>& pb = q[idx(b)];
-        const std::array<double, 2>& pc = q[idx(c)];
-
-        return (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-    };
-    std::vector<int> remaining(idx(n));
-    for (int i = 0; i < n; ++i) {
-        remaining[idx(i)] = i;
-    }
-    while (remaining.size() > 3) {
-        const std::size_t m = remaining.size();
-        bool clipped = false;
-        for (std::size_t i = 0; i < m && !clipped; ++i) {
-            const int ip = remaining[(i + m - 1) % m];
-            const int ic = remaining[i];
-            const int in = remaining[(i + 1) % m];
-            if (!(turn(ip, ic, in) > 0.)) {
-                continue;
-            }
-            bool blocked = false;
-            for (int r : remaining) {
-                if (r == ip || r == ic || r == in || q[idx(r)] == q[idx(ip)] || q[idx(r)] == q[idx(ic)] || q[idx(r)] == q[idx(in)]) {
-                    continue;
-                }
-                if (turn(ip, ic, r) >= 0. && turn(ic, in, r) >= 0. && turn(in, ip, r) >= 0.) {
-                    blocked = true;
-                    break;
-                }
-            }
-            if (blocked) {
-                continue;
-            }
-            out.push_back({ ip, ic, in });
-            remaining.erase(remaining.begin() + static_cast<std::ptrdiff_t>(i));
-            clipped = true;
-        }
-        if (!clipped) {
-            for (std::size_t k = 1; k + 1 < remaining.size(); ++k) {
-                out.push_back({ remaining[0], remaining[k], remaining[k + 1] });
-            }
-
-            return;
-        }
-    }
-    out.push_back({ remaining[0], remaining[1], remaining[2] });
-}
-
 std::int32_t
 nextHalfEdge(std::int32_t h)
 {
@@ -389,6 +312,7 @@ private:
     std::int32_t addVertex(const Vec3& pos, const Vec3& lpos, double size, std::uint8_t kind, std::int32_t segment, GeoOffset origin);
     std::int32_t addFace(std::int32_t a, std::int32_t b, std::int32_t c);
     bool ring(std::int32_t v, std::vector<std::int32_t>& out) const;
+    std::int32_t halfEdgeBetween(std::int32_t a, std::int32_t b, std::vector<std::int32_t>& scratch) const;
     void neighbours(std::int32_t v, std::vector<std::int32_t>& ringOut, std::vector<std::int32_t>& out, bool* boundary) const;
     int valence(std::int32_t v, bool* boundary) const;
     void featureNeighbours(std::int32_t v, const std::vector<std::int32_t>& ringOut, bool boundary, std::vector<std::int32_t>& out) const;
@@ -445,6 +369,7 @@ private:
     std::vector<GeoOffset> _origin;
     std::vector<std::int32_t> _vout;
     std::vector<char> _alive;
+    mutable bool _topologyError = false;
     std::vector<std::int32_t> _fv;
     std::vector<std::int32_t> _twin;
     std::vector<std::uint8_t> _flag;
@@ -664,7 +589,7 @@ Remesher::analyse(std::string* error)
         return false;
     }
     const GeoAttribute* uv = nullptr;
-    if (_p.uvSeams != eGeoRemeshUVSeamsIgnore) {
+    if (_p.uvSeams == eGeoRemeshUVSeamsHarden) {
         uv = _src.findAttribute(eGeoAttribClassVertex, _p.uvAttribute);
         if (!uv && !_src.findAttribute(eGeoAttribClassPoint, _p.uvAttribute)) {
             if (error) {
@@ -673,9 +598,16 @@ Remesher::analyse(std::string* error)
 
             return false;
         }
-        if (uv && !geoIsNumeric(*uv)) {
-            uv = nullptr;
+    }
+    std::vector<const GeoEdgeGroup*> edgeGroups;
+    for (const std::string& name : _src.edgeGroupNames()) {
+        if (const GeoEdgeGroup* group = _src.findEdgeGroup(name)) {
+            edgeGroups.push_back(group);
         }
+    }
+    std::vector<const GeoAttribute*> vertexAttributes;
+    for (std::size_t i = 0; i < _src.attributeCount(eGeoAttribClassVertex); ++i) {
+        vertexAttributes.push_back(&_src.attribute(eGeoAttribClassVertex, i));
     }
 
     _primNormal.assign(primSize, Vec3 { 0., 0., 0. });
@@ -721,19 +653,8 @@ Remesher::analyse(std::string* error)
     std::sort(edges.begin(), edges.end(), [](const SourceEdge& l, const SourceEdge& r) { return std::tie(l.lo, l.hi, l.primitive, l.from) < std::tie(r.lo, r.hi, r.primitive, r.from); });
 
     const double hardAngle = _p.hardAngle * kPi / 180.;
-    std::array<double, GeoAttribute::kMaxTupleSize> tupleA {};
-    std::array<double, GeoAttribute::kMaxTupleSize> tupleB {};
-    auto uvDiffers = [&](GeoOffset va, GeoOffset vb) {
-        const std::size_t n = idx(uv->tupleSize());
-        geoReadNumeric(*uv, idx(va), std::span<double>(tupleA.data(), n));
-        geoReadNumeric(*uv, idx(vb), std::span<double>(tupleB.data(), n));
-        for (std::size_t k = 0; k < n; ++k) {
-            if (std::abs(tupleA[k] - tupleB[k]) > kSeamTolerance) {
-                return true;
-            }
-        }
-
-        return false;
+    auto differs = [](const GeoAttribute& attribute, GeoOffset va, GeoOffset vb) {
+        return !geoElementsEqual(attribute, idx(va), idx(vb), kSeamTolerance);
     };
     for (std::size_t i = 0; i < edges.size();) {
         std::size_t j = i;
@@ -753,7 +674,8 @@ Remesher::analyse(std::string* error)
                 other = true;
             }
         }
-        if (memberUses > 2 || (memberUses == 2 && uses[0]->forward == uses[1]->forward)) {
+        const std::size_t total = j - i;
+        if (memberUses > 0 && (total > 2 || (total == 2 && edges[i].forward == edges[i + 1].forward))) {
             if (error) {
                 *error = nonManifold(edges[i].lo);
             }
@@ -765,6 +687,10 @@ Remesher::analyse(std::string* error)
             const GeoOffset hi = edges[i].hi;
             _edgeEnds.push_back({ lo, hi });
             bool feature = hardEdges.count(GeoEdge(lo, hi)) != 0;
+            // A grouped edge stays a line of the output so the group can follow it.
+            for (const GeoEdgeGroup* group : edgeGroups) {
+                feature = feature || group->contains(lo, hi);
+            }
             bool locked = false;
             const bool border = memberUses == 1 && other;
             if (memberUses == 1) {
@@ -773,9 +699,11 @@ Remesher::analyse(std::string* error)
                 if (_p.hardenByAngle && angleBetween(_primNormal[idx(uses[0]->primitive)], _primNormal[idx(uses[1]->primitive)]) > hardAngle) {
                     feature = true;
                 }
-                if (uv && (uvDiffers(uses[0]->from, uses[1]->to) || uvDiffers(uses[0]->to, uses[1]->from))) {
-                    feature = true;
-                    locked = _p.uvSeams == eGeoRemeshUVSeamsHarden;
+                for (const GeoAttribute* attribute : vertexAttributes) {
+                    if (differs(*attribute, uses[0]->from, uses[1]->to) || differs(*attribute, uses[0]->to, uses[1]->from)) {
+                        feature = true;
+                        locked = locked || attribute == uv;
+                    }
                 }
                 if (!feature) {
                     _interiorEdges.push_back({ lo, hi, uses[0]->primitive, uses[1]->primitive });
@@ -1142,7 +1070,8 @@ Remesher::build(std::string* error)
     }
     std::vector<Vec3> polygon;
     std::vector<GeoOffset> points;
-    std::vector<std::array<int, 3>> triangles;
+    std::vector<std::uint32_t> scratch;
+    std::vector<std::array<std::uint32_t, 3>> triangles;
     for (GeoOffset prim : _groupPrims) {
         const GeoVertexRange range = _src.primitiveVertices(prim);
         polygon.clear();
@@ -1151,9 +1080,9 @@ Remesher::build(std::string* error)
             points.push_back(_src.vertexPoint(range.start + c));
             polygon.push_back(_srcPos[idx(points.back())]);
         }
-        triangulatePolygon(polygon, triangles);
+        geoTriangulatePolygon(polygon, scratch, triangles);
         const int n = static_cast<int>(points.size());
-        for (const std::array<int, 3>& tri : triangles) {
+        for (const std::array<std::uint32_t, 3>& tri : triangles) {
             const GeoOffset p0 = points[idx(tri[0])];
             const GeoOffset p1 = points[idx(tri[1])];
             const GeoOffset p2 = points[idx(tri[2])];
@@ -1162,8 +1091,8 @@ Remesher::build(std::string* error)
             }
             const std::int32_t first = addFace(working[idx(p0)], working[idx(p1)], working[idx(p2)]);
             for (std::size_t k = 0; k < 3; ++k) {
-                const int i = tri[k];
-                const int j = tri[(k + 1) % 3];
+                const int i = static_cast<int>(tri[k]);
+                const int j = static_cast<int>(tri[(k + 1) % 3]);
                 if ((i + 1) % n != j) {
                     continue;
                 }
@@ -1245,28 +1174,48 @@ Remesher::ring(std::int32_t v,
 {
     out.clear();
     const std::int32_t start = _vout[idx(v)];
+    if (start < 0) {
+        return false;
+    }
+    // A vertex has fewer outgoing half-edges than the mesh has half-edges, so a walk that has not
+    // closed by then is following broken twin links.
+    const std::size_t limit = _fv.size();
     std::int32_t h = start;
     bool boundary = false;
-    for (;;) {
+    bool closed = false;
+    for (std::size_t step = 0; step < limit; ++step) {
         const std::int32_t t = _twin[idx(h)];
         if (t < 0) {
             boundary = true;
+            closed = true;
             break;
         }
         const std::int32_t n = nextHalfEdge(t);
         if (n == start) {
+            closed = true;
             break;
         }
         h = n;
     }
+    if (!closed) {
+        _topologyError = true;
+        out.push_back(start);
+
+        return false;
+    }
     const std::int32_t first = h;
-    for (;;) {
+    closed = false;
+    for (std::size_t step = 0; step < limit; ++step) {
         out.push_back(h);
         const std::int32_t t = _twin[idx(prevHalfEdge(h))];
         if (t < 0 || t == first) {
+            closed = true;
             break;
         }
         h = t;
+    }
+    if (!closed) {
+        _topologyError = true;
     }
 
     return boundary;
@@ -1338,7 +1287,7 @@ Remesher::splitPass()
     // the same pass never ends on slivers: each split adds a median towards the far corner that
     // is nearly as long as the sides, and those medians spawn more. Later iterations pick up what
     // is still long once collapses, flips and relaxation have reshaped the triangles.
-    std::vector<std::pair<double, std::int32_t>> candidates;
+    std::vector<std::pair<double, std::array<std::int32_t, 2>>> candidates;
     for (std::int32_t h = 0; h < static_cast<std::int32_t>(_fv.size()); ++h) {
         if (!_faceAlive[idx(h / 3)]) {
             continue;
@@ -1347,18 +1296,45 @@ Remesher::splitPass()
         if ((t >= 0 && t < h) || (_flag[idx(h)] & kEdgeLocked)) {
             continue;
         }
-        const double ratio = lengthRatio(_fv[idx(h)], _fv[idx(nextHalfEdge(h))]);
+        const std::int32_t a = _fv[idx(h)];
+        const std::int32_t b = _fv[idx(nextHalfEdge(h))];
+        const double ratio = lengthRatio(a, b);
         if (ratio > kSplitLength) {
-            candidates.push_back({ -ratio, h });
+            candidates.push_back({ -ratio, { a, b } });
         }
     }
     std::sort(candidates.begin(), candidates.end());
-    for (const std::pair<double, std::int32_t>& candidate : candidates) {
-        const std::int32_t h = candidate.second;
-        if (lengthRatio(_fv[idx(h)], _fv[idx(nextHalfEdge(h))]) > kSplitLength) {
+    // A split renumbers the half-edges next to it, so each candidate is found again by its ends;
+    // one whose ends a split has since separated is gone.
+    std::vector<std::int32_t> around;
+    for (const std::pair<double, std::array<std::int32_t, 2>>& candidate : candidates) {
+        const std::int32_t a = candidate.second[0];
+        const std::int32_t b = candidate.second[1];
+        const std::int32_t h = halfEdgeBetween(a, b, around);
+        if (h >= 0 && !(_flag[idx(h)] & kEdgeLocked) && lengthRatio(a, b) > kSplitLength) {
             split(h);
         }
     }
+}
+
+std::int32_t
+Remesher::halfEdgeBetween(std::int32_t a,
+                          std::int32_t b,
+                          std::vector<std::int32_t>& scratch) const
+{
+    for (const std::array<std::int32_t, 2>& ends : { std::array<std::int32_t, 2> { a, b }, std::array<std::int32_t, 2> { b, a } }) {
+        if (!_alive[idx(ends[0])]) {
+            return -1;
+        }
+        ring(ends[0], scratch);
+        for (std::int32_t h : scratch) {
+            if (_faceAlive[idx(h / 3)] && _fv[idx(h)] == ends[0] && _fv[idx(nextHalfEdge(h))] == ends[1]) {
+                return h;
+            }
+        }
+    }
+
+    return -1;
 }
 
 void
@@ -1915,7 +1891,7 @@ Remesher::shapePass()
 void
 Remesher::remesh()
 {
-    for (int i = 0; i < _p.iterations; ++i) {
+    for (int i = 0; i < _p.iterations && !_topologyError; ++i) {
         if (!_p.useInputPointsOnly) {
             splitPass();
         }
@@ -1928,15 +1904,15 @@ Remesher::remesh()
     if (_p.iterations > 0 && !_p.useInputPointsOnly) {
         // Splits and collapses keep reshaping the mesh until the last round, so the angles are
         // only settled here, with the point count fixed: as many rounds again as the user asked for.
-        for (int round = 0; round < _p.iterations; ++round) {
-            for (int pass = 0; pass < kDelaunayPasses && flipPass(true); ++pass) {
+        for (int round = 0; round < _p.iterations && !_topologyError; ++round) {
+            for (int pass = 0; pass < kDelaunayPasses && !_topologyError && flipPass(true); ++pass) {
             }
             relaxPass();
             shapePass();
         }
     }
     if (_p.iterations > 0) {
-        for (int pass = 0; pass < kDelaunayPasses && flipPass(true); ++pass) {
+        for (int pass = 0; pass < kDelaunayPasses && !_topologyError && flipPass(true); ++pass) {
         }
     }
 }
@@ -1945,6 +1921,14 @@ bool
 Remesher::write(GeoDetailBuilder& builder,
                 std::string* error)
 {
+    if (_topologyError) {
+        if (error) {
+            *error = "GeoRemesh: the working mesh lost its connectivity around a point, which happens on input whose polygons overlap "
+                     "or fold onto each other. Clean the input with GeoClean first.";
+        }
+
+        return false;
+    }
     const GeoDetail& src = _src;
     const bool attached = !_p.detachFromNongroupGeometry;
 
@@ -2174,28 +2158,13 @@ Remesher::write(GeoDetailBuilder& builder,
             group.add(outPoint[idx(e[0])], outPoint[idx(e[1])]);
         }
     }
-    const std::vector<std::string> edgeGroups = src.edgeGroupNames();
-    if (!edgeGroups.empty() && !featureEdges.empty()) {
-        std::vector<std::int32_t> edgeSegment(featureEdges.size(), -1);
-        for (std::size_t i = 0; i < featureEdges.size(); ++i) {
-            const std::int32_t u = featureEdges[i][0];
-            const std::int32_t v = featureEdges[i][1];
-            edgeSegment[i] = segmentNear(u, v, lerp(_pos[idx(u)], _pos[idx(v)], 0.5));
-        }
-        for (const std::string& name : edgeGroups) {
-            if (_p.outputHardEdges && name == _p.hardEdgesName) {
-                continue;
-            }
-            const GeoEdgeGroup* from = src.findEdgeGroup(name);
-            GeoEdgeGroup* to = builder.edgeGroupForWriting(name);
-            if (!from || !to) {
-                continue;
-            }
-            for (std::size_t i = 0; i < featureEdges.size(); ++i) {
-                const std::int32_t s = edgeSegment[i];
-                if (s >= 0 && from->contains(_segments[idx(s)].a, _segments[idx(s)].b)) {
-                    to->add(outPoint[idx(featureEdges[i][0])], outPoint[idx(featureEdges[i][1])]);
-                }
+    std::vector<std::pair<GeoEdge, GeoEdge>> lineage;
+    if (!src.edgeGroupNames().empty()) {
+        for (const std::array<std::int32_t, 2>& e : featureEdges) {
+            const std::int32_t segment = segmentNear(e[0], e[1], lerp(_pos[idx(e[0])], _pos[idx(e[1])], 0.5));
+            if (segment >= 0) {
+                const Segment& line = _segments[idx(segment)];
+                lineage.push_back({ GeoEdge(line.a, line.b), GeoEdge(outPoint[idx(e[0])], outPoint[idx(e[1])]) });
             }
         }
     }
@@ -2370,6 +2339,7 @@ Remesher::write(GeoDetailBuilder& builder,
     if (!unused.empty()) {
         builder.deletePoints(unused, eGeoPointDeleteDegenerate);
     }
+    geoRemapEdgeGroups(builder, src, _groupPoint, lineage);
 
     return true;
 } // Remesher::write
@@ -2507,16 +2477,16 @@ GeoRemesh::initializeKnobs()
                                    true);
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("ignore", tr("Ignore").toStdString(), tr("Remesh across uv seams.").toStdString()));
-        options.push_back(ChoiceOption("harden", tr("Harden").toStdString(),
-                                       tr("Keep the edges of uv seams exactly as they are: they are not split and their points do not move.").toStdString()));
         options.push_back(ChoiceOption("resample", tr("Resample").toStdString(),
                                        tr("Keep uv seams as hard lines, resampled into edges of the target size.").toStdString()));
+        options.push_back(ChoiceOption("harden", tr("Harden").toStdString(),
+                                       tr("Keep the edges of uv seams exactly as they are: they are not split and their points do not move.").toStdString()));
         _uvSeams = makeChoice(tr("UV Seams"), kGeoRemeshParamUVSeams,
-                              tr("What to do with uv seams, edges where UV Attribute differs between the polygons on either side."), options,
-                              static_cast<int>(eGeoRemeshUVSeamsIgnore));
+                              tr("What to do with uv seams, edges where UV Attribute differs between the polygons on either side. A seam "
+                                 "in any other vertex attribute is always kept as a hard line and resampled."),
+                              options, static_cast<int>(eGeoRemeshUVSeamsResample));
     }
-    _uvAttribute = makeString(tr("UV Attribute"), kGeoRemeshParamUVAttribute, tr("The vertex attribute whose seams UV Seams keeps."), "uv");
+    _uvAttribute = makeString(tr("UV Attribute"), kGeoRemeshParamUVAttribute, tr("The vertex attribute whose seams Harden keeps exactly."), "uv");
     {
         KnobIntPtr knob = createKnob<KnobInt>(tr("Iterations").toStdString());
         knob->setName(kGeoRemeshParamIterations);
@@ -2637,7 +2607,7 @@ GeoRemesh::updateEnabled()
         }
     };
     const bool adaptive = choice(_edgeLengths) == static_cast<int>(eGeoRemeshEdgeLengthsAdaptive);
-    enable(_uvAttribute, choice(_uvSeams) != static_cast<int>(eGeoRemeshUVSeamsIgnore));
+    enable(_uvAttribute, choice(_uvSeams) == static_cast<int>(eGeoRemeshUVSeamsHarden));
     enable(_boundaryDeviationAttribute, choice(_boundaryDeviationMode) == static_cast<int>(eGeoRemeshBoundaryDeviationScaleByAttribute));
     enable(_smoothing, !on(_useInputPointsOnly));
     enable(_targetSize, !adaptive);
@@ -2720,7 +2690,7 @@ GeoRemesh::readParams(double time,
     flag(_hardenByAngle, &p.hardenByAngle);
     number(_hardAngle, &p.hardAngle);
     flag(_preserveBoundary, &p.preserveBoundary);
-    p.uvSeams = static_cast<GeoRemeshUVSeamsEnum>(choice(_uvSeams, 3, static_cast<int>(eGeoRemeshUVSeamsIgnore)));
+    p.uvSeams = static_cast<GeoRemeshUVSeamsEnum>(choice(_uvSeams, 2, static_cast<int>(eGeoRemeshUVSeamsResample)));
     text(_uvAttribute, &p.uvAttribute);
     if (const KnobIntPtr knob = _iterations.lock()) {
         p.iterations = knob->getValueAtTime(time, 0, view);

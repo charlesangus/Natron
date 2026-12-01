@@ -102,7 +102,7 @@ Acceptance sketch:
 
 ## Phase 314.5: Docs
 
-- [ ] M314.P5.T1 — Document paint-through inputs
+- [x] M314.P5.T1 — Document paint-through inputs
   - files: `Engine/Nodes/Scene/docs/USDTexturePaint.md`
   - approach: describe the Bg inputs, Screen and Camera modes, the handles, Preview Opacity, and the rule that a stroke keeps the placement and frame it was painted at. Name no other applications.
   - verify: the docs build or lint target passes; review for knob-label accuracy.

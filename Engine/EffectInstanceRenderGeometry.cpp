@@ -273,6 +273,22 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
                                  GeoDetailConstPtr* outputDetail,
                                  std::string* errorMessage)
 {
+    const RenderRoIRetCode ret = evaluateGeometryUnrecorded(args, outputDetail, errorMessage);
+
+    if ((ret == eRenderRoIRetCodeOk) && outputDetail && *outputDetail) {
+        if (NodePtr node = getNode()) {
+            node->recordGeometryOutput(*outputDetail);
+        }
+    }
+
+    return ret;
+}
+
+EffectInstance::RenderRoIRetCode
+EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
+                                           GeoDetailConstPtr* outputDetail,
+                                           std::string* errorMessage)
+{
     assert(outputDetail);
     if (!outputDetail) {
         return eRenderRoIRetCodeFailed;
@@ -508,6 +524,6 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
     *outputDetail = detail;
 
     return eRenderRoIRetCodeOk;
-} // EffectInstance::evaluateGeometry
+} // EffectInstance::evaluateGeometryUnrecorded
 
 NATRON_NAMESPACE_EXIT

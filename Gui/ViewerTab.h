@@ -78,6 +78,9 @@ public:
     // The view of a scene input, created the first time the active input is a scene; null before.
     SceneViewport* getSceneViewport() const;
 
+    // Starts reselecting node's geometry group in the scene view; false when there is no scene view yet.
+    bool reselectGroupOf(const NodePtr& node);
+
     // Whether the tab shows the scene view rather than the 2D viewer.
     bool isShowingScene() const;
 

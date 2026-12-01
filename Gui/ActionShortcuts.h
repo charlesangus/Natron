@@ -533,6 +533,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DReselect "geoReselect"
 #define kShortcutDescActionViewer3DReselect "Reselect for Current Node"
 
+#define kShortcutIDActionViewer3DPatternSelect "geoPatternSelect"
+#define kShortcutDescActionViewer3DPatternSelect "Select by Pattern"
+
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
 

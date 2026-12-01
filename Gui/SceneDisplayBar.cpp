@@ -33,7 +33,6 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QMenu>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -229,7 +228,7 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
 
     _displayOptions = SceneBar::makeIconButton(this, "sceneDisplayOptions", "lucide/settings.svg", false);
     _displayOptions->setToolTip(tr("Display Options: the category of geometry the markers are set for, the marker sizes, "
-                                   "where each marker is drawn and the group to highlight."));
+                                   "and where each marker is drawn."));
     _displayOptions->setPopupMode(QToolButton::InstantPopup);
     QMenu* optionsMenu = new QMenu(_displayOptions);
     optionsMenu->setObjectName(QString::fromUtf8("sceneDisplayOptionsMenu"));
@@ -296,12 +295,6 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
         editSettings([value](ViewerMarkerSettings& settings) { settings.labelSize = value; });
     });
 
-    _highlightGroup = new QLineEdit(options);
-    _highlightGroup->setObjectName(QString::fromUtf8(kViewerParamHighlightGroup));
-    _highlightGroup->setToolTip(tr("The point group, else the primitive group, to highlight. Empty highlights nothing."));
-    _highlightGroup->setMaximumWidth(TO_DPIX(160));
-    form->addRow(tr("Highlight Group"), _highlightGroup);
-
     QLabel* visibilityTitle = new QLabel(tr("Visibility"), options);
     visibilityTitle->setToolTip(tr("Which components each marker is drawn on: all of them, the selected ones, or those near the pointer."));
     visibilities->addWidget(visibilityTitle, 0, 0, 1, 2);
@@ -325,6 +318,15 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     optionsAction->setDefaultWidget(options);
     optionsMenu->addAction(optionsAction);
     _displayOptions->setMenu(optionsMenu);
+    _groupList = SceneBar::makeIconButton(this, "sceneGroupList", "lucide/list.svg", true);
+    _groupList->setToolTip(tr("Group List: lists the groups of the geometry viewed. Click a group to select its members, "
+                              "Shift-click to add them and Ctrl-click to remove them; its swatch draws it in a colour of its own."));
+    QObject::connect(_groupList, &QToolButton::toggled, this, [this](bool checked) {
+        if (_groupListCallback) {
+            _groupListCallback(checked);
+        }
+    });
+    layout->addWidget(_groupList, 0, Qt::AlignHCenter);
     layout->addWidget(_displayOptions, 0, Qt::AlignHCenter);
     layout->addStretch();
 
@@ -343,13 +345,6 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
         _options.markers.useDisplayed[_editedCategory] = checked;
         showOptions();
         edited();
-    });
-    QObject::connect(_highlightGroup, &QLineEdit::editingFinished, this, [this]() {
-        const std::string group = _highlightGroup->text().trimmed().toStdString();
-        if (group != _options.highlightGroup) {
-            _options.highlightGroup = group;
-            edited();
-        }
     });
 
     setActive(false, false);
@@ -384,6 +379,7 @@ SceneDisplayBar::setActive(bool shown,
         action->setEnabled(geo);
     }
     _displayOptions->setEnabled(geo);
+    _groupList->setEnabled(geo);
     refreshDisplay();
 }
 
@@ -394,6 +390,19 @@ SceneDisplayBar::setOptions(const GeoDisplayOptions& options,
     _options = options;
     _editedCategory = category;
     showOptions();
+}
+
+void
+SceneDisplayBar::setGroupListCallback(const std::function<void(bool)>& callback)
+{
+    _groupListCallback = callback;
+}
+
+void
+SceneDisplayBar::setGroupListShown(bool shown)
+{
+    const QSignalBlocker blocker(_groupList);
+    _groupList->setChecked(shown);
 }
 
 void
@@ -440,15 +449,11 @@ SceneDisplayBar::showOptions()
         const QSignalBlocker blocker(_visibilities[m]);
         _visibilities[m]->setCurrentIndex(int(settings.visibility[m]));
     }
-    const QSignalBlocker b0(_category), b1(_useDisplayed), b2(_highlightGroup);
+    const QSignalBlocker b0(_category), b1(_useDisplayed);
     _category->setCurrentIndex(int(_editedCategory));
     const bool displayed = (_editedCategory == eViewerMarkerCategoryDisplayed);
     _useDisplayed->setEnabled(!displayed);
     _useDisplayed->setChecked(displayed || _options.markers.useDisplayed[_editedCategory]);
-    const QString group = QString::fromStdString(_options.highlightGroup);
-    if (_highlightGroup->text() != group) {
-        _highlightGroup->setText(group);
-    }
 }
 
 void

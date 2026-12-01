@@ -1390,6 +1390,19 @@ public:
     // Combines @p picked with the component selection as select() combines prims.
     void selectComponents(const GeoComponentSelection& picked, SelectionModeEnum mode);
 
+    /**
+     * @brief Shows the pattern field over the view. Enter selects the components the pattern
+     * typed there matches, as selectByPattern() does, and closes it; Escape closes it.
+     **/
+    void openPatternSelect();
+
+    /**
+     * @brief Replaces the component selection with what the group @p pattern selects in the
+     * geometry shown, in the pick mode's type, or points while prims are picked. False with
+     * @p error set for a malformed pattern or when no geometry is shown.
+     **/
+    bool selectByPattern(const std::string& pattern, std::string* error);
+
     // The component of the pick mode nearest pos (widget coordinates); busy as for pickPrimAt().
     GeoComponentSelection pickComponentsAt(const QPoint& pos, bool* busy = nullptr);
 

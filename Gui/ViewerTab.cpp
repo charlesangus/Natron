@@ -68,6 +68,7 @@
 #include "Gui/ChannelsComboBox.h"
 #include "Gui/ClickableLabel.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoGroupList.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
@@ -132,7 +133,6 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamRenderEverything,
     kViewerParamRefinementPaused,
     kViewerParamMapSiblingOverlays,
-    kViewerParamHighlightGroup,
 };
 
 bool
@@ -1009,7 +1009,6 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                 _imp->viewerNode->setMarkerOptions(options.markers);
             }
             _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
-            _imp->setViewerValue<std::string>(kViewerParamHighlightGroup, options.highlightGroup);
         });
         refreshSceneRenderFromKnobs();
     });
@@ -1535,6 +1534,17 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     onActiveInputDataKindChanged();
 }
 
+bool
+ViewerTab::reselectGroupOf(const NodePtr& node)
+{
+    if (!_imp->reselect) {
+        return false;
+    }
+    _imp->reselect->beginFor(node);
+
+    return true;
+}
+
 SceneViewport*
 ViewerTab::getSceneViewport() const
 {
@@ -1621,6 +1631,7 @@ ViewerTab::onActiveInputDataKindChanged()
                 SceneSelectionActions::createFromComponents(getGui(), getSceneViewedNode(), detail, selection);
             };
             auto reselect = std::make_shared<SceneSelectionActions::ReselectSession>(getGui(), this, _imp->sceneViewport);
+            _imp->reselect = reselect;
             actions.reselect = [reselect]() { reselect->begin(); };
             actions.commitReselect = [reselect](const GeoComponentSelection& selection) { reselect->commit(selection); };
             actions.cancelReselect = [reselect]() { reselect->cancel(); };
@@ -1694,6 +1705,13 @@ ViewerTab::onActiveInputDataKindChanged()
         });
         _imp->sceneToolBar->setViewport(_imp->sceneViewport);
         _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
+        _imp->groupList = new GeoGroupList(_imp->sceneViewport);
+        _imp->groupList->setHighlightCallback([this]() { refreshSceneRenderFromKnobs(); });
+        _imp->sceneDisplayBar->setGroupListCallback([this](bool shown) {
+            if (_imp->groupList) {
+                _imp->groupList->setRequested(shown);
+            }
+        });
         _imp->sceneTopBar->setViewport(_imp->sceneViewport);
         _imp->sceneViewport->setContextMenuExtender([this](QMenu* menu) { extendSceneContextMenu(menu); });
         refreshSceneRenderFromKnobs();
@@ -1910,7 +1928,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamHighlightGroup) || isMarkerKnob(name)) {
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
@@ -2034,7 +2052,9 @@ ViewerTab::refreshSceneRenderFromKnobs()
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
     }
-    geoOptions.highlightGroup = _imp->viewerValue<std::string>(kViewerParamHighlightGroup, std::string());
+    if (_imp->groupList) {
+        geoOptions.highlightGroups = _imp->groupList->highlightGroups();
+    }
     _imp->sceneDisplayBar->setOptions(geoOptions, _imp->viewerNode ? _imp->viewerNode->getMarkerCategory() : eViewerMarkerCategoryDisplayed);
 
     {
@@ -2109,6 +2129,9 @@ ViewerTab::refreshSceneRenderRow()
     _imp->sceneTopBar->setActive(scene, progressive);
     _imp->sceneToolBar->setActive(scene, geometry);
     _imp->sceneDisplayBar->setActive(scene, geometry);
+    if (_imp->groupList) {
+        _imp->groupList->setActive(scene && geometry);
+    }
     refreshViewerBarActions();
     // Without geometry, as downstream of a conversion to a scene, only prims are picked.
     if (_imp->sceneViewport) {

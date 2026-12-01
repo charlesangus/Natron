@@ -1202,9 +1202,6 @@ ViewerInstance::initializeKnobs()
                                                                    "it in its own space."));
     mapSiblingOverlays->setDefaultValue(true);
     createMarkerKnobs(this, page);
-    createViewerKnob<KnobString>(this, page, tr("Highlight Group"), kViewerParamHighlightGroup,
-                                 tr("The point group, else the primitive group, of the geometry viewed to highlight in the 3D view. "
-                                    "Empty highlights nothing."));
 
     if (NodePtr node = getNode()) {
         node->declareLayerKnob(layer, 0, LayerKnobSpec::eRoleInputBound);

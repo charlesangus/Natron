@@ -58,6 +58,10 @@ class QAction;
 
 NATRON_NAMESPACE_ENTER
 
+namespace SceneSelectionActions {
+class ReselectSession;
+}
+
 class SceneBreadcrumbBar;
 class SceneDisplayBar;
 class SceneToolBar;
@@ -90,6 +94,10 @@ struct ViewerTabPrivate
     NodeWPtr sceneLoadsNode;
     // The node the scene view last showed, for sceneViewedNodeChanged().
     NodeWPtr sceneViewedNode;
+    // Reselect for the scene view; null until the scene view exists.
+    std::shared_ptr<SceneSelectionActions::ReselectSession> reselect;
+    // Over sceneViewport's top-left corner; null until the scene view exists.
+    GeoGroupList* groupList = nullptr;
     QVBoxLayout* mainLayout;
 
     /*Viewer Settings*/

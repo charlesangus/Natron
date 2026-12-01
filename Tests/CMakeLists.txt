@@ -80,6 +80,7 @@ set(Tests_SOURCES
     GeoEdit_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp
+    GeoGroupSummary_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp

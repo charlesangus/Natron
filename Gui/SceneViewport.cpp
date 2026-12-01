@@ -62,6 +62,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QOffscreenSurface>
@@ -9369,6 +9370,8 @@ struct SceneViewport::Implementation {
     GeoComponentSelection componentSelection;
     bool reselecting = false;
     GeoComponentEnum reselectPickMode = eGeoComponentObjects;
+    // Made the first time Shift+P opens it.
+    QLineEdit* patternField = nullptr;
     GeoComponentSelection reselectSelection;
     // The geometry the engine's component highlight was mapped onto.
     std::shared_ptr<const GeoUsdConvert> highlightConvert;
@@ -12931,6 +12934,90 @@ SceneViewport::selectComponents(const GeoComponentSelection& picked,
     setComponentSelection(selection);
 }
 
+namespace {
+
+// Escape closes it and hands the keys back to the view.
+class PatternField
+    : public QLineEdit {
+public:
+    explicit PatternField(QWidget* parent)
+        : QLineEdit(parent)
+    {
+    }
+
+private:
+    virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL
+    {
+        if (e->key() == Qt::Key_Escape) {
+            hide();
+            if (QWidget* view = parentWidget()) {
+                view->setFocus(Qt::OtherFocusReason);
+            }
+            e->accept();
+
+            return;
+        }
+        QLineEdit::keyPressEvent(e);
+    }
+};
+
+} // anonymous namespace
+
+void
+SceneViewport::openPatternSelect()
+{
+    if (!_imp->patternField) {
+        QLineEdit* field = new PatternField(this);
+        field->setObjectName(QString::fromUtf8("geoPatternField"));
+        field->setPlaceholderText(tr("Pattern, such as 0-9 group1 @P.y>0"));
+        field->setToolTip(tr("Selects the components of the pick mode the group pattern matches. Enter selects, Escape closes."));
+        field->setClearButtonEnabled(true);
+        QObject::connect(field, &QLineEdit::returnPressed, this, [this, field]() {
+            std::string error;
+            if (selectByPattern(field->text().trimmed().toStdString(), &error)) {
+                field->hide();
+                setFocus(Qt::OtherFocusReason);
+            } else {
+                field->setToolTip(QString::fromStdString(error));
+                setProperty("natronGeoPatternError", QString::fromStdString(error));
+            }
+        });
+        _imp->patternField = field;
+    }
+    QLineEdit* field = _imp->patternField;
+    const int width = std::min(TO_DPIX(360), std::max(TO_DPIX(120), this->width() - TO_DPIX(12)));
+    field->setGeometry((this->width() - width) / 2, TO_DPIY(6), width, field->sizeHint().height());
+    setProperty("natronGeoPatternError", QString());
+    field->show();
+    field->raise();
+    field->selectAll();
+    field->setFocus(Qt::ShortcutFocusReason);
+}
+
+bool
+SceneViewport::selectByPattern(const std::string& pattern,
+                               std::string* error)
+{
+    const GeoDetailConstPtr detail = shownDetail();
+    if (!detail) {
+        *error = tr("No geometry is shown.").toStdString();
+
+        return false;
+    }
+    const GeoComponentEnum type = (_imp->geoPickMode == eGeoComponentObjects) ? eGeoComponentPoints : _imp->geoPickMode;
+    GeoComponentSelection selection;
+    if (!componentSelectionFromPattern(*detail, type, pattern, &selection, error)) {
+        return false;
+    }
+    if (type == _imp->geoPickMode) {
+        setComponentSelection(selection);
+    } else {
+        setPickedComponents(selection);
+    }
+
+    return true;
+}
+
 GeoComponentSelection
 SceneViewport::pickComponentsAt(const QPoint& pos,
                                 bool* busy)
@@ -14864,6 +14951,7 @@ SceneViewport::event(QEvent* e)
             || (pickwalkForKey(k->modifiers(), k->key()) >= 0)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
+            || (_imp->geometryContext && matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key()))
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
             || ((k->key() == Qt::Key_Escape) && (_imp->handle != SceneGizmo::kNoHandle)) || ((k->key() == Qt::Key_Space) && bindingsUseSpace())) {
             e->accept();
@@ -14904,6 +14992,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         if (_imp->selectionActions.reselect) {
             _imp->selectionActions.reselect();
         }
+        e->accept();
+
+        return;
+    }
+    if (_imp->geometryContext && matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, e->modifiers(), e->key())) {
+        openPatternSelect();
         e->accept();
 
         return;

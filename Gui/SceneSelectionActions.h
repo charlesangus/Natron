@@ -221,6 +221,9 @@ public:
     ReselectSession& operator=(const ReselectSession&) = delete;
 
     void begin();
+    // Reselects the group of node, whatever the node graph selects, and makes it the node
+    // begin() falls back on when the node graph selects nothing.
+    void beginFor(const NodePtr& node);
     void commit(const GeoComponentSelection& selection);
     void cancel();
 
@@ -229,6 +232,12 @@ private:
 
     const std::unique_ptr<Implementation> _imp;
 };
+
+/**
+ * @brief Makes node the one Reselect falls back on when the node graph selects nothing: its group
+ * field was the last one a group helper wrote or reselected.
+ **/
+void rememberGroupField(const NodePtr& node);
 
 /**
  * @brief Shows text in gui's status bar for a few seconds.

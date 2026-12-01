@@ -11,8 +11,8 @@ Graph: GeoPrimitive -> Viewer1 (geometry), GeoPrimitive -> GeoToUSD -> USDEditTr
   - toggles the grid from the display bar, picks Wireframe from its draw mode menu and checks the
     view's context menu shows the same state;
   - toggles Point Markers from the bar (the pointMarkers knob follows), sets the knob from Python
-    (the button and the context menu toggle follow), and sets Normal Scale and Highlight Group from
-    the Display Options popup;
+    (the button and the context menu toggle follow), and sets Normal Scale from the Display
+    Options popup;
   - views GeoToUSD, a scene: the geometry toggles are disabled, not hidden;
   - picks the renderer and the free camera from the top bar's menus; on Storm the progressive
     controls are hidden and Render Everything shows;
@@ -51,7 +51,7 @@ try:
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QContextMenuEvent, QKeyEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QLineEdit, QWidget
+    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QWidget
 
     import guitest as gt
     from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
@@ -394,16 +394,10 @@ try:
         check(menu_normals is True, "the context menu's Normals follows its knob (%r)" % (menu_normals,))
         viewer.getParam("normals").setValue(False)
         scale = control("sceneDisplayBar", "normalScale")
-        group = control("sceneDisplayBar", "highlightGroup")
-        require(isinstance(scale, QDoubleSpinBox) and isinstance(group, QLineEdit), "the Display Options popup has Normal Scale and Highlight Group")
+        require(isinstance(scale, QDoubleSpinBox), "the Display Options popup has Normal Scale")
         scale.setValue(0.5)
         ok = yield ("until", lambda: abs(knob("normalScale") - 0.5) < 1e-9, POLL_TIMEOUT_S)
         check(ok, "Normal Scale sets the normalScale knob (%r)" % (knob("normalScale"),))
-        group.setText("picked")
-        group.editingFinished.emit()
-        ok = yield ("until", lambda: knob("highlightGroup") == "picked", POLL_TIMEOUT_S)
-        check(ok, "Highlight Group sets the highlightGroup knob (%r)" % (knob("highlightGroup"),))
-        viewer.getParam("highlightGroup").setValue("")
         viewer.getParam("normalScale").setValue(0.1)
 
         section("scene input")

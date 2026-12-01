@@ -117,6 +117,14 @@ struct NetworkAttribute {
     bool portOnly = false;
     // shown is false here: whether it is shown is the node's state.
     PortDescriptor port;
+    // The targets whose nodes the port takes, when narrower than the node's: a node holding one
+    // port per target refuses another target's node on each.
+    std::vector<std::string> targets;
+    // The attribute names an image file. Its port takes an image, through an Input of the builder,
+    // and no network node; the image is then read through these other attributes' values (name,
+    // value as the manifest names it) so that its pixels reach the shader as they are.
+    bool image = false;
+    std::vector<std::pair<std::string, std::string>> imageSettings;
 };
 
 /**
@@ -139,6 +147,9 @@ struct NetworkNodeLayout {
     std::vector<std::string> defaultPorts;
     // Lowercase words the Tab menu matches like the label, so that a type name finds the node.
     std::vector<std::string> searchAliases;
+    // The node a builder reads its result from (see NetworkBuilder::getResultNode()): a builder
+    // holds one, and users cannot delete it.
+    bool builderResult = false;
 };
 
 /**
@@ -157,6 +168,10 @@ public:
         eConnectionNoSuchOutput,
         eConnectionNoSuchInput,
         eConnectionTypeMismatch,
+        // An image file port takes an image, not a network node's output.
+        eConnectionImageOnly,
+        // An Input of a builder carries an image, which only an image file port takes.
+        eConnectionNotAnImage,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -209,6 +224,11 @@ public:
     }
 
     const NetworkAttribute* findAttribute(const std::string& name) const;
+
+    bool isUserDeletable() const
+    {
+        return !_layout->builderResult;
+    }
 
     /**
      * @brief The output named name, the first output for an empty name; null when there is none.
@@ -287,9 +307,9 @@ public:
 
     /**
      * @brief Whether input inputLabel of downstream may read output outputName of upstream: the
-     * nodes must share a target, the output must exist, the input must be a shown port, and
-     * canConnectPorts() must accept the two. *reason, if given, receives why a refused
-     * connection is refused.
+     * nodes must share a target, the output must exist, the input must be a shown port taking
+     * upstream's targets (NetworkAttribute::targets), and canConnectPorts() must accept the two.
+     * *reason, if given, receives why a refused connection is refused.
      **/
     static ConnectionCheckEnum checkConnection(const NetworkNode& upstream,
                                                const std::string& outputName,
@@ -301,7 +321,7 @@ public:
      * @brief checkConnection() for connecting upstream, or the node it passes on through Dots,
      * to input inputNb of downstream. It reads the output downstream names for that input when
      * upstream has it and is the node that input last had, if any; upstream's first otherwise.
-     * eConnectionOk unless both nodes are network nodes.
+     * Between a network node and any other node only checkGroupInputConnection() applies.
      **/
     static ConnectionCheckEnum checkInputConnection(const NodePtr& upstream,
                                                     const Node& downstream,
@@ -327,6 +347,13 @@ public:
                      const NodePtr& upstream,
                      const std::string& outputName,
                      std::string* reason = nullptr);
+
+    /**
+     * @brief Whether source, which is no network node, may feed input inputNb: an Input of a
+     * builder feeds image file ports (NetworkAttribute::image) and nothing else.
+     **/
+    ConnectionCheckEnum checkGroupInputConnection(const Node& source,
+                                                  int inputNb) const;
 
     /**
      * @brief Why a connection checkConnection() refused is refused, empty for eConnectionOk.

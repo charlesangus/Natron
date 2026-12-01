@@ -632,6 +632,9 @@ public:
     ViewerInstance* isEffectViewer() const;
     NodeGroup* isEffectGroup() const;
 
+    // isEffectGroup() for a group that NodeGroup::isPassThrough(), null for any other node.
+    NodeGroup* isPassThroughGroup() const;
+
     /**
      * @brief Returns a pointer to the rotoscoping context if the node is in the paint context, otherwise NULL.
      **/

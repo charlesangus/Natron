@@ -1572,6 +1572,16 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
 
             return node;
         }
+        std::string refusal;
+        if (builder && builder->refusesNewNode(plugin->getPluginID().toStdString(), &refusal)) {
+            *status = eCreateNodeStatusRefused;
+            std::cerr << refusal << std::endl;
+            if (!isSilentCreation) {
+                errorDialog("Cannot create node", refusal, false);
+            }
+
+            return node;
+        }
     }
 
     _imp->applyNodeCreationContext(plugin, args);
@@ -1798,6 +1808,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             onGroupCreationFinished(node, serialization, autoConnect);
 
             ///Now that the group is created and all nodes loaded, autoconnect the group like other nodes.
+        } else if (createInitialNodes && createGui && !_imp->_creatingGroup) {
+            NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
+            if (builder) {
+                builder->populateNewGraph();
+            }
         }
     }
 

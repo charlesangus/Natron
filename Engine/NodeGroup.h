@@ -420,9 +420,20 @@ public:
 
     virtual bool isHostChannelSelectorSupported(bool* defaultR, bool* defaultG, bool* defaultB, bool* defaultA) const OVERRIDE WARN_UNUSED_RETURN;
     virtual void purgeCaches() OVERRIDE FINAL;
-    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
-    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
-    virtual void appendHashLeafDependents(std::vector<NodePtr>* leaves) const OVERRIDE FINAL;
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE;
+    virtual void appendHashLeafDependents(std::vector<NodePtr>* leaves) const OVERRIDE;
+
+    /**
+     * @brief Whether the group renders as what feeds its Output: graph walks then step through it,
+     * through its GroupInput nodes to its inputs and through its Output to its outputs, and it
+     * is an identity of that node. A group that produces a result of its own from the nodes
+     * inside answers false and is walked and hashed as any other node. Any thread.
+     **/
+    virtual bool isPassThrough() const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
 
     // What feeds the Output: rendered directly, the group is an identity of it.
     virtual EffectInstancePtr getInternalIdentitySource() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -474,13 +485,13 @@ protected:
                             ViewIdx view,
                             double* inputTime,
                             ViewIdx* inputView,
-                            int* inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
+                            int* inputNb) OVERRIDE WARN_UNUSED_RETURN;
     virtual void getFrameRange(double* first, double* last) OVERRIDE FINAL;
     virtual void addProducedPlanes(double time, ViewIdx view, std::list<ImageLayerDesc>* planes) OVERRIDE FINAL;
 
-private:
-
     virtual void initializeKnobs() OVERRIDE;
+
+private:
     virtual bool knobChanged(KnobI * k, ValueChangedReasonEnum reason,
                              ViewSpec /*view*/,
                              double /*time*/,

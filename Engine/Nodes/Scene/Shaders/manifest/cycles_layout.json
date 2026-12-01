@@ -217,7 +217,13 @@
           "name": "Texture Mapping",
           "attributes": ["tex_mapping.translation", "tex_mapping.rotation", "tex_mapping.scale", "tex_mapping.min", "tex_mapping.max", "tex_mapping.use_minmax", "tex_mapping.x_mapping", "tex_mapping.y_mapping", "tex_mapping.z_mapping", "tex_mapping.type", "tex_mapping.projection"]
         }
-      ]
+      ],
+      "image_inputs": {
+        "filename": {
+          "alpha_type": "channel_packed",
+          "colorspace": "raw"
+        }
+      }
     },
     "cycles_float_curve": {
       "groups": [
@@ -370,7 +376,13 @@
           "name": "Texture Mapping",
           "attributes": ["tex_mapping.translation", "tex_mapping.rotation", "tex_mapping.scale", "tex_mapping.min", "tex_mapping.max", "tex_mapping.use_minmax", "tex_mapping.x_mapping", "tex_mapping.y_mapping", "tex_mapping.z_mapping", "tex_mapping.type", "tex_mapping.projection"]
         }
-      ]
+      ],
+      "image_inputs": {
+        "filename": {
+          "alpha_type": "channel_packed",
+          "colorspace": "raw"
+        }
+      }
     },
     "cycles_invert": {
       "groups": [

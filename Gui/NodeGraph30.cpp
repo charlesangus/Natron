@@ -27,6 +27,7 @@
 #include "NodeGraphPrivate.h"
 
 #include <cmath> // abs, ceil, floor
+#include <iterator>
 #include <stdexcept>
 #include <unordered_set>
 #include <vector>
@@ -44,9 +45,10 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
-#include "Engine/Node.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/CurveWidget.h"
@@ -482,11 +484,23 @@ confirmBrokenLinks(const NodesGuiList& nodesToRemove)
                                    text.toStdString(), false)
         != eStandardButtonNo;
 }
+
+bool
+isUserDeletable(const NodeGuiPtr& node)
+{
+    const NodePtr internal = node->getNode();
+    const NetworkNode* network = internal ? dynamic_cast<const NetworkNode*>(internal->getEffectInstance().get()) : NULL;
+
+    return !network || network->isUserDeletable();
+}
 } // anonymous namespace
 
 void
 NodeGraph::removeNode(const NodeGuiPtr& node)
 {
+    if (!isUserDeletable(node)) {
+        return;
+    }
     NodesGuiList nodesToRemove;
     nodesToRemove.push_back(node);
     if (!confirmBrokenLinks(nodesToRemove)) {
@@ -517,7 +531,10 @@ NodeGraph::deleteSelection()
             }
         }
 
-        if (!confirmBrokenLinks(nodesToRemove)) {
+        nodesToRemove.remove_if([](const NodeGuiPtr& node) {
+            return !isUserDeletable(node);
+        });
+        if (nodesToRemove.empty() || !confirmBrokenLinks(nodesToRemove)) {
             return;
         }
 
@@ -526,7 +543,9 @@ NodeGraph::deleteSelection()
         }
 
         pushUndoCommand(new RemoveMultipleNodesCommand(this, nodesToRemove), nodesToRemove);
-        _imp->_selection.clear();
+        for (IndexedNodeGuiList::iterator it = _imp->_selection.begin(); it != _imp->_selection.end();) {
+            it = isUserDeletable(*it) ? _imp->_selection.erase(it) : std::next(it);
+        }
     }
 } // deleteSelection
 

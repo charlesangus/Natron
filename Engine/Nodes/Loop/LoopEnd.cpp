@@ -205,7 +205,7 @@ passesThrough(const NodePtr& node)
 {
     const EffectInstance* effect = node->getEffectInstance().get();
 
-    return node->isEffectGroup() || dynamic_cast<const GroupOutput*>(effect) || dynamic_cast<const GroupInput*>(effect);
+    return node->isPassThroughGroup() || dynamic_cast<const GroupOutput*>(effect) || dynamic_cast<const GroupInput*>(effect);
 }
 
 void

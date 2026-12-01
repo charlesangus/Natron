@@ -47,6 +47,7 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Settings.h"
 
@@ -259,7 +260,7 @@ networkContext(const TabMenuBridge::NetworkFilter& network)
     if (network.pluginIds) {
         setStrings(context, "networkPluginIds", *network.pluginIds);
     }
-    PyDict_SetItemString(context, "networkBackdrop", network.withBackdrop ? Py_True : Py_False);
+    PyDict_SetItemString(context, "networkUtilityNodes", network.withUtilityNodes ? Py_True : Py_False);
 
     return context;
 }
@@ -573,6 +574,18 @@ networkFilterOf(NodeGraph* graph)
     filter.targets = builder->getTargets();
     NodePtr node = builder->getNode();
     filter.key = node ? node->getFullyQualifiedName() : std::string();
+    std::vector<std::string> creatable;
+    bool anyRefused = false;
+    for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
+        if (builder->refusesNewNode(registered.first, nullptr)) {
+            anyRefused = true;
+        } else {
+            creatable.push_back(registered.first);
+        }
+    }
+    if (anyRefused) {
+        filter.pluginIds = creatable;
+    }
 
     return filter;
 }

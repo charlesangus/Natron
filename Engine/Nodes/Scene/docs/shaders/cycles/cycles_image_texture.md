@@ -15,7 +15,7 @@ Generated from the Cycles shader manifest by `tools/shaders/audit_shader_nodes.p
 
 | Label | Script name | Type | Default | Port | Description |
 | --- | --- | --- | --- | --- | --- |
-| Filename | `filename` | string |  | knob only | Filename |
+| Filename | `filename` | string |  | can take an image | Filename |
 | Colorspace | `colorspace` | string |  | knob only | Colorspace |
 | Alpha Type | `alpha_type` | enum | auto | knob only | Alpha Type Options: unassociated, associated, channel_packed, ignore, auto. |
 | Interpolation | `interpolation` | enum | linear | knob only | Interpolation Options: linear, closest, cubic, smart. |

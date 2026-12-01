@@ -57,7 +57,8 @@ struct NetworkFilter {
     std::string key;
     // When set, only these node types are listed.
     std::optional<std::vector<std::string>> pluginIds;
-    bool withBackdrop = true;
+    // Lists Backdrop, Dot and Input too, which a builder takes whatever its targets.
+    bool withUtilityNodes = true;
 };
 
 /**
@@ -120,7 +121,11 @@ void launch(NodeGraph* graph);
  **/
 void launch(NodeGraph* graph, const LaunchContext& context);
 
-// The filter of a builder's graph: the builder's targets, keyed by its name; null for any other graph.
+/**
+ * @brief The filter of a builder's graph: the builder's targets, keyed by its name, and, when the
+ * builder refuses a new node of some network node type (NetworkBuilder::refusesNewNode()), only the
+ * types it takes. Null for any other graph.
+ **/
 std::optional<NetworkFilter> networkFilterOf(NodeGraph* graph);
 
 /**

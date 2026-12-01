@@ -25,7 +25,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 
 | Label | Script name | Type | Default | Port | Description |
 | --- | --- | --- | --- | --- | --- |
-| Tangent Space Normal Texture | `tangent_space_normal_texture` | String |  | knob only | Filename that points to a tangent space normal texture .exr or .tx file (must be mip-mapped and tiled with maketx).   If 'udim_files' is empty and a 'UDIM' token is present in the filename, then 'UDIM' will be replaced with the udim number (i.e. 1001, 1002, etc.) |
+| Tangent Space Normal Texture | `tangent_space_normal_texture` | String |  | can take an image | Filename that points to a tangent space normal texture .exr or .tx file (must be mip-mapped and tiled with maketx).   If 'udim_files' is empty and a 'UDIM' token is present in the filename, then 'UDIM' will be replaced with the udim number (i.e. 1001, 1002, etc.) |
 | Use Default Value When Missing | `use_default_value_when_missing` | Bool | off | knob only | Uses the 'default_value' for missing udims and does not report error |
 | Default Value | `default_value` | Vec3f | 0 0 1 | knob only | Default value to be used for missing udims when 'use_default_value_when_missing' is enabled |
 | Wrap Around | `wrap_around` | Bool | on | knob only | Controls whether to repeat (true) or clamp (false) the texture |

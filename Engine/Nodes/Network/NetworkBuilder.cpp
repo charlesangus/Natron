@@ -29,7 +29,10 @@
 #include <map>
 #include <mutex>
 
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
@@ -90,7 +93,8 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 bool
 NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
 {
-    if ((pluginId == PLUGINID_NATRON_DOT) || (pluginId == PLUGINID_NATRON_BACKDROP) || (pluginId == PLUGINID_NATRON_MISSING_PLUGIN)) {
+    if ((pluginId == PLUGINID_NATRON_DOT) || (pluginId == PLUGINID_NATRON_BACKDROP) || (pluginId == PLUGINID_NATRON_MISSING_PLUGIN)
+        || (pluginId == PLUGINID_NATRON_INPUT)) {
         return true;
     }
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
@@ -110,6 +114,149 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
     }
 
     return false;
+}
+
+NodePtr
+NetworkBuilder::getResultNode() const
+{
+    NodesList nodes;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        if (network && network->layout().builderResult) {
+            return node;
+        }
+    }
+
+    return NodePtr();
+}
+
+std::vector<NodePtr>
+NetworkBuilder::getResultUpstreamNodes() const
+{
+    std::vector<NodePtr> nodes;
+    const NodePtr result = getResultNode();
+
+    if (!result) {
+        return nodes;
+    }
+    nodes.push_back(result);
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const NodePtr node = nodes[i];
+        const int nInputs = node->getNInputs();
+        for (int input = 0; input < nInputs; ++input) {
+            const NodePtr upstream = node->getInput(input);
+            if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
+                continue;
+            }
+            nodes.push_back(upstream);
+        }
+    }
+
+    return nodes;
+}
+
+void
+NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
+{
+    // The result's hash folds in every node it reads from but not their names, which name what
+    // the builder makes from them.
+    const std::vector<NodePtr> nodes = getResultUpstreamNodes();
+
+    h.appendBool(!nodes.empty());
+    if (nodes.empty()) {
+        return;
+    }
+    h.appendU64(nodes.front()->getStoredContentHash());
+    h.appendU64(nodes.size());
+    for (const NodePtr& node : nodes) {
+        h.appendString(node->getScriptName_mt_safe());
+    }
+}
+
+void
+NetworkBuilder::appendExtraHashSources(std::vector<NodePtr>* sources) const
+{
+    const NodePtr result = getResultNode();
+
+    if (result) {
+        sources->push_back(result);
+    }
+}
+
+void
+NetworkBuilder::appendHashLeafDependents(std::vector<NodePtr>* /*leaves*/) const
+{
+}
+
+bool
+NetworkBuilder::isIdentity(double time,
+                           const RenderScale& /*scale*/,
+                           const RectI& /*roi*/,
+                           ViewIdx view,
+                           double* inputTime,
+                           ViewIdx* inputView,
+                           int* inputNb)
+{
+    *inputTime = time;
+    *inputView = view;
+    *inputNb = -1;
+
+    return false;
+}
+
+bool
+NetworkBuilder::refusesNewNode(const std::string& pluginId,
+                               std::string* reason) const
+{
+    const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);
+
+    if (!layout || !layout->builderResult || !getResultNode()) {
+        return false;
+    }
+    if (reason) {
+        *reason = "A builder holds one " + layout->label + " node.";
+    }
+
+    return true;
+}
+
+std::vector<KnobIPtr>
+NetworkBuilder::getConnectableParameters(const KnobIPtr& knob) const
+{
+    std::vector<KnobIPtr> parameters;
+
+    if (!knob) {
+        return parameters;
+    }
+    const KnobChoice* choice = dynamic_cast<const KnobChoice*>(knob.get());
+    std::vector<std::string> entries;
+    if (choice) {
+        for (const ChoiceOption& option : choice->getEntries_mt_safe()) {
+            entries.push_back(option.id);
+        }
+    }
+    for (const KnobIPtr& candidate : getKnobs_mt_safe()) {
+        if (!candidate->isUserKnob() || (candidate == knob) || (candidate->typeName() != knob->typeName()) || (candidate->getDimension() != knob->getDimension())) {
+            continue;
+        }
+        if (choice) {
+            const KnobChoice* candidateChoice = dynamic_cast<const KnobChoice*>(candidate.get());
+            std::vector<std::string> candidateEntries;
+            if (candidateChoice) {
+                for (const ChoiceOption& option : candidateChoice->getEntries_mt_safe()) {
+                    candidateEntries.push_back(option.id);
+                }
+            }
+            if (candidateEntries != entries) {
+                continue;
+            }
+        }
+        parameters.push_back(candidate);
+    }
+
+    return parameters;
 }
 
 void

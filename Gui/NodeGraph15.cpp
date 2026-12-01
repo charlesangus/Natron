@@ -515,7 +515,8 @@ layoutTakesPipe(const NetworkNodeLayout& layout,
             return false;
         }
         for (const NetworkAttribute* attribute : initialPortsOf(layout)) {
-            if (canConnectPorts(fixedTargets, *output, layout.targets, attribute->port)) {
+            const std::vector<std::string>& inputTargets = attribute->targets.empty() ? layout.targets : attribute->targets;
+            if (canConnectPorts(fixedTargets, *output, inputTargets, attribute->port)) {
                 return true;
             }
         }
@@ -526,8 +527,10 @@ layoutTakesPipe(const NetworkNodeLayout& layout,
     if (!input) {
         return false;
     }
+    const NetworkAttribute* fixedAttribute = fixed.findAttribute(input->attribute);
+    const std::vector<std::string>& inputTargets = (fixedAttribute && !fixedAttribute->targets.empty()) ? fixedAttribute->targets : fixedTargets;
     for (const OutputPortDescriptor& output : layout.outputs) {
-        if (canConnectPorts(layout.targets, output, fixedTargets, *input)) {
+        if (canConnectPorts(layout.targets, output, inputTargets, *input)) {
             return true;
         }
     }
@@ -944,6 +947,9 @@ NodeGraph::launchShiftDropMenu()
         if (!portTargetsShared(registered.second, targets)) {
             continue;
         }
+        if (filter->pluginIds && (std::find(filter->pluginIds->begin(), filter->pluginIds->end(), registered.first) == filter->pluginIds->end())) {
+            continue;
+        }
         const NetworkNodeLayout* layout = NetworkNode::findLayout(registered.first);
         if (layout && layoutTakesPipe(*layout, *fixed, pipe.anchorIsOutput, pipe.anchorOutput, pipe.anchorInput)) {
             pluginIds.push_back(registered.first);
@@ -957,7 +963,7 @@ NodeGraph::launchShiftDropMenu()
     }
     filter->targets = targets;
     filter->pluginIds = pluginIds;
-    filter->withBackdrop = false;
+    filter->withUtilityNodes = false;
 
     TabMenuBridge::LaunchContext context;
     context.network = filter;

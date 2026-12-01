@@ -14,7 +14,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 
 | Label | Script name | Type | Default | Port | Description |
 | --- | --- | --- | --- | --- | --- |
-| File | `file` | String |  | knob only | Filename of an EXR or TX format texture (must be mip-mapped and tiled with maketx). If filename contains '<UDIM>', udim index substitution is performed on filename. |
+| File | `file` | String |  | can take an image | Filename of an EXR or TX format texture (must be mip-mapped and tiled with maketx). If filename contains '<UDIM>', udim index substitution is performed on filename. |
 | Output Mode | `output_mode` | Int | rgb | knob only | Controls which channel(s) to output Options: rgb, r, g, b, a. |
 | St | `st` | Vec2f | 1 1 | port | Texture coordinate to use to fetch this texture. |
 | Wrap S | `wrapS` | Int | useMetadata | knob only | Wrap mode when reading this texture. Options: black, clamp, repeat, mirror, useMetadata. |

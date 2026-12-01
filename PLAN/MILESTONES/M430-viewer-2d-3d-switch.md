@@ -73,7 +73,7 @@ Acceptance sketch:
 
 ## Phase 430.2: Output binding
 
-- [ ] M430.P2.T1 — Live texture source of a node's own output
+- [x] M430.P2.T1 — Live texture source of a node's own output
   - files: `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`, `Tests/Scene/LiveTexture_Test.cpp`
   - approach: factor the body of `getLiveTextureSource` (`SceneNodeAuthoring.h:163`) so that `getOwnLiveTextureSource(const EffectInstance& source, const EffectInstance& consumer, layer, &out, &udimError)` reads the source node itself rather than what is connected to an input. It uses the same frame range, `varying`, `contentHash` and `kNatronMetadataKeyUdimTiles` rules. The existing function calls it.
   - verify: gtest. For a USDTexturePaint with tiles 1001 and 1002, the source is a UDIM set with those tiles, and `getUri` holds `<UDIM>`. A Constant gives a single static texture.

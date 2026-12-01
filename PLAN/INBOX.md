@@ -93,3 +93,9 @@ New milestone, E14: build the viewport engine without blocking paint. Do the bui
 - from: natron-executor-4 (seen on M21 - Deep Tier-2 Nodes and M624 - Native Geometry Viewer Cutover gates, 2026-12-01)
 
 `USDRenderNodeTest.ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatingTheScene` (Tests/Scene/USDRender_Test.cpp:1037-1038) failed on two unrelated lanes' remote gates today and passed on ctest's rerun each time; the failing run also logged "The file's meters per unit is 0.01; the project's is 1. Match Project Units converts it." (Persistent variant). Small bug-fix milestone under the render/USD epic: find the ordering/state dependency and make it deterministic.
+
+### 2026-12-01T23:40:00Z — change-request — USDGeoModify GUI script drives the GeoTransform handle
+- refs: none
+- from: natron-executor-4 (deferred from M612 - USDGeoModify Node review round 1, PR #463)
+
+Once F40 - 3D Viewer Tools (with M604 - GeoTransform Viewer Handles) and F42 - Geometry USD Bridge Controls are both on main, change `Tests/gui/m612_usdgeomodify.py` to move the inner GeoTransform by dragging its viewer handle (model on `m604_geo_handles.py`) instead of setting translate through the knob, keeping the knob check. Small follow-up task; depends on F40 and F42 landing.

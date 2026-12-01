@@ -10243,6 +10243,8 @@ struct SceneViewport::Implementation {
     struct PaintJob {
         std::vector<PaintJobEntry> sessions;
         bool renderThrough = false;
+        // The viewport whose own preview view the worker renders.
+        const void* throughOwner = nullptr;
         bool throughRendered = false;
         bool throughAborted = false;
         ThroughPreview through;
@@ -16441,7 +16443,7 @@ SceneViewport::Implementation::renderThroughPreview(const NodeWPtr& weakNode,
         NodePtr input = paintNode ? paintNode->getInput(request.input) : NodePtr();
         if (usdTexturePaint && !abortInfo->isAborted() && !throughAbort->isAborted()) {
             aspect = PaintThrough::inputAspect(input ? input->getEffectInstance() : EffectInstancePtr(), request.time, ViewIdx(0));
-            ok = usdTexturePaint->renderPaintThroughPreview(request.input, request.camera, request.width, request.height, request.time, throughAbort, &rgba);
+            ok = usdTexturePaint->renderPaintThroughPreview(job->throughOwner, request.input, request.camera, request.width, request.height, request.time, throughAbort, &rgba);
         }
         releaseOnMainThread(std::move(input));
         releaseOnMainThread(std::move(effect));
@@ -16601,9 +16603,10 @@ SceneViewport::refreshPaintOverlays()
             Implementation::ThroughRequest request;
             if (_imp->makeThroughRequest(effect, pose, width(), height(), &request)) {
                 job.through.request = request;
+                job.throughOwner = _imp.get();
                 job.renderThrough = !Implementation::sameThroughRequest(request, _imp->throughPreview.request);
                 // Only the main thread may create the view or set its knobs and inputs; the render then changes none.
-                if (job.renderThrough && !effect->configurePaintThroughPreview(request.input, request.camera, request.time)) {
+                if (job.renderThrough && !effect->configurePaintThroughPreview(job.throughOwner, request.input, request.camera, request.time)) {
                     job.renderThrough = false;
                 }
             } else if (_imp->throughPreview.request.input >= 0) {

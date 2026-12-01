@@ -1204,10 +1204,22 @@ std::vector<int>
 USDTexturePaint::getPaintThroughInputsInUse() const
 {
     std::set<int> inputs;
+
+    for (const std::pair<const RotoLayer*, int>& read : getPaintThroughReads()) {
+        inputs.insert(read.second);
+    }
+
+    return std::vector<int>(inputs.begin(), inputs.end());
+}
+
+std::set<std::pair<const RotoLayer*, int>>
+USDTexturePaint::getPaintThroughReads() const
+{
+    std::set<std::pair<const RotoLayer*, int>> reads;
     const RotoCurveContextPtr context = getNode()->getCurveContext();
 
     if (!context) {
-        return std::vector<int>();
+        return reads;
     }
     for (const RotoDrawableItemPtr& item : context->getCurvesByRenderOrder(false)) {
         const RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item);
@@ -1222,11 +1234,11 @@ USDTexturePaint::getPaintThroughInputsInUse() const
         // The menu is foreground, background, background2 ...: entry N reads input N - 1.
         const int input = source->getValue() - 1;
         if ((input >= kFirstPaintThroughInput) && (input < kFirstPaintThroughInput + kPaintThroughInputCount)) {
-            inputs.insert(input);
+            reads.insert(std::make_pair(session.get(), input));
         }
     }
 
-    return std::vector<int>(inputs.begin(), inputs.end());
+    return reads;
 }
 
 PaintThrough::Knobs
@@ -1339,13 +1351,14 @@ USDTexturePaint::setPaintThroughPlacement(int inputNb,
 }
 
 NodePtr
-USDTexturePaint::paintThroughPreviewNode(int inputNb)
+USDTexturePaint::paintThroughPreviewNode(const void* owner,
+                                         int inputNb)
 {
     AppInstancePtr app = getApp();
     NodePtr viewNode;
     {
         std::lock_guard<std::mutex> lock(_viewsMutex);
-        std::map<int, NodePtr>::const_iterator found = _previewViews.find(inputNb);
+        std::map<std::pair<const void*, int>, NodePtr>::const_iterator found = _previewViews.find(std::make_pair(owner, inputNb));
         if (found != _previewViews.end()) {
             viewNode = found->second;
         }
@@ -1363,7 +1376,7 @@ USDTexturePaint::paintThroughPreviewNode(int inputNb)
             return NodePtr();
         }
         std::lock_guard<std::mutex> lock(_viewsMutex);
-        _previewViews[inputNb] = viewNode;
+        _previewViews[std::make_pair(owner, inputNb)] = viewNode;
     }
 
     return viewNode;
@@ -1376,7 +1389,8 @@ USDTexturePaint::getPrimPatternExpression() const
 }
 
 bool
-USDTexturePaint::configurePaintThroughPreview(int inputNb,
+USDTexturePaint::configurePaintThroughPreview(const void* owner,
+                                              int inputNb,
                                               const SceneRaster::ExplicitCamera& camera,
                                               double time)
 {
@@ -1384,7 +1398,7 @@ USDTexturePaint::configurePaintThroughPreview(int inputNb,
         return false;
     }
 
-    const NodePtr viewNode = paintThroughPreviewNode(inputNb);
+    const NodePtr viewNode = paintThroughPreviewNode(owner, inputNb);
     if (!viewNode) {
         return false;
     }
@@ -1420,7 +1434,8 @@ USDTexturePaint::configurePaintThroughPreview(int inputNb,
 }
 
 bool
-USDTexturePaint::renderPaintThroughPreview(int inputNb,
+USDTexturePaint::renderPaintThroughPreview(const void* owner,
+                                           int inputNb,
                                            const SceneRaster::ExplicitCamera& camera,
                                            int w,
                                            int h,
@@ -1434,7 +1449,7 @@ USDTexturePaint::renderPaintThroughPreview(int inputNb,
     NodePtr viewNode;
     {
         std::lock_guard<std::mutex> lock(_viewsMutex);
-        std::map<int, NodePtr>::const_iterator found = _previewViews.find(inputNb);
+        std::map<std::pair<const void*, int>, NodePtr>::const_iterator found = _previewViews.find(std::make_pair(owner, inputNb));
         if (found != _previewViews.end()) {
             viewNode = found->second;
         }
@@ -4404,7 +4419,7 @@ renderPlate(const NodePtr& input,
         return false;
     }
     if (!ok) {
-        *error = QObject::tr("The input %1 could not be rendered.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
+        *error = QObject::tr("The input %1 could not be rendered.").arg(QString::fromUtf8(input->getLabel_mt_safe().c_str())).toStdString();
 
         return false;
     }
@@ -4412,7 +4427,7 @@ renderPlate(const NodePtr& input,
         return true;
     }
     if (image->getBitDepth() != eImageBitDepthFloat) {
-        *error = QObject::tr("The input %1 did not render in floating point.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
+        *error = QObject::tr("The input %1 did not render in floating point.").arg(QString::fromUtf8(input->getLabel_mt_safe().c_str())).toStdString();
 
         return false;
     }
@@ -4524,7 +4539,7 @@ USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
         region = RectD();
     }
     if (infiniteWithoutFormat) {
-        *error = tr("The input %1 is infinite and the project has no format to read it over.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
+        *error = tr("The input %1 is infinite and the project has no format to read it over.").arg(QString::fromUtf8(input->getLabel_mt_safe().c_str())).toStdString();
 
         return false;
     }
@@ -5610,18 +5625,19 @@ std::string
 USDTexturePaint::throughWarningText(const NodePtr& input,
                                     const std::string& reason)
 {
-    return QString::fromUtf8("%1: %2").arg(QString::fromStdString(input->getLabel()), QString::fromStdString(reason)).toStdString();
+    return QString::fromUtf8("%1: %2").arg(QString::fromStdString(input->getLabel_mt_safe()), QString::fromStdString(reason)).toStdString();
 }
 
 void
 USDTexturePaint::collectBufferThroughWarnings(std::vector<std::string>* warnings) const
 {
+    const std::set<std::pair<const RotoLayer*, int>> reads = getPaintThroughReads();
     std::vector<std::pair<int, NodePtr>> views;
     {
         std::lock_guard<std::mutex> lock(_viewsMutex);
         for (std::map<std::pair<const RotoLayer*, int>, SessionView>::const_iterator it = _throughViews.begin(); it != _throughViews.end(); ++it) {
             const RotoLayerPtr session = it->second.session.lock();
-            if (session && (getSessionPaintModel(session) != ePaintModelDirect)) {
+            if (session && (getSessionPaintModel(session) != ePaintModelDirect) && reads.count(it->first)) {
                 views.push_back(std::make_pair(it->first.second, it->second.node));
             }
         }

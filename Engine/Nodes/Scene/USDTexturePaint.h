@@ -804,23 +804,26 @@ public:
     void setPaintThroughPlacement(int inputNb, const PaintThrough::Placement& placement, double time);
 
     /**
-     * @brief Sets up the view renderPaintThroughPreview() renders input inputNb with: creates it
-     * unless it exists, gives it camera, the Prim Pattern and input inputNb's paint-through knobs
-     * at time, and connects it to the Scene and to that input. Main thread. False when inputNb is
-     * not a Bg input or the view could not be created.
+     * @brief Sets up the view renderPaintThroughPreview() renders input inputNb with for owner:
+     * creates it unless it exists, gives it camera, the Prim Pattern and input inputNb's
+     * paint-through knobs at time, and connects it to the Scene and to that input. Each owner, a
+     * viewport, has views of its own, so one never renders with another's camera. Main thread.
+     * False when inputNb is not a Bg input or the view could not be created.
      **/
-    bool configurePaintThroughPreview(int inputNb,
+    bool configurePaintThroughPreview(const void* owner,
+                                      int inputNb,
                                       const SceneRaster::ExplicitCamera& camera,
                                       double time);
 
     /**
-     * @brief Renders the view configurePaintThroughPreview() last set up for input inputNb at
+     * @brief Renders the view configurePaintThroughPreview() last set up for owner and input inputNb at
      * time, over the paint space of camera's aspect, resampled to w by h pixels: 4 floats per
      * pixel, row-major and bottom-up. Changes no knob or connection, so it runs on any thread.
      * False when the view was never set up, it has no image input, w or h is not positive, the
      * render failed or abortInfo aborted it.
      **/
-    bool renderPaintThroughPreview(int inputNb,
+    bool renderPaintThroughPreview(const void* owner,
+                                   int inputNb,
                                    const SceneRaster::ExplicitCamera& camera,
                                    int w,
                                    int h,
@@ -920,7 +923,11 @@ private:
     // How a paint-through input that reveals transparent black is named on the node, for Direct and Buffer sessions alike.
     static std::string throughWarningText(const NodePtr& input, const std::string& reason) WARN_UNUSED_RETURN;
 
-    // Appends the warning each Buffer session's through view posted for its input, named by throughWarningText.
+    // Each session not frozen and the Bg input one of its Reveal or Clone strokes reads as its Source.
+    std::set<std::pair<const RotoLayer*, int>> getPaintThroughReads() const WARN_UNUSED_RETURN;
+
+    // Appends the warning each Buffer session's through view posted for its input, named by throughWarningText,
+    // for the views a stroke still reads: a view nothing pulls never renders again to clear its message.
     void collectBufferThroughWarnings(std::vector<std::string>* warnings) const;
 
     void syncThroughView(const RotoLayerPtr& session, int inputNb, const NodePtr& viewNode);
@@ -1148,14 +1155,14 @@ private:
     void landDirectPaint(bool final);
 
     // The preview view of input inputNb, created when it has none, which only the main thread may do.
-    NodePtr paintThroughPreviewNode(int inputNb);
+    NodePtr paintThroughPreviewNode(const void* owner, int inputNb);
 
     // Views are looked up from render threads while the main thread creates them.
     mutable std::mutex _viewsMutex;
     std::map<const RotoLayer*, SessionView> _views;
     std::map<std::pair<const RotoLayer*, int>, SessionView> _throughViews;
-    // The preview-only views of renderPaintThroughPreview(), by input.
-    std::map<int, NodePtr> _previewViews;
+    // The preview-only views of renderPaintThroughPreview(), by owner and input.
+    std::map<std::pair<const void*, int>, NodePtr> _previewViews;
 
     struct TileBuild {
         U64 key = 0;

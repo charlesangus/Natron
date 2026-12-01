@@ -10,7 +10,7 @@ and efficient deep-data transformations.
 
 ## Phase 51.1: OpenDCX integration and DeepBlur
 
-- [ ] M51.P1.T4 — Check that OpenDCX builds and runs against our OpenEXR 3 (do this first)
+- [x] M51.P1.T4 — Check that OpenDCX builds and runs against our OpenEXR 3 (do this first)
   - files: a throwaway build in the natron-dev container; findings in this file's `## Decisions`
   - approach: OpenDCX was written against OpenEXR 2.x and the old IlmBase/Imath split; our baseline is OpenEXR 3 with standalone Imath (CY2027 direction). Build its library alone against the container's OpenEXR 3 and Imath, list every API break, and run its deep-pixel tests. Record one of: builds as is; builds with a small patch set (list it, to carry as a pinned fork patch); or the port is large, in which case stop and bring the user the choice between porting it and writing DeepBlur and DeepTransform natively on `renderDeepRoI`.
   - verify: the decision line names the outcome, the OpenEXR/Imath versions built against, and the patch list or break count.
@@ -98,3 +98,4 @@ library is vendored and statically linked; no external runtime dependency.
   workflows), then utility/polish. Blocks on M18 shipping; pairs naturally
   with M21 (deep tier-2 nodes).
 - 2026-11-14 — **OpenDCX build check first, DeepInfo narrowed** (user accepted /cat-plan proposals): M51.P1.T4 checks OpenDCX against OpenEXR 3 before anything builds on it; registry tasks now use `.reg.inc` files (`HostModel/EffectPluginLoader.cpp` does not exist); per-pixel inspection belongs to M32 - Deep Sample Node, so DeepInfo reports whole-image statistics only.
+- 2026-12-01 — **OpenDCX builds with a small patch set** (M51.P1.T4): pinned upstream `b817e36a324eaeb0f908bcdd582afe25d96cae37` (last commit 2017-07-20, modified BSD, no CMake, no tests). All 7 `opendcx/` library TUs compile with g++ `-std=c++20` against OpenEXR 3.1.5 / Imath 3.1.6 (host toolchain; Docker unavailable that session) after 8 line changes in 6 files: `OpenEXR/half.h`, `OpenEXR/Imath*.h` → `Imath/...`, `OpenEXR/IlmThreadMutex.h` → `IlmThreadMutex.h`, and `static const float maxSpCoverageScale` → `static constexpr` in `DcxDeepFlags.h`. Patch kept at `.local/tmp/m51/opendcx-openexr3.diff` (main checkout). The core library has no Nuke NDK dependency. It has **no DeepBlur equivalent**, so DeepBlur (M51.P1.T2) is written natively; `Dcx::DeepTransform` (`DcxDeepTransform.{h,cpp}`) and `DcxDeepPixel` (subpixel-mask flatten/merge/split) are what we reuse, through an adapter from our deep buffers to `Dcx::DeepPixel`.

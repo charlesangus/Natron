@@ -28,7 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -65,9 +68,6 @@ const double kHitTolerancePixels = 4.;
 struct GuidePrim {
     PXR_NS::SdfPath path;
     GuideKindEnum kind = eGuideKindCamera;
-    // A volume with no authored extent: the box its fields' files record, in the volume's own
-    // space. Empty when the volume has an extent, or its files record none or cannot be read.
-    PXR_NS::GfRange3d fileBounds;
 };
 
 struct Guide {
@@ -87,22 +87,62 @@ const char* getGuideKindName(GuideKindEnum kind);
 bool getGuideKind(const PXR_NS::UsdPrim& prim, GuideKindEnum* kind);
 
 // The prims of stage that get a guide, in traversal order, and in *hasLights whether stage has
-// any UsdLux light, a gprim with the light API included. Depends only on the stage's composition
-// and the files of the volumes with no authored extent, so a viewer keeps it until the stage
-// changes. Reads those files' grid metadata, through VolumeFields' cache: never call it on the
-// main thread.
+// any UsdLux light, a gprim with the light API included. Depends only on the stage's composition,
+// so a viewer keeps it until the stage changes.
 std::vector<GuidePrim> findGuidePrims(const PXR_NS::UsdStageRefPtr& stage, bool* hasLights = nullptr);
 
 // The box volume's fields' OpenVDB files record around their grids, in the volume's own space,
-// with the files the field prims name at the earliest time; each field counts by its fieldName
-// grid, or every grid of its file when it names none. Empty when no file can be read. Reads the
-// files' grid metadata only, never voxels.
-PXR_NS::GfRange3d computeVolumeFileBounds(const PXR_NS::UsdPrim& volume);
+// with the files the field prims name at time; each field counts by its fieldName grid, or every
+// grid of its file when it names none. Empty when no file can be read. Reads the files' grid
+// metadata only, never voxels, through VolumeFields' cache, on the calling thread: never call it
+// on the main thread, which goes through a VolumeFileBounds instead.
+PXR_NS::GfRange3d computeVolumeFileBounds(const PXR_NS::UsdPrim& volume, PXR_NS::UsdTimeCode time);
 
-// The volume's box in its own space at time: its authored extent, else fileBounds.
+// computeVolumeFileBounds() without waiting on a file: resolves the field files and reads their
+// metadata on a thread of its own, keeping each read file's grids and each volume's box per
+// time. Thread-safe.
+class VolumeFileBounds {
+public:
+    // Calls its argument with the stage, under whatever lock reading it needs; a null stage when
+    // there is none to read.
+    using StageRead = std::function<void(const PXR_NS::UsdStageRefPtr& stage)>;
+    using StageReader = std::function<void(const StageRead& read)>;
+
+    // onRead is called on the reading thread each time a box lands.
+    VolumeFileBounds(const StageReader& reader,
+                     const std::function<void()>& onRead);
+    // Waits for the read under way, if any.
+    ~VolumeFileBounds();
+
+    VolumeFileBounds(const VolumeFileBounds&) = delete;
+    VolumeFileBounds& operator=(const VolumeFileBounds&) = delete;
+
+    // volume's box at time as last read. When time has no box yet, or invalidate() has been
+    // called since its read, a read is queued and the box last read for volume stands in
+    // meanwhile: at time when there is one, else at any time, else empty.
+    PXR_NS::GfRange3d bounds(const PXR_NS::UsdPrim& volume, PXR_NS::UsdTimeCode time);
+
+    // Every box read so far goes stale and is read again when next asked for, the files' grids
+    // too if a file changed on disk. For a change of the stage.
+    void invalidate();
+
+    // Grows each time a box lands, for a caller to tell when what it built from bounds() is out
+    // of date.
+    std::uint64_t generation() const;
+
+    // Blocks until no read is queued or under way.
+    void waitIdle();
+
+private:
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
+
+// The volume's box in its own space at time: its authored extent, else the box its fields' files
+// record, through files when not null and computeVolumeFileBounds() otherwise.
 PXR_NS::GfRange3d computeVolumeLocalBounds(const PXR_NS::UsdPrim& volume,
                                            PXR_NS::UsdTimeCode time,
-                                           const PXR_NS::GfRange3d& fileBounds);
+                                           VolumeFileBounds* files);
 
 // The twelve edges of box, in world space through localToWorld.
 void buildBoxLines(const PXR_NS::GfRange3d& box,
@@ -122,11 +162,13 @@ void buildLightLines(const PXR_NS::UsdPrim& prim,
                      double length,
                      std::vector<PXR_NS::GfVec3d>* segments);
 
-// The guides of prims at time. Invisible prims get none, nor does a volume with no box.
+// The guides of prims at time. Invisible prims get none, nor does a volume with no box. A volume
+// with no authored extent gets its box through volumeFiles as computeVolumeLocalBounds() does.
 std::vector<Guide> buildGuides(const PXR_NS::UsdStageRefPtr& stage,
                                const std::vector<GuidePrim>& prims,
                                PXR_NS::UsdTimeCode time,
-                               double length);
+                               double length,
+                               VolumeFileBounds* volumeFiles = nullptr);
 
 // The index of the guide nearest pixel within kHitTolerancePixels, or -1; *world is the point hit.
 // Guides at skipPath are ignored, as are volume guides: hitVolume() picks a volume by its inside. A

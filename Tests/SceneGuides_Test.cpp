@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -116,6 +117,42 @@ defineVolume(const PXR_NS::UsdStageRefPtr& stage,
 }
 
 const char* const kGrids = NATRON_TESTS_FIXTURES_DIR "/volume-grids.vdb";
+// A sphere of radius 0.5 at x = -0.625 on frame 1 and x = +0.625 on frame 2.
+const char* const kSphere1 = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb";
+const char* const kSphere2 = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0002.vdb";
+
+// A volume at path whose density field reads the sphere sequence's density grid, its filePath
+// sampled at frames 1 and 2.
+PXR_NS::UsdVolVolume
+defineSphereSequence(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::string& path)
+{
+    PXR_NS::UsdVolVolume volume = defineVolume(stage, path, kSphere1, "density");
+    const PXR_NS::UsdVolOpenVDBAsset field(stage->GetPrimAtPath(PXR_NS::SdfPath(path).AppendChild(PXR_NS::TfToken("density"))));
+    const PXR_NS::UsdAttribute filePath = field.GetFilePathAttr();
+    filePath.Clear();
+    filePath.Set(PXR_NS::SdfAssetPath(kSphere1), PXR_NS::UsdTimeCode(1.));
+    filePath.Set(PXR_NS::SdfAssetPath(kSphere2), PXR_NS::UsdTimeCode(2.));
+
+    return volume;
+}
+
+// A reader of stage that counts its reads in *reads.
+SceneGuides::VolumeFileBounds::StageReader
+readerOf(const PXR_NS::UsdStageRefPtr& stage,
+         std::atomic<int>* reads)
+{
+    return [stage, reads](const SceneGuides::VolumeFileBounds::StageRead& read) {
+        ++*reads;
+        read(stage);
+    };
+}
+
+double
+centreX(const PXR_NS::GfRange3d& box)
+{
+    return (box.GetMin()[0] + box.GetMax()[0]) * 0.5;
+}
 } // anonymous namespace
 
 TEST(SceneGuides, PerspectiveCameraFrustumMatchesGfCamera)
@@ -381,8 +418,13 @@ TEST(SceneGuides, VolumeIsABoxOfItsExtentInWorldSpace)
     const PXR_NS::GfRange3d world = guides[0].bounds.ComputeAlignedRange();
     EXPECT_LT((world.GetMin() - GfVec3d(4., -2., -3.)).GetLength(), 1e-6);
     EXPECT_LT((world.GetMax() - GfVec3d(6., 2., 3.)).GetLength(), 1e-6);
-    // The file is never read when the extent is authored.
-    EXPECT_TRUE(SceneGuides::findGuidePrims(stage)[0].fileBounds.IsEmpty());
+    // The files are never read when the extent is authored.
+    std::atomic<int> reads(0);
+    SceneGuides::VolumeFileBounds files(readerOf(stage, &reads), std::function<void()>());
+    EXPECT_EQ(SceneGuides::buildGuides(stage, SceneGuides::findGuidePrims(stage), PXR_NS::UsdTimeCode::Default(), kLength, &files).size(), 1u);
+    files.waitIdle();
+    EXPECT_EQ(reads.load(), 0);
+    EXPECT_EQ(files.generation(), 0u);
 }
 
 TEST(SceneGuides, VolumeWithoutExtentUsesItsFieldsFileBounds)
@@ -394,14 +436,17 @@ TEST(SceneGuides, VolumeWithoutExtentUsesItsFieldsFileBounds)
 
     const std::vector<SceneGuides::GuidePrim> prims = SceneGuides::findGuidePrims(stage);
     ASSERT_EQ(prims.size(), 2u);
+    const PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default();
+    const PXR_NS::GfRange3d first = SceneGuides::computeVolumeFileBounds(stage->GetPrimAtPath(PXR_NS::SdfPath("/First")), time);
+    const PXR_NS::GfRange3d second = SceneGuides::computeVolumeFileBounds(stage->GetPrimAtPath(PXR_NS::SdfPath("/Second")), time);
     // A 2^3 block of 0.1 voxels from index 0: its voxels' extents span -0.05 to 0.15.
     for (int i = 0; i < 3; ++i) {
-        EXPECT_NEAR(prims[0].fileBounds.GetMin()[i], -0.05, 1e-6) << i;
-        EXPECT_NEAR(prims[0].fileBounds.GetMax()[i], 0.15, 1e-6) << i;
+        EXPECT_NEAR(first.GetMin()[i], -0.05, 1e-6) << i;
+        EXPECT_NEAR(first.GetMax()[i], 0.15, 1e-6) << i;
     }
-    EXPECT_NEAR(prims[1].fileBounds.GetMin()[0], 0.95, 1e-6);
-    EXPECT_NEAR(prims[1].fileBounds.GetMax()[0], 1.15, 1e-6);
-    EXPECT_NEAR(prims[1].fileBounds.GetMax()[1], 0.15, 1e-6);
+    EXPECT_NEAR(second.GetMin()[0], 0.95, 1e-6);
+    EXPECT_NEAR(second.GetMax()[0], 1.15, 1e-6);
+    EXPECT_NEAR(second.GetMax()[1], 0.15, 1e-6);
 
     const std::vector<SceneGuides::Guide> guides = SceneGuides::buildGuides(stage, prims, PXR_NS::UsdTimeCode::Default(), kLength);
     ASSERT_EQ(guides.size(), 2u);
@@ -417,7 +462,7 @@ TEST(SceneGuides, VolumeWithMissingFileHasNoGuide)
 
     const std::vector<SceneGuides::GuidePrim> prims = SceneGuides::findGuidePrims(stage);
     ASSERT_EQ(prims.size(), 1u);
-    EXPECT_TRUE(prims[0].fileBounds.IsEmpty());
+    EXPECT_TRUE(SceneGuides::computeVolumeFileBounds(stage->GetPrimAtPath(PXR_NS::SdfPath("/Missing")), PXR_NS::UsdTimeCode::Default()).IsEmpty());
     EXPECT_TRUE(SceneGuides::buildGuides(stage, prims, PXR_NS::UsdTimeCode::Default(), kLength).empty());
 }
 
@@ -446,4 +491,75 @@ TEST(SceneGuides, HitVolumeTakesTheNearestBoxTheRayEnters)
     // Boxes behind the ray's start and off to the side are missed.
     EXPECT_EQ(SceneGuides::hitVolume(PXR_NS::GfRay(GfVec3d(0., 0., -13.), GfVec3d(0., 0., -1.)), guides, &enter, &exit), -1);
     EXPECT_EQ(SceneGuides::hitVolume(PXR_NS::GfRay(GfVec3d(5., 0., 0.), GfVec3d(0., 0., -1.)), guides, &enter, &exit), -1);
+}
+
+TEST(SceneGuides, ATimeSampledFilePathGivesEachTimeItsFilesBox)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    defineSphereSequence(stage, "/Sphere");
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/Sphere"));
+
+    const PXR_NS::GfRange3d frame1 = SceneGuides::computeVolumeFileBounds(prim, PXR_NS::UsdTimeCode(1.));
+    const PXR_NS::GfRange3d frame2 = SceneGuides::computeVolumeFileBounds(prim, PXR_NS::UsdTimeCode(2.));
+    ASSERT_FALSE(frame1.IsEmpty());
+    ASSERT_FALSE(frame2.IsEmpty());
+    EXPECT_NEAR(centreX(frame1), -0.625, 0.05);
+    EXPECT_NEAR(centreX(frame2), 0.625, 0.05);
+
+    const std::vector<SceneGuides::GuidePrim> prims = SceneGuides::findGuidePrims(stage);
+    for (double time : { 1., 2. }) {
+        const std::vector<SceneGuides::Guide> guides = SceneGuides::buildGuides(stage, prims, PXR_NS::UsdTimeCode(time), kLength);
+        ASSERT_EQ(guides.size(), 1u) << time;
+        EXPECT_NEAR(centreX(guides[0].bounds.GetRange()), centreX((time == 1.) ? frame1 : frame2), 1e-6) << time;
+    }
+}
+
+// Asked for a time not yet read, it answers the box last read for the volume and reads the new
+// time's files on its own thread; a time read before is answered from what was read, until the
+// stage changes.
+TEST(SceneGuides, VolumeFileBoundsReadsEachTimeOffTheCallingThread)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    defineSphereSequence(stage, "/Sphere");
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/Sphere"));
+    const PXR_NS::GfRange3d frame1 = SceneGuides::computeVolumeFileBounds(prim, PXR_NS::UsdTimeCode(1.));
+    const PXR_NS::GfRange3d frame2 = SceneGuides::computeVolumeFileBounds(prim, PXR_NS::UsdTimeCode(2.));
+    ASSERT_NE(frame1, frame2);
+    std::atomic<int> reads(0);
+    std::atomic<int> landed(0);
+    SceneGuides::VolumeFileBounds files(readerOf(stage, &reads), [&landed]() { ++landed; });
+
+    // Never read: nothing to stand in.
+    EXPECT_TRUE(files.bounds(prim, PXR_NS::UsdTimeCode(1.)).IsEmpty());
+    files.waitIdle();
+    EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(1.)), frame1);
+    EXPECT_EQ(landed.load(), 1);
+
+    // Frame 1's box stands in until frame 2's lands.
+    EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(2.)), frame1);
+    files.waitIdle();
+    EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(2.)), frame2);
+    EXPECT_EQ(files.generation(), 2u);
+
+    // Both times are kept.
+    const int readsBefore = reads.load();
+    EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(1.)), frame1);
+    EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(2.)), frame2);
+    files.waitIdle();
+    EXPECT_EQ(reads.load(), readsBefore);
+
+    // Guides built through it draw the box of their time.
+    const std::vector<SceneGuides::GuidePrim> prims = SceneGuides::findGuidePrims(stage);
+    for (double time : { 1., 2. }) {
+        const std::vector<SceneGuides::Guide> guides = SceneGuides::buildGuides(stage, prims, PXR_NS::UsdTimeCode(time), kLength, &files);
+        ASSERT_EQ(guides.size(), 1u) << time;
+        EXPECT_EQ(guides[0].bounds.GetRange(), (time == 1.) ? frame1 : frame2) << time;
+    }
+
+    // A changed stage reads a time again, its old box standing in meanwhile.
+    files.invalidate();
+    EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(1.)), frame1);
+    files.waitIdle();
+    EXPECT_GT(reads.load(), readsBefore);
+    EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(1.)), frame1);
 }

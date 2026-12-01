@@ -29,7 +29,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cmath>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -621,6 +620,33 @@ volumeWarningText(const UsdStageRefPtr& stage,
     return text;
 } // volumeWarningText
 
+double
+stormTextureBytes(const VolumeFields::Grid& grid)
+{
+    // The grid types Storm's OpenVDB texture loader takes, each kept at its own precision.
+    double bytesPerVoxel = 0.;
+    if (grid.valueType == "float") {
+        bytesPerVoxel = sizeof(float);
+    } else if (grid.valueType == "double") {
+        bytesPerVoxel = sizeof(double);
+    } else if (grid.valueType == "vec3s") {
+        bytesPerVoxel = 3 * sizeof(float);
+    } else if (grid.valueType == "vec3d") {
+        bytesPerVoxel = 3 * sizeof(double);
+    }
+    if (!grid.hasBounds) {
+        return 0.;
+    }
+    // The box's size in index space, not its world extent over the voxel size, which a rotated
+    // or sheared transform inflates.
+    double voxels = 1.;
+    for (int axis = 0; axis < 3; ++axis) {
+        voxels *= std::max(grid.indexSize[axis], 0);
+    }
+
+    return voxels * bytesPerVoxel;
+}
+
 std::string
 downsampleText(const UsdStageRefPtr& stage,
                const std::vector<SdfPath>& volumes,
@@ -632,7 +658,6 @@ downsampleText(const UsdStageRefPtr& stage,
     if (!stage || volumes.empty()) {
         return std::string();
     }
-    // OpenVDB grids reach the texture as 32-bit floats, one per component.
     const double kBytesPerMegabyte = 1048576.;
     std::map<std::string, std::vector<VolumeFields::Grid>> files;
     std::vector<std::string> over;
@@ -678,19 +703,11 @@ downsampleText(const UsdStageRefPtr& stage,
                     break;
                 }
             }
-            if (!grid || !grid->hasBounds) {
+            const double bytes = grid ? stormTextureBytes(*grid) : 0.;
+            if (bytes <= 0.) {
                 continue;
             }
-            double voxels = 1.;
-            for (int axis = 0; axis < 3; ++axis) {
-                if (grid->voxelSize[axis] <= 0.) {
-                    voxels = 0.;
-                    break;
-                }
-                voxels *= std::ceil((grid->boundsMax[axis] - grid->boundsMin[axis]) / grid->voxelSize[axis]) + 1.;
-            }
-            const double components = (grid->valueType.compare(0, 3, "vec") == 0) ? 3. : 1.;
-            const double megabytes = voxels * components * 4. / kBytesPerMegabyte;
+            const double megabytes = bytes / kBytesPerMegabyte;
             // A field prim's own textureMemory takes the place of the delegate's setting for it.
             double limit = limitMegabytes;
             float own = 0.f;

@@ -1314,6 +1314,7 @@ struct SceneViewportRenderer::Implementation {
     U64 guidesRulesVersion = 0;
     double guidesTimeCode = 0.;
     double guidesLength = 0.;
+    std::uint64_t guidesVolumeGeneration = 0;
     std::atomic<double> guideSize { 1. };
     std::vector<DrawnGuide> drawnGuides;
     bool recordDrawnGuides = false;
@@ -1638,23 +1639,12 @@ struct SceneViewportRenderer::Implementation {
                 }
             }
         }
+        // A volume's field files may now be other ones, or the same names in a new layer's context.
+        if (volumeFiles) {
+            volumeFiles->invalidate();
+        }
         std::lock_guard<std::mutex> lock(summaryMutex);
         stageSummary = summary;
-    }
-
-    // The box a volume's files record, as the last stage summary read it.
-    GfRange3d volumeFileBounds(const SdfPath& path) const
-    {
-        const std::shared_ptr<const StageSummary> summary = getStageSummary();
-        if (summary) {
-            for (const SceneGuides::GuidePrim& guidePrim : summary->guidePrims) {
-                if (guidePrim.path == path) {
-                    return guidePrim.fileBounds;
-                }
-            }
-        }
-
-        return GfRange3d();
     }
 
     double guideLength() const
@@ -1673,7 +1663,9 @@ struct SceneViewportRenderer::Implementation {
         const double length = guideLength();
         std::unique_lock<std::mutex> rulesLock(rulesMutex);
         const U64 rulesVersion = drawRulesVersion;
-        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion)) {
+        // Before the build, so that a box landing during it builds them again.
+        const std::uint64_t volumeGeneration = volumeFiles ? volumeFiles->generation() : 0;
+        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion) || (guidesVolumeGeneration != volumeGeneration)) {
             const UsdStageRefPtr stage = currentStage();
             guides.clear();
             if (stage && summary) {
@@ -1686,9 +1678,10 @@ struct SceneViewportRenderer::Implementation {
                     }
                 }
                 rulesLock.unlock();
-                guides = SceneGuides::buildGuides(stage, shown, UsdTimeCode(time), length);
+                guides = SceneGuides::buildGuides(stage, shown, UsdTimeCode(time), length, volumeFiles.get());
             }
             guidesRulesVersion = rulesVersion;
+            guidesVolumeGeneration = volumeGeneration;
             guidesSummary = summary;
             guidesTimeCode = time;
             guidesLength = length;
@@ -4328,6 +4321,8 @@ struct SceneViewportRenderer::Implementation {
     // Last, so that they go first: their workers read the members above.
     std::unique_ptr<SceneDrawBoxes> boxes;
     std::unique_ptr<SceneDrawBoxes> standInBoxes;
+    // The boxes of volumes with no authored extent, read from their files at the shown time.
+    std::unique_ptr<SceneGuides::VolumeFileBounds> volumeFiles;
 };
 
 SceneViewportRenderer::SceneViewportRenderer()
@@ -4401,6 +4396,10 @@ SceneViewportRenderer::SceneViewportRenderer()
     _imp->standInBoxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished, [imp](const UsdStageRefPtr& stage, const SceneDrawFilter::Rules& rules) {
         return SceneDrawBoxes::standInRows(stage, rules, imp->standInByModel);
     }));
+    const SceneGuides::VolumeFileBounds::StageReader volumeReader = [boxReader](const SceneGuides::VolumeFileBounds::StageRead& read) {
+        boxReader([&read](const UsdStageRefPtr& stage, U64) { read(stage); });
+    };
+    _imp->volumeFiles.reset(new SceneGuides::VolumeFileBounds(volumeReader, boxPublished));
 }
 
 SceneViewportRenderer::~SceneViewportRenderer()
@@ -4408,6 +4407,7 @@ SceneViewportRenderer::~SceneViewportRenderer()
     // Ahead of the rest: until it returns its worker may call the snapshot, which reads
     // stageMutex and the stage. It does not wait for the delegate to stop.
     _imp->progressive.reset();
+    _imp->volumeFiles.reset();
     _imp->standInBoxes.reset();
     _imp->boxes.reset();
     SceneWriteBarrier::unregisterParticipant(_imp->participant);
@@ -5865,7 +5865,7 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
             GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
             if (bound.IsEmpty() && prim.IsA<UsdVolVolume>()) {
                 // With no authored extent, the box the volume's guide draws, from its files.
-                bound = GfBBox3d(SceneGuides::computeVolumeLocalBounds(prim, time, _imp->volumeFileBounds(prim.GetPath())),
+                bound = GfBBox3d(SceneGuides::computeVolumeLocalBounds(prim, time, _imp->volumeFiles.get()),
                                  xforms.GetLocalToWorldTransform(prim))
                             .ComputeAlignedRange();
             }

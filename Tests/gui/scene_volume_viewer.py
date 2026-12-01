@@ -9,7 +9,11 @@ fixtures by absolute path:
   - /World/FileOnly, no extent, translated to (3, 0, 0), its field reading the temperature grid
     of volume-grids.vdb, whose voxels span -0.05 to 0.15 in x and z and 0.95 to 1.15 in y;
   - /World/Missing, no extent, translated to (-3, 0, 0), its field reading a file that does not
-    exist.
+    exist;
+  - /World/Fresh, invisible, with an authored extent, its field reading the first density grid of
+    a copy of volume-grids.vdb the script writes under a name no run has used, which nothing but
+    the inspector reads: Storm draws no invisible volume and the guides read no file for a volume
+    with an extent, so selecting it makes the first, uncached read of that file.
 
 Checks:
   - no volume box is drawn while nothing is selected; selecting /World/Boxed draws its "volume"
@@ -23,8 +27,8 @@ Checks:
   - the inspector's Volume tab lists the density field's grid with type float, voxel size 0.1 and
     8 active voxels, for the Volume and for its OpenVDBAsset selected alone, and names the missing
     file's failure in its Notes column;
-  - selecting the volumes keeps the main thread's heartbeat within HEARTBEAT_BUDGET_MS of CPU and
-    HEARTBEAT_BLOCKED_BUDGET_MS with blocking.
+  - selecting the volumes, /World/Fresh's uncached read among them, keeps the main thread's
+    heartbeat within HEARTBEAT_BUDGET_MS of CPU and HEARTBEAT_BLOCKED_BUDGET_MS with blocking.
 
 Screenshots for sign-off: scene-volume-unselected, scene-volume-selected, scene-volume-picked,
 scene-volume-file-framed, scene-volume-graph, scene-volume-inspector, scene-volume-missing.
@@ -35,6 +39,7 @@ to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if eve
 """
 import math
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -61,6 +66,7 @@ BOXED_FIELD = BOXED + "/density"
 CORE = ROOT + "/Core"
 FILE_ONLY = ROOT + "/FileOnly"
 MISSING = ROOT + "/Missing"
+FRESH = ROOT + "/Fresh"
 FILE_ONLY_OFFSET = (3.0, 0.0, 0.0)
 
 VOLUME_TAB_TITLE = "Volume"
@@ -70,8 +76,10 @@ TYPE_COLUMN = 1
 GRID, TYPE, VOXEL_SIZE, ACTIVE_VOXELS, FILE, NOTES = 1, 2, 3, 4, 6, 7
 
 
-def volume(name, translate, extent, file_path, grid):
+def volume(name, translate, extent, file_path, grid, invisible=False):
     lines = ['    def Volume "%s"\n' % name, '    {\n']
+    if invisible:
+        lines.append('        token visibility = "invisible"\n')
     if extent is not None:
         lines.append('        float3[] extent = [(%g, %g, %g), (%g, %g, %g)]\n' % (extent[0] + extent[1]))
     lines.append('        rel field:density = <%s/%s/density>\n' % (ROOT, name))
@@ -85,7 +93,7 @@ def volume(name, translate, extent, file_path, grid):
     return lines
 
 
-def write_scene(path, grids, missing):
+def write_scene(path, grids, missing, fresh):
     with open(path, "w") as f:
         f.write('#usda 1.0\n(\n    defaultPrim = "World"\n    upAxis = "Y"\n)\n\n')
         f.write('def Xform "World"\n{\n')
@@ -95,6 +103,8 @@ def write_scene(path, grids, missing):
         f.writelines(volume("FileOnly", FILE_ONLY_OFFSET, None, grids, "temperature"))
         f.write('    }\n\n')
         f.writelines(volume("Missing", (-3.0, 0.0, 0.0), None, missing, "density"))
+        f.write('    }\n\n')
+        f.writelines(volume("Fresh", (0.0, -3.0, 0.0), ((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)), fresh, "density", invisible=True))
         f.write('    }\n}\n')
 
 
@@ -114,8 +124,14 @@ try:
     os.makedirs(OUT, exist_ok=True)
     missing_path = os.path.join(OUT, "scene-volume-no-such-file.vdb")
     require(not os.path.exists(missing_path), "the missing volume's file does not exist: " + missing_path)
+    for name in os.listdir(OUT):
+        if name.startswith("scene-volume-fresh-") and name.endswith(".vdb"):
+            os.remove(os.path.join(OUT, name))
+    # A name of its own per run, so that no cache in this or an earlier process has read it.
+    fresh_path = os.path.join(OUT, "scene-volume-fresh-%d-%d.vdb" % (os.getpid(), time.time_ns()))
+    shutil.copyfile(grids_path, fresh_path)
     scene_path = os.path.join(OUT, "scene-volume-viewer.usda")
-    write_scene(scene_path, grids_path, missing_path)
+    write_scene(scene_path, grids_path, missing_path, fresh_path)
 
     navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
@@ -409,7 +425,7 @@ try:
         ok = yield ("until", lambda: panel().isVisible() and ROOT in top_paths(), LOAD_TIMEOUT_S)
         require(ok, "the docked panel lists the scene (got %r)" % (top_paths(),))
         require(inspector() is not None, "the panel has its inspector")
-        ok = yield ("until", opened(ROOT, BOXED, FILE_ONLY, MISSING, BOXED_FIELD), LOAD_TIMEOUT_S)
+        ok = yield ("until", opened(ROOT, BOXED, FILE_ONLY, MISSING, FRESH, BOXED_FIELD), LOAD_TIMEOUT_S)
         require(ok, "the tree lists the volumes and the field (got %r)" % ([path_of(i) for i in rows(find(ROOT))],))
         v = view()
         key(v, Qt.Key_A)
@@ -471,6 +487,15 @@ try:
         check(any(r[FILE] == missing_path for r in rows_shown), "the row names the missing file (got %r)" % (rows_shown,))
         yield ("sleep", SETTLE_MS)
         shot("scene-volume-missing.png")
+
+        section("uncached read")
+        heartbeat.start()
+        select(FRESH)
+        ok = yield ("until", lambda: bool(volume_rows(FRESH)), POLL_TIMEOUT_S)
+        heartbeat.stop()
+        rows_shown = volume_rows(FRESH)
+        check(ok and len(rows_shown) == 1 and rows_shown[0][ACTIVE_VOXELS] == "8" and rows_shown[0][FILE] == fresh_path,
+              "the Volume tab reads the fresh copy's grid on first selection (got %r)" % (rows_shown,))
 
         section("grid details")
         heartbeat.start()

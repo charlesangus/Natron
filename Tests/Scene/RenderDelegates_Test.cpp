@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/VolumeFields.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
@@ -523,6 +524,45 @@ TEST(DelegateSupportWarnings, StormSaysWhenAFieldIsOverItsTextureMemory)
     EXPECT_TRUE(has(warning, "Volume Max Texture Memory Per Field")) << warning;
     EXPECT_TRUE(has(warning, "/Vol (density)")) << warning;
     EXPECT_EQ(std::string(), downsampleWarning(body, 1000000.));
+}
+
+// Storm's dense texture of a grid has one texel per voxel of its active box, at the size of the
+// grid's value type; it loads no other type.
+TEST(DelegateSupportWarnings, StormTexturesAGridAtItsActiveBoxAndValueSize)
+{
+    std::vector<VolumeFields::Grid> grids;
+    std::string error;
+    ASSERT_TRUE(VolumeFields::readGrids(NATRON_TESTS_FIXTURES_DIR "/volume-grids.vdb", &grids, &error)) << error;
+    const VolumeFields::Grid* density = nullptr;
+    const VolumeFields::Grid* cd = nullptr;
+    for (const VolumeFields::Grid& grid : grids) {
+        if ((grid.name == "density") && !density) {
+            density = &grid;
+        } else if (grid.name == "Cd") {
+            cd = &grid;
+        }
+    }
+    ASSERT_TRUE(density != nullptr);
+    ASSERT_TRUE(cd != nullptr);
+    // Each is a 2^3 block: 8 voxels.
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_EQ(2, density->indexSize[axis]) << axis;
+    }
+    EXPECT_DOUBLE_EQ(8. * 4., DelegateSupport::stormTextureBytes(*density));
+    EXPECT_DOUBLE_EQ(8. * 12., DelegateSupport::stormTextureBytes(*cd));
+
+    VolumeFields::Grid other = *density;
+    other.valueType = "double";
+    EXPECT_DOUBLE_EQ(8. * 8., DelegateSupport::stormTextureBytes(other));
+    other.valueType = "vec3d";
+    EXPECT_DOUBLE_EQ(8. * 24., DelegateSupport::stormTextureBytes(other));
+    for (const char* unloaded : { "int32", "bool", "vec3i", "ptdataidx32" }) {
+        other.valueType = unloaded;
+        EXPECT_DOUBLE_EQ(0., DelegateSupport::stormTextureBytes(other)) << unloaded;
+    }
+    other = *density;
+    other.hasBounds = false;
+    EXPECT_DOUBLE_EQ(0., DelegateSupport::stormTextureBytes(other));
 }
 
 TEST(DelegateSupportWarnings, AMissingFileIsNamedByVolumeAndField)

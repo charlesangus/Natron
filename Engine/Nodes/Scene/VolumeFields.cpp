@@ -76,6 +76,7 @@ namespace {
                 for (int i = 0; i < 3; ++i) {
                     described.boundsMin[i] = world.min()[i];
                     described.boundsMax[i] = world.max()[i];
+                    described.indexSize[i] = max[i] - min[i] + 1;
                 }
                 described.hasBounds = true;
             }

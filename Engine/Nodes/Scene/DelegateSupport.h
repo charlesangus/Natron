@@ -39,6 +39,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace VolumeFields {
+struct Grid;
+}
+
 /**
  * @brief What of a stage a render delegate cannot render. Hydra drops a prim of a type its
  * delegate does not make, and a delegate renders a material it cannot build with its fallback,
@@ -119,6 +123,14 @@ std::string volumeWarningText(const PXR_NS::UsdStageRefPtr& stage,
                               const VolumeLimits& limits,
                               const std::string& rendererName,
                               const std::atomic<bool>* cancel = nullptr) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The bytes of the dense texture Storm loads grid into before it downsamples it: one texel
+ * per voxel of the box around the active voxels, of the grid's own value type. 0 for a value type
+ * Storm does not load, which it leaves unrendered rather than downsampled, and when the file
+ * records no bounds.
+ **/
+double stormTextureBytes(const VolumeFields::Grid& grid) WARN_UNUSED_RETURN;
 
 /**
  * @brief The line telling the artist which of volumes' fields a delegate that downsamples its

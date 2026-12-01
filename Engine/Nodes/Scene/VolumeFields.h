@@ -53,6 +53,9 @@ struct Grid {
     double boundsMin[3] = { 0., 0., 0. };
     double boundsMax[3] = { 0., 0., 0. };
     double voxelSize[3] = { 0., 0., 0. };
+    // The voxels along each index axis of the box around the active voxels; 0 when hasBounds is
+    // false.
+    int indexSize[3] = { 0, 0, 0 };
     // As the writer recorded them: the active voxel count and the bytes the grid takes once
     // loaded. -1 when the file records none.
     std::int64_t activeVoxelCount = -1;

@@ -31,3 +31,9 @@ New milestone, E19: "Utility Raster Motion Blur". Utility raster mode's motion b
 - Out of scope: post-process velocity blur, which cannot get overlaps right. Ray-traced time belongs to the GPU path tracer, not this mode.
 
 Measure quality against 32-sample ground truth, and cost, before committing to an approach. Depends on M514.
+
+### 2026-11-30T23:59:30Z — change-request — Shader Parameter Node
+- refs: M621, M352
+- from: bosley-executor (M621 - Shader Constant Nodes Decision, user 2026-11-30)
+
+New milestone in F2 - Native Shader Networks, E9: "Shader Parameter Node". A typed Parameter node (float, int, bool, vector, colour, string) for shader networks, authored as a `UsdShadeMaterial` interface input (`inputs:<name>`). Each wired shader input, in any renderer's network, connects to that input. The value is animatable as time samples. A "Show on builder panel" toggle exposes it on the USDMaterialBuilder, sharing M352.P2.T2's promotion path. It declares every shader target and authors nothing renderer-specific. It stays a separate registration from M482 - Geometry VOP Node's kernel Parameter. Start with a Hydra spike confirming that Storm, hdCycles and hdMoonRay resolve interface-input connections. Depends on M352.

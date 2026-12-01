@@ -11,8 +11,10 @@ Considerations: how each authors to USD (native shader prims vs material interfa
 
 ## Phase 621.1: Decide
 
-- [ ] M621.P1.T1 — Options brief for the user
+- [x] M621.P1.T1 — Options brief for the user
   - approach: research how USD/MaterialX and the reference DCCs model constants and interface parameters in material networks; lay out the two options (and any better third, e.g. material interface parameters) with trade-offs; the user decides; follow-up implementation milestones are filed
   - size: M
 
 ## Decisions
+
+- 2026-11-30 (user) — **Parameter node authored as a material interface input.** Research: vector constants already work (every numeric type connects to every other; Cycles RGB / MoonRay ConstantColorMap feed vector inputs), and each renderer has one linkable int input (Cycles `principled_bsdf.thin_wall`, MoonRay `UsdPrimvarReader_int.fallback`). UsdShade interface inputs (`inputs:*` on the Material or NodeGraph) can drive many shader inputs across render targets; Houdini's Parameter VOP and Katana's material interface use this model. Chosen: a typed Parameter node (float/int/bool/vector/colour/string), authored as a `UsdShadeMaterial` input with each wired shader input connected to it. One node feeds every renderer's network; a "Show on builder panel" toggle covers plain constants. Native constants stay under their renderer names plus M351's aliases. There are no generic lowered constants, so the 2026-11-17 no-lowering decision stands. M352.P2.T2's promoted knobs author as interface inputs (scope change approved with this choice). Follow-up filed via the inbox: "Shader Parameter Node" (Hydra spike first: hdCycles and hdMoonRay resolve interface-input connections).

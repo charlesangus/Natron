@@ -61,9 +61,9 @@ Make `USDMaterialBuilder` author real materials. In the main graph it is one ord
   - size: M
 
 - [ ] M352.P2.T2 — Promote knobs to the builder panel
-  - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Gui/KnobGui.cpp`, `Tests/gui/material_builder_promote.py`
-  - approach: reuse Natron's existing knob-link and group parameter handling to expose an inner knob on the builder, and let a second inner parameter link to the same promoted knob. Promoted controls save with the builder and can be animated.
-  - verify: an Xvfb script promotes Roughness from a Principled BSDF, links a `DwaBaseMaterial` parameter to it, edits it on the builder and asserts both authored values change after save and reload; a screenshot goes to the user.
+  - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.{h,cpp}`, `Gui/KnobGui.cpp`, `Tests/gui/material_builder_promote.py`
+  - approach: promoting an inner shader knob exposes it on the builder and authors it as a typed `UsdShadeMaterial` interface input (`inputs:<name>`), with the shader input connected to it rather than given a copied value (M621 decision, user 2026-11-30). A second inner parameter, in the same or another renderer's network, can connect to the same promoted input. Promoted controls save with the builder and can be animated (time samples on the interface input). Reuse Natron's knob-link and group parameter handling for the panel side. Check that Storm, hdCycles and hdMoonRay resolve interface-input connections; if one doesn't, report it before working around it.
+  - verify: an Xvfb script promotes Roughness from a Principled BSDF, connects a `DwaBaseMaterial` parameter to it, edits it on the builder and asserts the material's interface input value changes and both shader inputs connect to it after save and reload; a screenshot goes to the user.
   - size: M
 
 - [ ] M352.P2.T3 — Start from a useful network
@@ -87,3 +87,4 @@ Make `USDMaterialBuilder` author real materials. In the main graph it is one ord
 - 2026-11-05 — **One builder holds all renderers (user):** plates and shared controls are wired once, and a mismatched material path can't happen. Separate builders still compose through `USDMerge`.
 - 2026-11-05 — **Starter is the active renderer's main surface shader (user):** common looks start one step from done. Storm being active picks Cycles (cat-plan).
 - 2026-11-15 — **Builder presets replace the starter rule (user, during F26 - MaterialX Rendering's planning):** a plain builder starts with the Output only; Cycles Principled BSDF and MoonRay DwaBaseMaterial presets here, MaterialX ones in M446 - MaterialX Builder Nodes.
+- 2026-11-30 — **Promoted knobs author as material interface inputs (user, via M621 - Shader Constant Nodes Decision):** one value drives every renderer's network through UsdShade's interface-input connections, matching the Shader Parameter Node follow-up.

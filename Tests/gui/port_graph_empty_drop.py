@@ -99,6 +99,29 @@ try:
         check(not popup.isVisible(), "choosing %s closes the menu" % plugin_id)
         return True
 
+    def plain_drop(graph, builder, mix, label, diagnose):
+        """Drags the closure1 input of mix to empty space and releases without a modifier. With
+        diagnose, first logs what the press lands on, since the GUI edge is not readable from
+        Python."""
+        mix_full = pg.full_name(builder, mix)
+        graph.centerOn(mix.getPosition()[0], mix.getPosition()[1])
+        yield ("sleep", SETTLE_MS)
+        start = point_of(graph, mix_full, "input", "closure1")
+        end = start + QPointF(-160, 160)
+        check(graph.viewport().rect().contains(end.toPoint()), "%s the drop point is in view (at %r)" % (label, end))
+        ok = yield from sg.focus_graph(graph)
+        require(ok, "the builder's graph has the focus")
+        if diagnose:
+            under = [(type(item).__name__, item.data(0), item.data(1)) for item in graph.items(start.toPoint())]
+            report("NOTE %s model source of closure1 %r; items under the press point %r"
+                   % (label, sg.input_source(mix, "closure1"), under))
+        pg.press(graph, start)
+        pg.move_to(graph, start, end)
+        pg.release(graph, end)
+        yield ("sleep", SETTLE_MS)
+        check(sg.input_source(mix, "closure1") is None, "%s a plain drop on empty space disconnects closure1" % label)
+        check(sg.visible_popup() is None, "%s a plain drop opens no menu" % label)
+
     def steps():
         if app.getNode("Viewer1") is None:
             app.createNode("Viewer")
@@ -159,6 +182,16 @@ try:
         mix_name = mix.getScriptName()
         mix = None
 
+        gt.section("a plain drop disconnects, before undo")
+        fresh = sg.create(app, MIX, 0, 300, builder)
+        yield ("sleep", SETTLE_MS)
+        sg.connect(bsdf, BSDF_OUTPUT, fresh, "closure1")
+        yield ("sleep", SETTLE_MS)
+        yield from plain_drop(graph, builder, fresh, "[plain drop before undo]", False)
+        fresh.destroy()
+        yield ("sleep", SETTLE_MS)
+        fresh = None
+
         gt.section("one undo step")
         pg.trigger_edit("undo")
         ok = yield ("until", lambda: not children_of(builder, MIX), sg.POLL_TIMEOUT_S)
@@ -172,22 +205,9 @@ try:
             check(sg.input_source(redone, "closure1") == bsdf.getScriptName(), "redo restores the connection")
             redone = None
 
-        gt.section("a plain drop disconnects")
+        gt.section("a plain drop disconnects, after redo")
         mix = children_of(builder, MIX)[0]
-        mix_full = pg.full_name(builder, mix)
-        graph.centerOn(260, 120)
-        yield ("sleep", SETTLE_MS)
-        start = point_of(graph, mix_full, "input", "closure1")
-        end = start + QPointF(-160, 160)
-        check(graph.viewport().rect().contains(end.toPoint()), "the drop point is in view (at %r)" % end)
-        ok = yield from sg.focus_graph(graph)
-        require(ok, "the builder's graph has the focus")
-        pg.press(graph, start)
-        pg.move_to(graph, start, end)
-        pg.release(graph, end)
-        yield ("sleep", SETTLE_MS)
-        check(sg.input_source(mix, "closure1") is None, "a plain drop on empty space disconnects closure1")
-        check(sg.visible_popup() is None, "a plain drop opens no menu")
+        yield from plain_drop(graph, builder, mix, "[plain drop after redo]", True)
         check(len(children_of(builder, MIX)) == 1, "a plain drop creates no node")
 
         faulthandler.cancel_dump_traceback_later()

@@ -18,11 +18,12 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 - Placement and the input template for a new personal viewer.
 - A viewer created by a peer no longer takes over the local pane.
 - The user's default viewer pane shows their personal viewer.
+- Deleting a joined user's personal viewer when they leave.
 - Headless and two-process GUI tests.
 
 **Out:**
 - Accounts or a persistent per-machine user id.
-- Deleting or hiding a personal viewer when its user leaves.
+- Hiding (rather than deleting) a personal viewer while its user is away.
 - Changes to Follow.
 - A "show their viewer" action in the users panel.
 - Viewer nodes inside groups.
@@ -30,6 +31,8 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 **Edge cases:**
 - A display name already used by a peer or the host is refused with a bye.
 - A user who deleted their own viewer gets a new one on the next join, not mid-session.
+- A user who leaves, or whose connection drops, has their personal viewer deleted on every peer by the host. The host's own claimed viewer is never deleted.
+- A viewer saved with an owner who is not in the session when it is next hosted stays until that user joins and leaves again.
 - Several viewers with the same owner (for example a copy-paste): the first in project order wins and no new one is made.
 - A project with no viewer: the new one is unconnected and placed below the graph's bounding box.
 - After a full resync reload the pane shows the personal viewer again.
@@ -65,9 +68,15 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 
 - [ ] M561.P1.T4 — Headless personal-viewer tests
   - files: new `Tests/LiveSessionPersonalViewer_Test.cpp`, `Tests/CMakeLists.txt`
-  - approach: reuse the child-process peer pattern of `Tests/LiveSessionPresence_Test.cpp`, `TEST_F` only (old gtest: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`; use `ASSERT_NE(..., nullptr)`). Cases: `PositionGoesRightOfTheRightMostViewer`, `PositionWithoutViewersIsBelowTheGraph` (pure function); `TheHostClaimsItsUnownedViewer` (Viewer1 + Blur1 hosted as "host" → Viewer1 owner "host", no new node); `AJoiningUserGetsAViewerOnEveryPeer` (client "alice" → `Viewer_alice`, owner "alice", on both sides, wired like Viewer1, canonical `project.yaml` equal); `RejoiningReusesTheViewer`; `ADuplicateDisplayNameIsRefused`; `TheOwnerSurvivesSaveAndLoad`; `ADuplicateOwnerPicksTheFirst`.
+  - approach: reuse the child-process peer pattern of `Tests/LiveSessionPresence_Test.cpp`, `TEST_F` only (old gtest: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`; use `ASSERT_NE(..., nullptr)`). Cases: `PositionGoesRightOfTheRightMostViewer`, `PositionWithoutViewersIsBelowTheGraph` (pure function); `TheHostClaimsItsUnownedViewer` (Viewer1 + Blur1 hosted as "host" → Viewer1 owner "host", no new node); `AJoiningUserGetsAViewerOnEveryPeer` (client "alice" → `Viewer_alice`, owner "alice", on both sides, wired like Viewer1, canonical `project.yaml` equal); `LeavingDeletesTheViewerOnEveryPeer`; `ADroppedPeerLosesItsViewer`; `RejoiningMakesAFreshViewer` (one `Viewer_alice` after leave and rejoin); `ADuplicateDisplayNameIsRefused`; `TheOwnerSurvivesSaveAndLoad`; `ADuplicateOwnerPicksTheFirst`.
   - verify: compiled and run at P1.T5.
   - size: L
+
+- [ ] M561.P1.T6 — Delete a leaving user's personal viewer
+  - files: `Engine/LiveSession/SessionPersonalViewer.h`, `Engine/LiveSession/SessionPersonalViewer.cpp`, `Engine/LiveSession/SessionHost.h`, `Engine/LiveSession/SessionHost.cpp`, `Engine/AppInstance.cpp`
+  - approach: when the host sees a peer leave (bye or dropped connection, wherever M106 removes its presence), it calls a new `removePersonalViewer(app, name)` that deletes every top-level Viewer whose `owner` equals the leaving peer's name. The host does it, so it happens once and reaches the remaining peers as an ordinary recorded delete, inside `UndoSuppressGuard` so nobody's Ctrl+Z restores it. Never delete a viewer whose owner is the host's display name. Refused joins (duplicate name) delete nothing.
+  - verify: compiled at P1.T5; P1.T4's `LeavingDeletesTheViewerOnEveryPeer` (alice joins then leaves: `Viewer_alice` gone on host and the remaining peer; Viewer1 untouched) and `ADroppedPeerLosesItsViewer`.
+  - size: M
 
 - [ ] M561.P1.T5 — Phase 561.1 build and test checkpoint
   - files: none
@@ -91,7 +100,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 
 - [ ] M561.P2.T3 — Two-process personal-viewer GUI test
   - files: new `Tests/gui/m561_personal_viewers.py`
-  - approach: use the host/client file-sync scheme of `Tests/gui/m99_presence_follow.py`, host project with Read (or Constant), Blur1 and Viewer1. Steps: (1) host as "host": Viewer1 owner "host", active tab Viewer1; (2) join as "alice": client active tab `Viewer_alice`, host's active tab still Viewer1, host has a `Viewer_alice` tab, node sits right of Viewer1; (3) alice sets her viewer's `displayChannels` to R through the channel combo: host's `Viewer_alice` shows R, Viewer1 unchanged; (4) alice Ctrl+Z: `Viewer_alice` still exists; (5) alice follows host: client pane shows Viewer1; (6) alice leaves and rejoins: one `Viewer_alice`, current; (7) a second "alice" is refused. Save Xvfb screenshots of both windows after step 2.
+  - approach: use the host/client file-sync scheme of `Tests/gui/m99_presence_follow.py`, host project with Read (or Constant), Blur1 and Viewer1. Steps: (1) host as "host": Viewer1 owner "host", active tab Viewer1; (2) join as "alice": client active tab `Viewer_alice`, host's active tab still Viewer1, host has a `Viewer_alice` tab, node sits right of Viewer1; (3) alice sets her viewer's `displayChannels` to R through the channel combo: host's `Viewer_alice` shows R, Viewer1 unchanged; (4) alice Ctrl+Z: `Viewer_alice` still exists; (5) alice follows host: client pane shows Viewer1; (6) alice leaves: the host's `Viewer_alice` node and tab are gone; alice rejoins: one `Viewer_alice`, current; (7) a second "alice" is refused. Save Xvfb screenshots of both windows after step 2.
   - verify: passes under the remote `--gui` run at P2.T4.
   - size: M
 
@@ -105,10 +114,10 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 
 ## Decisions
 - 2026-11-24 (user): "Each user should have their own viewer, but also be able to see other viewers. Viewers should be shared, but each user should get their own viewer created on join if they don't already have one in their shared script, and their default viewer pane populates with their personal viewer."
-- 2026-11-30 — Ownership is the display name, stored in a visible, editable `owner` knob on the Viewer: the session `userId` is a per-connection counter, and the display name is the only identity that lasts and is remembered (`LiveSessionDialogs.cpp:59-64`). It works across machines, and editing the knob fixes a rename. The host refuses duplicate names so ownership can't be ambiguous, which costs no protocol change. (Pending user confirmation.)
+- 2026-11-30 (user) — Ownership is the display name, stored in a visible, editable `owner` knob on the Viewer: the session `userId` is a per-connection counter, and the display name is the only identity that lasts. The host refuses duplicate names so ownership can't be ambiguous, which costs no protocol change.
 - 2026-11-30 — Naming: script name `Viewer_<script-friendly display name>`, uniquified as usual; nothing depends on the name, since ownership is the knob.
-- 2026-11-30 — The host claims its active (or first) unowned viewer and creates one only if none is free; clients never claim and always find or create. (Pending user confirmation.)
-- 2026-11-30 — A personal viewer stays in the graph and the saved project when its user leaves, so a rejoining user gets the same one back. A viewer the user deleted is not recreated until the next join. (Pending user confirmation.)
-- 2026-11-30 — Placement: right of the right-most top-level viewer at the same y, or below the graph if there is none. The new viewer copies the first viewer's inputs. (Pending user confirmation.)
+- 2026-11-30 — The host claims its active (or first) unowned viewer and creates one only if none is free; clients never claim and always find or create. (user, 2026-11-30)
+- 2026-11-30 (user) — A joined user's personal viewer is deleted when they leave ("delete it"); this supersedes reuse-on-rejoin from the 2026-11-24 quote. The host deletes it so it happens once; the host's own claimed viewer is never deleted, since the session ends with the host.
+- 2026-11-30 — Placement: right of the right-most top-level viewer at the same y, or below the graph if there is none. The new viewer copies the first viewer's inputs (recommended default; the user answered the lifecycle question only with "delete it").
 - 2026-11-30 — Creating the personal viewer is a recorded graph edit but not an undo step, and a viewer a peer creates never takes over the local pane.
 - 2026-11-30 — No member UAT task: M561 is an F5 - Live Sessions V1 member, so acceptance happens on the Feature (PLAN-FORMAT §9b).

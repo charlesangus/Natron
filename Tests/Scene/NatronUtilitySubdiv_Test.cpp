@@ -1572,6 +1572,7 @@ TEST(NatronUtilitySubdivRender, ATexturedUvSeamStaysContinuousPerTheInterpolatio
         SCOPED_TRACE(rule.GetString());
         SubdivRender render(rampSeamCage(path, rule), size);
 
+        render.setDevice(kUtilityDeviceCpu);
         render.setSetting(kUtilitySettingSubdivLevel, 3);
         render.render();
         EXPECT_EQ(std::string(), render.warning());

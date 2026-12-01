@@ -181,6 +181,7 @@ struct SceneDrawTiming::Record {
     std::string traceSkipped;
     bool traceThreadFound = false;
     double traceCollectMs = 0.;
+    std::map<std::string, double> spansMs;
     std::map<std::string, double> stagesMs;
     std::map<std::string, double> stageCounts;
     std::map<std::string, double> counterDeltas;
@@ -290,6 +291,16 @@ SceneDrawTiming::applied(unsigned long long firstPosted,
     record.applyMs += msBetween(applyStart, applyEnd);
     record.hiddenSent += hiddenSent;
     record.shownSent += shownSent;
+}
+
+void
+SceneDrawTiming::addSpan(const std::string& name,
+                         double ms)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_open) {
+        _open->spansMs[name] += ms;
+    }
 }
 
 bool
@@ -487,6 +498,7 @@ SceneDrawTiming::records() const
         map[QString::fromUtf8("onPaint")] = record->onPaint;
         map[QString::fromUtf8("frameDoneMs")] = record->frameDone ? QVariant(msBetween(record->startedAt, record->frameDoneAt)) : QVariant();
         map[QString::fromUtf8("presentedMs")] = msBetween(record->startedAt, record->presentedAt);
+        map[QString::fromUtf8("spansMs")] = toVariantMap(record->spansMs);
         map[QString::fromUtf8("traced")] = record->traced;
         if (!record->traceSkipped.empty()) {
             map[QString::fromUtf8("traceSkipped")] = QString::fromStdString(record->traceSkipped);

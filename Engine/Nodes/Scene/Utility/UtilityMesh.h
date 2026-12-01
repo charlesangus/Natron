@@ -124,6 +124,9 @@ private:
     std::shared_ptr<const UtilityScene::PointMotion> _coarseMotion;
     // Whether the points and topology are the shutter's middle rather than the frame's.
     bool _midShutter = false;
+    // Whether the scene holds what the last sync made of the prim, so a sync pulling the same content can leave it be.
+    bool _contentSynced = false;
+    std::shared_ptr<const UtilityScene::TransformMotion> _transformMotion;
     // Everything the triangulation gave, then what is left for the scene and where each came from.
     PXR_NS::VtVec3iArray _allTriangles;
     PXR_NS::VtIntArray _allParams;

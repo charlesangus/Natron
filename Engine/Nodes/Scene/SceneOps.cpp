@@ -40,6 +40,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <pxr/base/tf/stringUtils.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/payload.h>
 #include <pxr/usd/sdf/primSpec.h>
@@ -53,12 +54,15 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/ScenePredicates.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -125,6 +129,16 @@ struct SceneGraftMemo::State {
     std::list<GraftContext> contexts;
     U64 graftLayerAuthorCount = 0;
     U64 inputReadCount = 0;
+
+    struct MaterialSlot {
+        ScenePayload material;
+        SceneLoadSetPtr loadSet;
+        U64 graftsKey = 0;
+        SceneGraftMemo::FoundMaterial found;
+    };
+    // Most recently used first, at most kSceneLayerMemoSlots.
+    std::list<MaterialSlot> materials;
+    U64 materialSearchCount = 0;
 
     GraftContext* find(U64 context)
     {
@@ -294,6 +308,61 @@ findLayerLinks(const PXR_NS::SdfLayerRefPtr& layer)
     return links;
 }
 
+bool
+sameLayerContent(const PXR_NS::SdfLayerHandle& a,
+                 const PXR_NS::SdfLayerHandle& b)
+{
+    if (!a || !b) {
+        return false;
+    }
+    if (a == b) {
+        return true;
+    }
+    bool same = true;
+    std::size_t specs = 0;
+    a->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&a, &b, &same, &specs](const PXR_NS::SdfPath& path) {
+        if (!same) {
+            return;
+        }
+        ++specs;
+        if (a->GetSpecType(path) != b->GetSpecType(path)) {
+            same = false;
+
+            return;
+        }
+        std::vector<PXR_NS::TfToken> fields = a->ListFields(path);
+        std::vector<PXR_NS::TfToken> otherFields = b->ListFields(path);
+        if (fields.size() != otherFields.size()) {
+            same = false;
+
+            return;
+        }
+        std::sort(fields.begin(), fields.end());
+        std::sort(otherFields.begin(), otherFields.end());
+        if (fields != otherFields) {
+            same = false;
+
+            return;
+        }
+        for (const PXR_NS::TfToken& field : fields) {
+            if (a->GetField(path, field) != b->GetField(path, field)) {
+                same = false;
+
+                return;
+            }
+        }
+    });
+    if (!same) {
+        return false;
+    }
+    std::size_t otherSpecs = 0;
+    b->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&otherSpecs](const PXR_NS::SdfPath& /*path*/) {
+        ++otherSpecs;
+    });
+
+    return specs == otherSpecs;
+} // sameLayerContent
+
 SceneLinkIndex
 findLayerStackLinks(const PXR_NS::SdfLayerRefPtr& layer)
 {
@@ -383,6 +452,232 @@ getLayers(const ScenePayload& payload)
     std::reverse(layers.begin(), layers.end());
 
     return layers;
+}
+
+namespace {
+    // Past this many prims and properties a layer is digested by its hash alone.
+    const std::size_t kStructureWalkBudget = 100000;
+    const std::size_t kStructureDigestSlots = 64;
+
+    bool
+    isStructureNeutralRootField(const std::string& field)
+    {
+        static const std::set<std::string> neutral = {
+            "timeCodesPerSecond", "framesPerSecond", "startTimeCode", "endTimeCode", "upAxis", "metersPerUnit",
+            "documentation", "comment", "customLayerData", "renderSettingsPrimPath", "owner", "sessionOwner",
+            "colorConfiguration", "colorManagementSystem"
+        };
+
+        return neutral.count(field) > 0;
+    }
+
+    bool
+    isStructureNeutralPrimField(const std::string& field)
+    {
+        static const std::set<std::string> neutral = {
+            "properties", "documentation", "comment", "customData", "assetInfo", "hidden", "displayName",
+            "displayGroupOrder", "propertyOrder"
+        };
+
+        return neutral.count(field) > 0;
+    }
+
+    // A value of the kinds the structure fields hold, as text; false for any other kind.
+    bool
+    appendStructureValue(const PXR_NS::VtValue& value,
+                         ContentHasher* hasher)
+    {
+        if (value.IsHolding<PXR_NS::TfToken>()) {
+            hasher->appendString(value.UncheckedGet<PXR_NS::TfToken>().GetString());
+        } else if (value.IsHolding<std::string>()) {
+            hasher->appendString(value.UncheckedGet<std::string>());
+        } else if (value.IsHolding<bool>()) {
+            hasher->appendBool(value.UncheckedGet<bool>());
+        } else if (value.IsHolding<PXR_NS::SdfSpecifier>()) {
+            hasher->appendU64((U64)value.UncheckedGet<PXR_NS::SdfSpecifier>());
+        } else if (value.IsHolding<PXR_NS::SdfVariability>()) {
+            hasher->appendU64((U64)value.UncheckedGet<PXR_NS::SdfVariability>());
+        } else if (value.IsHolding<PXR_NS::TfTokenVector>()) {
+            const PXR_NS::TfTokenVector& tokens = value.UncheckedGet<PXR_NS::TfTokenVector>();
+            hasher->appendU64(tokens.size());
+            for (const PXR_NS::TfToken& token : tokens) {
+                hasher->appendString(token.GetString());
+            }
+        } else if (value.IsHolding<PXR_NS::SdfTokenListOp>()) {
+            hasher->appendString(PXR_NS::TfStringify(value.UncheckedGet<PXR_NS::SdfTokenListOp>()));
+        } else if (value.IsHolding<PXR_NS::SdfPathListOp>()) {
+            hasher->appendString(PXR_NS::TfStringify(value.UncheckedGet<PXR_NS::SdfPathListOp>()));
+        } else if (value.IsHolding<PXR_NS::SdfVariantSelectionMap>()) {
+            const PXR_NS::SdfVariantSelectionMap& selections = value.UncheckedGet<PXR_NS::SdfVariantSelectionMap>();
+            hasher->appendU64(selections.size());
+            for (const std::pair<const std::string, std::string>& selection : selections) {
+                hasher->appendString(selection.first);
+                hasher->appendString(selection.second);
+            }
+        } else {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * The material binding properties of the spec at path, every field of them. False when one
+     * holds a value of a kind appendStructureValue() does not read.
+     **/
+    bool
+    appendBindingProperties(const PXR_NS::SdfLayerRefPtr& layer,
+                            const PXR_NS::SdfPath& path,
+                            std::size_t* budget,
+                            ContentHasher* hasher)
+    {
+        static const std::string bindingPrefix("material:binding");
+        PXR_NS::TfTokenVector names;
+
+        if (!layer->HasField(path, PXR_NS::SdfChildrenKeys->PropertyChildren, &names)) {
+            return true;
+        }
+        if (names.size() >= *budget) {
+            return false;
+        }
+        *budget -= names.size();
+        for (const PXR_NS::TfToken& name : names) {
+            if (name.GetString().compare(0, bindingPrefix.size(), bindingPrefix) != 0) {
+                continue;
+            }
+            const PXR_NS::SdfPath property = path.AppendProperty(name);
+            hasher->appendString(property.GetString());
+            for (const PXR_NS::TfToken& field : layer->ListFields(property)) {
+                hasher->appendString(field.GetString());
+                if (!appendStructureValue(layer->GetField(property, field), hasher)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * What of the prim spec at path and below can change which prims a stage composes, their
+     * types, schemas, kinds, activation, instancing and material bindings: every prim field but
+     * the neutral ones. False when the spec holds a field that could compose more than the layer
+     * (an arc, a variant set) or one it does not know, or the walk runs out of budget.
+     **/
+    bool
+    appendPrimStructure(const PXR_NS::SdfLayerRefPtr& layer,
+                        const PXR_NS::SdfPath& path,
+                        std::size_t* budget,
+                        ContentHasher* hasher)
+    {
+        if (*budget == 0) {
+            return false;
+        }
+        --*budget;
+        static const std::set<std::string> structural = {
+            "specifier", "typeName", "active", "kind", "instanceable", "apiSchemas", "variantSelection", "primOrder",
+            "primChildren", "defaultPrim"
+        };
+        const bool root = path.IsAbsoluteRootPath();
+        hasher->appendString(path.GetString());
+        for (const PXR_NS::TfToken& field : layer->ListFields(path)) {
+            const std::string& name = field.GetString();
+            if (root ? isStructureNeutralRootField(name) : isStructureNeutralPrimField(name)) {
+                continue;
+            }
+            if (!structural.count(name)) {
+                return false;
+            }
+            hasher->appendString(name);
+            if (!appendStructureValue(layer->GetField(path, field), hasher)) {
+                return false;
+            }
+        }
+        if (!root && !appendBindingProperties(layer, path, budget, hasher)) {
+            return false;
+        }
+        PXR_NS::TfTokenVector children;
+        if (layer->HasField(path, PXR_NS::SdfChildrenKeys->PrimChildren, &children)) {
+            for (const PXR_NS::TfToken& child : children) {
+                if (!appendPrimStructure(layer, path.AppendChild(child), budget, hasher)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    U64
+    getLayerStructureDigest(const SceneLayerEntry& entry)
+    {
+        struct Slot {
+            const PXR_NS::SdfLayer* layer = nullptr;
+            U64 hash = 0;
+            U64 digest = 0;
+        };
+        static std::mutex mutex;
+        static std::list<Slot> slots;
+
+        const PXR_NS::SdfLayer* raw = get_pointer(entry.layer);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (std::list<Slot>::iterator it = slots.begin(); it != slots.end(); ++it) {
+                if ((it->layer == raw) && (it->hash == entry.hash)) {
+                    slots.splice(slots.begin(), slots, it);
+
+                    return slots.front().digest;
+                }
+            }
+        }
+        ContentHasher structure;
+        bool walked = false;
+        if (entry.layer && !entry.dependencies) {
+            std::size_t budget = kStructureWalkBudget;
+            structure.appendString("structure");
+            walked = appendPrimStructure(entry.layer, PXR_NS::SdfPath::AbsoluteRootPath(), &budget, &structure);
+        }
+        Slot slot;
+        slot.layer = raw;
+        slot.hash = entry.hash;
+        if (walked) {
+            slot.digest = structure.finalize();
+        } else {
+            ContentHasher identity;
+            identity.appendString("layer");
+            identity.appendU64(entry.hash);
+            slot.digest = identity.finalize();
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        slots.push_front(slot);
+        if (slots.size() > kStructureDigestSlots) {
+            slots.pop_back();
+        }
+
+        return slot.digest;
+    }
+} // anonymous namespace
+
+U64
+getStructureDigest(const ScenePayload& payload)
+{
+    if (payload.isEmpty()) {
+        return 0;
+    }
+    ContentHasher hasher;
+    const SceneMetadata& metadata = payload.getMetadata();
+    hasher.appendU64((U64)metadata.upAxis);
+    hasher.appendDouble(metadata.metersPerUnit);
+    hasher.appendString(metadata.defaultPrim);
+    hasher.appendDouble(metadata.timeCodesPerSecond);
+    hasher.appendString(metadata.renderSettingsPrimPath);
+    hasher.appendU64(payload.getNumLayers());
+    for (const ScenePayloadImpl* link = payload.getImpl().get(); link; link = link->base.get()) {
+        hasher.appendU64(getLayerStructureDigest(link->top));
+    }
+    const U64 digest = hasher.finalize();
+
+    return digest ? digest : 1;
 }
 
 namespace {
@@ -938,8 +1233,14 @@ namespace {
         if (!stage || parsed.IsEmpty()) {
             return true;
         }
-        const PXR_NS::UsdObjectCollectionExpressionEvaluator evaluator(stage, parsed);
-        PXR_NS::UsdObjectCollectionExpressionEvaluator::IncrementalSearcher searcher = evaluator.MakeIncrementalSearcher();
+        ScenePredicates::PathEval eval;
+        std::string linkError;
+        if (!ScenePredicates::link(parsed, ScenePredicates::library(), &eval, &linkError)) {
+            *errorMessage = "\"" + expression + "\" can't be evaluated: " + linkError;
+
+            return false;
+        }
+        ScenePredicates::Searcher searcher = eval.MakeIncrementalSearcher(ScenePredicates::PrimOfPath { PXR_NS::UsdStageWeakPtr(stage) });
         PXR_NS::UsdPrimRange range = stage->Traverse(predicate);
         std::size_t visited = 0;
         for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
@@ -996,12 +1297,6 @@ namespace {
         static const PXR_NS::Usd_PrimFlagsPredicate predicate = PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract;
 
         return predicate;
-    }
-
-    bool
-    isUnloadedPayload(const PXR_NS::UsdPrim& prim)
-    {
-        return prim.HasAuthoredPayloads() && !prim.IsLoaded();
     }
 
     // Whether path is root or below it.
@@ -1143,7 +1438,7 @@ namespace {
 
                 return;
             }
-            add(prim, eSceneDrawStateChildren);
+            add(prim, eSceneDrawStatePassThrough);
             for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(drawRulePredicate())) {
                 if (!addedElsewhere(child)) {
                     levels(child, depth + 1);
@@ -1170,8 +1465,8 @@ namespace {
                 }
             }
             if (reached) {
-                // After the prims below: Children blocks nothing, so it switches none of them.
-                add(prim, eSceneDrawStateChildren);
+                // After the prims below: Pass Through blocks nothing, so it switches none of them.
+                add(prim, eSceneDrawStatePassThrough);
             }
 
             return reached;
@@ -1234,8 +1529,11 @@ namespace {
         if (!stage || !parsePrimExpression(expression, &parsed, &error) || parsed.IsEmpty()) {
             return true;
         }
+        ScenePredicates::PathEval eval;
+        if (!ScenePredicates::link(parsed, ScenePredicates::library(), &eval, &error)) {
+            return true;
+        }
         const PXR_NS::Usd_PrimFlagsPredicate& predicate = drawRulePredicate();
-        const PXR_NS::UsdObjectCollectionExpressionEvaluator evaluator(stage, parsed);
         std::size_t visited = 0;
         for (const std::string& root : roots) {
             const PXR_NS::SdfPath rootPath(root);
@@ -1243,7 +1541,7 @@ namespace {
             if (!prim || !predicate(prim)) {
                 continue;
             }
-            PXR_NS::UsdObjectCollectionExpressionEvaluator::IncrementalSearcher searcher = evaluator.MakeIncrementalSearcher();
+            ScenePredicates::Searcher searcher = eval.MakeIncrementalSearcher(ScenePredicates::PrimOfPath { PXR_NS::UsdStageWeakPtr(stage) });
             bool pruned = false;
             for (const PXR_NS::SdfPath& ancestor : rootPath.GetPrefixes()) {
                 if (ancestor == rootPath) {
@@ -1777,7 +2075,7 @@ countUnloadedPayloads(const PXR_NS::UsdStageRefPtr& stage,
         }
         if (at != root) {
             // The path lies inside a payload not loaded, or names no prim at all.
-            if (prim.HasAuthoredPayloads() && !prim.IsLoaded()) {
+            if (isUnloadedPayload(prim)) {
                 counted.insert(at);
             }
             continue;
@@ -1785,7 +2083,7 @@ countUnloadedPayloads(const PXR_NS::UsdStageRefPtr& stage,
         // The predicate leaves IsLoaded out, or the walk would not see what it counts.
         const PXR_NS::UsdPrimRange range(prim, PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract);
         for (PXR_NS::UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
-            if (it->HasAuthoredPayloads() && !it->IsLoaded()) {
+            if (isUnloadedPayload(*it)) {
                 counted.insert(it->GetPath());
                 it.PruneChildren();
             }
@@ -2056,6 +2354,18 @@ setLayerOwner(const ScenePayload& payload,
     for (const SceneLayerEntry& entry : getLayers(payload)) {
         recordLayerOwner(registry, entry.layer, owner);
     }
+}
+
+void
+setLayerOwner(const PXR_NS::SdfLayerHandle& layer,
+              const NodePtr& owner)
+{
+    if (!layer || !owner) {
+        return;
+    }
+    LayerOwnerRegistry& registry = layerOwnerRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    recordLayerOwner(registry, layer, owner);
 }
 
 NodePtr
@@ -2331,7 +2641,7 @@ getPrimComposition(const PXR_NS::UsdPrim& prim)
         }
         composition.arcs.push_back(std::move(arc));
     }
-    if (prim.HasAuthoredPayloads() && !prim.IsLoaded()) {
+    if (isUnloadedPayload(prim)) {
         PXR_NS::SdfLayerHandle introducing;
         for (const PXR_NS::SdfPrimSpecHandle& spec : prim.GetPrimStack()) {
             if (spec && spec->HasField(PXR_NS::SdfFieldKeys->Payload)) {
@@ -2919,7 +3229,7 @@ namespace {
         for (const PXR_NS::UsdPrim& root : stage->GetPseudoRoot().GetAllChildren()) {
             if (root.IsDefined() && !root.IsAbstract()) {
                 names->push_back(root.GetName().GetString());
-            } else if (!root.IsDefined() && root.HasAuthoredPayloads() && !root.IsLoaded()) {
+            } else if (!root.IsDefined() && isUnloadedPayload(root)) {
                 // An over's specifier can come from its payload, which may define it.
                 reach->push_back(root.GetPath().GetString());
             }
@@ -4047,6 +4357,7 @@ struct SceneLayerMemo::Implementation {
     std::list<Slot> slots;
     U64 authorCount = 0;
     NodeWPtr owner;
+    U64 lineage = 0;
 
     // The slot of context, moved first, or a new one there, evicting the least recently used.
     Slot& use(U64 context)
@@ -4065,6 +4376,26 @@ struct SceneLayerMemo::Implementation {
         }
 
         return slots.front();
+    }
+
+    // The entry context's evaluations last produced, else the most recent of any context's.
+    const SceneLayerEntry* previousEntry(U64 context) const
+    {
+        const SceneLayerEntry* found = nullptr;
+        for (const Slot& slot : slots) {
+            const std::shared_ptr<const ScenePayloadImpl>& impl = slot.output.getImpl();
+            if (!impl || !impl->top.layer) {
+                continue;
+            }
+            if (slot.context == context) {
+                return &impl->top;
+            }
+            if (!found) {
+                found = &impl->top;
+            }
+        }
+
+        return found;
     }
 };
 
@@ -4144,6 +4475,7 @@ SceneLayerMemo::produce(const Key& key,
         return true;
     }
 
+    const utilityProfile::Span authorTimed("layer_author", [&layerTag]() { return layerTag; });
     SceneLayerEdit edit;
     edit.layer = SceneOps::createNodeLayer(layerTag);
     // A node that reads nothing upstream is not handed it, so it cannot read what its key misses.
@@ -4195,6 +4527,14 @@ SceneLayerMemo::produce(const Key& key,
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;
+    // Everything else the entry carries derives from the layer's content, and the previous layer
+    // needs the anonymous layers its own references name kept alive, not the new ones.
+    const SceneLayerEntry* previous = _imp->previousEntry(context);
+    if (previous && SceneOps::sameLayerContent(previous->layer, edit.layer)) {
+        entry = *previous;
+        entry.hash = layerHash;
+    }
+    entry.lineage = _imp->lineage;
     if (keyStillValid && !keyStillValid(key)) {
         // The layer is not what key describes, so it must not hash like one authored under it:
         // stack hashes key what downstream caches hold.
@@ -4234,6 +4574,19 @@ SceneLayerMemo::setOwner(const NodePtr& owner)
     _imp->owner = owner;
 }
 
+void
+SceneLayerMemo::setLineage(bool lineage)
+{
+    static std::atomic<U64> lastLineage(0);
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    if (!lineage) {
+        _imp->lineage = 0;
+    } else if (_imp->lineage == 0) {
+        _imp->lineage = ++lastLineage;
+    }
+}
+
 U64
 SceneLayerMemo::getAuthorCount() const
 {
@@ -4266,6 +4619,7 @@ SceneGraftMemo::invalidate()
     _state->structurePath.clear();
     _state->overrides.invalidate();
     _state->contexts.clear();
+    _state->materials.clear();
 }
 
 U64
@@ -4282,6 +4636,54 @@ SceneGraftMemo::getInputReadCount() const
     std::lock_guard<std::mutex> lock(_state->mutex);
 
     return _state->inputReadCount;
+}
+
+bool
+SceneGraftMemo::findMaterial(const ScenePayload& material,
+                             const SceneLoadSetPtr& loadSet,
+                             U64 graftsKey,
+                             FoundMaterial* found) const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    for (std::list<State::MaterialSlot>::iterator it = _state->materials.begin(); it != _state->materials.end(); ++it) {
+        if ((it->graftsKey == graftsKey) && it->material.isSameStack(material) && (it->material.getStackHash() == material.getStackHash()) && SceneOps::sameLoadSet(it->loadSet, loadSet)) {
+            _state->materials.splice(_state->materials.begin(), _state->materials, it);
+            *found = _state->materials.front().found;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+SceneGraftMemo::rememberMaterial(const ScenePayload& material,
+                                 const SceneLoadSetPtr& loadSet,
+                                 U64 graftsKey,
+                                 const FoundMaterial& found)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::MaterialSlot slot;
+
+    slot.material = material;
+    slot.loadSet = loadSet;
+    slot.graftsKey = graftsKey;
+    slot.found = found;
+    _state->materials.push_front(slot);
+    if (_state->materials.size() > kSceneLayerMemoSlots) {
+        _state->materials.pop_back();
+    }
+    ++_state->materialSearchCount;
+}
+
+U64
+SceneGraftMemo::getMaterialSearchCount() const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    return _state->materialSearchCount;
 }
 
 SceneGraftMemo::State&

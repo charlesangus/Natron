@@ -41,7 +41,9 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/GeoFileFormat.h"
+#include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 
 NATRON_NAMESPACE_USING
 
@@ -439,4 +441,124 @@ TEST(GeoFileFormat, CorruptConstantPageFailsNamingItsAttributeAndPage)
     expectFileError(bytes, "attribute 'tag'");
     expectFileError(bytes, "page 0");
     expectFileError(bytes, "checksum");
+}
+
+namespace {
+
+openvdb::FloatGrid::Ptr
+makeFog()
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(0.1));
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+    grid->setName("density");
+    grid->insertMeta("note", openvdb::StringMetadata("round trip"));
+    openvdb::FloatGrid::Accessor acc = grid->getAccessor();
+    acc.setValue(openvdb::Coord(0, 0, 0), 0.25f);
+    acc.setValue(openvdb::Coord(3, -2, 9), 1.f);
+    acc.setValue(openvdb::Coord(40, 41, 42), 0.5f);
+
+    return grid;
+}
+
+openvdb::FloatGrid::Ptr
+makeSdf()
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(0.f, 0.f, 0.f), 0.2f);
+    grid->setName("surface");
+
+    return grid;
+}
+
+void
+expectSameFloatGrid(const openvdb::GridBase& want,
+                    const openvdb::GridBase& got)
+{
+    const openvdb::FloatGrid* a = dynamic_cast<const openvdb::FloatGrid*>(&want);
+    const openvdb::FloatGrid* b = dynamic_cast<const openvdb::FloatGrid*>(&got);
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+    EXPECT_EQ(a->getName(), b->getName());
+    EXPECT_EQ(a->getGridClass(), b->getGridClass());
+    EXPECT_EQ(a->transform(), b->transform());
+    EXPECT_EQ(a->activeVoxelCount(), b->activeVoxelCount());
+    EXPECT_EQ(a->metaCount(), b->metaCount());
+    EXPECT_EQ(a->background(), b->background());
+    openvdb::FloatGrid::ConstAccessor other = b->getConstAccessor();
+    for (openvdb::FloatGrid::ValueOnCIter it = a->cbeginValueOn(); it; ++it) {
+        EXPECT_EQ(*it, other.getValue(it.getCoord()));
+    }
+}
+
+} // namespace
+
+TEST(GeoFileFormat, FogVolumeRoundTrips)
+{
+    const openvdb::FloatGrid::Ptr fog = makeFog();
+    GeoDetailBuilder b;
+    geoAppendVDB(b, fog, "density");
+    const GeoDetail src = b.finish();
+
+    GeoFileReadOptions options;
+    options.verifyContentHash = true;
+    const GeoDetail back = roundTrip(src, options);
+    EXPECT_EQ(src.contentHash(), back.contentHash());
+    ASSERT_EQ(1u, back.sharedGrids().size());
+    EXPECT_EQ("density", std::string(geoVDBName(back, 0)));
+    expectSameFloatGrid(*fog, *geoVDBGrid(back, 0));
+    const openvdb::StringMetadata::ConstPtr note = geoVDBGrid(back, 0)->getMetadata<openvdb::StringMetadata>("note");
+    ASSERT_TRUE(note != nullptr);
+    EXPECT_EQ("round trip", note->value());
+}
+
+TEST(GeoFileFormat, SdfSharedByTwoPrimitivesIsStoredOnce)
+{
+    const openvdb::FloatGrid::Ptr sdf = makeSdf();
+    GeoDetailBuilder one;
+    geoAppendVDB(one, sdf, "surface");
+    const GeoDetail single = one.finish();
+
+    GeoDetailBuilder b;
+    const GeoVDBGridConstPtr shared = geoVDB(single, 0);
+    const GeoOffset first = b.appendPoints(2);
+    geoAppendVDB(b, first, shared, "surface");
+    geoAppendVDB(b, first + 1, shared, "copy");
+    const GeoDetail src = b.finish();
+    ASSERT_EQ(1u, src.sharedGrids().size());
+
+    const GeoDetail back = roundTrip(src);
+    EXPECT_EQ(src.contentHash(), back.contentHash());
+    ASSERT_EQ(1u, back.sharedGrids().size());
+    ASSERT_EQ(GeoIndex(2), back.primitiveCount());
+    EXPECT_EQ(geoVDBGrid(back, 0).get(), geoVDBGrid(back, 1).get());
+    EXPECT_EQ("copy", std::string(geoVDBName(back, 1)));
+    expectSameFloatGrid(*sdf, *geoVDBGrid(back, 0));
+
+    EXPECT_LT(geoFileEncode(src).size(), geoFileEncode(single).size() * 3 / 2) << "the grid is not written twice";
+}
+
+TEST(GeoFileFormat, VdbDetailSurvivesAMappedFileRead)
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, makeFog(), "density");
+    const GeoDetail src = b.finish();
+
+    const std::string path = tempPath("geofileformat-vdb");
+    geoFileWrite(src, path);
+    const GeoDetail back = geoFileRead(path);
+    std::filesystem::remove(path);
+    EXPECT_EQ(src.contentHash(), back.contentHash());
+    expectSameFloatGrid(*geoVDBGrid(src, 0), *geoVDBGrid(back, 0));
+}
+
+TEST(GeoFileFormat, VersionTwoFilesAreRejected)
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, makeFog(), "density");
+    std::vector<unsigned char> bytes = geoFileEncode(b.finish());
+    const std::uint32_t old = 2;
+    std::memcpy(bytes.data() + 8, &old, sizeof(old));
+    expectFileError(bytes, "version 2");
 }

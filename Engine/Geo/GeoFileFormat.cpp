@@ -36,6 +36,7 @@
 #include <functional>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <type_traits>
 #include <unordered_map>
 
@@ -49,7 +50,9 @@
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
+#include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -512,11 +515,24 @@ writeAttribute(Sink& sink,
     }
 }
 
+std::string
+encodeGrid(const GeoVDBGridBaseConstPtr& grid)
+{
+    std::ostringstream out(std::ios_base::out | std::ios_base::binary);
+    openvdb::io::Stream stream(out);
+    openvdb::GridCPtrVec grids;
+    grids.push_back(grid);
+    stream.write(grids);
+
+    return out.str();
+}
+
 void
 writeDetail(Sink& sink,
             const GeoDetail& d,
             const std::vector<std::uint64_t>& sharedIds,
-            int level)
+            int level,
+            bool withGrids = true)
 {
     checkVertexOrder(d);
     sink.u32(kTagDetail);
@@ -540,6 +556,16 @@ writeDetail(Sink& sink,
         for (std::size_t i = 0; i < n; ++i) {
             writeAttribute(sink, d.attribute(GeoAttribClassEnum(cls), i), level);
         }
+    }
+
+    // Each grid is written once however many primitives refer to it; the primitives' vdbGrid
+    // attribute holds the index into this table.
+    const std::span<const GeoVDBGridConstPtr> grids = withGrids ? d.sharedGrids() : std::span<const GeoVDBGridConstPtr>();
+    sink.u64(grids.size());
+    for (const GeoVDBGridConstPtr& grid : grids) {
+        const std::string blob = encodeGrid(grid->grid());
+        sink.u64(blob.size());
+        sink.write(blob.data(), blob.size());
     }
 
     for (int cls = 0; cls < 3; ++cls) {
@@ -574,7 +600,7 @@ uncompressedRecord(const GeoDetail& d)
 {
     std::vector<unsigned char> bytes;
     VectorSink sink(bytes);
-    writeDetail(sink, d, std::vector<std::uint64_t>(), kNoCompression);
+    writeDetail(sink, d, std::vector<std::uint64_t>(), kNoCompression, false);
 
     return bytes;
 }
@@ -595,6 +621,19 @@ sameContent(const GeoDetail& a,
     }
     for (std::size_t i = 0; i < sa.size(); ++i) {
         if (!sameContent(*sa[i], *sb[i])) {
+            return false;
+        }
+    }
+
+    // The grid blobs are left out of the record because OpenVDB stamps each stream with a fresh
+    // uuid; the grids' content hashes cover their trees and transforms instead.
+    const auto ga = a.sharedGrids();
+    const auto gb = b.sharedGrids();
+    if (ga.size() != gb.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < ga.size(); ++i) {
+        if (ga[i] != gb[i] && ga[i]->contentHash() != gb[i]->contentHash()) {
             return false;
         }
     }
@@ -890,6 +929,8 @@ struct ParsedDetail {
     ParsedColumn vertexCounts;
     ParsedColumn vertexPoints;
     std::array<std::vector<ParsedAttribute>, kGeoAttribClassCount> attributes;
+    std::vector<std::span<const unsigned char>> grids;
+    std::string gridSection;
     std::array<std::vector<ParsedGroup>, 3> groups;
     std::vector<ParsedGroup> edgeGroups;
 };
@@ -998,6 +1039,17 @@ parseDetail(Cursor& c,
         if (cls == eGeoAttribClassPoint && d.attributes[cls].empty()) {
             c.fail("P is missing");
         }
+    }
+
+    d.gridSection = record + " shared grids";
+    c.setSection(d.gridSection);
+    const std::uint64_t gridCount = c.count(sizeof(std::uint64_t));
+    for (std::uint64_t i = 0; i < gridCount; ++i) {
+        const std::uint64_t size = c.u64();
+        if (size > c.remaining()) {
+            c.fail("the file is truncated");
+        }
+        d.grids.emplace_back(c.bytes(std::size_t(size)), std::size_t(size));
     }
 
     for (int cls = 0; cls < 3; ++cls) {
@@ -1229,6 +1281,60 @@ addGroupBits(GeoElementGroup& g,
     }
 }
 
+// A read-only streambuf over bytes that outlive it, so grids decode straight from a mapped file.
+class MemoryBuf : public std::streambuf {
+public:
+    explicit MemoryBuf(std::span<const unsigned char> bytes)
+    {
+        char* p = const_cast<char*>(reinterpret_cast<const char*>(bytes.data()));
+        setg(p, p, p + bytes.size());
+    }
+
+protected:
+    pos_type seekoff(off_type off,
+                     std::ios_base::seekdir dir,
+                     std::ios_base::openmode) override
+    {
+        const off_type base = dir == std::ios_base::beg ? 0 : (dir == std::ios_base::cur ? gptr() - eback() : egptr() - eback());
+        const off_type target = base + off;
+        if (target < 0 || target > egptr() - eback()) {
+            return pos_type(off_type(-1));
+        }
+        setg(eback(), eback() + target, egptr());
+
+        return pos_type(target);
+    }
+
+    pos_type seekpos(pos_type pos,
+                     std::ios_base::openmode mode) override
+    {
+        return seekoff(off_type(pos), std::ios_base::beg, mode);
+    }
+};
+
+GeoVDBGridConstPtr
+decodeGrid(std::span<const unsigned char> blob,
+           const Cursor& errors,
+           const std::string& section)
+{
+    try {
+        geoInitializeOpenVDB();
+        MemoryBuf buf(blob);
+        std::istream in(&buf);
+        openvdb::io::Stream stream(in, false);
+        const openvdb::GridPtrVecPtr grids = stream.getGrids();
+        if (!grids || grids->size() != 1 || !(*grids)[0]) {
+            throw GeoFileError(errors.error(section, "a grid blob does not hold exactly one grid"));
+        }
+
+        return std::make_shared<const GeoVDBGrid>(GeoVDBGridBaseConstPtr((*grids)[0]));
+    } catch (const GeoFileError&) {
+        throw;
+    } catch (const std::exception& e) {
+        throw GeoFileError(errors.error(section, std::string("a grid fails to decode: ") + e.what()));
+    }
+}
+
 GeoDetail
 buildDetail(const ParsedDetail& pd,
             const std::vector<GeoDetailConstPtr>& records,
@@ -1287,6 +1393,13 @@ buildDetail(const ParsedDetail& pd,
             }
             if (b.addSharedDetail(shared) != std::int32_t(i)) {
                 throw GeoFileError(errors.error(section, "embedded detail table out of order"));
+            }
+        }
+
+        section = pd.gridSection;
+        for (std::size_t i = 0; i < pd.grids.size(); ++i) {
+            if (b.addSharedGrid(decodeGrid(pd.grids[i], errors, section)) != std::int32_t(i)) {
+                throw GeoFileError(errors.error(section, "shared grid table out of order"));
             }
         }
 

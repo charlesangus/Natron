@@ -25,7 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -33,6 +35,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/schema.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -78,6 +81,74 @@ authoredFrames(GeoUsdTopologyEnum topology,
 }
 
 const SdfPath kMesh("/geo/mesh_0");
+
+GeoAttribute&
+addAttribute(GeoDetailBuilder& b,
+             GeoAttribClassEnum cls,
+             const char* name,
+             GeoStorageEnum storage,
+             int tupleSize = 1)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = storage;
+    desc.tupleSize = tupleSize;
+
+    return b.addAttribute(cls, desc);
+}
+
+// A quad whose points carry a colour `Cd`, a string `name` ("a", "a", "b", "b") and an int flag;
+// the primitive carries a string `tex` and a string `target`.
+GeoDetailConstPtr
+quadWithAttributes(double x = 0.)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    b.setPointPosition(first, x, 0., 0.);
+    b.setPointPosition(first + 1, x + 1., 0., 0.);
+    b.setPointPosition(first + 2, x + 1., 1., 0.);
+    b.setPointPosition(first + 3, x, 1., 0.);
+    GeoOffset corners[4];
+    for (int i = 0; i < 4; ++i) {
+        corners[i] = first + kQuad[i];
+    }
+    b.appendPrimitive(eGeoPrimitivePolygon, corners);
+
+    GeoAttribute& cd = addAttribute(b, eGeoAttribClassPoint, "Cd", eGeoStorageFloat32, 3);
+    GeoAttribute& name = addAttribute(b, eGeoAttribClassPoint, "name", eGeoStorageString);
+    GeoAttribute& flag = addAttribute(b, eGeoAttribClassPoint, "flag", eGeoStorageInt32);
+    const char* names[4] = { "a", "a", "b", "b" };
+    for (std::size_t i = 0; i < 4; ++i) {
+        const float c[3] = { 0.25f * float(i), 0.5f, 1.f };
+        cd.setTuple<float>(i, std::span<const float>(c, 3));
+        name.setString(i, names[i]);
+        flag.set<std::int32_t>(i, std::int32_t(i % 2 ? 7 : 0));
+    }
+    addAttribute(b, eGeoAttribClassPrimitive, "tex", eGeoStorageString).setString(0, "textures/wood.png");
+    addAttribute(b, eGeoAttribClassPrimitive, "target", eGeoStorageString).setString(0, "/world/other");
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+SdfLayerRefPtr
+authoredWith(GeoUsdConvertOptions options,
+             const GeoDetailConstPtr& detail)
+{
+    // `name` is an attribute under test here, not a path attribute.
+    options.pathAttributes = { "path" };
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("attributes.usda");
+    const GeoUsdConvert convert(detail, options);
+    std::string err;
+    EXPECT_TRUE(convert.author(layer, UsdTimeCode::Default(), &err)) << err;
+
+    return layer;
+}
+
+SdfPath
+meshProperty(const char* name)
+{
+    return kMesh.AppendProperty(TfToken(name));
+}
 
 } // anonymous namespace
 
@@ -139,4 +210,124 @@ TEST(GeoToUSDAttributes, NoneTopologyWarnsWhenTheInputsTopologyDiffers)
     options.topology = eGeoUsdTopologyAnimated;
     const GeoUsdConvert kept(detail, options);
     EXPECT_TRUE(kept.droppedTopology().empty());
+}
+
+TEST(GeoToUSDAttributes, AttributesPatternDropsExcludedAttributes)
+{
+    GeoUsdConvertOptions options;
+    EXPECT_TRUE(authoredWith(options, quadWithAttributes())->HasSpec(meshProperty("primvars:displayColor")));
+
+    options.attributes = "* ^Cd";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:displayColor")));
+    EXPECT_TRUE(layer->HasSpec(meshProperty("primvars:name")));
+    EXPECT_TRUE(layer->HasSpec(meshProperty("points")));
+}
+
+TEST(GeoToUSDAttributes, AttributesPatternCanListNames)
+{
+    GeoUsdConvertOptions options;
+    options.attributes = "Cd t*";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    EXPECT_TRUE(layer->HasSpec(meshProperty("primvars:displayColor")));
+    EXPECT_TRUE(layer->HasSpec(meshProperty("primvars:tex")));
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:name")));
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:flag")));
+}
+
+TEST(GeoToUSDAttributes, ExcludingPAuthorsNoPoints)
+{
+    GeoUsdConvertOptions options;
+    options.attributes = "* ^P";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("points")));
+    EXPECT_FALSE(layer->HasSpec(meshProperty("extent")));
+    EXPECT_TRUE(layer->HasSpec(meshProperty("faceVertexCounts")));
+    EXPECT_TRUE(layer->HasSpec(meshProperty("primvars:displayColor")));
+}
+
+TEST(GeoToUSDAttributes, AssetPathAttributesAuthorAssets)
+{
+    GeoUsdConvertOptions options;
+    options.assetPathAttributes = "tex";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    const SdfAttributeSpecHandle tex = layer->GetAttributeAtPath(meshProperty("primvars:tex"));
+    ASSERT_TRUE(bool(tex));
+    EXPECT_EQ(SdfValueTypeNames->AssetArray, tex->GetTypeName());
+    const VtArray<SdfAssetPath> assets = tex->GetDefaultValue().GetWithDefault<VtArray<SdfAssetPath>>();
+    ASSERT_EQ(size_t(1), assets.size());
+    EXPECT_EQ(std::string("textures/wood.png"), assets[0].GetAssetPath());
+
+    const SdfAttributeSpecHandle plain = authoredWith(GeoUsdConvertOptions(), quadWithAttributes())->GetAttributeAtPath(meshProperty("primvars:tex"));
+    ASSERT_TRUE(bool(plain));
+    EXPECT_EQ(SdfValueTypeNames->StringArray, plain->GetTypeName());
+}
+
+TEST(GeoToUSDAttributes, IndexedAttributesAuthorAnIndexedPrimvar)
+{
+    GeoUsdConvertOptions options;
+    options.indexedAttributes = "name";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    VtValue values;
+    VtValue indices;
+    ASSERT_TRUE(layer->HasField(meshProperty("primvars:name"), SdfFieldKeys->Default, &values));
+    ASSERT_TRUE(layer->HasField(meshProperty("primvars:name:indices"), SdfFieldKeys->Default, &indices));
+    EXPECT_EQ(VtStringArray({ "a", "b" }), values.GetWithDefault<VtStringArray>());
+    EXPECT_EQ(VtIntArray({ 0, 0, 1, 1 }), indices.GetWithDefault<VtIntArray>());
+
+    EXPECT_FALSE(authoredWith(GeoUsdConvertOptions(), quadWithAttributes())->HasSpec(meshProperty("primvars:name:indices")));
+}
+
+TEST(GeoToUSDAttributes, IndexedNumericAttributesShareDistinctValues)
+{
+    GeoUsdConvertOptions options;
+    options.indexedAttributes = "flag";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    VtValue values;
+    VtValue indices;
+    ASSERT_TRUE(layer->HasField(meshProperty("primvars:flag"), SdfFieldKeys->Default, &values));
+    ASSERT_TRUE(layer->HasField(meshProperty("primvars:flag:indices"), SdfFieldKeys->Default, &indices));
+    EXPECT_EQ(VtIntArray({ 0, 7 }), values.GetWithDefault<VtIntArray>());
+    EXPECT_EQ(VtIntArray({ 0, 1, 0, 1 }), indices.GetWithDefault<VtIntArray>());
+}
+
+TEST(GeoToUSDAttributes, BooleanAttributesAuthorBools)
+{
+    GeoUsdConvertOptions options;
+    options.booleanAttributes = "flag";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    const SdfAttributeSpecHandle flag = layer->GetAttributeAtPath(meshProperty("primvars:flag"));
+    ASSERT_TRUE(bool(flag));
+    EXPECT_EQ(SdfValueTypeNames->BoolArray, flag->GetTypeName());
+    EXPECT_EQ(VtBoolArray({ false, true, false, true }), flag->GetDefaultValue().GetWithDefault<VtBoolArray>());
+}
+
+TEST(GeoToUSDAttributes, RelationshipAttributesAuthorTargets)
+{
+    GeoUsdConvertOptions options;
+    options.relationshipAttributes = "target";
+    const SdfLayerRefPtr layer = authoredWith(options, quadWithAttributes());
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:target")));
+    const SdfRelationshipSpecHandle rel = layer->GetRelationshipAtPath(meshProperty("target"));
+    ASSERT_TRUE(bool(rel));
+    const SdfPathVector targets = rel->GetTargetPathList().GetExplicitItems();
+    ASSERT_EQ(size_t(1), targets.size());
+    EXPECT_EQ(SdfPath("/world/other"), targets.front());
+}
+
+TEST(GeoToUSDAttributes, SetDefaultValueAttributesAreNotTimeSampled)
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("defaults.usda");
+    GeoUsdConvertOptions options;
+    options.setDefaultValueAttributes = "name";
+    options.pathAttributes = { "path" };
+    for (int frame = 1; frame <= 3; ++frame) {
+        const GeoUsdConvert convert(quadWithAttributes(double(frame)), options);
+        std::string err;
+        ASSERT_TRUE(convert.author(layer, UsdTimeCode(double(frame)), &err)) << err;
+    }
+    const SdfPath name = meshProperty("primvars:name");
+    EXPECT_TRUE(layer->HasField(name, SdfFieldKeys->Default));
+    EXPECT_EQ(size_t(0), layer->ListTimeSamplesForPath(name).size());
+    EXPECT_EQ(size_t(3), layer->ListTimeSamplesForPath(meshProperty("primvars:displayColor")).size());
 }

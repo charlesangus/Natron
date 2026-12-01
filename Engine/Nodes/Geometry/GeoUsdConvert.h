@@ -196,6 +196,17 @@ struct GeoUsdConvertOptions {
     // The width authored on UsdGeomPoints that carry no pscale; USD's own fallback is 1.0.
     double defaultPointWidth = 0.01;
     GeoUsdTopologyEnum topology = eGeoUsdTopologyAnimated;
+    // Space-separated globs over attribute names, '^' removing (geoNameMatchesPattern()). Only
+    // the attributes that match `attributes` are authored; a pattern that leaves out P leaves the
+    // points unauthored. The others change how a matching attribute is authored: as an indexed
+    // primvar, as bools (numeric, one component), as asset paths (string), as a relationship to
+    // the prims its string values name, or as a default value instead of time samples.
+    std::string attributes = "*";
+    std::string indexedAttributes;
+    std::string booleanAttributes;
+    std::string assetPathAttributes;
+    std::string relationshipAttributes;
+    std::string setDefaultValueAttributes;
     // The stage the conversion is composed over, read for placement and transforms.
     GeoUsdInputSceneConstPtr inputScene;
 };

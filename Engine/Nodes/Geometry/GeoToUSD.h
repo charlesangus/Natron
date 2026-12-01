@@ -62,6 +62,12 @@
 #define kGeoToUSDParamLayerStyle "layerStyle"
 #define kGeoToUSDParamAuthorTimeSamples "authorTimeSamples"
 #define kGeoToUSDParamTopologyAttributes "topologyAttributes"
+#define kGeoToUSDParamAttributes "attributes"
+#define kGeoToUSDParamIndexedAttributes "indexedAttributes"
+#define kGeoToUSDParamBooleanAttributes "booleanAttributes"
+#define kGeoToUSDParamAssetPathAttributes "assetPathAttributes"
+#define kGeoToUSDParamRelationshipAttributes "relationshipAttributes"
+#define kGeoToUSDParamSetDefaultValueAttributes "setDefaultValueAttributes"
 #define kGeoToUSDParamDefaultPointWidth "defaultPointWidth"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
@@ -215,6 +221,12 @@ private:
     KnobChoiceWPtr _layerStyle;
     KnobChoiceWPtr _authorTimeSamples;
     KnobChoiceWPtr _topologyAttributes;
+    KnobStringWPtr _attributes;
+    KnobStringWPtr _indexedAttributes;
+    KnobStringWPtr _booleanAttributes;
+    KnobStringWPtr _assetPathAttributes;
+    KnobStringWPtr _relationshipAttributes;
+    KnobStringWPtr _setDefaultValueAttributes;
     KnobDoubleWPtr _defaultPointWidth;
 
     struct Implementation;

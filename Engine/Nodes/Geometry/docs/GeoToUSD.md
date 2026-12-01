@@ -52,6 +52,19 @@ With Define, geometry read from USD whose prim is no longer in the Scene input (
 - **Topology Attributes**: how the face and curve vertex counts and face vertex indices are written. Animated time samples them with the points, Static writes them once as defaults from the first frame, and None leaves them out so the prim keeps the Scene input's topology; the node warns where that topology differs from the geometry's.
 - **Default Point Width**: the width of points with no `pscale` attribute.
 
+## Attributes
+
+Each of these takes space-separated names that may hold `*` and `?` globs. Names are read left to right: a name adds what it matches and a name starting with `^` removes it again, so `* ^Cd` is everything but `Cd`.
+
+- **Attributes** (default `*`): the geometry attributes that become USD properties. A pattern that leaves out `P` leaves the points (and their extent) unauthored, which suits an overlay that only edits attributes.
+- **Indexed Attributes**: attributes written as indexed primvars, with each distinct value once and an index per element. `Cd` and `uv` can be indexed too; `N` and `pscale` are not primvars and are not.
+- **Boolean Attributes**: single-component numeric attributes written as booleans, where non-zero is true.
+- **Asset Path Attributes**: string attributes written as asset paths.
+- **Relationship Attributes**: string attributes whose values are absolute prim paths. Each is written as a relationship of the same name that targets every distinct path. Relationships are not time sampled.
+- **Set Default Value Attributes**: attributes written once, as a default taken from the first frame, instead of as time samples.
+
+An attribute that does not fit its typed list (a boolean attribute with several components, say) is written the usual way.
+
 ## Choosing what is converted
 
 **Group** restricts the conversion to part of the geometry. It takes the same patterns as the other geometry nodes: element numbers and ranges (`0-10`, `0-20:2`), group names and globs, `*`, attribute comparisons (`@P.x<0`), and the `!` and `^` prefixes. A blank group converts everything.

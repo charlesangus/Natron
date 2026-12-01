@@ -689,6 +689,42 @@ GeoToUSD::initializeKnobs()
     page->addKnob(topology);
     _topologyAttributes = topology;
 
+    const auto patternKnob = [&](const QString& label, const char* name, const char* defaultValue, const QString& tip, KnobStringWPtr* out) {
+        KnobStringPtr knob = createKnob<KnobString>(label);
+        knob->setName(name);
+        knob->setHintToolTip(tip.toStdString());
+        knob->setDefaultValue(defaultValue);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+        *out = knob;
+    };
+    const QString patternRules = tr("Names are separated by spaces and may hold * and ? globs; a name starting with ^ removes "
+                                    "what the names before it matched.");
+    patternKnob(tr("Attributes"), kGeoToUSDParamAttributes, "*",
+                tr("The geometry attributes that become USD properties. %1 A pattern that leaves out P leaves the points "
+                   "unauthored, which suits an overlay that only edits attributes.")
+                    .arg(patternRules),
+                &_attributes);
+    patternKnob(tr("Indexed Attributes"), kGeoToUSDParamIndexedAttributes, "",
+                tr("The attributes written as indexed primvars: each distinct value once, and an index per element. %1")
+                    .arg(patternRules),
+                &_indexedAttributes);
+    patternKnob(tr("Boolean Attributes"), kGeoToUSDParamBooleanAttributes, "",
+                tr("The single-component numeric attributes written as booleans: non-zero is true. %1").arg(patternRules),
+                &_booleanAttributes);
+    patternKnob(tr("Asset Path Attributes"), kGeoToUSDParamAssetPathAttributes, "",
+                tr("The string attributes written as asset paths. %1").arg(patternRules),
+                &_assetPathAttributes);
+    patternKnob(tr("Relationship Attributes"), kGeoToUSDParamRelationshipAttributes, "",
+                tr("The string attributes whose values are absolute prim paths, written as a relationship of the same name "
+                   "that targets each distinct path. Relationships are not time sampled. %1")
+                    .arg(patternRules),
+                &_relationshipAttributes);
+    patternKnob(tr("Set Default Value Attributes"), kGeoToUSDParamSetDefaultValueAttributes, "",
+                tr("The attributes written once, as a default taken from the first frame, instead of as time samples. %1")
+                    .arg(patternRules),
+                &_setDefaultValueAttributes);
+
     updateKnobsEnabled();
 }
 
@@ -784,6 +820,17 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
             begin = end + 1;
         }
     }
+    const auto patternValue = [](const KnobStringWPtr& weak, const char* fallback) {
+        const KnobStringPtr knob = weak.lock();
+
+        return knob ? knob->getValue() : std::string(fallback);
+    };
+    options.attributes = patternValue(node->_attributes, "*");
+    options.indexedAttributes = patternValue(node->_indexedAttributes, "");
+    options.booleanAttributes = patternValue(node->_booleanAttributes, "");
+    options.assetPathAttributes = patternValue(node->_assetPathAttributes, "");
+    options.relationshipAttributes = patternValue(node->_relationshipAttributes, "");
+    options.setDefaultValueAttributes = patternValue(node->_setDefaultValueAttributes, "");
     const auto boolValue = [](const KnobBoolWPtr& weak, bool fallback) {
         const KnobBoolPtr knob = weak.lock();
 
@@ -1021,6 +1068,12 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendBool(options.adjustTransformsForInputHierarchy);
     h.appendDouble(options.defaultPointWidth);
     h.appendI64((std::int64_t)options.topology);
+    h.appendString(options.attributes);
+    h.appendString(options.indexedAttributes);
+    h.appendString(options.booleanAttributes);
+    h.appendString(options.assetPathAttributes);
+    h.appendString(options.relationshipAttributes);
+    h.appendString(options.setDefaultValueAttributes);
     h.appendBool(settings.reference);
     std::string key = instanceKey + "-" + hexKey(h.finalize());
     if (timeKeyed) {
@@ -1434,6 +1487,12 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     ContentHasher facts;
     facts.appendBool(copy);
     facts.appendI64((std::int64_t)settings.options.topology);
+    facts.appendString(settings.options.attributes);
+    facts.appendString(settings.options.indexedAttributes);
+    facts.appendString(settings.options.booleanAttributes);
+    facts.appendString(settings.options.assetPathAttributes);
+    facts.appendString(settings.options.relationshipAttributes);
+    facts.appendString(settings.options.setDefaultValueAttributes);
     facts.appendString(identifier);
     facts.appendBool(settings.reference);
     if (settings.reference) {

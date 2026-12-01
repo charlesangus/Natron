@@ -34,6 +34,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -48,6 +49,7 @@
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4i.h>
 #include <pxr/base/tf/stringUtils.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/curves.h>
@@ -753,6 +755,13 @@ struct GeoUsdConvert::PropertyPlan {
     VtValue staticDefault;
     bool relationship = false;
     SdfPathVector targets;
+    bool asset = false;
+    bool boolean = false;
+    // The values are distinct ones, indexed by the property named isIndices.
+    bool indexed = false;
+    bool isIndices = false;
+    // Authored once from the first time authored, not time sampled.
+    bool defaultOnly = false;
 };
 
 struct GeoUsdConvert::SpecEntry {
@@ -762,6 +771,7 @@ struct GeoUsdConvert::SpecEntry {
     std::int32_t prototype = -1;
     std::vector<std::pair<TfToken, VtValue>> fields;
     bool lazyDefault = false;
+    bool defaultOnly = false;
     TfTokenVector primChildren;
     TfTokenVector properties;
 
@@ -1169,6 +1179,9 @@ GeoUsdConvert::build(bool nested)
         }
         planProperties(p);
         trimInputOverrides(p);
+        if (!geoNameMatchesPattern(_options.attributes, GeoDetail::kPositionName)) {
+            p.properties.erase(std::remove_if(p.properties.begin(), p.properties.end(), [](const PropertyPlan& plan) { return plan.name == UsdGeomTokens->points || plan.name == UsdGeomTokens->extent; }), p.properties.end());
+        }
         if (_options.topology == eGeoUsdTopologyNone) {
             p.properties.erase(std::remove_if(p.properties.begin(), p.properties.end(), [](const PropertyPlan& plan) { return isTopologyProperty(plan.name); }), p.properties.end());
         }
@@ -1327,6 +1340,7 @@ GeoUsdConvert::addProperty(const SdfPath& primPath,
         } else {
             e.lazyDefault = true;
         }
+        e.defaultOnly = plan.defaultOnly;
     }
 
     return _specs.emplace(primPath.AppendProperty(plan.name), std::move(e)).first->second;
@@ -1445,6 +1459,26 @@ GeoUsdConvert::planProperties(Partition& p)
         return;
     }
 
+    // The offsets of the attribute class's elements behind the partition, as buildValues() reads them.
+    const auto elementsOfClass = [&](GeoAttribClassEnum cls) {
+        std::vector<std::size_t> out;
+        if (cls == eGeoAttribClassDetail) {
+            out.push_back(0);
+        } else if (cls == eGeoAttribClassPrimitive) {
+            out = p.primitives;
+        } else if (cls == eGeoAttribClassPoint && p.kind == eGeoUsdPrimPoints) {
+            out = p.points;
+        } else {
+            for (std::size_t off : p.primitives) {
+                const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
+                for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
+                    out.push_back(cls == eGeoAttribClassVertex ? std::size_t(v) : std::size_t(d.vertexPoint(v)));
+                }
+            }
+        }
+
+        return out;
+    };
     const bool widthsAllowed = p.kind == eGeoUsdPrimCurves || p.kind == eGeoUsdPrimPoints;
     for (const auto& [cls, interpolation] : classes) {
         for (std::size_t i = 0; i < d.attributeCount(cls); ++i) {
@@ -1464,8 +1498,40 @@ GeoUsdConvert::planProperties(Partition& p)
             if ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && (name == kGeoUsdXformAttr || name == kGeoUsdMaterialPathAttr || name == kGeoUsdActiveAttr || name == kGeoUsdVisibilityAttr)) {
                 continue;
             }
+            if (!geoNameMatchesPattern(_options.attributes, name)) {
+                continue;
+            }
             if (a.isArray()) {
                 _warnings.push_back("The array attribute " + name + " is not exported");
+                continue;
+            }
+            if (geoNameMatchesPattern(_options.relationshipAttributes, name)) {
+                if (a.storage() != eGeoStorageString || a.tupleSize() != 1) {
+                    _warnings.push_back("The attribute " + name + " is not a string attribute and is not exported as a relationship");
+                    continue;
+                }
+                PropertyPlan rel;
+                rel.relationship = true;
+                rel.name = TfToken(TfMakeValidIdentifier(name));
+                std::set<SdfPath> seen;
+                for (std::size_t offset : elementsOfClass(cls)) {
+                    const std::string text(a.getString(offset));
+                    if (text.empty()) {
+                        continue;
+                    }
+                    if (!SdfPath::IsValidPathString(text) || !SdfPath(text).IsAbsolutePath()) {
+                        _warnings.push_back("The value " + text + " of " + name + " is not an absolute prim path and is not a relationship target");
+                        continue;
+                    }
+                    if (seen.insert(SdfPath(text)).second) {
+                        rel.targets.push_back(SdfPath(text));
+                    }
+                }
+                if (!used.insert(rel.name).second) {
+                    _warnings.push_back("The attribute " + name + " maps to " + rel.name.GetString() + ", which another attribute already fills; it is not exported");
+                    continue;
+                }
+                p.properties.push_back(std::move(rel));
                 continue;
             }
             PropertyPlan plan;
@@ -1500,7 +1566,11 @@ GeoUsdConvert::planProperties(Partition& p)
                         _warnings.push_back("The string attribute " + name + " has several components and is not exported");
                         continue;
                     }
-                    plan.typeName = n->StringArray;
+                    plan.asset = geoNameMatchesPattern(_options.assetPathAttributes, name);
+                    plan.typeName = plan.asset ? n->AssetArray : n->StringArray;
+                } else if (a.tupleSize() == 1 && geoNameMatchesPattern(_options.booleanAttributes, name)) {
+                    plan.boolean = true;
+                    plan.typeName = n->BoolArray;
                 } else {
                     plan.type = findExportType(a.storage(), a.tupleSize(), a.typeInfo());
                     if (!plan.type) {
@@ -1514,11 +1584,27 @@ GeoUsdConvert::planProperties(Partition& p)
                     plan.typeName = plan.type->scalar.GetArrayType();
                 }
             }
+            plan.defaultOnly = geoNameMatchesPattern(_options.setDefaultValueAttributes, name);
+            plan.indexed = !plan.toFloat32 && plan.name.GetString().rfind("primvars:", 0) == 0 && geoNameMatchesPattern(_options.indexedAttributes, name);
             if (!used.insert(plan.name).second) {
                 _warnings.push_back("The attribute " + name + " maps to " + plan.name.GetString() + ", which another attribute already fills; it is not exported");
                 continue;
             }
-            p.properties.push_back(std::move(plan));
+            if (plan.indexed) {
+                PropertyPlan indices;
+                indices.source = eGeoUsdSourceAttribute;
+                indices.cls = cls;
+                indices.attribute = name;
+                indices.name = TfToken(plan.name.GetString() + ":indices");
+                indices.typeName = n->IntArray;
+                indices.isIndices = true;
+                indices.defaultOnly = plan.defaultOnly;
+                used.insert(indices.name);
+                p.properties.push_back(std::move(plan));
+                p.properties.push_back(std::move(indices));
+            } else {
+                p.properties.push_back(std::move(plan));
+            }
         }
     }
 
@@ -1627,7 +1713,7 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
         }
         // The input's indices would otherwise re-index the flattened values written here.
         const TfToken indices(plan.name.GetString() + ":indices");
-        if (!plan.relationship && inputValue(indices)) {
+        if (!plan.relationship && !plan.indexed && inputValue(indices)) {
             PropertyPlan block;
             block.name = indices;
             block.typeName = SdfValueTypeNames->IntArray;
@@ -2020,6 +2106,9 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3));
     h.append(U64(_options.packedUsdPrimitives));
     h.append(U64(_options.topology));
+    for (const std::string* pattern : { &_options.attributes, &_options.indexedAttributes, &_options.booleanAttributes, &_options.assetPathAttributes, &_options.relationshipAttributes, &_options.setDefaultValueAttributes }) {
+        h.append(U64(std::hash<std::string>()(*pattern)));
+    }
     for (const std::string& name : _options.pathAttributes) {
         h.append(U64(std::hash<std::string>()(name)));
     }
@@ -2219,7 +2308,7 @@ GeoUsdConvert::buildValues(const Partition& p,
             values[path] = VtValue(flags);
             continue;
         }
-        if (plan.source != eGeoUsdSourceAttribute) {
+        if (plan.source != eGeoUsdSourceAttribute || plan.relationship || plan.isIndices) {
             continue;
         }
         const GeoAttribute* a = d.findAttribute(plan.cls, plan.attribute);
@@ -2227,16 +2316,101 @@ GeoUsdConvert::buildValues(const Partition& p,
             continue;
         }
         const std::vector<std::size_t>& elems = elementsOf(plan.cls, plan.interpolation);
+        const SdfPath indicesPath = p.path.AppendProperty(TfToken(plan.name.GetString() + ":indices"));
         if (a->storage() == eGeoStorageString) {
-            VtStringArray strings(elems.size());
+            std::vector<std::string> strings(elems.size());
             for (std::size_t i = 0; i < elems.size(); ++i) {
                 strings[i] = std::string(a->getString(elems[i]));
             }
-            values[path] = VtValue(strings);
+            if (plan.indexed) {
+                std::unordered_map<std::string, int> seen;
+                std::vector<std::string> distinct;
+                VtIntArray indices(strings.size());
+                for (std::size_t i = 0; i < strings.size(); ++i) {
+                    const auto inserted = seen.emplace(strings[i], int(distinct.size()));
+                    if (inserted.second) {
+                        distinct.push_back(strings[i]);
+                    }
+                    indices[i] = inserted.first->second;
+                }
+                strings = std::move(distinct);
+                values[indicesPath] = VtValue(indices);
+            }
+            if (plan.asset) {
+                VtArray<SdfAssetPath> assets(strings.size());
+                for (std::size_t i = 0; i < strings.size(); ++i) {
+                    assets[i] = SdfAssetPath(strings[i]);
+                }
+                values[path] = VtValue(assets);
+            } else {
+                VtStringArray out(strings.size());
+                for (std::size_t i = 0; i < strings.size(); ++i) {
+                    out[i] = strings[i];
+                }
+                values[path] = VtValue(out);
+            }
             continue;
         }
         std::vector<std::uint64_t> flat = gatherComponents(*a, elems);
         const std::size_t tuple = std::size_t(a->tupleSize());
+        // The distinct blocks among the elements, in the order they first appear, and each
+        // element's block; the blocks replace flat.
+        const auto indexBlocks = [&](std::size_t blockBytes) {
+            const char* bytes = reinterpret_cast<const char*>(flat.data());
+            std::unordered_map<std::string_view, int> seen;
+            std::vector<std::size_t> firsts;
+            VtIntArray indices(elems.size());
+            for (std::size_t i = 0; i < elems.size(); ++i) {
+                const auto inserted = seen.emplace(std::string_view(bytes + i * blockBytes, blockBytes), int(firsts.size()));
+                if (inserted.second) {
+                    firsts.push_back(i);
+                }
+                indices[i] = inserted.first->second;
+            }
+            std::vector<std::uint64_t> distinct((firsts.size() * blockBytes + 7) / 8, 0);
+            for (std::size_t k = 0; k < firsts.size(); ++k) {
+                std::memcpy(reinterpret_cast<char*>(distinct.data()) + k * blockBytes, bytes + firsts[k] * blockBytes, blockBytes);
+            }
+            flat = std::move(distinct);
+            values[indicesPath] = VtValue(indices);
+
+            return firsts.size();
+        };
+        if (plan.boolean) {
+            VtBoolArray flags(elems.size());
+            for (std::size_t i = 0; i < elems.size(); ++i) {
+                switch (a->storage()) {
+                case eGeoStorageInt32:
+                    flags[i] = reinterpret_cast<const std::int32_t*>(flat.data())[i] != 0;
+                    break;
+                case eGeoStorageInt64:
+                    flags[i] = reinterpret_cast<const std::int64_t*>(flat.data())[i] != 0;
+                    break;
+                case eGeoStorageFloat32:
+                    flags[i] = reinterpret_cast<const float*>(flat.data())[i] != 0.f;
+                    break;
+                case eGeoStorageFloat64:
+                    flags[i] = reinterpret_cast<const double*>(flat.data())[i] != 0.;
+                    break;
+                case eGeoStorageString:
+                    break;
+                }
+            }
+            if (plan.indexed) {
+                std::vector<std::uint64_t> bytes((flags.size() + 7) / 8, 0);
+                for (std::size_t i = 0; i < flags.size(); ++i) {
+                    reinterpret_cast<char*>(bytes.data())[i] = flags[i] ? 1 : 0;
+                }
+                flat = std::move(bytes);
+                const std::size_t distinct = indexBlocks(1);
+                flags = VtBoolArray(distinct);
+                for (std::size_t i = 0; i < distinct; ++i) {
+                    flags[i] = reinterpret_cast<const char*>(flat.data())[i] != 0;
+                }
+            }
+            values[path] = VtValue(flags);
+            continue;
+        }
         if (plan.toFloat32) {
             const double* src = reinterpret_cast<const double*>(flat.data());
             VtFloatArray narrowed(elems.size());
@@ -2262,7 +2436,12 @@ GeoUsdConvert::buildValues(const Partition& p,
         if (worldSpace && !plan.toTexCoord2 && (plan.elementSize <= 1) && (tuple == 3) && isDirection(plan.type->typeInfo)) {
             carryDirections(flat.data(), a->storage(), elems.size(), directionMatrix(toPrim, plan.type->typeInfo), plan.type->typeInfo);
         }
-        const std::size_t scalars = elems.size() * (plan.toTexCoord2 ? 2 : tuple);
+        const std::size_t elementScalars = plan.toTexCoord2 ? 2 : tuple;
+        std::size_t distinctElements = elems.size();
+        if (plan.indexed) {
+            distinctElements = indexBlocks(elementScalars * storageBytes(a->storage()));
+        }
+        const std::size_t scalars = distinctElements * elementScalars;
         const std::size_t count = scalars * storageBytes(a->storage()) / plan.type->elementBytes;
         values[path] = plan.type->pack(flat.data(), count);
     }
@@ -2448,7 +2627,11 @@ GeoUsdConvert::authorSpec(const SdfLayerHandle& layer,
     if (type == SdfSpecTypePseudoRoot) {
         return true;
     }
-    const bool staticTopology = (_options.topology == eGeoUsdTopologyStatic) && (type == SdfSpecTypeAttribute) && isTopologyProperty(path.GetNameToken());
+    const SpecEntry* entry = findEntry(path);
+    if (entry && entry->prototype >= 0) {
+        entry = delegateFor(*entry)->findEntry(path);
+    }
+    const bool staticTopology = ((_options.topology == eGeoUsdTopologyStatic) && (type == SdfSpecTypeAttribute) && isTopologyProperty(path.GetNameToken())) || (entry && entry->defaultOnly);
     SdfVariability variability = SdfVariabilityVarying;
     VtValue v;
     if (field(path, SdfFieldKeys->Variability, &v) && v.IsHolding<SdfVariability>()) {

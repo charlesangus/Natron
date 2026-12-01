@@ -1,0 +1,339 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <array>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include <QThreadPool>
+
+#include <gtest/gtest.h>
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoPacked.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/GeoUVProject.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/Project.h"
+#include "Engine/ViewIdx.h"
+#include "Gui/SceneTransformTarget.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+const int kTranslateX = 0;
+const int kRotateY = 4;
+const int kScaleX = 6;
+
+class GeoTransformHandlesTest
+    : public ::testing::Test {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        _app = appPTR->getTopLevelInstance();
+        ASSERT_TRUE(bool(_app));
+        _app->getProject()->reset(false, true);
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        if (_app) {
+            _app->getProject()->reset(false, true);
+        }
+        QThreadPool::globalInstance()->waitForDone();
+    }
+
+    NodePtr create(const char* pluginID)
+    {
+        CreateNodeArgs args(pluginID, _app->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+
+        return _app->createNode(args);
+    }
+
+    static KnobDoublePtr doubleKnob(const NodePtr& node,
+                                    const char* name)
+    {
+        return std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+    }
+
+    static bool handleOf(const NodePtr& node,
+                         double time,
+                         GeoNodeHandle* handle)
+    {
+        const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get());
+        std::vector<GeoNodeHandle> handles;
+        if (!native || !native->getGeoNodeHandles(time, &handles) || handles.empty()) {
+            return false;
+        }
+        *handle = handles.front();
+
+        return true;
+    }
+
+    // Drags part of node's handle by change at time and writes the result as the viewer does.
+    static bool drag(const NodePtr& node,
+                     double time,
+                     int part,
+                     double change,
+                     bool pivotMode = false)
+    {
+        GeoNodeHandle handle;
+        std::vector<GeoHandleKnobValue> values;
+        if (!handleOf(node, time, &handle) || !computeGeoHandleValues(handle, part, pivotMode, change, 0., &values)) {
+            return false;
+        }
+        std::vector<SceneKnobEdit> edits;
+        for (const GeoHandleKnobValue& v : values) {
+            edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, time, v.value));
+        }
+        applySceneKnobEdits(node, time, edits, nullptr, QString());
+
+        return true;
+    }
+
+    static std::array<double, 3> value3(const KnobDoublePtr& knob,
+                                        double time = 0.)
+    {
+        return { knob->getValueAtTime(time, 0), knob->getValueAtTime(time, 1), knob->getValueAtTime(time, 2) };
+    }
+
+    static void set3(const KnobDoublePtr& knob,
+                     double x,
+                     double y,
+                     double z)
+    {
+        knob->setValue(x, ViewSpec::all(), 0);
+        knob->setValue(y, ViewSpec::all(), 1);
+        knob->setValue(z, ViewSpec::all(), 2);
+    }
+
+    AppInstancePtr _app;
+};
+
+GeoDetail
+cube()
+{
+    GeoShapeParams p;
+    p.shape = eGeoShapeCube;
+    GeoDetailBuilder builder;
+    buildGeoShape(p, builder);
+
+    return builder.finish();
+}
+
+GeoComponentSelection
+primitive(GeoIndex index)
+{
+    GeoComponentSelection selection;
+    selection.type = eGeoComponentPrimitives;
+    selection.elements.push_back(index);
+
+    return selection;
+}
+
+} // namespace
+
+TEST_F(GeoTransformHandlesTest, TranslateDragWritesTheBoundKnob)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    set3(translate, 1., 2., 3.);
+    ASSERT_TRUE(drag(node, 0., kTranslateX, 1.5));
+    EXPECT_DOUBLE_EQ(2.5, translate->getValue(0));
+    EXPECT_DOUBLE_EQ(2., translate->getValue(1));
+    EXPECT_DOUBLE_EQ(3., translate->getValue(2));
+}
+
+TEST_F(GeoTransformHandlesTest, DragOnAnAnimatedKnobSetsAKey)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    translate->setValueAtTime(1., 0., ViewSpec::all(), 0);
+    ASSERT_EQ(1, translate->getKeyFramesCount(ViewSpec::current(), 0));
+    ASSERT_TRUE(drag(node, 5., kTranslateX, 2.));
+    EXPECT_EQ(2, translate->getKeyFramesCount(ViewSpec::current(), 0));
+    EXPECT_DOUBLE_EQ(2., translate->getValueAtTime(5., 0));
+    EXPECT_DOUBLE_EQ(0., translate->getValueAtTime(1., 0));
+}
+
+TEST_F(GeoTransformHandlesTest, RotateRingWritesDegreesAndFrameSitsAtThePivot)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    KnobDoublePtr pivot = doubleKnob(node, kGeoTransformParamPivot);
+    ASSERT_TRUE(translate && rotate && pivot);
+    set3(translate, 1., 2., 3.);
+    set3(pivot, 0.5, 0., -1.);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    EXPECT_DOUBLE_EQ(1.5, handle.origin[0]);
+    EXPECT_DOUBLE_EQ(2., handle.origin[1]);
+    EXPECT_DOUBLE_EQ(2., handle.origin[2]);
+    ASSERT_TRUE(drag(node, 0., kRotateY, 90.));
+    EXPECT_DOUBLE_EQ(0., rotate->getValue(0));
+    EXPECT_DOUBLE_EQ(90., rotate->getValue(1));
+    EXPECT_DOUBLE_EQ(0., rotate->getValue(2));
+}
+
+TEST_F(GeoTransformHandlesTest, PivotMoveKeepsTheGeometryInPlace)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    KnobDoublePtr scale = doubleKnob(node, kGeoTransformParamScale);
+    KnobDoublePtr pivot = doubleKnob(node, kGeoTransformParamPivot);
+    ASSERT_TRUE(translate && rotate && scale && pivot);
+    set3(translate, 1., 0., 0.);
+    set3(rotate, 0., 0., 90.);
+    set3(scale, 2., 1., 1.);
+    const GeoMatrix4 before = geoComposeTransform(value3(translate), value3(rotate), value3(scale), value3(pivot), eGeoRotateOrderXYZ);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    const std::array<double, 3> origin = handle.origin;
+    ASSERT_TRUE(drag(node, 0., kTranslateX, 1., true));
+    const GeoMatrix4 after = geoComposeTransform(value3(translate), value3(rotate), value3(scale), value3(pivot), eGeoRotateOrderXYZ);
+    const std::array<std::array<double, 3>, 3> points = { { { 0., 0., 0. }, { 1., 2., 3. }, { -4., 0.5, 2. } } };
+    for (const std::array<double, 3>& p : points) {
+        const std::array<double, 3> a = geoTransformPoint(before, p);
+        const std::array<double, 3> b = geoTransformPoint(after, p);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_NEAR(a[std::size_t(i)], b[std::size_t(i)], 1e-9);
+        }
+    }
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    EXPECT_NEAR(origin[0] + 1., handle.origin[0], 1e-9);
+    EXPECT_NEAR(origin[1], handle.origin[1], 1e-9);
+    EXPECT_NEAR(origin[2], handle.origin[2], 1e-9);
+}
+
+TEST_F(GeoTransformHandlesTest, PrimitiveScaleBoxSizesTheCube)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(bool(node));
+    KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoPrimitiveParamType));
+    KnobDoublePtr size = doubleKnob(node, kGeoPrimitiveParamCubeSize);
+    ASSERT_TRUE(type && size);
+    type->setValue((int)eGeoShapeCube);
+    set3(size, 1.5, 1., 1.);
+    ASSERT_TRUE(drag(node, 0., kScaleX, 2.));
+    EXPECT_DOUBLE_EQ(3., size->getValue(0));
+    EXPECT_DOUBLE_EQ(1., size->getValue(1));
+    EXPECT_DOUBLE_EQ(1., size->getValue(2));
+}
+
+TEST_F(GeoTransformHandlesTest, UVProjectTranslateWritesItsTranslate)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOUVPROJECT);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoUVProjectParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    const double x = translate->getValue(0);
+    ASSERT_TRUE(drag(node, 0., kTranslateX, 0.5));
+    EXPECT_DOUBLE_EQ(x + 0.5, translate->getValue(0));
+}
+
+TEST_F(GeoTransformHandlesTest, ExpressionMakesItsPartReadOnly)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    ASSERT_TRUE(bool(translate));
+    translate->setExpression(0, "2", false, false);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    EXPECT_TRUE(geoHandlePartReadOnly(handle, kTranslateX, false));
+    EXPECT_FALSE(geoHandlePartReadOnly(handle, kTranslateX + 1, false));
+    EXPECT_FALSE(geoHandlePartReadOnly(handle, kRotateY, false));
+}
+
+TEST_F(GeoTransformHandlesTest, OwnerIsTheNearestGeoTransformGroupingTheSelection)
+{
+    NodePtr source = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr a = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr b = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(source && a && b);
+    ASSERT_TRUE(a->connectInput(source, 0));
+    ASSERT_TRUE(b->connectInput(a, 0));
+    const struct {
+        NodePtr node;
+        const char* group;
+    } groups[] = { { a, "0" }, { b, "1" } };
+    for (const auto& g : groups) {
+        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(g.node->getKnobByName(kGeoTransformParamGroup));
+        KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(g.node->getKnobByName(kGeoTransformParamGroupType));
+        ASSERT_TRUE(group && groupType);
+        group->setValue(g.group);
+        groupType->setValue((int)eGeoGroupTypePrimitives);
+    }
+    const GeoDetail detail = cube();
+    EXPECT_EQ(b, findGeoHandleOwner(b, &detail, primitive(1)));
+    EXPECT_EQ(a, findGeoHandleOwner(b, &detail, primitive(0)));
+    EXPECT_FALSE(bool(findGeoHandleOwner(b, &detail, primitive(2))));
+    a->setNodeDisabled(true);
+    EXPECT_FALSE(bool(findGeoHandleOwner(b, &detail, primitive(0))));
+}
+
+TEST_F(GeoTransformHandlesTest, CreatedGeoTransformGroupsTheSelectionAfterTheViewedNode)
+{
+    NodePtr source = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(bool(source));
+    const GeoDetail detail = cube();
+    const std::array<double, 3> pivot = { 0.25, -0.5, 1. };
+    NodePtr created = createGeoTransformAfter(source, &detail, primitive(3), pivot);
+    ASSERT_TRUE(bool(created));
+    EXPECT_EQ(std::string(PLUGINID_NATRON_GEOTRANSFORM), created->getPluginID());
+    EXPECT_EQ(source, created->getInput(0));
+    KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(created->getKnobByName(kGeoTransformParamGroupType));
+    ASSERT_TRUE(bool(groupType));
+    EXPECT_EQ((int)eGeoGroupTypePrimitives, groupType->getValue());
+    EXPECT_TRUE(geoTransformGroupMatches(created, &detail, primitive(3)));
+    EXPECT_FALSE(geoTransformGroupMatches(created, &detail, primitive(2)));
+    const std::array<double, 3> written = value3(doubleKnob(created, kGeoTransformParamPivot));
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_DOUBLE_EQ(pivot[std::size_t(i)], written[std::size_t(i)]);
+    }
+    EXPECT_EQ(created, findGeoHandleOwner(created, &detail, primitive(3)));
+}

@@ -91,6 +91,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/GeoUVProject.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -1380,6 +1384,18 @@ struct SceneViewportRenderer::Implementation {
     GfVec3d componentOrigin = GfVec3d(0.);
     bool dragComponents = false;
     std::atomic<double> componentDragChange { 0. };
+    // A geometry node's handle, set by the main thread like the component handles and under
+    // geoHandlesMutex; its drag's change is kept in atomics for the same reason.
+    std::atomic<bool> hasGeoHandles { false };
+    mutable std::mutex geoHandlesMutex;
+    SceneGizmo::Frame geoFrame;
+    std::array<bool, SceneGizmo::kNumAllHandles> geoOffered {};
+    std::array<bool, SceneGizmo::kNumAllHandles> geoPivotOffered {};
+    std::array<bool, SceneGizmo::kNumAllHandles> geoReadOnly {};
+    std::vector<std::vector<GfVec3d>> geoOutline;
+    bool dragGeo = false;
+    std::atomic<double> geoDragChange { 0. };
+    std::atomic<double> geoDragSecond { 0. };
     // The serial after which a synced scene has the drag written; kNoPreviewClear while none is
     // awaited. Set on the main thread, read by sync.
     static const U64 kNoPreviewClear = ~U64(0);
@@ -3259,6 +3275,12 @@ struct SceneViewportRenderer::Implementation {
     // The combined layout for the Transform tool's handles on the selection.
     SceneGizmo::LayoutEnum getLayout(bool selection) const
     {
+        if (!componentHandlesShown() && geoHandlesShown()) {
+            const bool combined = (transformTool == SceneTransform::eToolTransform) || (transformTool == SceneTransform::eToolNodeHandle);
+
+            return combined ? SceneGizmo::eLayoutCombined : SceneGizmo::eLayoutSingle;
+        }
+
         return (selection && !componentHandlesShown() && (transformTool == SceneTransform::eToolTransform)) ? SceneGizmo::eLayoutCombined : SceneGizmo::eLayoutSingle;
     }
 
@@ -3371,6 +3393,83 @@ struct SceneViewportRenderer::Implementation {
         return true;
     }
 
+    bool geoHandlesShown() const
+    {
+        return (dragHandle != SceneGizmo::kNoHandle) ? dragGeo : hasGeoHandles.load();
+    }
+
+    // The geometry node's handle, carried along by a drag of it under way.
+    bool computeGeoFrame(SceneGizmo::Frame* frame) const
+    {
+        if (componentHandlesShown() || !geoHandlesShown()) {
+            return false;
+        }
+        if (dragHandle != SceneGizmo::kNoHandle) {
+            *frame = moveFrame(dragFrame, SceneTransformWidget::computeDelta(dragFrame, dragHandle, geoDragChange.load(), geoDragSecond.load()));
+
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(geoHandlesMutex);
+        *frame = geoFrame;
+
+        return true;
+    }
+
+    // The geometry handle's outline, carried along by a drag of it under way.
+    std::vector<std::vector<GfVec3d>> computeGeoOutline() const
+    {
+        std::vector<std::vector<GfVec3d>> lines;
+        {
+            std::lock_guard<std::mutex> lock(geoHandlesMutex);
+            lines = geoOutline;
+        }
+        if (dragHandle != SceneGizmo::kNoHandle) {
+            const GfMatrix4d delta = SceneTransformWidget::computeDelta(dragFrame, dragHandle, geoDragChange.load(), geoDragSecond.load());
+            for (std::vector<GfVec3d>& line : lines) {
+                for (GfVec3d& p : line) {
+                    p = delta.Transform(p);
+                }
+            }
+        }
+
+        return lines;
+    }
+
+    bool isGeoReadOnly(int handle) const
+    {
+        std::lock_guard<std::mutex> lock(geoHandlesMutex);
+
+        return SceneGizmo::isHandle(handle) && geoReadOnly[std::size_t(handle)];
+    }
+
+    // The geometry handle's parts the tool shows: in pivot-move mode only those moving the pivot.
+    bool isGeoDrawnHandle(int handle,
+                          bool withReadOnly) const
+    {
+        if (!SceneGizmo::isHandle(handle)) {
+            return false;
+        }
+        bool offered, pivotOffered, readOnly;
+        {
+            std::lock_guard<std::mutex> lock(geoHandlesMutex);
+            offered = geoOffered[std::size_t(handle)];
+            pivotOffered = geoPivotOffered[std::size_t(handle)];
+            readOnly = geoReadOnly[std::size_t(handle)];
+        }
+        if (!offered || (readOnly && !withReadOnly)) {
+            return false;
+        }
+        const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(handle);
+        if (pivotMode) {
+            return pivotOffered && ((kind == SceneGizmo::eHandleKindTranslate) || ((kind == SceneGizmo::eHandleKindPlane) && (getLayout(false) == SceneGizmo::eLayoutCombined)));
+        }
+        if ((transformTool == SceneTransform::eToolTransform) || (transformTool == SceneTransform::eToolNodeHandle)) {
+            return true;
+        }
+
+        return SceneTransformWidget::isToolHandle(transformTool, handle);
+    }
+
     /**
      * @brief Where the handles drawn sit at the shown time: the selection's widget, else an op's.
      * *selection tells which. False if none are drawn. Needs stageMutex.
@@ -3379,6 +3478,11 @@ struct SceneViewportRenderer::Implementation {
                             bool* selection) const
     {
         if (computeComponentFrame(frame)) {
+            *selection = false;
+
+            return true;
+        }
+        if (computeGeoFrame(frame)) {
             *selection = false;
 
             return true;
@@ -3400,16 +3504,18 @@ struct SceneViewportRenderer::Implementation {
         return computeHandleFrame(frame, &selection);
     }
 
-    // The handles drawn and picked, length world units long. Needs stageMutex.
+    // The handles drawn and picked, length world units long; withReadOnly adds the geometry
+    // handle's read-only parts, drawn but not picked. Needs stageMutex.
     std::vector<SceneGizmo::HandleShape> buildDrawnHandles(const SceneGizmo::Frame& frame,
                                                            bool selection,
-                                                           double length) const
+                                                           double length,
+                                                           bool withReadOnly = false) const
     {
         std::vector<SceneGizmo::HandleShape> shapes = SceneGizmo::buildHandles(frame, length, getLayout(selection));
         std::vector<SceneGizmo::HandleShape> drawn;
 
         for (const SceneGizmo::HandleShape& shape : shapes) {
-            if (isDrawnHandle(shape.handle, selection)) {
+            if (isDrawnHandle(shape.handle, selection, withReadOnly)) {
                 drawn.push_back(shape);
             }
         }
@@ -3419,10 +3525,14 @@ struct SceneViewportRenderer::Implementation {
 
     // Pivot-move mode shows only the parts that move the pivot: arrows, and the combined planes.
     bool isDrawnHandle(int handle,
-                       bool selection) const
+                       bool selection,
+                       bool withReadOnly = false) const
     {
         if (componentHandlesShown()) {
             return SceneTransformWidget::isToolHandle(SceneTransform::eToolTranslate, handle);
+        }
+        if (geoHandlesShown()) {
+            return isGeoDrawnHandle(handle, withReadOnly);
         }
         if (!selection) {
             return (handle >= 0) && (handle < SceneGizmo::kNumHandles);
@@ -3496,8 +3606,20 @@ struct SceneViewportRenderer::Implementation {
                 glEnd();
             }
         }
+        const bool geo = !selection && !componentHandlesShown() && geoHandlesShown();
+        if (geo) {
+            glLineWidth(1.5f);
+            glColor4f(0.95f, 0.8f, 0.35f, 0.9f);
+            for (const std::vector<GfVec3d>& line : computeGeoOutline()) {
+                glBegin(GL_LINE_STRIP);
+                for (const GfVec3d& p : line) {
+                    glVertex3d(p[0], p[1], p[2]);
+                }
+                glEnd();
+            }
+        }
         static const float centreColour[3] = { 0.85f, 0.85f, 0.85f };
-        std::vector<SceneGizmo::HandleShape> shapes = buildDrawnHandles(frame, selection, length);
+        std::vector<SceneGizmo::HandleShape> shapes = buildDrawnHandles(frame, selection, length, geo);
         // Rings under planes under arrows under boxes under the centre box, as hitTest() favours
         // the boxes.
         std::stable_sort(shapes.begin(), shapes.end(), [](const SceneGizmo::HandleShape& a, const SceneGizmo::HandleShape& b) {
@@ -3508,7 +3630,9 @@ struct SceneViewportRenderer::Implementation {
             const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(shape.handle);
             const float* colour = (kind == SceneGizmo::eHandleKindUniformScale) ? centreColour : axisColours[SceneGizmo::getHandleAxis(shape.handle)];
             float rgb[3] = { colour[0], colour[1], colour[2] };
-            if (shape.handle == active) {
+            if (geo && isGeoReadOnly(shape.handle)) {
+                rgb[0] = rgb[1] = rgb[2] = 0.45f;
+            } else if (shape.handle == active) {
                 rgb[0] = 1.f;
                 rgb[1] = 0.85f;
                 rgb[2] = 0.1f;
@@ -6030,6 +6154,60 @@ SceneViewportRenderer::clearComponentHandles()
     }
 }
 
+void
+SceneViewportRenderer::setGeoHandles(const GeoNodeHandle& handle,
+                                     const std::array<bool, 13>& readOnly)
+{
+    const auto vec = [](const GeoNodeHandle::Vec3& v) {
+        return GfVec3d(v[0], v[1], v[2]);
+    };
+    std::lock_guard<std::mutex> lock(_imp->geoHandlesMutex);
+    _imp->geoFrame.origin = vec(handle.origin);
+    for (int i = 0; i < 3; ++i) {
+        _imp->geoFrame.axes[i] = vec(handle.axes[std::size_t(i)]);
+        _imp->geoFrame.rotateAxes[i] = vec(handle.rotateAxes[std::size_t(i)]);
+        _imp->geoFrame.scaleAxes[i] = vec(handle.scaleAxes[std::size_t(i)]);
+    }
+    for (int part = 0; part < SceneGizmo::kNumAllHandles; ++part) {
+        _imp->geoOffered[std::size_t(part)] = geoHandleOffersPart(handle, part);
+        _imp->geoPivotOffered[std::size_t(part)] = geoHandleOffersPivotPart(handle, part);
+        _imp->geoReadOnly[std::size_t(part)] = readOnly[std::size_t(part)];
+    }
+    _imp->geoOutline.clear();
+    for (const std::vector<GeoNodeHandle::Vec3>& line : handle.outline) {
+        std::vector<GfVec3d> points;
+        for (const GeoNodeHandle::Vec3& p : line) {
+            points.push_back(vec(p));
+        }
+        _imp->geoOutline.push_back(points);
+    }
+    _imp->hasGeoHandles = true;
+}
+
+void
+SceneViewportRenderer::clearGeoHandles()
+{
+    if (!_imp->hasGeoHandles) {
+        return;
+    }
+    _imp->hasGeoHandles = false;
+    if (!_imp->dragGeo) {
+        _imp->highlightedHandle = SceneGizmo::kNoHandle;
+    }
+}
+
+bool
+SceneViewportRenderer::hasGeoHandles() const
+{
+    return _imp->hasGeoHandles;
+}
+
+bool
+SceneViewportRenderer::isGeoTransformDrag() const
+{
+    return (_imp->dragHandle != SceneGizmo::kNoHandle) && _imp->dragGeo;
+}
+
 bool
 SceneViewportRenderer::hasComponentHandles() const
 {
@@ -6325,6 +6503,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragHandle = SceneGizmo::kNoHandle;
     _imp->dragSelection = false;
     _imp->dragComponents = false;
+    _imp->dragGeo = false;
     if (!_imp->computeHandleFrame(&frame, &selection) || !_imp->isDrawnHandle(handle, selection)) {
         return false;
     }
@@ -6332,8 +6511,12 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragPrimFrames.clear();
     _imp->dragOpTargets.clear();
     _imp->componentDragChange = 0.;
+    _imp->geoDragChange = 0.;
+    _imp->geoDragSecond = 0.;
     if (_imp->hasComponentHandles) {
         _imp->dragComponents = true;
+    } else if (_imp->hasGeoHandles) {
+        _imp->dragGeo = true;
     } else if (selection) {
         const double time = _imp->timeCode();
         UsdGeomXformCache xforms((UsdTimeCode(time)));
@@ -6415,6 +6598,12 @@ SceneViewportRenderer::previewTransformDrag(const SceneTransform::Change& change
     }
     if (_imp->dragComponents) {
         _imp->componentDragChange = change.value;
+
+        return false;
+    }
+    if (_imp->dragGeo) {
+        _imp->geoDragChange = change.value;
+        _imp->geoDragSecond = change.second;
 
         return false;
     }
@@ -6534,6 +6723,9 @@ SceneViewportRenderer::endTransformDrag()
     _imp->dragSelection = false;
     _imp->dragComponents = false;
     _imp->componentDragChange = 0.;
+    _imp->dragGeo = false;
+    _imp->geoDragChange = 0.;
+    _imp->geoDragSecond = 0.;
     _imp->dragPrims.clear();
     _imp->dragPrimFrames.clear();
     _imp->dragOpTargets.clear();
@@ -9020,6 +9212,20 @@ struct SceneViewport::Implementation {
     GeoDetailConstPtr componentDetail;
     GeoEditTargets componentTargets;
     QTimer* componentWriteTimer = nullptr;
+    // The geometry node handle shown: its node (the viewed node while dragging creates a
+    // GeoTransform), the handle, and the last reason none is shown, told once.
+    NodeWPtr geoHandleNode;
+    GeoNodeHandle geoHandle;
+    bool geoHandleCreates = false;
+    QString geoHandleProblem;
+    // A drag of it: the handle and every knob dimension it binds as they were at the press, and
+    // for a GeoTransform yet to be created, the geometry and selection its group comes from.
+    GeoNodeHandle geoDragHandle;
+    std::vector<SceneKnobEdit> geoDragEdits;
+    bool geoDragWritten = false;
+    bool geoDragCreates = false;
+    GeoDetailConstPtr geoDragDetail;
+    GeoComponentSelection geoDragSelection;
     // The last edits text read, decoded, as each paint looks at it.
     std::string componentCacheText;
     GeoEditData componentCache;
@@ -10201,6 +10407,8 @@ SceneViewport::SceneViewport(QWidget* parent)
     QObject::connect(_imp->componentWriteTimer, &QTimer::timeout, this, [this]() {
         if ((_imp->handle != SceneGizmo::kNoHandle) && _imp->handleChanged && _imp->renderer.isComponentTransformDrag()) {
             writeComponentDrag(_imp->handleChange.value, false);
+        } else if ((_imp->handle != SceneGizmo::kNoHandle) && _imp->handleChanged && _imp->renderer.isGeoTransformDrag()) {
+            writeGeoDrag(_imp->handleChange, false);
         }
     });
     _imp->wheelMoveTimer = new QTimer(this);
@@ -13145,7 +13353,15 @@ SceneViewport::getHandleNode() const
 bool
 SceneViewport::drawsHandleOf(const NodePtr& node)
 {
-    return node && dynamic_cast<USDEditTransform*>(node->getEffectInstance().get());
+    if (!node) {
+        return false;
+    }
+    if (dynamic_cast<USDEditTransform*>(node->getEffectInstance().get())) {
+        return true;
+    }
+    const std::string id = node->getPluginID();
+
+    return (id == PLUGINID_NATRON_GEOTRANSFORM) || (id == PLUGINID_NATRON_GEOUVPROJECT) || (id == PLUGINID_NATRON_GEOPRIMITIVE);
 }
 
 void
@@ -13741,10 +13957,145 @@ SceneViewport::refreshComponentHandles()
     _imp->renderer.setComponentHandles(centre.data());
 }
 
+bool
+SceneViewport::resolveGeoHandle(NodePtr* node,
+                                GeoNodeHandle* handle,
+                                bool* creates,
+                                QString* problem) const
+{
+    const int tool = _imp->renderer.getTransformTool();
+    *creates = false;
+    if (!_imp->geometryContext || (tool == SceneTransform::eToolSelect)) {
+        return false;
+    }
+    const double time = _imp->frame;
+    const auto handleOf = [time](const NodePtr& candidate, GeoNodeHandle* found) {
+        const NativeEffectBase* native = candidate ? dynamic_cast<const NativeEffectBase*>(candidate->getEffectInstance().get()) : nullptr;
+        std::vector<GeoNodeHandle> handles;
+        if (!native || !native->getGeoNodeHandles(time, &handles) || handles.empty()) {
+            return false;
+        }
+        *found = handles.front();
+
+        return true;
+    };
+    if (tool == SceneTransform::eToolNodeHandle) {
+        *node = getHandleNode();
+
+        return handleOf(*node, handle);
+    }
+    NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    if (!viewed) {
+        return false;
+    }
+    const GeoDetailConstPtr detail = shownDetail();
+    const GeoComponentSelection selection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+    const Settings::Viewer3DTransformTargetEnum policy = settings ? settings->getViewer3DTransformTarget() : Settings::eViewer3DTransformTargetOwner;
+
+    switch (policy) {
+    case Settings::eViewer3DTransformTargetOwner:
+        *node = findGeoHandleOwner(viewed, detail.get(), selection);
+        if (!*node) {
+            *problem = tr("Nothing to move: no GeoTransform upstream transforms this selection");
+
+            return false;
+        }
+
+        return handleOf(*node, handle);
+    case Settings::eViewer3DTransformTargetOpenEdit:
+        *node = getHandleNode();
+        if (!handleOf(*node, handle)) {
+            *problem = tr("Nothing to move: open the panel of a geometry node with handles");
+
+            return false;
+        }
+
+        return true;
+    case Settings::eViewer3DTransformTargetAlwaysEdit:
+        break;
+    }
+    // The viewed GeoTransform is edited when its group is exactly the selection; otherwise a new
+    // one is made on release, its pivot at the centre of what it moves.
+    if (viewed->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) {
+        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(viewed->getKnobByName(kGeoTransformParamGroup));
+        const bool emptyGroup = !group || QString::fromStdString(group->getValue()).trimmed().isEmpty();
+        if ((emptyGroup ? selection.empty() : geoTransformGroupMatches(viewed, detail.get(), selection)) && handleOf(viewed, handle)) {
+            *node = viewed;
+
+            return true;
+        }
+    }
+    std::array<double, 3> centre = { 0., 0., 0. };
+    if (detail) {
+        GeoComponentSelection whole = selection;
+        std::string error;
+        if (whole.empty()) {
+            SceneViewport::componentSelectionFromPattern(*detail, eGeoComponentPoints, std::string(), &whole, &error);
+        }
+        if (!GeoEdit::centre(*detail, GeoEdit::targets(*detail, whole), &centre)) {
+            centre = { 0., 0., 0. };
+        }
+    }
+    *handle = GeoNodeHandle();
+    handle->origin = centre;
+    for (int i = 0; i < 3; ++i) {
+        GeoNodeHandle::Vec3 axis = { 0., 0., 0. };
+        axis[std::size_t(i)] = 1.;
+        handle->axes[std::size_t(i)] = axis;
+        handle->rotateAxes[std::size_t(i)] = axis;
+        handle->scaleAxes[std::size_t(i)] = axis;
+        handle->bindings[std::size_t(i)].push_back(GeoNodeHandle::Binding());
+        handle->bindings[std::size_t(3 + i)].push_back(GeoNodeHandle::Binding());
+        handle->bindings[std::size_t(6 + i)].push_back(GeoNodeHandle::Binding());
+    }
+    handle->bindings[GeoNodeHandle::kUniformScalePart].push_back(GeoNodeHandle::Binding());
+    *node = viewed;
+    *creates = true;
+
+    return true;
+} // SceneViewport::resolveGeoHandle
+
+void
+SceneViewport::refreshGeoHandles()
+{
+    if (_imp->renderer.isGeoTransformDrag()) {
+        return;
+    }
+    NodePtr node;
+    GeoNodeHandle handle;
+    bool creates = false;
+    QString problem;
+    if (!resolveGeoHandle(&node, &handle, &creates, &problem)) {
+        _imp->renderer.clearGeoHandles();
+        _imp->geoHandleNode.reset();
+        if (problem != _imp->geoHandleProblem) {
+            _imp->geoHandleProblem = problem;
+            if (!problem.isEmpty()) {
+                // This runs from paints; the message's own repaint comes after.
+                QMetaObject::invokeMethod(this, [this, problem]() { showTransformMessage(problem); }, Qt::QueuedConnection);
+            }
+        }
+
+        return;
+    }
+    _imp->geoHandleProblem.clear();
+    std::array<bool, 13> readOnly {};
+    const bool pivotMode = _imp->renderer.isTransformPivotMode();
+    for (int part = 0; part < GeoNodeHandle::kNumParts; ++part) {
+        readOnly[std::size_t(part)] = !creates && geoHandlePartReadOnly(handle, part, pivotMode);
+    }
+    _imp->geoHandleNode = node;
+    _imp->geoHandle = handle;
+    _imp->geoHandleCreates = creates;
+    _imp->renderer.setGeoHandles(handle, readOnly);
+} // SceneViewport::refreshGeoHandles
+
 void
 SceneViewport::refreshTransformHandles()
 {
     refreshComponentHandles();
+    refreshGeoHandles();
     NodePtr node;
     USDEditTransform* effect = _imp->getTransformNode(&node);
     if (node.get() != _imp->shownHandleNode) {
@@ -14523,6 +14874,11 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
             return false;
         }
         _imp->componentBaseText = knob->getValue();
+    } else if (_imp->renderer.hasGeoHandles()) {
+        node = _imp->geoHandleNode.lock();
+        if (!node) {
+            return false;
+        }
     } else {
         bool selectionBusy = false;
         const bool selection = _imp->renderer.hasSelectionHandles(&selectionBusy);
@@ -14541,6 +14897,9 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
         _imp->componentDetail.reset();
 
         return false;
+    }
+    if (_imp->renderer.isGeoTransformDrag()) {
+        beginGeoDrag();
     }
     _imp->previewClearOwed = false;
     _imp->handleMoveOwed = false;
@@ -14580,7 +14939,7 @@ SceneViewport::dragHandle(const QPoint& pos)
     // each time, and the prims would only move as fast as that round trip.
     _imp->handleChange = change;
     _imp->handleChanged = true;
-    if (_imp->renderer.isComponentTransformDrag()) {
+    if (_imp->renderer.isComponentTransformDrag() || (_imp->renderer.isGeoTransformDrag() && !_imp->geoDragCreates)) {
         // Written as it goes, the latest move at each write: the geometry shown is the node's
         // output, with no stage-side preview.
         _imp->renderer.previewTransformDrag(change, &busy);
@@ -14623,11 +14982,15 @@ SceneViewport::endHandleDrag()
     bool written = false;
     bool editedPivot = false;
     const bool components = _imp->renderer.isComponentTransformDrag();
+    const bool geo = _imp->renderer.isGeoTransformDrag();
 
     if (components) {
         _imp->componentWriteTimer->stop();
         // Also when nothing changed, as Escape does, to take back what the drag wrote.
         written = writeComponentDrag(changed ? change.value : 0., true);
+    } else if (geo) {
+        _imp->componentWriteTimer->stop();
+        written = writeGeoDrag(changed ? change : SceneTransform::Change(), true);
     } else if (changed) {
         if (_imp->renderer.isPivotTransformDrag()) {
             SceneTransformDrag drag;
@@ -14671,7 +15034,10 @@ SceneViewport::endHandleDrag()
     }
     _imp->componentDetail.reset();
     _imp->componentTargets = GeoEditTargets();
-    if (written && !components && (_imp->syncedSerial <= serial)) {
+    _imp->geoDragEdits.clear();
+    _imp->geoDragDetail.reset();
+    _imp->geoDragSelection = GeoComponentSelection();
+    if (written && !components && !geo && (_imp->syncedSerial <= serial)) {
         // The preview stays until the scene with the written drag is shown.
         _imp->renderer.clearTransformPreviewAfter(serial);
         _imp->previewAwaitsSync = true;
@@ -14754,6 +15120,120 @@ SceneViewport::writeComponentDrag(double change,
 
     return true;
 } // SceneViewport::writeComponentDrag
+
+void
+SceneViewport::beginGeoDrag()
+{
+    _imp->geoDragHandle = _imp->geoHandle;
+    _imp->geoDragCreates = _imp->geoHandleCreates;
+    _imp->geoDragWritten = false;
+    _imp->geoDragEdits.clear();
+    _imp->geoDragDetail = shownDetail();
+    _imp->geoDragSelection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
+    if (_imp->geoDragCreates) {
+        return;
+    }
+    const auto remember = [this](const GeoNodeHandle::Binding& b) {
+        KnobDoublePtr knob = b.knob.lock();
+        if (!knob) {
+            return;
+        }
+        for (const SceneKnobEdit& edit : _imp->geoDragEdits) {
+            if ((edit.knob.lock() == knob) && (edit.dimension == b.dimension)) {
+                return;
+            }
+        }
+        _imp->geoDragEdits.push_back(makeSceneKnobEdit(knob, b.dimension, _imp->frame, knob->getValueAtTime(_imp->frame, b.dimension)));
+    };
+    for (const std::vector<GeoNodeHandle::Binding>& part : _imp->geoDragHandle.bindings) {
+        for (const GeoNodeHandle::Binding& b : part) {
+            remember(b);
+        }
+    }
+    if (_imp->geoDragHandle.hasPivot) {
+        for (const GeoNodeHandle::Binding& b : _imp->geoDragHandle.pivot) {
+            remember(b);
+        }
+    }
+}
+
+bool
+SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
+                            bool commit)
+{
+    NodePtr node = _imp->handleNode.lock();
+    if (!node) {
+        return false;
+    }
+    const bool pivotMode = _imp->renderer.isTransformPivotMode();
+    const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second);
+    UndoHistory* history = _imp->undoHistory.data();
+
+    if (_imp->geoDragCreates) {
+        // Nothing exists to preview on: the GeoTransform is made once the drag is let go.
+        if (!commit || !moved) {
+            return false;
+        }
+        const QString text = tr("Move %1").arg(QString::fromUtf8(node->getLabel().c_str()));
+        if (history) {
+            history->openStep(text);
+        }
+        bool written = false;
+        NodePtr created = createGeoTransformAfter(node, _imp->geoDragDetail.get(), _imp->geoDragSelection, _imp->geoDragHandle.origin);
+        const NativeEffectBase* native = created ? dynamic_cast<const NativeEffectBase*>(created->getEffectInstance().get()) : nullptr;
+        std::vector<GeoNodeHandle> handles;
+        std::vector<GeoHandleKnobValue> values;
+        if (native && native->getGeoNodeHandles(_imp->frame, &handles) && !handles.empty()
+            && computeGeoHandleValues(handles.front(), _imp->handle, false, change.value, change.second, &values)) {
+            std::vector<SceneKnobEdit> edits;
+            for (const GeoHandleKnobValue& v : values) {
+                edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, _imp->frame, v.value));
+            }
+            applySceneKnobEdits(created, _imp->frame, edits, history, text);
+            written = true;
+        }
+        if (history) {
+            history->closeStep();
+        }
+
+        return written || bool(created);
+    }
+
+    std::vector<GeoHandleKnobValue> values;
+    if (!moved || !computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, pivotMode, change.value, change.second, &values)) {
+        // Escape, or a drag back to where it started, takes back what the drag wrote.
+        if (_imp->geoDragWritten) {
+            restoreSceneKnobEdits(node, _imp->frame, _imp->geoDragEdits);
+            _imp->geoDragWritten = false;
+        }
+
+        return false;
+    }
+    std::vector<SceneKnobEdit> edits;
+    for (const GeoHandleKnobValue& v : values) {
+        for (const SceneKnobEdit& base : _imp->geoDragEdits) {
+            if ((base.knob.lock() == v.knob) && (base.dimension == v.dimension)) {
+                SceneKnobEdit edit = base;
+                edit.newValue = v.value;
+                edits.push_back(edit);
+                break;
+            }
+        }
+    }
+    if (edits.empty()) {
+        return false;
+    }
+    if (!commit) {
+        applySceneKnobEdits(node, _imp->frame, edits, nullptr, QString());
+        _imp->geoDragWritten = true;
+
+        return false;
+    }
+    applySceneKnobEdits(node, _imp->frame, edits, history, tr("Move %1").arg(QString::fromUtf8(node->getLabel().c_str())));
+    _imp->geoDragWritten = false;
+
+    return true;
+} // SceneViewport::writeGeoDrag
 
 void
 SceneViewport::highlightHandleAt(const QPoint& pos)

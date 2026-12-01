@@ -43,6 +43,9 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/GeoUVProject.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Plugin.h"
 
@@ -74,6 +77,15 @@ handleTools()
         { PLUGINID_NATRON_USDEDITTRANSFORM,
           { QCoreApplication::translate("NodeViewerContext", "Transform Handle"), QString::fromUtf8("natron/handle-transform.svg"),
             QCoreApplication::translate("NodeViewerContext", "draws the node's translate arrows, rotate rings and scale boxes together on its prim, whatever is selected.") } },
+        { PLUGINID_NATRON_GEOTRANSFORM,
+          { QCoreApplication::translate("NodeViewerContext", "Transform Handle"), QString::fromUtf8("natron/handle-transform.svg"),
+            QCoreApplication::translate("NodeViewerContext", "draws the node's translate arrows, rotate rings and scale boxes together at its pivot, whatever is selected.") } },
+        { PLUGINID_NATRON_GEOUVPROJECT,
+          { QCoreApplication::translate("NodeViewerContext", "Transform Handle"), QString::fromUtf8("natron/handle-transform.svg"),
+            QCoreApplication::translate("NodeViewerContext", "draws the planar projection's translate arrows, rotate rings and scale boxes, with its extent.") } },
+        { PLUGINID_NATRON_GEOPRIMITIVE,
+          { QCoreApplication::translate("NodeViewerContext", "Transform Handle"), QString::fromUtf8("natron/handle-transform.svg"),
+            QCoreApplication::translate("NodeViewerContext", "draws boxes sizing the primitive along each axis.") } },
     };
 
     return tools;

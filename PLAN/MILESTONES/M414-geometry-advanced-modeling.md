@@ -41,7 +41,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - approach: Garland–Heckbert quadrics with attribute extension, edge-collapse priority queue, link-condition checks, boundary/group locks, then optional quad re-pairing. Attributes interpolated at the collapse position.
   - verify: `GeoPolyReduce_Test`: a 20k-face sphere reduced to 10 % stays within 1 % of the radius; `uv` seams survive; locked groups keep their points.
   - size: L
-- [ ] M414.P2.T2 — `GeoPolyBevel`
+- [x] M414.P2.T2 — `GeoPolyBevel`
   - files: `Engine/Nodes/Geometry/GeoPolyBevel.{h,cpp,reg.inc}`, `Tests/GeoPolyBevel_Test.cpp`
   - approach: Edge and point bevel over the half-edge view: offset new vertices along adjacent faces, build bevel strips with N divisions on the chosen profile, patch corners, clamp offsets against neighbouring edge lengths; output groups.
   - verify: `GeoPolyBevel_Test`: bevelling all edges of a unit cube by 0.1 with 1 division gives 26 faces and the expected bounds; round profile with 4 divisions lies on the arc; clamped overlaps don't invert.

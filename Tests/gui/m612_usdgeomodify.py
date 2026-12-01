@@ -251,9 +251,21 @@ try:
         """Shift-double-clicks the group in the main node graph and waits for its graph to show."""
         graph = group_graph(group)
         require(graph is not None, "the node has its own graph")
-        roots = [g for g in widgets_of("NodeGraph") if g.isVisible() and g.objectName() != group.getLabel()]
-        require(roots, "the main node graph is visible")
+        roots = [g for g in widgets_of("NodeGraph") if not g.objectName()]
+        require(roots, "the main node graph exists")
         root = hold(roots[0])
+        # A finished render brings the Progress panel to the front of the node graph's pane.
+        pane = ancestor_of_class(root, "TabWidget")
+        require(pane is not None, "the main node graph is in a pane")
+        tabs = app.getTabWidget(pane.objectName())
+        require(tabs is not None, "the pane holding the main node graph is scriptable")
+        for i in range(tabs.count()):
+            if root.isVisible():
+                break
+            tabs.setCurrentIndex(i)
+            QApplication.processEvents()
+        ok = yield ("until", lambda: root.isVisible(), POLL_TIMEOUT_S)
+        require(ok, "the main node graph's tab is brought to the front")
         # A group made outside the node graph gets no pane; the double-click handler appends its
         # graph beside the graph that last took focus, which a synthetic event does not give.
         main = root.window()

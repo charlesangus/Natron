@@ -1007,15 +1007,17 @@ TabWidget::splitVertically(bool autoSave)
 
 bool
 TabWidget::appendTab(PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
-    return appendTab(QIcon(), widget, object);
+    return appendTab(QIcon(), widget, object, makeCurrent);
 }
 
 bool
-TabWidget::appendTab(const QIcon & icon,
+TabWidget::appendTab(const QIcon& icon,
                      PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
     {
         QMutexLocker l(&_imp->tabWidgetStateMutex);
@@ -1054,8 +1056,12 @@ TabWidget::appendTab(const QIcon & icon,
         // Parented here hidden, as a tab that is not current is: the rebuild shows the pane's current
         // tab once at its end.
         widget->getWidget()->setParent(this);
-    } else {
+    } else if (makeCurrent || _imp->tabs.size() == 1) {
         makeCurrentTab(_imp->tabs.size() - 1);
+    } else {
+        // Parented here hidden, as in a rebuild: the tab stays behind the pane's current one.
+        widget->getWidget()->setParent(this);
+        widget->getWidget()->hide();
     }
 
     return true;

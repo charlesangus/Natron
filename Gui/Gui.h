@@ -135,7 +135,7 @@ public:
 
     /*Called internally by the viewer node. It adds
        a new Viewer tab GUI and returns a pointer to it.*/
-    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where);
+    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where, bool makeCurrent = true);
 
     void addViewerTab(ViewerTab* tab, TabWidget* where);
 

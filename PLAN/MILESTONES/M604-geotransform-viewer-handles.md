@@ -29,12 +29,12 @@ Member of F40 - 3D Viewer Tools.
 
 ## Phase 604.1: Node handle API
 
-- [ ] M604.P1.T1 — Node handle API and its viewer plumbing
+- [x] M604.P1.T1 — Node handle API and its viewer plumbing
   - files: new `Engine/Nodes/Geometry/GeoNodeHandles.{h,cpp}`, `Engine/Nodes/NodeSpec.h` (~:135, next to `geoGroupKnob`), `Gui/SceneViewport.cpp` (`refreshTransformHandles` ~:12595, `commitOpHandleDrag` ~:13500), `Gui/SceneTransformTarget.{h,cpp}`, `Engine/CMakeLists.txt`
   - approach: Define a `GeoNodeHandle` (world frame, allowed kinds, per-part knob binding with dimension and scale) and a virtual on the geometry node base that returns them. In the geometry view, `refreshTransformHandles` asks the targeted node for handles and draws the gizmo on each. A drag runs the existing `computeDragChange` and then writes the bound knobs in one undo step, auto-keying animated ones. Keep the USD path untouched.
   - verify: gtest with a test geometry node declaring one frame: a simulated translate change writes the bound knob; an animated knob gets a key; the USD-prim `SceneTransform` tests still pass.
   - size: L
-- [ ] M604.P1.T2 — Geometry target resolution for the three target modes
+- [x] M604.P1.T2 — Geometry target resolution for the three target modes
   - files: `Gui/SceneTransformTarget.{h,cpp}` (`findSceneTransformOwner` ~:636), `Gui/SceneSelectionActions.cpp` (~:824-940, group filling), `Engine/Nodes/Geometry/GeoTransform.h`
   - approach: Add `findGeoHandleOwner(viewed, selection)` for the geometry kind. Owner walks upstream to the nearest node with handles whose group matches the selection. Open Edit takes the open panel's node if it has handles. Always Edit creates a GeoTransform after the viewed node and fills `group`/`groupType` from the component selection, reusing `SceneSelectionActions`' group-writing code. The USD resolver stays as is.
   - verify: gtest on a GeoPrimitive → GeoTransform(group a) → GeoTransform(group b) chain: Owner with a selection in b finds the second node; Always Edit creates a node with `group` set from the selection.
@@ -42,17 +42,17 @@ Member of F40 - 3D Viewer Tools.
 
 ## Phase 604.2: First users
 
-- [ ] M604.P2.T1 — GeoTransform handles
+- [x] M604.P2.T1 — GeoTransform handles
   - files: `Engine/Nodes/Geometry/GeoTransform.{h,cpp}`, `Tests/Geometry/GeoTransformHandles_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: Return one frame at `pivot`, or at the group centroid when `centrePivot` is on (reuse the centroid code GeoTransform already uses to cook), oriented by `rotate` in `rotateOrder`. Bind translate, rotate, scale and uniformScale, with pivot used by pivot-move mode. Register `group` and `centrePivot` as viewer-context knobs.
   - verify: gtest: a rotate change about Y by 90° writes `rotate.y` = 90 with the frame at the centroid; a pivot move writes `pivot`.
   - size: M
-- [ ] M604.P2.T2 — GeoUVProject and GeoPrimitive handles
+- [x] M604.P2.T2 — GeoUVProject and GeoPrimitive handles
   - files: `Engine/Nodes/Geometry/GeoUVProject.{h,cpp}`, `Engine/Nodes/Geometry/GeoPrimitive.{h,cpp}`, `Gui/SceneGizmo.cpp` (projection outline), `Tests/Geometry/GeoTransformHandles_Test.cpp`
   - approach: GeoUVProject returns its projection frame (`translate`/`rotate`/`scale`), drawn with an outline per `projection`; it is skipped when a camera path drives the projection. GeoPrimitive returns a scale-only frame at the origin, whose scale boxes map to the current type's size knob (one box per dimension the knob has).
   - verify: gtest: scaling GeoPrimitive's X box by 2 doubles `cubeSize.x`; a GeoUVProject translate writes its `translate`.
   - size: M
-- [ ] M604.P2.T3 — GUI check and node docs
+- [x] M604.P2.T3 — GUI check and node docs
   - files: `Tests/gui/m604_geo_handles.py`, `Engine/Nodes/Geometry/docs/GeoTransform.md`, `Engine/Nodes/Geometry/docs/GeoUVProject.md`, `Engine/Nodes/Geometry/docs/GeoPrimitive.md`
   - approach: An Xvfb script builds GeoPrimitive → GeoTransform, views it in 3D and drives T/R/E/Y drags through the viewer's test hooks in each target mode. Document viewer handles in each node's doc, without naming other applications.
   - verify: the script passes under Xvfb at 1920x1080.

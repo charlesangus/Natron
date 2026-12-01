@@ -71,6 +71,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 ## Decisions
 
 - 2026-11-30 — PolyReduce (implementer, M414.P2.T1): without Keep Quads the target counts output triangles; Lock Group became Lock Points / Lock Edges plus Soft Points / Soft Edges with weights; Preserve Quads is Keep Quads; non-manifold edges and touching-corner points are locked, as are points shared with polygons outside Group. Rest and view geometry inputs were missing, added as M414.P2.T4 (every-control rule).
+- 2026-11-30 — PolyReduce rest/view (implementer, M414.P2.T4): the reference lists no Rest controls and only Silhouette and Front Facing weights for View; defaults 1 and 0 are recalled, check at the Feature's UAT. Facing is per-triangle orientation, not occlusion (a hidden polygon still counts as seen); open edges never count as silhouette; facing is measured on the main input's positions even with a Rest connected. Remesh (M414.P2.T3): UV Seams Harden keeps seam edges exactly, Resample treats them as hard lines split to size; only output hard edges keep source edge-group membership.
 - 2026-11-12 — **In-house on `GeoDetail` (user, /cat-plan grill),** not meshoptimizer/CGAL/geogram: attributes and groups survive without conversion.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

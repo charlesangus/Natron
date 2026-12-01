@@ -40,7 +40,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
   - verify: `GeoDeformCapture_Test`: identical rest and deformed inputs leave geometry unchanged; translating the deformed cage translates the mesh; scrubbing the deformed input performs no recapture (counted).
   - size: L
 
-- [ ] M416.P1.T3 — Remaining Lattice and PointDeform reference controls
+- [x] M416.P1.T3 — Remaining Lattice and PointDeform reference controls
   - files: `Engine/Nodes/Geometry/GeoLattice.{h,cpp}`, `Engine/Nodes/Geometry/GeoPointDeform.{h,cpp}`, `Engine/Geo/GeoCaptureCache.{h,cpp}`, `Tests/GeoDeformCapture_Test.cpp`, the two docs
   - approach: Port the controls M416.P1.T2 left out: Lattice's Points mode (kernel functions, rest group, normalize threshold, visualize radii); PointDeform's Pre-Separate Pieces, Recompute Affected Normals, Attributes to Transform (pattern; N and orient stay as defaults), and matching points by `id` when present; Mode / Delete Capture Attributes as the cache-backed equivalent (capture-only output with the capture attributes written, or deform).
   - verify: `GeoDeformCapture_Test`: Points-mode lattice translation moves the mesh; pre-separated pieces deform independently; an attribute named by Attributes to Transform rotates with the points; `id` matching survives reordered rest points.
@@ -48,7 +48,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 416.2: Time
 
-- [ ] M416.P2.T1 — `GeoTimeShift` and `GeoTrail`
+- [x] M416.P2.T1 — `GeoTimeShift` and `GeoTrail`
   - files: `Engine/Nodes/Geometry/GeoTimeShift.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoTrail.{h,cpp,reg.inc}`, `Engine/Nodes/Geometry/GeoUsdConvert.cpp` (`v` → `velocities`), `Tests/GeoTrail_Test.cpp`
   - approach: Both declare their extra frames through `getFramesNeeded()` so `evaluateGeometry()` pulls them. TimeShift returns the input at the target frame. Trail computes `v` by differences matched by `id` (or number), keeps N trailing copies with `trailframe`, or connects them as polylines per point. The USD bridge writes point `v` as the `velocities` attribute (Mesh, Points, BasisCurves) so it feeds motion blur, and reads it back.
   - verify: `GeoTrail_Test`: a point moving +1 per frame at 24 fps gets `v = 24` (central); Preserve Original with 3 trails has 4× points; Connect makes one polyline per point; TimeShift −1 equals the previous frame.
@@ -56,7 +56,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 ## Phase 416.3: Proof
 
-- [ ] M416.P3.T1 — GUI check and docs
+- [x] M416.P3.T1 — GUI check and docs
   - files: `Tests/gui/m416_deformers_time.py`, `Engine/Nodes/Geometry/docs/*.md`
   - approach: A bent, lattice-deformed tube; a point-deformed mesh driven by animated points; trails on an animated point. Docs written fresh.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.
@@ -72,5 +72,7 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 - 2026-12-01 — F21 lands before F19 - Particles (still open), so M416.P2.T1 adds the `v` → `velocities` bridge mapping (freshness check, PM).
 
 - 2026-12-01 — Lattice/PointDeform (implementer, M416.P1.T2): outside the cage, points follow the nearest cage motion faded by Falloff (the reference has no clamp/extrapolate choice); NURBS with Order added; mask scaling folded into Mask Attribute. Missing reference controls split into M416.P1.T3 (every-control rule, PM).
+
+- 2026-12-01 — Implementer choices (M416.P1.T3–P2.T1): PointDeform's Elendt falloff now uses the shared kernel (1−t²)²; Visualize Radii emits real circle polylines in group `latticeRadii`; Attributes To Transform skips untyped 3-component attributes other than `N`; TimeShift Clamp is None/First/Last/Both and defaults to By Offset 0 (pass-through); Trail adds Connect as Mesh with Connectivity and Close Rows and a per-node frame store behind Cache Size / Reset Cache; fps is already in every node's hash via the project digest; float32 and float64 point `v` export as `velocities`. Phase 1 green at c3e8534030.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

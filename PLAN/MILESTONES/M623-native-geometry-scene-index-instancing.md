@@ -21,7 +21,7 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
 
 ## Phase 623.1: Instancing
 
-- [ ] M623.P1.T1 — Point instancers as Hydra instancers
+- [x] M623.P1.T1 — Point instancers as Hydra instancers
   - files: `Engine/Nodes/Geometry/GeoSceneIndex.h/.cpp`, `Tests/Scene/GeoSceneIndex_Test.cpp`
   - approach: map GeoUsdConvert's PointInstancer partitions and Prototypes children (`GeoUsdConvert.cpp` ~1170-1196, 1477-1530) to an instancer prim (`HdInstancerTopologySchema`, instance-rate primvars) plus prototype prims carrying `HdInstancedBySchema`. Extend M622.P1.T2's diffing, so an instance-transform change dirties only the instancer primvars.
   - verify: GeoSceneIndex_Test checks the instancer topology, the instance primvars and instancedBy for a copy-to-points detail with two prototypes. A transform-only change dirties only the instancer's primvars.
@@ -53,3 +53,4 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
 ## Decisions
 
 - 2026-11-30 — CopyToPoints viewer half lands here (user): drawing CopyToPoints' packed copies as Hydra instancers, Display As (`viewportlod`) and a million-copy orbit bench extend this milestone rather than a new one.
+- 2026-12-01 — protoIndices is served only as `instancerTopology/instanceIndices` (how UsdImaging hands it to Hydra), not also as a primvar; a protoIndices-only change dirties only `instancerTopology/instanceIndices`. Instance transforms are `hydra:instanceTranslations/Rotations/Scales` (instance interpolation). A detail with zero instances gets no instancer partition from GeoUsdConvert, so there is nothing to serve, matching the staged path. Task verifies are batched into one remote gate per phase (Docker unavailable).

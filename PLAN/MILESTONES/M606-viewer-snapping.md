@@ -26,12 +26,12 @@ Member of F40 - 3D Viewer Tools.
 
 ## Phase 606.1: Snapping
 
-- [ ] M606.P1.T1 — Snap maths for grid and increments
+- [x] M606.P1.T1 — Snap maths for grid and increments
   - files: `Gui/SceneGizmo.{h,cpp}` (`computeDragChange`), `Tests/SceneGizmo_Test.cpp`
   - approach: A `SnapSettings` struct (mode, grid spacing, translate/rotate/scale steps) passed into `computeDragChange`, which rounds each kind's result: grid for translate (world-space result rounded on the active axes), steps for increments. With no snapping it is unchanged.
   - verify: gtest: translate 0.37 with grid 0.25 → 0.25; rotate 22° with a 15° step → 15°; scale 1.23 with a 0.1 step → 1.2.
   - size: M
-- [ ] M606.P1.T2 — Snap button, menu, V hold and settings
+- [x] M606.P1.T2 — Snap button, menu, V hold and settings
   - files: `Gui/SceneToolBar.cpp`, `Gui/SceneViewport.cpp`, `Gui/ActionShortcuts.{h,cpp}`, `Engine/Settings.{h,cpp}`, `Gui/Resources/Images/`, `Tests/gui/m606_viewer_snapping.py`
   - approach: Fill `snapSlot` with a checkable button and a mode/step menu. V press and release invert the toggle while held, and Ctrl requests increments. Every drag path (prim handles, geometry handles, components) builds `SnapSettings` from this state, reading grid spacing from the renderer.
   - verify: Xvfb script: grid snap on, a translate drag on a USDXformPrim lands on a grid multiple; the same with a GeoTransform handle and a GeoEdit point drag; Ctrl-rotate gives 15° steps.

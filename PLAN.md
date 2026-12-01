@@ -683,7 +683,7 @@ future core work has solid ground to build on.
 | M603 | Combined Transform Handle | done | M602 | bosley-executor | E28 | F40 | | [M603-combined-transform-handle.md](PLAN/MILESTONES/M603-combined-transform-handle.md) |
 | M604 | GeoTransform Viewer Handles | done | M603 |  | E28 | F40 | | [M604-geotransform-viewer-handles.md](PLAN/MILESTONES/M604-geotransform-viewer-handles.md) |
 | M605 | GeoEdit Component Transforms | doing | M603 | bosley-executor | E28 | F40 | | [M605-geoedit-component-transforms.md](PLAN/MILESTONES/M605-geoedit-component-transforms.md) |
-| M606 | Viewer Snapping | doing | M603 | bosley-executor | E28 | F40 | | [M606-viewer-snapping.md](PLAN/MILESTONES/M606-viewer-snapping.md) |
+| M606 | Viewer Snapping | done | M603 |  | E28 | F40 | | [M606-viewer-snapping.md](PLAN/MILESTONES/M606-viewer-snapping.md) |
 | M607 | Geometry Marker Controls | done | M602 |  | E28 | F40 | | [M607-geometry-marker-controls.md](PLAN/MILESTONES/M607-geometry-marker-controls.md) |
 | M608 | Geometry Group Picker | doing | M602, M359 | bosley-executor | E28 | F40 | | [M608-geometry-group-picker.md](PLAN/MILESTONES/M608-geometry-group-picker.md) |
 | M609 | GeoToUSD Path And Placement | done | M358 | bosley-executor | E9 | F42 | | [M609-geotousd-path-and-placement.md](PLAN/MILESTONES/M609-geotousd-path-and-placement.md) |

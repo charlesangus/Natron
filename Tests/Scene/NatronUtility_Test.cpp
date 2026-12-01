@@ -65,6 +65,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -73,8 +74,11 @@
 #include <gtest/gtest.h>
 
 #include <QTemporaryDir>
+#include <QtGlobal>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
@@ -308,6 +312,11 @@ public:
     void setDevice(const char* device)
     {
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
+    }
+
+    void setRenderMode(const char* mode)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(mode)));
     }
 
     // A failed frame surfaces as the next Render() throwing. Returns its message, or empty when the
@@ -770,6 +779,53 @@ TEST(NatronUtility, EditingOnePointUpdatesOnlyThatMesh)
     EXPECT_GT(render.stat(kUtilityStatSceneVersion), version);
 }
 
+// A camera edit reaches the stage as a replaced layer. Swapping a sublayer resyncs only the prims
+// the swapped layers author, so the camera layer alone would resync only the camera; the mesh and
+// its material resync because a node downstream of the camera, keyed on the whole stack,
+// re-authors its layer with the same content. They sync again and find what the scene already holds.
+TEST(NatronUtility, ReplacingALayerThatMovesOnlyTheCameraLeavesTheSceneAsItWas)
+{
+    UtilityRender render("#usda 1.0\n");
+    const auto makeLayer = [](const std::string& body) {
+        SdfLayerRefPtr layer = SceneOps::createNodeLayer("NatronUtilityTest");
+
+        EXPECT_TRUE(layer->ImportFromString("#usda 1.0\n" + body));
+
+        return layer;
+    };
+    const auto cameraLayer = [&makeLayer](const char* x) {
+        return makeLayer(std::string("def Camera \"Cam\" {\n"
+                                     "    double3 xformOp:translate = (")
+                         + x + ", 0, 10)\n"
+                               "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                               "}\n");
+    };
+    const auto sceneAfterCamera = [&makeLayer, &cameraLayer](const char* x,
+                                                             U64 hash) {
+        const ScenePayload camera = SceneOps::appendLayer(ScenePayload(), cameraLayer(x), hash);
+
+        return SceneOps::appendLayer(camera, makeLayer(cubeAt("Cube", kRedColor) + kEmitDisplayColorMaterial), hash + 1);
+    };
+    SceneStage sceneStage;
+
+    ASSERT_TRUE(sceneStage.isValid());
+    ASSERT_TRUE(sceneStage.sync(sceneAfterCamera("0", 1)));
+    render.stage = sceneStage.getStage();
+    render.render();
+
+    const std::size_t syncs = render.stat(kUtilityStatPrimSyncs);
+    const std::size_t version = render.stat(kUtilityStatSceneVersion);
+    const std::size_t builds = render.stat(kUtilityStatTopologyBuilds);
+    const std::size_t updates = render.stat(kUtilityStatPointUpdates);
+
+    EXPECT_TRUE(sceneStage.sync(sceneAfterCamera("1", 3)));
+    render.render();
+    EXPECT_GE(render.stat(kUtilityStatPrimSyncs), syncs + 2) << "the replaced layer resyncs the mesh and the material";
+    EXPECT_EQ(version, render.stat(kUtilityStatSceneVersion));
+    EXPECT_EQ(builds, render.stat(kUtilityStatTopologyBuilds));
+    EXPECT_EQ(updates, render.stat(kUtilityStatPointUpdates));
+}
+
 TEST(NatronUtility, APointEditThatCollapsesATriangleRebuildsTheTopology)
 {
     UtilityRender render("#usda 1.0\n"
@@ -954,6 +1010,7 @@ TEST(NatronUtilityRender, AMaterialXMaterialIsMagentaAndTheWarningNamesIt)
                          + cubeAt("Left", boundTo("/Standard") + translated(-6., 0.))
                          + cubeAt("Right", kRedColor + translated(6., 0.)));
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
 
     EXPECT_EQ(GfVec4f(1.f, 0.f, 1.f, 1.f), render.colorAt(3, 8));
@@ -1018,6 +1075,7 @@ TEST(NatronUtilityRender, AMissingTextureReadsItsFallbackAndTheWarningNamesIt)
                            "}\n"
                          + cubeAt("Cube", boundTo("/Tex") + "    texCoord2f[] primvars:st = [(0.5, 0.5)] (interpolation = \"constant\")\n"));
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
 
     const GfVec4f color = render.colorAt(8, 8);
@@ -1295,6 +1353,82 @@ private:
     bool _swapped = false;
 };
 
+// Puts a GPU context in the application's place whose initialization failed, its selector matching no device.
+class UnavailableGpuRuntime {
+public:
+    UnavailableGpuRuntime()
+    {
+        GpuContextOptions options;
+
+        options.mode = GpuResolvedMode::Force;
+        options.device = "natron-test-no-such-device";
+        options.infoLog = [](const std::string&) { };
+
+        std::unique_ptr<GpuContext> own(new GpuContext(options));
+
+        (void)own->waitForInit(std::chrono::seconds(60));
+        _saved = appPTR->swapGpuContextForTests(std::move(own));
+    }
+
+    ~UnavailableGpuRuntime()
+    {
+        appPTR->swapGpuContextForTests(std::move(_saved));
+    }
+
+private:
+    std::unique_ptr<GpuContext> _saved;
+};
+
+std::mutex gDeviceLogMutex;
+std::vector<std::string> gDeviceLog;
+QtMessageHandler gPreviousHandler = nullptr;
+
+void
+collectDeviceLog(QtMsgType type,
+                 const QMessageLogContext& context,
+                 const QString& message)
+{
+    const std::string line = message.toStdString();
+
+    if (line.rfind("Natron Utility renders on ", 0) == 0) {
+        const std::lock_guard<std::mutex> l(gDeviceLogMutex);
+
+        gDeviceLog.push_back(line);
+
+        return;
+    }
+    if (gPreviousHandler) {
+        gPreviousHandler(type, context, message);
+    }
+}
+
+// Collects the lines the Utility renderer writes to the terminal naming the device a frame rendered on.
+class DeviceLogScope {
+public:
+    DeviceLogScope()
+    {
+        {
+            const std::lock_guard<std::mutex> l(gDeviceLogMutex);
+
+            gDeviceLog.clear();
+        }
+        gPreviousHandler = qInstallMessageHandler(collectDeviceLog);
+    }
+
+    ~DeviceLogScope()
+    {
+        qInstallMessageHandler(gPreviousHandler);
+        gPreviousHandler = nullptr;
+    }
+
+    std::vector<std::string> lines() const
+    {
+        const std::lock_guard<std::mutex> l(gDeviceLogMutex);
+
+        return gDeviceLog;
+    }
+};
+
 const std::uint64_t kStarvedPoolBytes = 1024;
 } // anon namespace
 
@@ -1454,7 +1588,7 @@ TEST(NatronUtilityRender, ForcedGpuWithoutRayQueryFailsNamingTheExtension)
     EXPECT_NE(std::string::npos, error.find("VK_KHR_ray_query")) << error;
 }
 
-TEST(NatronUtilityRender, AutoWithoutRayQueryRendersOnTheCpuWithoutAWarning)
+TEST(NatronUtilityRender, AutoWithoutRayQueryRendersOnTheCpuWarningNamingTheExtension)
 {
     const ScopedEnv noRayQuery("NATRON_GPU_NO_RAY_QUERY", "1");
     UtilityGpuRuntime runtime;
@@ -1467,7 +1601,83 @@ TEST(NatronUtilityRender, AutoWithoutRayQueryRendersOnTheCpuWithoutAWarning)
     render.render();
     EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
     EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+
+    const std::string warning = render.textStat(kUtilityStatWarning);
+
+    EXPECT_EQ(0u, warning.find("Rendered on the CPU: the GPU '")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("VK_KHR_ray_query")) << warning;
+}
+
+TEST(NatronUtilityRender, AutoWithTheGpuUnavailableRendersOnTheCpuWarningWithTheInitFailure)
+{
+    UnavailableGpuRuntime runtime;
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceAuto);
+    render.setRenderMode(kUtilityRenderModeRay);
+    render.render();
+    EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+
+    const std::string warning = render.textStat(kUtilityStatWarning);
+
+    // The Vulkan failure follows in brackets: the selector matching no device, or no loader or device at all.
+    EXPECT_EQ(0u, warning.find("Rendered on the CPU: no usable Vulkan device (")) << warning;
+}
+
+TEST(NatronUtilityRender, DeviceCpuWithTheGpuUnavailableRendersWithoutAWarning)
+{
+    UnavailableGpuRuntime runtime;
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceCpu);
+    render.setRenderMode(kUtilityRenderModeRay);
+    render.render();
+    EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
+}
+
+TEST(NatronUtilityRender, TheLogNamesTheDeviceAndWhyItIsTheCpuOnceUntilEitherChanges)
+{
+    UnavailableGpuRuntime runtime;
+    const DeviceLogScope log;
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceCpu);
+    render.setRenderMode(kUtilityRenderModeRay);
+    render.render();
+    render.setRenderMode(kUtilityRenderModeRaster);
+    render.render();
+    render.setDevice(kUtilityDeviceAuto);
+    render.render();
+
+    const std::vector<std::string> lines = log.lines();
+
+    ASSERT_EQ(2u, lines.size());
+    EXPECT_EQ("Natron Utility renders on CPU: Device is CPU", lines[0]);
+    EXPECT_EQ(0u, lines[1].find("Natron Utility renders on CPU: no usable Vulkan device (")) << lines[1];
+}
+
+TEST(NatronUtilityRender, AutoRasterWithoutRayQueryRendersAsRayOnTheCpuNamingTheExtension)
+{
+    const ScopedEnv noRayQuery("NATRON_GPU_NO_RAY_QUERY", "1");
+    UtilityGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    UtilityRender render(std::string("#usda 1.0\n") + cubeAt("Cube", kRedColor));
+
+    render.setDevice(kUtilityDeviceAuto);
+    render.setRenderMode(kUtilityRenderModeRaster);
+    render.render();
+    EXPECT_FLOAT_EQ(1.f, render.colorAt(8, 8)[0]);
+    EXPECT_EQ("CPU", render.textStat(kUtilityStatDevice));
+
+    const std::string warning = render.textStat(kUtilityStatWarning);
+
+    EXPECT_NE(std::string::npos, warning.find("rendered in Ray mode")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("VK_KHR_ray_query")) << warning;
 }
 
 TEST(NatronUtilityRender, AutoRendersOnTheCpuWhenTheGpuRunsOutOfMemory)

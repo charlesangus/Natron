@@ -67,23 +67,29 @@ set(Tests_SOURCES
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
+    GeoAttribCreate_Test.cpp
+    GeoAttribPromote_Test.cpp
     GeoAttribOps_Test.cpp
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
     GeoBVH_Test.cpp
     GeoBezier_Test.cpp
     GeoBench_Test.cpp
+    GeoBoolean_Test.cpp
     GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
     GeoHalfEdge_Test.cpp
+    GeoDict_Test.cpp
+    GeoDictOps_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
     GeoFileFormat_Test.cpp
     GeoFileCache_Test.cpp
     GeoFile_Test.cpp
     GeoEdit_Test.cpp
+    GeoFuse_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp
     GeoImportOBJ_Test.cpp
@@ -92,12 +98,14 @@ set(Tests_SOURCES
     GeoKernelTopology_Test.cpp
     GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
+    GeoMeshArrangement_Test.cpp
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
     GeoPolyBevel_Test.cpp
     GeoPolyReduce_Test.cpp
     GeoRemesh_Test.cpp
+    GeoPolyExtrude_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
     GeoRay_Test.cpp
@@ -286,6 +294,7 @@ set(Tests_SOURCES
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
     ImageMetadata_Test.cpp
+    NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
     NativeMetadataPolicy_Test.cpp
     PerFrameMetadata_Test.cpp

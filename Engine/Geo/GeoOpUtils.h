@@ -302,6 +302,22 @@ geoForEachEdge(const GeoDetail& detail, F&& f)
     });
 }
 
+/** @brief Whether name holds only ASCII letters, digits and underscores and does not start with a digit. */
+bool geoIsValidAttribName(std::string_view name);
+
+/**
+ * @brief Any text as a valid attribute or group name (letters, digits and underscores, not
+ * starting with a digit). A name that already obeys that is returned unchanged, except one
+ * starting with "xn__", which gets another "xn__" in front. Anything else becomes "xn__"
+ * followed by its characters' Punycode form with "_" as the delimiter, so "foo:bar" is
+ * "xn__foobar_rla". A name whose valid characters themselves start with "xn__" and that also
+ * holds an invalid character does not survive geoDecodeAttribName().
+ **/
+std::string geoEncodeAttribName(std::string_view name);
+
+/** @brief The text geoEncodeAttribName() was given; a name that is not encoded is returned unchanged. */
+std::string geoDecodeAttribName(std::string_view name);
+
 /**
  * @brief Carries every edge group of @p source through an operator that replaced part of the
  * topology in @p builder; call it once the replaced primitives and points are deleted. A member
@@ -366,6 +382,32 @@ GeoMatrix4 geoComposeTransform(const std::array<double, 3>& translate,
                                const std::array<double, 3>& scale,
                                const std::array<double, 3>& pivot,
                                GeoRotateOrderEnum order);
+
+/** @brief The order scale, rotate and translate apply in, first named first. */
+enum GeoTransformOrderEnum {
+    eGeoTransformOrderSRT = 0,
+    eGeoTransformOrderSTR,
+    eGeoTransformOrderRST,
+    eGeoTransformOrderRTS,
+    eGeoTransformOrderTSR,
+    eGeoTransformOrderTRS,
+};
+
+/**
+ * @brief Scale with shear, rotate (degrees, in @p rotateOrder) and translate applied in
+ * @p transformOrder, all in a pivot frame placed at @p pivot and turned by
+ * @p pivotRotateDegrees (also in @p rotateOrder). Shear is x by y, x by z and y by z, applied
+ * after the scale. With no shear, no pivot rotation and Scale Rot Trans this is the
+ * five-argument geoComposeTransform().
+ **/
+GeoMatrix4 geoComposeTransform(const std::array<double, 3>& translate,
+                               const std::array<double, 3>& rotateDegrees,
+                               const std::array<double, 3>& scale,
+                               const std::array<double, 3>& shear,
+                               const std::array<double, 3>& pivot,
+                               const std::array<double, 3>& pivotRotateDegrees,
+                               GeoTransformOrderEnum transformOrder,
+                               GeoRotateOrderEnum rotateOrder);
 
 NATRON_NAMESPACE_EXIT
 

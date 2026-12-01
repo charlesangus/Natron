@@ -315,7 +315,7 @@ clampInt32(std::int64_t value)
 bool
 isNumericStorage(GeoStorageEnum storage)
 {
-    return storage != eGeoStorageString;
+    return storage != eGeoStorageString && storage != eGeoStorageDict;
 }
 
 double
@@ -330,6 +330,7 @@ readFloat(const GeoAttribute& a, GeoOffset offset, int component)
         return double(a.get<float>(std::size_t(offset), component));
     case eGeoStorageFloat64:
         return a.get<double>(std::size_t(offset), component);
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -348,6 +349,7 @@ readInt(const GeoAttribute& a, GeoOffset offset, int component)
         return toInt32(a.get<float>(std::size_t(offset), component));
     case eGeoStorageFloat64:
         return toInt32(a.get<double>(std::size_t(offset), component));
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -377,6 +379,7 @@ readNumericArray(const GeoAttribute& a, GeoOffset offset, std::vector<double>& o
     case eGeoStorageFloat64:
         take(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -410,6 +413,7 @@ writeNumericArray(GeoAttribute& a, GeoOffset offset, const std::vector<double>& 
     case eGeoStorageFloat64:
         put(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -447,7 +451,7 @@ descFor(const std::string& name, KernelType type)
 bool
 canRead(const GeoAttribute& a, KernelType type)
 {
-    return a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString);
+    return a.storage() != eGeoStorageDict && a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString);
 }
 
 bool
@@ -462,7 +466,8 @@ canWrite(const GeoAttribute& a, KernelType type)
 std::string
 typeMismatch(const std::string& name, GeoAttribClassEnum cls, const GeoAttribute& a, KernelType type)
 {
-    std::string stored = a.storage() == eGeoStorageString ? "string" : std::to_string(a.tupleSize()) + "-component number";
+    std::string stored = a.storage() == eGeoStorageDict ? "dict" : a.storage() == eGeoStorageString ? "string"
+                                                                                                    : std::to_string(a.tupleSize()) + "-component number";
     if (a.isArray()) {
         stored += " array";
     }
@@ -545,6 +550,7 @@ withStorage(GeoStorageEnum storage, F&& f)
 {
     switch (storage) {
     case eGeoStorageInt32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         f(std::int32_t());
         break;
@@ -811,7 +817,7 @@ GeoKernelRun::prepareCall(std::uint32_t instruction, const KernelInstruction& in
         site.detail = input(handle);
         const std::string attribute = constantString(args[1], name);
         site.attribute = site.detail ? site.detail->findAttribute(site.cls, attribute) : nullptr;
-        if (site.attribute && (site.attribute->isArray() || (site.attribute->storage() == eGeoStorageString) != (function.signature.result.base == B::eString))) {
+        if (site.attribute && (site.attribute->isArray() || site.attribute->storage() == eGeoStorageDict || (site.attribute->storage() == eGeoStorageString) != (function.signature.result.base == B::eString))) {
             throw KernelRunError(typeMismatch(attribute, site.cls, *site.attribute, function.signature.result));
         }
         break;

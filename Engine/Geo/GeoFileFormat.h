@@ -54,7 +54,7 @@ NATRON_NAMESPACE_ENTER
  * or uniform page as one element, any other page zstd-compressed (or raw when that is not
  * smaller). Constant and raw pages carry an XXH64 of their bytes, zstd pages a frame checksum,
  * so a damaged page fails to read naming its section. Array attributes store per-element lengths and their tuple pool; string attributes
- * store their string table and int32 indices.
+ * store their string table and int32 indices, dict attributes their dict table as JSON texts and int32 indices.
  *
  * Writing first normalises the detail: tombstones are defragmented away, array pools are
  * compacted and embedded details are normalised in turn. Reading a file back yields a detail
@@ -65,7 +65,7 @@ NATRON_NAMESPACE_ENTER
  * Integers are little-endian; the format is only read on the platform family that wrote it.
  **/
 
-inline constexpr std::uint32_t kGeoFileFormatVersion = 2;
+inline constexpr std::uint32_t kGeoFileFormatVersion = 3;
 inline constexpr const char* kGeoFileExtension = "ngeo";
 
 /** @brief Raised for an unreadable, truncated or corrupt file, one of another format version, and failed writes. */

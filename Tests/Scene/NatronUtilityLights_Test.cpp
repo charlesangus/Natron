@@ -540,6 +540,7 @@ TEST(NatronUtilityLights, ADistantLightAtNormalIncidenceGivesIrradianceOverPi)
 {
     LitRender render(ground() + distantLight(2., 0.));
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     for (int y = 0; y < kRenderSize; ++y) {
@@ -735,6 +736,7 @@ TEST(NatronUtilityLights, ACubeShadowsTheGroundAndTheLitGroundMatchesTheCosine)
 {
     LitRender render(cubeOnGround());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     expectCubeShadow(render);
@@ -1036,6 +1038,7 @@ TEST(NatronUtilityLights, ACutoutCardShowsTheCardBehindItThroughItsHole)
 {
     LitRender render(cutoutOverRed());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     expectCutoutShowsRed(render);
@@ -1045,6 +1048,7 @@ TEST(NatronUtilityLights, MaxCutoutsBelowTheStackMakesTheRayAMissAndRaisingItRev
 {
     LitRender render(cutoutStackOverRed());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.setMaxCutouts(2);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
@@ -1063,6 +1067,7 @@ TEST(NatronUtilityLights, ACutoutCardsShadowIsLitUnderItsHole)
 {
     LitRender render(cutoutOverhead());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     expectCutoutShadow(render);

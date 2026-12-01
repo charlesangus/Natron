@@ -1146,6 +1146,7 @@ NativeEffectBase::emitSceneLayer(const ScenePayload& upstream,
     };
 
     _sceneLayerMemo.setOwner(getNode());
+    _sceneLayerMemo.setLineage(reads.lineage);
 
     return _sceneLayerMemo.produce(key, upstream, getScriptName_mt_safe(), author, output, errorMessage, keyStillValid);
 }

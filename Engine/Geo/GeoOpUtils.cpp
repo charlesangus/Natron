@@ -36,6 +36,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -63,6 +64,7 @@ visitNumericStorage(GeoStorageEnum storage,
     case eGeoStorageFloat64:
         f(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -194,6 +196,7 @@ numericComponent(const GeoAttribute& a,
         return componentAsDouble<float>(a, offset, component);
     case eGeoStorageFloat64:
         return componentAsDouble<double>(a, offset, component);
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -640,7 +643,7 @@ geoEvalAttribCompare(const GeoAttribute& attribute,
                      std::size_t offset,
                      const GeoAttribCompare& compare)
 {
-    if (attribute.isArray() || compare.component < 0 || compare.component >= attribute.tupleSize()) {
+    if (attribute.isArray() || attribute.storage() == eGeoStorageDict || compare.component < 0 || compare.component >= attribute.tupleSize()) {
         return false;
     }
     if (attribute.storage() == eGeoStorageString) {
@@ -866,7 +869,7 @@ geoPromotedDesc(const GeoAttributeDesc& a,
     if (a.isArray != b.isArray) {
         return std::nullopt;
     }
-    if ((a.storage == eGeoStorageString) != (b.storage == eGeoStorageString)) {
+    if ((a.storage == eGeoStorageString) != (b.storage == eGeoStorageString) || (a.storage == eGeoStorageDict) != (b.storage == eGeoStorageDict)) {
         return std::nullopt;
     }
     GeoAttributeDesc out = a;
@@ -874,7 +877,7 @@ geoPromotedDesc(const GeoAttributeDesc& a,
     if (out.typeInfo == eGeoTypeInfoNone) {
         out.typeInfo = b.typeInfo;
     }
-    if (a.storage == eGeoStorageString) {
+    if (a.storage == eGeoStorageString || a.storage == eGeoStorageDict) {
         return out;
     }
     const bool wide = isWideStorage(a.storage) || isWideStorage(b.storage);
@@ -904,6 +907,37 @@ geoCopyAttributeElements(const GeoAttribute& src,
     const int shared = std::min(srcTuple, dstTuple);
     const bool srcString = src.storage() == eGeoStorageString;
     if (srcString != (dst.storage() == eGeoStorageString)) {
+        return;
+    }
+    const bool srcDict = src.storage() == eGeoStorageDict;
+    if (srcDict != (dst.storage() == eGeoStorageDict)) {
+        return;
+    }
+
+    if (srcDict) {
+        if (src.isArray()) {
+            std::vector<GeoDictConstPtr> in;
+            std::vector<GeoDictConstPtr> out;
+            for (std::size_t i = 0; i < n; ++i) {
+                src.getDictArray(srcOffsets[i], in);
+                const std::size_t tuples = in.size() / std::size_t(srcTuple);
+                out.assign(tuples * std::size_t(dstTuple), GeoDict::emptyDict());
+                for (std::size_t t = 0; t < tuples; ++t) {
+                    for (int c = 0; c < shared; ++c) {
+                        out[t * std::size_t(dstTuple) + std::size_t(c)] = in[t * std::size_t(srcTuple) + std::size_t(c)];
+                    }
+                }
+                dst.setDictArray(dstOffsets[i], out);
+            }
+
+            return;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            for (int c = 0; c < shared; ++c) {
+                dst.setDict(dstOffsets[i], src.getDict(srcOffsets[i], c), c);
+            }
+        }
+
         return;
     }
 
@@ -1082,6 +1116,83 @@ geoComposeTransform(const std::array<double, 3>& translate,
     m = geoMatrixMultiply(m, translation(pivot[0], pivot[1], pivot[2]));
     m = geoMatrixMultiply(m, rotation);
     m = geoMatrixMultiply(m, scaling);
+
+    return geoMatrixMultiply(m, translation(-pivot[0], -pivot[1], -pivot[2]));
+}
+
+namespace {
+GeoMatrix4
+orderedRotation(const std::array<double, 3>& degrees,
+                GeoRotateOrderEnum order)
+{
+    static const int kAxes[6][3] = {
+        { 0, 1, 2 },
+        { 0, 2, 1 },
+        { 1, 0, 2 },
+        { 1, 2, 0 },
+        { 2, 0, 1 },
+        { 2, 1, 0 },
+    };
+    const int o = (order >= eGeoRotateOrderXYZ && order <= eGeoRotateOrderZYX) ? int(order) : 0;
+    GeoMatrix4 rotation = geoMatrixIdentity();
+    for (int i = 0; i < 3; ++i) {
+        const int axis = kAxes[o][i];
+        rotation = geoMatrixMultiply(axisRotation(axis, degrees[std::size_t(axis)]), rotation);
+    }
+
+    return rotation;
+}
+} // anonymous namespace
+
+GeoMatrix4
+geoComposeTransform(const std::array<double, 3>& translate,
+                    const std::array<double, 3>& rotateDegrees,
+                    const std::array<double, 3>& scale,
+                    const std::array<double, 3>& shear,
+                    const std::array<double, 3>& pivot,
+                    const std::array<double, 3>& pivotRotateDegrees,
+                    GeoTransformOrderEnum transformOrder,
+                    GeoRotateOrderEnum rotateOrder)
+{
+    GeoMatrix4 scaling = geoMatrixIdentity();
+    scaling[0] = scale[0];
+    scaling[5] = scale[1];
+    scaling[10] = scale[2];
+    GeoMatrix4 shearing = geoMatrixIdentity();
+    shearing[1] = shear[0];
+    shearing[2] = shear[1];
+    shearing[6] = shear[2];
+    const GeoMatrix4 steps[3] = {
+        geoMatrixMultiply(shearing, scaling),
+        orderedRotation(rotateDegrees, rotateOrder),
+        translation(translate[0], translate[1], translate[2]),
+    };
+    // Indices into steps, first applied first.
+    static const int kOrders[6][3] = {
+        { 0, 1, 2 },
+        { 0, 2, 1 },
+        { 1, 0, 2 },
+        { 1, 2, 0 },
+        { 2, 0, 1 },
+        { 2, 1, 0 },
+    };
+    const int o = (transformOrder >= eGeoTransformOrderSRT && transformOrder <= eGeoTransformOrderTRS) ? int(transformOrder) : 0;
+    GeoMatrix4 local = geoMatrixIdentity();
+    for (int i = 0; i < 3; ++i) {
+        local = geoMatrixMultiply(steps[kOrders[o][i]], local);
+    }
+
+    const GeoMatrix4 pivotRotation = orderedRotation(pivotRotateDegrees, rotateOrder);
+    GeoMatrix4 pivotInverseRotation = pivotRotation;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            pivotInverseRotation[r * 4 + c] = pivotRotation[c * 4 + r];
+        }
+    }
+    GeoMatrix4 m = translation(pivot[0], pivot[1], pivot[2]);
+    m = geoMatrixMultiply(m, pivotRotation);
+    m = geoMatrixMultiply(m, local);
+    m = geoMatrixMultiply(m, pivotInverseRotation);
 
     return geoMatrixMultiply(m, translation(-pivot[0], -pivot[1], -pivot[2]));
 }
@@ -1436,6 +1547,300 @@ geoGuessGroupType(const GeoDetail& detail,
     *type = resolved;
 
     return true;
+}
+
+namespace {
+
+constexpr std::string_view kEncodedNamePrefix = "xn__";
+
+bool
+isNameStart(unsigned char c)
+{
+    return std::isalpha(c) || c == '_';
+}
+
+bool
+isNameChar(unsigned char c)
+{
+    return std::isalnum(c) || c == '_';
+}
+
+bool
+isValidName(std::string_view s)
+{
+    if (s.empty() || !isNameStart((unsigned char)s[0])) {
+        return false;
+    }
+    for (const char c : s) {
+        if (!isNameChar((unsigned char)c) || (unsigned char)c >= 128) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+isBasicCodePoint(std::uint32_t c)
+{
+    return c < 128 && isNameChar((unsigned char)c);
+}
+
+std::vector<std::uint32_t>
+utf8ToCodePoints(std::string_view s)
+{
+    std::vector<std::uint32_t> out;
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        std::size_t len = 1;
+        std::uint32_t cp = c;
+        if (c >= 0xF0 && c < 0xF8) {
+            len = 4;
+            cp = c & 0x07;
+        } else if (c >= 0xE0) {
+            len = 3;
+            cp = c & 0x0F;
+        } else if (c >= 0xC0) {
+            len = 2;
+            cp = c & 0x1F;
+        }
+        bool ok = c < 0xF8 && (c < 0x80 || c >= 0xC0) && i + len <= s.size();
+        for (std::size_t k = 1; ok && k < len; ++k) {
+            const unsigned char cc = (unsigned char)s[i + k];
+            ok = (cc & 0xC0) == 0x80;
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (!ok || cp > 0x10FFFF) {
+            cp = 0xFFFD;
+            len = 1;
+        }
+        out.push_back(cp == 0 ? 0xFFFD : cp);
+        i += len;
+    }
+
+    return out;
+}
+
+void
+appendUtf8(std::string& out, std::uint32_t cp)
+{
+    if (cp < 0x80) {
+        out += char(cp);
+    } else if (cp < 0x800) {
+        out += char(0xC0 | (cp >> 6));
+        out += char(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += char(0xE0 | (cp >> 12));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    } else {
+        out += char(0xF0 | (cp >> 18));
+        out += char(0x80 | ((cp >> 12) & 0x3F));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    }
+}
+
+// RFC 3492 constants; the first code point is 1 because names cannot hold a NUL.
+constexpr std::uint32_t kPunyBase = 36;
+constexpr std::uint32_t kPunyTMin = 1;
+constexpr std::uint32_t kPunyTMax = 26;
+constexpr std::uint32_t kPunySkew = 38;
+constexpr std::uint32_t kPunyDamp = 700;
+constexpr std::uint32_t kPunyInitialBias = 72;
+constexpr std::uint32_t kPunyInitialN = 1;
+
+std::uint32_t
+punyAdapt(std::uint64_t delta,
+          std::uint32_t numPoints,
+          bool first)
+{
+    delta = first ? delta / kPunyDamp : delta / 2;
+    delta += delta / numPoints;
+    std::uint32_t k = 0;
+    while (delta > ((kPunyBase - kPunyTMin) * kPunyTMax) / 2) {
+        delta /= kPunyBase - kPunyTMin;
+        k += kPunyBase;
+    }
+
+    return k + std::uint32_t(((kPunyBase - kPunyTMin + 1) * delta) / (delta + kPunySkew));
+}
+
+std::uint32_t
+punyThreshold(std::uint32_t k,
+              std::uint32_t bias)
+{
+    return k <= bias ? kPunyTMin : (k >= bias + kPunyTMax ? kPunyTMax : k - bias);
+}
+
+char
+punyDigit(std::uint32_t d)
+{
+    return d < 26 ? char('a' + d) : char('0' + (d - 26));
+}
+
+int
+punyDigitValue(char c)
+{
+    if (c >= 'a' && c <= 'z') {
+        return c - 'a';
+    }
+    if (c >= 'A' && c <= 'Z') {
+        return c - 'A';
+    }
+    if (c >= '0' && c <= '9') {
+        return c - '0' + 26;
+    }
+
+    return -1;
+}
+
+std::string
+punyEncode(const std::vector<std::uint32_t>& cps)
+{
+    std::string out;
+    std::uint32_t basic = 0;
+    for (const std::uint32_t c : cps) {
+        if (isBasicCodePoint(c)) {
+            out += char(c);
+            ++basic;
+        }
+    }
+    if (basic > 0) {
+        out += '_';
+    }
+    std::uint32_t n = kPunyInitialN;
+    std::uint64_t delta = 0;
+    std::uint32_t bias = kPunyInitialBias;
+    std::uint32_t handled = basic;
+    while (handled < cps.size()) {
+        std::uint32_t m = 0xFFFFFFFFu;
+        for (const std::uint32_t c : cps) {
+            if (!isBasicCodePoint(c) && c >= n && c < m) {
+                m = c;
+            }
+        }
+        delta += std::uint64_t(m - n) * (handled + 1);
+        n = m;
+        for (const std::uint32_t c : cps) {
+            if (isBasicCodePoint(c) || c < n) {
+                ++delta;
+            } else if (c == n) {
+                std::uint64_t q = delta;
+                for (std::uint32_t k = kPunyBase;; k += kPunyBase) {
+                    const std::uint32_t t = punyThreshold(k, bias);
+                    if (q < t) {
+                        break;
+                    }
+                    out += punyDigit(std::uint32_t(t + (q - t) % (kPunyBase - t)));
+                    q = (q - t) / (kPunyBase - t);
+                }
+                out += punyDigit(std::uint32_t(q));
+                bias = punyAdapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                ++handled;
+            }
+        }
+        ++delta;
+        ++n;
+    }
+
+    return out;
+}
+
+bool
+punyDecode(std::string_view s,
+           std::vector<std::uint32_t>* cps)
+{
+    cps->clear();
+    const std::size_t delimiter = s.rfind('_');
+    std::size_t pos = 0;
+    if (delimiter != std::string_view::npos) {
+        for (std::size_t i = 0; i < delimiter; ++i) {
+            cps->push_back((unsigned char)s[i]);
+        }
+        pos = delimiter + 1;
+    }
+    std::uint32_t n = kPunyInitialN;
+    std::uint64_t i = 0;
+    std::uint32_t bias = kPunyInitialBias;
+    while (pos < s.size()) {
+        const std::uint64_t oldi = i;
+        std::uint64_t w = 1;
+        for (std::uint32_t k = kPunyBase;; k += kPunyBase) {
+            if (pos >= s.size()) {
+                return false;
+            }
+            const int digit = punyDigitValue(s[pos++]);
+            if (digit < 0) {
+                return false;
+            }
+            i += std::uint64_t(digit) * w;
+            const std::uint32_t t = punyThreshold(k, bias);
+            if (std::uint32_t(digit) < t) {
+                break;
+            }
+            w *= kPunyBase - t;
+            if (w > (std::uint64_t(1) << 40) || i > (std::uint64_t(1) << 40)) {
+                return false;
+            }
+        }
+        const std::uint32_t outLen = std::uint32_t(cps->size()) + 1;
+        bias = punyAdapt(i - oldi, outLen, oldi == 0);
+        const std::uint64_t nextN = n + i / outLen;
+        if (nextN == 0 || nextN > 0x10FFFF) {
+            return false;
+        }
+        n = std::uint32_t(nextN);
+        i %= outLen;
+        cps->insert(cps->begin() + std::ptrdiff_t(i), n);
+        ++i;
+    }
+
+    return true;
+}
+} // anonymous namespace
+
+bool
+geoIsValidAttribName(std::string_view name)
+{
+    return isValidName(name);
+}
+
+std::string
+geoEncodeAttribName(std::string_view name)
+{
+    if (isValidName(name)) {
+        if (name.substr(0, kEncodedNamePrefix.size()) == kEncodedNamePrefix) {
+            return std::string(kEncodedNamePrefix) + std::string(name);
+        }
+
+        return std::string(name);
+    }
+
+    return std::string(kEncodedNamePrefix) + punyEncode(utf8ToCodePoints(name));
+}
+
+std::string
+geoDecodeAttribName(std::string_view name)
+{
+    if (name.substr(0, kEncodedNamePrefix.size()) != kEncodedNamePrefix) {
+        return std::string(name);
+    }
+    const std::string_view rest = name.substr(kEncodedNamePrefix.size());
+    if (isValidName(rest) && rest.substr(0, kEncodedNamePrefix.size()) == kEncodedNamePrefix) {
+        return std::string(rest);
+    }
+    std::vector<std::uint32_t> cps;
+    if (!punyDecode(rest, &cps)) {
+        return std::string(name);
+    }
+    std::string out;
+    for (const std::uint32_t c : cps) {
+        appendUtf8(out, c);
+    }
+
+    return out;
 }
 
 namespace {

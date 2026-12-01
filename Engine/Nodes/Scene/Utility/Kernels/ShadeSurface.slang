@@ -425,6 +425,29 @@ void continuePath(uint index, PathState path, PreviewSurfaceSample surface, floa
     liveBounces[params.bounce.x] = 1;
 }
 
+// A projection is premultiplied over what lies behind it, as Storm's translucent pass blends it, so the path
+// goes on straight with the share of the pixel its plate leaves uncovered.
+void continueThroughPlate(uint index, PathState path, float coverage, float3 position, float3 direction, float3 outward)
+{
+    const float transparency = 1.0 - saturate(coverage);
+
+    if (!(transparency > 0.0) || !(path.counters.y < params.bounce.y)) {
+        endPath(index, path);
+        return;
+    }
+
+    PathState continued = path;
+    continued.throughput = path.throughput * transparency;
+    continued.counters.y += 1;
+
+    const float3 geometric = dot(outward, direction) > 0.0 ? -outward : outward;
+    const float3 scaled = abs(position);
+    const float offset = 1e-4 * max(1.0, max(scaled.x, max(scaled.y, scaled.z)));
+
+    writeContinuation(index, position - offset * geometric, normalize(direction), kLightAtInfinity, continued);
+    liveBounces[params.bounce.x] = 1;
+}
+
 // Emission, premultiplied by coverage, and the shadow rays of the pass's lights, whose unblocked
 // contributions ShadeLights adds. Only the pass that samples the first light writes the AOVs and the
 // continuations, so the later passes leave the lighting already added alone. Camera rays write the
@@ -487,12 +510,16 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     if (material.kind.x == kMaterialProject3D) {
 
         writeNoShadows(id.x);
-        endPath(id.x, path);
         if (!evaluateProject3D(projections[material.kind.y], textureBindings, images, texels, worldPosition, outward, direction, width, frame.o0, frame.o1, frame.o2, frame.o3, frame.w0, frame.w1, frame.w2, frame.w3, shaded)) {
+            endPath(id.x, path);
             if (writesAovs)
                 writeBackground(id.x, path);
             return;
         }
+        if (writesContinuations() && (material.kind.z & kMaterialPlateTranslucent) != 0)
+            continueThroughPlate(id.x, path, shaded.w, worldPosition, direction, outward);
+        else
+            endPath(id.x, path);
     } else if (material.kind.x == kMaterialPreviewSurface) {
         const bool hasSt = geometry.stBinding != kStBindingNone;
         float2 st = float2(0.0, 0.0);

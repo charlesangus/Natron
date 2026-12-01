@@ -40,12 +40,19 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QThread>
+#include <QTimer>
+#include <QtConcurrentRun>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/KnobExportPreview.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -56,21 +63,30 @@
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
+#include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
-
-#include <SequenceParsing.h>
+#include "Engine/TLSHolder.h"
+#include "Engine/ThreadPool.h"
+#include "Engine/TimeLine.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/usd/primRange.h>
-#include <pxr/usd/usdUtils/stitch.h>
 
 #include <OpenImageIO/imageio.h>
 
 NATRON_NAMESPACE_ENTER
 
+using namespace UsdExportLayout;
+
 namespace {
+// Long enough to fold a slider drag into one check, short enough to read as immediate.
+const int kExportCheckDelayMs = 150;
+// How often the open settings panel reads the node's hash.
+const int kPanelPollMs = 500;
+
 void
 setSecretAndDisabled(const KnobIPtr& knob,
                      bool secret)
@@ -80,23 +96,6 @@ setSecretAndDisabled(const KnobIPtr& knob,
     }
     knob->setSecret(secret);
     knob->setAllDimensionsEnabled(!secret);
-}
-
-// The messages of the USD errors posted since mark was set, which are cleared.
-std::string
-takeUsdErrors(PXR_NS::TfErrorMark& mark)
-{
-    std::string text;
-
-    for (PXR_NS::TfErrorMark::Iterator it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
-        if (!text.empty()) {
-            text += "; ";
-        }
-        text += it->GetCommentary();
-    }
-    mark.Clear();
-
-    return text;
 }
 
 // Whether an authored asset path names a file: not empty, not an anonymous layer, and not a URI
@@ -134,41 +133,6 @@ referencedFilePath(const std::string& assetPath)
     }
 
     return QString::fromStdString(absolutePath(path));
-}
-
-// The names a layered write to outputInfo gives its sidecars: name_layerN.ext.
-QRegularExpression
-sidecarNamePattern(const QFileInfo& outputInfo)
-{
-    return QRegularExpression(QString::fromUtf8("^") + QRegularExpression::escape(outputInfo.completeBaseName()) + QString::fromUtf8("_layer[1-9][0-9]*\\.") + QRegularExpression::escape(outputInfo.suffix()) + QString::fromUtf8("$"));
-}
-
-/**
- * @brief The path two spellings of one file, through symbolic links, share: the canonical path of
- * the deepest part of path that exists, then the rest as written. For comparing paths only; files
- * are written where their own spelling says.
- **/
-QString
-comparisonPath(const QString& path)
-{
-    const QString clean = QDir::cleanPath(path);
-    QString existing = clean;
-    QStringList parts;
-    for (;;) {
-        const QString canonical = QFileInfo(existing).canonicalFilePath();
-        if (!canonical.isEmpty()) {
-            parts.prepend(canonical);
-
-            return QDir::cleanPath(parts.join(QLatin1Char('/')));
-        }
-        const QFileInfo info(existing);
-        const QString parent = info.path();
-        if (parent.isEmpty() || (parent == existing)) {
-            return clean;
-        }
-        parts.prepend(info.fileName());
-        existing = parent;
-    }
 }
 
 /**
@@ -240,470 +204,6 @@ rewriteAssetPath(const std::string& assetPath,
     }
 
     return arguments.empty() ? rewritten : PXR_NS::SdfLayer::CreateIdentifier(rewritten, arguments);
-}
-
-/**
- * @brief One layer of the scene's layer stack laid out flat: either the content of an anonymous
- * layer, without its sublayers, or a file layer the scene brings in as a sublayer, which layered
- * mode keeps a sublayer of what it writes. toRoot maps the layer's times to the composed stage's
- * root.
- **/
-struct StackItem {
-    PXR_NS::SdfLayerRefPtr layer;
-    PXR_NS::SdfLayerOffset toRoot;
-    bool external = false;
-    // What an anonymous item's layer is a copy of.
-    std::string source;
-    // Of the scene's own stack: the innermost layer region of the entry the item comes from, and
-    // that entry's index, strongest first.
-    const SceneLayerRegion* region = nullptr;
-    std::size_t entry = 0;
-    // A region file sublayered in the item's place, by its index among the written stacks; it has
-    // no layer.
-    int file = -1;
-};
-
-/**
- * @brief Appends the layer stack of source to *items, strongest first, as composition orders it:
- * source's own content, then each sublayer's stack in turn. A file layer is one item; what it
- * sublayers in turn stays its own business. Anonymous layers are copied without their sublayers.
- **/
-void
-appendLayerStack(const PXR_NS::SdfLayerHandle& source,
-                 const PXR_NS::SdfLayerOffset& toRoot,
-                 std::vector<StackItem>* items)
-{
-    PXR_NS::SdfLayerRefPtr copy = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite-copy");
-
-    copy->TransferContent(source);
-    copy->SetSubLayerPaths(std::vector<std::string>());
-    items->push_back(StackItem { copy, toRoot, false, source->GetIdentifier() });
-
-    const std::vector<std::string> paths = source->GetSubLayerPaths();
-    const PXR_NS::SdfLayerOffsetVector offsets = source->GetSubLayerOffsets();
-    const double sourceTcps = source->GetTimeCodesPerSecond();
-    for (std::size_t i = 0; i < paths.size(); ++i) {
-        const PXR_NS::SdfLayerRefPtr sublayer = PXR_NS::SdfLayer::FindOrOpenRelativeToLayer(source, paths[i]);
-        if (!sublayer) {
-            continue;
-        }
-        const PXR_NS::SdfLayerOffset authored = (i < offsets.size()) ? offsets[i] : PXR_NS::SdfLayerOffset();
-        // What composition does: the authored offset, then the scale between the two layers' time
-        // codes per second.
-        const PXR_NS::SdfLayerOffset toSource(authored.GetOffset(), authored.GetScale() * sourceTcps / sublayer->GetTimeCodesPerSecond());
-        const PXR_NS::SdfLayerOffset sublayerToRoot = toRoot * toSource;
-        if (sublayer->IsAnonymous()) {
-            appendLayerStack(sublayer, sublayerToRoot, items);
-        } else {
-            items->push_back(StackItem { sublayer, sublayerToRoot, true, std::string() });
-        }
-    }
-}
-
-/**
- * @brief The sublayer offset that, authored in a layer of time codes per second rootTcps, maps
- * layer's times as toRoot does: composition scales an authored offset by the ratio of the two
- * layers' time codes per second.
- **/
-PXR_NS::SdfLayerOffset
-authoredOffset(const PXR_NS::SdfLayerOffset& toRoot,
-               const PXR_NS::SdfLayerRefPtr& layer,
-               double rootTcps)
-{
-    return PXR_NS::SdfLayerOffset(toRoot.GetOffset(), toRoot.GetScale() * layer->GetTimeCodesPerSecond() / rootTcps);
-}
-
-// The paths of layer's prim specs, variant ones included.
-std::vector<PXR_NS::SdfPath>
-primSpecPaths(const PXR_NS::SdfLayerRefPtr& layer)
-{
-    std::vector<PXR_NS::SdfPath> paths;
-
-    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&paths](const PXR_NS::SdfPath& path) {
-        if (path.IsPrimOrPrimVariantSelectionPath()) {
-            paths.push_back(path);
-        }
-    });
-
-    return paths;
-}
-
-/**
- * @brief Composes scale after the layer offset of each of layer's references and payloads to
- * another layer. UsdUtilsFlattenLayerStack folds the offset a layer has in the stack, its time
- * codes per second against the root's included, into these arcs, while composition of the
- * flattened layer scales them again by the root's rate against the target's: scaling them by the
- * layer's rate against the root's first leaves the arc mapping the target as it did in the layer.
- **/
-void
-scaleArcOffsets(const PXR_NS::SdfLayerRefPtr& layer,
-                double scale)
-{
-    const PXR_NS::SdfLayerOffset scaling(0., scale);
-
-    for (const PXR_NS::SdfPath& path : primSpecPaths(layer)) {
-        PXR_NS::SdfReferenceListOp references;
-        if (layer->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
-            references.ModifyOperations([&scaling](const PXR_NS::SdfReference& reference) -> std::optional<PXR_NS::SdfReference> {
-                PXR_NS::SdfReference scaled(reference);
-                if (!reference.GetAssetPath().empty()) {
-                    scaled.SetLayerOffset(reference.GetLayerOffset() * scaling);
-                }
-
-                return scaled;
-            });
-            layer->SetField(path, PXR_NS::SdfFieldKeys->References, references);
-        }
-        PXR_NS::SdfPayloadListOp payloads;
-        if (layer->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
-            payloads.ModifyOperations([&scaling](const PXR_NS::SdfPayload& payload) -> std::optional<PXR_NS::SdfPayload> {
-                PXR_NS::SdfPayload scaled(payload);
-                if (!payload.GetAssetPath().empty()) {
-                    scaled.SetLayerOffset(payload.GetLayerOffset() * scaling);
-                }
-
-                return scaled;
-            });
-            layer->SetField(path, PXR_NS::SdfFieldKeys->Payload, payloads);
-        }
-    }
-}
-
-// A reference or payload to an anonymous layer, and the layer offset it maps the layer's times by.
-struct AnonymousArc {
-    std::string identifier;
-    PXR_NS::SdfLayerOffset offset;
-};
-
-// The references and payloads layer authors to anonymous layers, in traversal order.
-std::vector<AnonymousArc>
-anonymousArcs(const PXR_NS::SdfLayerRefPtr& layer)
-{
-    std::vector<AnonymousArc> arcs;
-
-    for (const PXR_NS::SdfPath& path : primSpecPaths(layer)) {
-        PXR_NS::SdfReferenceListOp references;
-        if (layer->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
-            for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
-                if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(reference.GetAssetPath())) {
-                    arcs.push_back(AnonymousArc { reference.GetAssetPath(), reference.GetLayerOffset() });
-                }
-            }
-        }
-        PXR_NS::SdfPayloadListOp payloads;
-        if (layer->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
-            for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
-                if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(payload.GetAssetPath())) {
-                    arcs.push_back(AnonymousArc { payload.GetAssetPath(), payload.GetLayerOffset() });
-                }
-            }
-        }
-    }
-
-    return arcs;
-}
-
-// Adds to *files the real paths of the files stage composes.
-void
-collectUsedFiles(const PXR_NS::UsdStageRefPtr& stage,
-                 std::set<QString>* files)
-{
-    for (const PXR_NS::SdfLayerHandle& layer : stage->GetUsedLayers()) {
-        const std::string realPath = layer ? layer->GetRealPath() : std::string();
-        if (!realPath.empty()) {
-            files->insert(QDir::cleanPath(QString::fromStdString(realPath)));
-        }
-    }
-}
-
-/**
- * @brief The layers run, strongest first, flattened into one layer of time codes per second
- * rootTcps, their times mapped to the root's: the anonymous ones, and with them, in flattened
- * mode, the files the scene reads. Adds the files it composes to *usedFiles when given. Null when
- * USD cannot.
- **/
-PXR_NS::SdfLayerRefPtr
-flattenRun(const std::vector<StackItem>& run,
-           double rootTcps,
-           std::set<QString>* usedFiles = nullptr)
-{
-    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite-root");
-
-    root->SetTimeCodesPerSecond(rootTcps);
-    std::vector<std::string> paths;
-    for (const StackItem& item : run) {
-        // The anonymous layers are copies, which are ours to edit; a file is not, and the scene's
-        // nodes author no arcs in one.
-        const double tcps = item.layer->GetTimeCodesPerSecond();
-        if (!item.external && (tcps != rootTcps)) {
-            scaleArcOffsets(item.layer, tcps / rootTcps);
-        }
-        paths.push_back(item.layer->GetIdentifier());
-    }
-    root->SetSubLayerPaths(paths);
-    for (std::size_t i = 0; i < run.size(); ++i) {
-        root->SetSubLayerOffset(authoredOffset(run[i].toRoot, run[i].layer, rootTcps), (int)i);
-    }
-    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(root, PXR_NS::SdfLayerHandle(), PXR_NS::UsdStage::LoadNone);
-    if (!stage) {
-        return PXR_NS::SdfLayerRefPtr();
-    }
-    if (usedFiles) {
-        collectUsedFiles(stage, usedFiles);
-    }
-
-    // The scene nodes' layers author anchored asset paths, kept as they are; a file's are resolved
-    // against the file. The written layers make them relative afterwards when asked.
-    return PXR_NS::UsdUtilsFlattenLayerStack(stage, [](const PXR_NS::SdfLayerHandle& sourceLayer, const std::string& assetPath) {
-        if ( sourceLayer && !sourceLayer->IsAnonymous() ) {
-            return PXR_NS::UsdUtilsFlattenLayerStackResolveAssetPath(sourceLayer, assetPath);
-        }
-
-        return assetPath; }, "natron-usdwrite");
-}
-
-/**
- * @brief Bakes into layer the content of the anonymous layers its references and payloads name,
- * as UsdStage::Flatten would, beneath layer's own opinions on the prims holding them: the scene's
- * nodes author those layers, and nothing else writes them. Arcs to files or within the scene stay
- * arcs. Adds the files it composes to *usedFiles. False when USD cannot compose them.
- **/
-bool
-bakeAnonymousArcs(const PXR_NS::SdfLayerRefPtr& layer,
-                  std::set<QString>* usedFiles)
-{
-    const auto anonymousOnly = [](bool anonymous) {
-        return [anonymous](const auto& arc) -> std::optional<std::decay_t<decltype(arc)>> {
-            if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(arc.GetAssetPath()) == anonymous) {
-                return arc;
-            }
-
-            return std::nullopt;
-        };
-    };
-    // A list op left with no operation is no opinion, while an explicit empty one still clears
-    // the weaker layers' arcs, as the baked arcs it named did.
-    const auto setOrErase = [&layer](const PXR_NS::SdfPath& path,
-                                     const PXR_NS::TfToken& field,
-                                     const auto& listOp) {
-        if (!listOp.HasKeys()) {
-            layer->EraseField(path, field);
-        } else {
-            layer->SetField(path, field, listOp);
-        }
-    };
-
-    PXR_NS::SdfLayerRefPtr arcs = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite-arcs");
-    arcs->SetTimeCodesPerSecond(layer->GetTimeCodesPerSecond());
-    std::vector<PXR_NS::SdfPath> baked;
-    for (const PXR_NS::SdfPath& path : primSpecPaths(layer)) {
-        if (!path.IsPrimPath()) {
-            continue;
-        }
-        PXR_NS::SdfReferenceListOp references;
-        PXR_NS::SdfReferenceListOp anonymousReferences;
-        if (layer->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
-            anonymousReferences = references;
-            anonymousReferences.ModifyOperations(anonymousOnly(true));
-        }
-        PXR_NS::SdfPayloadListOp payloads;
-        PXR_NS::SdfPayloadListOp anonymousPayloads;
-        if (layer->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
-            anonymousPayloads = payloads;
-            anonymousPayloads.ModifyOperations(anonymousOnly(true));
-        }
-        const bool bakesReferences = !anonymousReferences.GetAppliedItems().empty();
-        const bool bakesPayloads = !anonymousPayloads.GetAppliedItems().empty();
-        if (!bakesReferences && !bakesPayloads) {
-            continue;
-        }
-        if (!PXR_NS::SdfCreatePrimInLayer(arcs, path)) {
-            return false;
-        }
-        if (bakesReferences) {
-            arcs->SetField(path, PXR_NS::SdfFieldKeys->References, anonymousReferences);
-            references.ModifyOperations(anonymousOnly(false));
-            setOrErase(path, PXR_NS::SdfFieldKeys->References, references);
-        }
-        if (bakesPayloads) {
-            arcs->SetField(path, PXR_NS::SdfFieldKeys->Payload, anonymousPayloads);
-            payloads.ModifyOperations(anonymousOnly(false));
-            setOrErase(path, PXR_NS::SdfFieldKeys->Payload, payloads);
-        }
-        baked.push_back(path);
-    }
-    if (baked.empty()) {
-        return true;
-    }
-    // The variant the written layer selects inside what an arc brings in is the one baked.
-    for (const PXR_NS::SdfPath& path : primSpecPaths(layer)) {
-        PXR_NS::VtValue selection;
-        if (!path.IsPrimPath() || !layer->HasField(path, PXR_NS::SdfFieldKeys->VariantSelection, &selection)) {
-            continue;
-        }
-        const bool underArc = std::any_of(baked.begin(), baked.end(), [&path](const PXR_NS::SdfPath& arc) {
-            return path.HasPrefix(arc);
-        });
-        if (underArc && PXR_NS::SdfCreatePrimInLayer(arcs, path)) {
-            arcs->SetField(path, PXR_NS::SdfFieldKeys->VariantSelection, selection);
-        }
-    }
-
-    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(arcs, PXR_NS::SdfLayerHandle(), PXR_NS::UsdStage::LoadAll);
-    if (!stage) {
-        return false;
-    }
-    collectUsedFiles(stage, usedFiles);
-    const PXR_NS::SdfLayerRefPtr flattened = stage->Flatten(false);
-    if (!flattened) {
-        return false;
-    }
-    // The prims holding the arcs are overs where the written layers only edit them, and are as
-    // defined as what the arcs bring in.
-    PXR_NS::UsdUtilsStitchLayers(layer, flattened, [](const PXR_NS::TfToken& field, const PXR_NS::SdfPath& path, const PXR_NS::SdfLayerHandle& strongLayer, bool fieldInStrongLayer, const PXR_NS::SdfLayerHandle& weakLayer, bool fieldInWeakLayer, PXR_NS::VtValue* stitchedValue) {
-        if ((field == PXR_NS::SdfFieldKeys->Specifier) && fieldInStrongLayer && fieldInWeakLayer
-            && (strongLayer->GetFieldAs<PXR_NS::SdfSpecifier>(path, field) == PXR_NS::SdfSpecifierOver)) {
-            *stitchedValue = weakLayer->GetField(path, field);
-
-            return PXR_NS::UsdUtilsStitchValueStatus::UseSuppliedValue;
-        }
-
-        return PXR_NS::UsdUtilsStitchValueStatus::UseDefaultValue;
-    });
-
-    return true;
-} // bakeAnonymousArcs
-
-/**
- * @brief A layer stack as layered mode writes it: its strongest run of anonymous layers flattened
- * into output, and output's sublayers, strongest first: the files the stack reads and the layer
- * region files written in place of their layers, and between them the runs of anonymous layers
- * weaker than one, flattened in place so the written stack composes with the strength order it had.
- **/
-struct StackLayout {
-    PXR_NS::SdfLayerRefPtr output;
-    std::vector<StackItem> sublayers;
-};
-
-// Lays out items, strongest first, in layers of time codes per second rootTcps. False when USD
-// cannot flatten a run.
-bool
-layOutStack(const std::vector<StackItem>& items,
-            double rootTcps,
-            StackLayout* layout)
-{
-    // A file read twice the same way is one sublayer, where it is strongest.
-    std::set<std::pair<std::string, std::pair<double, double>>> seen;
-    std::vector<StackItem> run;
-    bool flattenedOk = true;
-    auto endRun = [&]() {
-        if (run.empty()) {
-            return;
-        }
-        PXR_NS::SdfLayerRefPtr flattened = flattenRun(run, rootTcps);
-        run.clear();
-        if (!flattened) {
-            flattenedOk = false;
-        } else if (!layout->output && layout->sublayers.empty()) {
-            layout->output = flattened;
-        } else {
-            layout->sublayers.push_back(StackItem { flattened, PXR_NS::SdfLayerOffset(), false, std::string() });
-        }
-    };
-
-    for (const StackItem& item : items) {
-        if (item.file >= 0) {
-            endRun();
-            layout->sublayers.push_back(item);
-            continue;
-        }
-        if (!item.external) {
-            run.push_back(item);
-            continue;
-        }
-        if (!seen.insert(std::make_pair(item.layer->GetIdentifier(), std::make_pair(item.toRoot.GetOffset(), item.toRoot.GetScale()))).second) {
-            continue;
-        }
-        endRun();
-        layout->sublayers.push_back(item);
-    }
-    endRun();
-    if (!flattenedOk) {
-        return false;
-    }
-    if (!layout->output) {
-        // The strongest layer is a file: the written layer holds nothing but its sublayers.
-        layout->output = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite");
-    }
-
-    return true;
-}
-
-/**
- * @brief A layer stack written to files: the scene's, or, in layered mode, that of an anonymous
- * layer a written layer references, as a re-parenting node references the layer it grafts its
- * input from. Such a stack goes to a sidecar, which the reference is pointed at. source is the
- * referenced layer, null for the scene's stack. Its written layers carry time codes per second
- * tcps, and [startTime, endTime] is the range of its times the frame range reaches.
- **/
-struct WrittenStack {
-    PXR_NS::SdfLayerRefPtr source;
-    QString path;
-    double tcps = 24.;
-    StackLayout layout;
-    // Where each run among layout.sublayers is written; empty for a file.
-    std::vector<QString> runPaths;
-    bool hasRange = false;
-    double startTime = 0.;
-    double endTime = 0.;
-    // A layer region's file, whose items are laid out with the scene's stack.
-    bool region = false;
-    std::vector<StackItem> items;
-    // The region metadata the written layer gets.
-    SceneLayerRegionSettings settings;
-};
-
-// A written stack's reference to another's: toFrom maps the times of stack to those of stack from.
-struct StackArc {
-    std::size_t from;
-    std::size_t to;
-    PXR_NS::SdfLayerOffset toFrom;
-};
-
-/**
- * @brief Widens each referenced stack's range to hold every time its references map the
- * referencing stacks' ranges to, until no range grows: references between written stacks follow
- * the scene's node graph, which has no cycles.
- **/
-void
-propagateRanges(const std::vector<StackArc>& arcs,
-                std::vector<WrittenStack>* stacks)
-{
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (const StackArc& arc : arcs) {
-            const WrittenStack& from = (*stacks)[arc.from];
-            if (!from.hasRange || !arc.toFrom.IsValid() || (arc.toFrom.GetScale() == 0.)) {
-                continue;
-            }
-            const PXR_NS::SdfLayerOffset fromTo = arc.toFrom.GetInverse();
-            const double a = fromTo * from.startTime;
-            const double b = fromTo * from.endTime;
-            const double start = std::min(a, b);
-            const double end = std::max(a, b);
-            WrittenStack& to = (*stacks)[arc.to];
-            if (!to.hasRange) {
-                to.hasRange = true;
-                to.startTime = start;
-                to.endTime = end;
-                grew = true;
-            } else if ((start < to.startTime) || (end > to.endTime)) {
-                to.startTime = std::min(start, to.startTime);
-                to.endTime = std::max(end, to.endTime);
-                grew = true;
-            }
-        }
-    }
 }
 
 /**
@@ -1074,27 +574,8 @@ authorResolvedProjector(const PXR_NS::UsdShadeShader& shader,
     return true;
 }
 
-// A spec the export writes: its written stack, and its path in that stack's own namespace.
-typedef std::pair<std::size_t, PXR_NS::SdfPath> WrittenSpec;
-typedef std::set<WrittenSpec> WrittenSpecs;
-
 // Whether the export writes something of the composed prim at a path.
 typedef std::function<bool(const PXR_NS::SdfPath&)> WrittenPrimFunc;
-
-// Appends layer and, recursively, the layers its sublayers bring in to *layers, each once.
-void
-appendSublayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
-                      std::set<std::string>* seen,
-                      std::vector<PXR_NS::SdfLayerRefPtr>* layers)
-{
-    if (!layer || !seen->insert(layer->GetIdentifier()).second) {
-        return;
-    }
-    layers->push_back(layer);
-    for (const std::string& path : layer->GetSubLayerPaths()) {
-        appendSublayerClosure(PXR_NS::SdfLayer::FindOrOpenRelativeToLayer(layer, path), seen, layers);
-    }
-}
 
 // Whether layers hold a spec of the prim at path, or an arc on an ancestor of it, which brings
 // it in.
@@ -1115,56 +596,6 @@ writtenLayersReach(const std::vector<PXR_NS::SdfLayerRefPtr>& layers,
 
     return false;
 }
-
-/**
- * @brief Where the specs of the composed scene land among the written stacks. A file is written as it
- * is, so its specs land nowhere. A referenced layer's prims sit at other paths once composed, and one
- * referenced twice holds a single spec for both, so a layered export has to be told apart by spec, not
- * by composed path. A flattened export is one stack in the composed namespace.
- **/
-struct WrittenSpecLocator {
-    bool flattened = false;
-    std::map<std::string, std::vector<std::size_t>> stacksOfLayer;
-
-    template <typename SPEC_HANDLES>
-    void
-    add(const PXR_NS::SdfPath& composedPath,
-        const SPEC_HANDLES& specs,
-        WrittenSpecs* into) const
-    {
-        if (flattened) {
-            into->insert(WrittenSpec(0, composedPath));
-
-            return;
-        }
-        for (const auto& spec : specs) {
-            const std::map<std::string, std::vector<std::size_t>>::const_iterator found = stacksOfLayer.find(spec->GetLayer()->GetIdentifier());
-            if (found != stacksOfLayer.end()) {
-                for (const std::size_t stack : found->second) {
-                    into->insert(WrittenSpec(stack, spec->GetPath()));
-                }
-            }
-        }
-    }
-
-    void
-    addAttribute(const PXR_NS::UsdAttribute& attribute,
-                 WrittenSpecs* into) const
-    {
-        if (attribute) {
-            add(attribute.GetPath(), attribute.GetPropertyStack(), into);
-        }
-    }
-
-    void
-    addPrim(const PXR_NS::UsdPrim& prim,
-            WrittenSpecs* into) const
-    {
-        if (prim) {
-            add(prim.GetPath(), prim.GetPrimStack(), into);
-        }
-    }
-};
 
 // What only a live projection reads, recorded per material and gprim: the Storm surface's
 // placement and the Cycles and MoonRay networks.
@@ -1582,272 +1013,6 @@ stripProjectionSpecs(const PXR_NS::SdfLayerRefPtr& layer,
     }
 }
 
-// Why a layout of the layer regions into files fails, and the regions' nodes it names.
-struct RegionLayoutFailure {
-    enum KindEnum {
-        eKindNone = 0,
-        // Two regions name one Save Path and collisions are errors.
-        eKindCollision,
-        // A region's layers reach both inside and outside another region's.
-        eKindCrossing,
-        // One file would sit inside itself, or at two places of the layer stack.
-        eKindNested
-    };
-    KindEnum kind = eKindNone;
-    QString path;
-    QString first;
-    QString second;
-};
-
-// The file of a layer region a layered write writes: what it holds, strongest first, and the
-// metadata it gets.
-struct RegionFile {
-    QString path;
-    std::vector<StackItem> items;
-    SceneLayerRegionSettings settings;
-};
-
-QString
-regionNodeName(const SceneLayerRegion* region)
-{
-    return QString::fromStdString(region->settings.node.empty() ? region->node : region->settings.node);
-}
-
-bool
-isSameRegion(const SceneLayerRegion* a,
-             const SceneLayerRegion* b)
-{
-    return (a == b) || (a && b && (a->id == b->id));
-}
-
-/**
- * @brief Lays the scene's stack, items strongest first, out into files: the output, first, then
- * one per Save Path the regions name (savePaths, by region id), each holding its regions' items
- * and, in place of the regions nested in it, an item naming their file. fileEntries tells, by
- * entry, those that read a file.
- *
- * Layers keep their strength order. A region gathering the layers before it takes the file read
- * right below them, which a file it sublayers stays weaker than. Layers of no region or of a
- * region nested in it that lie between a region's layers, as a merge can leave them, go into its
- * file with them; a region reaching both inside and outside another region's layers cannot be
- * written that way. With merge, regions naming one Save Path are one file, where the strongest of
- * them sits, and the layers between them go into it too.
- *
- * A file's metadata is that of the regions with no Save Path whose layers it holds, then that of
- * the regions naming it, each the weaker first, so that the file's own regions win.
- **/
-bool
-layOutRegionFiles(std::vector<StackItem> items,
-                  const std::vector<bool>& fileEntries,
-                  const std::map<U64, QString>& savePaths,
-                  bool merge,
-                  std::vector<RegionFile>* files,
-                  RegionLayoutFailure* failure)
-{
-    const auto isNamed = [&savePaths](const SceneLayerRegion* region) {
-        return savePaths.count(region->id) != 0;
-    };
-
-    std::map<const SceneLayerRegion*, std::size_t> weakestEntry;
-    for (const StackItem& item : items) {
-        if (item.region && item.region->gathers) {
-            std::size_t& weakest = weakestEntry[item.region];
-            weakest = std::max(weakest, item.entry);
-        }
-    }
-    for (const std::pair<const SceneLayerRegion* const, std::size_t>& gathering : weakestEntry) {
-        const std::size_t below = gathering.second + 1;
-        if ((below >= fileEntries.size()) || !fileEntries[below]) {
-            continue;
-        }
-        for (StackItem& item : items) {
-            if ((item.entry == below) && isSameRegion(item.region, gathering.first->parent.get())) {
-                item.region = gathering.first;
-            }
-        }
-    }
-
-    // The named regions around each item, outermost first, as the indices of their files' groups.
-    std::map<QString, std::size_t> groupOfPath;
-    std::vector<QString> groupPaths;
-    std::vector<std::vector<const SceneLayerRegion*>> members;
-    std::vector<std::vector<std::size_t>> chains(items.size());
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        for (const SceneLayerRegion* region = items[i].region; region; region = region->parent.get()) {
-            if (!isNamed(region)) {
-                continue;
-            }
-            const QString& path = savePaths.find(region->id)->second;
-            std::map<QString, std::size_t>::const_iterator found = groupOfPath.find(path);
-            std::size_t group = groupPaths.size();
-            if (found == groupOfPath.end()) {
-                groupOfPath[path] = group;
-                groupPaths.push_back(path);
-                members.push_back(std::vector<const SceneLayerRegion*>());
-            } else {
-                group = found->second;
-            }
-            std::vector<const SceneLayerRegion*>& regions = members[group];
-            if (std::none_of(regions.begin(), regions.end(), [region](const SceneLayerRegion* other) {
-                    return isSameRegion(other, region);
-                })) {
-                if (!regions.empty() && !merge) {
-                    failure->kind = RegionLayoutFailure::eKindCollision;
-                    failure->path = path;
-                    failure->first = regionNodeName(regions.front());
-                    failure->second = regionNodeName(region);
-
-                    return false;
-                }
-                regions.push_back(region);
-            }
-            // With merge, a region inside one naming the same file is that file, not a file in it.
-            if (merge && !chains[i].empty() && (chains[i].back() == group)) {
-                continue;
-            }
-            if (std::find(chains[i].begin(), chains[i].end(), group) != chains[i].end()) {
-                failure->kind = RegionLayoutFailure::eKindNested;
-                failure->path = path;
-                failure->first = regionNodeName(region);
-
-                return false;
-            }
-            chains[i].push_back(group);
-        }
-        std::reverse(chains[i].begin(), chains[i].end());
-    }
-
-    files->assign(1, RegionFile());
-    std::vector<int> fileOfGroup(groupPaths.size(), -1);
-    std::vector<std::size_t> landing(items.size(), 0);
-    const auto nested = [&](std::size_t group) {
-        failure->kind = RegionLayoutFailure::eKindNested;
-        failure->path = groupPaths[group];
-        failure->first = regionNodeName(members[group].front());
-
-        return false;
-    };
-    std::function<bool(const std::vector<std::size_t>&, std::size_t, std::size_t)> place = [&](const std::vector<std::size_t>& elements, std::size_t depth, std::size_t file) -> bool {
-        const auto head = [&](std::size_t i) {
-            return (chains[i].size() > depth) ? (std::ptrdiff_t)chains[i][depth] : (std::ptrdiff_t)-1;
-        };
-        std::map<std::size_t, std::pair<std::size_t, std::size_t>> spans;
-        for (std::size_t p = 0; p < elements.size(); ++p) {
-            const std::ptrdiff_t group = head(elements[p]);
-            if (group < 0) {
-                continue;
-            }
-            if (spans.count((std::size_t)group) == 0) {
-                spans[(std::size_t)group] = std::make_pair(p, p);
-            } else {
-                spans[(std::size_t)group].second = p;
-            }
-        }
-        std::vector<std::size_t> order;
-        for (const std::pair<const std::size_t, std::pair<std::size_t, std::size_t>>& span : spans) {
-            order.push_back(span.first);
-        }
-        std::stable_sort(order.begin(), order.end(), [&spans](std::size_t a, std::size_t b) {
-            return (spans[a].second - spans[a].first) > (spans[b].second - spans[b].first);
-        });
-        // The widest span first, so that a region lying inside another's span is found inside it.
-        std::set<std::size_t> processed;
-        std::set<std::size_t> absorbed;
-        for (std::size_t group : order) {
-            if (absorbed.count(group) != 0) {
-                continue;
-            }
-            const std::pair<std::size_t, std::size_t> span = spans[group];
-            for (std::size_t p = span.first; p <= span.second; ++p) {
-                const std::size_t i = elements[p];
-                const std::ptrdiff_t other = head(i);
-                if (other == (std::ptrdiff_t)group) {
-                    continue;
-                }
-                if (other >= 0) {
-                    const std::pair<std::size_t, std::size_t> otherSpan = spans[(std::size_t)other];
-                    if ((processed.count((std::size_t)other) != 0) || (otherSpan.first < span.first) || (otherSpan.second > span.second)) {
-                        failure->kind = RegionLayoutFailure::eKindCrossing;
-                        failure->path = groupPaths[group];
-                        failure->first = regionNodeName(members[group].front());
-                        failure->second = regionNodeName(members[(std::size_t)other].front());
-
-                        return false;
-                    }
-                    absorbed.insert((std::size_t)other);
-                }
-                chains[i].insert(chains[i].begin() + depth, group);
-                if (std::find(chains[i].begin() + depth + 1, chains[i].end(), group) != chains[i].end()) {
-                    return nested(group);
-                }
-            }
-            processed.insert(group);
-        }
-
-        for (std::size_t p = 0; p < elements.size();) {
-            const std::ptrdiff_t group = head(elements[p]);
-            if (group < 0) {
-                (*files)[file].items.push_back(items[elements[p]]);
-                landing[elements[p]] = file;
-                ++p;
-                continue;
-            }
-            std::vector<std::size_t> inner;
-            for (; (p < elements.size()) && (head(elements[p]) == group); ++p) {
-                inner.push_back(elements[p]);
-            }
-            if (fileOfGroup[(std::size_t)group] >= 0) {
-                return nested((std::size_t)group);
-            }
-            const std::size_t innerFile = files->size();
-            fileOfGroup[(std::size_t)group] = (int)innerFile;
-            files->push_back(RegionFile());
-            (*files)[innerFile].path = groupPaths[(std::size_t)group];
-            StackItem sublayer;
-            sublayer.file = (int)innerFile;
-            (*files)[file].items.push_back(sublayer);
-            if (!place(inner, depth + 1, innerFile)) {
-                return false;
-            }
-        }
-
-        return true;
-    };
-    std::vector<std::size_t> all(items.size());
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        all[i] = i;
-    }
-    if (!place(all, 0, 0)) {
-        return false;
-    }
-
-    std::vector<std::vector<const SceneLayerRegion*>> unnamedOf(files->size());
-    std::set<U64> seenUnnamed;
-    for (std::size_t i = items.size(); i-- > 0;) {
-        for (const SceneLayerRegion* region = items[i].region; region && !isNamed(region); region = region->parent.get()) {
-            if (seenUnnamed.insert(region->id).second) {
-                unnamedOf[landing[i]].push_back(region);
-            }
-        }
-    }
-    for (std::size_t file = 0; file < files->size(); ++file) {
-        SceneLayerRegionSettings settings;
-        for (const SceneLayerRegion* region : unnamedOf[file]) {
-            settings.mergeFrom(region->settings);
-        }
-        for (std::size_t group = 0; group < fileOfGroup.size(); ++group) {
-            if (fileOfGroup[group] == (int)file) {
-                for (std::vector<const SceneLayerRegion*>::const_reverse_iterator it = members[group].rbegin(); it != members[group].rend(); ++it) {
-                    settings.mergeFrom((*it)->settings);
-                }
-            }
-        }
-        (*files)[file].settings = settings;
-    }
-
-    return true;
-} // layOutRegionFiles
-
 /**
  * @brief Authors on layer the metadata a layer region sets, over what it had. A colour
  * configuration naming a file is written as the file's other asset paths are, from dir.
@@ -2069,16 +1234,109 @@ copyUnderClass(const PXR_NS::SdfLayerRefPtr& source,
 
     return true;
 }
+
+/**
+ * @brief Gives an evaluateScene() run outside a render the abort info its nodes poll between
+ * steps, through the frame args and, on a pool thread, the thread itself.
+ **/
+class AbortableSceneEvaluation {
+public:
+    AbortableSceneEvaluation(const NodePtr& node,
+                             double time,
+                             ViewIdx view,
+                             const AbortableRenderInfoPtr& abortInfo)
+        : _thread(dynamic_cast<AbortableThread*>(QThread::currentThread()))
+        , _args(time,
+                view,
+                true /*isRenderUserInteraction*/,
+                false /*isSequential*/,
+                abortInfo,
+                node,
+                0 /*textureIndex*/,
+                node->getApp() ? node->getApp()->getTimeLine().get() : 0,
+                NodePtr(),
+                false /*isAnalysis*/,
+                false /*draftMode*/,
+                RenderStatsPtr())
+    {
+        if (_thread) {
+            _thread->setAbortInfo(true /*isRenderUserInteraction*/, abortInfo, node->getEffectInstance());
+        }
+    }
+
+    ~AbortableSceneEvaluation()
+    {
+        if (_thread) {
+            _thread->clearAbortInfo();
+        }
+    }
+
+private:
+    AbortableThread* _thread;
+    ParallelRenderArgsSetter _args;
+};
 } // anonymous namespace
 
 USDWrite::USDWrite(NodePtr node)
     : NativeEffectBase(node)
     , _writeCount(0)
+    , _checkGeneration(0)
+    , _checkRequestPending(false)
+    , _panelPollTimer(0)
+    , _quitCount(0)
+    , _checkRunning(false)
+    , _checkRerun(false)
 {
+    if (node) {
+        QObject::connect(node.get(), &Node::activated, this, [this]() {
+            scheduleExportCheck();
+        });
+    }
 }
 
 USDWrite::~USDWrite()
 {
+    quitBackgroundWork(true);
+}
+
+void
+USDWrite::onSettingsPanelOpened()
+{
+    scheduleExportCheck();
+    if (!_panelPollTimer) {
+        _panelPollTimer = new QTimer(this);
+        _panelPollTimer->setInterval(kPanelPollMs);
+        QObject::connect(_panelPollTimer, &QTimer::timeout, this, [this]() {
+            NodePtr node = getNode();
+            if (!node || !node->isActivated() || !node->isSettingsPanelVisible()) {
+                _panelPollTimer->stop();
+
+                return;
+            }
+            // A changed hash calls onNodeHashChanged(), which schedules the check.
+            (void)node->getHashValue();
+        });
+    }
+    _panelPollTimer->start();
+}
+
+AbortableRenderInfoPtr
+USDWrite::startAbortableEvaluation(U64 quits)
+{
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::lock_guard<std::mutex> l(_evaluationsMutex);
+    // quitBackgroundWork() counts before it takes the lock, so a quit either sees this
+    // evaluation or is counted here.
+    if (_quitCount.load() != quits) {
+        abortInfo->setAborted();
+    }
+    _evaluations.erase(std::remove_if(_evaluations.begin(), _evaluations.end(), [](const AbortableRenderInfoWPtr& evaluation) {
+                           return evaluation.expired();
+                       }),
+                       _evaluations.end());
+    _evaluations.push_back(abortInfo);
+
+    return abortInfo;
 }
 
 const NodeSpec*
@@ -2234,6 +1492,18 @@ USDWrite::initializeKnobs()
     page->addKnob(lastFrame);
     _lastFrame = lastFrame;
 
+    KnobPagePtr previewPage = createKnob<KnobPage>(tr("Preview"));
+    KnobExportPreviewPtr preview = createKnob<KnobExportPreview>(tr("Preview"));
+    preview->setName(kUSDWriteParamPreview);
+    preview->setHintToolTip(tr("The prims the export writes, by file and by the nodes that author them, refreshed while "
+                               "this page shows. Greyed prims are only in the layers the export leaves out; File(s) "
+                               "filters the tree to one written file. Why the export would fail heads the tree."));
+    preview->setJobFactory([this]() {
+        return makeExportPreviewJob();
+    });
+    previewPage->addKnob(preview);
+    _preview = preview;
+
     refreshFrameRangeKnobs();
 } // USDWrite::initializeKnobs
 
@@ -2241,6 +1511,7 @@ void
 USDWrite::onKnobsLoaded()
 {
     refreshFrameRangeKnobs();
+    scheduleExportCheck();
 }
 
 void
@@ -2264,8 +1535,15 @@ USDWrite::knobChanged(KnobI* k,
         return false;
     }
     KnobChoicePtr frameRange = _frameRange.lock();
+    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), frameRange, _firstFrame.lock(), _lastFrame.lock() };
+    const bool readByPlan = std::any_of(std::begin(planned), std::end(planned), [k](const KnobIPtr& knob) {
+        return knob && (knob.get() == k);
+    });
+    if (readByPlan) {
+        scheduleExportCheck();
+    }
     if (!frameRange || (k != frameRange.get())) {
-        return false;
+        return readByPlan;
     }
     KnobIntPtr firstFrame = _firstFrame.lock();
     KnobIntPtr lastFrame = _lastFrame.lock();
@@ -2316,6 +1594,295 @@ USDWrite::renderScene(const SceneRenderActionArgs& args,
     return eStatusOK;
 }
 
+void
+USDWrite::onInputChanged(int inputNo)
+{
+    NativeEffectBase::onInputChanged(inputNo);
+    scheduleExportCheck();
+}
+
+void
+USDWrite::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    scheduleExportCheck();
+}
+
+void
+USDWrite::quitBackgroundWork(bool blocking)
+{
+    ++_checkGeneration;
+    ++_quitCount;
+    {
+        std::lock_guard<std::mutex> l(_evaluationsMutex);
+        for (const AbortableRenderInfoWPtr& evaluation : _evaluations) {
+            const AbortableRenderInfoPtr abortInfo = evaluation.lock();
+            if (abortInfo) {
+                abortInfo->setAborted();
+            }
+        }
+        _evaluations.clear();
+    }
+    KnobExportPreviewPtr preview = _preview.lock();
+    if (preview) {
+        preview->quitPreviews(blocking);
+    }
+    if (blocking) {
+        _checkFuture.waitForFinished();
+    }
+}
+
+QString
+USDWrite::getExportSettings(int firstFrame,
+                            int lastFrame,
+                            ViewIdx view,
+                            ExportSettings* settings) const
+{
+    KnobOutputFilePtr filename = _filename.lock();
+    const QString pattern = filename ? filename->generateFileNameAtTime(firstFrame, view) : QString();
+    if (pattern.isEmpty()) {
+        return tr("No file to write: set File.");
+    }
+    const QFileInfo outputInfo(QDir::current().absoluteFilePath(pattern));
+    const QString outputPath = QDir::cleanPath(outputInfo.absoluteFilePath());
+    const QString extension = outputInfo.suffix().toLower();
+    if ((extension != QString::fromUtf8("usd")) && (extension != QString::fromUtf8("usda")) && (extension != QString::fromUtf8("usdc"))) {
+        return tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(outputPath);
+    }
+
+    KnobChoicePtr exportModeKnob = _exportMode.lock();
+    KnobChoicePtr pathModeKnob = _pathMode.lock();
+    KnobChoicePtr saveCollisionsKnob = _saveCollisions.lock();
+    KnobBoolPtr stripLayersAboveBreaksKnob = _stripLayersAboveBreaks.lock();
+    const int exportModeValue = exportModeKnob ? exportModeKnob->getValue() : (int)eExportModeLayered;
+    settings->exportMode = eExportModeLayered;
+    if (exportModeValue == (int)eExportModeFlattened) {
+        settings->exportMode = eExportModeFlattened;
+    } else if (exportModeValue == (int)eExportModeFlattenLayers) {
+        settings->exportMode = eExportModeFlattenLayers;
+    }
+    AppInstancePtr app = getApp();
+    settings->outputPath = outputInfo.filePath();
+    settings->pathMode = (pathModeKnob && (pathModeKnob->getValue() == (int)ePathModeAbsolute)) ? ePathModeAbsolute : ePathModeRelative;
+    settings->stripLayerBreaks = stripLayersAboveBreaksKnob && stripLayersAboveBreaksKnob->getValue();
+    settings->saveCollisions = (saveCollisionsKnob && (saveCollisionsKnob->getValue() == (int)eSaveCollisionsMerge)) ? eSaveCollisionsMerge : eSaveCollisionsError;
+    settings->firstFrame = firstFrame;
+    settings->lastFrame = lastFrame;
+    settings->view = view;
+    settings->fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    if (app && app->getProject()) {
+        settings->views = app->getProject()->getProjectViewNames();
+        app->getProject()->getEnvironmentVariables(settings->env);
+    }
+
+    return QString();
+} // USDWrite::getExportSettings
+
+bool
+USDWrite::getPlannedExportSettings(ExportSettings* settings,
+                                   QString* error)
+{
+    KnobOutputFilePtr filename = _filename.lock();
+    if (!filename || filename->getValue().empty()) {
+        return false;
+    }
+    double first = 1.;
+    double last = 1.;
+    getFrameRange(&first, &last);
+    const int firstFrame = (int)std::floor(first);
+    const int lastFrame = std::max(firstFrame, (int)std::floor(last));
+    *error = getExportSettings(firstFrame, lastFrame, ViewIdx(0), settings);
+
+    return true;
+}
+
+KnobExportPreview::Job
+USDWrite::makeExportPreviewJob()
+{
+    std::shared_ptr<ExportPreviewResult> early = std::make_shared<ExportPreviewResult>();
+    NodePtr node = getNode();
+    ExportSettings settings;
+    QString settingsError;
+    if (!node || !node->isActivated()) {
+        early->message = tr("The node is not in the graph.");
+    } else if (!getPlannedExportSettings(&settings, &settingsError)) {
+        early->message = tr("Set File to preview the export.");
+    } else if (!settingsError.isEmpty()) {
+        early->message = settingsError;
+    }
+    if (!early->message.isEmpty()) {
+        return [early](const std::atomic<bool>&) {
+            return ExportPreviewResultPtr(early);
+        };
+    }
+
+    const U64 quits = _quitCount.load();
+    // quitBackgroundWork() waits for the job, so the node outlives it.
+    return [this, settings, quits](const std::atomic<bool>& cancel) {
+        std::shared_ptr<ExportPreviewResult> result = std::make_shared<ExportPreviewResult>();
+        // A quit waiting on a job that had not started runs it on the waiting thread, whose
+        // thread-local state is not the job's to clean.
+        if (cancel.load()) {
+            result->preview.cancelled = true;
+
+            return ExportPreviewResultPtr(result);
+        }
+        {
+            const AbortableSceneEvaluation abortable(getNode(), settings.firstFrame, settings.view, startAbortableEvaluation(quits));
+            ScenePayload scene;
+            std::string sceneError;
+            const RenderRoIRetCode evaluated = evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError);
+            if (cancel.load() || (evaluated == eRenderRoIRetCodeAborted)) {
+                result->preview.cancelled = true;
+            } else if (evaluated != eRenderRoIRetCodeOk) {
+                result->message = sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError);
+            } else {
+                const ExportPlan plan = planExport(scene, settings);
+                for (const ExportPlanFile& file : plan.files) {
+                    result->files.push_back(file.path);
+                }
+                result->errors = plan.errors;
+                result->preview = describeExport(scene, plan, &cancel);
+            }
+        }
+        appPTR->getAppTLS()->cleanupTLSForThread();
+
+        return ExportPreviewResultPtr(result);
+    };
+} // USDWrite::makeExportPreviewJob
+
+void
+USDWrite::scheduleExportCheck()
+{
+    if (_checkRequestPending.exchange(true)) {
+        return;
+    }
+    // The hooks that call this fire from any thread, some mid-recompute of a hash.
+    QMetaObject::invokeMethod(this, [this]() {
+        _checkRequestPending = false;
+        const U64 generation = ++_checkGeneration;
+        // A drag or a burst of upstream edits asks many times: only the last request plans.
+        QTimer::singleShot(kExportCheckDelayMs, this, [this, generation]() {
+            if (generation == _checkGeneration.load()) {
+                launchExportCheck();
+                KnobExportPreviewPtr preview = _preview.lock();
+                if (preview) {
+                    preview->notifyStale();
+                }
+            }
+        }); }, Qt::QueuedConnection);
+}
+
+void
+USDWrite::launchExportCheck()
+{
+    if (_checkRunning) {
+        _checkRerun = true;
+
+        return;
+    }
+    NodePtr node = getNode();
+    if (!node || !node->isActivated()) {
+        return;
+    }
+    ExportSettings settings;
+    QString settingsError;
+    // A File not set yet is no error until a render asks for one.
+    if (!getPlannedExportSettings(&settings, &settingsError)) {
+        applyExportCheck(_checkGeneration.load(), QStringList());
+
+        return;
+    }
+    if (!settingsError.isEmpty()) {
+        applyExportCheck(_checkGeneration.load(), QStringList(settingsError));
+
+        return;
+    }
+    const U64 generation = _checkGeneration.load();
+    const U64 quits = _quitCount.load();
+    _checkRunning = true;
+    _checkFuture = QtConcurrent::run([this, generation, quits, settings]() {
+        runExportCheck(generation, quits, settings);
+    });
+}
+
+bool
+USDWrite::isExportCheckSuperseded(U64 generation) const
+{
+    return generation != _checkGeneration.load();
+}
+
+void
+USDWrite::runExportCheck(U64 generation,
+                         U64 quits,
+                         const ExportSettings& settings)
+{
+    QStringList errors;
+    bool aborted = false;
+    // A quit waiting on a check that had not started runs it on the waiting thread, whose
+    // thread-local state is not the check's to clean.
+    if (!isExportCheckSuperseded(generation)) {
+        {
+            const AbortableSceneEvaluation abortable(getNode(), settings.firstFrame, settings.view, startAbortableEvaluation(quits));
+            ScenePayload scene;
+            std::string sceneError;
+            const RenderRoIRetCode evaluated = evaluateScene(EvaluateSceneArgs(settings.firstFrame, settings.view), &scene, &sceneError);
+            aborted = (evaluated == eRenderRoIRetCodeAborted);
+            // An input that fails to evaluate shows its own error; the plan has nothing to add.
+            if ((evaluated == eRenderRoIRetCodeOk) && !isExportCheckSuperseded(generation)) {
+                const ExportPlan plan = planExport(scene, settings);
+                for (const ExportPlanError& error : plan.errors) {
+                    errors.push_back(error.message);
+                }
+            }
+        }
+        appPTR->getAppTLS()->cleanupTLSForThread();
+    }
+    QMetaObject::invokeMethod(this, [this, generation, errors, aborted]() {
+        _checkRunning = false;
+        if (_checkRerun) {
+            _checkRerun = false;
+            launchExportCheck();
+
+            return;
+        }
+        // An aborted check knows nothing new, so the errors shown stay.
+        if (!aborted) {
+            applyExportCheck(generation, errors);
+        } }, Qt::QueuedConnection);
+}
+
+void
+USDWrite::applyExportCheck(U64 generation,
+                           const QStringList& errors)
+{
+    NodePtr node = getNode();
+    if (isExportCheckSuperseded(generation) || !node || !node->isActivated()) {
+        return;
+    }
+    QString shown;
+    int type = 0;
+    if (node->hasPersistentMessage()) {
+        node->getPersistentMessage(&shown, &type, false);
+    }
+    const QString message = errors.join(QString::fromUtf8("\n"));
+    if (!errors.isEmpty()) {
+        _checkErrors = errors;
+        if ((type != (int)eMessageTypeError) || (shown != message)) {
+            setPersistentMessage(eMessageTypeError, message.toStdString());
+        }
+
+        return;
+    }
+    // A render that failed on the same errors posted only the first, and any other message, a
+    // write's warning or another failure, is not the check's to clear.
+    const bool ours = (type == (int)eMessageTypeError) && !_checkErrors.isEmpty() && ((shown == _checkErrors.join(QString::fromUtf8("\n"))) || _checkErrors.contains(shown));
+    _checkErrors.clear();
+    if (ours) {
+        clearPersistentMessage(false);
+    }
+} // USDWrite::applyExportCheck
+
 StatusEnum
 USDWrite::writeFrameRange(int firstFrame,
                           int lastFrame,
@@ -2335,17 +1902,13 @@ USDWrite::writeFrameRange(int firstFrame,
         return fail(tr("The frame range is empty: the first frame, %1, is after the last, %2.").arg(firstFrame).arg(lastFrame));
     }
 
-    KnobOutputFilePtr filename = _filename.lock();
-    const QString pattern = filename ? filename->generateFileNameAtTime(firstFrame, view) : QString();
-    if (pattern.isEmpty()) {
-        return fail(tr("No file to write: set File."));
+    ExportSettings settings;
+    const QString settingsError = getExportSettings(firstFrame, lastFrame, view, &settings);
+    if (!settingsError.isEmpty()) {
+        return fail(settingsError);
     }
-    const QFileInfo outputInfo(QDir::current().absoluteFilePath(pattern));
+    const QFileInfo outputInfo(settings.outputPath);
     const QString outputPath = QDir::cleanPath(outputInfo.absoluteFilePath());
-    const QString extension = outputInfo.suffix().toLower();
-    if ((extension != QString::fromUtf8("usd")) && (extension != QString::fromUtf8("usda")) && (extension != QString::fromUtf8("usdc"))) {
-        return fail(tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(outputPath));
-    }
     const QString outputDir = outputInfo.absolutePath();
     if (!QDir().mkpath(outputDir)) {
         return fail(tr("Cannot create the directory %1.").arg(outputDir));
@@ -2357,22 +1920,9 @@ USDWrite::writeFrameRange(int firstFrame,
         return fail(sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError));
     }
 
-    KnobChoicePtr exportModeKnob = _exportMode.lock();
-    KnobChoicePtr pathModeKnob = _pathMode.lock();
-    const int exportModeValue = exportModeKnob ? exportModeKnob->getValue() : (int)eExportModeLayered;
-    ExportModeEnum exportMode = eExportModeLayered;
-    if (exportModeValue == (int)eExportModeFlattened) {
-        exportMode = eExportModeFlattened;
-    } else if (exportModeValue == (int)eExportModeFlattenLayers) {
-        exportMode = eExportModeFlattenLayers;
-    }
-    KnobChoicePtr saveCollisionsKnob = _saveCollisions.lock();
-    const bool mergeCollisions = saveCollisionsKnob && (saveCollisionsKnob->getValue() == (int)eSaveCollisionsMerge);
-    const PathModeEnum pathMode = (pathModeKnob && (pathModeKnob->getValue() == (int)ePathModeAbsolute)) ? ePathModeAbsolute : ePathModeRelative;
-    KnobBoolPtr stripLayersAboveBreaksKnob = _stripLayersAboveBreaks.lock();
-    const bool stripContext = stripLayersAboveBreaksKnob && stripLayersAboveBreaksKnob->getValue() && SceneOps::hasContext(scene);
-    AppInstancePtr app = getApp();
-    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    const ExportModeEnum exportMode = settings.exportMode;
+    const PathModeEnum pathMode = settings.pathMode;
+    const double fps = settings.fps;
     const SceneMetadata& metadata = scene.getMetadata();
     const double startTime = SceneOps::frameToTimeCode(scene, firstFrame, fps);
     const double endTime = SceneOps::frameToTimeCode(scene, lastFrame, fps);
@@ -2415,337 +1965,20 @@ USDWrite::writeFrameRange(int firstFrame,
     {
         // The scene's layers are read while they are flattened: no write may edit them meanwhile.
         SceneWriteBarrier::ReadScope read;
-        // The written stacks, the scene's first. Each anonymous layer a written layer references
-        // is one stack, numbered among the sidecars in the order the written layers reference it,
-        // so the same scene gets the same names.
-        std::vector<WrittenStack> stacks(1);
-        // The files the context layers left out read, which the nodes reading them still need and
-        // which the write must not replace with the edits after them, and the layer stack of the
-        // layers written.
-        std::set<QString> contextFiles;
-        std::vector<PXR_NS::SdfLayerRefPtr> writtenLayers;
-        if (stripContext) {
-            const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(scene);
-            std::set<std::string> seenWritten;
-            for (std::vector<SceneLayerEntry>::const_reverse_iterator it = layers.rbegin(); it != layers.rend(); ++it) {
-                if (!it->context) {
-                    appendSublayerClosure(it->layer, &seenWritten, &writtenLayers);
-                    continue;
-                }
-                for (const PXR_NS::SdfLayerRefPtr& file : SceneOps::getFileLayerClosure(it->layer)) {
-                    const std::string realPath = file->GetRealPath();
-                    if (!realPath.empty()) {
-                        contextFiles.insert(QDir::cleanPath(QString::fromStdString(realPath)));
-                    }
-                }
-            }
-            keep.insert(contextFiles.begin(), contextFiles.end());
+        ExportPlan plan = planExport(scene, settings);
+        if (!plan.layout) {
+            return fail(plan.errors.front().message);
         }
-        stacks[0].path = outputPath;
-        stacks[0].tcps = metadata.timeCodesPerSecond;
-        stacks[0].hasRange = true;
-        stacks[0].startTime = startTime;
-        stacks[0].endTime = endTime;
-        std::map<std::string, std::size_t> stackOfLayer;
-        std::vector<StackArc> arcs;
-        WrittenSpecLocator locator;
-        locator.flattened = (exportMode == eExportModeFlattened);
-        int sidecarIndex = 0;
-        const auto nextSidecarPath = [&]() {
-            return QDir(outputDir).filePath(QString::fromUtf8("%1_layer%2.%3").arg(outputInfo.completeBaseName()).arg(++sidecarIndex).arg(outputInfo.suffix()));
-        };
+        const bool stripContext = plan.layout->stripContext;
+        std::vector<WrittenStack>& stacks = plan.layout->stacks;
+        const std::map<std::string, std::size_t>& stackOfLayer = plan.layout->stackOfLayer;
+        const std::vector<PXR_NS::SdfLayerRefPtr>& writtenLayers = plan.layout->writtenLayers;
+        keep = plan.layout->keep;
         const auto flattenFailure = [&]() {
             const std::string errors = takeUsdErrors(mark);
 
             return fail(tr("The scene could not be flattened%1").arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
         };
-        // The scene's own stack, strongest first, each item tagged with its entry and region, and
-        // by entry, whether it reads a file. The entries hold the regions the items point to.
-        const std::vector<SceneLayerEntry> sceneLayers = SceneOps::getLayers(scene);
-        std::vector<StackItem> sceneItems;
-        std::vector<bool> fileEntries;
-        for (std::vector<SceneLayerEntry>::const_reverse_iterator it = sceneLayers.rbegin(); it != sceneLayers.rend(); ++it) {
-            const std::size_t entry = fileEntries.size();
-            fileEntries.push_back(SceneOps::isFileEntry(*it));
-            if (stripContext && it->context) {
-                continue;
-            }
-            // As composition maps a sublayer of the root: by the ratio of their time codes per second.
-            const PXR_NS::SdfLayerOffset toRoot(0., metadata.timeCodesPerSecond / it->layer->GetTimeCodesPerSecond());
-            std::vector<StackItem> entryItems;
-            appendLayerStack(it->layer, toRoot, &entryItems);
-            for (StackItem& item : entryItems) {
-                item.region = it->region.get();
-                item.entry = entry;
-                sceneItems.push_back(item);
-            }
-        }
-        const auto regionFailure = [&](const RegionLayoutFailure& failure) {
-            switch (failure.kind) {
-            case RegionLayoutFailure::eKindCollision:
-                return fail(tr("%1 and %2 both save their layers to %3: give them different Save Paths, or set Save Collisions "
-                               "to Merge Into One File.")
-                                .arg(failure.first)
-                                .arg(failure.second)
-                                .arg(failure.path));
-            case RegionLayoutFailure::eKindCrossing:
-                return fail(tr("The layers %1 saves to %2 and those of %3 interleave in the layer stack, so neither file can hold "
-                               "its layers without changing their strength: give them the same Save Path and set Save Collisions "
-                               "to Merge Into One File, or configure the layers before they meet.")
-                                .arg(failure.first)
-                                .arg(failure.path)
-                                .arg(failure.second));
-            case RegionLayoutFailure::eKindNested:
-            case RegionLayoutFailure::eKindNone:
-                break;
-            }
-
-            return fail(tr("The layers %1 saves to %2 would be written at two places of the layer stack, one inside the other: "
-                           "give the regions different Save Paths.")
-                            .arg(failure.first)
-                            .arg(failure.path));
-        };
-        // Adds to stacks, at the end, each anonymous layer that layer of stack i references and is
-        // not yet written, with a sidecar path when sidecar is set, and to arcs, the references.
-        // Returns the identifier of a referenced layer that no longer exists, if one does not.
-        const auto addReferencedStacks = [&](const PXR_NS::SdfLayerRefPtr& layer,
-                                             std::size_t i,
-                                             bool sidecar) -> std::string {
-            for (const AnonymousArc& arc : anonymousArcs(layer)) {
-                std::map<std::string, std::size_t>::const_iterator found = stackOfLayer.find(arc.identifier);
-                std::size_t to = 0;
-                if (found != stackOfLayer.end()) {
-                    to = found->second;
-                } else {
-                    const PXR_NS::SdfLayerHandle referenced = PXR_NS::SdfLayer::Find(arc.identifier);
-                    if (!referenced) {
-                        return arc.identifier;
-                    }
-                    to = stacks.size();
-                    stackOfLayer[arc.identifier] = to;
-                    WrittenStack stack;
-                    stack.source = PXR_NS::SdfLayerRefPtr(referenced);
-                    if (sidecar) {
-                        stack.path = nextSidecarPath();
-                    }
-                    stack.tcps = referenced->GetTimeCodesPerSecond();
-                    stacks.push_back(stack);
-                }
-                // As composition maps a reference: its offset, then the scale between the two
-                // layers' time codes per second.
-                arcs.push_back(StackArc { i, to, arc.offset * PXR_NS::SdfLayerOffset(0., stacks[i].tcps / stacks[to].tcps) });
-            }
-
-            return std::string();
-        };
-        const auto missingLayer = [&](const std::string& identifier) {
-            return fail(tr("The scene refers to the layer %1, which no longer exists.").arg(QString::fromStdString(identifier)));
-        };
-        if ((exportMode == eExportModeFlattened) && stripContext) {
-            // Composed without the context, the written layers' list ops, variant selections and
-            // arcs to context prims would compose to nothing: their layer stack is flattened, which
-            // keeps them as authored, and only the stacks they reference are baked in.
-            std::vector<StackItem> items;
-            std::set<std::pair<std::string, std::pair<double, double>>> seenFiles;
-            const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(scene);
-            for (std::vector<SceneLayerEntry>::const_reverse_iterator it = layers.rbegin(); it != layers.rend(); ++it) {
-                if (it->context) {
-                    continue;
-                }
-                const PXR_NS::SdfLayerOffset toRoot(0., metadata.timeCodesPerSecond / it->layer->GetTimeCodesPerSecond());
-                std::vector<StackItem> entryItems;
-                appendLayerStack(it->layer, toRoot, &entryItems);
-                for (const StackItem& item : entryItems) {
-                    // A file read twice the same way composes where it is strongest.
-                    if (item.external && !seenFiles.insert(std::make_pair(item.layer->GetIdentifier(), std::make_pair(item.toRoot.GetOffset(), item.toRoot.GetScale()))).second) {
-                        continue;
-                    }
-                    items.push_back(item);
-                }
-            }
-            std::set<QString> usedFiles;
-            stacks[0].layout.output = items.empty() ? PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite") : flattenRun(items, metadata.timeCodesPerSecond, &usedFiles);
-            if (!stacks[0].layout.output || !bakeAnonymousArcs(stacks[0].layout.output, &usedFiles)) {
-                return flattenFailure();
-            }
-            // The flattened file holds what these files author, but the nodes reading them, a
-            // USDRead of one, still need them.
-            keep.insert(usedFiles.begin(), usedFiles.end());
-        } else if (exportMode == eExportModeFlattened) {
-            PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene);
-            stacks[0].layout.output = stage ? stage->Flatten(false) : PXR_NS::SdfLayerRefPtr();
-            if (!stacks[0].layout.output) {
-                return flattenFailure();
-            }
-            // The flattened file holds what these files author, but the nodes reading them, a
-            // USDRead of one, still need them.
-            std::set<QString> usedFiles;
-            collectUsedFiles(stage, &usedFiles);
-            keep.insert(usedFiles.begin(), usedFiles.end());
-        } else if (exportMode == eExportModeFlattenLayers) {
-            // Regions are not written, but their metadata goes to the one file, as that of a
-            // region with no Save Path does.
-            std::vector<RegionFile> files;
-            RegionLayoutFailure failure;
-            if (!layOutRegionFiles(sceneItems, fileEntries, std::map<U64, QString>(), false, &files, &failure)) {
-                return regionFailure(failure);
-            }
-            stacks[0].settings = files[0].settings;
-            for (std::size_t i = 0; i < stacks.size(); ++i) {
-                std::vector<StackItem> stackItems;
-                if (i == 0) {
-                    stackItems = sceneItems;
-                } else {
-                    appendLayerStack(stacks[i].source, PXR_NS::SdfLayerOffset(), &stackItems);
-                }
-                std::vector<StackItem> items;
-                std::set<std::pair<std::string, std::pair<double, double>>> seenFiles;
-                std::set<std::string> seenFileLayers;
-                for (const StackItem& item : stackItems) {
-                    if (!item.external) {
-                        locator.stacksOfLayer[item.source].push_back(i);
-                        items.push_back(item);
-                        continue;
-                    }
-                    // A file read twice the same way composes where it is strongest.
-                    if (!seenFiles.insert(std::make_pair(item.layer->GetIdentifier(), std::make_pair(item.toRoot.GetOffset(), item.toRoot.GetScale()))).second) {
-                        continue;
-                    }
-                    std::vector<PXR_NS::SdfLayerRefPtr> closure;
-                    appendSublayerClosure(item.layer, &seenFileLayers, &closure);
-                    for (const PXR_NS::SdfLayerRefPtr& file : closure) {
-                        locator.stacksOfLayer[file->GetIdentifier()].push_back(i);
-                    }
-                    items.push_back(item);
-                }
-                std::set<QString> usedFiles;
-                stacks[i].layout.output = items.empty() ? PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite") : flattenRun(items, stacks[i].tcps, &usedFiles);
-                if (!stacks[i].layout.output) {
-                    return flattenFailure();
-                }
-                // The file holds what these files author, but the nodes reading them, a USDRead of
-                // one, still need them.
-                keep.insert(usedFiles.begin(), usedFiles.end());
-                const std::string missing = addReferencedStacks(stacks[i].layout.output, i, false);
-                if (!missing.empty()) {
-                    return missingLayer(missing);
-                }
-            }
-            propagateRanges(arcs, &stacks);
-        } else {
-            std::map<U64, QString> savePaths;
-            // By comparison path, the spelling of the first region saving there, which aliases of
-            // it share so that they are one file.
-            std::map<QString, QString> savePathOfKey;
-            const QString outputKey = comparisonPath(outputPath);
-            const QString outputDirKey = comparisonPath(outputDir);
-            const QRegularExpression sidecarName = sidecarNamePattern(outputInfo);
-            std::set<QString> sceneFiles;
-            bool sceneFilesKnown = false;
-            std::vector<std::string> views;
-            std::map<std::string, std::string> env;
-            if (app && app->getProject()) {
-                views = app->getProject()->getProjectViewNames();
-                app->getProject()->getEnvironmentVariables(env);
-            }
-            for (const StackItem& item : sceneItems) {
-                for (const SceneLayerRegion* region = item.region; region; region = region->parent.get()) {
-                    if (region->settings.savePath.empty() || (savePaths.count(region->id) != 0)) {
-                        continue;
-                    }
-                    // As File is: the project's path variables, then the view and frame patterns,
-                    // of the first frame.
-                    std::string pattern = region->settings.savePath;
-                    Project::expandVariable(env, pattern);
-                    const QString name = QString::fromStdString(SequenceParsing::generateFileNameFromPattern(pattern, views, firstFrame, (int)view));
-                    const QString path = QDir::cleanPath(QDir(outputDir).absoluteFilePath(name));
-                    const QString node = regionNodeName(region);
-                    const QString suffix = QFileInfo(path).suffix().toLower();
-                    if ((suffix != QString::fromUtf8("usd")) && (suffix != QString::fromUtf8("usda")) && (suffix != QString::fromUtf8("usdc"))) {
-                        return fail(tr("The Save Path of %1, %2, is not a USD file name: it must end in .usd, .usda or .usdc.").arg(node).arg(path));
-                    }
-                    const QString key = comparisonPath(path);
-                    if (key == outputKey) {
-                        return fail(tr("The Save Path of %1 is %2, which this node writes the root layer to: save the region to another file.").arg(node).arg(path));
-                    }
-                    // The sweep of stale sidecars would remove the file once the region is gone.
-                    if ((comparisonPath(QFileInfo(path).absolutePath()) == outputDirKey) && sidecarName.match(QFileInfo(path).fileName()).hasMatch()) {
-                        return fail(tr("The Save Path of %1, %2, has the name this node gives its sidecar files: save the region to another file.").arg(node).arg(path));
-                    }
-                    if (!sceneFilesKnown) {
-                        const PXR_NS::UsdStageRefPtr composed = SceneOps::compose(scene);
-                        if (composed) {
-                            std::set<QString> used;
-                            collectUsedFiles(composed, &used);
-                            for (const QString& file : used) {
-                                sceneFiles.insert(comparisonPath(file));
-                            }
-                        }
-                        sceneFilesKnown = true;
-                    }
-                    if (sceneFiles.count(key) != 0) {
-                        return fail(tr("The Save Path of %1, %2, is read by the scene it would be overwritten with: save the region to another file.").arg(node).arg(path));
-                    }
-                    savePaths[region->id] = savePathOfKey.insert(std::make_pair(key, path)).first->second;
-                }
-            }
-            std::vector<RegionFile> files;
-            RegionLayoutFailure failure;
-            if (!layOutRegionFiles(sceneItems, fileEntries, savePaths, mergeCollisions, &files, &failure)) {
-                return regionFailure(failure);
-            }
-            stacks[0].items = files[0].items;
-            stacks[0].settings = files[0].settings;
-            for (std::size_t f = 1; f < files.size(); ++f) {
-                WrittenStack stack;
-                stack.path = files[f].path;
-                stack.tcps = metadata.timeCodesPerSecond;
-                stack.hasRange = true;
-                stack.startTime = startTime;
-                stack.endTime = endTime;
-                stack.region = true;
-                stack.items = files[f].items;
-                stack.settings = files[f].settings;
-                stacks.push_back(stack);
-            }
-            for (std::size_t i = 0; i < stacks.size(); ++i) {
-                std::vector<StackItem> items;
-                if ((i == 0) || stacks[i].region) {
-                    items = stacks[i].items;
-                } else {
-                    appendLayerStack(stacks[i].source, PXR_NS::SdfLayerOffset(), &items);
-                }
-                for (const StackItem& item : items) {
-                    if (!item.external && (item.file < 0)) {
-                        locator.stacksOfLayer[item.source].push_back(i);
-                    }
-                }
-                StackLayout layout;
-                if (!layOutStack(items, stacks[i].tcps, &layout)) {
-                    return flattenFailure();
-                }
-                std::vector<PXR_NS::SdfLayerRefPtr> layers(1, layout.output);
-                std::vector<QString> runPaths;
-                for (const StackItem& item : layout.sublayers) {
-                    const bool run = !item.external && (item.file < 0);
-                    runPaths.push_back(run ? nextSidecarPath() : QString());
-                    if (run) {
-                        layers.push_back(item.layer);
-                    }
-                }
-                stacks[i].layout = layout;
-                stacks[i].runPaths = runPaths;
-
-                for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
-                    const std::string missing = addReferencedStacks(layer, i, true);
-                    if (!missing.empty()) {
-                        return missingLayer(missing);
-                    }
-                }
-            }
-            propagateRanges(arcs, &stacks);
-        }
-
         // Before the asset paths are rewritten: the baked surfaces read the plates' live textures.
         {
             std::vector<double> times;
@@ -2784,7 +2017,7 @@ USDWrite::writeFrameRange(int firstFrame,
                     return writtenLayersReach(writtenLayers, path);
                 };
             }
-            bakeProjections(SceneOps::compose(scene), stacks[0].layout.output, times, locator, writes, &projectionBake);
+            bakeProjections(SceneOps::compose(scene), stacks[0].layout.output, times, plan.layout->locator, writes, &projectionBake);
             stacks[0].layout.output->SetSubLayerPaths(std::vector<std::string>());
             if (projectionBake.failed.empty()) {
                 const std::map<std::size_t, std::vector<PXR_NS::SdfPath>> properties = getStrippableSpecs(projectionBake.baked.properties, projectionBake.kept.properties, projectionBake.networks.properties);
@@ -2961,34 +2194,9 @@ USDWrite::writeFrameRange(int firstFrame,
                 output->SetSubLayerOffset(subLayerOffsets[i], (int)i);
             }
         }
-        for (const WrittenStack& stack : stacks) {
-            for (const StackItem& item : stack.layout.sublayers) {
-                if (!item.external || (item.file >= 0)) {
-                    continue;
-                }
-                const QString realPath = QDir::cleanPath(QString::fromStdString(item.layer->GetRealPath()));
-                keep.insert(realPath);
-                const QString realKey = comparisonPath(realPath);
-                for (const Written& w : written) {
-                    if (realKey == comparisonPath(w.path)) {
-                        return fail(tr("%1 is read by the scene it would be overwritten with: write to another file, or use Flattened mode.").arg(w.path));
-                    }
-                }
-            }
-        }
-        std::set<QString> writtenPaths;
-        std::set<QString> contextKeys;
-        for (const QString& file : contextFiles) {
-            contextKeys.insert(comparisonPath(file));
-        }
-        for (const Written& w : written) {
-            const QString key = comparisonPath(w.path);
-            if (!writtenPaths.insert(key).second) {
-                return fail(tr("%1 would be written twice by this node: give the layer regions saving to it different Save Paths.").arg(w.path));
-            }
-            if (contextKeys.count(key) != 0) {
-                return fail(tr("%1 is read above a USDLayerBreak, so it would be overwritten with only the edits after the break: write to another file.").arg(w.path));
-            }
+        // After the bake and the flattening, which fail first when they cannot be done either.
+        if (!plan.errors.empty()) {
+            return fail(plan.errors.front().message);
         }
     }
     // Before the files that name them, so that a failure leaves the earlier files whole, and after

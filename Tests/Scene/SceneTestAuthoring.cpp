@@ -122,7 +122,7 @@ sceneTestRenderGeometry(SceneTestGeometry* effect,
                         std::string* errorMessage)
 {
     SceneMaterialGraft graft;
-    if (!SceneNodeAuthoring::graftMaterialInput(material, primPath, effect->getScriptName_mt_safe(), memo, &graft, errorMessage)) {
+    if (!SceneNodeAuthoring::graftMaterialInput(material, primPath, effect->getScriptName_mt_safe(), effect->getNode(), memo, &graft, errorMessage)) {
         return false;
     }
     const std::string materialPath = graft.materialPath;

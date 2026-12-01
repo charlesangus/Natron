@@ -72,6 +72,9 @@ struct SceneLayerEdit {
     // What layer composes from outside the stack, such as the stack layer of another input it
     // references (createStackLayer()): the author sets it, and the layer's entry holds it.
     std::shared_ptr<const SceneLayerDependencies>* dependencies = nullptr;
+    // The node authoring the layer, which its entry records. Null for a layer no node owns.
+    NodeWPtr author;
+    std::string authorName;
 };
 
 /**
@@ -101,6 +104,8 @@ struct SceneReparentArgs {
     SceneLayerMemo::Key overridesKey;
     // Names the authored layers, for debugging.
     std::string layerTag;
+    // The node grafting, which every entry of the result records as its author.
+    NodePtr author;
 };
 
 /**
@@ -175,7 +180,8 @@ PXR_NS::SdfLayerRefPtr createNodeLayer(const std::string& tag);
  **/
 ScenePayload appendLayer(const ScenePayload& base,
                          const PXR_NS::SdfLayerRefPtr& layer,
-                         U64 layerHash);
+                         U64 layerHash,
+                         const NodePtr& author = NodePtr());
 
 /**
  * @brief The properties layer authors whose relationship targets or attribute connections lie

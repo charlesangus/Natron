@@ -209,12 +209,17 @@ createNodeLayer(const std::string& tag)
 ScenePayload
 appendLayer(const ScenePayload& base,
             const PXR_NS::SdfLayerRefPtr& layer,
-            U64 layerHash)
+            U64 layerHash,
+            const NodePtr& author)
 {
     SceneLayerEntry entry;
 
     entry.layer = layer;
     entry.hash = layerHash;
+    if (author) {
+        entry.author = author;
+        entry.authorName = author->getFullyQualifiedName();
+    }
     entry.links = shareLinks(findLayerLinks(layer));
 
     return appendEntry(base, entry);
@@ -2218,14 +2223,21 @@ reparentRoots(const SceneReparentArgs& args,
         overrides = produced.getImpl()->top;
     }
 
+    const std::string authorName = args.author ? args.author->getFullyQualifiedName() : std::string();
+    const auto attributed = [&args, &authorName](SceneLayerEntry entry) {
+        entry.author = args.author;
+        entry.authorName = authorName;
+
+        return entry;
+    };
     // A payload of its own: the inputs are reached only through the graft layers' references.
-    ScenePayload result = appendEntry(ScenePayload(), structure);
+    ScenePayload result = appendEntry(ScenePayload(), attributed(structure));
     if (overrides.layer) {
-        result = appendEntry(result, overrides);
+        result = appendEntry(result, attributed(overrides));
     }
     for (const GraftSlot& slot : slots) {
         if (slot.graft.layer) {
-            result = appendEntry(result, slot.graft);
+            result = appendEntry(result, attributed(slot.graft));
         }
     }
     if (result.isSameStack(state.output)) {
@@ -2382,6 +2394,10 @@ SceneLayerMemo::produce(const Key& key,
     edit.upAxis = key.upAxis;
     edit.metersPerUnit = key.metersPerUnit;
     edit.materialsScope = key.materialsScope;
+    if (const NodePtr owner = _imp->owner.lock()) {
+        edit.author = owner;
+        edit.authorName = owner->getFullyQualifiedName();
+    }
     SceneLinkIndex sublayerLinks;
     edit.sublayerLinks = &sublayerLinks;
     LiveTextureSourceList liveTextures;
@@ -2421,6 +2437,8 @@ SceneLayerMemo::produce(const Key& key,
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;
+    entry.author = edit.author;
+    entry.authorName = edit.authorName;
     if (keyStillValid && !keyStillValid(key)) {
         // The layer is not what key describes, so it must not hash like one authored under it:
         // stack hashes key what downstream caches hold.

@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/ScenePayload.h"
@@ -142,6 +143,10 @@ struct SceneLayerEntry {
     // The strongest layer of a merge's result, below which the preceding layers are gathered from
     // every input, up to each one's own boundary.
     bool mergeTop = false;
+    // The node that authored the layer, and the name it had then, for display once the node is
+    // gone. Not part of any hash.
+    NodeWPtr author;
+    std::string authorName;
 };
 
 /**

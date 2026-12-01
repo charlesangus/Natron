@@ -462,3 +462,40 @@ TEST_F(USDMergePruneTest, ALayerSharedWithAnUnbrokenInputComesOutUnflagged)
     const ScenePayload alsoBroken = stackPrim(SceneOps::markContext(source), "/World/Props", 0x2ULL);
     EXPECT_EQ(std::vector<bool>({ true, false, false }), contextOf(USDMerge::mergeStacks({ broken, alsoBroken })));
 }
+
+TEST_F(USDMergePruneTest, EveryStackEntryNamesTheNodeThatAuthoredIt)
+{
+    NodePtr source = prim("/Thing", PXR_NS::GfVec3d(1., 0., 0.));
+    ASSERT_TRUE(bool(source));
+    NodePtr pruned = prune(source, "/Thing", "hide");
+    ASSERT_TRUE(bool(pruned));
+    NodePtr edit = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+    ASSERT_TRUE(bool(edit));
+    setString(edit, kUSDEditTransformParamPrimPattern, "/Thing");
+    ASSERT_TRUE(edit->connectInput(pruned, 0));
+
+    const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(evaluate(edit));
+    ASSERT_GE(layers.size(), 3u);
+    const std::vector<NodePtr> top = { source, pruned, edit };
+    for (std::size_t i = 0; i < top.size(); ++i) {
+        const SceneLayerEntry& entry = layers[layers.size() - top.size() + i];
+        EXPECT_EQ(top[i], entry.author.lock()) << i;
+        EXPECT_EQ(top[i]->getFullyQualifiedName(), entry.authorName) << i;
+    }
+
+    NodePtr other = prim("/Other", PXR_NS::GfVec3d(0., 1., 0.));
+    ASSERT_TRUE(bool(other));
+    NodePtr joined = merge({ edit, other });
+    ASSERT_TRUE(bool(joined));
+    const std::vector<SceneLayerEntry> merged = SceneOps::getLayers(evaluate(joined));
+    for (const NodePtr& node : { source, pruned, edit, other }) {
+        bool found = false;
+        for (const SceneLayerEntry& entry : merged) {
+            if (entry.author.lock() == node) {
+                found = true;
+                EXPECT_EQ(node->getFullyQualifiedName(), entry.authorName);
+            }
+        }
+        EXPECT_TRUE(found) << node->getScriptName_mt_safe();
+    }
+}

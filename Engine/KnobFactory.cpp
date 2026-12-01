@@ -33,6 +33,7 @@
 #include "Engine/Knob.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobChannelSet.h"
+#include "Engine/KnobExportPreview.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobLayerSelect.h"
@@ -103,6 +104,7 @@ KnobFactory::loadBultinKnobs()
     _loadedKnobs.insert(knobFactoryEntry<KnobChannelSelect>());
     _loadedKnobs.insert(knobFactoryEntry<KnobShuffleMap>());
     _loadedKnobs.insert(knobFactoryEntry<KnobLayerCustomData>());
+    _loadedKnobs.insert(knobFactoryEntry<KnobExportPreview>());
 }
 
 KnobHelperPtr KnobFactory::createKnob(const std::string &id,

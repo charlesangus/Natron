@@ -294,6 +294,10 @@ public:
     // between drawing themselves and being drawn by the low-detail layers.
     void refreshDetailLevel();
 
+    // Re-lays every Dot's ring once the zoom has changed since they were laid out, since a ring
+    // keeps a minimum size in viewport pixels.
+    void refreshDotRingZoom();
+
     /**
      * @brief While a batch is open, a node that moves or resizes is not raised above the other
      * nodes at once: the outermost endNodeStackingBatch() raises every node that moved meanwhile,
@@ -550,6 +554,8 @@ private:
     void forgetPickedUpArrow();
 
     void dragPickedUpArrowToCursor();
+
+    void setHoverEdge(Edge* edge);
 
     void dropPickedUpArrow();
 

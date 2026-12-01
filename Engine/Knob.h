@@ -3015,6 +3015,13 @@ protected:
 
     virtual void resetExtraToDefaultValue(int /*dimension*/) {}
 
+    // Whether setValue() must leave dimension alone rather than take v.
+    virtual bool refusesValue(const T& /*v*/,
+                              int /*dimension*/) const
+    {
+        return false;
+    }
+
     virtual void appendValueContentHash(ContentHasher& h, int dimension, bool withStaticValue) const OVERRIDE FINAL;
 
 private:
@@ -3087,6 +3094,12 @@ private:
     bool getValueFromDriver(double time, ViewIdx view, int dimension, bool clamp, T* ret) const;
 
     bool getValueFromExpression_pod(double time, ViewIdx view, int dimension, bool clamp, double* ret);
+
+    // Whether a setValue() held back while the holder renders would set a keyframe once applied.
+    bool isQueuedWriteKeying(ViewSpec view, int dimension, const KeyFrame* newKey) const;
+
+    // Whether dimension holds v and every write queued for it is a v without a keyframe.
+    bool isQueuedWriteUnchanged(const T& v, int dimension) const;
 
     //////////////////////////////////////////////////////////////////////
     /////////////////////////////////// End implementation of KnobI
@@ -3462,9 +3475,10 @@ public:
     bool isDequeueingValuesSet() const;
 
     /**
-     * @brief Returns true if a parameter can take another value at another time: it has
-     * keyframes or an expression, or it is slaved to a parameter that does. Computed from the
-     * live parameters on every call, so the answer never depends on the edit history.
+     * @brief Returns true if a parameter can take another value at another time: it has keys
+     * that differ in value or tangent, or an expression, or it is slaved to a parameter that
+     * does. A single key, or keys that all hold one value flat, hold it at every frame. Computed
+     * from the live parameters on every call, so the answer never depends on the edit history.
      **/
     bool getHasAnimation() const;
 
@@ -3902,6 +3916,26 @@ KnobIPtr createUserKnobFromSerialization(KnobHolder* holder,
                                          const KnobIPtr& existingKnob = KnobIPtr());
 
 /**
+ * @brief Sets serialization's extraData, useHostOverlayHandle and userProperties to the
+ * type-specific properties knob has, in the form a saved user knob has them.
+ * KnobI::toSerialization() writes them for a user knob only; this gives them for any knob, such
+ * as a plug-in knob copied as a user knob.
+ **/
+void userKnobExtraToSerialization(KnobI& knob, Serialization::KnobSerialization* serialization);
+
+/**
+ * @brief The name a knob gets for the given dimension when it is created: x, y, z and w, or r, g, b
+ * and a for a Color knob, and an empty name past the fourth dimension.
+ **/
+std::string defaultKnobDimensionName(bool isColor, int dimension);
+
+/**
+ * @brief The user page or group knob, with the user knobs and groups below it, in the form a node
+ * saves its user pages.
+ **/
+void userKnobLayoutToSerialization(const KnobIPtr& knob, Serialization::GroupKnobSerialization* layout);
+
+/**
  * @brief Creates a knob of the serialized type that belongs to no holder, named as saved and
  * holding the saved values, defaults, animation, secretness and enabled state (not expressions
  * nor links). Cloning from it applies the saved state to a live knob without the evaluation and
@@ -3916,6 +3950,17 @@ KnobIPtr createDetachedKnobFromSerialization(const Serialization::KnobSerializat
  * otherwise. Needed before createDetachedKnobFromSerialization() for such a knob.
  **/
 Serialization::KnobSerialization completeKnobSerializationForKnob(const KnobI& liveKnob, const Serialization::KnobSerialization& serialization);
+
+/**
+ * @brief expression with each reference to the knob oldKnobName of a holder renamed to
+ * newKnobName: owner.oldKnobName and owner.getParam("oldKnobName") in code, owner being one of
+ * ownerNames (such as the node's script name, or thisNode for an expression of the same node).
+ * String literals and comments are left as they are.
+ **/
+std::string renameKnobInExpressionCode(const std::string& expression,
+                                       const std::string& oldKnobName,
+                                       const std::string& newKnobName,
+                                       const std::set<std::string>& ownerNames);
 
 /**
  * @brief Drops knob's alias master, its one-way links and the two-way links it can leave. The

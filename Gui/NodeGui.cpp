@@ -40,7 +40,6 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
 #include <QCursor>
 #include <QDebug>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFontMetrics>
 #include <QGraphicsPathItem>
@@ -146,6 +145,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #define NATRON_ELLIPSE_WARN_DIAMETER 10
 #define NATRON_LINK_BADGE_DIAMETER 18
+#define NATRON_MESSAGE_BADGE_DIAMETER 14
+#define NATRON_MESSAGE_BORDER_WIDTH 2
+#define NATRON_MESSAGE_CAPTION_GAP 4
 
 #define NATRON_PLUGIN_ICON_SIZE 20
 #define PLUGIN_ICON_OFFSET 2
@@ -188,9 +190,23 @@ makeChainLinkIcon(double diameter)
 }
 
 static QColor
-persistentErrorColor()
+missingPluginColor()
 {
     return QColor(128, 0, 0, 255);
+}
+
+// Shared by the message badge, border and caption and the state indicator; both read on the
+// graph's dark background and on light node bodies.
+static QColor
+nodeErrorColor()
+{
+    return QColor(230, 60, 50, 255);
+}
+
+static QColor
+nodeWarningColor()
+{
+    return QColor(245, 165, 20, 255);
 }
 
 static QColor
@@ -391,7 +407,10 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _previewData(NATRON_PREVIEW_HEIGHT * NATRON_PREVIEW_WIDTH * sizeof(unsigned int))
     , _previewW(NATRON_PREVIEW_WIDTH)
     , _previewH(NATRON_PREVIEW_HEIGHT)
-    , _persistentMessage(NULL)
+    , _messageBadge(NULL)
+    , _messageBorder(NULL)
+    , _messageCaption(NULL)
+    , _messageCaptionLine()
     , _stateIndicator(NULL)
     , _stateIndicatorSelected(false)
     , _streamIssuesWarning()
@@ -726,11 +745,9 @@ void
 NodeGui::ensurePanelCreated(bool minimized, bool hideUnmodified)
 {
     if (_panelCreated) {
-        runPanelTail(true);
-
         return;
     }
-    startPanelBuild(false);
+    buildPanel(false);
 
     if (hideUnmodified && _settingsPanel) {
         _settingsPanel->restoreHideUnmodifiedState(true);
@@ -742,7 +759,7 @@ NodeGui::ensurePanelCreated(bool minimized, bool hideUnmodified)
 } // NodeGui::ensurePanelCreated
 
 void
-NodeGui::startPanelBuild(bool incremental)
+NodeGui::buildPanel(bool reselect)
 {
     _panelCreated = true;
     NodeCreationStageLog::Scope stage("panelBuild");
@@ -755,81 +772,101 @@ NodeGui::startPanelBuild(bool incremental)
     QVBoxLayout* propsLayout = gui->getPropertiesLayout();
     assert(propsLayout);
     NodeGuiPtr thisShared = shared_from_this();
-    // The multi-instance panels are set up from the knob GUIs as soon as they exist.
-    const bool buildIncrementally = incremental && shownNode && !shownNode->isMultiInstance() && shownNode->getParentMultiInstanceName().empty();
-    // Docking the panel costs about as much as creating it, so an incremental build does it in a pass of its own.
-    _settingsPanel = createPanel(propsLayout, thisShared, !buildIncrementally);
+    // Every row is built while the panel is still hidden and the panel is docked once it is complete:
+    // a row shown inside a visible panel pays for its own restyle and its ancestors' relayout.
+    _settingsPanel = createPanel(propsLayout, thisShared);
     if (_settingsPanel && shownNode && shownNode->hasOverlayColor()) {
         double r, g, b;
         shownNode->getStoredOverlayColor(&r, &g, &b);
         _settingsPanel->setOverlayColor(QColor::fromRgbF(r, g, b));
     }
-    _panelTailPending = true;
-    _panelTailStep = 0;
-    _panelDockPending = buildIncrementally && _settingsPanel;
-
-    if (_panelDockPending && !_mainInstancePanel) {
-        QTimer::singleShot(0, this, [this]() {
-            dockPendingPanel();
-        });
-        NodeGuiWPtr weakThis = thisShared;
-        _settingsPanel->initializeKnobsIncrementally([weakThis]() {
-            NodeGuiPtr self = weakThis.lock();
-            if (self) {
-                self->schedulePanelTail();
-            }
-        });
-        beginEditKnobs();
-        connectSettingsPanel();
-
-        return;
-    }
 
     initializeKnobs();
     beginEditKnobs();
     connectSettingsPanel();
-    runPanelTail(true);
-} // NodeGui::startPanelBuild
-
-void
-NodeGui::dockPendingPanel()
-{
-    if (!_panelDockPending) {
+    if (_settingsPanel && !_settingsPanel->isClosed() && _graph) {
+        NodeCreationStageLog::Scope dockStage("panelDock");
+        gui->addVisibleDockablePanel(_settingsPanel);
+    }
+    if (!_graph) {
         return;
     }
-    _panelDockPending = false;
-    if (_settingsPanel && !_settingsPanel->isClosed() && _graph) {
-        _graph->getGui()->addVisibleDockablePanel(_settingsPanel);
-    }
-}
 
-bool
-NodeGui::dropUnbuiltPanel()
-{
-    if (!_panelCreated || !_panelTailPending || _panelTailRunning || (_panelTailStep > 0) || !_settingsPanel || !_settingsPanel->isKnobBuildPending()) {
-        return false;
+    NodeCreationStageLog::Scope tailStage("panelBuildTail");
+    {
+        NodeCreationStageLog::Scope curveStage("panelTailCurveEditor");
+        gui->addNodeGuiToCurveEditor(thisShared);
     }
-    NodeSettingsPanel* panel = _settingsPanel;
-    _settingsPanel = 0;
-    _panelCreated = false;
-    if (NodePtr node = getNode()) {
-        node->noteSettingsPanelVisibility(false);
+    {
+        NodeCreationStageLog::Scope dopeStage("panelTailDopeSheet");
+        gui->addNodeGuiToDopeSheetEditor(thisShared);
     }
-    _panelDockPending = false;
-    _panelTailPending = false;
-    _panelTailStep = 0;
-    _panelTailReselect = false;
-    panel->cancelKnobBuild();
-    QObject::disconnect(panel, nullptr, this, nullptr);
-    if (_graph && _graph->getGui()) {
-        _graph->getGui()->removeVisibleDockablePanel(panel);
-    }
-    panel->setVisible(false);
-    // The undo that drops it may have been started from one of its widgets.
-    panel->deleteLater();
+    // The viewer interface reflows the viewer, which costs a heavy node's toolbar tens of milliseconds:
+    // an open panel is shown before it. The selection below must not install it either.
+    _panelViewerStepPending = (_settingsPanel != 0);
+    {
+        NodeCreationStageLog::Scope finishStage("panelTailFinish");
+        // Ensure panel for all children if multi-instance
+        MultiInstancePanelPtr panel = getMultiInstancePanel();
+        if (_mainInstancePanel && panel) {
+            panel->setRedrawOnSelectionChanged(false);
 
-    return true;
-}
+            /*
+             * If there are many children, each children may request for a redraw of the viewer which may
+             * very well freeze the UI.
+             * We just do one redraw when all children are created
+             */
+            NodesList children;
+            if (shownNode) {
+                shownNode->getChildrenMultiInstance(&children);
+            }
+            for (NodesList::iterator it = children.begin(); it != children.end(); ++it) {
+                NodeGuiIPtr gui_i = (*it)->getNodeGui();
+                assert(gui_i);
+                NodeGui* childGui = dynamic_cast<NodeGui*>(gui_i.get());
+                assert(childGui);
+                childGui->ensurePanelCreated();
+
+                panel->onChildCreated(*it);
+            }
+            panel->setRedrawOnSelectionChanged(true);
+        }
+
+        // A panel created open never goes through setClosed(false), which refreshes an opened panel.
+        AppInstancePtr shownApp = shownNode ? shownNode->getApp() : AppInstancePtr();
+        if (_settingsPanel && !_settingsPanel->isClosed() && shownApp && shownApp->getTimeLine()) {
+            shownNode->getEffectInstance()->refreshAfterTimeChange(false, shownApp->getTimeLine()->currentFrame());
+            shownNode->getEffectInstance()->onSettingsPanelOpened();
+        }
+
+        // The selection reached this node before its panel existed.
+        if (reselect && _settingsPanel && getIsSelected()) {
+            setUserSelected(true);
+        }
+    }
+    if (!_panelViewerStepPending) {
+        return;
+    }
+    if (_settingsPanel->isClosed()) {
+        runPanelViewerStep();
+
+        return;
+    }
+    NodeGuiWPtr weakThis = thisShared;
+    _settingsPanel->runAfterNextFrame([weakThis]() {
+        NodeGuiPtr self = weakThis.lock();
+        if (!self) {
+            return;
+        }
+        // Closed or minimized while it waited: reopening installs it.
+        if (!self->isSettingsPanelVisible()) {
+            self->_panelViewerStepPending = false;
+
+            return;
+        }
+        self->runPanelViewerStep();
+    });
+} // NodeGui::buildPanel
 
 void
 NodeGui::connectSettingsPanel()
@@ -848,109 +885,28 @@ NodeGui::connectSettingsPanel()
 }
 
 void
-NodeGui::schedulePanelTail()
+NodeGui::runPanelViewerStep()
 {
-    QTimer::singleShot(0, this, [this]() {
-        runPanelTail(false);
-    });
+    if (!_panelViewerStepPending) {
+        return;
+    }
+    _panelViewerStepPending = false;
+    if (!_settingsPanel || !_graph || !_graph->getGui()) {
+        return;
+    }
+    NodeCreationStageLog::Scope stage("panelTailViewerInterface");
+    _graph->getGui()->setNodeViewerInterface(shared_from_this());
 }
 
 void
-NodeGui::runPanelTail(bool all)
+NodeGui::showViewerInterfaceIfPanelShown()
 {
-    if (!_panelTailPending || _panelTailRunning) {
-        return;
+    // The viewer interface is built on first use, so a node whose panel opens for the first time has
+    // none yet to answer the signals below.
+    if (!_panelViewerStepPending && isSettingsPanelVisible() && _graph && _graph->getGui()) {
+        _graph->getGui()->setNodeViewerInterface(shared_from_this());
     }
-    dockPendingPanel();
-    if (_settingsPanel) {
-        _settingsPanel->ensureKnobGuisCreated();
-        // Asked for by a knob GUI of this panel while it is being built: the build's end runs the rest.
-        if (_settingsPanel->isKnobBuildPending()) {
-            return;
-        }
-    }
-    NodePtr node = getNode();
-    if (!_graph || (!all && (!node || !node->isActivated()))) {
-        // A node deleted before its panel was done is not put back in the editors; opening its panel does that.
-        _panelTailPending = false;
-
-        return;
-    }
-
-    _panelTailRunning = true;
-    NodeCreationStageLog::Scope stage("panelBuildTail");
-    QElapsedTimer timer;
-    timer.start();
-    const int stepCount = 4;
-    const qint64 passBudgetMs = 8;
-    Gui* gui = getDagGui()->getGui();
-    NodeGuiPtr thisShared = shared_from_this();
-    while (_panelTailStep < stepCount) {
-        if (!all && (timer.elapsed() >= passBudgetMs)) {
-            break;
-        }
-        switch (_panelTailStep++) {
-        case 0:
-            if (_settingsPanel) {
-                _graph->getGui()->setNodeViewerInterface(thisShared);
-            }
-            break;
-        case 1:
-            gui->addNodeGuiToCurveEditor(thisShared);
-            break;
-        case 2:
-            gui->addNodeGuiToDopeSheetEditor(thisShared);
-            break;
-        default: {
-            // Ensure panel for all children if multi-instance
-            MultiInstancePanelPtr panel = getMultiInstancePanel();
-            if (_mainInstancePanel && panel) {
-                panel->setRedrawOnSelectionChanged(false);
-
-                /*
-                 * If there are many children, each children may request for a redraw of the viewer which may
-                 * very well freeze the UI.
-                 * We just do one redraw when all children are created
-                 */
-                NodesList children;
-                if (node) {
-                    node->getChildrenMultiInstance(&children);
-                }
-                for (NodesList::iterator it = children.begin(); it != children.end(); ++it) {
-                    NodeGuiIPtr gui_i = (*it)->getNodeGui();
-                    assert(gui_i);
-                    NodeGui* childGui = dynamic_cast<NodeGui*>(gui_i.get());
-                    assert(childGui);
-                    childGui->ensurePanelCreated();
-
-                    panel->onChildCreated(*it);
-                }
-                panel->setRedrawOnSelectionChanged(true);
-            }
-
-            // A panel created open never goes through setClosed(false), which refreshes an opened panel.
-            AppInstancePtr shownApp = node ? node->getApp() : AppInstancePtr();
-            if (_settingsPanel && !_settingsPanel->isClosed() && shownApp && shownApp->getTimeLine()) {
-                node->getEffectInstance()->refreshAfterTimeChange(false, shownApp->getTimeLine()->currentFrame());
-                node->getEffectInstance()->onSettingsPanelOpened();
-            }
-
-            // The selection reached this node before its panel existed.
-            if (_panelTailReselect && _settingsPanel && getIsSelected()) {
-                setUserSelected(true);
-            }
-            break;
-        }
-        }
-    }
-    _panelTailRunning = false;
-    if (_panelTailStep < stepCount) {
-        schedulePanelTail();
-
-        return;
-    }
-    _panelTailPending = false;
-} // NodeGui::runPanelTail
+}
 
 void
 NodeGui::buildDeferredPanel()
@@ -962,8 +918,7 @@ NodeGui::buildDeferredPanel()
     if (!node || !node->isActivated()) {
         return;
     }
-    _panelTailReselect = true;
-    startPanelBuild(true);
+    buildPanel(true);
 }
 
 void
@@ -991,6 +946,9 @@ NodeGui::onSettingsPanelClosed(bool closed)
     if (node) {
         node->refreshPanelInputRelatedData();
     }
+    if (!closed) {
+        showViewerInterfaceIfPanelShown();
+    }
     Q_EMIT settingsPanelClosed(closed);
 }
 
@@ -1009,13 +967,13 @@ NodeGui::onSettingsPanelMaximized()
     if (NodePtr node = getNode()) {
         node->noteSettingsPanelVisibility(isSettingsPanelVisible());
     }
+    showViewerInterfaceIfPanelShown();
     Q_EMIT settingsPanelMaximized();
 }
 
 NodeSettingsPanel*
 NodeGui::createPanel(QVBoxLayout* container,
-                     const NodeGuiPtr& thisAsShared,
-                     bool dock)
+                     const NodeGuiPtr& thisAsShared)
 {
     NodeSettingsPanel* panel = 0;
     NodePtr node = getNode();
@@ -1045,8 +1003,6 @@ NodeGui::createPanel(QVBoxLayout* container,
                  ( isCreatingPythonGroup && ( pluginID != PLUGINID_NATRON_GROUP) ) ||
                  !node->getParentMultiInstanceName().empty() ) {
                 panel->setClosed(true);
-            } else if (dock) {
-                _graph->getGui()->addVisibleDockablePanel(panel);
             }
         }
     }
@@ -1097,7 +1053,7 @@ NodeGui::createGui()
     _boundingBox = new NodeGraphRectItem(this, cornerRadiusPx);
     _boundingBox->setZValue(depth);
     if (node->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN) {
-        QPen outline(persistentErrorColor(), TO_DPIX(kMissingPluginOutlineWidth), Qt::DashLine);
+        QPen outline(missingPluginColor(), TO_DPIX(kMissingPluginOutlineWidth), Qt::DashLine);
         outline.setJoinStyle(Qt::MiterJoin);
         _boundingBox->setPen(outline);
     }
@@ -1171,18 +1127,31 @@ NodeGui::createGui()
     //_nameItem->setFont( QFont(appFont,appFontSize) );
     _nameItem->setZValue(depth + 1);
 
-    NodeGraphSimpleTextItem* persistentMessage = new NodeGraphSimpleTextItem(getDagGui(), this, false);
-    persistentMessage->setHiddenAtLowDetail(true);
-    _persistentMessage = persistentMessage;
-    _persistentMessage->setZValue(depth + 3);
-    QFont f = _persistentMessage->font();
-    f.setPointSize(25);
-    bool antialias = appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled();
-    if (!antialias) {
-        f.setStyleStrategy(QFont::NoAntialias);
+    if (!isBd) {
+        _messageBorder = new NodeGraphRectItem(this, cornerRadiusPx);
+        _messageBorder->setZValue(depth + 1.6);
+        _messageBorder->setBrush(Qt::NoBrush);
+        _messageBorder->hide();
+
+        _messageBadge = new NodeGuiMessageBadge(getDagGui(), this, TO_DPIX(NATRON_MESSAGE_BADGE_DIAMETER));
+        _messageBadge->setZValue(depth + 3);
+        _messageBadge->hide();
+
+        NodeGraphSimpleTextItem* caption = new NodeGraphSimpleTextItem(getDagGui(), this, false);
+        caption->setHiddenAtLowDetail(true);
+        _messageCaption = caption;
+        _messageCaption->setZValue(depth + 3);
+        QFont f = _messageCaption->font();
+        f.setFamily(appFont);
+        f.setPointSizeF(std::max(6., appFontSize * 0.85));
+        _messageCaption->setFont(f);
+        _messageCaption->hide();
+
+        // Lets scripts tell the message items apart from the node's other children.
+        _messageBorder->setData(0, QString::fromUtf8("nodeMessageBorder"));
+        _messageBadge->setData(0, QString::fromUtf8("nodeMessageBadge"));
+        _messageCaption->setData(0, QString::fromUtf8("nodeMessageCaption"));
     }
-    _persistentMessage->setFont(f);
-    _persistentMessage->hide();
 
     _stateIndicator = new NodeGraphRectItem(this, cornerRadiusPx);
     _stateIndicator->setZValue(depth - 1);
@@ -1363,8 +1332,7 @@ NodeGui::removeSettingsPanel(NodeSettingsPanel* panel)
         return;
     }
     _settingsPanel = NULL;
-    _panelTailPending = false;
-    _panelDockPending = false;
+    _panelViewerStepPending = false;
 }
 
 void
@@ -1600,9 +1568,6 @@ NodeGui::resize(int width,
         _presetIcon->setY(topLeft.y() + iconsYOffset * 2 + iconSize);
     }
 
-    QFont f(appFont, appFontSize);
-    QFontMetrics metrics(f, 0);
-
     height = refreshPreviewAndLabelPosition(bbox);
 
 
@@ -1614,10 +1579,6 @@ NodeGui::resize(int width,
         _resizeHandle->setPolygon(poly);
     }
 
-    QString persistentMessage = _persistentMessage->text();
-    f.setPixelSize(25);
-    metrics = QFontMetrics(f, 0);
-    int pMWidth = metrics.horizontalAdvance(persistentMessage);
     int midNodeX = topLeft.x() + iconWidth + (width - iconWidth) / 2;
     QPointF bitDepthPos(midNodeX, 0);
     _streamIssuesWarning->refreshPosition(bitDepthPos);
@@ -1635,8 +1596,8 @@ NodeGui::resize(int width,
         _passThroughIndicator->refreshPosition(bottomRight);
     }
 
-    _persistentMessage->setPos(midNodeX - (pMWidth / 2), topLeft.y() + height / 2 - metrics.height() / 2);
     refreshUserColorBorderGeometry();
+    refreshMessageGeometry(_boundingBox->rect());
 
     _disabledCross->setLines(insetDiagonal(bbox.bottomLeft(), bbox.topRight(), kDisabledCrossPenWidth),
                              insetDiagonal(bbox.topLeft(), bbox.bottomRight(), kDisabledCrossPenWidth));
@@ -1979,6 +1940,22 @@ NodeGui::refreshEdgesDataKindPenNow(bool force)
 }
 
 void
+NodeGui::refreshEdgesPipeStyle()
+{
+    for (InputEdges::const_iterator it = _inputEdges.begin(); it != _inputEdges.end(); ++it) {
+        if (*it) {
+            (*it)->refreshPipeWidth();
+            (*it)->initLine();
+        }
+    }
+    if (_outputEdge) {
+        _outputEdge->refreshPipeWidth();
+        _outputEdge->initLine();
+    }
+    refreshOutputEdgeVisibility();
+}
+
+void
 NodeGui::refreshKnobLinks()
 {
     for (LinkLines::iterator it = _linkLines.begin(); it != _linkLines.end(); ++it) {
@@ -2228,7 +2205,7 @@ NodeGui::initializeInputs()
     int emptyInputsCount = 0;
     for (U32 i = 0; i < inputs.size(); ++i) {
         Edge* edge = new Edge(i, 0., thisShared, edgeParent());
-        edge->setUseSelected(getIsSelected());
+        edge->setUseSelected(getIsSelected() && selectionColorsEdges());
         if ( ( node && node->getEffectInstance()->isInputRotoBrush(i) ) || !isVisible() ) {
             edge->setActive(false);
             edge->hide();
@@ -2314,7 +2291,7 @@ NodeGui::intersects(const QRectF & rect) const
 {
     QRectF mapped = mapRectFromScene(rect);
 
-    return boundingRect().intersects(mapped);
+    return withMessageCaption(boundingRect()).intersects(mapped);
 }
 
 QPainterPath
@@ -2424,10 +2401,8 @@ NodeGui::refreshEdgesVisility()
 QRectF
 NodeGui::boundingRectWithEdges() const
 {
-    QRectF ret;
-    QRectF bbox = boundingRect();
+    QRectF ret = sceneFootprint();
 
-    ret = mapToScene(bbox).boundingRect();
     for (InputEdges::const_iterator it = _inputEdges.begin(); it != _inputEdges.end(); ++it) {
         if ( !(*it)->hasSource() ) {
             ret = ret.united( (*it)->mapToScene( (*it)->boundingRect() ).boundingRect() );
@@ -2577,6 +2552,58 @@ NodeGui::refreshUserColorBorderGeometry()
                              bbox.width() + indicatorOffset * 2, bbox.height() + indicatorOffset * 2);
 }
 
+void
+NodeGui::refreshMessageGeometry(const QRectF& bbox)
+{
+    if (!_messageBadge || !_messageBorder || !_messageCaption) {
+        return;
+    }
+    const double half = TO_DPIX(NATRON_MESSAGE_BORDER_WIDTH) / 2.;
+    _messageBorder->setRect(bbox.adjusted(half, half, -half, -half));
+
+    // One expression badge's width in from the corner, so the two stay side by side.
+    const double badgeDiameter = TO_DPIX(NATRON_MESSAGE_BADGE_DIAMETER);
+    const double expressionRadius = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2.;
+    _messageBadge->setCenter(QPointF(bbox.right() - expressionRadius - badgeDiameter / 2., bbox.top()));
+
+    if (_messageCaptionLine.isEmpty()) {
+        _messageCaption->setText(QString());
+
+        return;
+    }
+    const QFontMetricsF metrics(_messageCaption->font());
+    const QString elided = metrics.elidedText(_messageCaptionLine, Qt::ElideRight, 2. * bbox.width());
+    if (_messageCaption->text() != elided) {
+        _messageCaption->setText(elided);
+    }
+    const double textWidth = _messageCaption->boundingRect().width();
+    _messageCaption->setPos(bbox.center().x() - textWidth / 2., bbox.bottom() + TO_DPIY(NATRON_MESSAGE_CAPTION_GAP));
+}
+
+QRectF
+NodeGui::withMessageCaption(const QRectF& localRect) const
+{
+    // isVisible() rather than the level of detail: the caption is only skipped when painted
+    // zoomed out, and a node's footprint must not change with the zoom.
+    if (!_messageCaption || !_messageCaption->isVisible()) {
+        return localRect;
+    }
+
+    return localRect | mapRectFromItem(_messageCaption, _messageCaption->boundingRect());
+}
+
+QRectF
+NodeGui::sceneFootprint() const
+{
+    return mapToScene(withMessageCaption(boundingRect())).boundingRect();
+}
+
+double
+NodeGui::messageCaptionDrop() const
+{
+    return sceneFootprint().bottom() - mapToScene(boundingRect()).boundingRect().bottom();
+}
+
 bool
 NodeGui::isSelectedInParentMultiInstance(const Node* node) const
 {
@@ -2608,12 +2635,13 @@ NodeGui::setUserSelected(bool b)
     }
     if (changed && _graph) {
         _graph->scheduleLoopBlockRefresh(false);
+        _graph->scheduleSelectionChanged();
     }
     // Selecting a node again still brings its open panel's viewer interface forward.
     if (_settingsPanel) {
         _settingsPanel->setSelected(b);
         _settingsPanel->update();
-        if ( b && isSettingsPanelVisible() ) {
+        if (b && isSettingsPanelVisible() && !_panelViewerStepPending) {
             NodeGuiPtr thisShared = shared_from_this();
             _graph->getGui()->setNodeViewerInterface(thisShared);
         }
@@ -2705,21 +2733,6 @@ NodeGui::connectEdge(int edgeNumber)
     }
 
     return true;
-}
-
-Edge*
-NodeGui::hasEdgeNearbyPoint(const QPointF & pt)
-{
-    for (InputEdges::const_iterator it = _inputEdges.begin(); it != _inputEdges.end(); ++it) {
-        if ( (*it) && (*it)->contains( (*it)->mapFromScene(pt) ) ) {
-            return (*it);
-        }
-    }
-    if ( _outputEdge && _outputEdge->contains( _outputEdge->mapFromScene(pt) ) ) {
-        return _outputEdge;
-    }
-
-    return NULL;
 }
 
 Edge*
@@ -2849,9 +2862,8 @@ NodeGui::hideGui()
     // A node whose panel is still waiting to be built would have had it open: redo queues it again.
     const bool panelBuildQueued = _graph->cancelPanelBuild(shared_from_this());
     _panelOpenedBeforeDeactivate = isSettingsPanelVisible() || (panelBuildQueued && !_panelCreated);
-    // Finishing a panel still being built only to close it would stall the undo: it is dropped, and built
-    // again when the node is shown.
-    if (!dropUnbuiltPanel() && _panelOpenedBeforeDeactivate) {
+    // A panel still waiting to be built is not built only to be closed.
+    if (_panelCreated && _panelOpenedBeforeDeactivate) {
         setVisibleSettingsPanel(false);
     }
     ViewerInstance* isViewer = node ? node->isEffectViewer() : NULL;
@@ -2947,55 +2959,62 @@ NodeGui::isSettingsPanelMinimized() const
 void
 NodeGui::onPersistentMessageChanged()
 {
-    //keep type in synch with this enum:
-    //enum MessageTypeEnum{eMessageTypeInfo = 0,eMessageTypeError = 1,eMessageTypeWarning = 2,eMessageTypeQuestion = 3};
-
-    ///don't do anything if the last persistent message is the same
-    if ( !_persistentMessage || !_stateIndicator || !_graph || !_graph->getGui() ) {
+    if (!_stateIndicator || !_graph || !_graph->getGui()) {
         return;
     }
 
     QString message;
+    QString bareMessage;
     int type = 0;
     NodePtr node = getNode();
     if (node) {
         node->getPersistentMessage(&message, &type);
+        node->getPersistentMessage(&bareMessage, &type, false);
     }
-    // A placeholder is already marked by its dashed outline and "missing:" caption, which the
-    // overlay would be printed over; the message stays in the tooltip.
+    const bool isError = (type == eMessageTypeError);
+    const bool isWarning = (type == eMessageTypeWarning);
+    // A placeholder is already marked by its dashed outline and "missing:" caption; the message
+    // stays in the tooltip.
     const bool isPlaceholder = node && node->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN;
-    // An information message is only readable: no ERROR or WARNING mark, just the tooltip.
-    const bool isInfo = type == 0;
-    _persistentMessage->setVisible(!message.isEmpty() && !isPlaceholder && !isInfo);
+    const bool showMessage = !message.isEmpty() && (isError || isWarning) && !isPlaceholder;
 
-    if ( !node || message.isEmpty() ) {
-        setToolTip( QString() );
-        refreshStateIndicator();
-    } else if (isInfo) {
-        setToolTip(message);
-        refreshStateIndicator();
-    } else if ((type == 1) || (type == 2)) {
-        if (type == 1) {
-            _persistentMessage->setText( tr("ERROR") );
-            _persistentMessage->setBrush(persistentErrorColor());
+    // An information message is only readable: no badge, border or caption, just the tooltip.
+    const bool isInfo = (type == eMessageTypeInfo);
+    setToolTip(node && !message.isEmpty() && (isError || isWarning || isInfo) ? message : QString());
+
+    if (_messageBadge && _messageBorder && _messageCaption) {
+        if (showMessage) {
+            const QColor color = isError ? nodeErrorColor() : nodeWarningColor();
+            const QString colorName = color.name();
+            _messageBadge->setSeverity(isError, color);
+            _messageBadge->setToolTip(message);
+            _messageBadge->setData(1, colorName);
+
+            QPen borderPen(color, TO_DPIX(NATRON_MESSAGE_BORDER_WIDTH));
+            borderPen.setJoinStyle(Qt::MiterJoin);
+            _messageBorder->setPen(borderPen);
+            _messageBorder->setData(1, colorName);
+
+            _messageCaptionLine = bareMessage.section(QLatin1Char('\n'), 0, 0).trimmed();
+            _messageCaption->setBrush(color);
+            _messageCaption->setToolTip(message);
+            _messageCaption->setData(1, colorName);
         } else {
-            _persistentMessage->setText( tr("WARNING") );
-            QColor warColor(180, 180, 0, 255);
-            _persistentMessage->setBrush(warColor);
+            _messageCaptionLine.clear();
         }
-
-        setToolTip(message);
-
-        refreshSize();
-        refreshStateIndicator();
+        _messageBadge->setVisible(showMessage);
+        _messageBorder->setVisible(showMessage);
+        _messageCaption->setVisible(showMessage && !_messageCaptionLine.isEmpty());
+        refreshMessageGeometry(_boundingBox->rect());
     }
+    refreshStateIndicator();
 
     const std::list<ViewerTab*>& viewers = getDagGui()->getGui()->getViewersList();
     for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
         (*it)->getViewer()->updatePersistentMessage();
     }
 
-    // The message text can reach past the body, and hiding it does not go through resize().
+    // The caption hangs below the body, and showing or hiding it does not go through resize().
     _graph->noteNodeGeometryChanged(this);
     // Covers the message kinds handled above without a refresh of the indicator.
     _graph->scheduleNodeRenderStateRefresh(this);
@@ -3125,11 +3144,7 @@ NodeGui::refreshStateIndicator()
     } else if (isSelected) {
         brush = QBrush(Qt::white);
     } else if (!message.isEmpty() && ((type == 1) || (type == 2))) {
-        if (type == 1) {
-            brush = QBrush(QColor(128, 0, 0, 255)); //< error
-        } else if (type == 2) {
-            brush = QBrush(QColor(80, 180, 0, 255)); //< warning
-        }
+        brush = QBrush((type == 1) ? nodeErrorColor() : nodeWarningColor());
     } else {
         showIndicator = false;
     }
@@ -3144,7 +3159,7 @@ NodeGui::refreshStateIndicator()
     if (showIndicator) {
         _stateIndicator->setBrush(brush);
     }
-    if (selectionChanged) {
+    if (selectionChanged && selectionColorsEdges()) {
         if (_outputEdge) {
             _outputEdge->setUseSelected(isSelected);
         }
@@ -3213,7 +3228,7 @@ NodeGui::refreshRenderingIndicator()
 void
 NodeGui::moveBelowPositionRecursively(const QRectF & r)
 {
-    QRectF sceneRect = mapToScene( boundingRect() ).boundingRect();
+    QRectF sceneRect = sceneFootprint();
 
     NodePtr node = getNode();
 
@@ -3234,7 +3249,7 @@ NodeGui::moveBelowPositionRecursively(const QRectF & r)
             }
             NodeGui* gui = dynamic_cast<NodeGui*>( outputGuiI.get() );
             assert(gui);
-            sceneRect = mapToScene( boundingRect() ).boundingRect();
+            sceneRect = sceneFootprint();
             gui->moveBelowPositionRecursively(sceneRect);
         }
     }
@@ -3243,13 +3258,13 @@ NodeGui::moveBelowPositionRecursively(const QRectF & r)
 void
 NodeGui::moveAbovePositionRecursively(const QRectF & r)
 {
-    QRectF sceneRect = mapToScene( boundingRect() ).boundingRect();
+    QRectF sceneRect = sceneFootprint();
 
     if ( r.intersects(sceneRect) ) {
         changePosition(0, -r.height() - NodeGui::DEFAULT_OFFSET_BETWEEN_NODES);
         for (U32 i = 0; i < _inputEdges.size(); ++i) {
             if ( _inputEdges[i]->hasSource() ) {
-                sceneRect = mapToScene( boundingRect() ).boundingRect();
+                sceneRect = sceneFootprint();
                 _inputEdges[i]->getSource()->moveAbovePositionRecursively(sceneRect);
             }
         }
@@ -3697,7 +3712,9 @@ NodeGui::refreshOutputEdgeVisibility()
 {
     if (_outputEdge) {
         NodePtr node = getNode();
-        if (node && node->getGuiOutputs().empty() && isVisibleTo(parentItem())) {
+        // The nub stays on a connected output too, as the handle for pulling another pipe from it.
+        const bool showStub = node && (node->getGuiOutputs().empty() || (appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub));
+        if (showStub && isVisibleTo(parentItem())) {
             if ( !_outputEdge->isVisible() ) {
                 _outputEdge->setActive(true);
                 _outputEdge->show();
@@ -3809,8 +3826,7 @@ NodeGui::destroyGui()
     }
     delete _settingsPanel;
     _settingsPanel = 0;
-    _panelTailPending = false;
-    _panelDockPending = false;
+    _panelViewerStepPending = false;
 } // NodeGui::destroyGui
 
 QSize
@@ -4354,6 +4370,119 @@ NodeGuiDisabledCross::paint(QPainter* painter,
     painter->drawLine(_lines[1]);
 }
 
+NodeGuiMessageBadge::NodeGuiMessageBadge(NodeGraph* graph,
+                                         QGraphicsItem* parent,
+                                         double diameter)
+    : QGraphicsItem(parent)
+    , _graph(graph)
+    , _diameter(diameter)
+    , _isError(true)
+    , _fill(nodeErrorColor())
+    , _center(0., 0.)
+    , _outline()
+    , _mark()
+{
+    refreshShapes();
+}
+
+NodeGuiMessageBadge::~NodeGuiMessageBadge()
+{
+}
+
+void
+NodeGuiMessageBadge::setSeverity(bool isError,
+                                 const QColor& fill)
+{
+    if ((isError == _isError) && (fill == _fill)) {
+        return;
+    }
+    if (isError != _isError) {
+        prepareGeometryChange();
+    }
+    _isError = isError;
+    _fill = fill;
+    refreshShapes();
+    update();
+}
+
+void
+NodeGuiMessageBadge::setCenter(const QPointF& center)
+{
+    if (center == _center) {
+        return;
+    }
+    prepareGeometryChange();
+    _center = center;
+    refreshShapes();
+}
+
+void
+NodeGuiMessageBadge::refreshShapes()
+{
+    const double r = _diameter / 2.;
+    _outline = QPainterPath();
+    if (_isError) {
+        _outline.addEllipse(_center, r, r);
+    } else {
+        QPolygonF triangle;
+        triangle << QPointF(_center.x(), _center.y() - r)
+                 << QPointF(_center.x() + r, _center.y() + r * 0.8)
+                 << QPointF(_center.x() - r, _center.y() + r * 0.8);
+        _outline.addPolygon(triangle);
+        _outline.closeSubpath();
+    }
+
+    // The mark is a filled path rather than a glyph so that it stays centred and crisp at any zoom.
+    const double barWidth = _diameter * 0.16;
+    const double top = _isError ? _center.y() - r * 0.55 : _center.y() - r * 0.3;
+    const double barBottom = _isError ? _center.y() + r * 0.2 : _center.y() + r * 0.15;
+    const double dotTop = barBottom + barWidth * 0.7;
+    _mark = QPainterPath();
+    _mark.addRoundedRect(QRectF(_center.x() - barWidth / 2., top, barWidth, barBottom - top), barWidth / 2., barWidth / 2.);
+    _mark.addEllipse(QRectF(_center.x() - barWidth / 2., dotTop, barWidth, barWidth));
+}
+
+QRectF
+NodeGuiMessageBadge::boundingRect() const
+{
+    return _outline.boundingRect().adjusted(-1., -1., 1., 1.);
+}
+
+QPainterPath
+NodeGuiMessageBadge::shape() const
+{
+    return _outline;
+}
+
+void
+NodeGuiMessageBadge::paint(QPainter* painter,
+                           const QStyleOptionGraphicsItem* /*option*/,
+                           QWidget* /*widget*/)
+{
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    const double diameterPx = painter->worldTransform().map(QLineF(0., 0., 0., _diameter)).length();
+    // A one-pixel outline on a badge only a few pixels across would cover all of its fill and
+    // leave a dark speck instead of the severity colour.
+    if (diameterPx >= 8.) {
+        QPen outlinePen(QColor(0, 0, 0, 160));
+        outlinePen.setCosmetic(true);
+        outlinePen.setJoinStyle(Qt::RoundJoin);
+        painter->setPen(outlinePen);
+    } else {
+        painter->setPen(Qt::NoPen);
+    }
+    painter->setBrush(_fill);
+    painter->drawPath(_outline);
+    // Skipped once too small to read; the coloured shape alone still marks the node.
+    if (diameterPx >= 6. && !(_graph && _graph->isDoingNavigatorRender())) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(_isError ? QColor(255, 255, 255) : QColor(30, 20, 0));
+        painter->drawPath(_mark);
+    }
+    painter->restore();
+}
+
 ///////////////////
 
 void
@@ -4597,7 +4726,7 @@ NodeGui::onLayerSelectionChanged()
     const MissingPluginNode* placeholder = dynamic_cast<const MissingPluginNode*>(internalNode->getEffectInstance().get());
     if (placeholder) {
         extraLayerStr = QString::fromUtf8("<font color=\"%1\">%2</font>")
-                            .arg(persistentErrorColor().name())
+                            .arg(missingPluginColor().name())
                             .arg(placeholder->getMissingSummary().toHtmlEscaped());
     }
     KnobIPtr layerKnob = internalNode->getLayerKnob();

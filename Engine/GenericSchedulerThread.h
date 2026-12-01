@@ -232,6 +232,13 @@ public:
      **/
     bool isBeingAborted() const;
 
+    /**
+     * @brief Drops every task enqueued that the thread has not started, including the ones held
+     * back until a pending abort is processed. A task the thread already took is not touched.
+     * Returns true if any task was dropped.
+     **/
+    bool dropPendingTasks();
+
 Q_SIGNALS:
 
     /**
@@ -318,6 +325,18 @@ protected:
      * You may only call this function whilst the thread state is eThreadStateActive
      **/
     void requestExecutionOnMainThread(const GenericThreadExecOnMainThreadArgsPtr& inArgs);
+
+    /**
+     * @brief Makes the current or next requestExecutionOnMainThread() call serviceWhileWaitingForMainThread()
+     * before it goes on waiting. Callable from any thread.
+     **/
+    void requestServiceWhileWaitingForMainThread();
+
+    /**
+     * @brief Called on this thread from within requestExecutionOnMainThread(), after
+     * requestServiceWhileWaitingForMainThread(), while the main thread has not finished the request.
+     **/
+    virtual void serviceWhileWaitingForMainThread() { }
 
 private:
 

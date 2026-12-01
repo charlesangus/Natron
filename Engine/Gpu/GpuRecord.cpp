@@ -35,7 +35,7 @@ namespace {
 
     GpuStatus stopped()
     {
-        return { VK_INCOMPLETE, "GpuRecordContext: stopped between command buffers" };
+        return { VK_INCOMPLETE, "GpuRecordContext: stopped" };
     }
 
     std::atomic<uint32_t> gMaxDrawIndirectCountForTests { 0 };
@@ -50,7 +50,8 @@ namespace {
     }
 
     void memoryBarrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
-                       VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess, const VkImageMemoryBarrier2* image = nullptr)
+                       VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess, const VkImageMemoryBarrier2* image = nullptr,
+                       uint32_t imageCount = 1)
     {
         VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
         mb.srcStageMask = srcStage;
@@ -61,7 +62,7 @@ namespace {
         dep.memoryBarrierCount = 1;
         dep.pMemoryBarriers = &mb;
         if (image) {
-            dep.imageMemoryBarrierCount = 1;
+            dep.imageMemoryBarrierCount = imageCount;
             dep.pImageMemoryBarriers = image;
         }
         vkCmdPipelineBarrier2(cmd, &dep);
@@ -81,7 +82,8 @@ namespace {
         ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         ib.image = texture.image();
-        ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        ib.subresourceRange = { VkImageAspectFlags(texture.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT),
+                                0, 1, 0, 1 };
         return ib;
     }
 
@@ -101,8 +103,9 @@ GpuStatus
 GpuRecordContext::createRaster(GpuKernelRegistry& registry, std::unique_ptr<GpuRecordContext>& out,
                                GpuBufferPool* pool, GpuPipelineCache* pipelines, GpuTextureCache* textures)
 {
-    if (!registry.device().info().rasterFloatBlend) {
-        return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuRecordContext::createRaster: the device has no graphics queue that can blend float colour attachments" };
+    const GpuDeviceInfo& info = registry.device().info();
+    if (!info.rasterFloatBlend && !info.rasterVisibility) {
+        return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuRecordContext::createRaster: the device has no graphics queue that can blend float colour attachments or raster uint ids" };
     }
     return createOn(QueueKind::Graphics, registry, out, pool, pipelines, textures);
 }
@@ -115,6 +118,7 @@ GpuRecordContext::createOn(QueueKind queue, GpuKernelRegistry& registry, std::un
     if (device.isLost()) {
         return { VK_ERROR_DEVICE_LOST, "GpuRecordContext::create: device lost" };
     }
+    device.reapRetired();
     std::unique_ptr<GpuRecordContext> ctx(new GpuRecordContext(queue, registry, pool, pipelines, textures));
     registry.recordingBegan();
     // From here the destructor balances recordingBegan(), including on the error paths.
@@ -152,7 +156,9 @@ GpuRecordContext::~GpuRecordContext()
     for (const FinishedBatch& batch : finished_) {
         vkFreeCommandBuffers(device.device(), pool_, 1, &batch.cmd);
     }
-    registry_.recordingEnded();
+    if (!retired_) {
+        registry_.recordingEnded();
+    }
 }
 
 GpuStatus
@@ -291,6 +297,7 @@ GpuRecordContext::dispatch(GpuKernelId kernel, std::span<const GpuBuffer* const>
         }
         handles[i] = buffers[i]->buffer();
     }
+    touched_.insert(touched_.end(), handles.begin(), handles.end());
     return k->record(cmd_, handles, push, threads);
 }
 
@@ -315,6 +322,16 @@ GpuRecordContext::checkTextureBindings(const char* where, std::span<const GpuBin
     return {};
 }
 
+void
+GpuRecordContext::touchBindings(std::span<const GpuBinding> bindings)
+{
+    for (const GpuBinding& b : bindings) {
+        if (b.buffer != VK_NULL_HANDLE) {
+            touched_.push_back(b.buffer);
+        }
+    }
+}
+
 GpuStatus
 GpuRecordContext::dispatchBindings(GpuKernelId kernel, std::span<const GpuBinding> bindings,
                                    std::span<const std::byte> push, std::array<uint32_t, 3> threads)
@@ -337,6 +354,7 @@ GpuRecordContext::dispatchBindings(GpuKernelId kernel, std::span<const GpuBindin
     if (GpuStatus s = registry_.get(kernel, k); !s) {
         return s;
     }
+    touchBindings(bindings);
     return k->recordBindings(cmd_, bindings, push, k->groupCount(threads));
 }
 
@@ -376,6 +394,7 @@ GpuRecordContext::dispatchBindings(const std::shared_ptr<GpuKernel>& kernel, std
         kernels_.push_back(kernel);
         registry_.noteExternalKernel(kernel);
     }
+    touchBindings(bindings);
     return kernel->recordBindings(cmd_, bindings, push, kernel->groupCount(threads));
 }
 
@@ -457,10 +476,54 @@ GpuRecordContext::computeBarrier()
     mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    if (conditionalStages()) {
+        mb.dstStageMask |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        mb.dstAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
     VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     dep.memoryBarrierCount = 1;
     dep.pMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(cmd_, &dep);
+}
+
+bool
+GpuRecordContext::conditionalStages() const
+{
+    return registry_.device().supportsConditionalRendering() && (queue_ == QueueKind::Compute || queue_ == QueueKind::Graphics);
+}
+
+GpuStatus
+GpuRecordContext::beginConditional(const GpuBuffer& predicate, VkDeviceSize offset)
+{
+    if (GpuStatus s = recordable("GpuRecordContext::beginConditional"); !s) {
+        return s;
+    }
+    if (!conditionalStages()) {
+        return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuRecordContext::beginConditional: no conditional rendering on this device or queue" };
+    }
+    if (conditional_) {
+        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::beginConditional: a conditional block is already open" };
+    }
+    if (!predicate || (offset % 4) != 0 || offset + 4 > predicate.size()) {
+        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::beginConditional: invalid predicate buffer or offset" };
+    }
+    VkConditionalRenderingBeginInfoEXT info { VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT };
+    info.buffer = predicate.buffer();
+    info.offset = offset;
+    touched_.push_back(predicate.buffer());
+    registry_.device().beginConditionalRenderingFn()(cmd_, &info);
+    conditional_ = true;
+    return {};
+}
+
+void
+GpuRecordContext::endConditional()
+{
+    if (!open_ || !conditional_) {
+        return;
+    }
+    registry_.device().endConditionalRenderingFn()(cmd_);
+    conditional_ = false;
 }
 
 uint64_t
@@ -547,11 +610,15 @@ GpuRecordContext::updateBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::s
         || offset + data.size() > dst.size()) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::updateBuffer: invalid range" };
     }
+    touched_.push_back(dst.buffer());
     vkCmdUpdateBuffer(cmd_, dst.buffer(), offset, data.size(), data.data());
     VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
     mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    if (isRaster()) {
+        mb.dstStageMask |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    }
     mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     dep.memoryBarrierCount = 1;
@@ -570,6 +637,7 @@ GpuRecordContext::acquireFromTransfer(const GpuTransfer& transfer, const GpuBuff
     if (outsideComputeFamily()) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::acquireFromTransfer: a raster context outside the compute family takes uploads through a compute context" };
     }
+    touched_.push_back(buffer.buffer());
     transfer.recordComputeAcquire(cmd_, buffer, offset, bytes);
     return {};
 }
@@ -584,6 +652,7 @@ GpuRecordContext::releaseToTransfer(const GpuTransfer& transfer, const GpuBuffer
     if (outsideComputeFamily()) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::releaseToTransfer: a raster context outside the compute family hands downloads to a compute context" };
     }
+    touched_.push_back(buffer.buffer());
     transfer.recordComputeRelease(cmd_, buffer, offset, bytes);
     return {};
 }
@@ -608,50 +677,104 @@ GpuRecordContext::drawable(const char* where)
 }
 
 GpuStatus
-GpuRecordContext::beginRaster(const GpuTexture& attachment, const std::array<float, 4>& clear)
+GpuRecordContext::beginRaster(const GpuTexture& attachment, const std::array<float, 4>& clear, const GpuTexture* depth,
+                              float depthClear)
+{
+    const char* where = "GpuRecordContext::beginRaster";
+    if (attachment.isAttachment() && GpuRasterPipeline::isUintFormat(attachment.format())) {
+        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": a uint attachment needs beginRasterUint()" };
+    }
+    VkClearColorValue value {};
+    for (size_t i = 0; i < 4; ++i) {
+        value.float32[i] = clear[i];
+    }
+    return openRaster(where, attachment, value, depth, depthClear);
+}
+
+GpuStatus
+GpuRecordContext::beginRasterUint(const GpuTexture& attachment, const std::array<uint32_t, 4>& clear,
+                                  const GpuTexture* depth, float depthClear)
+{
+    const char* where = "GpuRecordContext::beginRasterUint";
+    if (attachment.isAttachment() && !GpuRasterPipeline::isUintFormat(attachment.format())) {
+        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": a float attachment needs beginRaster()" };
+    }
+    VkClearColorValue value {};
+    for (size_t i = 0; i < 4; ++i) {
+        value.uint32[i] = clear[i];
+    }
+    return openRaster(where, attachment, value, depth, depthClear);
+}
+
+GpuStatus
+GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue& clear,
+                             const GpuTexture* depth, float depthClear)
 {
     if (!isRaster()) {
-        return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuRecordContext::beginRaster: not a raster context" };
+        return { VK_ERROR_FEATURE_NOT_PRESENT, std::string(where) + ": not a raster context" };
     }
-    if (GpuStatus s = recordable("GpuRecordContext::beginRaster"); !s) {
+    if (GpuStatus s = recordable(where); !s) {
         return s;
     }
     if (!attachment.isAttachment()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::beginRaster: the texture is not a colour attachment" };
+        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the texture is not a colour attachment" };
+    }
+    const uint32_t width = attachment.desc().width;
+    const uint32_t height = attachment.desc().height;
+    if (depth && (!depth->isDepth() || depth->desc().width != width || depth->desc().height != height)) {
+        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the depth texture is not a depth attachment of the colour attachment's extent" };
     }
 
-    // The draws read vertex, index and indirect data that earlier dispatches and copies wrote. The attachment's
-    // old texels are discarded, so a copy of an earlier pass need only finish first.
-    const VkImageMemoryBarrier2 toAttachment = attachmentBarrier(
-        attachment, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    // The draws read vertex, index and indirect data that earlier dispatches and copies wrote. The attachments'
+    // old texels are discarded, so an earlier pass's writes and copies need only finish first.
+    VkImageMemoryBarrier2 toAttachment[2] = {
+        attachmentBarrier(attachment, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
+        {},
+    };
+    constexpr VkPipelineStageFlags2 depthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+        | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    if (depth) {
+        toAttachment[1] = attachmentBarrier(*depth, depthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                            VK_IMAGE_LAYOUT_UNDEFINED, depthStages,
+                                            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                                | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    }
     memoryBarrier(cmd_,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kDrawStages,
                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, kDrawStages,
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT
                       | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                  &toAttachment);
+                  toAttachment, depth ? 2u : 1u);
 
-    const uint32_t width = attachment.desc().width;
-    const uint32_t height = attachment.desc().height;
     VkRenderingAttachmentInfo colour { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     colour.imageView = attachment.view();
     colour.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     colour.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    for (size_t i = 0; i < 4; ++i) {
-        colour.clearValue.color.float32[i] = clear[i];
+    colour.clearValue.color = clear;
+    // Nothing reads the depth after the pass, so it need not be stored.
+    VkRenderingAttachmentInfo depthInfo { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    if (depth) {
+        depthInfo.imageView = depth->view();
+        depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depthInfo.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depthInfo.clearValue.depthStencil = { depthClear, 0 };
     }
     VkRenderingInfo ri { VK_STRUCTURE_TYPE_RENDERING_INFO };
     ri.renderArea = { { 0, 0 }, { width, height } };
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &colour;
+    ri.pDepthAttachment = depth ? &depthInfo : nullptr;
     vkCmdBeginRendering(cmd_, &ri);
     rasterTarget_ = &attachment;
+    rasterDepth_ = depth;
     rendered_ = nullptr;
     return {};
 }
@@ -661,8 +784,9 @@ GpuRecordContext::rasterPipeline(GpuRasterId raster, GpuRasterBlend blend, std::
 {
     out.reset();
     const VkFormat format = rasterTarget_->format();
+    const GpuRasterDepth depth = rasterDepth_ ? GpuRasterDepth::Less : GpuRasterDepth::None;
     if (pipelines_) {
-        if (GpuStatus s = pipelines_->raster(registry_, raster, format, blend, out); !s) {
+        if (GpuStatus s = pipelines_->raster(registry_, raster, format, blend, out, depth); !s) {
             return s;
         }
         if (std::find(rasterPipelines_.begin(), rasterPipelines_.end(), out) == rasterPipelines_.end()) {
@@ -670,7 +794,7 @@ GpuRecordContext::rasterPipeline(GpuRasterId raster, GpuRasterBlend blend, std::
         }
         return {};
     }
-    const auto key = std::make_tuple(static_cast<uint32_t>(raster), format, blend);
+    const auto key = std::make_tuple(static_cast<uint32_t>(raster), format, blend, depth);
     if (auto it = ownRasters_.find(key); it != ownRasters_.end()) {
         out = it->second;
         return {};
@@ -680,7 +804,7 @@ GpuRecordContext::rasterPipeline(GpuRasterId raster, GpuRasterBlend blend, std::
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext: unknown raster id " + std::to_string(static_cast<uint32_t>(raster)) };
     }
     std::unique_ptr<GpuRasterPipeline> created;
-    if (GpuStatus s = GpuRasterPipeline::create(registry_.device(), *desc, format, blend, created); !s) {
+    if (GpuStatus s = GpuRasterPipeline::create(registry_.device(), *desc, format, blend, depth, created); !s) {
         return s;
     }
     out = std::shared_ptr<GpuRasterPipeline>(std::move(created));
@@ -746,6 +870,7 @@ GpuRecordContext::bindRaster(const char* where, GpuRasterId raster, GpuRasterBle
             return s;
         }
         infos[i] = { buffers[i]->buffer(), 0, VK_WHOLE_SIZE };
+        touched_.push_back(buffers[i]->buffer());
         VkWriteDescriptorSet& w = writes[i];
         w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         w.dstBinding = static_cast<uint32_t>(i);
@@ -806,7 +931,8 @@ GpuRecordContext::draw(GpuRasterId raster, GpuRasterBlend blend, std::span<const
 GpuStatus
 GpuRecordContext::drawIndexedIndirect(GpuRasterId raster, GpuRasterBlend blend,
                                       std::span<const GpuBuffer* const> buffers, std::span<const std::byte> push,
-                                      const GpuBuffer& indexBuffer, const GpuBuffer& indirectBuffer, uint32_t drawCount)
+                                      const GpuBuffer& indexBuffer, const GpuBuffer& indirectBuffer, uint32_t drawCount,
+                                      uint32_t firstCommand)
 {
     const char* where = "GpuRecordContext::drawIndexedIndirect";
     if (GpuStatus s = drawable(where); !s) {
@@ -816,8 +942,8 @@ GpuRecordContext::drawIndexedIndirect(GpuRasterId raster, GpuRasterBlend blend,
         return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": empty index or indirect buffer" };
     }
     constexpr VkDeviceSize stride = sizeof(VkDrawIndexedIndirectCommand);
-    if (VkDeviceSize(drawCount) * stride > indirectBuffer.size()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": " + std::to_string(drawCount) + " commands overrun the " + std::to_string(indirectBuffer.size()) + "-byte indirect buffer" };
+    if ((VkDeviceSize(firstCommand) + drawCount) * stride > indirectBuffer.size()) {
+        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": " + std::to_string(drawCount) + " commands from " + std::to_string(firstCommand) + " overrun the " + std::to_string(indirectBuffer.size()) + "-byte indirect buffer" };
     }
     if (drawCount == 0) {
         return {};
@@ -825,6 +951,8 @@ GpuRecordContext::drawIndexedIndirect(GpuRasterId raster, GpuRasterBlend blend,
     if (GpuStatus s = bindRaster(where, raster, blend, buffers, push); !s) {
         return s;
     }
+    touched_.push_back(indexBuffer.buffer());
+    touched_.push_back(indirectBuffer.buffer());
     vkCmdBindIndexBuffer(cmd_, indexBuffer.buffer(), 0, VK_INDEX_TYPE_UINT32);
     const uint32_t perDraw = maxDrawIndirectCount();
     for (uint32_t first = 0; first < drawCount; first += perDraw) {
@@ -833,7 +961,7 @@ GpuRecordContext::drawIndexedIndirect(GpuRasterId raster, GpuRasterBlend blend,
             return abortedStatus(where);
         }
         const uint32_t count = std::min(perDraw, drawCount - first);
-        vkCmdDrawIndexedIndirect(cmd_, indirectBuffer.buffer(), VkDeviceSize(first) * stride, count,
+        vkCmdDrawIndexedIndirect(cmd_, indirectBuffer.buffer(), (VkDeviceSize(firstCommand) + first) * stride, count,
                                  static_cast<uint32_t>(stride));
     }
     return {};
@@ -860,6 +988,7 @@ GpuRecordContext::endRaster()
                   &toCopy);
     rendered_ = rasterTarget_;
     rasterTarget_ = nullptr;
+    rasterDepth_ = nullptr;
     return {};
 }
 
@@ -884,6 +1013,7 @@ GpuRecordContext::copyToImage(const GpuBuffer& dst)
     VkBufferImageCopy region {};
     region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     region.imageExtent = { rendered_->desc().width, rendered_->desc().height, 1 };
+    touched_.push_back(dst.buffer());
     vkCmdCopyImageToBuffer(cmd_, rendered_->image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer(), 1, &region);
     memoryBarrier(cmd_, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kDrawStages
@@ -916,6 +1046,7 @@ GpuRecordContext::ownershipBarrier(const GpuBuffer& buffer, VkDeviceSize offset,
         b.srcQueueFamilyIndex = other;
         b.dstQueueFamilyIndex = mine;
     }
+    touched_.push_back(buffer.buffer());
     b.buffer = buffer.buffer();
     b.offset = offset;
     b.size = bytes;
@@ -972,6 +1103,14 @@ GpuRecordContext::waitExternalSemaphore(VkSemaphore semaphore)
 }
 
 void
+GpuRecordContext::waitTimeline(TimelineValue value)
+{
+    if (open_ && value) {
+        timelineWaits_.push_back(value);
+    }
+}
+
+void
 GpuRecordContext::hold(std::shared_ptr<void> object)
 {
     if (object) {
@@ -1007,19 +1146,31 @@ GpuRecordContext::copyBuffer(const GpuBuffer& src, const GpuBuffer& dst, std::sp
     dep.pMemoryBarriers = &before;
     vkCmdPipelineBarrier2(cmd_, &dep);
 
+    touched_.push_back(src.buffer());
+    touched_.push_back(dst.buffer());
     vkCmdCopyBuffer(cmd_, src.buffer(), dst.buffer(), static_cast<uint32_t>(regions.size()), regions.data());
 
     VkMemoryBarrier2 after { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
     after.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     after.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    after.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    after.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
+        | VK_PIPELINE_STAGE_2_HOST_BIT;
     after.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-        | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT;
     VkDependencyInfo dep2 { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     dep2.memoryBarrierCount = 1;
     dep2.pMemoryBarriers = &after;
     vkCmdPipelineBarrier2(cmd_, &dep2);
     return {};
+}
+
+GpuStatus
+GpuRecordContext::copyBuffer(const GpuBuffer& src, VkDeviceSize srcOffset, const GpuBuffer& dst, VkDeviceSize dstOffset,
+                             VkDeviceSize bytes)
+{
+    const VkBufferCopy region { srcOffset, dstOffset, bytes };
+
+    return copyBuffer(src, dst, std::span<const VkBufferCopy>(&region, 1));
 }
 
 GpuStatus
@@ -1039,6 +1190,11 @@ GpuRecordContext::fillBuffer(const GpuBuffer& dst, VkDeviceSize size, uint32_t v
     before.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     before.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    // A predicate is refilled only once the blocks that read it have begun.
+    if (conditionalStages()) {
+        before.srcStageMask |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        before.srcAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
     before.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     before.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
@@ -1046,6 +1202,7 @@ GpuRecordContext::fillBuffer(const GpuBuffer& dst, VkDeviceSize size, uint32_t v
     dep.pMemoryBarriers = &before;
     vkCmdPipelineBarrier2(cmd_, &dep);
 
+    touched_.push_back(dst.buffer());
     vkCmdFillBuffer(cmd_, dst.buffer(), 0, size, value);
 
     VkMemoryBarrier2 after { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -1054,6 +1211,10 @@ GpuRecordContext::fillBuffer(const GpuBuffer& dst, VkDeviceSize size, uint32_t v
     after.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     after.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    if (conditionalStages()) {
+        after.dstStageMask |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        after.dstAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
     VkDependencyInfo dep2 { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     dep2.memoryBarrierCount = 1;
     dep2.pMemoryBarriers = &after;
@@ -1078,6 +1239,8 @@ GpuRecordContext::copyFromExternal(const GpuBuffer& src, VkDeviceSize srcBytes, 
     }
     const uint32_t family = registry_.device().queueFamily(queue_);
 
+    touched_.push_back(src.buffer());
+    touched_.push_back(dst.buffer());
     VkBufferMemoryBarrier2 acquire { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
     acquire.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
     acquire.srcAccessMask = VK_ACCESS_2_NONE;
@@ -1150,6 +1313,7 @@ GpuStatus
 GpuRecordContext::submit(std::span<const TimelineValue> waits, TimelineValue signal, const std::function<bool()>& stop)
 {
     const char* where = "GpuRecordContext::submit";
+    registry_.device().reapRetired();
     if (!open_ || !aborted_) {
         if (GpuStatus s = recordable(where); !s) {
             return s;
@@ -1164,6 +1328,7 @@ GpuRecordContext::submit(std::span<const TimelineValue> waits, TimelineValue sig
     }
     // An aborted context still submits its waits and signal with no commands: waiters on `signal` and later
     // submissions waiting on it would otherwise hang, and the timeline must keep advancing in order.
+    endConditional();
     const bool runCommands = !aborted_;
     open_ = false;
     GpuDevice& device = registry_.device();
@@ -1215,6 +1380,7 @@ GpuStatus
 GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>& stop)
 {
     const char* where = "GpuRecordContext::submitAndWait";
+    registry_.device().reapRetired();
     if (!open_ || !aborted_) {
         if (GpuStatus s = recordable(where); !s) {
             return s;
@@ -1222,6 +1388,7 @@ GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>&
     }
     // An aborted context runs no commands, but still consumes the external waits, whose semaphores the other API
     // would otherwise find still signalled.
+    endConditional();
     const bool runCommands = !aborted_;
     open_ = false;
     if (!runCommands && externalWaits_.empty()) {
@@ -1240,7 +1407,7 @@ GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>&
         }
         waitInfos.clear();
     }
-    GpuStatus s = submitFenced(runCommands ? cmd_ : VK_NULL_HANDLE, waitInfos, timeoutNs);
+    GpuStatus s = submitFenced(runCommands ? cmd_ : VK_NULL_HANDLE, waitInfos, timeoutNs, stop);
     if (!runCommands) {
         if (!s) {
             s.aborted = true;
@@ -1252,7 +1419,8 @@ GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>&
 }
 
 GpuStatus
-GpuRecordContext::submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreSubmitInfo> waits, uint64_t timeoutNs)
+GpuRecordContext::submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreSubmitInfo> waits, uint64_t timeoutNs,
+                               const std::function<bool()>& stop)
 {
     GpuDevice& device = registry_.device();
     const VkDevice vk = device.device();
@@ -1271,7 +1439,24 @@ GpuRecordContext::submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreS
     GpuStatus s = device.submit(queue_, std::span<const VkSubmitInfo2>(&submit, 1), fence);
     bool mayBePending = (s.result == VK_ERROR_DEVICE_LOST);
     if (s) {
-        VkResult waited = vkWaitForFences(vk, 1, &fence, VK_TRUE, timeoutNs);
+        VkResult waited = VK_TIMEOUT;
+        for (uint64_t waitedNs = 0;;) {
+            const uint64_t slice = stop ? std::min(kStopPollNs, timeoutNs - waitedNs) : timeoutNs - waitedNs;
+            waited = vkWaitForFences(vk, 1, &fence, VK_TRUE, slice);
+            waitedNs += slice;
+            if ((waited != VK_TIMEOUT) || (waitedNs >= timeoutNs)) {
+                break;
+            }
+            if (stop()) {
+                // Work that finished as the stop came is kept.
+                waited = vkGetFenceStatus(vk, fence);
+                if (waited == VK_NOT_READY) {
+                    retireWork(fence);
+                    return stopped();
+                }
+                break;
+            }
+        }
         if (waited == VK_TIMEOUT) {
             std::fprintf(stderr, "GpuRecordContext::submitAndWait: the device work did not finish within %llu ms; the GPU device is treated as lost\n",
                          static_cast<unsigned long long>(timeoutNs / 1000000));
@@ -1336,13 +1521,13 @@ GpuRecordContext::runBatchesBeforeLast(std::span<const VkSemaphoreSubmitInfo> wa
         }
         const uint64_t work = finished_[i].work;
         const auto begin = std::chrono::steady_clock::now();
-        GpuStatus status = submitFenced(finished_[i].cmd, (i == 0) ? waits : std::span<const VkSemaphoreSubmitInfo>(), timeoutNs);
+        GpuStatus status = submitFenced(finished_[i].cmd, (i == 0) ? waits : std::span<const VkSemaphoreSubmitInfo>(), timeoutNs, stop);
         if (!status) {
             return status;
         }
         const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count());
         // A batch behind others on the queue looks slow, which only makes later batches shorter than they need be.
-        if ((ns > 0) && (work > 0) && ((i > 0) || externalWaits_.empty())) {
+        if ((ns > 0) && (work > 0) && ((i > 0) || (externalWaits_.empty() && timelineWaits_.empty()))) {
             const double sample = static_cast<double>(work) * static_cast<double>(kBatchTargetNs) / static_cast<double>(ns);
             const uint64_t measured = (sample >= static_cast<double>(kMaxBatchWork)) ? kMaxBatchWork : std::max(kMinBatchWork, static_cast<uint64_t>(sample));
             std::atomic<uint64_t>& learned = registry_.learnedBatchWork_;
@@ -1380,6 +1565,9 @@ std::vector<VkSemaphoreSubmitInfo>
 GpuRecordContext::externalWaitInfos() const
 {
     std::vector<VkSemaphoreSubmitInfo> infos;
+    for (const TimelineValue& value : timelineWaits_) {
+        infos.push_back(value.waitInfo());
+    }
     for (VkSemaphore semaphore : externalWaits_) {
         VkSemaphoreSubmitInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
         info.semaphore = semaphore;
@@ -1391,10 +1579,12 @@ GpuRecordContext::externalWaitInfos() const
     return infos;
 }
 
-void
-GpuRecordContext::parkInFlightWork()
+std::shared_ptr<void>
+GpuRecordContext::takeHoldings(std::shared_ptr<void> finalizer)
 {
     struct InFlight {
+        // Declared first, so that it runs once everything else is released.
+        std::shared_ptr<void> finalizer;
         std::vector<GpuBufferHandle> held;
         std::deque<GpuUniformBuffer> uniforms;
         std::vector<std::unique_ptr<GpuTexture>> textures;
@@ -1403,16 +1593,54 @@ GpuRecordContext::parkInFlightWork()
         std::vector<std::shared_ptr<void>> objects;
         std::vector<std::shared_ptr<GpuRasterPipeline>> rasters;
     };
-    auto parked = std::make_shared<InFlight>();
-    parked->held = std::move(held_);
-    parked->uniforms = std::move(uniforms_);
-    parked->textures = std::move(textures_);
-    parked->cachedTextures = std::move(cachedTextures_);
-    parked->kernels = std::move(kernels_);
-    parked->objects = std::move(heldObjects_);
-    parked->rasters = std::move(rasterPipelines_);
+    auto holdings = std::make_shared<InFlight>();
+    holdings->finalizer = std::move(finalizer);
+    holdings->held = std::move(held_);
+    holdings->uniforms = std::move(uniforms_);
+    holdings->textures = std::move(textures_);
+    holdings->cachedTextures = std::move(cachedTextures_);
+    holdings->kernels = std::move(kernels_);
+    holdings->objects = std::move(heldObjects_);
+    holdings->rasters = std::move(rasterPipelines_);
     ownRasters_.clear();
-    GpuDevice::parkForever(std::move(parked));
+    return holdings;
+}
+
+void
+GpuRecordContext::parkInFlightWork()
+{
+    GpuDevice::parkForever(takeHoldings(nullptr));
+}
+
+void
+GpuRecordContext::retireWork(VkFence fence)
+{
+    GpuDevice& device = registry_.device();
+    // The pool belongs to this thread, so only this thread may free the command buffers, once the work is done.
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::vector<VkCommandBuffer> buffers;
+    if (cmd_) {
+        buffers.push_back(cmd_);
+    }
+    for (const FinishedBatch& batch : finished_) {
+        buffers.push_back(batch.cmd);
+    }
+    cmd_ = VK_NULL_HANDLE;
+    finished_.clear();
+    registry_.retireCommandBuffers(pool_, std::move(buffers), done);
+    // The registry resets the descriptor sets the work reads once no recording is left, so this one lasts until the
+    // work is done.
+    std::shared_ptr<void> finalizer(nullptr, [registry = &registry_, vk = device.device(), pools = std::move(descriptorPools_), done](void*) {
+        for (VkDescriptorPool pool : pools) {
+            vkDestroyDescriptorPool(vk, pool, nullptr);
+        }
+        done->store(true, std::memory_order_release);
+        registry->recordingEnded();
+    });
+    descriptorPools_.clear();
+    retired_ = true;
+    device.retireWhenSignalled(fence, takeHoldings(std::move(finalizer)), std::move(touched_));
+    touched_.clear();
 }
 
 } // namespace gpu

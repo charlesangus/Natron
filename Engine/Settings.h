@@ -107,10 +107,32 @@ public:
     enum Viewer3DLightingEnum {
         // The stage's lights when it has any, else a light at the camera.
         eViewer3DLightingAuto = 0,
-        // Only the stage's lights: a stage with none shows its lit surfaces black.
+        // Only the stage's lights: a stage with none shows as USDRender renders it, black in Storm and
+        // lit by the delegate's own world in Cycles and MoonRay.
         eViewer3DLightingScene,
         // Only a light at the camera.
         eViewer3DLightingHeadlight
+    };
+
+    enum OutputStyleEnum {
+        eOutputStyleArrow = 0,
+        eOutputStyleNub
+    };
+
+    // When the 3D viewer draws boxes in place of the scene.
+    enum SceneStandInModeEnum {
+        eSceneStandInModeOff = 0,
+        // While the view moves, when the last full frame took longer than the budget.
+        eSceneStandInModeInteraction,
+        // In place of every full frame.
+        eSceneStandInModeAlways
+    };
+
+    // What the 3D viewer's stand-in draws a box for.
+    enum SceneStandInBoxesEnum {
+        // Each model prim, or each draw state row on a stage without models.
+        eSceneStandInBoxesModels = 0,
+        eSceneStandInBoxesRows
     };
 
     enum KnownHostNameEnum
@@ -167,6 +189,7 @@ public:
 
     U64 getMaximumDiskCacheNodeSize() const;
 
+    U64 getMaximumGeoDetailCacheSize() const;
     U64 getDiskTierSizeBytes() const;
 
     std::string getDiskTierLocation() const;
@@ -258,6 +281,16 @@ public:
     void getDefaultBackdropColor(float *r, float *g, float *b) const;
 
     int getDisconnectedArrowLength() const;
+
+    int getPipeWidth() const;
+
+    double getArrowheadWidth() const;
+
+    double getArrowheadLength() const;
+
+    int getOutputStubLength() const;
+
+    OutputStyleEnum getOutputStyle() const;
 
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
@@ -399,6 +432,18 @@ public:
     // scene units.
     double getViewer3DGuideSize() const;
 
+    // A new Viewer node's polygon budget knobs start from these.
+    bool getViewer3DPolygonBudget() const;
+    double getViewer3DPolygonLimit() const;
+    bool getViewer3DLoadBudget() const;
+    double getViewer3DLoadLimit() const;
+    bool getViewer3DCountWholeScene() const;
+    double getViewer3DCullDistance() const;
+    double getViewer3DFractionDistance() const;
+    double getViewer3DFractionPercent() const;
+    // A ViewerInstance::BudgetBoxesEnum.
+    int getViewer3DBudgetBoxes() const;
+
     // Sets the preference, which applies a preset's bindings to the 3D viewer's shortcuts.
     void setViewer3DNavigation(Viewer3DNavigationEnum navigation);
 
@@ -406,7 +451,6 @@ public:
 
     Viewer3DTransformTargetEnum getViewer3DTransformTarget() const;
     bool viewerNumberKeys() const;
-    bool viewerOverlaysPath() const;
 
     RotoShapeDragRenderEnum getRotoShapeDragRender() const;
 
@@ -415,6 +459,13 @@ public:
 
     // Sets the preference and saves it.
     void setViewer3DLighting(Viewer3DLightingEnum lighting);
+
+    SceneStandInModeEnum getSceneStandInMode() const;
+    // Milliseconds a full frame of the 3D viewer may take before its stand-in shows while the view moves.
+    int getSceneStandInBudgetMs() const;
+    SceneStandInBoxesEnum getSceneStandInBoxes() const;
+    // Milliseconds the view stays still before the full frame that replaces the stand-in starts.
+    int getSceneStandInRefillDelayMs() const;
     ///////////////////////////////////////////////////////
 
     bool areRGBPixelComponentsSupported() const;
@@ -447,12 +498,12 @@ public:
      **/
     std::string getDefaultOCIOConfigSourceForNewProjects() const;
 
-    RenderSchedulerModeEnum getRenderSchedulerMode() const;
-
     GpuComputeModeEnum getGpuComputeMode() const;
     // The UUID id of the chosen GPU device, or "" for automatic.
     std::string getGpuDevice() const;
     std::uint64_t getGpuMemoryBudgetMB() const;
+    // 0 for half the memory of the graphics card.
+    std::uint64_t getGpuTextureBudgetMB() const;
 
     bool isAutoTurboEnabled() const;
 
@@ -607,7 +658,6 @@ private:
     KnobIntPtr _numberOfParallelRenders;
     KnobBoolPtr _useThreadPool;
     KnobIntPtr _nThreadsPerEffect;
-    KnobChoicePtr _renderSchedulerMode;
     KnobBoolPtr _queueRenders;
 
     // General/Rendering
@@ -624,6 +674,7 @@ private:
     KnobChoicePtr _gpuComputeMode;
     KnobChoicePtr _gpuDevice;
     KnobIntPtr _gpuMemoryBudgetMB;
+    KnobIntPtr _gpuTextureBudget;
     KnobStringPtr _gpuStatus;
 
     // AI
@@ -695,8 +746,8 @@ private:
     KnobIntPtr _maxViewerDiskCacheGB;
     KnobIntPtr _maxDiskCacheNodeGB;
 
-    /// Deep renders are large and must not be able to evict the entire 2D image cache above, so
-    /// they get a separate budget entirely, RAM-only (deep has no on-disk cache in v1).
+    /// Geometry gets its own RAM-only budget, separate from the node cache.
+    KnobIntPtr _maxGeometryCacheGB;
     KnobPathPtr _diskCachePath;
     KnobPathPtr _diskTierLocation;
     KnobIntPtr _diskTierSize;
@@ -718,12 +769,24 @@ private:
     KnobChoicePtr _zoomedOutDemosaic;
     KnobIntPtr _maximumNodeViewerUIOpened;
     KnobBoolPtr _viewerNumberKeys;
-    KnobBoolPtr _viewerOverlaysPath;
     KnobChoicePtr _rotoShapeDragRender;
     KnobChoicePtr _viewer3DNavigation;
     KnobDoublePtr _viewer3DGuideSize;
+    KnobBoolPtr _viewer3DPolygonBudget;
+    KnobDoublePtr _viewer3DPolygonLimit;
+    KnobBoolPtr _viewer3DLoadBudget;
+    KnobDoublePtr _viewer3DLoadLimit;
+    KnobBoolPtr _viewer3DCountWholeScene;
+    KnobDoublePtr _viewer3DCullDistance;
+    KnobDoublePtr _viewer3DFractionDistance;
+    KnobDoublePtr _viewer3DFractionPercent;
+    KnobChoicePtr _viewer3DBudgetBoxes;
     KnobChoicePtr _viewer3DTransformTarget;
     KnobChoicePtr _viewer3DLighting;
+    KnobChoicePtr _sceneStandInMode;
+    KnobIntPtr _sceneStandInBudget;
+    KnobChoicePtr _sceneStandInBoxes;
+    KnobIntPtr _sceneStandInRefillDelay;
 
     // Nodegraph
     KnobPagePtr _nodegraphTab;
@@ -731,7 +794,12 @@ private:
     KnobBoolPtr _autoTurbo;
     KnobBoolPtr _snapNodesToConnections;
     KnobIntPtr _maxUndoSteps;
+    KnobIntPtr _pipeWidth;
+    KnobDoublePtr _arrowheadWidth;
+    KnobDoublePtr _arrowheadLength;
     KnobIntPtr _disconnectedArrowLength;
+    KnobIntPtr _outputStubLength;
+    KnobChoicePtr _outputStyle;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;

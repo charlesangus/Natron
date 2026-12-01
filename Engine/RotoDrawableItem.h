@@ -160,9 +160,7 @@ public:
 
     void setKeyframeOnAllTransformParameters(double time);
 
-    const std::list<KnobIPtr>& getKnobs() const;
-
-    KnobIPtr getKnobByName(const std::string& name) const;
+    virtual const std::list<KnobIPtr>& getKnobs() const OVERRIDE FINAL;
 
     /**
      * @brief Adds a knob the hosting effect owns on this item: it is saved, copied and hashed
@@ -221,7 +219,24 @@ public:
                                   const unsigned int mipmapLevel,
                                   const RectD& rotoNodeSrcRod);
 
+    /**
+     * @brief Whether the mask is the same at every frame: no keyframed point or feather, no
+     * animated, expression-driven or linked render-hashed knob, no track link and no per-shape
+     * motion blur. Activation and lifetime are left out, since an inactive item renders as an
+     * identity. Memoized against getContentHash(). MT-safe.
+     **/
+    bool isMaskFrameInvariant() const;
+
+    /**
+     * @brief Whether the item renders the same at every frame: its mask is frame invariant and it
+     * is active at every frame or at none. MT-safe.
+     **/
+    bool isFrameInvariant() const;
+
 private:
+    bool isMaskFrameInvariant(U64 contentHash) const;
+    bool computeMaskFrameInvariant() const;
+
     ImagePtr renderMaskInternal(const RectI& roi,
                                 const ImageLayerDesc& components,
                                 const double startTime,

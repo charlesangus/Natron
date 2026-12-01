@@ -28,7 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <map>
+#include <utility>
+#include <vector>
 
 #include <QThread>
 #include <QAbstractItemModel>
@@ -47,14 +50,16 @@ class FileSystemItem
     struct MakeSharedEnabler;
 
     // constructors should be privatized in any class that derives from std::enable_shared_from_this<>
-    FileSystemItem( const FileSystemModelPtr& model,
-                    bool isDir,
-                    const QString& filename,
-                    const QString& userFriendlySequenceName,
-                    const SequenceParsing::SequenceFromFilesPtr& sequence,
-                    const QDateTime& dateModified,
-                    quint64 size,
-                    const FileSystemItemPtr& parent = FileSystemItemPtr() );
+    FileSystemItem(const FileSystemModelWPtr& model,
+                   FileSystemModel* owner,
+                   bool isDir,
+                   const QString& filename,
+                   const QString& userFriendlySequenceName,
+                   const SequenceParsing::SequenceFromFilesPtr& sequence,
+                   const QDateTime& dateModified,
+                   quint64 size,
+                   const FileSystemItemPtr& parent = FileSystemItemPtr());
+
 public:
     // public constructors
 
@@ -106,6 +111,10 @@ public:
 
     quint64 getSize() const;
 
+    bool isSequenceChunk() const;
+    int getChunkFirstFrame() const;
+    int getChunkLastFrame() const;
+
     /**
      * @brief Add a new child, MT-safe
      **/
@@ -142,10 +151,15 @@ GCC_DIAG_SUGGEST_OVERRIDE_OFF
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
-
-    FileGathererThread(const FileSystemModelPtr& model);
+    explicit FileGathererThread(FileSystemModel* model);
 
     virtual ~FileGathererThread();
+
+    /**
+     * @brief Sets a callback run on the gatherer thread after a directory's items are added and before the
+     * directory is announced, so tests can act at that point. Pass an empty function to clear it.
+     **/
+    static void setGatheredHookForTests(const std::function<void()>& hook);
 
     void abortGathering();
 
@@ -203,11 +217,11 @@ GCC_DIAG_SUGGEST_OVERRIDE_OFF
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
-
-    enum Roles
-    {
+    enum Roles {
         FilePathRole = Qt::UserRole + 1,
         FileNameRole = Qt::UserRole + 2,
+        UserFriendlyNameRole = Qt::UserRole + 3,
+        ChunkRangeRole = Qt::UserRole + 4,
     };
 
     enum Sections
@@ -225,9 +239,16 @@ public:
     static void initDriveLettersToNetworkShareNamesMapping();
 #endif
 
+    /**
+     * @brief Makes a model. Its last reference released off the model's thread hands the deletion to that
+     * thread, so the model is never destroyed on its gatherer, which the destructor joins.
+     **/
+    static FileSystemModelPtr create();
 
+private:
     FileSystemModel();
 
+public:
     void initialize(SortableViewI* view);
 
     ////////////////////////////////////// Overridden from QAbstractItemModel ///////////////////////////////
@@ -304,6 +325,16 @@ public:
      * @brief Returns true if sequence mode is enabled
      **/
     bool isSequenceModeEnabled() const;
+
+    void setSplitSequencesOnGaps(bool split);
+
+    bool isSplitSequencesOnGapsEnabled() const;
+
+    void setSequenceSplit(const QString& sequencePath, bool split);
+
+    bool isSequenceSplit(const QString& sequencePath) const;
+
+    static std::vector<std::pair<int, int>> contiguousFrameRuns(const SequenceParsing::SequenceFromFiles& sequence);
 
     /*
      * @brief Make a new directory

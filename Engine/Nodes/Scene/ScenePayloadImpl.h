@@ -147,6 +147,11 @@ struct SceneLayerEntry {
     // gone. Not part of any hash.
     NodeWPtr author;
     std::string authorName;
+    // Nonzero when the layer replaces earlier layers of the same lineage, one node's: a
+    // SceneStage composes the lineage through a layer of its own and copies each new layer's
+    // content into it, so its stage hears of the fields that changed rather than of a swapped
+    // sublayer. The layer itself stays read-only and shared.
+    U64 lineage = 0;
 };
 
 /**

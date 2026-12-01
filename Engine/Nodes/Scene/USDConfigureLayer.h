@@ -84,7 +84,7 @@ public:
                        "Layers mode the layers added after this node do, up to a USDLayerEnd, a merge or a break. "
                        "USDWrite writes each such file and sublayers it from the file of the region around it. The scene "
                        "itself is unchanged.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_COMPOSITION,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDConfigureLayer.png",

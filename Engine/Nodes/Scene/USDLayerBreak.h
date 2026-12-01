@@ -57,7 +57,7 @@ public:
         .description = "Mark everything in the input scene as context: it still shows in the viewer and renders, but a "
                        "USDWrite with Strip Layers Above Breaks on leaves it out, so the file it writes holds only the "
                        "edits made after this node.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_COMPOSITION,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDLayerBreak.png",

@@ -128,7 +128,7 @@ public:
                        "flattens what Natron authored and writes the layer regions USDConfigureLayer names to "
                        "their own files; Flatten Layers mode flattens every layer into one file, keeping "
                        "references, payloads and variants; Flattened mode bakes everything into one layer.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_IO,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDWrite.png",

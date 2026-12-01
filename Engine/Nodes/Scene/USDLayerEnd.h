@@ -55,7 +55,7 @@ public:
         .description = "Close the innermost layer region opened by a USDLayerBegin or a USDConfigureLayer in Following "
                        "Layers mode: the layers added after this node go into the region around it. The scene itself is "
                        "unchanged.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_COMPOSITION,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDLayerEnd.png",

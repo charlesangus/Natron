@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/gprim.h>
@@ -262,6 +263,135 @@ findGuidePrims(const UsdStageRefPtr& stage,
     return prims;
 }
 
+GuideScan
+scanGuidesUnder(const UsdPrim& root)
+{
+    GuideScan scan;
+
+    if (!root) {
+        return scan;
+    }
+    const Usd_PrimFlagsPredicate predicate = UsdTraverseInstanceProxies();
+    for (UsdPrim at = root; at && !at.IsPseudoRoot(); at = at.GetParent()) {
+        if (!predicate(at)) {
+            return scan;
+        }
+    }
+    const UsdPrimRange range(root, predicate);
+    for (UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
+        const UsdPrim& prim = *it;
+        if (prim.IsPseudoRoot()) {
+            continue;
+        }
+        if (prim.HasAPI<UsdLuxLightAPI>()) {
+            scan.lights.push_back(prim.GetPath());
+        }
+        GuidePrim guide;
+        if (getGuideKind(prim, &guide.kind)) {
+            guide.path = prim.GetPath();
+            scan.guidePrims.push_back(guide);
+        }
+    }
+    std::sort(scan.guidePrims.begin(), scan.guidePrims.end(), [](const GuidePrim& a, const GuidePrim& b) { return a.path < b.path; });
+    std::sort(scan.lights.begin(), scan.lights.end());
+
+    return scan;
+}
+
+namespace {
+    template <typename T, typename PathOf>
+    void
+    replaceRangeUnder(const SdfPath& path,
+                      const std::vector<T>& found,
+                      std::vector<T>* sorted,
+                      PathOf pathOf)
+    {
+        // SdfPath order puts a path's descendants right after it.
+        const typename std::vector<T>::iterator first = std::lower_bound(sorted->begin(), sorted->end(), path, [&pathOf](const T& entry, const SdfPath& at) { return pathOf(entry) < at; });
+        typename std::vector<T>::iterator last = first;
+        while ((last != sorted->end()) && pathOf(*last).HasPrefix(path)) {
+            ++last;
+        }
+        const typename std::vector<T>::iterator at = sorted->erase(first, last);
+        sorted->insert(at, found.begin(), found.end());
+    }
+} // anonymous namespace
+
+void
+replaceGuidesUnder(const SdfPath& path,
+                   const GuideScan& found,
+                   GuideScan* scan)
+{
+    replaceRangeUnder(path, found.guidePrims, &scan->guidePrims, [](const GuidePrim& guide) -> const SdfPath& { return guide.path; });
+    replaceRangeUnder(path, found.lights, &scan->lights, [](const SdfPath& light) -> const SdfPath& { return light; });
+}
+
+std::vector<SdfPath>
+sortInTraversalOrder(const UsdStageRefPtr& stage,
+                     std::vector<SdfPath> paths)
+{
+    if (!stage || (paths.size() < 2)) {
+        return paths;
+    }
+    const Usd_PrimFlagsPredicate predicate = UsdTraverseInstanceProxies();
+    // By parent, where each child that a traversal reaches comes among its siblings.
+    std::map<SdfPath, std::map<TfToken, std::size_t>> positions;
+    const auto positionOf = [&](const UsdPrim& prim, std::size_t* position) {
+        const UsdPrim parent = prim.GetParent();
+        std::map<SdfPath, std::map<TfToken, std::size_t>>::iterator found = positions.find(parent.GetPath());
+        if (found == positions.end()) {
+            std::map<TfToken, std::size_t>& children = positions[parent.GetPath()];
+            std::size_t index = 0;
+            for (const UsdPrim& child : parent.GetFilteredChildren(predicate)) {
+                children[child.GetName()] = index++;
+            }
+            found = positions.find(parent.GetPath());
+        }
+        const std::map<TfToken, std::size_t>::const_iterator child = found->second.find(prim.GetName());
+        if (child == found->second.end()) {
+            return false;
+        }
+        *position = child->second;
+
+        return true;
+    };
+    // A traversal meets a prim after its ancestors and the subtrees of their earlier siblings, so
+    // its positions from the root down order it as the traversal does.
+    std::vector<std::pair<std::vector<std::size_t>, SdfPath>> keyed;
+    std::vector<SdfPath> unreached;
+    for (const SdfPath& path : paths) {
+        std::vector<std::size_t> key;
+        bool reached = true;
+        for (UsdPrim at = stage->GetPrimAtPath(path); reached; at = at.GetParent()) {
+            if (!at) {
+                reached = false;
+                break;
+            }
+            if (at.IsPseudoRoot()) {
+                break;
+            }
+            std::size_t position = 0;
+            reached = predicate(at) && positionOf(at, &position);
+            key.push_back(position);
+        }
+        if (reached) {
+            std::reverse(key.begin(), key.end());
+            keyed.emplace_back(std::move(key), path);
+        } else {
+            unreached.push_back(path);
+        }
+    }
+    std::sort(keyed.begin(), keyed.end());
+    std::sort(unreached.begin(), unreached.end());
+    paths.clear();
+    for (const std::pair<std::vector<std::size_t>, SdfPath>& entry : keyed) {
+        paths.push_back(entry.second);
+    }
+    paths.insert(paths.end(), unreached.begin(), unreached.end());
+
+    return paths;
+}
+
 void
 buildCameraLines(const GfCamera& camera,
                  double length,
@@ -447,7 +577,8 @@ hitTest(const SceneGizmo::View& view,
         const std::vector<Guide>& guides,
         const GfVec2d& pixel,
         const std::string& skipPath,
-        GfVec3d* world)
+        GfVec3d* world,
+        double maxDepth)
 {
     int best = -1;
     double bestDistance = kHitTolerancePixels;
@@ -469,14 +600,18 @@ hitTest(const SceneGizmo::View& view,
             if (distance > bestDistance) {
                 continue;
             }
+            // t runs evenly on screen; undo the perspective divide to find it along the line.
+            const double inverseA = 1. / clipW(view, wa);
+            const double inverseB = 1. / clipW(view, wb);
+            const double s = t * inverseB / ((1. - t) * inverseA + t * inverseB);
+            const GfVec3d at = wa + (wb - wa) * s;
+            if (view.viewProjection.Transform(at)[2] > maxDepth) {
+                continue;
+            }
             bestDistance = distance;
             best = (int)g;
             if (world) {
-                // t runs evenly on screen; undo the perspective divide to find it along the line.
-                const double inverseA = 1. / clipW(view, wa);
-                const double inverseB = 1. / clipW(view, wb);
-                const double s = t * inverseB / ((1. - t) * inverseA + t * inverseB);
-                *world = wa + (wb - wa) * s;
+                *world = at;
             }
         }
     }

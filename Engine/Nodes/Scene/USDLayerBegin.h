@@ -56,7 +56,7 @@ public:
         .description = "Open a layer region: the layers added after this node, up to the matching USDLayerEnd, go into one "
                        "layer, which a USDConfigureLayer inside the region names a file for. Without one, the region is "
                        "written into the file of the region around it. The scene itself is unchanged.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_COMPOSITION,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDLayerBegin.png",

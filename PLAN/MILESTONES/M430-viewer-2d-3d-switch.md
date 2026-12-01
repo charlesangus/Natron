@@ -106,7 +106,7 @@ Acceptance sketch:
   - approach: the scene graph's tree build skips `/__NatronViewerPreview` (`ViewerStageSource`, `SceneGraphPanel.cpp:143-175`, feeds it the viewport's stage). Picks that resolve under that root are dropped. Bound meshes still pick as themselves.
   - verify: covered by the P3.T4 GUI script.
   - size: M
-- [ ] M430.P3.T4 — Xvfb GUI script for the switch
+- [x] M430.P3.T4 — Xvfb GUI script for the switch
   - files: `Tests/gui/m430_viewer_2d_3d_switch.py` (new), `Tests/gui/m511_viewer_toolbar_fit.py` (also asserts the second row)
   - approach: at 1920x1080, saving one PNG per screenshot, check the following. (a) On USDRead(`texture-paint-quad.usda`) → USDRender → Viewer, `viewer3DButton` is enabled and unchecked, and 2D shows the render [shot]. (b) Clicking it shows the 3D view with the quad [shot]. The Look Through menu's first entry is "Render Camera (/World/Camera)", and picking it looks through that camera [shot]. The scene graph lists the USDRead's prims. (c) Connect USDRead → USDTexturePaint, paint and bake a red stroke as `m53_usd_texture_paint.py` does, then view USDTexturePaint. In 3D, the pixel at the stroke is red and away from it the base shows [shot]. The scene graph has no `__NatronViewerPreview`. (d) Moving A to a Constant gives 2D with the button disabled. Moving back gives 3D again. (e) Save, reopen, and the viewer opens in 3D on USDRender. (f) USDRead on A has the button checked and disabled. Both toolbar rows fit.
   - verify: the script passes via `build.sh --gui`.
@@ -114,7 +114,7 @@ Acceptance sketch:
 
 ## Phase 430.4: Docs
 
-- [ ] M430.P4.T1 — Document the 3D view of image nodes
+- [x] M430.P4.T1 — Document the 3D view of image nodes
   - files: `Engine/Nodes/Scene/docs/USDRender.md`, `Engine/Nodes/Scene/docs/USDTexturePaint.md`
   - approach: USDRender: View 3D shows the input scene, and the Render Camera entry looks through the camera it renders with. USDTexturePaint: View 3D shows the matched meshes with the output bound as a preview, which overrides their material in the Viewer only. Name no other applications. The USDTexturePaint text goes in its own section, to rebase cleanly over M314.
   - verify: the docs lint target passes; a review checks knob and label accuracy.

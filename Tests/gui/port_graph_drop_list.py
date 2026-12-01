@@ -192,6 +192,10 @@ try:
         QApplication.processEvents()
         names = attributes(popup)
         check(HIDDEN in names, "filtering by %s lists it (%r)" % (HIDDEN, names))
+        check(len(names) > 1, "the filter also lists other matches, so Return needs the exact one (%r)" % names)
+        current = tree_of(popup).currentItem()
+        current_attribute = current.data(0, Qt.UserRole) if current is not None else None
+        check(current_attribute == HIDDEN, "the exact match is current before Return (%r)" % current_attribute)
         yield from pick(popup, HIDDEN)
         check_bound("hidden picked", material, source, HIDDEN, True)
         check_bound("hidden picked", material, source, UNSHOWN, True)

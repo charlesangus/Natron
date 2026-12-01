@@ -276,7 +276,16 @@ PortAttributeList::applyFilter()
         heading->setHidden(!any);
     }
     QTreeWidgetItem* first = firstListed();
-    _tree->setCurrentItem(first);
+    QTreeWidgetItem* initial = first;
+    if (!text.isEmpty()) {
+        for (QTreeWidgetItem* item : listedItems()) {
+            if (item->data(0, kAttributeRole).toString().compare(text, Qt::CaseInsensitive) == 0) {
+                initial = item;
+                break;
+            }
+        }
+    }
+    _tree->setCurrentItem(initial);
     _message->setText(first ? QString() : tr("No attribute matches \"%1\".").arg(text));
     _message->setVisible(!first);
 }

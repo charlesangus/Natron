@@ -546,6 +546,36 @@ stage nested in another counts only in the inner one, and `other_ms` is the rest
 masks a RotoPaint render draws on its own thread also count in its `tree_ms`. Unset, the timers cost
 one branch each.
 
+## Packed-copy orbit
+
+`geo_instancing_bench.py` times the geometry viewer on packed copies. Preset `million_copy_orbit`
+(the default, chosen with `BENCH_PRESET`) builds GeoPrimitive (`type` grid, `gridRows` 25,
+`gridColumns` 40: 1,000 quads, `gridSize` 0.05) as the Source of a GeoCopyToPoints with
+`packAndInstance` on, whose Target is a GeoScatter (`generateBy` count, `count` 1,000,000) over a
+second GeoPrimitive grid of `gridSize` 10 x 10, and connects Viewer1 to it. It reports
+`cook_to_first_frame_ms` (from connecting the viewer to the first frame presented with the scene in
+it, so the cook and the scene sync are included), then orbits like `budget_orbit` (Alt-drag with the
+interaction stand-in Off) for `BENCH_ORBIT_REPS` segments (default 3) of `BENCH_ORBIT_S` seconds
+(default 4), and reports `orbit_fps` per segment and their median. The median is judged against 30 fps
+only on a real GPU; elsewhere the verdict is `not_valid`. A run takes a few minutes, far inside the
+bench runtime budget. Preset `copy_orbit_10k` (or `BENCH_COPIES`) is a cheap check that the bench runs.
+
+On the GPU host, from the repository root, with the display and AppImage of a heavy scene run:
+
+```
+GUI_TEST_HOST_DISPLAY="$DISPLAY" BENCH_GPU=1 GUI_TEST_TIMEOUT=1800 \
+  NATRON_GUI_TEST_OUT=build/bench-gpu/out/copy-orbit-after BENCH_LABEL=after \
+  Tests/gui/run-gui-test.sh tools/bench/geo_instancing_bench.py <Natron.AppImage>
+```
+
+On a cloud GPU, run the same command through the cloud-gpu skill's VM (a real Xorg on its NVIDIA
+GPU), with the AppImage staged there. The result is the `RESULT` line in `results.txt` and one JSON
+line in `million_copy_orbit.json`, both under `NATRON_GUI_TEST_OUT`.
+
+A before and after comparison runs in one sitting on one host: run the command for the AppImage
+without the change and again for the one with it, one after the other, each with its own
+`NATRON_GUI_TEST_OUT` and `BENCH_LABEL`, so the two share a GPU and driver state.
+
 ## Heavy scene fixtures
 
 `heavy_scene_make.py` generates the two scenes the scene-viewer budgets run against, under

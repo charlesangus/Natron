@@ -810,7 +810,7 @@ future core work has solid ground to build on.
 | F20 | 2D Fluids | open |  |  | feature/f20-2d-fluids | Grid smoke and fire simulated in image space from image sources and motion vectors, with a shading node. |
 | F21 | Geometry Operators | open |  |  | feature/f21-geometry-operators | Houdini SOP operator batches: modeling, advanced modeling, attribute, deformer and time ops, PolyExtrude/Boolean/Fuse, and a Bezier curve primitive. |
 | F22 | Native VDB | shipping | bosley-executor |  | feature/f22-native-vdb | An OpenVDB volume primitive in native geometry, bridged to USD, with conversion, SDF ops and a volume wrangle. |
-| F23 | Deep Nodes | open |  |  | feature/f23-deep-nodes | Native deep filtering, transform, inspection and tier-2 nodes on the existing deep transport: OpenDCX DeepBlur and DeepTransform, DeepSample and a chosen DeepC-style set. |
+| F23 | Deep Nodes | open | natron-executor-4 |  | feature/f23-deep-nodes | Native deep filtering, transform, inspection and tier-2 nodes on the existing deep transport: OpenDCX DeepBlur and DeepTransform, DeepSample and a chosen DeepC-style set. |
 | F24 | Deep Rendering | open |  |  | feature/f24-deep-rendering | Render true deep images in process from Nucleon Utility, Cycles and MoonRay through one host-side deep render buffer, with DeepCompact. |
 | F25 | Overlay Flow | open |  |  | feature/f25-overlay-flow | Overlays deform through every warp and onto projected geometry, with CardProject25D's 2.5D projection carrying them through. |
 | F26 | MaterialX Rendering | open |  |  | feature/f26-materialx-rendering | Render MaterialX materials in Cycles and MoonRay through native translation, with .mtlx input and a USDOpenPBR lookdev node. |
@@ -828,8 +828,8 @@ future core work has solid ground to build on.
 | F38 | Scene Authoring And Lighting | open |  |  | feature/f38-scene-authoring-and-lighting | The survey-driven scene authoring and lighting set (M562–M581): relationship, tweak, metadata and layer editing, collections, light linking and mixing, render attributes and regions, catalogue, restructure, instances, constraints, queries, inspection and load masks. |
 | F39 | Edge Extend Family | open |  |  | feature/f39-edge-extend-family | Native edge-extend nodes (EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort) on a shared fill kit, plus EdgeDetail for restoring detail. |
 | F40 | 3D Viewer Tools | open | bosley-executor |  | feature/f40-3d-viewer-tools | Three-bar 3D viewer toolbars, a combined transform handle, geometry handles and component transforms, snapping, marker controls and group pickers, accepted in one UAT. |
-| F41 | Native Geometry Scene Index | open | bosley-executor |  | feature/f41-native-geometry-scene-index | Storm draws native geometry from a Hydra scene index built from GeoUsdConvert, with no USD staging in the viewer, no flash frames and faster drags on heavy geometry. Waits for F15 - Native Geometry to land. |
-| F42 | Geometry USD Bridge Controls | open | bosley-executor |  | feature/f42-geometry-usd-bridge-controls | GeoToUSD path, placement, attribute and material controls, USDToGeo source controls and a USDGeoModify node, accepted in one UAT. |
+| F41 | Native Geometry Scene Index | open | natron-executor-4 |  | feature/f41-native-geometry-scene-index | Storm draws native geometry from a Hydra scene index built from GeoUsdConvert, with no USD staging in the viewer, no flash frames and faster drags on heavy geometry. Waits for F15 - Native Geometry to land. |
+| F42 | Geometry USD Bridge Controls | open | natron-executor-4 |  | feature/f42-geometry-usd-bridge-controls | GeoToUSD path, placement, attribute and material controls, USDToGeo source controls and a USDGeoModify node, accepted in one UAT. |
 | F43 | USD Asset Pipeline | open |  |  | feature/f43-usd-asset-pipeline | Hand assets from lookdev to lighting in plain USD: look layers applied across stages, published components with a material layer and variants, and an asset gallery to drop them into a graph. |
 | F44 | UI Polish Batch III | open |  |  | feature/f44-ui-polish-batch-iii | Node graph, toolbar, icon, scene graph and 3D viewer follow-ups — centred and complete icons, toolbar modes, smoother creation and wiring, look-through handoff and forced draw states — on one build, one UAT and one merge. |
 | F45 | Photo Library | open |  |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
@@ -898,7 +898,6 @@ future core work has solid ground to build on.
 - **M187 - Variable Sharpen And Glow:** on hold, not eligible for pickup (user, 2026-10-27, inbox). Resume only with the user's say-so.
 - **M188 - Variable Median And DirBlur:** on hold, not eligible for pickup (user, 2026-10-27, inbox). Resume only with the user's say-so.
 - **M68 - Headless GL EGL:** deferred, not eligible for pickup without the user's go-ahead (user, 2026-10-05). Its `Deps` were filled 2026-11-14, so this line is now what holds it.
-- **M21 - Deep Tier-2 Nodes (cat-plan, 2026-11-14):** which DeepC-style nodes make the cut (DeepCGrade-alike, position and normal mattes, DeepSlice, DeepHoldout variants)? The stub cannot be elaborated until the node list is chosen.
 - **M174 - Wayland Support:** blocked until the user approves starting it (user, 2026-10-24). Stub; elaborate on approval.
 
 

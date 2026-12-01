@@ -9,9 +9,10 @@ normal mattes, DeepSlice, DeepHoldout variants), each small on the native deep t
 Deep Compositing v1 built and M60 - Deep Layers And Channels gave layers. A member of F23 -
 Deep Nodes.
 
-Blocked on: the user choosing the node list (board `# Open questions`). The design doc's
-scope-gravity rule requires amending `PLAN/DESIGN/2026-09-05-deep-and-3d-native-extensions.md`
-with the agreed list before this milestone is elaborated.
+Blocked on: elaboration only — the node list is settled (full DeepC parity, user 2026-12-01);
+the elaborator enumerates DeepC's nodes and controls from its source
+(github.com/charlesangus/DeepC) and splits into further F23 - Deep Nodes members if one
+milestone is too big.
 
 Acceptance sketch:
 - The chosen DeepC-equivalent nodes ship on the native deep API (`renderDeepRoI`,
@@ -33,3 +34,6 @@ Acceptance sketch:
   depth-AOV deep redundant, so the USDRender depth AOV + DeepFromImage bridge and DeepToPoints
   are cut. DeepDefocus moved out to M295 - Native DeepDefocus, which already owns it. Renamed
   from "Deep Tier-2 And Bridges".
+- 2026-12-01 — Node list (user): full DeepC parity — DeepGrade, position and normal mattes,
+  DeepSlice, the DeepHoldout variants, and every other DeepC node, each with all its controls.
+  Design doc amended. Answers the 2026-11-14 open question.

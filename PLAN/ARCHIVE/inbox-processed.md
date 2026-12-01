@@ -1090,3 +1090,9 @@ Same suite as the MoonRay hang entry above, different symptom: PR #395 (F28 - Co
 - from: bosley-executor (user: merge M481, follow up)
 
 budget_orbit on a cloud RTX 3090 with the default 20M budget (results .local/vast/runs/cloud-gpu-20261130T153146Z): the city scene (5.6M polys, nothing demoted) orbits at 18 fps; Island (13.8 billion polys counted, 19.9M drawn) stalls 110-127 ms per camera stop, orbits at 10.7 fps, and the budget takes ~9.5 s to apply after a stop. M481's gate wanted ≥30 fps orbit and ≤100 ms stall. New milestone: profile the Storm draw of budgeted scenes (instancing, budget boxes draw cost, whether 20M is a sane default for 30 fps on this class of GPU and on modest GPUs), cut the per-stop main-thread stall below 100 ms, and bring the apply time down (the remaining O(scene) paths noted in M481's Decisions: held-box rebuild, applyBudget at a stop, SceneGraphModel::refresh per chunk). Re-run budget_orbit (build/vast-logs/m481-orbit.sh) as its gate.
+
+### 2026-12-01T12:30:00Z — answer — M21 - Deep Tier-2 Nodes node list
+- refs: M21
+- from: natron-executor-4 (user answer, 2026-12-01)
+
+Answers the `# Open questions` item on M21 - Deep Tier-2 Nodes. The user chose all four candidates — DeepGrade (DeepCGrade-alike), position and normal mattes, DeepSlice, and the DeepHoldout variants — and added "full DeepC parity": the node list is the whole DeepC set, not a subset. Amend `PLAN/DESIGN/2026-09-05-deep-and-3d-native-extensions.md` with that list, then elaborate M21 (full DeepC parity is likely more than one milestone; split into further F23 - Deep Nodes members as needed, with a params→knob audit per ported node).

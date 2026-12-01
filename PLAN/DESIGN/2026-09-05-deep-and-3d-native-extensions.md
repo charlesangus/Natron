@@ -212,6 +212,9 @@ Tier 1: `DeepRead`, `DeepWrite` (OIIO DeepData; EXR deep scanline/tiled),
 (+Z input), `DeepRecolor`, `DeepCrop`/`DeepReformat`, `DeepExpression`.
 Tier 2 (ports of DeepC concepts onto the native API): DeepCGrade-alike,
 position/normal mattes, DeepSlice, DeepHoldout variants, DeepDefocus.
+Tier 2 scope (user, 2026-12-01): **full DeepC parity** — every DeepC node
+ported onto the native API with all its controls and defaults, plus the
+DeepSlice and DeepHoldout variants. DeepDefocus is M295's.
 Tier 2 is where owning DeepC pays off — each node is small once the transport
 exists, and the author holds the copyright for relicensing whatever GPLv3-only
 pieces need it.

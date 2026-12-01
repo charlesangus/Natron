@@ -441,10 +441,12 @@ try:
         select(FILE_ONLY)
         ok = yield ("until", lambda: selection() == [FILE_ONLY], POLL_TIMEOUT_S)
         check(ok, "the volume with no extent is selected (%r)" % (selection(),))
-        ok = yield ("until", lambda: guides().get(FILE_ONLY, ("", None))[0] == "volume", POLL_TIMEOUT_S)
-        check(ok, "the volume with no extent draws a box from its file (%r)" % (guides(),))
         key(view(), Qt.Key_F)
         yield settle()
+        # The recorded guides are those with a segment midpoint on screen, and this box lies
+        # off-screen until the framing brings it in.
+        ok = yield ("until", lambda: guides().get(FILE_ONLY, ("", None))[0] == "volume", POLL_TIMEOUT_S)
+        check(ok, "the volume with no extent draws a box from its file (%r)" % (guides(),))
         low = (FILE_ONLY_OFFSET[0] - 0.05, FILE_ONLY_OFFSET[1] + 0.95, FILE_ONLY_OFFSET[2] - 0.05)
         high = (FILE_ONLY_OFFSET[0] + 0.15, FILE_ONLY_OFFSET[1] + 1.15, FILE_ONLY_OFFSET[2] + 0.15)
         ok, camera, centre, distance = framed_as(low, high)

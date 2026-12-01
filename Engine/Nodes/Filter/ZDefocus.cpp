@@ -190,6 +190,9 @@ struct ZDefocusState {
     std::shared_ptr<const LensAberration> lens;
     std::vector<std::vector<unsigned char>> groupSharp;
     std::function<BokehRunCache::Runs(int, int, int, int)> kernel;
+    // With a traced lens, the halo slice k's kernels for a group are cropped to, which the
+    // gather keeps them within when it moves them: band.margin is then 1.
+    std::function<void(int, int, int*, int*)> caps;
     LensBandRuns band;
     int coverageGroups = 1;
     std::size_t lensTaps = 1;
@@ -455,6 +458,12 @@ lensBuildWorker(const ZDefocusStatePtr& state,
                 s->band.item(b, item, &group, &i, &j);
                 const bool skip = s->groupSharp[k][group] || !(used & (1u << group));
                 s->band.runs[item] = skip ? BokehRunCache::Runs() : s->kernel(k, group, i, j);
+                if ((s->band.margin > 0) && s->band.runs[item]) {
+                    int capX = 0;
+                    int capY = 0;
+                    s->caps(k, group, &capX, &capY);
+                    s->band.centres[item] = lensCellCentre(*s->band.runs[item], capX, capY);
+                }
             }
         };
     };
@@ -486,8 +495,9 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
         const std::size_t n = (std::size_t)std::max(1, x2 - x1);
         std::shared_ptr<std::vector<double>> acc = std::make_shared<std::vector<double>>(n);
         std::shared_ptr<std::vector<float>> rows = std::make_shared<std::vector<float>>((std::size_t)(groups + 1) * n + (std::size_t)scratch.width);
+        std::shared_ptr<LensBlendScratch> blend = (s->band.margin > 0) ? std::make_shared<LensBlendScratch>(n) : std::shared_ptr<LensBlendScratch>();
 
-        return [s, k, b, tables, coverage, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows](int line) {
+        return [s, k, b, tables, coverage, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows, blend](int line) {
             if (x1 == x2) {
                 return;
             }
@@ -518,6 +528,10 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                         std::copy(w + x1, w + x2, a);
                         continue;
                     }
+                    if (blend) {
+                        lensBlendGatherRow(lens, s->band, b, g, tables + (std::size_t)nPlanes * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), a);
+                        continue;
+                    }
                     lens.forEachSegment(rx1 + x1, rx1 + x2, [&](int xa, int xb, int i) {
                         bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, s->band.at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), a + (xa - rx1 - x1));
                     });
@@ -530,6 +544,8 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                         for (int x = 0; x < x2 - x1; ++x) {
                             c[x] = (a[x] > 0.f && std::isfinite(src[x])) ? a[x] * src[x] : 0.f;
                         }
+                    } else if (blend) {
+                        lensBlendGatherRow(lens, s->band, b, g, tables + (std::size_t)p * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), c);
                     } else {
                         lens.forEachSegment(rx1 + x1, rx1 + x2, [&](int xa, int xb, int i) {
                             bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, s->band.at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), c + (xa - rx1 - x1));
@@ -1278,6 +1294,7 @@ ZDefocus::getParams(double time,
         params.lens = LensAberrationParams();
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
+        params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
     }
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
@@ -2426,6 +2443,10 @@ setUpLens(const ZDefocusParams& params,
         state->kernel = [table, lens, params, context, cache, cocAtInfinity, cocs, sliceRadii](int k, int group, int i, int j) -> BokehRunCache::Runs {
             return tracedRuns(*table, *lens, params, context, *cache, cocAtInfinity, cocs[k], sliceRadii[k][group], group, i, j);
         };
+        state->caps = [table, params, context, cocs, sliceRadii](int k, int group, int* capX, int* capY) {
+            ZDefocus::tracedCaps(params, context, table.get(), cocs[k], sliceRadii[k][group].first, sliceRadii[k][group].second, capX, capY);
+        };
+        state->band.margin = 1;
     } else if (image) {
         const uint64_t hash = BokehRunCache::imageHash(image->values.data(), image->width, image->height);
         state->kernel = [cache, image, hash, lens, sliceRadii](int k, int group, int i, int j) -> BokehRunCache::Runs {
@@ -2448,8 +2469,9 @@ setUpLens(const ZDefocusParams& params,
     state->band.cells = lens->cells(window);
     state->band.groups = groups;
     state->coverageGroups = groups;
-    // Two table reads per kernel row, for the weights and for each plane, per group.
-    state->lensTaps = (std::size_t)(2 * (2 * haloY + 1)) * (std::size_t)groups;
+    // Two table reads per kernel row, for the weights and for each plane, per group; a traced
+    // lens's blend gathers about twice.
+    state->lensTaps = (std::size_t)(2 * (2 * haloY + 1)) * (std::size_t)groups * (table ? 2 : 1);
 } // setUpLens
 
 } // anon namespace

@@ -54,6 +54,10 @@ enum class CatEyeOrientation {
     Tangential
 };
 
+/// The side of a grid cell, in full-resolution pixels, and the finer one of a traced lens at high quality.
+constexpr double kLensCellSize = 32.;
+constexpr double kLensFineCellSize = 16.;
+
 struct LensAberrationParams {
     // How far the second aperture is offset at the format's corners, in kernel radii, and
     // proportionally nearer the centre; 0 leaves every kernel whole.
@@ -69,6 +73,8 @@ struct LensAberrationParams {
     // perChannel every colour channel is a group of its own whatever its scale.
     bool perCell = false;
     bool perChannel = false;
+    // The side of a cell of the grid, in full-resolution pixels.
+    double cellSize = kLensCellSize;
 
     bool hasCatEye() const
     {
@@ -102,7 +108,7 @@ struct LensAberrationParams {
     bool operator==(const LensAberrationParams& o) const
     {
         return (catEye == o.catEye) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
-            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel);
+            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (cellSize == o.cellSize);
     }
 
     bool operator!=(const LensAberrationParams& o) const
@@ -162,7 +168,7 @@ spreadItems(int line,
  *
  * The cat-eye clips every kernel by a second aperture, a disc of the kernel's radius offset as a
  * function of the position in the format. The position is constant over the cells of a grid
- * anchored at the format's centre, kCellSize full-resolution pixels a side and scaled with the
+ * anchored at the format's centre, cellSize full-resolution pixels a side and scaled with the
  * render, so that a pixel's kernel depends neither on the render window nor on the scale. A
  * cell's position is its centre's offset from the format's centre in canonical coordinates over
  * the format's half-diagonal, 1 at the corners, its length clamped to 1 beyond them. The clip disc
@@ -176,8 +182,6 @@ spreadItems(int line,
  **/
 class LensAberration {
 public:
-    static constexpr double kCellSize = 32.;
-
     /**
      * @brief The aberrations of params over format, in full-resolution pixels of pixel aspect
      * ratio par, rendered at scale (scaleX, scaleY).
@@ -187,6 +191,12 @@ public:
                    double par,
                    double scaleX,
                    double scaleY);
+
+    /// The side of a cell, in full-resolution pixels.
+    double cellSize() const
+    {
+        return _cellSize;
+    }
 
     bool hasCatEye() const
     {
@@ -226,6 +236,12 @@ public:
 
     /// The cells over window.
     LensCells cells(const RectI& window) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The position of the centre of pixel (x, y) at the render's scale in the grid, in
+     * cells from the centre of cell (0, 0): cell (i, j)'s centre is at (i, j).
+     **/
+    void gridPosition(int x, int y, double* fx, double* fy) const;
 
     /**
      * @brief window's cells cut into bands of whole cell rows, bottom to top, each at least
@@ -282,6 +298,7 @@ private:
     double _groupScales[3] = { 1., 1., 1. };
     int _nGroups = 1;
     // The format's centre in full-resolution pixels, its canonical half-diagonal, and the scale.
+    double _cellSize = kLensCellSize;
     double _centreX = 0.;
     double _centreY = 0.;
     double _halfDiagonal = 1.;
@@ -401,18 +418,48 @@ private:
 };
 
 /**
+ * @brief Where a cell's kernel centres its light, in pixels of the kernel's offsets, and how far
+ * its runs may be moved, loX .. hiX and loY .. hiY, so that they stay within the halo they were
+ * cropped to and a render reads the same pixels whatever its window.
+ **/
+struct LensCellCentre {
+    double x = 0.;
+    double y = 0.;
+    int loX = 0;
+    int hiX = 0;
+    int loY = 0;
+    int hiY = 0;
+};
+
+/// The centre of the runs of a kernel cropped to capX x capY.
+LensCellCentre lensCellCentre(const std::vector<BokehRun>& runs, int capX, int capY) WARN_UNUSED_RETURN;
+
+/**
  * @brief The kernels' runs of one band of a window's cells at a time, by group, band cell row and
  * column: what a defocus holds while it gathers the band, so that a frame never holds all its
- * cells' kernels at once.
+ * cells' kernels at once. With a margin of 1 it also holds the ring of cells around the band, and
+ * each kernel's centre, for lensBlendGatherRow().
  **/
 struct LensBandRuns {
     LensCells cells;
     int groups = 1;
+    int margin = 0;
     std::vector<BokehRunCache::Runs> runs;
+    std::vector<LensCellCentre> centres;
+
+    int heldColumns() const
+    {
+        return cells.columns + 2 * margin;
+    }
+
+    int heldRows(const LensBand& band) const
+    {
+        return band.cellRows() + 2 * margin;
+    }
 
     std::size_t size(const LensBand& band) const
     {
-        return (std::size_t)groups * (std::size_t)band.cellRows() * (std::size_t)cells.columns;
+        return (std::size_t)groups * (std::size_t)heldRows(band) * (std::size_t)heldColumns();
     }
 
     /// Room for the largest of bands.
@@ -423,6 +470,7 @@ struct LensBandRuns {
             largest = std::max(largest, size(band));
         }
         runs.assign(largest, BokehRunCache::Runs());
+        centres.assign(margin > 0 ? largest : 0, LensCellCentre());
     }
 
     /// The group and cell of band's kernel k, k < size(band).
@@ -432,11 +480,20 @@ struct LensBandRuns {
               int* i,
               int* j) const
     {
-        const std::size_t columns = (std::size_t)cells.columns;
+        const std::size_t columns = (std::size_t)heldColumns();
+        const std::size_t rows = (std::size_t)heldRows(band);
         const std::size_t rest = k / columns;
-        *i = cells.i1 + (int)(k % columns);
-        *j = band.j1 + (int)(rest % (std::size_t)band.cellRows());
-        *group = (int)(rest / (std::size_t)band.cellRows());
+        *i = cells.i1 - margin + (int)(k % columns);
+        *j = band.j1 - margin + (int)(rest % rows);
+        *group = (int)(rest / rows);
+    }
+
+    std::size_t index(const LensBand& band,
+                      int group,
+                      int i,
+                      int j) const
+    {
+        return ((std::size_t)group * (std::size_t)heldRows(band) + (std::size_t)(j - band.j1 + margin)) * (std::size_t)heldColumns() + (std::size_t)(i - cells.i1 + margin);
     }
 
     /// The runs of group's kernel in cell (i, j) of band, built.
@@ -445,9 +502,50 @@ struct LensBandRuns {
                                     int i,
                                     int j) const
     {
-        return *runs[((std::size_t)group * (std::size_t)band.cellRows() + (std::size_t)(j - band.j1)) * (std::size_t)cells.columns + (std::size_t)(i - cells.i1)];
+        return *runs[index(band, group, i, j)];
     }
 };
+
+/**
+ * @brief The space lensBlendGatherRow() works in for a row of up to n pixels, kept by a worker
+ * across rows.
+ **/
+struct LensBlendScratch {
+    explicit LensBlendScratch(std::size_t n);
+
+    std::vector<double> acc;
+    std::vector<double> sum;
+    std::vector<float> gathered;
+    std::vector<float> weight;
+    std::vector<int> key;
+    std::vector<int> moveX;
+};
+
+/**
+ * @brief bokehGatherRow() of row y over [x1, x2) of the band's cells with the kernels of
+ * group, for kernels whose light moves from cell to cell: dst gets the gather of each pixel's
+ * cell kernel moved to the centre the four nearest cells' centres give at the pixel, and within
+ * kLensBlendBand cells of a cell edge a blend of the neighbouring cells' gathers so moved. runs
+ * holds a margin of 1. originX, originY is the pixel at the tables' (0, 0) at the render's scale.
+ **/
+void lensBlendGatherRow(const LensAberration& lens,
+                        const LensBandRuns& runs,
+                        const LensBand& band,
+                        int group,
+                        const double* tables,
+                        int width,
+                        int height,
+                        int originX,
+                        int originY,
+                        int y,
+                        int x1,
+                        int x2,
+                        EdgeMode edgeMode,
+                        LensBlendScratch* scratch,
+                        float* dst);
+
+/// The width, in cells, of the strip across each cell edge in which lensBlendGatherRow() blends.
+constexpr double kLensBlendBand = 0.4;
 
 /**
  * @brief Appends band's kernels to words, the uint buffer a GPU gather reads: from *table, two

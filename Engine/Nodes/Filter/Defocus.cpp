@@ -260,6 +260,10 @@ struct DefocusLensState {
     LensAberration lens;
     std::function<BokehRunCache::Runs(int, int, int)> kernel;
     LensBandRuns band;
+    // With a traced lens, the halo its kernels are cropped to, which the gather keeps them
+    // within when it moves them: band.margin is then 1.
+    int capX = 0;
+    int capY = 0;
 };
 
 using DefocusLensStatePtr = std::shared_ptr<DefocusLensState>;
@@ -284,6 +288,9 @@ lensBuildWorker(const DefocusLensStatePtr& state,
                 int j = 0;
                 s->band.item(b, k, &group, &i, &j);
                 s->band.runs[k] = (used & (1u << group)) ? s->kernel(group, i, j) : BokehRunCache::Runs();
+                if ((s->band.margin > 0) && s->band.runs[k]) {
+                    s->band.centres[k] = lensCellCentre(*s->band.runs[k], s->capX, s->capY);
+                }
             }
         };
     };
@@ -306,8 +313,9 @@ lensGatherWorker(const DefocusLensStatePtr& state,
         const int y1 = std::clamp(b.y1 - scratch.rect.y1, 0, scratch.height);
         const int y2 = std::clamp(b.y2 - scratch.rect.y1, y1, scratch.height);
         std::shared_ptr<std::vector<double>> acc = std::make_shared<std::vector<double>>((std::size_t)std::max(1, x2 - x1));
+        std::shared_ptr<LensBlendScratch> blend = (s->band.margin > 0) ? std::make_shared<LensBlendScratch>((std::size_t)std::max(1, x2 - x1)) : std::shared_ptr<LensBlendScratch>();
 
-        return [s, b, tables, planeSize, buffers, x1, x2, y1, y2, acc](int line) {
+        return [s, b, tables, planeSize, buffers, x1, x2, y1, y2, acc, blend](int line) {
             const int width = buffers->width;
             const int height = buffers->height;
             const int rows = y2 - y1;
@@ -321,6 +329,10 @@ lensGatherWorker(const DefocusLensStatePtr& state,
                 const int j = s->lens.rowOf(buffers->rect.y1 + y);
                 const double* const planeTables = tables + (std::size_t)p * planeSize;
                 float* const dst = buffers->plane(1, p) + (std::size_t)y * width;
+                if (blend) {
+                    lensBlendGatherRow(s->lens, s->band, b, group, planeTables, width, height, buffers->rect.x1, buffers->rect.y1, y, x1, x2, s->base->edgeMode, blend.get(), dst + x1);
+                    continue;
+                }
                 s->lens.forEachSegment(buffers->rect.x1 + x1, buffers->rect.x1 + x2, [&](int xa, int xb, int i) {
                     const int a = xa - buffers->rect.x1;
                     bokehGatherRow(planeTables, width, height, s->band.at(b, group, i, j), y, a, xb - buffers->rect.x1, s->base->edgeMode, acc->data(), dst + a);
@@ -908,6 +920,7 @@ Defocus::getParams(double time,
         params.lens = LensAberrationParams();
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
+        params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
     }
 
     return params;
@@ -1062,6 +1075,11 @@ Defocus::lensPasses(const DefocusParams& params,
     state->kernel = kernel;
     state->band.cells = lens.cells(window);
     state->band.groups = lens.groupCount();
+    if (table) {
+        state->band.margin = 1;
+        state->capX = haloX;
+        state->capY = haloY;
+    }
 
     list.scratchSlots = 2;
     list.resultSlot = 1;
@@ -1069,7 +1087,7 @@ Defocus::lensPasses(const DefocusParams& params,
     // The whole halo, once, as passes() gives it for the region actions.
     Pass extent = Pass::gather(haloX, haloY, true, Worker());
     extent.slot = 1;
-    extent.tapsPerSample = (std::size_t)(2 * (2 * haloY + 1));
+    extent.tapsPerSample = (std::size_t)(2 * (2 * haloY + 1)) * (table ? 2 : 1);
     list.passes.push_back(extent);
 
     Pass boost = Pass::point(true, boostWorker(base));

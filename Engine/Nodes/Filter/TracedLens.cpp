@@ -119,12 +119,12 @@ TracedLensKnobs::create(KnobHolder* holder,
 
     KnobChoicePtr qualityKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Lens Quality"));
     qualityKnob->setName(kTracedLensParamQuality);
-    qualityKnob->setHintToolTip(EffectInstance::tr("Traced lenses: how finely the lens is traced across defocus and the field."));
+    qualityKnob->setHintToolTip(EffectInstance::tr("Traced lenses: how finely the lens is traced across defocus and the field. High also uses a finer field grid, 16 pixel cells rather than 32, for smoother variation across the frame."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kTracedLensParamQualityHigh, EffectInstance::tr("High").toStdString(), EffectInstance::tr("The finest bokeh, for final renders.").toStdString()));
         options.push_back(ChoiceOption(kTracedLensParamQualityDraft, EffectInstance::tr("Draft").toStdString(),
-                                       EffectInstance::tr("Coarser bokeh that traces faster and takes less memory, for interactive work.").toStdString()));
+                                       EffectInstance::tr("Coarser bokeh and field grid that trace faster and take less memory, for interactive work.").toStdString()));
         qualityKnob->populateChoices(options);
     }
     qualityKnob->setDefaultValue(0);

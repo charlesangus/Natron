@@ -342,7 +342,8 @@ private:
  * then writes dst[0 .. x2 - x1) for columns x1 .. x2 - 1 of row y from tables, the planes' row
  * tables one after another, and runs. A pixel outside the plane reads 0 under EdgeMode::Black
  * and the plane's nearest pixel under EdgeMode::Stretch, a run's part past either end of a row
- * adding that end's pixel once per column. acc holds x2 - x1 doubles of scratch.
+ * adding that end's pixel once per column. acc holds x2 - x1 doubles of scratch. With moveX,
+ * column x1 + i gathers as column x1 + i - moveX[i] would, its kernel moved by moveX[i] pixels.
  **/
 void bokehPrefixRow(const float* src,
                     int width,
@@ -357,7 +358,8 @@ void bokehGatherRow(const double* tables,
                     int x2,
                     EdgeMode edgeMode,
                     double* acc,
-                    float* dst);
+                    float* dst,
+                    const int* moveX = nullptr);
 
 /**
  * @brief The highlight boost: values above threshold are pushed away from it by gain, so that the

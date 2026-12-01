@@ -132,6 +132,7 @@ LensAberration::LensAberration(const LensAberrationParams& params,
     // Without a format no position is known, and every cell but the centre would be past the corners.
     _catEye = ((_amount > 0.) || params.perCell) && (halfDiagonal > 0.);
     _orientation = params.catEyeOrientation;
+    _cellSize = (std::isfinite(params.cellSize) && (params.cellSize >= 1.)) ? params.cellSize : kLensCellSize;
 
     for (int c = 0; c < 3; ++c) {
         _scales[c] = params.channelScale(c);
@@ -188,20 +189,20 @@ LensAberration::groupScale(int group) const
 int
 LensAberration::columnStart(int i) const
 {
-    return (int)std::ceil((_centreX + (i - 0.5) * kCellSize) * _scaleX - 0.5);
+    return (int)std::ceil((_centreX + (i - 0.5) * _cellSize) * _scaleX - 0.5);
 }
 
 int
 LensAberration::rowStart(int j) const
 {
-    return (int)std::ceil((_centreY + (j - 0.5) * kCellSize) * _scaleY - 0.5);
+    return (int)std::ceil((_centreY + (j - 0.5) * _cellSize) * _scaleY - 0.5);
 }
 
 int
 LensAberration::cellColumn(int x) const
 {
     // The estimate, then exact against columnStart(), which defines the cells.
-    int i = (int)std::floor(((x + 0.5) / _scaleX - _centreX) / kCellSize + 0.5);
+    int i = (int)std::floor(((x + 0.5) / _scaleX - _centreX) / _cellSize + 0.5);
     while (columnStart(i + 1) <= x) {
         ++i;
     }
@@ -215,7 +216,7 @@ LensAberration::cellColumn(int x) const
 int
 LensAberration::cellRow(int y) const
 {
-    int j = (int)std::floor(((y + 0.5) / _scaleY - _centreY) / kCellSize + 0.5);
+    int j = (int)std::floor(((y + 0.5) / _scaleY - _centreY) / _cellSize + 0.5);
     while (rowStart(j + 1) <= y) {
         ++j;
     }
@@ -224,6 +225,16 @@ LensAberration::cellRow(int y) const
     }
 
     return j;
+}
+
+void
+LensAberration::gridPosition(int x,
+                             int y,
+                             double* fx,
+                             double* fy) const
+{
+    *fx = ((x + 0.5) / _scaleX - _centreX) / _cellSize;
+    *fy = ((y + 0.5) / _scaleY - _centreY) / _cellSize;
 }
 
 LensCells
@@ -281,9 +292,9 @@ LensAberration::cellPosition(int i,
                              double* y) const
 {
     // The centre is the format's centre plus whole cells: in canonical units, i cells of
-    // kCellSize full-resolution pixels of aspect par.
-    double px = i * kCellSize * _par / _halfDiagonal;
-    double py = j * kCellSize / _halfDiagonal;
+    // _cellSize full-resolution pixels of aspect par.
+    double px = i * _cellSize * _par / _halfDiagonal;
+    double py = j * _cellSize / _halfDiagonal;
     const double length = std::hypot(px, py);
     if (length > 1.) {
         px /= length;
@@ -534,6 +545,160 @@ appendLensRunTable(const LensBandRuns& runs,
         (*words)[*table + 2 * k + 1] = found->second.second;
     }
 }
+
+LensCellCentre
+lensCellCentre(const std::vector<BokehRun>& runs,
+               int capX,
+               int capY)
+{
+    LensCellCentre centre;
+    double sum = 0.;
+    double sumX = 0.;
+    double sumY = 0.;
+    int minX = 0;
+    int maxX = 0;
+    int minY = 0;
+    int maxY = 0;
+    bool any = false;
+    for (const BokehRun& run : runs) {
+        const double w = (double)run.weight * run.length;
+        sum += w;
+        sumX += w * (run.dx0 + 0.5 * (run.length - 1));
+        sumY += w * run.dy;
+        const int last = run.dx0 + run.length - 1;
+        minX = any ? std::min(minX, run.dx0) : run.dx0;
+        maxX = any ? std::max(maxX, last) : last;
+        minY = any ? std::min(minY, run.dy) : run.dy;
+        maxY = any ? std::max(maxY, run.dy) : run.dy;
+        any = true;
+    }
+    if (!any || !(sum > 0.) || !std::isfinite(sum)) {
+        return centre;
+    }
+    centre.x = sumX / sum;
+    centre.y = sumY / sum;
+    centre.loX = std::min(0, -capX - minX);
+    centre.hiX = std::max(0, capX - maxX);
+    centre.loY = std::min(0, -capY - minY);
+    centre.hiY = std::max(0, capY - maxY);
+
+    return centre;
+}
+
+LensBlendScratch::LensBlendScratch(std::size_t n)
+    : acc(std::max<std::size_t>(1, n))
+    , sum(std::max<std::size_t>(1, n))
+    , gathered(std::max<std::size_t>(1, n))
+    , weight(4 * std::max<std::size_t>(1, n))
+    , key(4 * 3 * std::max<std::size_t>(1, n))
+    , moveX(4 * std::max<std::size_t>(1, n))
+{
+}
+
+namespace {
+
+// The weight of the higher of two cells at a fraction t of the way between their centres: 0 up to
+// the band around their common edge, 1 past it, linear across it.
+double
+bandWeight(double t)
+{
+    return std::clamp((t - 0.5) / kLensBlendBand + 0.5, 0., 1.);
+}
+
+} // anon namespace
+
+void
+lensBlendGatherRow(const LensAberration& lens,
+                   const LensBandRuns& runs,
+                   const LensBand& band,
+                   int group,
+                   const double* tables,
+                   int width,
+                   int height,
+                   int originX,
+                   int originY,
+                   int y,
+                   int x1,
+                   int x2,
+                   EdgeMode edgeMode,
+                   LensBlendScratch* scratch,
+                   float* dst)
+{
+    const int n = x2 - x1;
+    if (n <= 0) {
+        return;
+    }
+    const int iLo = runs.cells.i1 - runs.margin;
+    const int iHi = runs.cells.i1 + runs.cells.columns + runs.margin - 2;
+    const int jLo = band.j1 - runs.margin;
+    const int jHi = band.j2 + runs.margin - 2;
+    double fx = 0.;
+    double fy = 0.;
+    lens.gridPosition(originX + x1, originY + y, &fx, &fy);
+    const int j0 = std::clamp((int)std::floor(fy), jLo, jHi);
+    const double ty = std::clamp(fy - j0, 0., 1.);
+    const double by = bandWeight(ty);
+    float* const weight = scratch->weight.data();
+    int* const key = scratch->key.data();
+    int* const moveX = scratch->moveX.data();
+    for (int p = 0; p < n; ++p) {
+        lens.gridPosition(originX + x1 + p, originY + y, &fx, &fy);
+        const int i0 = std::clamp((int)std::floor(fx), iLo, iHi);
+        const double tx = std::clamp(fx - i0, 0., 1.);
+        const double bx = bandWeight(tx);
+        const LensCellCentre* c[4];
+        double sx = 0.;
+        double sy = 0.;
+        for (int q = 0; q < 4; ++q) {
+            const int a = q & 1;
+            const int b = q >> 1;
+            c[q] = &runs.centres[runs.index(band, group, i0 + a, j0 + b)];
+            const double w = (a ? tx : 1. - tx) * (b ? ty : 1. - ty);
+            sx += w * c[q]->x;
+            sy += w * c[q]->y;
+        }
+        for (int q = 0; q < 4; ++q) {
+            const int a = q & 1;
+            const int b = q >> 1;
+            const double w = (a ? bx : 1. - bx) * (b ? by : 1. - by);
+            weight[(std::size_t)q * n + p] = (float)w;
+            int* const k = key + ((std::size_t)q * n + p) * 3;
+            k[0] = i0 + a;
+            k[1] = j0 + b;
+            // Whole pixels, so that a moved kernel is the cell's own, bit for bit.
+            k[2] = std::clamp((int)std::lround(sy - c[q]->y), c[q]->loY, c[q]->hiY);
+            moveX[(std::size_t)q * n + p] = std::clamp((int)std::lround(sx - c[q]->x), c[q]->loX, c[q]->hiX);
+        }
+    }
+    double* const sum = scratch->sum.data();
+    float* const gathered = scratch->gathered.data();
+    std::fill(sum, sum + n, 0.);
+    for (int q = 0; q < 4; ++q) {
+        const float* const w = weight + (std::size_t)q * n;
+        const int* const k = key + (std::size_t)q * n * 3;
+        int p = 0;
+        while (p < n) {
+            if (!(w[p] > 0.f)) {
+                ++p;
+                continue;
+            }
+            const int* const first = k + (std::size_t)p * 3;
+            int e = p + 1;
+            while ((e < n) && (w[e] > 0.f) && std::equal(first, first + 3, k + (std::size_t)e * 3)) {
+                ++e;
+            }
+            const std::vector<BokehRun>& kernel = runs.at(band, group, first[0], first[1]);
+            bokehGatherRow(tables, width, height, kernel, y - first[2], x1 + p, x1 + e, edgeMode, scratch->acc.data(), gathered + p, moveX + (std::size_t)q * n + p);
+            for (int t = p; t < e; ++t) {
+                sum[t] += (double)w[t] * gathered[t];
+            }
+            p = e;
+        }
+    }
+    for (int p = 0; p < n; ++p) {
+        dst[p] = (float)sum[p];
+    }
+} // lensBlendGatherRow
 
 void
 appendLensCellMaps(const LensAberration& lens,

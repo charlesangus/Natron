@@ -62,6 +62,7 @@
 #include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Noise.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
@@ -280,6 +281,26 @@ protected:
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { size }));
 
         return zdefocus;
+    }
+
+    void checkCellsBlendWithoutDoubling(bool high);
+    void checkNoCellSeams(bool high);
+
+    // Makes the project format width by height, so that a traced lens spans several cells.
+    void setFormat(int width,
+                   int height)
+    {
+        ProjectPtr project = getApp()->getProject();
+        project->setAutoSetProjectFormatEnabled(false);
+        project->setOrAddProjectFormat(Format(0, 0, width, height, "nativeZDefocusCells", 1.));
+    }
+
+    // Puts zdefocus in Lens mode with depth as distance, through the 50 mm Double-Gauss at f/2
+    // focused at 10 m, on a 32 mm film back, at Draft or High quality.
+    bool setTracedDoubleGauss(const NodePtr& zdefocus,
+                              bool high = false)
+    {
+        return setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)) && setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)) && setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }) && setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }) && setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(high ? kZDefocusParamLensQualityHigh : kZDefocusParamLensQualityDraft)) && setKnobValue(zdefocus, "lensModel", std::string("database")) && setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50"));
     }
 };
 
@@ -1040,6 +1061,188 @@ TEST_F(NativeZDefocusTest, TracedKernelsAreKeptAndTheOutputDoesNotDependOnTheTab
     ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &retraced));
     EXPECT_EQ(cache->buildCount(), 2 * built - before);
     EXPECT_EQ(0u, countDiffering(cold.pixels, retraced.pixels));
+}
+
+// A traced lens's kernel changes from one cell to the next. A point where four cells meet takes a
+// blend of their kernels, each moved onto the same centre first: it spreads no wider than the
+// widest of the four cells' own, which a blend of kernels each about its own centre would.
+void
+NativeZDefocusTest::checkCellsBlendWithoutDoubling(bool high)
+{
+    // 128 by 96 pixels, cells centred on (64, 48): 32 pixels wide they meet at (48, 32), 16
+    // pixels wide at (56, 40). The point at the meeting, and four cell centres away from it at
+    // either size.
+    setFormat(128, 96);
+    const RectI window(0, 0, 128, 96);
+    const int h = high ? 8 : 16;
+    const int pointsXY[5][2] = { { 64 - h, 48 - h }, { 32, 16 }, { 96, 16 }, { 32, 80 }, { 96, 80 } };
+    // Points of no alpha add their colour and leave the depth 0.5 m throughout: about 10 pixels across.
+    NodePtr points = makeConstant(window, { 0., 0., 0., 0.5 });
+    for (const auto& p : pointsXY) {
+        points = makeBoxOver(points, RectI(p[0], p[1], p[0] + 1, p[1] + 1), { 1., 1., 1., 0. });
+    }
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, high));
+
+    RenderedPlane traced;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &traced));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+
+    // The radius of gyration of the green light within 9 pixels of (x, y).
+    const auto spread = [&](int x, int y) {
+        double sum = 0., sx = 0., sy = 0., sxx = 0.;
+        for (int dy = -9; dy <= 9; ++dy) {
+            for (int dx = -9; dx <= 9; ++dx) {
+                const double v = pixelAt(traced, x + dx, y + dy, 1);
+                EXPECT_TRUE(std::isfinite(v));
+                sum += v;
+                sx += v * dx;
+                sy += v * dy;
+                sxx += v * (dx * dx + dy * dy);
+            }
+        }
+        EXPECT_GT(sum, 0.5) << "the point at " << x << ", " << y << " keeps its light";
+        if (sum <= 0.) {
+            return 0.;
+        }
+        sx /= sum;
+        sy /= sum;
+
+        return std::sqrt(std::max(0., sxx / sum - sx * sx - sy * sy));
+    };
+
+    double widest = 0.;
+    for (int k = 1; k < 5; ++k) {
+        widest = std::max(widest, spread(pointsXY[k][0], pointsXY[k][1]));
+    }
+    EXPECT_GT(widest, 1.5) << "the points are defocused";
+    EXPECT_LE(spread(pointsXY[0][0], pointsXY[0][1]), widest + 0.3);
+}
+
+TEST_F(NativeZDefocusTest, TracedLensBlendsCellsWithoutDoubling)
+{
+    checkCellsBlendWithoutDoubling(false);
+}
+
+TEST_F(NativeZDefocusTest, TracedLensBlendsFineCellsWithoutDoubling)
+{
+    checkCellsBlendWithoutDoubling(true);
+}
+
+// Dense random light at one depth, through a traced lens, shows no seam along the lines where
+// cells meet: the step in luminance across them is no larger than across the lines through cells'
+// centres, give or take half.
+void
+NativeZDefocusTest::checkNoCellSeams(bool high)
+{
+    setFormat(128, 96);
+    const RectI window(0, 0, 128, 96);
+    NodePtr noise = createNode(QString::fromUtf8(PLUGINID_NATRON_NOISE), PLUGIN_MAJOR_NATRON_NOISE);
+    ASSERT_TRUE(bool(noise));
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamType, { (double)NoiseCore::kNoiseTypeWhite }));
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamSize, { 1., 1. }));
+    // Light from 0 to 4 at 0.3 m throughout: about 16 pixels across.
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamColor0, { 0., 0., 0., 0.3 }));
+    ASSERT_TRUE(setKnobValues(noise, kNoiseParamColor1, { 4., 4., 4., 0.3 }));
+    NodePtr zdefocus = makeZDefocus(noise, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, high));
+
+    RenderedPlane traced;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &traced));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    const auto luminance = [&](int x, int y) {
+        return 0.2126 * pixelAt(traced, x, y, 0) + 0.7152 * pixelAt(traced, x, y, 1) + 0.0722 * pixelAt(traced, x, y, 2);
+    };
+    // The mean step in luminance from column x - 1 to x, or from row y - 1 to y, away from the
+    // format's edges.
+    const int margin = 12;
+    const auto columnStep = [&](int x) {
+        double sum = 0.;
+        for (int y = margin; y < 96 - margin; ++y) {
+            sum += std::fabs(luminance(x, y) - luminance(x - 1, y));
+        }
+
+        return sum / (96 - 2 * margin);
+    };
+    const auto rowStep = [&](int y) {
+        double sum = 0.;
+        for (int x = margin; x < 128 - margin; ++x) {
+            sum += std::fabs(luminance(x, y) - luminance(x, y - 1));
+        }
+
+        return sum / (128 - 2 * margin);
+    };
+
+    // Cells start at the columns and rows that are half a cell from the format's centre, (64, 48),
+    // by whole cells; their centres are at the centre, by whole cells.
+    const int cell = high ? 16 : 32;
+    double seams = 0.;
+    double centres = 0.;
+    int nSeams = 0;
+    int nCentres = 0;
+    for (int x = 64 % cell; x < 128; x += cell) {
+        if ((x >= margin) && (x < 128 - margin)) {
+            centres += columnStep(x);
+            ++nCentres;
+        }
+    }
+    for (int x = (64 - cell / 2) % cell; x < 128; x += cell) {
+        if ((x >= margin) && (x < 128 - margin)) {
+            seams += columnStep(x);
+            ++nSeams;
+        }
+    }
+    for (int y = 48 % cell; y < 96; y += cell) {
+        if ((y >= margin) && (y < 96 - margin)) {
+            centres += rowStep(y);
+            ++nCentres;
+        }
+    }
+    for (int y = (48 - cell / 2) % cell; y < 96; y += cell) {
+        if ((y >= margin) && (y < 96 - margin)) {
+            seams += rowStep(y);
+            ++nSeams;
+        }
+    }
+    ASSERT_GT(nSeams, 0);
+    ASSERT_GT(nCentres, 0);
+    seams /= nSeams;
+    centres /= nCentres;
+    ASSERT_GT(centres, 0.);
+    EXPECT_LE(seams / centres, 1.5) << "seams " << seams << ", centres " << centres;
+}
+
+TEST_F(NativeZDefocusTest, TracedLensShowsNoCellSeams)
+{
+    checkNoCellSeams(false);
+}
+
+TEST_F(NativeZDefocusTest, TracedLensShowsNoFineCellSeams)
+{
+    checkNoCellSeams(true);
+}
+
+// Lens Quality sets the traced lens's cell: 32 pixels at Draft, 16 at High, and the procedural
+// lens's stays 32.
+TEST_F(NativeZDefocusTest, TracedLensCellFollowsLensQuality)
+{
+    NodePtr source = makeConstant(RectI(0, 0, 64, 64), { 0., 0., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    EXPECT_EQ(kLensCellSize, effect->getParams(kTime, ViewIdx(0)).lens.cellSize);
+
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    EXPECT_TRUE(effect->getParams(kTime, ViewIdx(0)).lens.perCell);
+    EXPECT_EQ(kLensCellSize, effect->getParams(kTime, ViewIdx(0)).lens.cellSize);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityHigh)));
+    EXPECT_EQ(kLensFineCellSize, effect->getParams(kTime, ViewIdx(0)).lens.cellSize);
+    EXPECT_EQ(16., kLensFineCellSize);
 }
 
 // Tiles asking for one traced kernel at once build it once, and all get that build.

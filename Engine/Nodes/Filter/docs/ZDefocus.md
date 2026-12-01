@@ -46,7 +46,7 @@ sets the bokeh's size; only its shape and the way it changes with depth come fro
 
 - Each slice's kernel is looked up at its relative defocus, its diameter over the diameter at
   infinity, which is negative in front of the focus, where the stop's image is inverted, and at
-  the field position of each 32-pixel cell, so the bokeh is cut and swirled towards the corners as
+  the field position of each cell (32 pixels, 16 at High Lens Quality), so the bokeh is cut and swirled towards the corners as
   the lens's own barrel and stops cut it. The Kernel Type's Disc or Blades shape is the iris, with
   its texture and the aperture knobs.
 - `lensCharacter` blends the traced lens towards an ideal lens with the same iris: at 0 the
@@ -135,7 +135,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `lensCharacter` | Lens Character | 1 | Traced lenses: 0 an ideal lens with the same iris to 1 the traced lens |
 | `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
 | `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
-| `lensQuality` | Lens Quality | High | Traced lenses: High or Draft |
+| `lensQuality` | Lens Quality | High | Traced lenses: High or Draft; High also uses a finer field grid, 16-pixel cells instead of 32, for smoother variation across the frame |
 | `lensDistortion` | Lens Distortion | 0 | Traced lenses: how much of the lens's geometric distortion the image takes, 0 to 1 |
 | `lensBreathing` | Lens Breathing | 0, 0 | Traced lenses: the image's growth or shrink as the lens focuses, across and up, -1 to 2 |
 | `lensLateralCA` | Lens Lateral CA | 0 | Traced lenses: the lens's lateral colour, 0 to 1 |

@@ -1688,7 +1688,8 @@ bokehGatherRow(const double* tables,
                int x2,
                EdgeMode edgeMode,
                double* acc,
-               float* dst)
+               float* dst,
+               const int* moveX)
 {
     const int n = x2 - x1;
     if (n <= 0) {
@@ -1710,12 +1711,23 @@ bokehGatherRow(const double* tables,
         // Pixel x sums the source over [x - dx0 - length + 1, x - dx0 + 1).
         const int lo = run.dx0 + run.length - 1;
         const int hi = run.dx0 - 1;
-        for (int i = 0; i < n; ++i) {
-            const int x = x1 + i;
-            const int a = std::min(width, std::max(0, x - lo));
-            const int b = std::min(width, std::max(0, x - hi));
-            if (a < b) {
-                acc[i] += weight * (table[b] - table[a]);
+        if (moveX) {
+            for (int i = 0; i < n; ++i) {
+                const int x = x1 + i - moveX[i];
+                const int a = std::min(width, std::max(0, x - lo));
+                const int b = std::min(width, std::max(0, x - hi));
+                if (a < b) {
+                    acc[i] += weight * (table[b] - table[a]);
+                }
+            }
+        } else {
+            for (int i = 0; i < n; ++i) {
+                const int x = x1 + i;
+                const int a = std::min(width, std::max(0, x - lo));
+                const int b = std::min(width, std::max(0, x - hi));
+                if (a < b) {
+                    acc[i] += weight * (table[b] - table[a]);
+                }
             }
         }
         if (!stretch) {
@@ -1725,8 +1737,9 @@ bokehGatherRow(const double* tables,
         const double first = table[1] - table[0];
         const double last = table[width] - table[width - 1];
         for (int i = 0; i < n; ++i) {
-            const int start = x1 + i - lo;
-            const int end = x1 + i - hi;
+            const int x = x1 + i - (moveX ? moveX[i] : 0);
+            const int start = x - lo;
+            const int end = x - hi;
             double edges = 0.;
             if (start < 0) {
                 edges += (double)(std::min(end, 0) - start) * first;

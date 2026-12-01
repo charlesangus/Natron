@@ -25,6 +25,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdShade/udimUtils.h>
@@ -1426,7 +1427,8 @@ protected:
 
     // The rig's projection held at frame 1, assigned to pattern in the scene at file, in place of the card.
     NodePtr createHeldAssignOf(const QString& file,
-                               const std::string& pattern)
+                               const std::string& pattern,
+                               NodePtr* readerOut = nullptr)
     {
         createRig();
         NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
@@ -1435,6 +1437,9 @@ protected:
             ADD_FAILURE() << "a node is not registered";
 
             return NodePtr();
+        }
+        if (readerOut) {
+            *readerOut = reader;
         }
         card->disconnectInput(0);
         getKnob<KnobChoice>(projector, kUSDProject3DParamProjectionSpace)->setValue((int)USDProject3D::eProjectionSpaceGeometry);
@@ -2383,6 +2388,85 @@ TEST_F(USDWriteProjectionTest, BakeGroupingBakesEachMeshOrEachMaterialIntoFilesO
         EXPECT_EQ(std::string("./scene_textures/Box/proj.<UDIM>.exr"), fileOf(facing));
         EXPECT_EQ(std::string("./scene_textures/Far_Box/proj.<UDIM>.exr"), fileOf(behind));
         expectNoProjectionData(dir, what);
+    }
+}
+
+// An ancestor binding the projection's material strongerThanDescendants would still win over the
+// baked mesh's own binding, so the baked mesh is taken by a collection binding on that ancestor,
+// and its sibling without UVs of its own keeps the ancestor's binding. A collection of the same
+// name already on the ancestor keeps its members out of that binding.
+TEST_F(USDWriteProjectionTest, ABakedMeshBeatsAnAncestorBindingStrongerThanItsDescendants)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    // Authors the scene at path with /Group binding bound strongerThanDescendants when it is not empty,
+    // and a collection named collision on /Group holding the unbaked quad when that is not empty.
+    const auto author = [](const QString& path, const std::string& bound, const std::string& collision) {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(path.toStdString());
+        ASSERT_TRUE(bool(file));
+        const PXR_NS::UsdGeomXform group = PXR_NS::UsdGeomXform::Define(file, PXR_NS::SdfPath("/Group"));
+        defineUdimBox(file, "/Group/Box");
+        defineFrameQuad(file, "/Group/Quad").CreatePointsAttr().Set(framePoints(0.f));
+        if (!bound.empty()) {
+            const PXR_NS::UsdShadeMaterial material(file->DefinePrim(PXR_NS::SdfPath(bound), PXR_NS::TfToken("Material")));
+            ASSERT_TRUE(PXR_NS::UsdShadeMaterialBindingAPI::Apply(group.GetPrim()).Bind(material, PXR_NS::UsdShadeTokens->strongerThanDescendants));
+        }
+        if (!collision.empty()) {
+            const PXR_NS::UsdCollectionAPI taken = PXR_NS::UsdCollectionAPI::Apply(group.GetPrim(), PXR_NS::TfToken(collision));
+            ASSERT_TRUE(taken.CreateIncludesRel().AddTarget(PXR_NS::SdfPath("/Group/Quad")));
+        }
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    };
+    author(source, std::string(), std::string());
+    NodePtr reader;
+    NodePtr assign = createHeldAssignOf(source, "/Group/Box", &reader);
+    ASSERT_TRUE(bool(assign));
+    ASSERT_TRUE(bool(reader));
+
+    // The projection's material has the path the project's scope gives it, which only the scene knows.
+    const QString probePath = tmp.path() + QString::fromUtf8("/probe.usda");
+    NodePtr probe = createWriter(assign, probePath, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(probe && getWriter(probe));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(probe, 1, 3)) << messageOf(probe).toStdString();
+    const PXR_NS::UsdStageRefPtr probed = PXR_NS::UsdStage::Open(probePath.toStdString());
+    ASSERT_TRUE(bool(probed));
+    std::string projectionMaterial;
+    for (const PXR_NS::UsdPrim& prim : probed->Traverse()) {
+        if (projectionMaterial.empty() && prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+            projectionMaterial = prim.GetPath().GetString();
+        }
+    }
+    ASSERT_FALSE(projectionMaterial.empty());
+
+    std::string bakedName;
+    for (const bool collide : { false, true }) {
+        const QString scene = tmp.path() + QString::fromUtf8(collide ? "/collide.usda" : "/bound.usda");
+        author(scene, projectionMaterial, collide ? bakedName : std::string());
+        getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(scene.toStdString());
+
+        const QString path = tmp.path() + QString::fromUtf8(collide ? "/out_collide.usda" : "/out.usda");
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 3);
+        ASSERT_TRUE(writer && getWriter(writer));
+        getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture)->setValue(true);
+        getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution)->setValue(64);
+
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << collide << ": " << messageOf(writer).toStdString();
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << collide;
+        const PXR_NS::UsdShadeMaterialBindingAPI groupBinding(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group")));
+        ASSERT_TRUE(bool(groupBinding.GetDirectBindingRel())) << collide;
+        EXPECT_EQ(PXR_NS::UsdShadeTokens->strongerThanDescendants, PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(groupBinding.GetDirectBindingRel())) << collide;
+        const PXR_NS::UsdShadeMaterial group = groupBinding.ComputeBoundMaterial();
+        const PXR_NS::UsdShadeMaterial box = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group/Box"))).ComputeBoundMaterial();
+        const PXR_NS::UsdShadeMaterial quad = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group/Quad"))).ComputeBoundMaterial();
+        ASSERT_TRUE(bool(group)) << collide;
+        ASSERT_TRUE(bool(box)) << collide;
+        ASSERT_TRUE(bool(quad)) << collide;
+        EXPECT_NE(group.GetPath(), box.GetPath()) << collide;
+        EXPECT_NE(std::string::npos, box.GetPath().GetName().find("_bakedTexture")) << box.GetPath().GetString();
+        EXPECT_EQ(group.GetPath(), quad.GetPath()) << collide;
+        bakedName = box.GetPath().GetName();
     }
 }
 

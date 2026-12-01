@@ -51,6 +51,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/BakeCommon.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -1468,6 +1469,7 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         ownPath = materialPath.GetParentPath().AppendChild(PXR_NS::TfToken(base + std::to_string(n)));
                     }
                     target = PXR_NS::UsdShadeMaterial::Define(out, ownPath);
+                    std::map<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::vector<PXR_NS::SdfPath>> overridden;
                     for (const PXR_NS::UsdPrim& prim : group.meshes) {
                         const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>>::const_iterator shown = purposes.find(prim.GetPath());
                         const PXR_NS::UsdPrim over = target ? out->OverridePrim(prim.GetPath()) : PXR_NS::UsdPrim();
@@ -1496,7 +1498,53 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         const PXR_NS::UsdShadeMaterialBindingAPI binding = PXR_NS::UsdShadeMaterialBindingAPI::Apply(over);
                         for (const PXR_NS::TfToken& purpose : shown->second) {
                             ok = ok && binding.Bind(target, PXR_NS::UsdShadeTokens->fallbackStrength, purpose);
+                            // An ancestor's strongerThanDescendants direct binding beats the mesh's own, and the topmost
+                            // such ancestor wins, so a collection binding on it, which beats its direct one, takes the mesh.
+                            PXR_NS::SdfPath strongest;
+                            for (PXR_NS::UsdPrim holder = prim.GetParent(); holder && !holder.IsPseudoRoot(); holder = holder.GetParent()) {
+                                const PXR_NS::UsdShadeMaterialBindingAPI holderBinding(holder);
+                                const PXR_NS::UsdRelationship rel = holderBinding.GetDirectBindingRel(purpose);
+                                if (rel && (holderBinding.GetDirectBinding(purpose).GetMaterialPath() == materialPath)
+                                    && (PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(rel) == PXR_NS::UsdShadeTokens->strongerThanDescendants)) {
+                                    strongest = holder.GetPath();
+                                }
+                            }
+                            if (!strongest.IsEmpty()) {
+                                overridden[std::make_pair(strongest, purpose)].push_back(prim.GetPath());
+                            }
                         }
+                    }
+                    for (const std::pair<const std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::vector<PXR_NS::SdfPath>>& holder : overridden) {
+                        const PXR_NS::UsdPrim holderOver = ok ? out->OverridePrim(holder.first.first) : PXR_NS::UsdPrim();
+                        if (!holderOver) {
+                            ok = false;
+                            break;
+                        }
+                        const PXR_NS::TfToken& purpose = holder.first.second;
+                        const std::string stem = (purpose == PXR_NS::UsdShadeTokens->allPurpose) ? target.GetPath().GetName() : target.GetPath().GetName() + "_" + purpose.GetString();
+                        // A name already used for a collection or collection binding on the ancestor would keep that
+                        // collection's members, which include meshes that are not baked.
+                        const auto nameTaken = [&holder, &purpose, &scene, &out](const PXR_NS::TfToken& candidate) {
+                            for (const PXR_NS::UsdPrim& existing : { scene->GetPrimAtPath(holder.first.first), out->GetPrimAtPath(holder.first.first) }) {
+                                if (existing
+                                    && (existing.HasAPI<PXR_NS::UsdCollectionAPI>(candidate)
+                                        || existing.HasRelationship(PXR_NS::TfToken("collection:" + candidate.GetString() + ":includes"))
+                                        || PXR_NS::UsdShadeMaterialBindingAPI(existing).GetCollectionBindingRel(candidate, purpose))) {
+                                    return true;
+                                }
+                            }
+
+                            return false;
+                        };
+                        PXR_NS::TfToken name(stem);
+                        for (int n = 2; nameTaken(name); ++n) {
+                            name = PXR_NS::TfToken(stem + std::to_string(n));
+                        }
+                        PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(holderOver, name);
+                        for (const PXR_NS::SdfPath& meshPath : holder.second) {
+                            ok = ok && collection && collection.CreateIncludesRel().AddTarget(meshPath);
+                        }
+                        ok = ok && collection && PXR_NS::UsdShadeMaterialBindingAPI::Apply(holderOver).Bind(collection, target, name, PXR_NS::UsdShadeTokens->strongerThanDescendants, purpose);
                     }
                     if (!ok) {
                         break;
@@ -2354,25 +2402,11 @@ USDWrite::writeFrameRange(int firstFrame,
     // naming them are written.
     QStringList bakeWarnings;
     if (!projectionBake.texture.meshes.empty()) {
-        // Read on this thread, where the render's abort state lives, and polled from the bake's pool
-        // threads too, which have none of their own; once seen, the abort stays seen.
         bool userInteraction = false;
         AbortableRenderInfoPtr abortInfo;
         EffectInstancePtr treeRoot;
         ignore_result(getAbortState(&userInteraction, &abortInfo, &treeRoot));
-        const std::shared_ptr<std::atomic<bool>> stopped = std::make_shared<std::atomic<bool>>(false);
-        const std::function<bool()> cancelled = [this, stopped, abortInfo]() {
-            if (stopped->load(std::memory_order_acquire)) {
-                return true;
-            }
-            if ((abortInfo && abortInfo->isAborted()) || isSequentialRenderBeingAborted()) {
-                stopped->store(true, std::memory_order_release);
-
-                return true;
-            }
-
-            return false;
-        };
+        const std::function<bool()> cancelled = BakeCommon::makeAbortPoll(this, abortInfo);
         const TextureBake& bake = projectionBake.texture;
         const std::size_t bakeCount = bake.varies ? std::min(textureBake.framePaths.size(), (std::size_t)(lastFrame - firstFrame + 1)) : 1;
         std::vector<std::string> warnings;

@@ -26,8 +26,10 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -514,6 +516,19 @@ TEST(SceneGuides, ATimeSampledFilePathGivesEachTimeItsFilesBox)
     }
 }
 
+// The worker signals a read after it has gone idle, so waitIdle() returning does not mean the
+// callback has run.
+static bool
+waitForCount(const std::atomic<int>& count,
+             int expected)
+{
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (count.load() < expected && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return count.load() >= expected;
+}
+
 // Asked for a time not yet read, it answers the box last read for the volume and reads the new
 // time's files on its own thread; a time read before is answered from what was read, until the
 // stage changes.
@@ -533,6 +548,7 @@ TEST(SceneGuides, VolumeFileBoundsReadsEachTimeOffTheCallingThread)
     EXPECT_TRUE(files.bounds(prim, PXR_NS::UsdTimeCode(1.)).IsEmpty());
     files.waitIdle();
     EXPECT_EQ(files.bounds(prim, PXR_NS::UsdTimeCode(1.)), frame1);
+    EXPECT_TRUE(waitForCount(landed, 1));
     EXPECT_EQ(landed.load(), 1);
 
     // Frame 1's box stands in until frame 2's lands.

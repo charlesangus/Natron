@@ -468,10 +468,11 @@ DeepKeyMix::renderDeep(const DeepRenderActionArgs& args)
         maskComps = (int)maskImage->getComponentsCount();
     }
 
-    // An open mask means the key mix is applied in full, so Invert Mask has nothing to invert.
+    // An open mask applies no key mix, as the 2D KeyMix does: B passes through and Invert Mask
+    // has nothing to invert.
     const auto mixingAt = [&maskAccess, &maskBounds, maskOpen, maskChannel, maskComps, invert, mix](int x, int y) -> float {
         if (maskOpen) {
-            return mix;
+            return 0.f;
         }
         float value = 0.f;
         if (maskAccess && (maskChannel < maskComps) && maskBounds.contains(x, y)) {

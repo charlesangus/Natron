@@ -30,6 +30,7 @@
 
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,10 @@ public:
     explicit DeepShuffle(NodePtr node);
 
     virtual ~DeepShuffle();
+
+    virtual void onChannelsSelectorRefreshed() OVERRIDE FINAL;
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
 
     virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -187,6 +192,8 @@ private:
     KnobLayerSelectWPtr _out1;
     KnobLayerSelectWPtr _out2;
     std::weak_ptr<KnobShuffleMap> _mapping;
+    mutable std::mutex _registrySignatureMutex;
+    std::string _registrySignature;
 };
 
 NATRON_NAMESPACE_EXIT

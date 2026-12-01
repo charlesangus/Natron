@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "Engine/AppInstance.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/DeepImage.h"
 #include "Engine/DeepLayers.h"
 #include "Engine/DeepPixelOps.h"
@@ -141,6 +142,8 @@ DeepShuffle::DeepShuffle(NodePtr node)
     , _out1()
     , _out2()
     , _mapping()
+    , _registrySignatureMutex()
+    , _registrySignature()
 {
 }
 
@@ -387,6 +390,46 @@ DeepShuffle::knobChanged(KnobI* k,
     }
 
     return false;
+}
+
+void
+DeepShuffle::onChannelsSelectorRefreshed()
+{
+    NodePtr node = getNode();
+    AppInstancePtr app = getApp();
+    if (!node || !app) {
+        return;
+    }
+
+    const KnobLayerSelectPtr knobs[4] = { _in1.lock(), _in2.lock(), _out1.lock(), _out2.lock() };
+    std::string signature;
+    for (int i = 0; i < 4; ++i) {
+        if (!knobs[i]) {
+            continue;
+        }
+        std::list<ImageLayerDesc> planes;
+        node->listLayersForKnob(knobs[i], app->getTimeLine()->currentFrame(), ViewIdx(0), &planes);
+        for (std::list<ImageLayerDesc>::const_iterator it = planes.begin(); it != planes.end(); ++it) {
+            signature += it->getLayerID() + ":" + std::to_string(it->getNumComponents()) + ";";
+        }
+        signature += "|";
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(_registrySignatureMutex);
+        if (signature == _registrySignature) {
+            return;
+        }
+        _registrySignature = signature;
+    }
+    node->markHashDirty();
+}
+
+void
+DeepShuffle::appendNodeContentHash(ContentHasher& h) const
+{
+    std::lock_guard<std::mutex> lock(_registrySignatureMutex);
+    h.appendString(_registrySignature);
 }
 
 void

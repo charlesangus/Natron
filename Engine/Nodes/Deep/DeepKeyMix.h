@@ -58,7 +58,7 @@ inline constexpr InputSpec kDeepKeyMixInputs[] = {
  * @brief KeyMix on deep data: puts A's samples over B's where the flat mask is.
  *
  * Each pixel's mixing value m is the mask channel clamped to [0, 1], inverted when Invert Mask
- * is on, times Mix; an unconnected or disabled mask reads as 1. At m <= 0 the pixel is B's
+ * is on, times Mix; an unconnected or disabled mask leaves B untouched. At m <= 0 the pixel is B's
  * samples, at m >= 1 A's. In between it holds B's samples with the selected channels scaled by
  * 1 - m followed by A's samples with them scaled by m; depths are never scaled, so flattening
  * the pixel blends B and A by m. A channel left out of Channels keeps B's value on B's samples
@@ -72,8 +72,8 @@ public:
         .label = "DeepKeyMix",
         .description = "Copies the deep samples of A over those of B where the mask is, B's elsewhere. "
                        "A soft mask, or a Mix below 1, keeps both inputs' samples in the pixel, B's "
-                       "scaled by one minus the mask and A's by the mask. Without a mask A replaces B "
-                       "everywhere.",
+                       "scaled by one minus the mask and A's by the mask. Without a mask B passes "
+                       "through unchanged.",
         .grouping = PLUGIN_GROUP_DEEP,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -130,11 +130,11 @@ private:
     std::set<std::string> selectedChannels(double time,
                                            ViewIdx view) WARN_UNUSED_RETURN;
 
-    // Whether the mask reads as the constant 1: unconnected, disabled or set to no channel.
+    // Whether the mask applies nothing, so B passes through: unconnected, disabled or set to no channel.
     bool isMaskOpen(double time,
                     ViewIdx view) WARN_UNUSED_RETURN;
 
-    // The mask over bounds and the index of its channel in it; a null image when it reads as 1.
+    // The mask over bounds and the index of its channel in it; a null image when it is open.
     ImagePtr renderMask(const DeepRenderActionArgs& args,
                         const RectI& bounds,
                         int* channelIndex,

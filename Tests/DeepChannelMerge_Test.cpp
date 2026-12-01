@@ -526,7 +526,7 @@ TEST_F(DeepChannelMergeTest, ShuffleToANewLayerCreatesItsChannels)
     }
 }
 
-TEST_F(DeepChannelMergeTest, KeyMixWithoutMaskGivesA)
+TEST_F(DeepChannelMergeTest, KeyMixWithoutMaskPassesB)
 {
     DeepImagePtr b;
     DeepImagePtr a;
@@ -539,7 +539,7 @@ TEST_F(DeepChannelMergeTest, KeyMixWithoutMaskGivesA)
     EXPECT_FALSE(keyMix->hasPersistentMessage());
     for (int y = 0; y < kHeight; ++y) {
         for (int x = 0; x < kWidth; ++x) {
-            expectMixedPixel(*b, *a, *output, x, y, 1.f);
+            expectMixedPixel(*b, *a, *output, x, y, 0.f);
         }
     }
 }

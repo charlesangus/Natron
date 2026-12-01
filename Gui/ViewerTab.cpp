@@ -28,8 +28,11 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include <QDebug>
 #include <QPointer>
@@ -94,7 +97,7 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-const char* const kViewerKnobNames[] = {
+const char* const kViewerToolbarKnobNames[] = {
     kViewerParamEnableGain,
     kViewerParamGain,
     kViewerParamEnableGamma,
@@ -129,13 +132,35 @@ const char* const kViewerKnobNames[] = {
     kViewerParamRenderEverything,
     kViewerParamRefinementPaused,
     kViewerParamMapSiblingOverlays,
-    kViewerParamPointMarkers,
-    kViewerParamPointNumbers,
-    kViewerParamPrimitiveNumbers,
-    kViewerParamNormals,
-    kViewerParamNormalScale,
     kViewerParamHighlightGroup,
 };
+
+bool
+isMarkerKnob(const std::string& name)
+{
+    static const std::set<std::string> names = []() {
+        const std::vector<std::string> all = viewerMarkerKnobNames();
+
+        return std::set<std::string>(all.begin(), all.end());
+    }();
+
+    return names.count(name) > 0;
+}
+
+// The knobs the toolbar shows and its undo steps record: its own, then the geometry marker knobs.
+const std::vector<std::string>&
+viewerKnobNames()
+{
+    static const std::vector<std::string> names = []() {
+        std::vector<std::string> all(std::begin(kViewerToolbarKnobNames), std::end(kViewerToolbarKnobNames));
+        const std::vector<std::string> markers = viewerMarkerKnobNames();
+        all.insert(all.end(), markers.begin(), markers.end());
+
+        return all;
+    }();
+
+    return names;
+}
 
 // One value per dimension: numbers for bool/int/double knobs, strings for string knobs.
 struct ViewerKnobValues {
@@ -288,8 +313,9 @@ public:
             return;
         }
         std::vector<ViewerKnobValues> before;
-        for (std::size_t i = 0; i < sizeof(kViewerKnobNames) / sizeof(kViewerKnobNames[0]); ++i) {
-            KnobIPtr knob = node->getKnobByName(kViewerKnobNames[i]);
+        const std::vector<std::string>& names = viewerKnobNames();
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            KnobIPtr knob = node->getKnobByName(names[i]);
             before.push_back(knob ? readViewerKnob(knob) : ViewerKnobValues());
         }
         {
@@ -297,7 +323,7 @@ public:
             apply();
         }
         for (std::size_t i = 0; i < before.size(); ++i) {
-            KnobIPtr knob = node->getKnobByName(kViewerKnobNames[i]);
+            KnobIPtr knob = node->getKnobByName(viewerKnobNames()[i]);
             if (!knob) {
                 continue;
             }
@@ -345,7 +371,7 @@ private:
         }
         ViewerKnobEdits edits(node);
         for (Changes::const_iterator it = _changes.begin(); it != _changes.end(); ++it) {
-            KnobIPtr knob = node->getKnobByName(kViewerKnobNames[it->first]);
+            KnobIPtr knob = node->getKnobByName(viewerKnobNames()[it->first]);
             if (knob) {
                 writeViewerKnob(knob, after ? it->second.second : it->second.first);
             }
@@ -976,13 +1002,13 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->sceneDisplayBar = new SceneDisplayBar(_imp->viewerContainer);
     _imp->sceneDisplayBar->hide();
     _imp->viewerLayout->addWidget(_imp->sceneDisplayBar);
-    _imp->sceneDisplayBar->setEditCallback([this](const GeoDisplayOptions& options) {
-        editViewerKnobs(tr("Geometry Display"), [this, options]() {
-            _imp->setViewerValue<bool>(kViewerParamPointMarkers, options.pointMarkers);
-            _imp->setViewerValue<bool>(kViewerParamPointNumbers, options.pointNumbers);
-            _imp->setViewerValue<bool>(kViewerParamPrimitiveNumbers, options.primitiveNumbers);
-            _imp->setViewerValue<bool>(kViewerParamNormals, options.normals);
-            _imp->setViewerValue<double>(kViewerParamNormalScale, options.normalScale);
+    _imp->sceneDisplayBar->setEditCallback([this](const GeoDisplayOptions& options,
+                                                  ViewerMarkerCategoryEnum category) {
+        editViewerKnobs(tr("Geometry Display"), [this, options, category]() {
+            if (_imp->viewerNode) {
+                _imp->viewerNode->setMarkerOptions(options.markers);
+            }
+            _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
             _imp->setViewerValue<std::string>(kViewerParamHighlightGroup, options.highlightGroup);
         });
         refreshSceneRenderFromKnobs();
@@ -1481,8 +1507,8 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     }
 
     // The toolbar shows the viewer node's knobs, and follows them whoever sets them.
-    for (std::size_t i = 0; i < sizeof(kViewerKnobNames) / sizeof(kViewerKnobNames[0]); ++i) {
-        KnobIPtr knob = _imp->viewerNode->getKnobByName(kViewerKnobNames[i]);
+    for (const std::string& name : viewerKnobNames()) {
+        KnobIPtr knob = _imp->viewerNode->getKnobByName(name);
         KnobSignalSlotHandlerPtr handler = knob ? knob->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
         if (handler) {
             QObject::connect(handler.get(), SIGNAL(valueChanged(ViewSpec, int, int)), this, SLOT(onViewerKnobValueChanged(ViewSpec, int, int)));
@@ -1884,7 +1910,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamPointMarkers) || (name == kViewerParamPointNumbers) || (name == kViewerParamPrimitiveNumbers) || (name == kViewerParamNormals) || (name == kViewerParamNormalScale) || (name == kViewerParamHighlightGroup)) {
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamHighlightGroup) || isMarkerKnob(name)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
@@ -2005,13 +2031,11 @@ ViewerTab::refreshSceneRenderFromKnobs()
     const bool paused = _imp->viewerValue<bool>(kViewerParamRefinementPaused, false);
     const bool everything = _imp->viewerValue<bool>(kViewerParamRenderEverything, false);
     GeoDisplayOptions geoOptions;
-    geoOptions.pointMarkers = _imp->viewerValue<bool>(kViewerParamPointMarkers, false);
-    geoOptions.pointNumbers = _imp->viewerValue<bool>(kViewerParamPointNumbers, false);
-    geoOptions.primitiveNumbers = _imp->viewerValue<bool>(kViewerParamPrimitiveNumbers, false);
-    geoOptions.normals = _imp->viewerValue<bool>(kViewerParamNormals, false);
-    geoOptions.normalScale = _imp->viewerValue<double>(kViewerParamNormalScale, geoOptions.normalScale);
+    if (_imp->viewerNode) {
+        geoOptions.markers = _imp->viewerNode->getMarkerOptions();
+    }
     geoOptions.highlightGroup = _imp->viewerValue<std::string>(kViewerParamHighlightGroup, std::string());
-    _imp->sceneDisplayBar->setOptions(geoOptions);
+    _imp->sceneDisplayBar->setOptions(geoOptions, _imp->viewerNode ? _imp->viewerNode->getMarkerCategory() : eViewerMarkerCategoryDisplayed);
 
     {
         QSignalBlocker b0(_imp->maxSamplesBox), b1(_imp->refinementPausedButton), b2(_imp->renderEverythingButton);

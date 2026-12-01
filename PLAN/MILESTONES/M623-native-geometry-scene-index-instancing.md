@@ -26,7 +26,7 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
   - approach: map GeoUsdConvert's PointInstancer partitions and Prototypes children (`GeoUsdConvert.cpp` ~1170-1196, 1477-1530) to an instancer prim (`HdInstancerTopologySchema`, instance-rate primvars) plus prototype prims carrying `HdInstancedBySchema`. Extend M622.P1.T2's diffing, so an instance-transform change dirties only the instancer primvars.
   - verify: GeoSceneIndex_Test checks the instancer topology, the instance primvars and instancedBy for a copy-to-points detail with two prototypes. A transform-only change dirties only the instancer's primvars.
   - size: L
-- [ ] M623.P1.T2 — Native instances as synthesised instancers
+- [x] M623.P1.T2 — Native instances as synthesised instancers
   - files: `Engine/Nodes/Geometry/GeoSceneIndex.h/.cpp`, `Tests/Scene/GeoSceneIndex_Test.cpp`
   - approach: for GeoUsdConvert's native-instance mode (`instanceable` + internal references, ~1511-1513), emit one prototype per distinct source and one instancer whose instance transforms are the packed prims' transforms. This is the job UsdImaging's native-instancing propagation does today. Packed USD prims emit no geometry.
   - verify: GeoSceneIndex_Test checks that a packed native detail with three instances of one prototype gives one prototype and one instancer with three transforms.
@@ -54,3 +54,4 @@ Member of F41 - Native Geometry Scene Index. Extend GeoSceneIndex (M622 - Native
 
 - 2026-11-30 — CopyToPoints viewer half lands here (user): drawing CopyToPoints' packed copies as Hydra instancers, Display As (`viewportlod`) and a million-copy orbit bench extend this milestone rather than a new one.
 - 2026-12-01 — protoIndices is served only as `instancerTopology/instanceIndices` (how UsdImaging hands it to Hydra), not also as a primvar; a protoIndices-only change dirties only `instancerTopology/instanceIndices`. Instance transforms are `hydra:instanceTranslations/Rotations/Scales` (instance interpolation). A detail with zero instances gets no instancer partition from GeoUsdConvert, so there is nothing to serve, matching the staged path. Task verifies are batched into one remote gate per phase (Docker unavailable).
+- 2026-12-01 — Native instances (M623.P1.T2): the instancer is the native partition's own Xform (e.g. `/geo/instances_0`), serving `hydra:instanceTransforms`; prototypes stay at their convert paths under the class container, which is now served as a typeless prim. `instance_<i>` prims are not served. Point-instancer ↔ native switches are a retype.

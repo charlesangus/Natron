@@ -26,6 +26,8 @@ import sys
 import time
 import traceback
 
+import shiboken6
+
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 30.0
@@ -93,9 +95,15 @@ try:
     def labels(kind):
         return [list(entry) for entry in prop("natronGeoLabelList", []) if entry[0] == kind]
 
+    bar_wrappers = []
+
     def row():
         rows = [w for w in QApplication.allWidgets() if w.objectName() == "sceneDisplayBar"]
-        return rows[0] if rows else None
+        if not rows:
+            return None
+        # Child wrappers die with their parent wrapper, so the bar's wrapper is kept for the whole run.
+        bar_wrappers[:] = [rows[0]]
+        return rows[0]
 
     def control(name):
         r = row()
@@ -103,6 +111,10 @@ try:
             return None
         found = [w for w in r.findChildren(QWidget) if w.objectName() == name]
         return found[0] if found else None
+
+    def control_value(name):
+        w = control(name)
+        return w.value() if w is not None and shiboken6.isValid(w) else None
 
     def settle():
         v = view()
@@ -178,7 +190,7 @@ try:
         check(ok, "Point Size 3 triples the point markers' width (%r from %r)" % (guide("PointMarkers"), width))
         check(guide("PointMarkers")[2] == version and guide("PointMarkers")[0] == count,
               "resizing the point markers keeps their points (%r, was %r)" % (guide("PointMarkers"), [count, width, version]))
-        check(control("pointSize") is not None and abs(control("pointSize").value() - 3.) < 1e-9,
+        check(control_value("pointSize") is not None and abs(control_value("pointSize") - 3.) < 1e-9,
               "the Point Size field follows its knob")
         shot("m607-point-size-3.png")
         set_knob("pointSize", 1.)

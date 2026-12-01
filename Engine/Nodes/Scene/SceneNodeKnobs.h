@@ -167,6 +167,8 @@ bool isSceneUnsearchedOption(const std::string& id);
  * then dropped. stop() drops the waiting job and lets the thread end once the running one
  * returns, without waiting for it: the owner cancels that one first, and its jobs reach the owner
  * through weak references only. joinAll() waits for every such thread at application shutdown.
+ * Each job belongs to an app and holds it while it runs, so it never sees that app destroyed: a
+ * job whose app is gone or retired (retireApp()) is dropped instead of run.
  **/
 class SceneWorker {
 public:
@@ -183,13 +185,31 @@ public:
     /**
      * @brief Queues run. dropped is called instead when run is replaced before it starts or the
      * worker stops first, so whoever waits on the job is released. After stop(), dropped is
-     * called at once.
+     * called at once, and so it is when app is null.
      **/
-    void post(const Task& run,
+    void post(const AppInstancePtr& app,
+              const Task& run,
               const Task& dropped);
 
     // Never blocks. Idempotent.
     void stop();
+
+    /**
+     * @brief Waits, with the Python GIL released, up to timeoutMs until the worker holds no job,
+     * neither running nor waiting (a deferred one included), or has stopped. False on timeout.
+     **/
+    bool waitIdle(int timeoutMs) const;
+
+    /**
+     * @brief Drops the waiting job and, when blocking, waits like waitIdle() for the running one.
+     * The worker keeps running, since a deactivated node may be activated again. False on
+     * timeout. Any thread.
+     **/
+    bool drain(bool blocking,
+               int timeoutMs = kDrainTimeoutMs);
+
+    // Long enough for a job to return, short enough that a node delete never hangs on one.
+    static const int kDrainTimeoutMs = 5000;
 
     /**
      * @brief Stops every worker and waits, with the Python GIL released, up to timeoutMs for
@@ -197,6 +217,36 @@ public:
      * shutdown, before the statics the jobs read are torn down. False if a thread still runs.
      **/
     static bool joinAll(int timeoutMs);
+
+    /**
+     * @brief Drops app's waiting jobs and every job of app posted from now on, then waits, with the
+     * Python GIL released, up to timeoutMs for its running ones, without stopping the workers.
+     * Jobs of other apps are not waited for. An app calls it before it is released. When one of
+     * its jobs still runs past timeoutMs, app is kept for the rest of the process so that job
+     * still finds it, and this returns false.
+     **/
+    static bool retireApp(const AppInstancePtr& app,
+                          int timeoutMs);
+
+    /**
+     * @brief Holds the worker's waiting job, without starting it, while a viewer render runs and
+     * for kInteractiveQuietMs after the last one ended, so that the job's scene cooks never contend
+     * with an edit stream's renders; a job waits kMaxDeferralMs at most. Off by default. Any thread.
+     **/
+    void setDefersWhileRendering(bool defers);
+
+    static constexpr int kInteractiveQuietMs = 200;
+    static constexpr int kMaxDeferralMs = 1000;
+
+    // Marks a viewer render running for the deferring workers, from construction to destruction. Any thread.
+    class InteractiveRender {
+    public:
+        InteractiveRender();
+        ~InteractiveRender();
+
+        InteractiveRender(const InteractiveRender&) = delete;
+        InteractiveRender& operator=(const InteractiveRender&) = delete;
+    };
 
     struct Implementation;
 
@@ -291,6 +341,13 @@ public:
 
     // The id for an input that a refresh evaluates on another load set than getContext()'s.
     U64 getMappedContextId() const;
+
+    /**
+     * @brief Cancels the running refresh, drops the waiting one and, when blocking, waits for the
+     * running one to return (SceneWorker::drain()). For the node's quitBackgroundWork(), so that
+     * no refresh still walks the graph once the node's effect is torn down. Any thread.
+     **/
+    void quit(bool blocking);
 
     /**
      * @brief Cancels the refresh still running and runs work, which searches on context, on a

@@ -12,6 +12,9 @@ set(_natron_serial_suites
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
+    # so beside other suites under `ctest -j` it passes the default timeout.
+    RotoPaintDirectCompositeTest
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of
@@ -51,6 +54,8 @@ set(_natron_long_suite_timeouts
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # About 147 s alone; see the serial list above.
+    RotoPaintDirectCompositeTest 600
 )
 
 set(_natron_long_suites "")
@@ -110,6 +115,13 @@ if(NOT "TextRenderer" IN_LIST NATRON_GTEST_SUITE_TESTS)
 endif()
 set_tests_properties(TextRenderer PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
+# The Storm comparison needs a context from the Hydra render thread; skipping would hide it.
+if(NOT "USDRenderStormPreviewRefractionTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDRenderStormPreviewRefractionTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDRenderStormPreviewRefractionTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
 # One MSAA sample puts Storm's depth at the pixel's centre for this suite's comparison with a ray. The
 # setting is read once per process and would change the bits of every other Storm render in it.
 if(NOT "USDRenderSingleSampleTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
@@ -126,12 +138,19 @@ if(NATRON_MOONRAY_BUNDLED)
                             "update the suite name or it would silently lose its properties.")
     endif()
     set_tests_properties(MoonRayDelegate PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
+    if(NOT "USDRenderMoonRayPreviewRefractionTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+        message(FATAL_ERROR "SuiteProperties.cmake: 'USDRenderMoonRayPreviewRefractionTest' is not a registered test; "
+                            "update the suite name or it would silently lose its properties.")
+    endif()
+    set_tests_properties(USDRenderMoonRayPreviewRefractionTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
 endif()
 
 # These suites skip when the Cycles plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry Cycles.
 if(NATRON_CYCLES_BUNDLED)
-    foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest)
+    foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest USDRenderCyclesTest
+            USDRenderCyclesSubdivisionTest USDRenderCyclesLiveTextureTest USDRenderCyclesProjectionTest
+            USDRenderCyclesPreviewRefractionTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")

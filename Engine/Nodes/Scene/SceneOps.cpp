@@ -2223,14 +2223,21 @@ reparentRoots(const SceneReparentArgs& args,
         overrides = produced.getImpl()->top;
     }
 
+    const std::string authorName = args.author ? args.author->getFullyQualifiedName() : std::string();
+    const auto attributed = [&args, &authorName](SceneLayerEntry entry) {
+        entry.author = args.author;
+        entry.authorName = authorName;
+
+        return entry;
+    };
     // A payload of its own: the inputs are reached only through the graft layers' references.
-    ScenePayload result = appendEntry(ScenePayload(), structure);
+    ScenePayload result = appendEntry(ScenePayload(), attributed(structure));
     if (overrides.layer) {
-        result = appendEntry(result, overrides);
+        result = appendEntry(result, attributed(overrides));
     }
     for (const GraftSlot& slot : slots) {
         if (slot.graft.layer) {
-            result = appendEntry(result, slot.graft);
+            result = appendEntry(result, attributed(slot.graft));
         }
     }
     if (result.isSameStack(state.output)) {

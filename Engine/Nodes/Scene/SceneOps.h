@@ -104,6 +104,8 @@ struct SceneReparentArgs {
     SceneLayerMemo::Key overridesKey;
     // Names the authored layers, for debugging.
     std::string layerTag;
+    // The node grafting, which every entry of the result records as its author.
+    NodePtr author;
 };
 
 /**

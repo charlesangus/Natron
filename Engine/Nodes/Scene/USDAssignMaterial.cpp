@@ -553,7 +553,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     std::shared_ptr<const ProjectionPlacement> placement = std::make_shared<ProjectionPlacement>();
     if (materialConnected) {
         SceneMaterialGraft graft;
-        if (!SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), &_graftMemo, &graft, errorMessage)) {
+        if (!SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage)) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;

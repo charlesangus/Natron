@@ -473,6 +473,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DKeyTransform "keyTransform"
 #define kShortcutDescActionViewer3DKeyTransform "Key Transform"
 
+#define kShortcutIDActionViewer3DToggleSnap "toggleSnap"
+#define kShortcutDescActionViewer3DToggleSnap "Toggle Snapping"
+
+#define kShortcutIDActionViewer3DSnapHold "snapHold"
+#define kShortcutDescActionViewer3DSnapHold "Snap (Hold)"
+
 #define kShortcutIDActionViewer3DSetSelectionOnNode "setSelectionOnCurrentNode"
 #define kShortcutDescActionViewer3DSetSelectionOnNode "Set Selection on Current Node"
 

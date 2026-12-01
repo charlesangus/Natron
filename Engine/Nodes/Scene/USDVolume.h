@@ -88,7 +88,7 @@ public:
                        "box selects the volume, whichever renderer draws the view: the viewer picks volumes by their boxes, "
                        "not by their density, so a click on an empty part of the box selects the volume too, and a prim "
                        "drawn in front of the box or inside it wins over it.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_PRIMS,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDVolume.png",

@@ -85,7 +85,7 @@ public:
                        "MoonRay each get a volume shader of their own on the same material; Storm's viewer preview "
                        "approximates the look. Connect the node to the Material input of a USDAssignMaterial whose "
                        "pattern names the volume prims.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDVolumeMaterial.png",

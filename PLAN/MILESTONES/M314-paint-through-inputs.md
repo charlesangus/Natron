@@ -71,7 +71,7 @@ Acceptance sketch:
 
 ## Phase 314.3: Direct sessions
 
-- [ ] M314.P3.T1 — Let TexelSplat Reveal and Clone read a paint-through sampler
+- [x] M314.P3.T1 — Let TexelSplat Reveal and Clone read a paint-through sampler
   - files: `Engine/Nodes/Scene/TexelSplat.{h,cpp}`, `Tests/Scene/TexelSplat_Test.cpp`
   - approach: `Stroke::through` is a `std::shared_ptr<const ThroughSampler>` with `sampleWorld(pos, rgba)` and `samplePaint(x, y, rgba)`. When it is set, Reveal (`TexelSplat.cpp:1112-1113`) uses `sampleWorld(hit.position)` in Camera mode and `samplePaint(sourceTransform·project(hit))` in Screen mode. Clone (`:1114-1121`) samples it in place of the base, and `needsBase` (`:1195`) skips it. Include `through` in the stroke-equality check (`:1742`). Keep it USD-free in the header.
   - verify: gtests on the constant-grey quad with a synthetic sampler. Reveal over red returns the sampler's colour. A sampler reporting outside leaves the texel. Clone offsets the sample.
@@ -117,3 +117,4 @@ Acceptance sketch:
 - 2026-11-30 — A stroke keeps the Screen placement, and in Static texture mode the frame, it was painted at (stroke Transform plus absolute Time Offset): moving a stencil to paint again must not move earlier strokes. Animated mode keeps relative 0 so the projection follows each frame. The input's image, mode and camera path stay live, as RotoPaint's Reveal reads its Bg live. (user confirmed the frozen frame, 2026-11-30)
 - 2026-11-30 — Handles are a centre square, corner and edge boxes and a rotate lever, with no drag-anywhere translate: plain drags over the image must keep painting.
 - 2026-11-30 — No projection-camera occlusion or culling, matching USDProject3D v1; paint still lands only where the session camera sees the mesh.
+- 2026-11-30 — Direct-session Clone with a paint-through source always samples in paint space at the clone offset (samplePaint), in Camera mode too, matching Buffer sessions where Clone shifts the projected view by the stroke transform; only Reveal uses sampleWorld in Camera mode.

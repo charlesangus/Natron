@@ -342,6 +342,8 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
     }
     clearPersistentMessage(false);
 
+    const double mix = mixAt(args.time);
+
     std::map<std::string, int> inIndexOf;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
         if ((it->first == "Z") || (it->first == "ZBack")) {

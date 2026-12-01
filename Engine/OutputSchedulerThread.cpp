@@ -3099,7 +3099,14 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
 bool
 RenderEngine::abortRenderingNoRestart(bool keepOldestRender)
 {
-    if ( abortRenderingInternal(keepOldestRender) ) {
+    // A current-frame request during playback restarts it (renderCurrentFrameInternal()) with a task the scheduler holds
+    // until its abort is processed. Taken before this stop, it would play on after it, unaborted: an abort already
+    // under way is not requested again.
+    bool droppedRestart = false;
+    if (_imp->scheduler && dynamic_cast<ViewerInstance*>(_imp->output.lock().get())) {
+        droppedRestart = _imp->scheduler->dropPendingTasks();
+    }
+    if (abortRenderingInternal(keepOldestRender) || droppedRestart) {
         setPlaybackAutoRestartEnabled(false);
 
         return true;

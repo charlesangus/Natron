@@ -136,6 +136,17 @@ struct PortGroupRow {
     bool holdsConnection = false;
 };
 
+// How group rows set themselves and their ports off from the rest of the node.
+enum class PortGroupStyle {
+    Plain,
+    // The ports of an open group are indented under a guide line.
+    Indent,
+    // Group rows sit on a lighter band, lit above and shaded below, with bold text.
+    Raised,
+    // The ports of an open group sit in a darker well, shaded at its top.
+    Sunken,
+};
+
 /**
  * @brief The graph item of a network node: a header in the node's category colour with a stripe
  * per target, the node's label when it has one, then one row per port, inputs on the left and
@@ -205,6 +216,24 @@ public:
 
     // The text a group's row shows: its page, with the number of its ports when collapsed.
     static QString groupRowText(const PortGroupRow& group);
+
+    // The style group rows are drawn in, read from NATRON_PORT_GROUP_STYLE on first use.
+    static PortGroupStyle groupStyle();
+
+    /**
+     * @brief Sets the group style from "indent", "raised", "sunken", or "default" or empty for
+     * the plain rows. False, leaving the style as it was, for any other name.
+     **/
+    static bool setGroupStyle(const QString& name);
+
+    // The font a group row's text is drawn in.
+    static QFont groupFont();
+
+    // How far right of the group rows' text the labels of an open group's ports start.
+    static double groupIndent();
+
+    // The open group whose ports take row, null when row is no such port's.
+    const PortGroupRow* expandedGroupHolding(int row) const;
 
     // Where a group's row reacts to clicks, in node coordinates.
     QRectF groupRowClickRect(const PortGroupRow& group) const;
@@ -308,7 +337,7 @@ public:
     // The width of the column the value summaries are drawn in, 0 when no input has a value.
     double getSummaryWidth() const;
 
-    // The width of the widest input label.
+    // The width of the widest input label, with its indent under its group.
     double getInputLabelWidth() const;
 
     static double rowPadding();

@@ -66,6 +66,7 @@ enum GeoPointDeleteModeEnum {
 };
 
 class GeoBVH;
+class GeoHalfEdge;
 class GeoDetail;
 class GeoPointTree;
 typedef std::shared_ptr<GeoDetail> GeoDetailPtr;
@@ -211,6 +212,12 @@ public:
      * once the topology, the primitive numbering or P differ.
      **/
     std::shared_ptr<const GeoBVH> bvh() const;
+
+    /**
+     * @brief The half-edge view of the live polygons, cached like bvh() but keyed by the topology
+     * and the primitive numbering only, so moving points does not rebuild it.
+     **/
+    std::shared_ptr<const GeoHalfEdge> halfEdges() const;
 
     /**
      * @brief Combined from per-page hashes of every attribute, topology column and group, the

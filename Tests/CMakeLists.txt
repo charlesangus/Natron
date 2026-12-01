@@ -77,6 +77,7 @@ set(Tests_SOURCES
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
+    GeoHalfEdge_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
     GeoFileFormat_Test.cpp

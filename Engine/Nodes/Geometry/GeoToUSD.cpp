@@ -725,6 +725,20 @@ GeoToUSD::initializeKnobs()
                     .arg(patternRules),
                 &_setDefaultValueAttributes);
 
+    KnobBoolPtr bindMaterials = createKnob<KnobBool>(tr("Bind Materials"));
+    bindMaterials->setName(kGeoToUSDParamBindMaterials);
+    bindMaterials->setHintToolTip(tr("On, the primitive string attribute usdmaterialpath binds the material it names to the prim, "
+                                     "or to a face subset for each material when the primitives of one prim name different ones. "
+                                     "A path that is not a Material takes that prim's own binding. A path to a prim the Scene input "
+                                     "lacks is bound anyway, with a warning. usdmaterialreffile and usdmaterialrefprim author a "
+                                     "Material that references that file and prim beneath the prim, and bind it. "
+                                     "Prims with none of these keep the binding the Scene input gives them.")
+                                      .toStdString());
+    bindMaterials->setDefaultValue(true);
+    bindMaterials->setAnimationEnabled(false);
+    page->addKnob(bindMaterials);
+    _bindMaterials = bindMaterials;
+
     updateKnobsEnabled();
 }
 
@@ -842,6 +856,7 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
         return knob ? knob->getValue() : fallback;
     };
     options.prefixAbsolutePaths = boolValue(node->_prefixAbsolutePaths, false);
+    options.bindMaterials = boolValue(node->_bindMaterials, true);
     switch (choiceValue(node->_otherPrimitives, 0)) {
     case 1:
         options.otherPrimitives = eGeoUsdOtherOverlay;
@@ -1016,6 +1031,9 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         for (const PXR_NS::SdfPath& path : paths.sourcePaths) {
             named.push_back(path.GetString());
         }
+        for (const PXR_NS::SdfPath& path : paths.materialTargets) {
+            named.push_back(path.GetString());
+        }
         if (settings.reference) {
             named.push_back(options.rootPath.GetString());
         }
@@ -1034,7 +1052,7 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         if (settings.reference) {
             out->referenceScene = geoUsdCaptureInputScene(stage, time, std::vector<PXR_NS::SdfPath>(), std::vector<PXR_NS::SdfPath> { options.rootPath });
         } else {
-            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, paths.sourcePaths);
+            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, paths.sourcePaths, paths.materialTargets);
         }
     }
     if (!settings.reference) {
@@ -1068,6 +1086,7 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendBool(options.adjustTransformsForInputHierarchy);
     h.appendDouble(options.defaultPointWidth);
     h.appendI64((std::int64_t)options.topology);
+    h.appendBool(options.bindMaterials);
     h.appendString(options.attributes);
     h.appendString(options.indexedAttributes);
     h.appendString(options.booleanAttributes);
@@ -1487,6 +1506,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     ContentHasher facts;
     facts.appendBool(copy);
     facts.appendI64((std::int64_t)settings.options.topology);
+    facts.appendBool(settings.options.bindMaterials);
     facts.appendString(settings.options.attributes);
     facts.appendString(settings.options.indexedAttributes);
     facts.appendString(settings.options.booleanAttributes);

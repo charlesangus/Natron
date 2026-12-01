@@ -820,6 +820,21 @@ struct GeoUsdConvert::Partition {
     std::vector<std::size_t> points;
     std::vector<PropertyPlan> properties;
     std::vector<std::pair<TfToken, std::string>> subsets;
+    // Materials bound from the string attributes: the whole prim's when boundMaterial is set,
+    // otherwise those of the face subsets, and the Materials referenced beneath the prim.
+    struct MaterialSubset {
+        TfToken name;
+        SdfPath material;
+        VtIntArray indices;
+    };
+    struct MaterialRef {
+        TfToken name;
+        std::string file;
+        SdfPath prim;
+    };
+    SdfPath boundMaterial;
+    std::vector<MaterialSubset> materialSubsets;
+    std::vector<MaterialRef> materialRefs;
     std::vector<std::int32_t> instancePrototype;
     std::vector<GeoDetailConstPtr> prototypeDetails;
     std::vector<std::shared_ptr<const GeoUsdConvert>> prototypes;
@@ -1179,6 +1194,7 @@ GeoUsdConvert::build(bool nested)
         }
         planProperties(p);
         trimInputOverrides(p);
+        planMaterials(p);
         if (!geoNameMatchesPattern(_options.attributes, GeoDetail::kPositionName)) {
             p.properties.erase(std::remove_if(p.properties.begin(), p.properties.end(), [](const PropertyPlan& plan) { return plan.name == UsdGeomTokens->points || plan.name == UsdGeomTokens->extent; }), p.properties.end());
         }
@@ -1495,7 +1511,7 @@ GeoUsdConvert::planProperties(Partition& p)
             }
             // Records of where geometry was read from and of the prim's state, which a primvar
             // would only shadow.
-            if ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && (name == kGeoUsdXformAttr || name == kGeoUsdMaterialPathAttr || name == kGeoUsdActiveAttr || name == kGeoUsdVisibilityAttr)) {
+            if ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && (name == kGeoUsdXformAttr || name == kGeoUsdMaterialPathAttr || name == kGeoUsdMaterialRefFileAttr || name == kGeoUsdMaterialRefPrimAttr || name == kGeoUsdActiveAttr || name == kGeoUsdVisibilityAttr)) {
                 continue;
             }
             if (!geoNameMatchesPattern(_options.attributes, name)) {
@@ -1656,6 +1672,208 @@ GeoUsdConvert::planProperties(Partition& p)
                 p.subsets.emplace_back(TfToken(TfMakeValidIdentifier(g)), g);
             }
         }
+    }
+}
+
+void
+GeoUsdConvert::planMaterials(Partition& p)
+{
+    if (!_options.bindMaterials || p.transformOnly || (p.kind != eGeoUsdPrimMesh && p.kind != eGeoUsdPrimCurves && p.kind != eGeoUsdPrimPoints)) {
+        return;
+    }
+    const GeoDetail& d = *_detail;
+    const GeoAttribClassEnum cls = (p.kind == eGeoUsdPrimPoints) ? eGeoAttribClassPoint : eGeoAttribClassPrimitive;
+    const std::vector<std::size_t>& elements = (cls == eGeoAttribClassPoint) ? p.points : p.primitives;
+    const auto stringAttribute = [&](const char* name) -> const GeoAttribute* {
+        const GeoAttribute* a = d.findAttribute(cls, name);
+
+        return (a && a->storage() == eGeoStorageString && a->tupleSize() == 1 && !a->isArray()) ? a : nullptr;
+    };
+    const GeoAttribute* pathAttribute = stringAttribute(kGeoUsdMaterialPathAttr);
+    const GeoAttribute* fileAttribute = stringAttribute(kGeoUsdMaterialRefFileAttr);
+    const GeoAttribute* primAttribute = stringAttribute(kGeoUsdMaterialRefPrimAttr);
+    if (!pathAttribute && !fileAttribute && !primAttribute) {
+        return;
+    }
+
+    std::set<std::string> warned;
+    const auto warnOnce = [&](const std::string& text) {
+        if (warned.insert(text).second) {
+            _warnings.push_back(text);
+        }
+    };
+    std::map<std::string, SdfPath> resolved;
+    const auto resolveTarget = [&](const std::string& text) -> SdfPath {
+        const auto known = resolved.find(text);
+        if (known != resolved.end()) {
+            return known->second;
+        }
+        SdfPath result;
+        if (!SdfPath::IsValidPathString(text) || !SdfPath(text).IsAbsolutePath() || !SdfPath(text).IsPrimPath()) {
+            warnOnce("The material path " + text + " is not an absolute prim path and is not bound");
+        } else {
+            const SdfPath target(text);
+            const GeoUsdInputPrim* input = inputPrim(target);
+            if (!input) {
+                if (_options.inputScene) {
+                    warnOnce("The material " + text + " is not in the input scene; it is bound anyway");
+                }
+                result = target;
+            } else if (input->isMaterial) {
+                result = target;
+            } else if (!input->boundMaterial.IsEmpty()) {
+                result = input->boundMaterial;
+            } else {
+                warnOnce("The prim " + text + " is not a Material and has no binding to copy; it is not bound");
+            }
+        }
+        resolved.emplace(text, result);
+
+        return result;
+    };
+    std::map<std::pair<std::string, std::string>, SdfPath> referenced;
+    const auto referencedMaterial = [&](const std::string& file, const std::string& prim) -> SdfPath {
+        const auto key = std::make_pair(file, prim);
+        const auto known = referenced.find(key);
+        if (known != referenced.end()) {
+            return known->second;
+        }
+        SdfPath primPath;
+        if (!prim.empty()) {
+            if (SdfPath::IsValidPathString(prim) && SdfPath(prim).IsAbsolutePath() && SdfPath(prim).IsPrimPath()) {
+                primPath = SdfPath(prim);
+            } else {
+                warnOnce("The material reference prim " + prim + " is not an absolute prim path; the file's default prim is used");
+            }
+        }
+        Partition::MaterialRef ref;
+        ref.name = TfToken("material_" + std::to_string(p.materialRefs.size()));
+        ref.file = file;
+        ref.prim = primPath;
+        const SdfPath material = p.path.AppendChild(ref.name);
+        p.materialRefs.push_back(std::move(ref));
+        referenced.emplace(key, material);
+
+        return material;
+    };
+
+    struct Group {
+        SdfPath material;
+        VtIntArray indices;
+    };
+    std::vector<Group> groups;
+    std::map<SdfPath, std::size_t> groupOf;
+    std::size_t unbound = 0;
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+        SdfPath material;
+        const std::string pathText = pathAttribute ? std::string(pathAttribute->getString(elements[i])) : std::string();
+        if (!pathText.empty()) {
+            material = resolveTarget(pathText);
+        } else {
+            const std::string file = fileAttribute ? std::string(fileAttribute->getString(elements[i])) : std::string();
+            const std::string prim = primAttribute ? std::string(primAttribute->getString(elements[i])) : std::string();
+            if (!file.empty() || !prim.empty()) {
+                material = referencedMaterial(file, prim);
+            }
+        }
+        if (material.IsEmpty()) {
+            ++unbound;
+            continue;
+        }
+        const auto it = groupOf.emplace(material, groups.size());
+        if (it.second) {
+            groups.push_back(Group { material, VtIntArray() });
+        }
+        groups[it.first->second].indices.push_back(int(i));
+    }
+    if (groups.empty()) {
+        return;
+    }
+    if (p.kind != eGeoUsdPrimMesh) {
+        if (groups.size() > 1) {
+            warnOnce("The prim " + p.path.GetString() + " holds several materials, and only meshes bind them per face; the first is bound");
+        }
+        p.boundMaterial = groups.front().material;
+
+        return;
+    }
+    if (groups.size() == 1 && unbound == 0) {
+        p.boundMaterial = groups.front().material;
+
+        return;
+    }
+    std::set<TfToken> names;
+    for (const auto& subset : p.subsets) {
+        names.insert(subset.first);
+    }
+    for (Group& group : groups) {
+        const std::string base = TfMakeValidIdentifier(group.material.GetName());
+        TfToken name(base);
+        for (std::size_t suffix = 1; !names.insert(name).second; ++suffix) {
+            name = TfToken(base + "_" + std::to_string(suffix));
+        }
+        p.materialSubsets.push_back(Partition::MaterialSubset { name, group.material, std::move(group.indices) });
+    }
+}
+
+void
+GeoUsdConvert::authorMaterials(Partition& p,
+                               std::size_t index)
+{
+    const Tokens& tk = tokens();
+    const std::int32_t pi = std::int32_t(index);
+    const TfToken apiSchemas("apiSchemas");
+    const TfToken bindingApi("MaterialBindingAPI");
+    const TfToken bindingName("material:binding");
+
+    const auto bind = [&](SpecEntry& entry, const SdfPath& primPath, const SdfPath& material) {
+        SdfTokenListOp schemas;
+        schemas.SetPrependedItems({ bindingApi });
+        entry.set(apiSchemas, VtValue(schemas));
+        PropertyPlan rel;
+        rel.name = bindingName;
+        rel.relationship = true;
+        rel.variability = SdfVariabilityUniform;
+        rel.targets.push_back(material);
+        addProperty(primPath, rel).partition = pi;
+    };
+    const auto uniformToken = [&](const SdfPath& primPath, const char* name, const char* value) {
+        PropertyPlan plan;
+        plan.name = TfToken(name);
+        plan.typeName = SdfValueTypeNames->Token;
+        plan.variability = SdfVariabilityUniform;
+        plan.source = eGeoUsdSourceStatic;
+        plan.staticDefault = VtValue(TfToken(value));
+        addProperty(primPath, plan).partition = pi;
+    };
+
+    for (const Partition::MaterialRef& ref : p.materialRefs) {
+        SpecEntry& entry = ensurePrim(p.path.AppendChild(ref.name), SdfSpecifierDef, TfToken("Material"));
+        entry.partition = pi;
+        SdfReferenceListOp refs;
+        refs.SetPrependedItems({ SdfReference(ref.file, ref.prim) });
+        entry.set(SdfFieldKeys->References, VtValue(refs));
+    }
+    if (!p.boundMaterial.IsEmpty()) {
+        bind(ensurePrim(p.path, SdfSpecifierDef, TfToken()), p.path, p.boundMaterial);
+    }
+    if (p.materialSubsets.empty()) {
+        return;
+    }
+    uniformToken(p.path, "subsetFamily:materialBind:familyType", "nonOverlapping");
+    for (const Partition::MaterialSubset& subset : p.materialSubsets) {
+        const SdfPath subsetPath = p.path.AppendChild(subset.name);
+        SpecEntry& entry = ensurePrim(subsetPath, SdfSpecifierDef, tk.geomSubset);
+        entry.partition = pi;
+        uniformToken(subsetPath, "elementType", "face");
+        uniformToken(subsetPath, "familyName", "materialBind");
+        PropertyPlan indices;
+        indices.name = UsdGeomTokens->indices;
+        indices.typeName = SdfValueTypeNames->IntArray;
+        indices.source = eGeoUsdSourceStatic;
+        indices.staticDefault = VtValue(subset.indices);
+        addProperty(subsetPath, indices).partition = pi;
+        bind(entry, subsetPath, subset.material);
     }
 }
 
@@ -1862,6 +2080,8 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         indices.typeName = SdfValueTypeNames->IntArray;
         addProperty(subsetPath, indices).partition = pi;
     }
+
+    authorMaterials(p, index);
 
     if (p.prototypes.empty()) {
         return;
@@ -2106,6 +2326,17 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3));
     h.append(U64(_options.packedUsdPrimitives));
     h.append(U64(_options.topology));
+    h.append(U64(_options.bindMaterials));
+    h.append(U64(SdfPath::Hash()(p.boundMaterial)));
+    for (const Partition::MaterialSubset& subset : p.materialSubsets) {
+        h.append(U64(TfToken::HashFunctor()(subset.name)));
+        h.append(U64(SdfPath::Hash()(subset.material)));
+        h.append(U64(VtValue(subset.indices).GetHash()));
+    }
+    for (const Partition::MaterialRef& ref : p.materialRefs) {
+        h.append(U64(std::hash<std::string>()(ref.file)));
+        h.append(U64(SdfPath::Hash()(ref.prim)));
+    }
     for (const std::string* pattern : { &_options.attributes, &_options.indexedAttributes, &_options.booleanAttributes, &_options.assetPathAttributes, &_options.relationshipAttributes, &_options.setDefaultValueAttributes }) {
         h.append(U64(std::hash<std::string>()(*pattern)));
     }
@@ -3617,6 +3848,27 @@ geoUsdDetailPaths(const GeoDetail& d,
         });
     }
 
+    if (options.bindMaterials) {
+        std::set<std::string> seenTargets;
+        const auto addTargets = [&](GeoAttribClassEnum cls, const GeoIndexMap& map) {
+            const GeoAttribute* a = d.findAttribute(cls, kGeoUsdMaterialPathAttr);
+            if (!a || a->storage() != eGeoStorageString || a->tupleSize() != 1 || a->isArray()) {
+                return;
+            }
+            forEachLive(map, [&](GeoOffset off) {
+                const std::string text(a->getString(std::size_t(off)));
+                if (text.empty() || !seenTargets.insert(text).second) {
+                    return;
+                }
+                if (SdfPath::IsValidPathString(text) && SdfPath(text).IsAbsolutePath() && SdfPath(text).IsPrimPath()) {
+                    out.materialTargets.push_back(SdfPath(text));
+                }
+            });
+        };
+        addTargets(eGeoAttribClassPrimitive, d.primitiveMap());
+        addTargets(eGeoAttribClassPoint, d.pointMap());
+    }
+
     return out;
 }
 
@@ -3645,7 +3897,8 @@ GeoUsdInputSceneConstPtr
 geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                         UsdTimeCode time,
                         const std::vector<SdfPath>& paths,
-                        const std::vector<SdfPath>& transformOnly)
+                        const std::vector<SdfPath>& transformOnly,
+                        const std::vector<SdfPath>& materialTargets)
 {
     auto scene = std::make_shared<GeoUsdInputScene>();
     if (!stage) {
@@ -3710,6 +3963,20 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
             }
         }
     }
+    for (const SdfPath& path : materialTargets) {
+        const UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim) {
+            continue;
+        }
+        GeoUsdInputPrim& input = capture(prim);
+        input.isMaterial = prim.IsA<UsdShadeMaterial>();
+        if (!input.isMaterial) {
+            const UsdShadeMaterial bound = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial();
+            if (bound) {
+                input.boundMaterial = bound.GetPath();
+            }
+        }
+    }
 
     std::vector<const std::pair<const SdfPath, GeoUsdInputPrim>*> ordered;
     ordered.reserve(scene->prims.size());
@@ -3720,6 +3987,8 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         hashMatrix(h, input.world);
         hashMatrix(h, input.parentWorld);
         h.append(U64(input.resetsXformStack));
+        h.append(U64(input.isMaterial));
+        h.append(U64(SdfPath::Hash()(input.boundMaterial)));
         std::vector<TfToken> names;
         for (const auto& value : input.values) {
             names.push_back(value.first);

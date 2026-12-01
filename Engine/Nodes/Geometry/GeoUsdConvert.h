@@ -70,6 +70,14 @@ inline constexpr const char* kGeoUsdXformAttr = "usdxform";
 inline constexpr const char* kGeoUsdMaterialPathAttr = "usdmaterialpath";
 
 /**
+ * @brief Primitive string attributes (point ones for points prims) naming a file, and a prim in
+ * it, that a Material is referenced from beneath the partition and bound, where
+ * kGeoUsdMaterialPathAttr is empty. Not exported as primvars.
+ **/
+inline constexpr const char* kGeoUsdMaterialRefFileAttr = "usdmaterialreffile";
+inline constexpr const char* kGeoUsdMaterialRefPrimAttr = "usdmaterialrefprim";
+
+/**
  * @brief A primitive int attribute, a point one for points prims, 0 on geometry read from an
  * inactive prim and 1 on the rest, present once an inactive prim has been read. Not exported
  * as a primvar.
@@ -154,6 +162,10 @@ struct GeoUsdInputPrim {
     // Attribute values at the conversion's time, primvars flattened; "<primvar>:indices" is
     // present when the primvar is indexed. Only captured for prims the detail itself names.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::VtValue, PXR_NS::TfToken::HashFunctor> values;
+    // Only set for the prims named as material targets: whether the prim is a Material, and the
+    // Material it resolves to when it has a binding of its own.
+    bool isMaterial = false;
+    PXR_NS::SdfPath boundMaterial;
     U64 hash = 0;
 };
 
@@ -196,6 +208,9 @@ struct GeoUsdConvertOptions {
     // The width authored on UsdGeomPoints that carry no pscale; USD's own fallback is 1.0.
     double defaultPointWidth = 0.01;
     GeoUsdTopologyEnum topology = eGeoUsdTopologyAnimated;
+    // Binds the Materials that kGeoUsdMaterialPathAttr, kGeoUsdMaterialRefFileAttr and
+    // kGeoUsdMaterialRefPrimAttr name.
+    bool bindMaterials = true;
     // Space-separated globs over attribute names, '^' removing (geoNameMatchesPattern()). Only
     // the attributes that match `attributes` are authored; a pattern that leaves out P leaves the
     // points unauthored. The others change how a matching attribute is authored: as an indexed
@@ -220,6 +235,8 @@ struct GeoUsdDetailPaths {
     std::vector<PXR_NS::SdfPath> paths;
     std::vector<char> pathsFromUsd;
     std::vector<PXR_NS::SdfPath> sourcePaths;
+    // The prims kGeoUsdMaterialPathAttr names, when options.bindMaterials is set.
+    std::vector<PXR_NS::SdfPath> materialTargets;
 };
 GeoUsdDetailPaths geoUsdDetailPaths(const GeoDetail& detail,
                                     const GeoUsdConvertOptions& options);
@@ -245,12 +262,14 @@ PXR_NS::SdfPath geoUsdPlacedPath(const PXR_NS::SdfPath& requested,
 
 /**
  * @brief Captures @p stage at @p paths and all their ancestors at @p time. Values are read for
- * @p paths only, minus @p transformOnly.
+ * @p paths only, minus @p transformOnly. The prims of @p materialTargets that exist are captured
+ * with what they resolve to as a binding.
  **/
 GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& stage,
                                                  PXR_NS::UsdTimeCode time,
                                                  const std::vector<PXR_NS::SdfPath>& paths,
-                                                 const std::vector<PXR_NS::SdfPath>& transformOnly);
+                                                 const std::vector<PXR_NS::SdfPath>& transformOnly,
+                                                 const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>());
 
 /**
  * @brief The translation between a GeoDetail and USD scene description.
@@ -421,6 +440,9 @@ private:
     SpecEntry& addProperty(const PXR_NS::SdfPath& primPath,
                            const PropertyPlan& plan);
     void planProperties(Partition& partition);
+    void planMaterials(Partition& partition);
+    void authorMaterials(Partition& partition,
+                         std::size_t index);
     void trimInputOverrides(Partition& partition);
     void addPartitionSpecs(std::size_t index);
     const GeoUsdInputPrim* inputPrim(const PXR_NS::SdfPath& path) const;

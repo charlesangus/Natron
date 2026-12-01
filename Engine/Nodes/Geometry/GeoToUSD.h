@@ -62,6 +62,7 @@
 #define kGeoToUSDParamLayerStyle "layerStyle"
 #define kGeoToUSDParamAuthorTimeSamples "authorTimeSamples"
 #define kGeoToUSDParamTopologyAttributes "topologyAttributes"
+#define kGeoToUSDParamBindMaterials "bindMaterials"
 #define kGeoToUSDParamAttributes "attributes"
 #define kGeoToUSDParamIndexedAttributes "indexedAttributes"
 #define kGeoToUSDParamBooleanAttributes "booleanAttributes"
@@ -221,6 +222,7 @@ private:
     KnobChoiceWPtr _layerStyle;
     KnobChoiceWPtr _authorTimeSamples;
     KnobChoiceWPtr _topologyAttributes;
+    KnobBoolWPtr _bindMaterials;
     KnobStringWPtr _attributes;
     KnobStringWPtr _indexedAttributes;
     KnobStringWPtr _booleanAttributes;

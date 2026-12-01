@@ -36,6 +36,8 @@
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/sdf/reference.h>
 #include <pxr/usd/sdf/schema.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -128,6 +130,52 @@ quadWithAttributes(double x = 0.)
     addAttribute(b, eGeoAttribClassPrimitive, "target", eGeoStorageString).setString(0, "/world/other");
 
     return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// Two quads in one mesh partition; each primitive carries the usdmaterialpath value given for it
+// (an empty string leaves it unbound), and the reference attributes when given.
+GeoDetailConstPtr
+twoQuadsWithMaterials(const char* first,
+                      const char* second,
+                      const char* refFile = nullptr)
+{
+    GeoDetailBuilder b;
+    for (int quad = 0; quad < 2; ++quad) {
+        const GeoOffset base = b.appendPoints(4);
+        const double x = double(quad) * 2.;
+        b.setPointPosition(base, x, 0., 0.);
+        b.setPointPosition(base + 1, x + 1., 0., 0.);
+        b.setPointPosition(base + 2, x + 1., 1., 0.);
+        b.setPointPosition(base + 3, x, 1., 0.);
+        GeoOffset corners[4];
+        for (int i = 0; i < 4; ++i) {
+            corners[i] = base + kQuad[i];
+        }
+        b.appendPrimitive(eGeoPrimitivePolygon, corners);
+    }
+    GeoAttribute& material = addAttribute(b, eGeoAttribClassPrimitive, "usdmaterialpath", eGeoStorageString);
+    material.setString(0, first);
+    material.setString(1, second);
+    if (refFile) {
+        GeoAttribute& file = addAttribute(b, eGeoAttribClassPrimitive, "usdmaterialreffile", eGeoStorageString);
+        file.setString(0, refFile);
+        file.setString(1, refFile);
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+SdfPath
+bindingTarget(const SdfLayerRefPtr& layer,
+              const SdfPath& prim)
+{
+    const SdfRelationshipSpecHandle rel = layer->GetRelationshipAtPath(prim.AppendProperty(TfToken("material:binding")));
+    if (!rel) {
+        return SdfPath();
+    }
+    const SdfPathVector targets = rel->GetTargetPathList().GetExplicitItems();
+
+    return targets.size() == 1 ? targets.front() : SdfPath();
 }
 
 SdfLayerRefPtr
@@ -330,4 +378,111 @@ TEST(GeoToUSDAttributes, SetDefaultValueAttributesAreNotTimeSampled)
     EXPECT_TRUE(layer->HasField(name, SdfFieldKeys->Default));
     EXPECT_EQ(size_t(0), layer->ListTimeSamplesForPath(name).size());
     EXPECT_EQ(size_t(3), layer->ListTimeSamplesForPath(meshProperty("primvars:displayColor")).size());
+}
+
+TEST(GeoToUSDAttributes, DifferentMaterialPathsMakeBoundSubsets)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), twoQuadsWithMaterials("/mats/wood", "/mats/metal"));
+    EXPECT_EQ(SdfPath(), bindingTarget(layer, kMesh));
+    const SdfPath wood = kMesh.AppendChild(TfToken("wood"));
+    const SdfPath metal = kMesh.AppendChild(TfToken("metal"));
+    ASSERT_TRUE(layer->HasSpec(wood));
+    ASSERT_TRUE(layer->HasSpec(metal));
+    EXPECT_EQ(SdfPath("/mats/wood"), bindingTarget(layer, wood));
+    EXPECT_EQ(SdfPath("/mats/metal"), bindingTarget(layer, metal));
+    VtValue indices;
+    ASSERT_TRUE(layer->HasField(wood.AppendProperty(UsdGeomTokens->indices), SdfFieldKeys->Default, &indices));
+    EXPECT_EQ(VtIntArray({ 0 }), indices.GetWithDefault<VtIntArray>());
+    ASSERT_TRUE(layer->HasField(metal.AppendProperty(UsdGeomTokens->indices), SdfFieldKeys->Default, &indices));
+    EXPECT_EQ(VtIntArray({ 1 }), indices.GetWithDefault<VtIntArray>());
+    VtValue family;
+    ASSERT_TRUE(layer->HasField(wood.AppendProperty(TfToken("familyName")), SdfFieldKeys->Default, &family));
+    EXPECT_EQ(TfToken("materialBind"), family.GetWithDefault<TfToken>());
+}
+
+TEST(GeoToUSDAttributes, OneMaterialPathBindsThePrim)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), twoQuadsWithMaterials("/mats/wood", "/mats/wood"));
+    EXPECT_EQ(SdfPath("/mats/wood"), bindingTarget(layer, kMesh));
+    EXPECT_FALSE(layer->HasSpec(kMesh.AppendChild(TfToken("wood"))));
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:usdmaterialpath")));
+}
+
+TEST(GeoToUSDAttributes, BindMaterialsOffAuthorsNoBinding)
+{
+    GeoUsdConvertOptions options;
+    options.bindMaterials = false;
+    const SdfLayerRefPtr layer = authoredWith(options, twoQuadsWithMaterials("/mats/wood", "/mats/metal"));
+    EXPECT_FALSE(layer->HasSpec(meshProperty("material:binding")));
+    EXPECT_FALSE(layer->HasSpec(kMesh.AppendChild(TfToken("wood"))));
+    EXPECT_FALSE(layer->HasSpec(meshProperty("primvars:usdmaterialpath")));
+}
+
+TEST(GeoToUSDAttributes, PrimitivesWithoutAMaterialStayOutOfTheSubsets)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), twoQuadsWithMaterials("/mats/wood", ""));
+    EXPECT_EQ(SdfPath(), bindingTarget(layer, kMesh));
+    EXPECT_EQ(SdfPath("/mats/wood"), bindingTarget(layer, kMesh.AppendChild(TfToken("wood"))));
+}
+
+TEST(GeoToUSDAttributes, MissingMaterialTargetBindsAndWarns)
+{
+    SdfLayerRefPtr input = SdfLayer::CreateAnonymous("input.usda");
+    ASSERT_TRUE(input->ImportFromString("#usda 1.0\n"));
+    const UsdStageRefPtr stage = UsdStage::Open(input);
+
+    GeoUsdConvertOptions options;
+    options.pathAttributes = { "path" };
+    options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath>(), std::vector<SdfPath>(), std::vector<SdfPath> { SdfPath("/mats/missing") });
+    const GeoUsdConvert convert(twoQuadsWithMaterials("/mats/missing", "/mats/missing"), options);
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("missing.usda");
+    std::string err;
+    ASSERT_TRUE(convert.author(layer, UsdTimeCode::Default(), &err)) << err;
+    EXPECT_EQ(SdfPath("/mats/missing"), bindingTarget(layer, kMesh));
+    bool warned = false;
+    for (const std::string& warning : convert.warnings()) {
+        warned = warned || warning.find("/mats/missing") != std::string::npos;
+    }
+    EXPECT_TRUE(warned);
+}
+
+TEST(GeoToUSDAttributes, NonMaterialTargetCopiesItsBinding)
+{
+    SdfLayerRefPtr input = SdfLayer::CreateAnonymous("input.usda");
+    ASSERT_TRUE(input->ImportFromString("#usda 1.0\n"
+                                        "def Scope \"mats\"\n"
+                                        "{\n"
+                                        "    def Material \"wood\"\n"
+                                        "    {\n"
+                                        "    }\n"
+                                        "}\n"
+                                        "def Mesh \"donor\" (\n"
+                                        "    prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                        ")\n"
+                                        "{\n"
+                                        "    rel material:binding = </mats/wood>\n"
+                                        "}\n"));
+    const UsdStageRefPtr stage = UsdStage::Open(input);
+
+    GeoUsdConvertOptions options;
+    options.pathAttributes = { "path" };
+    options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath>(), std::vector<SdfPath>(), std::vector<SdfPath> { SdfPath("/donor") });
+    const GeoUsdConvert convert(twoQuadsWithMaterials("/donor", "/donor"), options);
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("copied.usda");
+    std::string err;
+    ASSERT_TRUE(convert.author(layer, UsdTimeCode::Default(), &err)) << err;
+    EXPECT_EQ(SdfPath("/mats/wood"), bindingTarget(layer, kMesh));
+}
+
+TEST(GeoToUSDAttributes, MaterialReferenceFileAuthorsABoundMaterial)
+{
+    const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), twoQuadsWithMaterials("", "", "looks/wood.usda"));
+    const SdfPath material = kMesh.AppendChild(TfToken("material_0"));
+    const SdfPrimSpecHandle prim = layer->GetPrimAtPath(material);
+    ASSERT_TRUE(bool(prim));
+    EXPECT_EQ(TfToken("Material"), prim->GetTypeName());
+    const SdfReferenceVector refs = prim->GetReferenceList().GetPrependedItems();
+    ASSERT_EQ(size_t(1), refs.size());
+    EXPECT_EQ(std::string("looks/wood.usda"), refs.front().GetAssetPath());
+    EXPECT_EQ(material, bindingTarget(layer, kMesh));
 }

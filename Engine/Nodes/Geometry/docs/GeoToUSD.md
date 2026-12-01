@@ -65,6 +65,14 @@ Each of these takes space-separated names that may hold `*` and `?` globs. Names
 
 An attribute that does not fit its typed list (a boolean attribute with several components, say) is written the usual way.
 
+## Materials
+
+- **Bind Materials** (default on): binds materials from primitive string attributes (point attributes for points). None of them is exported as a primvar.
+  - `usdmaterialpath`: the prim path of the material to bind. When every primitive of a mesh names the same one, the mesh is bound. When they differ, each material gets a GeomSubset of the faces that name it (family `materialBind`, named after the material) and the subset is bound; primitives with no value are left to whatever the mesh itself composes. Curves and points cannot bind per element, so they take the first material and the node warns. A path to a prim that is not a Material takes that prim's own binding instead. A path to a prim the Scene input does not hold is bound anyway, and the node warns.
+  - `usdmaterialreffile` and `usdmaterialrefprim`: where `usdmaterialpath` is empty, a Material that references that file (and prim, or the file's default prim when the prim is empty) is authored beneath the geometry's prim, named `material_0`, `material_1` and so on, and bound.
+
+Prims that name no material keep the binding the Scene input gives them. Primitive groups on a mesh are written as GeomSubsets named after the group, so a binding authored further down the chain can target them.
+
 ## Choosing what is converted
 
 **Group** restricts the conversion to part of the geometry. It takes the same patterns as the other geometry nodes: element numbers and ranges (`0-10`, `0-20:2`), group names and globs, `*`, attribute comparisons (`@P.x<0`), and the `!` and `^` prefixes. A blank group converts everything.

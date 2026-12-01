@@ -106,7 +106,7 @@ public:
         .description = "Bake the look of the materials bound to the meshes Prim Pattern selects into UDIM texture "
                        "files, one OpenEXR file per channel, tile and frame, laid out by the meshes' UV Primvar. "
                        "Each channel is a toggle; Ambient Occlusion and Normal are computed from the meshes.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDBakeTextures.png",

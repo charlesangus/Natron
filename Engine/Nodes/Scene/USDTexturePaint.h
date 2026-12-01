@@ -185,7 +185,7 @@ public:
                        "names. Bg2 to Bg10 are images that the Reveal and Clone brushes read as their Source, \"background 2\" to "
                        "\"background 10\": the Paint Through page places each on the view or projects it through a "
                        "scene camera.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
         .outputKind = eDataKindImage,

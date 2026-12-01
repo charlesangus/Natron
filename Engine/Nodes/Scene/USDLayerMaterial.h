@@ -94,7 +94,7 @@ public:
                        "the Paint input: each material input takes the plane its purpose names, or the one its Layer "
                        "menu picks, mixed over the original by the paint's alpha. Works on UsdPreviewSurface and "
                        "USDProject3D materials; the original material is left as it is for the prims not matched.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

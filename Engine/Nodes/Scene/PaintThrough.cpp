@@ -271,6 +271,24 @@ applyMatrix(const Matrix3& matrix,
     *x = matrix[0] * u + matrix[1] * v + matrix[2];
     *y = matrix[3] * u + matrix[4] * v + matrix[5];
 }
+
+bool
+invertAffine(const Matrix3& matrix,
+             Matrix3* inverse)
+{
+    const Matrix3& m = matrix;
+    const double det = m[0] * m[4] - m[1] * m[3];
+
+    if (!std::isfinite(det) || (det == 0.)) {
+        return false;
+    }
+    Matrix3 inv = { m[4] / det, -m[1] / det, 0., -m[3] / det, m[0] / det, 0., 0., 0., 1. };
+    inv[2] = -(inv[0] * m[2] + inv[1] * m[5]);
+    inv[5] = -(inv[3] * m[2] + inv[4] * m[5]);
+    *inverse = inv;
+
+    return true;
+}
 } // namespace PaintThrough
 
 NATRON_NAMESPACE_EXIT

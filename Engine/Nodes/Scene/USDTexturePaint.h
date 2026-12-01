@@ -107,6 +107,10 @@ namespace SceneRaster {
 struct ExplicitCamera;
 }
 
+namespace TexelSplat {
+struct Stroke;
+}
+
 /**
  * @brief Paints on the meshes of a scene through the Viewer's 3D view, into one UDIM texture set
  * the matched meshes share. The node hosts a paint RotoContext: its strokes are RotoPaint's,
@@ -313,6 +317,18 @@ public:
      * date on its own, as it does by default; off, the renders find them stale until a request.
      **/
     void setDirectCatchUpForTesting(bool enabled);
+
+    /**
+     * @brief Brings the texels of the Direct session at time and view up to date with its strokes
+     * on this thread, as the baker does, polling cancelled. Whether that finished, and in
+     * *pagesWritten whether its texels then hold any painted page. Not the main thread.
+     **/
+    bool paintDirectForTesting(const RotoLayerPtr& session,
+                               double time,
+                               ViewIdx view,
+                               const std::function<bool()>& cancelled,
+                               bool* pagesWritten,
+                               std::string* error) WARN_UNUSED_RETURN;
 
     // How many times a Direct session's texels were painted again from its strokes, journal lost.
     quint64 getDirectReplayCount() const WARN_UNUSED_RETURN;
@@ -1037,6 +1053,18 @@ private:
                               bool keepLive,
                               const std::function<bool()>& cancelled,
                               std::string* error);
+
+    /**
+     * @brief For a Reveal or Clone stroke of item whose Source is a paint-through input, the
+     * sampler it reads, built at the frame its Time Offset gives and kept on direct, and the
+     * transform it reads it through. Under direct's mutex. False with *error set when the input
+     * cannot be read, false with *error empty once cancelled.
+     **/
+    bool setDirectPaintThrough(USDTexturePaintDirect& direct,
+                               const RotoDrawableItem& item,
+                               const std::function<bool()>& cancelled,
+                               TexelSplat::Stroke* stroke,
+                               std::string* error);
 
     // Has catchUpDirectPaint() run on the main thread, once for any number of calls before it. Any thread.
     void scheduleDirectCatchUp();

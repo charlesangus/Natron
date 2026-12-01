@@ -69,6 +69,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Format.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
@@ -85,6 +86,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
+#include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -102,6 +104,7 @@
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoDrawableItem.h"
 #include "Engine/RotoLayer.h"
@@ -111,6 +114,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/TimeLine.h"
+#include "Engine/Transform.h"
 #include "Serialization/NodeSerialization.h"
 
 NATRON_NAMESPACE_ENTER
@@ -3876,6 +3880,10 @@ struct USDTexturePaintDirect {
     std::set<int> missing;
     std::vector<std::shared_ptr<void>> leases;
     std::vector<Laid> laid;
+    // The paint-through inputs read, by input hash and frame, and the samplers strokes read them
+    // through: a stroke handed another sampler than the one it was laid with is laid again.
+    std::map<std::pair<U64, double>, std::shared_ptr<const PaintThrough::Plate>> plates;
+    std::map<U64, std::shared_ptr<const TexelSplat::ThroughSampler>> throughSamplers;
 
     std::mutex publishMutex;
     std::condition_variable publishedChanged;
@@ -4019,11 +4027,311 @@ directStrokeOf(const RotoDrawableItem& item,
         stroke->sourceTransform[5] = -translate->getValueAtTime(time, 1);
     }
     const KnobChoicePtr source = item.getBrushSourceTypeKnob();
-    stroke->cloneFromBase = source && (source->getValue() >= 1);
+    stroke->cloneFromBase = source && (source->getValue() == 1);
 
     return true;
 }
+
+// The frame a Reveal or Clone stroke reads its source at time, by its Time Offset as the stroke's
+// TimeOffset and FrameHold nodes apply it.
+double
+strokeSourceFrame(const RotoDrawableItem& item,
+                  double time)
+{
+    const KnobIntPtr offset = item.getTimeOffsetKnob();
+    const KnobChoicePtr mode = item.getTimeOffsetModeKnob();
+    const double value = offset ? (double)offset->getValueAtTime(time) : 0.;
+
+    return (mode && (mode->getValue() == 1)) ? value : time - value;
+}
+
+/**
+ * The paint-space point each point of a stroke reads its source at: the inverse of the Transform
+ * the stroke's effect node applies to the source, row-major.
+ **/
+void
+strokeSourceTransform(const RotoDrawableItem& item,
+                      double time,
+                      double matrix[9])
+{
+    const KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(item.getKnobByName(kRotoBrushTranslateParam));
+    const KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(item.getKnobByName(kRotoBrushRotateParam));
+    const KnobDoublePtr scale = std::dynamic_pointer_cast<KnobDouble>(item.getKnobByName(kRotoBrushScaleParam));
+    const KnobBoolPtr uniform = std::dynamic_pointer_cast<KnobBool>(item.getKnobByName(kRotoBrushScaleUniformParam));
+    const KnobDoublePtr skewX = std::dynamic_pointer_cast<KnobDouble>(item.getKnobByName(kRotoBrushSkewXParam));
+    const KnobDoublePtr skewY = std::dynamic_pointer_cast<KnobDouble>(item.getKnobByName(kRotoBrushSkewYParam));
+    const KnobChoicePtr skewOrder = std::dynamic_pointer_cast<KnobChoice>(item.getKnobByName(kRotoBrushSkewOrderParam));
+    const KnobDoublePtr center = std::dynamic_pointer_cast<KnobDouble>(item.getKnobByName(kRotoBrushCenterParam));
+
+    const double tx = translate ? translate->getValueAtTime(time, 0) : 0.;
+    const double ty = translate ? translate->getValueAtTime(time, 1) : 0.;
+    const double sx = scale ? scale->getValueAtTime(time, 0) : 1.;
+    const double sy = (uniform && uniform->getValueAtTime(time)) ? sx : (scale ? scale->getValueAtTime(time, 1) : 1.);
+    const double rads = Transform::toRadians(rotate ? rotate->getValueAtTime(time) : 0.);
+    const double kx = skewX ? skewX->getValueAtTime(time) : 0.;
+    const double ky = skewY ? skewY->getValueAtTime(time) : 0.;
+    const bool skewOrderYX = skewOrder && (skewOrder->getValueAtTime(time) == 1);
+    const double cx = center ? center->getValueAtTime(time, 0) : 0.;
+    const double cy = center ? center->getValueAtTime(time, 1) : 0.;
+
+    if ((sx == 0.) || (sy == 0.)) {
+        // A source squashed to nothing is read nowhere: a zero matrix maps no point.
+        std::fill_n(matrix, 9, 0.);
+
+        return;
+    }
+    const Transform::Matrix3x3 inverse = Transform::matInverseTransformCanonical(tx, ty, sx, sy, kx, ky, skewOrderYX, rads, cx, cy);
+    const double values[9] = { inverse.a, inverse.b, inverse.c, inverse.d, inverse.e, inverse.f, inverse.g, inverse.h, inverse.i };
+    std::copy_n(values, 9, matrix);
+}
+
+/**
+ * The colour plane of input at frame over region, packed as a plate: a plane without alpha is
+ * opaque and a one-channel one is alpha. It renders on a thread of its own, which the calling one
+ * aborts once cancelled. False with *error empty once cancelled.
+ **/
+bool
+renderPlate(const NodePtr& input,
+            double frame,
+            ViewIdx view,
+            const RectD& region,
+            const std::function<bool()>& cancelled,
+            PaintThrough::Plate* plate,
+            std::string* error)
+{
+    const RectI pixels = region.toPixelEnclosing(0, 1.);
+
+    plate->width = pixels.width();
+    plate->height = pixels.height();
+    plate->aspect = region.width() / region.height();
+    plate->rgba.assign((std::size_t)plate->width * (std::size_t)plate->height * 4, 0.f);
+    if (cancelled && cancelled()) {
+        error->clear();
+
+        return false;
+    }
+
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::atomic<bool> finished(false);
+    bool ok = false;
+    ImagePtr image;
+    RectI rendered;
+    // renderNodeImageIfAny() resets the render state of its thread, which a calling render still needs.
+    std::thread worker([&]() {
+        ok = renderNodeImageIfAny(input, frame, view, 0, pixels, ImageLayerDesc::getRGBAComponents(), &image, &rendered, abortInfo);
+        finished = true;
+    });
+    while (!finished.load()) {
+        if (cancelled && cancelled()) {
+            abortInfo->setAborted();
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    worker.join();
+    if ((cancelled && cancelled()) || abortInfo->isAborted()) {
+        error->clear();
+
+        return false;
+    }
+    if (!ok) {
+        *error = QObject::tr("The input %1 could not be rendered.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
+
+        return false;
+    }
+    if (!image) {
+        return true;
+    }
+    if (image->getBitDepth() != eImageBitDepthFloat) {
+        *error = QObject::tr("The input %1 did not render in floating point.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
+
+        return false;
+    }
+    const int nComps = (int)image->getComponentsCount();
+    const RectI area = pixels.intersect(rendered).intersect(image->getBounds());
+    Image::ReadAccess access(image.get());
+    for (int y = area.y1; y < area.y2; ++y) {
+        if (cancelled && cancelled()) {
+            error->clear();
+
+            return false;
+        }
+        const float* row = reinterpret_cast<const float*>(access.pixelAt(area.x1, y));
+        if (!row) {
+            continue;
+        }
+        float* out = plate->rgba.data() + ((std::size_t)(y - pixels.y1) * (std::size_t)plate->width + (std::size_t)(area.x1 - pixels.x1)) * 4;
+        for (int x = area.x1; x < area.x2; ++x, row += nComps, out += 4) {
+            if (nComps == 1) {
+                out[3] = row[0];
+                continue;
+            }
+            for (int c = 0; c < std::min(nComps, 4); ++c) {
+                out[c] = row[c];
+            }
+            if (nComps < 4) {
+                out[3] = 1.f;
+            }
+        }
+    }
+
+    return true;
+} // renderPlate
+
+const std::shared_ptr<const TexelSplat::ThroughSampler>&
+emptyThroughSampler()
+{
+    static const std::shared_ptr<const TexelSplat::ThroughSampler> empty = std::make_shared<PaintThrough::EmptySampler>();
+
+    return empty;
+}
 } // anon namespace
+
+bool
+USDTexturePaint::setDirectPaintThrough(USDTexturePaintDirect& direct,
+                                       const RotoDrawableItem& item,
+                                       const std::function<bool()>& cancelled,
+                                       TexelSplat::Stroke* stroke,
+                                       std::string* error)
+{
+    if ((stroke->type != eRotoStrokeTypeReveal) && (stroke->type != eRotoStrokeTypeClone)) {
+        return true;
+    }
+    const KnobChoicePtr source = item.getBrushSourceTypeKnob();
+    // The Source menu is foreground, background, background2 ...: entry N reads input N - 1.
+    const int inputNb = source ? source->getValue() - 1 : -1;
+    if ((inputNb < kFirstPaintThroughInput) || (inputNb >= kFirstPaintThroughInput + kPaintThroughInputCount)) {
+        return true;
+    }
+    const PaintThrough::Knobs knobs = getPaintThroughKnobs(inputNb);
+    const PaintThrough::ModeEnum mode = knobs.getMode();
+    // Direct paint reads the strokes at the texture's time alone, but a paint-through source keeps
+    // the frame the stroke was painted at, as the buffer's TimeOffset and FrameHold nodes do.
+    const double frame = strokeSourceFrame(item, direct.time);
+
+    stroke->cloneFromBase = false;
+    strokeSourceTransform(item, direct.time, stroke->sourceTransform);
+    const double identity[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+    // The buffer transforms the projected plate in paint space, so a moved source reads in paint
+    // space too; an unmoved one reads at the texel's own world point, which sees round occluders.
+    stroke->throughScreen = (mode == PaintThrough::eModeScreen) || !std::equal(identity, identity + 9, stroke->sourceTransform);
+
+    const NodePtr input = getNode()->getInput(inputNb);
+    if (!input) {
+        stroke->through = emptyThroughSampler();
+
+        return true;
+    }
+    const PaintThrough::FitModeEnum fit = knobs.getFitMode();
+    const std::string cameraPath = knobs.camera.getPath();
+    const NodePtr scene = getNode()->getInput(0);
+    ContentHasher hasher;
+    hasher.appendI64(inputNb);
+    hasher.appendU64(input->getHashValue());
+    hasher.appendDouble(frame);
+    hasher.appendI64((int)mode);
+    if (mode == PaintThrough::eModeCamera) {
+        hasher.appendI64((int)fit);
+        hasher.appendString(cameraPath);
+        hasher.appendU64(scene ? scene->getHashValue() : 0);
+    }
+    const U64 key = hasher.finalize();
+    const std::map<U64, std::shared_ptr<const TexelSplat::ThroughSampler>>::const_iterator cached = direct.throughSamplers.find(key);
+    if (cached != direct.throughSamplers.end()) {
+        stroke->through = cached->second;
+
+        return true;
+    }
+
+    const EffectInstancePtr effect = input->getEffectInstance();
+    RectD region;
+    bool isProjectFormat = false;
+    if (!effect || (effect->getRegionOfDefinition_public(effect->getRenderHash(), frame, RenderScale::identity, direct.view, &region, &isProjectFormat) == eStatusFailed)) {
+        region = RectD();
+    }
+    if (region.isInfinite()) {
+        const AppInstancePtr app = getApp();
+        Format format;
+        if (app && app->getProject()) {
+            app->getProject()->getProjectDefaultFormat(&format);
+        }
+        region = format.toCanonicalFormat();
+        if (region.isNull()) {
+            *error = tr("The input %1 is infinite and the project has no format to read it over.").arg(QString::fromUtf8(input->getLabel().c_str())).toStdString();
+
+            return false;
+        }
+    }
+    if (region.isNull()) {
+        direct.throughSamplers[key] = emptyThroughSampler();
+        stroke->through = emptyThroughSampler();
+
+        return true;
+    }
+
+    PaintThrough::Projector projector;
+    if (mode == PaintThrough::eModeCamera) {
+        const AppInstancePtr app = getApp();
+        const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+        InputScene opened;
+        std::string sceneError;
+        bool resolved = openInputScene(getInput(0), frame, direct.view, fps, &opened, &sceneError) && opened.stage;
+        if (resolved) {
+            std::string path = cameraPath;
+            if (path.empty()) {
+                const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(opened.stage);
+                path = cameras.empty() ? std::string() : cameras.front().GetString();
+            }
+            resolved = !path.empty() && projector.resolve(opened.stage, path, opened.time, region.width() / region.height(), fit, nullptr);
+        }
+        if (cancelled && cancelled()) {
+            error->clear();
+
+            return false;
+        }
+        // The buffer's view warns of a camera that does not resolve; the stroke reveals nothing.
+        if (!resolved) {
+            direct.throughSamplers[key] = emptyThroughSampler();
+            stroke->through = emptyThroughSampler();
+
+            return true;
+        }
+    }
+
+    const std::pair<U64, double> plateKey(input->getHashValue(), frame);
+    std::shared_ptr<const PaintThrough::Plate> plate;
+    const std::map<std::pair<U64, double>, std::shared_ptr<const PaintThrough::Plate>>::const_iterator found = direct.plates.find(plateKey);
+    if (found != direct.plates.end()) {
+        plate = found->second;
+    } else {
+        std::shared_ptr<PaintThrough::Plate> rendered = std::make_shared<PaintThrough::Plate>();
+        if (!renderPlate(input, frame, direct.view, region, cancelled, rendered.get(), error)) {
+            return false;
+        }
+        plate = rendered;
+        direct.plates[plateKey] = plate;
+    }
+
+    std::shared_ptr<const TexelSplat::ThroughSampler> sampler;
+    if (mode == PaintThrough::eModeScreen) {
+        sampler = std::make_shared<PaintThrough::ScreenSampler>(plate, direct.camera.aspect);
+    } else {
+        const RectD bounds = USDTexturePaintView::paintSpaceBounds(direct.camera.aspect);
+        SceneRaster::CameraArgs args;
+        args.explicitCamera = direct.camera;
+        args.width = (int)bounds.width();
+        args.height = (int)bounds.height();
+        PXR_NS::GfFrustum frustum;
+        std::string frustumError;
+        // Without the session camera's frustum a Clone, which reads in paint space, reads nothing.
+        const bool hasView = SceneRaster::cameraFrustum(PXR_NS::UsdStageRefPtr(), args, &frustum, &frustumError);
+        sampler = std::make_shared<PaintThrough::CameraSampler>(plate, projector, hasView ? &direct.index : nullptr, frustum, bounds.width(), bounds.height());
+    }
+    direct.throughSamplers[key] = sampler;
+    stroke->through = sampler;
+
+    return true;
+} // USDTexturePaint::setDirectPaintThrough
 
 bool
 USDTexturePaint::prepareDirectPaint(USDTexturePaintDirect& direct,
@@ -4322,6 +4630,9 @@ USDTexturePaint::reconcileDirectPaint(USDTexturePaintDirect& direct,
         USDTexturePaintDirect::Laid& entry = direct.laid.back();
         TexelSplat::Stroke stroke;
         if (directStrokeOf(*items[i], direct.time, channels, &stroke)) {
+            if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, error)) {
+                return false;
+            }
             context.base = (stroke.type == eRotoStrokeTypeEraser) ? direct.below.get() : direct.base.get();
             for (std::size_t attempt = 0;; ++attempt) {
                 std::string paintError;
@@ -4653,6 +4964,29 @@ USDTexturePaint::clearDirectJournalsForTesting()
             }
         }
     }
+}
+
+bool
+USDTexturePaint::paintDirectForTesting(const RotoLayerPtr& session,
+                                       double time,
+                                       ViewIdx view,
+                                       const std::function<bool()>& cancelled,
+                                       bool* pagesWritten,
+                                       std::string* error)
+{
+    const std::shared_ptr<USDTexturePaintDirect> direct = findDirectPaint(session, nullptr, getTextureTime(time), view);
+    if (!direct) {
+        *error = "no Direct paint state";
+
+        return false;
+    }
+    const bool painted = paintDirect(*direct, session, nullptr, false, cancelled, nullptr, error);
+    std::lock_guard<std::mutex> lock(direct->mutex);
+    const TexelPages::Painted pages = direct->pages ? direct->pages->sharePainted() : TexelPages::Painted();
+
+    *pagesWritten = pages && !pages->empty();
+
+    return painted;
 }
 
 quint64

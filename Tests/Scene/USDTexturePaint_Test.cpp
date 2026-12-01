@@ -5234,3 +5234,146 @@ TEST_F(USDTexturePaintTest, RevealThroughCameraLandsTheProjectedPlateInTheTile)
     EXPECT_NEAR(0.5f, centre.rgba[0], 0.05) << "the plate's centre lands on the quad's centre";
     EXPECT_NEAR(1.f, centre.rgba[3], 1e-3);
 }
+
+namespace {
+// A horizontal ramp, so the value of a plate pixel tells where across the plate it lies.
+bool
+makeHorizontalRamp(const AppInstancePtr& app,
+                   const NodePtr& ramp)
+{
+    const RectD region = readRegion(app, ramp, 1.);
+    KnobDoublePtr point0 = getKnob<KnobDouble>(ramp, kRampParamPoint0);
+    KnobDoublePtr point1 = getKnob<KnobDouble>(ramp, kRampParamPoint1);
+    KnobColorPtr color0 = getKnob<KnobColor>(ramp, kRampParamColor0);
+    KnobColorPtr color1 = getKnob<KnobColor>(ramp, kRampParamColor1);
+    if (region.isNull() || !point0 || !point1 || !color0 || !color1) {
+        return false;
+    }
+    const double middleY = (region.y1 + region.y2) / 2.;
+    point0->setValue(region.x1, ViewSpec::all(), 0);
+    point0->setValue(middleY, ViewSpec::all(), 1);
+    point1->setValue(region.x2, ViewSpec::all(), 0);
+    point1->setValue(middleY, ViewSpec::all(), 1);
+    for (int c = 0; c < 4; ++c) {
+        color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
+        color1->setValue(1., ViewSpec::all(), c);
+    }
+
+    return true;
+}
+
+// The Direct tile against the buffered one, both of one reveal stroke at the quad's centre.
+void
+expectDirectRevealMatchesBuffer(const std::vector<float>& buffered,
+                                const std::vector<float>& direct)
+{
+    ASSERT_EQ((std::size_t)kSmallTile * kSmallTile * 4, buffered.size());
+    ASSERT_EQ(buffered.size(), direct.size());
+    const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
+    EXPECT_GT(direct[centre + 1], 0.05f) << "the plate, not the base, under the stroke";
+    EXPECT_NEAR(direct[centre], direct[centre + 1], 1e-3f);
+    EXPECT_NEAR(1.f, direct[centre + 3], 1e-3f);
+    EXPECT_EQ(0u, countOutsideNeighbours(direct, buffered, kSmallTile, 0.02f));
+    EXPECT_EQ(0u, countOutsideNeighbours(buffered, direct, kSmallTile, 0.02f));
+}
+} // anon namespace
+
+TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInScreenMode)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    // A buffer finer than the tile, so that its projection blurs the edge by less than a texel.
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamBufferResolution)->setValueFromID("4K", 0);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kRedU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    // A moved source, so that both read the plate through the stroke's Transform.
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(reveal->getKnobByName("cloneTranslate"));
+    ASSERT_TRUE(bool(translate));
+    translate->setValue(60., ViewSpec::all(), 0);
+    translate->setValue(-20., ViewSpec::all(), 1);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    const std::vector<float> buffered = tileTexels(renderTile(paint));
+
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const std::vector<float> direct = tileTexels(renderTile(paint));
+    expectDirectRevealMatchesBuffer(buffered, direct);
+}
+
+TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInCameraMode)
+{
+    QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
+    ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
+    const QByteArray usda = fixture.readAll();
+    ASSERT_FALSE(usda.isEmpty());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, usda.constData(), &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamBufferResolution)->setValueFromID("4K", 0);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
+    connectNodes(ramp, paint, 1, true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    const std::vector<float> buffered = tileTexels(renderTile(paint));
+
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const std::vector<float> direct = tileTexels(renderTile(paint));
+    expectDirectRevealMatchesBuffer(buffered, direct);
+}
+
+TEST_F(USDTexturePaintTest, ACancelledDirectPaintThroughReturnsQuicklyWithThePagesUntouched)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
+    connectNodes(ramp, paint, 1, true);
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kRedU, 0.5);
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+
+    // Cancelled before the input is rendered, then while it renders.
+    for (int flipAt : { 2, 3 }) {
+        SCOPED_TRACE(flipAt);
+        int polls = 0;
+        const std::function<bool()> cancelled = [&polls, flipAt]() {
+            return ++polls >= flipAt;
+        };
+        bool pagesWritten = true;
+        std::string error;
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        EXPECT_FALSE(effect->paintDirectForTesting(session, 1., ViewIdx(0), cancelled, &pagesWritten, &error));
+        EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+        EXPECT_TRUE(error.empty()) << error;
+        EXPECT_FALSE(pagesWritten);
+    }
+
+    bool pagesWritten = false;
+    std::string error;
+    EXPECT_TRUE(effect->paintDirectForTesting(session, 1., ViewIdx(0), std::function<bool()>(), &pagesWritten, &error)) << error;
+    EXPECT_TRUE(pagesWritten);
+}

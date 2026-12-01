@@ -114,6 +114,13 @@ void applyMatrix(const Matrix3& matrix,
                  double v,
                  double* x,
                  double* y);
+
+/**
+ * @brief The inverse of matrix, an affine one (its last row 0, 0, 1). False, leaving inverse
+ * unset, when it is singular.
+ **/
+bool invertAffine(const Matrix3& matrix,
+                  Matrix3* inverse) WARN_UNUSED_RETURN;
 } // namespace PaintThrough
 
 NATRON_NAMESPACE_EXIT

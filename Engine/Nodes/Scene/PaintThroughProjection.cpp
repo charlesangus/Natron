@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Engine/Nodes/Scene/PaintMeshIndex.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 
 NATRON_NAMESPACE_ENTER
@@ -102,6 +103,105 @@ sampleBilinear(const float* rgba,
         const double b = rgba[((size_t)y1 * w + x0) * 4 + c] * (1. - tx) + rgba[((size_t)y1 * w + x1) * 4 + c] * tx;
         out[c] = (float)(a * (1. - ty) + b * ty);
     }
+}
+
+ScreenSampler::ScreenSampler(const std::shared_ptr<const Plate>& plate,
+                             double sessionAspect)
+    : _plate(plate)
+{
+    if (_plate && (_plate->width > 0) && (_plate->height > 0)) {
+        _valid = invertAffine(placementToPaintSpace(Placement(), _plate->aspect, sessionAspect), &_paintToPlate);
+    }
+}
+
+bool
+ScreenSampler::sampleWorld(const double /*pos*/[3],
+                           float /*rgba*/[4]) const
+{
+    return false;
+}
+
+bool
+ScreenSampler::samplePaint(double x,
+                           double y,
+                           float rgba[4]) const
+{
+    if (!_valid) {
+        return false;
+    }
+    double u = 0.;
+    double v = 0.;
+    applyMatrix(_paintToPlate, x, y, &u, &v);
+    if (!(u >= 0. && u <= 1. && v >= 0. && v <= 1.)) {
+        return false;
+    }
+    sampleBilinear(_plate->rgba.data(), _plate->width, _plate->height, (float)u, (float)v, rgba);
+
+    return true;
+}
+
+CameraSampler::CameraSampler(const std::shared_ptr<const Plate>& plate,
+                             const Projector& projector,
+                             const PaintMeshIndex* index,
+                             const PXR_NS::GfFrustum& view,
+                             double viewWidth,
+                             double viewHeight)
+    : _plate(plate)
+    , _projector(projector)
+    , _index(index)
+    , _view(view)
+    , _viewWidth(viewWidth)
+    , _viewHeight(viewHeight)
+{
+}
+
+bool
+CameraSampler::sampleWorld(const double pos[3],
+                           float rgba[4]) const
+{
+    if (!_plate || (_plate->width <= 0) || (_plate->height <= 0)) {
+        return false;
+    }
+    double u = 0.;
+    double v = 0.;
+    if (!_projector.toInput(pos, &u, &v)) {
+        return false;
+    }
+    sampleBilinear(_plate->rgba.data(), _plate->width, _plate->height, (float)u, (float)v, rgba);
+
+    return true;
+}
+
+bool
+CameraSampler::samplePaint(double x,
+                           double y,
+                           float rgba[4]) const
+{
+    if (!_index || !(_viewWidth > 0.) || !(_viewHeight > 0.)) {
+        return false;
+    }
+    PaintMeshIndex::Hit hit;
+    if (!_index->raycast(_view, x / _viewWidth, y / _viewHeight, &hit)) {
+        return false;
+    }
+    const double pos[3] = { hit.position[0], hit.position[1], hit.position[2] };
+
+    return sampleWorld(pos, rgba);
+}
+
+bool
+EmptySampler::sampleWorld(const double /*pos*/[3],
+                          float /*rgba*/[4]) const
+{
+    return false;
+}
+
+bool
+EmptySampler::samplePaint(double /*x*/,
+                          double /*y*/,
+                          float /*rgba*/[4]) const
+{
+    return false;
 }
 } // namespace PaintThrough
 

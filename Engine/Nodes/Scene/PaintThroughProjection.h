@@ -28,12 +28,17 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "Engine/Nodes/Scene/PaintThrough.h"
+#include "Engine/Nodes/Scene/TexelSplat.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 NATRON_NAMESPACE_ENTER
+
+class PaintMeshIndex;
 
 namespace PaintThrough {
 /**
@@ -76,6 +81,77 @@ void sampleBilinear(const float* rgba,
                     float u,
                     float v,
                     float out[4]);
+
+/**
+ * @brief A paint-through input read once: width by height float RGBA, row 0 at its bottom, and
+ * the width over the height of the region it covers.
+ **/
+struct Plate {
+    std::vector<float> rgba;
+    int width = 0;
+    int height = 0;
+    double aspect = 1.;
+};
+
+/**
+ * @brief A Screen input as a stroke reads it: the plate fitted to the paint view of sessionAspect
+ * with no placement, since the stroke's own transform places it. Nothing outside the plate, and
+ * nothing in the world.
+ **/
+class ScreenSampler
+    : public TexelSplat::ThroughSampler {
+public:
+    ScreenSampler(const std::shared_ptr<const Plate>& plate,
+                  double sessionAspect);
+
+    virtual bool sampleWorld(const double pos[3], float rgba[4]) const OVERRIDE FINAL;
+
+    virtual bool samplePaint(double x, double y, float rgba[4]) const OVERRIDE FINAL;
+
+private:
+    std::shared_ptr<const Plate> _plate;
+    Matrix3 _paintToPlate;
+    bool _valid = false;
+};
+
+/**
+ * @brief A Camera input as a stroke reads it: the plate projected by projector. A paint-space
+ * point is first taken to the surface the session camera, view of viewWidth by viewHeight paint
+ * units, sees there in index, which must outlive the sampler; without an index it reads nothing.
+ **/
+class CameraSampler
+    : public TexelSplat::ThroughSampler {
+public:
+    CameraSampler(const std::shared_ptr<const Plate>& plate,
+                  const Projector& projector,
+                  const PaintMeshIndex* index,
+                  const PXR_NS::GfFrustum& view,
+                  double viewWidth,
+                  double viewHeight);
+
+    virtual bool sampleWorld(const double pos[3], float rgba[4]) const OVERRIDE FINAL;
+
+    virtual bool samplePaint(double x, double y, float rgba[4]) const OVERRIDE FINAL;
+
+private:
+    std::shared_ptr<const Plate> _plate;
+    Projector _projector;
+    const PaintMeshIndex* _index;
+    PXR_NS::GfFrustum _view;
+    double _viewWidth;
+    double _viewHeight;
+};
+
+/**
+ * @brief Reads nothing anywhere: a source that is not connected, or whose camera does not resolve.
+ **/
+class EmptySampler
+    : public TexelSplat::ThroughSampler {
+public:
+    virtual bool sampleWorld(const double pos[3], float rgba[4]) const OVERRIDE FINAL;
+
+    virtual bool samplePaint(double x, double y, float rgba[4]) const OVERRIDE FINAL;
+};
 } // namespace PaintThrough
 
 NATRON_NAMESPACE_EXIT

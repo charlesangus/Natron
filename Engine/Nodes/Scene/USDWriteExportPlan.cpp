@@ -1309,4 +1309,97 @@ planExport(const ScenePayload& scene,
     return plan;
 } // planExport
 
+ExportPreview
+describeExport(const ScenePayload& scene,
+               const ExportPlan& plan,
+               const std::atomic<bool>* cancel)
+{
+    ExportPreview preview;
+    std::set<std::string> seenExternal;
+    for (const ExportPlanFile& file : plan.files) {
+        for (const std::string& external : file.externalSublayers) {
+            if (seenExternal.insert(external).second) {
+                preview.externalFiles.push_back(external);
+            }
+        }
+    }
+
+    SceneWriteBarrier::ReadScope read;
+    std::vector<SceneLayerEntry> entries = SceneOps::getLayers(scene);
+    std::reverse(entries.begin(), entries.end());
+    std::map<PXR_NS::SdfPath, ExportPreviewRow> rows;
+    for (const SceneLayerEntry& entry : entries) {
+        if (cancel && cancel->load()) {
+            preview.cancelled = true;
+            break;
+        }
+        std::vector<QString> files;
+        for (const ExportPlanFile& file : plan.files) {
+            const bool holds = std::any_of(file.entries.begin(), file.entries.end(), [&entry](const SceneLayerEntry& held) {
+                return held.layer == entry.layer;
+            });
+            if (holds) {
+                files.push_back(file.path);
+            }
+        }
+        // A prim's specifier in this entry's layers: def when any of its specs defines it.
+        std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier> specifiers;
+        std::vector<PXR_NS::SdfLayerRefPtr> layers;
+        std::set<std::string> seenLayers;
+        appendSublayerClosure(entry.layer, &seenLayers, &layers);
+        for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
+            for (const PXR_NS::SdfPath& specPath : primSpecPaths(layer)) {
+                const PXR_NS::SdfPrimSpecHandle spec = layer->GetPrimAtPath(specPath);
+                if (!spec) {
+                    continue;
+                }
+                const PXR_NS::SdfPath path = specPath.StripAllVariantSelections();
+                const std::pair<std::map<PXR_NS::SdfPath, PXR_NS::SdfSpecifier>::iterator, bool> inserted = specifiers.insert(std::make_pair(path, spec->GetSpecifier()));
+                if (!inserted.second && (spec->GetSpecifier() == PXR_NS::SdfSpecifierDef)) {
+                    inserted.first->second = PXR_NS::SdfSpecifierDef;
+                }
+            }
+        }
+        for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfSpecifier>& authored : specifiers) {
+            if (authored.first.IsAbsoluteRootPath()) {
+                continue;
+            }
+            ExportPreviewRow& row = rows[authored.first];
+            row.path = authored.first;
+            ExportPreviewSpec spec;
+            spec.author = entry.author;
+            spec.authorName = entry.authorName;
+            spec.files = files;
+            spec.specifier = authored.second;
+            row.specs.push_back(spec);
+        }
+    }
+
+    for (std::pair<const PXR_NS::SdfPath, ExportPreviewRow>& item : rows) {
+        ExportPreviewRow& row = item.second;
+        bool written = false;
+        bool writtenDef = false;
+        bool anyDef = false;
+        for (const ExportPreviewSpec& spec : row.specs) {
+            const bool def = (spec.specifier == PXR_NS::SdfSpecifierDef);
+            anyDef = anyDef || def;
+            if (spec.files.empty()) {
+                continue;
+            }
+            written = true;
+            writtenDef = writtenDef || def;
+            for (const QString& file : spec.files) {
+                if (std::find(row.files.begin(), row.files.end(), file) == row.files.end()) {
+                    row.files.push_back(file);
+                }
+            }
+        }
+        row.contextOnly = !written;
+        row.specifier = (written ? writtenDef : anyDef) ? PXR_NS::SdfSpecifierDef : PXR_NS::SdfSpecifierOver;
+        preview.rows.push_back(row);
+    }
+
+    return preview;
+}
+
 NATRON_NAMESPACE_EXIT

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -263,6 +264,46 @@ struct ExportPlan {
  **/
 ExportPlan planExport(const ScenePayload& scene,
                       const ExportSettings& settings);
+
+// What one layer-stack entry authors at a prim.
+struct ExportPreviewSpec {
+    NodeWPtr author;
+    std::string authorName;
+    // The files the entry's layer is written to; empty for an entry the export leaves out.
+    std::vector<QString> files;
+    PXR_NS::SdfSpecifier specifier = PXR_NS::SdfSpecifierOver;
+};
+
+// A prim of the composed scene, with what the entries of the layer stack author at it.
+struct ExportPreviewRow {
+    PXR_NS::SdfPath path;
+    // Def when a written spec defines the prim; over otherwise. A prim no written spec touches
+    // takes the specifier of the context specs.
+    PXR_NS::SdfSpecifier specifier = PXR_NS::SdfSpecifierOver;
+    // No written file holds a spec of it.
+    bool contextOnly = true;
+    // Strongest first.
+    std::vector<ExportPreviewSpec> specs;
+    // The files holding a spec of it, strongest first.
+    std::vector<QString> files;
+};
+
+struct ExportPreview {
+    // Sorted by path, so that a parent precedes its children.
+    std::vector<ExportPreviewRow> rows;
+    // The files the written ones keep as sublayers, which the export does not write.
+    std::vector<std::string> externalFiles;
+    // The pass stopped on the cancel flag: rows holds what it had reached.
+    bool cancelled = false;
+};
+
+/**
+ * @brief Attributes the prim specs of every entry of scene's layer stack, written or not, to the
+ * files plan writes them to. cancel, when given, is checked before each entry.
+ **/
+ExportPreview describeExport(const ScenePayload& scene,
+                             const ExportPlan& plan,
+                             const std::atomic<bool>* cancel);
 
 NATRON_NAMESPACE_EXIT
 

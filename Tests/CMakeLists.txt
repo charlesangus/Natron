@@ -49,6 +49,7 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    DeepBlur_Test.cpp
     DeepChannelNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
     DeepFlatten_Test.cpp

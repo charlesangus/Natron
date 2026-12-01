@@ -78,6 +78,13 @@ public:
     NodePtr getResultNode() const;
 
     /**
+     * @brief The result node and every node of this builder's graph it reads from through its
+     * inputs, each once, the result first and every node ahead of the nodes it reads. Empty with
+     * no result node. Any thread.
+     **/
+    std::vector<NodePtr> getResultUpstreamNodes() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
      * result node when the graph holds one already. *reason, if given, receives why.
      **/
@@ -95,6 +102,24 @@ public:
     {
         return true;
     }
+
+    virtual bool isPassThrough() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE;
+    virtual void appendHashLeafDependents(std::vector<NodePtr>* leaves) const OVERRIDE;
+
+protected:
+    virtual bool isIdentity(double time,
+                            const RenderScale& scale,
+                            const RectI& roi,
+                            ViewIdx view,
+                            double* inputTime,
+                            ViewIdx* inputView,
+                            int* inputNb) OVERRIDE WARN_UNUSED_RETURN;
 
 private:
     const std::vector<std::string> _targets;

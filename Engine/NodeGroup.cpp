@@ -1633,6 +1633,9 @@ NodeGroup::notifyNodeDeactivated(const NodePtr& node)
         _imp->guiOutputs = _imp->outputs;
     }
     LoopEnd::onGraphChanged();
+    if (!isPassThrough()) {
+        thisNode->markHashDirty();
+    }
 
     ///Notify outputs of the group nodes that their inputs may have changed
     const NodesWList& outputs = thisNode->getOutputs();
@@ -1671,6 +1674,9 @@ NodeGroup::notifyNodeActivated(const NodePtr& node)
         }
     }
     LoopEnd::onGraphChanged();
+    if (!isPassThrough()) {
+        thisNode->markHashDirty();
+    }
     ///Notify outputs of the group nodes that their inputs may have changed
     const NodesWList& outputs = thisNode->getOutputs();
     for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
@@ -1703,6 +1709,10 @@ NodeGroup::notifyNodeNameChanged(const NodePtr& node)
 
     if (isInput) {
         getNode()->initializeInputs();
+    }
+    // A group with a result of its own may name what it produces after the nodes inside.
+    if (!isPassThrough()) {
+        getNode()->markHashDirty();
     }
 }
 

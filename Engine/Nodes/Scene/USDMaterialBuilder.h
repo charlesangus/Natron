@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 
 #define PLUGINID_NATRON_USDMATERIALBUILDER "USDMaterialBuilder"
 
@@ -83,6 +84,24 @@ public:
     {
         return eDataKindScene;
     }
+
+    // How many layers the node has authored.
+    U64 getSceneLayerAuthorCount() const WARN_UNUSED_RETURN;
+
+protected:
+    virtual StatusEnum getPreferredMetadataAt(double time,
+                                              ViewIdx view,
+                                              NodeMetadata& metadata) OVERRIDE FINAL;
+
+private:
+    virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
+    virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
+                                   ScenePayload* outputScene,
+                                   std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    KnobStringWPtr _primPath;
+    SceneLayerEmitter _sceneLayer;
 };
 
 NATRON_NAMESPACE_EXIT

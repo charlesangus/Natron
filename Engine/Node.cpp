@@ -340,7 +340,7 @@ isSkippedByHashInputs(const Node& node)
 {
     const EffectInstancePtr effect = node.getEffectInstance();
 
-    return node.isEffectGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
+    return node.isPassThroughGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
 }
 } // anonymous namespace
 
@@ -1700,6 +1700,14 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         NodesList paintTree;
         _imp->rotoContext->getRotoPaintTreeNodes(&paintTree);
         dependents->insert(dependents->end(), paintTree.begin(), paintTree.end());
+    }
+    // A group with a result of its own makes it from the nodes inside, which have no output
+    // leading to it.
+    const NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(getGroup());
+    if (enclosing && !enclosing->isPassThrough()) {
+        if (const NodePtr enclosingNode = enclosing->getNode()) {
+            dependents->push_back(enclosingNode);
+        }
     }
     effect->appendExtraHashDependents(dependents);
     getHashLeafDependents(dependents, leaves);
@@ -5578,7 +5586,7 @@ abortCooksStaleAfterEditBelow(const std::vector<const Node*>& stops,
 bool
 Node::abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* outputs)
 {
-    if ((removalBatchDepth > 0) || isEffectGroup() || getAttachedRotoItem()) {
+    if ((removalBatchDepth > 0) || isPassThroughGroup() || getAttachedRotoItem()) {
         return false;
     }
     const bool rendering = isNodeRendering();
@@ -5630,7 +5638,7 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
 {
     // A group or a paint tree's node aborts from other nodes than its viewers are found from, and
     // the walks of a removal batch share what they visited.
-    if ((removalBatchDepth > 0) || isEffectGroup() || getAttachedRotoItem()) {
+    if ((removalBatchDepth > 0) || isPassThroughGroup() || getAttachedRotoItem()) {
         _imp->effect->abortViewerRendersForEdit();
 
         return false;
@@ -6761,6 +6769,14 @@ NodeGroup*
 Node::isEffectGroup() const
 {
     return dynamic_cast<NodeGroup*>( _imp->effect.get() );
+}
+
+NodeGroup*
+Node::isPassThroughGroup() const
+{
+    NodeGroup* group = isEffectGroup();
+
+    return (group && group->isPassThrough()) ? group : NULL;
 }
 
 RotoContextPtr
@@ -10565,7 +10581,7 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
         if (!input) {
             continue;
         }
-        if (NodeGroup* isGroup = input->isEffectGroup()) {
+        if (NodeGroup* isGroup = input->isPassThroughGroup()) {
             NodePtr output = isGroup->getOutputNode(false);
             if (output) {
                 sources->push_back(std::move(output));

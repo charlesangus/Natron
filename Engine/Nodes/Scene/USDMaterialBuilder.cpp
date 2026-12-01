@@ -23,9 +23,22 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
 #include "USDMaterialBuilder.h"
 
+#include <string>
+#include <vector>
+
+#include "Engine/AppManager.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -48,7 +61,96 @@ std::string
 USDMaterialBuilder::getPluginDescription() const
 {
     return "Builds a material from a network of shader nodes. Dive into the node to add shaders "
-           "and connect their ports.";
+           "and connect their ports. The material has one output per renderer whose terminal of the "
+           "Output node is connected, and only the shaders those terminals reach.";
 }
+
+void
+USDMaterialBuilder::initializeKnobs()
+{
+    NodeGroup::initializeKnobs();
+
+    KnobPagePtr page = AppManager::createKnob<KnobPage>(this, tr("Controls"));
+
+    _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Material"),
+                                        tr("The path of the material prim the node authors. Each renderer's shaders are authored "
+                                           "under it, in a scope named after the renderer."));
+}
+
+void
+USDMaterialBuilder::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    followSceneNodeRename(_primPath.lock(), getSceneNodeDefaultPrimPath(this, "Material"));
+}
+
+U64
+USDMaterialBuilder::getSceneLayerAuthorCount() const
+{
+    return _sceneLayer.getAuthorCount();
+}
+
+StatusEnum
+USDMaterialBuilder::getPreferredMetadataAt(double /*time*/,
+                                           ViewIdx /*view*/,
+                                           NodeMetadata& metadata)
+{
+    // The nodes inside are no inputs, so the default leaves their animation out.
+    for (const NodePtr& node : getResultUpstreamNodes()) {
+        if (node->hasAnimatedKnob()) {
+            metadata.setIsFrameVarying(true);
+            break;
+        }
+    }
+
+    return eStatusOK;
+}
+
+StatusEnum
+USDMaterialBuilder::renderScene(const SceneRenderActionArgs& /*args*/,
+                                ScenePayload* outputScene,
+                                std::string* errorMessage)
+{
+    const NodePtr result = getResultNode();
+    // Gathered on every evaluation, not only when the layer is authored, since this clears
+    // messages.
+    std::vector<std::string> warnings;
+    if (!ShaderAuthoring::authorShaderNetwork(result, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), NULL, &warnings, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    const KnobStringPtr primPath = _primPath.lock();
+    SceneLayerReads reads;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadNothing;
+    const SceneLayerMemo::AuthorFunc author = [&result, &primPath](const SceneLayerEdit& edit, std::string* error) {
+        PXR_NS::SdfPath path;
+        if (!SceneNodeAuthoring::getPrimPath(primPath, &path, error)) {
+            return false;
+        }
+        const PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
+        if (!stage) {
+            return false;
+        }
+        std::vector<std::string> gathered;
+
+        return ShaderAuthoring::authorShaderNetwork(result, stage, path, &edit, &gathered, error);
+    };
+    if (!_sceneLayer.emitLayer(*this, ScenePayload(), reads, author, outputScene, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    if (warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        std::string message;
+        for (const std::string& warning : warnings) {
+            message += (message.empty() ? std::string() : std::string("\n")) + warning;
+        }
+        setPersistentMessage(eMessageTypeWarning, message);
+    }
+
+    return eStatusOK;
+} // USDMaterialBuilder::renderScene
 
 NATRON_NAMESPACE_EXIT

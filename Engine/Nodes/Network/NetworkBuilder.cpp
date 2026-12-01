@@ -29,6 +29,7 @@
 #include <map>
 #include <mutex>
 
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
@@ -127,6 +128,80 @@ NetworkBuilder::getResultNode() const
     }
 
     return NodePtr();
+}
+
+std::vector<NodePtr>
+NetworkBuilder::getResultUpstreamNodes() const
+{
+    std::vector<NodePtr> nodes;
+    const NodePtr result = getResultNode();
+
+    if (!result) {
+        return nodes;
+    }
+    nodes.push_back(result);
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const NodePtr node = nodes[i];
+        const int nInputs = node->getNInputs();
+        for (int input = 0; input < nInputs; ++input) {
+            const NodePtr upstream = node->getInput(input);
+            if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
+                continue;
+            }
+            nodes.push_back(upstream);
+        }
+    }
+
+    return nodes;
+}
+
+void
+NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
+{
+    // The result's hash folds in every node it reads from but not their names, which name what
+    // the builder makes from them.
+    const std::vector<NodePtr> nodes = getResultUpstreamNodes();
+
+    h.appendBool(!nodes.empty());
+    if (nodes.empty()) {
+        return;
+    }
+    h.appendU64(nodes.front()->getStoredContentHash());
+    h.appendU64(nodes.size());
+    for (const NodePtr& node : nodes) {
+        h.appendString(node->getScriptName_mt_safe());
+    }
+}
+
+void
+NetworkBuilder::appendExtraHashSources(std::vector<NodePtr>* sources) const
+{
+    const NodePtr result = getResultNode();
+
+    if (result) {
+        sources->push_back(result);
+    }
+}
+
+void
+NetworkBuilder::appendHashLeafDependents(std::vector<NodePtr>* /*leaves*/) const
+{
+}
+
+bool
+NetworkBuilder::isIdentity(double time,
+                           const RenderScale& /*scale*/,
+                           const RectI& /*roi*/,
+                           ViewIdx view,
+                           double* inputTime,
+                           ViewIdx* inputView,
+                           int* inputNb)
+{
+    *inputTime = time;
+    *inputView = view;
+    *inputNb = -1;
+
+    return false;
 }
 
 bool

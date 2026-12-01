@@ -1,0 +1,252 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include "Global/Macros.h"
+
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include "BaseTest.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/USDMaterialBuilder.h"
+#include "Engine/Project.h"
+#include "Engine/ScenePayload.h"
+#include "Engine/ViewIdx.h"
+
+#include "Scene/ShaderBuilderTestUtils.h"
+#include "Scene/ShaderManifestTestUtils.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+const char* const kPrincipledBsdf = "cycles_principled_bsdf";
+const char* const kImageTexture = "cycles_image_texture";
+const char* const kDwaBaseMaterial = "DwaBaseMaterial";
+
+class USDMaterialBuilderTest
+    : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        getApp()->getProject()->reset(false, true);
+        _builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+        _graph = builderGraph(_builder);
+        _output = create(PLUGINID_NATRON_SHADEROUTPUT);
+        KnobStringBase* primPath = _builder ? dynamic_cast<KnobStringBase*>(_builder->getKnobByName(kSceneParamPrimPath).get()) : nullptr;
+        if (primPath) {
+            primPath->setValue(std::string("/Wood"));
+        }
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        _output.reset();
+        _graph.reset();
+        _builder.reset();
+        getApp()->getProject()->reset(false, true);
+        SceneQueryPool::instance().releaseIdle();
+        BaseTest::TearDown();
+    }
+
+    NodePtr create(const std::string& id)
+    {
+        return createShaderNode(getApp(), id, _graph);
+    }
+
+    PXR_NS::UsdStageRefPtr compose()
+    {
+        ScenePayload payload;
+        std::string error;
+
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  _builder->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+            << error;
+
+        return SceneOps::compose(payload);
+    }
+
+    static PXR_NS::UsdShadeShader shaderAt(const PXR_NS::UsdStageRefPtr& stage,
+                                           const std::string& renderer,
+                                           const NodePtr& node)
+    {
+        return PXR_NS::UsdShadeShader(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood/" + renderer + "/" + node->getScriptName())));
+    }
+
+    static std::string shaderId(const PXR_NS::UsdShadeShader& shader)
+    {
+        PXR_NS::TfToken id;
+
+        return (shader && shader.GetShaderId(&id)) ? id.GetString() : std::string();
+    }
+
+    static PXR_NS::UsdPrim surfaceSource(const PXR_NS::UsdStageRefPtr& stage,
+                                         const std::string& renderer)
+    {
+        const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+
+        return material ? material.ComputeSurfaceSource({ PXR_NS::TfToken(renderer) }).GetPrim() : PXR_NS::UsdPrim();
+    }
+
+    std::string warning() const
+    {
+        QString message;
+        int type = 0;
+
+        if (!_builder->hasPersistentMessage()) {
+            return std::string();
+        }
+        _builder->getPersistentMessage(&message, &type, false);
+
+        return (type == (int)eMessageTypeWarning) ? message.toStdString() : std::string();
+    }
+
+    NodePtr _builder;
+    NodeCollectionPtr _graph;
+    NodePtr _output;
+};
+
+template <typename KNOB>
+std::shared_ptr<KNOB>
+attributeKnob(const NodePtr& node,
+              const std::string& attribute)
+{
+    NetworkNode* network = shaderEffect(node);
+
+    return network ? std::dynamic_pointer_cast<KNOB>(network->getAttributeKnob(attribute)) : std::shared_ptr<KNOB>();
+}
+
+} // namespace
+
+TEST_F(USDMaterialBuilderTest, ACyclesNetworkAuthorsTheShadersItsTerminalReaches)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr texture = create(kImageTexture);
+    NodePtr unreachable = create(kPrincipledBsdf);
+    ASSERT_TRUE(_output && bsdf && texture && unreachable);
+    (void)shaderEffect(bsdf)->showPort("base_color");
+    ASSERT_TRUE(connectShaderPort(texture, bsdf, "base_color", "color"));
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+
+    KnobDoublePtr roughness = attributeKnob<KnobDouble>(bsdf, "roughness");
+    KnobChoicePtr distribution = attributeKnob<KnobChoice>(bsdf, "distribution");
+    KnobStringBasePtr filename = attributeKnob<KnobStringBase>(texture, "filename");
+    const NetworkAttribute* distributionAttribute = shaderEffect(bsdf)->findAttribute("distribution");
+    ASSERT_TRUE(roughness && distribution && filename && distributionAttribute);
+    ASSERT_GT(distributionAttribute->choices.size(), 1u);
+    const int otherChoice = (distributionAttribute->defaultChoice == 0) ? 1 : 0;
+    roughness->setValue(0.25);
+    distribution->setValue(otherChoice);
+    filename->setValue(std::string("/textures/wood.exr"));
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader bsdfShader = shaderAt(stage, "cycles", bsdf);
+    const PXR_NS::UsdShadeShader textureShader = shaderAt(stage, "cycles", texture);
+    EXPECT_EQ(std::string(kPrincipledBsdf), shaderId(bsdfShader));
+    EXPECT_EQ(std::string(kImageTexture), shaderId(textureShader));
+    EXPECT_EQ(bsdfShader.GetPrim(), surfaceSource(stage, "cycles"));
+    EXPECT_FALSE(shaderAt(stage, "cycles", unreachable).GetPrim().IsValid());
+
+    float roughnessValue = 0.f;
+    ASSERT_TRUE(bsdfShader.GetInput(PXR_NS::TfToken("roughness")).Get(&roughnessValue));
+    EXPECT_FLOAT_EQ(0.25f, roughnessValue);
+    PXR_NS::TfToken distributionValue;
+    ASSERT_TRUE(bsdfShader.GetInput(PXR_NS::TfToken("distribution")).Get(&distributionValue));
+    EXPECT_EQ(distributionAttribute->choices[otherChoice].id, distributionValue.GetString());
+    std::string filenameValue;
+    ASSERT_TRUE(textureShader.GetInput(PXR_NS::TfToken("filename")).Get(&filenameValue));
+    EXPECT_EQ(std::string("/textures/wood.exr"), filenameValue);
+    EXPECT_FALSE(bsdfShader.GetInput(PXR_NS::TfToken("metallic")).GetAttr().IsValid());
+    EXPECT_FALSE(bsdfShader.GetInput(PXR_NS::TfToken("ior")).GetAttr().IsValid());
+
+    PXR_NS::UsdShadeConnectableAPI source;
+    PXR_NS::TfToken sourceName;
+    PXR_NS::UsdShadeAttributeType sourceType;
+    ASSERT_TRUE(bsdfShader.GetInput(PXR_NS::TfToken("base_color")).GetConnectedSource(&source, &sourceName, &sourceType));
+    EXPECT_EQ(textureShader.GetPrim(), source.GetPrim());
+    EXPECT_EQ(PXR_NS::TfToken("color"), sourceName);
+    EXPECT_TRUE(warning().empty()) << warning();
+}
+
+TEST_F(USDMaterialBuilderTest, CyclesAndMoonRayTerminalsAuthorOneRenderContextEach)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr dwa = create(kDwaBaseMaterial);
+    ASSERT_TRUE(_output && bsdf && dwa);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
+
+    KnobDoublePtr roughness = attributeKnob<KnobDouble>(dwa, "roughness");
+    KnobBoolPtr showDiffuse = attributeKnob<KnobBool>(dwa, "show_diffuse");
+    ASSERT_TRUE(roughness && showDiffuse);
+    roughness->setValue(0.3);
+    showDiffuse->setValue(false);
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader dwaShader = shaderAt(stage, "moonray", dwa);
+    EXPECT_EQ(std::string(kDwaBaseMaterial), shaderId(dwaShader));
+    EXPECT_EQ(dwaShader.GetPrim(), surfaceSource(stage, "moonray"));
+    EXPECT_EQ(shaderAt(stage, "cycles", bsdf).GetPrim(), surfaceSource(stage, "cycles"));
+
+    float roughnessValue = 0.f;
+    ASSERT_TRUE(dwaShader.GetInput(PXR_NS::TfToken("roughness")).Get(&roughnessValue));
+    EXPECT_FLOAT_EQ(0.3f, roughnessValue);
+    bool showDiffuseValue = true;
+    ASSERT_TRUE(dwaShader.GetInput(PXR_NS::TfToken("show_diffuse")).Get(&showDiffuseValue));
+    EXPECT_FALSE(showDiffuseValue);
+    EXPECT_FALSE(dwaShader.GetInput(PXR_NS::TfToken("specular")).GetAttr().IsValid());
+}
+
+TEST_F(USDMaterialBuilderTest, WithNoTerminalWiredTheMaterialHasNoOutputsAndTheNodeWarns)
+{
+    ASSERT_TRUE(bool(create(kPrincipledBsdf)));
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    EXPECT_TRUE(material.GetOutputs().empty());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood/cycles")).IsValid());
+    EXPECT_FALSE(warning().empty());
+}

@@ -42,6 +42,10 @@
 
 #define kGeoEditParamEdits "edits"
 #define kGeoEditParamClearEdits "clearEdits"
+#define kGeoEditParamTransformSpace "transformSpace"
+#define kGeoEditParamLocalFrameMethod "localFrameMethod"
+#define kGeoEditParamSoftRadius "softRadius"
+#define kGeoEditParamFalloff "falloff"
 
 NATRON_NAMESPACE_ENTER
 
@@ -87,12 +91,68 @@ struct GeoEditData {
 /** @brief What a component selection drags: point numbers, and packed primitive numbers. */
 struct GeoEditTargets {
     std::vector<GeoIndex> points;
+    // How much of a drag each of points takes, in [0, 1]; empty when every point takes all of it.
+    std::vector<double> pointWeights;
     std::vector<GeoIndex> packedPrimitives;
 
     bool empty() const
     {
         return points.empty() && packedPrimitives.empty();
     }
+
+    double weight(std::size_t i) const
+    {
+        return (i < pointWeights.size()) ? pointWeights[i] : 1.;
+    }
+};
+
+// The order of the choices of the Transform Space knob.
+enum GeoEditSpaceEnum {
+    eGeoEditSpaceGlobal = 0,
+    eGeoEditSpaceLocalFrame,
+    eGeoEditSpaceLocalFrameByConnectivity,
+};
+
+// The order of the choices of the Local Frame Method knob.
+enum GeoEditFrameMethodEnum {
+    eGeoEditFrameMethodComponent = 0,
+    eGeoEditFrameMethodNormal,
+    eGeoEditFrameMethodOrientedBoundingBox,
+};
+
+// The order of the choices of the Falloff knob.
+enum GeoEditFalloffEnum {
+    eGeoEditFalloffLinear = 0,
+    eGeoEditFalloffQuadratic,
+    eGeoEditFalloffCubic,
+    eGeoEditFalloffMetaball,
+};
+
+/** @brief The values of GeoEdit's transform option knobs. */
+struct GeoEditOptions {
+    GeoEditSpaceEnum space = eGeoEditSpaceGlobal;
+    GeoEditFrameMethodEnum frameMethod = eGeoEditFrameMethodComponent;
+    double softRadius = 0.;
+    GeoEditFalloffEnum falloff = eGeoEditFalloffLinear;
+
+    bool operator==(const GeoEditOptions&) const = default;
+};
+
+/** @brief An origin and three orthonormal, right-handed axes in world space. */
+struct GeoEditFrame {
+    std::array<double, 3> origin { 0., 0., 0. };
+    std::array<std::array<double, 3>, 3> axes { { { 1., 0., 0. }, { 0., 1., 0. }, { 0., 0., 1. } } };
+
+    // Maps frame coordinates to world coordinates.
+    GeoMatrix4 matrix() const;
+
+    bool operator==(const GeoEditFrame&) const = default;
+};
+
+/** @brief Elements a drag moves together, and the frame the drag is made in. */
+struct GeoEditIsland {
+    GeoEditTargets targets;
+    GeoEditFrame frame;
 };
 
 /**
@@ -158,16 +218,68 @@ public:
                        std::array<double, 3>* centre);
 
     /**
-     * @brief Adds a translation by @p delta of the targets to @p data, recording @p detail's
-     * counts. @p detail must be geometry the edits apply to (see GeoEditData::matches()).
+     * @brief Adds a translation by @p delta of the targets, scaled by each point's weight, to
+     * @p data, recording @p detail's counts. @p detail must be geometry the edits apply to (see
+     * GeoEditData::matches()), as shown with the edits already in @p data.
      **/
     static void translate(GeoEditData* data,
                           const GeoDetail& detail,
                           const GeoEditTargets& targets,
                           const std::array<double, 3>& delta);
 
+    /**
+     * @brief Adds @p delta, a world-space transform, of the targets to @p data, recording
+     * @p detail's counts: each point moves by its weight times the move from P to delta·P, each
+     * packed primitive's transform is left-multiplied by @p delta whatever the weights.
+     **/
+    static void transform(GeoEditData* data,
+                          const GeoDetail& detail,
+                          const GeoEditTargets& targets,
+                          const GeoMatrix4& delta);
+
+    /**
+     * @brief The elements @p selection drags and their frames. Global and Local Frame give one
+     * island, Local Frame by Connectivity one per connected piece the selection touches. The
+     * island holding @p lead's first element comes first, so a handle drawn at its frame follows
+     * the latest pick. A soft radius adds the points around each island, weighted by their
+     * distance to its nearest selected point. Empty for a selection that drags nothing.
+     **/
+    static std::vector<GeoEditIsland> islands(const GeoDetail& detail,
+                                              const GeoComponentSelection& selection,
+                                              const GeoEditOptions& options,
+                                              const GeoComponentSelection* lead = nullptr);
+
+    /**
+     * @brief Adds @p worldDelta, made about @p handleFrame, to @p data for every island: each
+     * island takes the same change expressed in its own frame.
+     **/
+    static void transformIslands(GeoEditData* data,
+                                 const GeoDetail& detail,
+                                 const std::vector<GeoEditIsland>& islands,
+                                 const GeoEditFrame& handleFrame,
+                                 const GeoMatrix4& worldDelta);
+
+    /**
+     * @brief Adds a move of each target point by its weight times @p amount along its unit
+     * normal: N on points when the detail has it, otherwise normals computed from the polygons.
+     * Points without a normal and packed primitives stay.
+     **/
+    static void peak(GeoEditData* data,
+                     const GeoDetail& detail,
+                     const GeoEditTargets& targets,
+                     double amount);
+
+    // The weight of a point at @p t, its distance over the soft radius, in [0, 1].
+    static double falloffWeight(GeoEditFalloffEnum falloff,
+                                double t);
+
     // The knob holding GeoEditData::encode()'s text.
     KnobStringPtr getEditsKnob() const;
+
+    GeoEditOptions getOptions() const;
+
+    // The option knobs, which a viewer shows with its tools.
+    std::vector<KnobIPtr> getOptionKnobs() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -183,6 +295,10 @@ private:
 
     KnobStringWPtr _edits;
     KnobButtonWPtr _clearEdits;
+    KnobChoiceWPtr _transformSpace;
+    KnobChoiceWPtr _localFrameMethod;
+    KnobDoubleWPtr _softRadius;
+    KnobChoiceWPtr _falloff;
 };
 
 NATRON_NAMESPACE_EXIT

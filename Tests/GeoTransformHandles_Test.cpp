@@ -42,6 +42,7 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
@@ -314,6 +315,36 @@ TEST_F(GeoTransformHandlesTest, OwnerIsTheNearestGeoTransformGroupingTheSelectio
     EXPECT_FALSE(bool(findGeoHandleOwner(b, &detail, primitive(2))));
     a->setNodeDisabled(true);
     EXPECT_FALSE(bool(findGeoHandleOwner(b, &detail, primitive(0))));
+}
+
+TEST_F(GeoTransformHandlesTest, OwnerSearchStopsAtAMergeOfTwoBranches)
+{
+    NodePtr left = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr right = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr moved = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr merge = create(PLUGINID_NATRON_GEOMERGE);
+    NodePtr after = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(left && right && moved && merge && after);
+    ASSERT_TRUE(moved->connectInput(left, 0));
+    ASSERT_TRUE(merge->connectInput(moved, 0));
+    ASSERT_TRUE(merge->connectInput(right, 1));
+    ASSERT_TRUE(after->connectInput(merge, 0));
+    KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(after->getKnobByName(kGeoTransformParamGroup));
+    KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(after->getKnobByName(kGeoTransformParamGroupType));
+    ASSERT_TRUE(group && groupType);
+    group->setValue("3");
+    groupType->setValue((int)eGeoGroupTypePrimitives);
+    const GeoDetail detail = cube();
+
+    // An empty group matches any selection, so only the merge keeps moved from being taken as
+    // the owner of a primitive that may come from the other branch.
+    EXPECT_FALSE(bool(findGeoHandleOwner(merge, &detail, primitive(0))));
+    EXPECT_FALSE(bool(findGeoHandleOwner(after, &detail, primitive(0))));
+    EXPECT_EQ(after, findGeoHandleOwner(after, &detail, primitive(3)));
+
+    ASSERT_GE(merge->disconnectInput(1), 0);
+    EXPECT_EQ(moved, findGeoHandleOwner(merge, &detail, primitive(0)));
+    EXPECT_EQ(moved, findGeoHandleOwner(after, &detail, primitive(0)));
 }
 
 TEST_F(GeoTransformHandlesTest, CreatedGeoTransformGroupsTheSelectionAfterTheViewedNode)

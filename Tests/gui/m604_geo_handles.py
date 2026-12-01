@@ -1,6 +1,7 @@
 """Geometry node handles in the 3D view: GeoTransform's translate arrows, rotate rings and scale
 boxes under each transform target, a GeoTransform made by Always Edit, GeoPrimitive's size boxes
-and GeoUVProject's projection frame with the node handle tool.
+and GeoUVProject's projection frame with the node handle tool. Always Edit on a disabled viewed
+GeoTransform makes a new one, and picked GeoEdit components show no Nothing to move message.
 
 Graph: GeoPrimitive Cube (cube) into GeoTransform Xform into GeoUVProject UV, with Viewer1 on
 Xform. Handles are read from natronSceneTransformHandles (handle, x, y; handle = kind * 3 + axis,
@@ -328,6 +329,61 @@ try:
         check(drag_handle(v, TRANSLATE_X, QPointF(60.0, 0.0)), "the projection's X arrow is drawn")
         yield from wait_scene("the projection drag")
         check(only_x_changed(values(uv_translate), before), "a drag moves UV's projection along X (%r)" % (values(uv_translate),))
+
+        section("Always Edit: a disabled viewed GeoTransform is not reused")
+        gt.close_all_panels()
+        transform_target.setValue(ALWAYS_EDIT)
+        view_input(xform, "Xform")
+        yield from wait_scene("viewing Xform")
+        xform.getParam("disableNode").setValue(True)
+        yield from wait_scene("disabling Xform")
+        pick_tool("sceneToolTranslate", "Translate")
+        yield settle()
+        count = len(geo_transforms())
+        before = values(translate)
+        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
+        check(ok, "Always Edit draws a handle on the disabled Xform's geometry")
+        check(drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn")
+        yield from wait_scene("the drag on the disabled Xform")
+        made = [n for n in geo_transforms() if n.getScriptName() != "Xform"]
+        check(len(geo_transforms()) == count + 1 and len(made) == 1,
+              "the drag makes a new GeoTransform instead of editing the disabled Xform (%d -> %d)" % (count, len(geo_transforms())))
+        check(not changed(values(translate), before), "the disabled Xform's translate is left alone (%r)" % (values(translate),))
+        if made:
+            check(made[0].getInput(0) is not None and made[0].getInput(0).getScriptName() == "Xform", "the new one comes after Xform")
+        check(edit_undo(), "Edit > Undo is enabled")
+        yield from wait_scene("the undo")
+        check(len(geo_transforms()) == count, "undo takes the made GeoTransform away (%d)" % (len(geo_transforms()),))
+        xform.getParam("disableNode").setValue(False)
+        yield from wait_scene("enabling Xform")
+
+        section("Owner: picked GeoEdit components drag without a Nothing to move message")
+        transform_target.setValue(OWNER)
+        edit = make("GeoEdit", "Edit", 200, 120)
+        require(edit.connectInput(0, cube), "connect Cube into Edit")
+        view_input(edit, "Edit")
+        yield from wait_scene("viewing Edit")
+        pick_tool("sceneToolSelect", "Select")
+        pick_tool("geoPickPoints", "Points")
+        yield settle()
+        v = view()
+        v.setProperty("natronSceneTransformMessage", "")
+        start, end = QPointF(3.0, 3.0), QPointF(v.width() - 4.0, v.height() - 4.0)
+        mouse(v, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+        for i in range(1, 11):
+            mouse(v, QEvent.MouseMove, start + (end - start) * (i / 10.0), Qt.NoButton, Qt.LeftButton)
+        mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
+        QApplication.processEvents()
+        ok = yield ("until", lambda: int(prop("natronGeoSelectionCount") or 0) > 0, POLL_TIMEOUT_S)
+        check(ok, "a marquee over the view picks Edit's points")
+        pick_tool("sceneToolTranslate", "Translate")
+        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
+        check(ok, "the picked points get their own handle (%r)" % (sorted(handles()),))
+        yield settle()
+        yield settle()
+        message = str(prop("natronSceneTransformMessage") or "")
+        check("Nothing to move" not in message, "no Nothing to move message while the points' handle is up (%r)" % (message,))
+        pick_tool("geoPickObjects", "Objects")
 
         gt.close_all_panels()
         navigation.setValue(original_navigation)

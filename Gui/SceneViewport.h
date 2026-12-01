@@ -1429,9 +1429,11 @@ public:
     /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
-     * with nothing to show, and hide a node it can draw.
+     * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
+     * only on a stage, a geometry node's only on geometry and only while it has one to offer (a
+     * camera projection GeoUVProject has none).
      **/
-    static bool drawsHandleOf(const NodePtr& node);
+    bool drawsHandleOf(const NodePtr& node) const;
 
     /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
@@ -1817,6 +1819,8 @@ private:
     bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates, QString* problem) const;
 
     // Draws the handle resolveGeoHandle() finds, and none otherwise; a status message says why none.
+    // Picked GeoEdit components' own handles take precedence, with no message. The resolution is
+    // kept until the view, the selection, the tool, the policy, the frame or the nodes it read change.
     void refreshGeoHandles();
 
     // Remembers the handle and the knobs it binds as they are when its drag starts.

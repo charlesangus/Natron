@@ -27,7 +27,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <deque>
 #include <set>
 #include <utility>
 
@@ -732,27 +731,29 @@ findGeoHandleOwner(const NodePtr& viewed,
                    const GeoDetail* detail,
                    const GeoComponentSelection& selection)
 {
-    // Breadth first, so the nearest matching node wins over one further up another branch.
-    std::deque<NodePtr> queue;
+    // Only the chain that leads straight to the viewed node is searched. Past a node with two or
+    // more geometry inputs the picked indices could come from any of them, so the search stops
+    // there rather than move another branch's geometry.
     std::set<Node*> visited;
-    if (viewed) {
-        queue.push_back(viewed);
-    }
-    while (!queue.empty()) {
-        NodePtr node = queue.front();
-        queue.pop_front();
-        if (!node || !visited.insert(node.get()).second) {
-            continue;
-        }
+    NodePtr node = viewed;
+    while (node && visited.insert(node.get()).second) {
         if ((node->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && !node->isNodeDisabled() && geoTransformGroupMatches(node, detail, selection)) {
             return node;
         }
+        NodePtr next;
         const int inputs = node->getNInputs();
         for (int i = 0; i < inputs; ++i) {
-            if (NodePtr input = node->getInput(i)) {
-                queue.push_back(input);
+            NodePtr input = node->getInput(i);
+            EffectInstancePtr effect = input ? input->getEffectInstance() : EffectInstancePtr();
+            if (!effect || !effect->producesGeometryData()) {
+                continue;
             }
+            if (next) {
+                return NodePtr();
+            }
+            next = input;
         }
+        node = next;
     }
 
     return NodePtr();

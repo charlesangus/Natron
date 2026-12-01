@@ -8997,6 +8997,29 @@ private:
     std::vector<Dimension> _dimensions;
     bool _firstRedo = true;
 };
+
+// What SceneViewport::resolveGeoHandle() last found, and everything it read to find it. The mark
+// counts move with any edit of the viewed node or of anything upstream of it, and with any edit of
+// the open panel's node.
+struct GeoHandleResolution {
+    bool valid = false;
+    bool geometryContext = false;
+    int tool = 0;
+    int policy = 0;
+    double frame = 0.;
+    NodeWPtr viewed;
+    U64 viewedMarks = 0;
+    NodeWPtr open;
+    U64 openMarks = 0;
+    GeoDetailConstPtr detail;
+    GeoComponentEnum pickMode = eGeoComponentObjects;
+    GeoComponentSelection selection;
+    bool found = false;
+    NodeWPtr node;
+    GeoNodeHandle handle;
+    bool creates = false;
+    QString problem;
+};
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 struct SceneViewport::Implementation {
@@ -9218,6 +9241,7 @@ struct SceneViewport::Implementation {
     GeoNodeHandle geoHandle;
     bool geoHandleCreates = false;
     QString geoHandleProblem;
+    GeoHandleResolution geoHandleResolution;
     // A drag of it: the handle and every knob dimension it binds as they were at the press, and
     // for a GeoTransform yet to be created, the geometry and selection its group comes from.
     GeoNodeHandle geoDragHandle;
@@ -13351,17 +13375,22 @@ SceneViewport::getHandleNode() const
 }
 
 bool
-SceneViewport::drawsHandleOf(const NodePtr& node)
+SceneViewport::drawsHandleOf(const NodePtr& node) const
 {
     if (!node) {
         return false;
     }
     if (dynamic_cast<USDEditTransform*>(node->getEffectInstance().get())) {
-        return true;
+        return !_imp->geometryContext;
     }
     const std::string id = node->getPluginID();
+    if (!_imp->geometryContext || ((id != PLUGINID_NATRON_GEOTRANSFORM) && (id != PLUGINID_NATRON_GEOUVPROJECT) && (id != PLUGINID_NATRON_GEOPRIMITIVE))) {
+        return false;
+    }
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get());
+    std::vector<GeoNodeHandle> handles;
 
-    return (id == PLUGINID_NATRON_GEOTRANSFORM) || (id == PLUGINID_NATRON_GEOUVPROJECT) || (id == PLUGINID_NATRON_GEOPRIMITIVE);
+    return native && native->getGeoNodeHandles(_imp->frame, &handles) && !handles.empty();
 }
 
 void
@@ -14015,9 +14044,9 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
     case Settings::eViewer3DTransformTargetAlwaysEdit:
         break;
     }
-    // The viewed GeoTransform is edited when its group is exactly the selection; otherwise a new
-    // one is made on release, its pivot at the centre of what it moves.
-    if (viewed->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) {
+    // The viewed GeoTransform is edited when it is enabled and its group is exactly the selection;
+    // otherwise a new one is made on release, its pivot at the centre of what it moves.
+    if ((viewed->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && !viewed->isNodeDisabled()) {
         KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(viewed->getKnobByName(kGeoTransformParamGroup));
         const bool emptyGroup = !group || QString::fromStdString(group->getValue()).trimmed().isEmpty();
         if ((emptyGroup ? selection.empty() : geoTransformGroupMatches(viewed, detail.get(), selection)) && handleOf(viewed, handle)) {
@@ -14062,11 +14091,55 @@ SceneViewport::refreshGeoHandles()
     if (_imp->renderer.isGeoTransformDrag()) {
         return;
     }
-    NodePtr node;
-    GeoNodeHandle handle;
-    bool creates = false;
-    QString problem;
-    if (!resolveGeoHandle(&node, &handle, &creates, &problem)) {
+    if (_imp->renderer.hasComponentHandles()) {
+        // Picked components of a viewed GeoEdit drag with their own handles, which win.
+        _imp->renderer.clearGeoHandles();
+        _imp->geoHandleNode.reset();
+        _imp->geoHandleProblem.clear();
+
+        return;
+    }
+    // Paints come with every camera move; the search upstream and the centre of the whole
+    // geometry are only redone when something they read has changed.
+    GeoHandleResolution& cached = _imp->geoHandleResolution;
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const NodePtr open = getHandleNode();
+    const GeoDetailConstPtr detail = shownDetail();
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+    const int policy = settings ? (int)settings->getViewer3DTransformTarget() : (int)Settings::eViewer3DTransformTargetOwner;
+    const int tool = _imp->renderer.getTransformTool();
+    const U64 viewedMarks = viewed ? viewed->getHashMarkCount() : 0;
+    const U64 openMarks = open ? open->getHashMarkCount() : 0;
+    const bool upToDate = cached.valid && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
+        && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
+        && (cached.open.lock() == open) && (cached.openMarks == openMarks) && (cached.detail == detail)
+        && (cached.pickMode == _imp->geoPickMode) && (cached.selection == _imp->componentSelection)
+        && (!cached.found || cached.node.lock());
+    if (!upToDate) {
+        NodePtr resolvedNode;
+        cached.handle = GeoNodeHandle();
+        cached.creates = false;
+        cached.problem.clear();
+        cached.found = resolveGeoHandle(&resolvedNode, &cached.handle, &cached.creates, &cached.problem);
+        cached.node = resolvedNode;
+        cached.geometryContext = _imp->geometryContext;
+        cached.tool = tool;
+        cached.policy = policy;
+        cached.frame = _imp->frame;
+        cached.viewed = viewed;
+        cached.viewedMarks = viewedMarks;
+        cached.open = open;
+        cached.openMarks = openMarks;
+        cached.detail = detail;
+        cached.pickMode = _imp->geoPickMode;
+        cached.selection = _imp->componentSelection;
+        cached.valid = true;
+    }
+    const NodePtr node = cached.node.lock();
+    const GeoNodeHandle& handle = cached.handle;
+    const bool creates = cached.creates;
+    const QString problem = cached.problem;
+    if (!cached.found) {
         _imp->renderer.clearGeoHandles();
         _imp->geoHandleNode.reset();
         if (problem != _imp->geoHandleProblem) {

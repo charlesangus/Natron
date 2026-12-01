@@ -299,7 +299,9 @@ bool geoTransformGroupMatches(const NodePtr& node, const GeoDetail* detail, cons
 /**
  * @brief The nearest enabled GeoTransform at or upstream of viewed whose group matches
  * @p selection (see geoTransformGroupMatches()), the node the Owner policy moves geometry with.
- * Null when there is none.
+ * Only the single chain of geometry inputs above viewed is searched: a node fed by two or more
+ * geometry inputs, such as a merge, ends the search, since the selection could have come from
+ * any of them. Null when there is none.
  **/
 NodePtr findGeoHandleOwner(const NodePtr& viewed, const GeoDetail* detail, const GeoComponentSelection& selection);
 

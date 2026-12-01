@@ -86,7 +86,7 @@ Scouting facts (2026-11-30, `origin/feature/f5-live-sessions-v1`):
 
 ## Phase 561.2: Panes
 
-- [ ] M561.P2.T1 — A viewer a peer creates doesn't take over the pane
+- [x] M561.P2.T1 — A viewer a peer creates doesn't take over the pane
   - files: `Gui/TabWidget.h`, `Gui/TabWidget.cpp`, `Gui/Gui.h`, `Gui/Gui.cpp`, `Gui/Gui20.cpp`
   - approach: add a `makeCurrent` flag (default true) to `TabWidget::appendTab` and `Gui::addNewViewerTab`. `createViewerGui` passes `!LiveSession::RemoteApply::isApplying()`. It also skips `NodeGraph::setLastSelectedViewer` while a remote edit is being applied, so the local active viewer stays put.
   - verify: compiled at P2.T4; covered by P2.T3, where the host's pane stays on Viewer1 when alice joins.

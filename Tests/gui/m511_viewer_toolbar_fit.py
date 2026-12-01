@@ -7,6 +7,9 @@ minimumSizeHint plus the row and pane widths, and asserts:
   - every control lies inside the row;
   - no control overlaps its neighbour;
   - the B combo, the last control, is fully visible.
+The second row (the parent of the 3D button, viewer3DButton) must fit the same way: it is no wider
+than its ViewerTab, its layout needs no more width than it has, every control lies inside it and
+none overlaps its neighbour, and the 3D button is fully visible.
 It shoots the viewer toolbar, then connects A and B to nodes with 40-character labels, selects a
 40-character layer, repeats the fit checks and asserts the combos elide the text and carry the full
 name in their tooltip; a second shot follows.
@@ -120,6 +123,40 @@ try:
         return tab, row, parts
 
 
+    def measure_second_row(tag):
+        """The row that holds the 3D button: the same fit checks as the first row, plus the button itself."""
+        tab, _ = first_row()
+        require(tab is not None, "found the visible ViewerTab")
+        button = hold(tab.findChild(QWidget, "viewer3DButton"))
+        require(button is not None, "the ViewerTab has the 3D button (viewer3DButton)")
+        row = hold(button.parentWidget())
+        section(tag)
+        parts = []
+        for w in row.children():
+            try:
+                if isinstance(w, QWidget) and w.isVisible():
+                    parts.append(hold(w))
+            except RuntimeError:
+                continue
+        parts.sort(key=lambda w: w.x())
+        for w in parts:
+            report("NOTE x=%4d w=%4d right=%4d  %s" % (w.x(), w.width(), w.x() + w.width(), describe(w)))
+        check(button.isVisible(), "the 3D button is visible")
+        check(row.width() <= tab.width(), "the second row (%d) is no wider than its ViewerTab (%d)" % (row.width(), tab.width()))
+        check(row.sizeHint().width() <= row.width(),
+              "the second row's layout sizeHint (%d) fits the row (%d)" % (row.sizeHint().width(), row.width()))
+        for w in parts:
+            right = w.x() + w.width()
+            check(w.x() >= 0 and right <= row.width(), "inside the second row: %s (x %d..%d of %d)" % (describe(w), w.x(), right, row.width()))
+        for left, right in zip(parts, parts[1:]):
+            check(left.x() + left.width() <= right.x(),
+                  "no overlap in the second row: %s (right %d) and %s (left %d)" % (describe(left), left.x() + left.width(),
+                                                                                      describe(right), right.x()))
+        top_left = button.mapTo(tab, QPoint(0, 0))
+        check(top_left.x() + button.width() <= tab.width(),
+              "the 3D button's right edge (%d) is inside the ViewerTab (%d)" % (top_left.x() + button.width(), tab.width()))
+
+
     def combo_of(parts, left_of_label):
         """The combo right after the given label ("A:" or "B:") in the row."""
         ordered = [w for w in parts if class_name(w) in ("ComboBox", "Label")]
@@ -147,6 +184,7 @@ try:
         yield ("sleep", SETTLE_MS)
 
         measure_row("first row, default")
+        measure_second_row("second row, default")
         QApplication.processEvents()
         shot("m511-viewer-toolbar-default.png")
 
@@ -181,6 +219,7 @@ try:
         check_elided(layer_combo, long_layer, "layer")
         check_elided(a_combo, long_a, "A input")
         check_elided(b_combo, long_b, "B input")
+        measure_second_row("second row, long names")
         QApplication.processEvents()
         shot("m511-viewer-toolbar-long-names.png")
 

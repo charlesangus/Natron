@@ -87,7 +87,7 @@ primOnStage(const UsdStageRefPtr& usdStage,
         return UsdPrim();
     }
     const UsdPrim prim = usdStage->GetPrimAtPath(SdfPath(path));
-    if (!prim || !childPredicate()(prim)) {
+    if (!prim || !childPredicate()(prim) || isScenePreviewRoot(prim)) {
         return UsdPrim();
     }
 

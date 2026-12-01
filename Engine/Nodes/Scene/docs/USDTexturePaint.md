@@ -78,3 +78,19 @@ The node does not yet render: its output is transparent black, the size of one
 tile.
 
 Tolerance: none recorded.
+
+## Viewing in 3D
+
+With USDTexturePaint in the Viewer, the 3D button in the Viewer's second toolbar
+row (the Viewer's View 3D setting) switches from the node's image to the 3D view
+of its Scene input, with the node's output shown on the meshes Prim Pattern
+matches, through the UV Primvar. This preview replaces the matched meshes' own
+materials in the Viewer only: nothing is added to the scene the graph carries,
+and a Write or another node reads the scene as before. Unbaked strokes keep
+drawing over the view, and a bake updates the preview.
+
+When Prim Pattern matches no mesh, or the matched meshes lack the UV Primvar,
+the scene shows without the preview and the 3D view says why. Meshes in a
+payload that is not loaded are bound once it is loaded. A material an ancestor
+binds with a stronger-than-descendants strength still wins on the meshes below
+it, and the view names the prims left unbound.

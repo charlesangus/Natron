@@ -81,13 +81,6 @@ const std::size_t kMaxPendingPaths = 4096;
 // Above this many children, finding a child by name goes through a map.
 const std::size_t kRowMapThreshold = 32;
 
-// The viewer's display binding authors its preview materials here; they belong to no scene.
-bool
-isPreviewRoot(const UsdPrim& prim)
-{
-    return prim && prim.GetParent().IsPseudoRoot() && (prim.GetName() == SdfPath(kSceneDisplayBindingRootPath).GetNameToken());
-}
-
 TfTokenVector
 visibleChildNames(const UsdPrim& prim)
 {
@@ -129,7 +122,7 @@ nextPrimOfWalk(const UsdPrim& prim,
                bool descend)
 {
     UsdPrim next = rawNextPrimOfWalk(prim, descend);
-    while (isPreviewRoot(next)) {
+    while (isScenePreviewRoot(next)) {
         next = rawNextPrimOfWalk(next, false);
     }
 
@@ -1864,6 +1857,13 @@ struct SceneGraphModel::Implementation {
         return item;
     }
 };
+
+// The viewer's display binding authors its preview materials here; they belong to no scene.
+bool
+isScenePreviewRoot(const UsdPrim& prim)
+{
+    return prim && prim.GetParent().IsPseudoRoot() && (prim.GetName() == SdfPath(kSceneDisplayBindingRootPath).GetNameToken());
+}
 
 Usd_PrimFlagsPredicate
 childPredicate()

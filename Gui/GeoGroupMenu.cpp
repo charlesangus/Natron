@@ -109,14 +109,24 @@ GeoGroupMenu::setContent(const Content& content)
     _filter->blockSignals(true);
     _filter->clear();
     _filter->blockSignals(false);
+    removeAction(_filterAction);
     rebuild();
 }
 
 void
 GeoGroupMenu::rebuild()
 {
-    removeAction(_filterAction);
-    clear();
+    // Removing the filter's action would hide its line edit and take the focus away from it
+    // while the user types, so it stays and only the actions after it are replaced.
+    for (QAction* action : actions()) {
+        if (action == _filterAction) {
+            continue;
+        }
+        removeAction(action);
+        if (action->parent() == this) {
+            delete action;
+        }
+    }
     if (!_content.summary) {
         QAction* none = addAction(_content.unavailable.isEmpty() ? tr("Input not cooked yet") : _content.unavailable);
         none->setObjectName(QString::fromUtf8("knobGeoGroupUnavailable"));
@@ -128,6 +138,7 @@ GeoGroupMenu::rebuild()
     const QString filter = _filter->text().trimmed();
     bool overflow = false;
     bool listedAny = false;
+    bool anyTruncated = false;
 
     auto addEntries = [&](const QString& title, const std::vector<Entry>& entries, bool truncated) {
         if (entries.empty()) {
@@ -153,6 +164,12 @@ GeoGroupMenu::rebuild()
             action->setToolTip(tr("Click replaces the field with %1; Ctrl+click adds it.").arg(entry.term));
             ++shown;
             listedAny = true;
+        }
+        if (truncated) {
+            anyTruncated = true;
+            QAction* note = addAction(tr("Showing the first %1 values; type others in the field").arg(kGeoGroupSummaryMaxValues));
+            note->setObjectName(QString::fromUtf8("knobGeoGroupTruncated"));
+            note->setEnabled(false);
         }
     };
 
@@ -180,6 +197,9 @@ GeoGroupMenu::rebuild()
             std::vector<Entry> entries;
             for (const GeoGroupSummaryEntry& value : values.values) {
                 const QString term = QString::fromStdString(geoAttributeValueTerm(values.attribute, value.name));
+                if (term.isEmpty()) {
+                    continue;
+                }
                 entries.push_back(Entry { tr("%1  (%2)").arg(term).arg(value.count), term });
             }
             const QString title = QString::fromUtf8("@") + QString::fromStdString(values.attribute);
@@ -187,11 +207,15 @@ GeoGroupMenu::rebuild()
         }
     }
 
-    if (overflow || !filter.isEmpty()) {
+    if ((overflow || !filter.isEmpty()) && !actions().contains(_filterAction)) {
         insertAction(actions().isEmpty() ? nullptr : actions().front(), _filterAction);
     }
     if (!listedAny) {
-        QAction* none = addAction(filter.isEmpty() ? tr("No groups") : tr("Nothing matches"));
+        QString text = tr("No groups");
+        if (!filter.isEmpty()) {
+            text = anyTruncated ? tr("Nothing matches in the first %1 values; type the value in the field").arg(kGeoGroupSummaryMaxValues) : tr("Nothing matches");
+        }
+        QAction* none = addAction(text);
         none->setObjectName(QString::fromUtf8("knobGeoGroupUnavailable"));
         none->setEnabled(false);
     }

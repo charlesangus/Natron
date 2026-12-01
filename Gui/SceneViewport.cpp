@@ -12898,6 +12898,7 @@ void
 SceneViewport::setReselectLoading(bool loading)
 {
     _imp->reselectLoading = loading;
+    setProperty("natronGeoReselectLoading", loading);
     if (!loading) {
         _imp->hasQueuedPattern = false;
         _imp->queuedPattern.clear();
@@ -14996,7 +14997,7 @@ SceneViewport::event(QEvent* e)
             || (pickwalkForKey(k->modifiers(), k->key()) >= 0)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
-            || (_imp->geometryContext && matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key()))
+            || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
             || ((k->key() == Qt::Key_Escape) && (_imp->handle != SceneGizmo::kNoHandle)) || ((k->key() == Qt::Key_Space) && bindingsUseSpace())) {
             e->accept();
@@ -15041,7 +15042,9 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 
         return;
     }
-    if (_imp->geometryContext && matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, e->modifiers(), e->key())) {
+    // Whatever the view shows, so that the key never falls through to the viewer's Pause Updates,
+    // whose default it shares.
+    if (matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, e->modifiers(), e->key())) {
         openPatternSelect();
         e->accept();
 

@@ -35,6 +35,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QScrollBar>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -121,6 +122,7 @@ GeoGroupList::GeoGroupList(SceneViewport* viewport)
     , _clickModifiers(Qt::NoModifier)
     , _requested(false)
     , _active(false)
+    , _listsDetail(false)
 {
     setObjectName(QString::fromUtf8("geoGroupList"));
     setFrameShape(QFrame::StyledPanel);
@@ -238,22 +240,72 @@ GeoGroupList::poll()
         return;
     }
     _listed = detail;
-    rebuild();
+    GeoGroupSummary summary;
+    if (detail) {
+        summary = geoSummarizeGroups(*detail, false);
+    }
+    // Playback shows a new detail every frame, mostly with the same groups: rebuilding then
+    // would reset the scroll and drop the item under a click between press and release.
+    if (detail && _listsDetail && sameGroups(summary, _summary)) {
+        _summary = std::move(summary);
+        updateCounts();
+
+        return;
+    }
+    _summary = std::move(summary);
+    _listsDetail = bool(detail);
+    rebuild(_listsDetail);
+}
+
+bool
+GeoGroupList::sameGroups(const GeoGroupSummary& a,
+                         const GeoGroupSummary& b)
+{
+    const auto sameNames = [](const std::vector<GeoGroupSummaryEntry>& x, const std::vector<GeoGroupSummaryEntry>& y) {
+        return std::equal(x.begin(), x.end(), y.begin(), y.end(), [](const GeoGroupSummaryEntry& l, const GeoGroupSummaryEntry& r) { return l.name == r.name; });
+    };
+
+    return sameNames(a.points, b.points) && sameNames(a.primitives, b.primitives) && sameNames(a.edges, b.edges);
 }
 
 void
-GeoGroupList::rebuild()
+GeoGroupList::updateCounts()
 {
+    for (int i = 0; i < _tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* item = _tree->topLevelItem(i);
+        if (!item->data(0, kNameRole).isValid()) {
+            continue;
+        }
+        const GeoComponentEnum type = GeoComponentEnum(item->data(0, kTypeRole).toInt());
+        const std::vector<GeoGroupSummaryEntry>* entries = &_summary.edges;
+        if (type == eGeoComponentPoints) {
+            entries = &_summary.points;
+        } else if (type == eGeoComponentPrimitives) {
+            entries = &_summary.primitives;
+        }
+        const std::string name = item->data(0, kNameRole).toString().toStdString();
+        for (const GeoGroupSummaryEntry& entry : *entries) {
+            if (entry.name == name) {
+                item->setText(2, QString::number(qulonglong(entry.count)));
+                break;
+            }
+        }
+    }
+}
+
+void
+GeoGroupList::rebuild(bool hasDetail)
+{
+    const int scroll = _tree->verticalScrollBar()->value();
     _tree->clear();
-    const GeoDetailConstPtr detail = _listed.lock();
-    if (!detail) {
+    if (!hasDetail) {
         QTreeWidgetItem* empty = new QTreeWidgetItem(_tree);
         empty->setText(1, tr("No geometry viewed"));
         empty->setDisabled(true);
 
         return;
     }
-    const GeoGroupSummary summary = geoSummarizeGroups(*detail, false);
+    const GeoGroupSummary& summary = _summary;
     const struct
     {
         GeoComponentEnum type;
@@ -311,6 +363,7 @@ GeoGroupList::rebuild()
         empty->setText(1, tr("No groups"));
         empty->setDisabled(true);
     }
+    _tree->verticalScrollBar()->setValue(scroll);
 }
 
 void

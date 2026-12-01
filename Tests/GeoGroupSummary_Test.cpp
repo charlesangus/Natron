@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -35,13 +36,16 @@
 
 #include "BaseTest.h"
 
+#include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoGroupSummary.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_USING
 
@@ -136,6 +140,14 @@ TEST(GeoGroupSummaryTest, ValueTermsAreQuotedWhenTheParserNeedsIt)
     EXPECT_EQ("@name='say \"hi\"'", geoAttributeValueTerm("name", "say \"hi\""));
 }
 
+TEST(GeoGroupSummaryTest, ValuesNoTermSelectsAloneHaveNoTerm)
+{
+    EXPECT_EQ("", geoAttributeValueTerm("name", "it's \"x\""));
+    EXPECT_EQ("", geoAttributeValueTerm("name", "/geo/*"));
+    EXPECT_EQ("", geoAttributeValueTerm("path", "/a?b"));
+    EXPECT_EQ("", geoAttributeValueTerm("path", "/a b*"));
+}
+
 class GeoGroupSummaryNodeTest
     : public BaseTest {
 };
@@ -175,4 +187,30 @@ TEST_F(GeoGroupSummaryNodeTest, TheNodeKeepsTheSummaryOfItsLastDetail)
     EXPECT_TRUE(transform->getLastGeometrySummary()->points.empty());
 
     transform->destroyNode(false, false);
+}
+
+TEST_F(GeoGroupSummaryNodeTest, LoopIterationsAndSolverStepsAreNotSummarised)
+{
+    NodePtr source = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
+    ASSERT_TRUE(source != NULL);
+    const EffectInstancePtr effect = source->getEffectInstance();
+
+    const RenderContextPtr iteration = RenderContext::Builder().set(RenderContextName::loop("iteration"), RenderContextValue(std::int64_t(2))).build();
+    const RenderContextPtr step = RenderContext::Builder().set(RenderContextName::oneUse("solver", "previous"), RenderContextValue(1.)).build();
+    for (const RenderContextPtr& context : { iteration, step }) {
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  effect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(1., ViewIdx(0), true, context), &detail, &error));
+        EXPECT_TRUE(detail != NULL);
+        EXPECT_TRUE(source->getLastGeometrySummary() == NULL);
+    }
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              effect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(1., ViewIdx(0), true), &detail, &error));
+    EXPECT_TRUE(source->getLastGeometrySummary() != NULL);
+
+    source->destroyNode(false, false);
 }

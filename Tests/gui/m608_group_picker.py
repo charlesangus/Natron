@@ -14,7 +14,10 @@ Checks:
   - colouring "top" and "bottom" through their swatches authors two highlight guides,
     HighlightPoints0 and HighlightPoints1;
   - Shift+P opens the pattern field (geoPatternField); @P.y>0 selects the same points as the "top"
-    group, the upper half of the sphere, and fewer than all of them.
+    group, the upper half of the sphere, and fewer than all of them;
+  - on a second branch, GeoPrimitive -> GeoPython (names every point pieceN, past the 200-entry cap)
+    -> GeoTransform, the dropdown shows its filter field; typing "piece12" there key by key keeps
+    the focus in the field and narrows the @name entries at each key.
 
 The three points are selected through the pattern field rather than by clicking, so the test does
 not depend on where the sphere's points land on screen.
@@ -37,6 +40,8 @@ SETTLE_MS = 700
 STARTUP_TIMEOUT_S = 60.0
 SPHERE_OPTION = 3
 POINTS_OPTION = 0
+RESELECT_DELAY_MS = 3000
+NAMED_POINTS = 300
 
 try:
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
@@ -68,6 +73,16 @@ try:
     require(bottom.connectInput(0, top), "connect the second GeoGroup to the first")
     require(transform.connectInput(0, bottom), "connect the GeoTransform to the second GeoGroup")
 
+    named = app.createNode("GeoPython")
+    require(named is not None, "create GeoPython", plugin_problem("GeoPython"))
+    named.getParam("script").setValue("geo.add_points(%d)\n"
+                                      "geo.points['name'] = ['piece%%d' %% (i %% %d) for i in range(len(geo.points))]\n" % (NAMED_POINTS, NAMED_POINTS))
+    named_transform = app.createNode("GeoTransform")
+    require(named_transform is not None, "create the second GeoTransform", plugin_problem("GeoTransform"))
+    named_transform.getParam("groupType").setValue(POINTS_OPTION)
+    require(named.connectInput(0, primitive), "connect the GeoPython to the GeoPrimitive")
+    require(named_transform.connectInput(0, named), "connect the second GeoTransform to the GeoPython")
+
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
@@ -76,6 +91,8 @@ try:
     top.setPosition(0, 100)
     bottom.setPosition(0, 200)
     transform.setPosition(0, 300)
+    named.setPosition(300, 100)
+    named_transform.setPosition(300, 200)
     viewer.setPosition(0, 420)
 
     _held = []
@@ -260,17 +277,21 @@ try:
         section("select in viewer")
         button = panel_button(transform, "knobGeoGroupSelect")
         require(button is not None, "the Group field has a Select in Viewer button")
+        os.environ["NATRON_TEST_RESELECT_DELAY_MS"] = str(RESELECT_DELAY_MS)
         button.click()
         ok = yield ("until", reselecting, POLL_TIMEOUT_S)
         require(ok, "Select in Viewer starts reselecting")
         check(input_name(viewer) == bottom.getScriptName(),
               "the Viewer shows the GeoTransform's input meanwhile (its input is %r)" % (input_name(viewer),))
-        # Typed before the input's geometry has been evaluated: the group's own selection loads after it and must not replace it.
+        # NATRON_TEST_RESELECT_DELAY_MS holds the input's evaluation, so the pattern is typed while it loads: the
+        # group's own selection, loaded after it, must not replace it.
+        check(bool(prop("natronGeoReselectLoading", False)), "the input's geometry is still loading when the pattern is typed")
         yield from select_by_pattern("0-2")
         check(reselecting(), "Enter in the pattern field selects without ending reselecting")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         yield settle()
         ok = yield ("until", lambda: count() == 3, PICK_TIMEOUT_S)
+        os.environ.pop("NATRON_TEST_RESELECT_DELAY_MS", None)
         check(ok, "the pattern typed before the load lands selects three points (%d, %r)" % (count(), selection()))
         yield settle()
         shot("m608-reselect.png")
@@ -325,6 +346,38 @@ try:
         check(find_widget(QLineEdit, "geoPatternField") is None, "Enter closes the pattern field")
         yield settle()
         shot("m608-pattern.png")
+
+        section("dropdown filter")
+        require(viewer.connectInput(0, named_transform), "connect the Viewer to the GeoTransform reading the named points")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the 3D view shows the named points (%r)" % (prop("natronSceneError"),))
+        yield from open_panel(named_transform)
+        button = panel_button(named_transform, "knobGeoGroupMenu")
+        require(button is not None, "the named GeoTransform's Group field has a groups dropdown")
+        button.click()
+        ok = yield ("until", lambda: group_menu() is not None, POLL_TIMEOUT_S)
+        require(ok, "the named GeoTransform's dropdown opens")
+        menu = group_menu()
+        field = hold(menu.findChild(QLineEdit, "knobGeoGroupFilter"))
+        require(field is not None and field.isVisible(), "more than %d values show the filter field" % NAMED_POINTS)
+        field.setFocus()
+        QApplication.processEvents()
+        narrowed = {}
+        for ch in "piece12":
+            target = QApplication.focusWidget()
+            if target is not None:
+                QTest.keyClicks(target, ch)
+            QApplication.processEvents()
+            narrowed[field.text()] = [a.data() for a in menu.actions() if a.objectName() == "knobGeoGroupEntry"]
+        check(field.text() == "piece12" and field.hasFocus(),
+              "typing keeps the focus in the filter field (%r, focus %r)" % (field.text(), field.hasFocus()))
+        wide = narrowed.get("piece1", [])
+        narrow = narrowed.get("piece12", [])
+        check(len(wide) == 111 and all("piece1" in t for t in wide),
+              "piece1 lists piece1, piece10-19 and piece100-199 (%d entries)" % len(wide))
+        check(len(narrow) == 11 and all("piece12" in t for t in narrow),
+              "piece12 narrows the list to piece12 and piece120-129 (%r)" % (narrow,))
+        menu.close()
 
     run(steps())
 except Exception:

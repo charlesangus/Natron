@@ -851,7 +851,7 @@ KnobGuiString::selectGeoGroupInViewer()
     NodePtr node = effect ? effect->getNode() : NodePtr();
     ViewerTab* viewer = SceneSelectionActions::selectionViewer(gui);
     if (!node || !viewer || !viewer->reselectGroupOf(node)) {
-        SceneSelectionActions::showHint(gui, tr("Select in Viewer: view geometry in a viewer first."));
+        SceneSelectionActions::showHint(gui, tr("Select in Viewer: no viewer is open."));
     }
 }
 

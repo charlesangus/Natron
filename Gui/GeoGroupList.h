@@ -38,6 +38,7 @@
 #include <QPointer>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSummary.h"
 #include "Gui/GeoDisplay.h"
 #include "Gui/GuiFwd.h"
 
@@ -55,7 +56,8 @@ class SceneViewport;
  * members, Shift adds them and Ctrl removes them, carried over to the pick mode when that is
  * another component type. Each group's swatch draws it in a colour of its own.
  *
- * The list is rebuilt only when the view shows another detail, which it checks while shown.
+ * While shown it checks whether the view shows another detail: the counts follow it, and the
+ * list is rebuilt only when the groups themselves differ.
  **/
 class GeoGroupList
     : public QFrame {
@@ -81,7 +83,9 @@ private:
     void refreshVisibility();
     void place();
     void poll();
-    void rebuild();
+    static bool sameGroups(const GeoGroupSummary& a, const GeoGroupSummary& b);
+    void updateCounts();
+    void rebuild(bool hasDetail);
     void selectGroup(GeoComponentEnum type, const std::string& name, Qt::KeyboardModifiers modifiers);
     void setHighlighted(GeoComponentEnum type, const std::string& name, bool on);
     std::array<float, 3> nextColour() const;
@@ -90,11 +94,14 @@ private:
     QTreeWidget* _tree;
     QTimer* _poll;
     std::weak_ptr<const GeoDetail> _listed;
+    GeoGroupSummary _summary;
     std::vector<GeoHighlightGroup> _highlights;
     std::function<void()> _highlightCallback;
     Qt::KeyboardModifiers _clickModifiers;
     bool _requested;
     bool _active;
+    // The tree lists _summary's groups, rather than saying no geometry is viewed.
+    bool _listsDetail;
 };
 
 NATRON_NAMESPACE_EXIT

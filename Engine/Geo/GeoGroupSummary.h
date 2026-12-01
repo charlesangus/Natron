@@ -76,7 +76,11 @@ GeoGroupSummary geoSummarizeGroups(const GeoDetail& detail,
                                    bool withValues,
                                    std::size_t maxValues = kGeoGroupSummaryMaxValues);
 
-/** @brief The pattern term selecting the elements whose attribute equals value, quoted when the value needs it. */
+/**
+ * @brief The pattern term selecting the elements whose attribute equals value, quoted when the
+ * value needs it. Empty when no term selects exactly those: value holds '*' or '?', or both
+ * quote kinds.
+ **/
 std::string geoAttributeValueTerm(std::string_view attribute,
                                   std::string_view value);
 

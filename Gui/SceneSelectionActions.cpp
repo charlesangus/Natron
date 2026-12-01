@@ -50,6 +50,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStatusBar>
+#include <QThread>
 #include <QTimer>
 #include <QUndoCommand>
 #include <QWidget>
@@ -927,7 +928,7 @@ resolveReselectTarget(const NodePtr& node,
         return false;
     }
     target->group = std::dynamic_pointer_cast<KnobString>(target->node->getKnobByName(std::string(target->spec->geoGroupKnob)));
-    if (!target->group) {
+    if (!target->group || !target->group->hasGeoGroupHint()) {
         *problem = tr("Reselect: %1 has no group to reselect.").arg(name);
 
         return false;
@@ -935,8 +936,8 @@ resolveReselectTarget(const NodePtr& node,
     if (!target->spec->geoGroupTypeKnob.empty()) {
         target->type = std::dynamic_pointer_cast<KnobChoice>(target->node->getKnobByName(std::string(target->spec->geoGroupTypeKnob)));
     }
-    const int input = firstInputTaking(target->node, eDataKindGeometry);
-    target->input = (input >= 0) ? target->node->getInput(input) : NodePtr();
+    // The input the group field's dropdown reads, which Node::declareGeoGroupHint() decided.
+    target->input = target->node->getInput(target->group->getGeoGroupInput());
     if (!target->input) {
         *problem = tr("Reselect: %1 has no geometry connected to its input.").arg(name);
 
@@ -2074,7 +2075,12 @@ struct ReselectSession::Implementation {
             }
             load(target, result.detail);
         });
-        watcher->setFuture(QtConcurrent::run([effect, frame]() {
+        // Lets a GUI test type a pattern while the evaluation is surely still under way.
+        const int testDelayMs = qEnvironmentVariableIntValue("NATRON_TEST_RESELECT_DELAY_MS");
+        watcher->setFuture(QtConcurrent::run([effect, frame, testDelayMs]() {
+            if (testDelayMs > 0) {
+                QThread::msleep(testDelayMs);
+            }
             ReselectEvaluation result;
             if (effect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(frame, ViewIdx(0)), &result.detail, &result.error) != EffectInstance::eRenderRoIRetCodeOk) {
                 result.detail.reset();
@@ -2116,10 +2122,10 @@ ReselectSession::begin()
 void
 ReselectSession::beginFor(const NodePtr& node)
 {
-    if (!_imp->view || _imp->pending) {
+    if (!_imp->view) {
         return;
     }
-    if (_imp->view->isReselecting()) {
+    if (_imp->pending || _imp->view->isReselecting()) {
         cancel();
     }
     ReselectTarget target;

@@ -275,7 +275,11 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
 {
     const RenderRoIRetCode ret = evaluateGeometryUnrecorded(args, outputDetail, errorMessage);
 
-    if ((ret == eRenderRoIRetCodeOk) && outputDetail && *outputDetail) {
+    // A loop iteration or a solver step is not the node's output: summarising each would cost a
+    // pass per piece and keep whichever piece finished last.
+    const RenderContextPtr context = args.context ? args.context : getCurrentRenderContext();
+    const bool topLevel = !renderContextHasLoopVariables(context) && !renderContextHasOneUseVariables(context);
+    if ((ret == eRenderRoIRetCodeOk) && topLevel && outputDetail && *outputDetail) {
         if (NodePtr node = getNode()) {
             node->recordGeometryOutput(*outputDetail);
         }

@@ -160,6 +160,13 @@ std::string
 geoAttributeValueTerm(std::string_view attribute,
                       std::string_view value)
 {
+    // '=' on strings is a glob match, and the parser strips one pair of quotes with no escapes:
+    // such a value cannot be written as a term selecting it alone.
+    const bool hasDouble = value.find('"') != std::string_view::npos;
+    const bool hasSingle = value.find('\'') != std::string_view::npos;
+    if ((hasDouble && hasSingle) || (value.find_first_of("*?") != std::string_view::npos)) {
+        return std::string();
+    }
     std::string term = "@";
     term += attribute;
     term += '=';
@@ -168,9 +175,7 @@ geoAttributeValueTerm(std::string_view attribute,
 
         return term;
     }
-    // The parser strips one matching pair of quotes and has no escapes, so a value holding a
-    // double quote is wrapped in single ones.
-    const char quote = (value.find('"') == std::string_view::npos) ? '"' : '\'';
+    const char quote = hasDouble ? '\'' : '"';
     term += quote;
     term += value;
     term += quote;

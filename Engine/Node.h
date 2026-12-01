@@ -1798,7 +1798,8 @@ public:
     void findPluginFormatKnobs();
 
     /**
-     * @brief Called with every detail this node's geometry evaluation returns: summarises it for
+     * @brief Called with every detail this node's geometry evaluation returns outside a loop
+     * iteration or solver step: summarises it for
      * getLastGeometrySummary() unless it is the detail summarised last. Thread-safe.
      **/
     void recordGeometryOutput(const GeoDetailConstPtr& detail);

@@ -1347,6 +1347,8 @@ struct SceneViewportRenderer::Implementation {
     int dragHandle = SceneGizmo::kNoHandle;
     SceneGizmo::Frame dragFrame;
     GfVec2d dragPressPixel;
+    // The ring's turn since the press, unwrapped across the moves of the drag.
+    mutable SceneGizmo::RotateTrack dragRotateTrack;
     // The grid's spacing as drawn at the press, which grid snapping rounds to for the whole drag.
     double dragGridSpacing = 0.;
     // A drag of the selection's widget moves the prims as they were at the press; a drag of an
@@ -6383,6 +6385,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragSelection = selection;
     _imp->dragFrame = frame;
     _imp->dragPressPixel = GfVec2d(x, y);
+    _imp->dragRotateTrack = SceneGizmo::RotateTrack();
     // As drawGrid() measures it.
     _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->lookThroughCamera() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
     _imp->dragChange = 0.;
@@ -6432,7 +6435,7 @@ SceneViewportRenderer::getTransformDragChange(double x,
     settings.rotateStep = snap.rotateStep;
     settings.scaleStep = snap.scaleStep;
 
-    return SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, _imp->dragHandle, _imp->dragPressPixel, GfVec2d(x, y), &change->value, &change->second, settings);
+    return SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, _imp->dragHandle, _imp->dragPressPixel, GfVec2d(x, y), &change->value, &change->second, settings, &_imp->dragRotateTrack);
 }
 
 bool
@@ -14352,10 +14355,13 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     serviceDeferredInput();
     const bool queued = !_imp->deferredSelections.empty();
     bool handleOwed = false;
-    if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld) {
+    // Ctrl alone may be down: it asks for increments, and a press that misses every handle still
+    // goes on as the Ctrl binding it is.
+    if ((e->button() == Qt::LeftButton) && ((e->modifiers() & ~Qt::ControlModifier) == Qt::NoModifier) && !_imp->spaceHeld) {
         if (queued) {
             handleOwed = true;
         } else if (beginHandleDrag(e->position().toPoint(), &handleOwed)) {
+            _imp->dragModifiers = e->modifiers();
             e->accept();
 
             return;
@@ -14492,6 +14498,11 @@ void
 SceneViewport::mouseReleaseEvent(QMouseEvent* e)
 {
     if (_imp->handle != SceneGizmo::kNoHandle) {
+        // A Ctrl change whose key event went elsewhere still reaches the drag through the release.
+        if (!_imp->handleEndOwed && ((e->modifiers() & Qt::ControlModifier) != (_imp->dragModifiers & Qt::ControlModifier))) {
+            _imp->dragModifiers = e->modifiers();
+            dragHandle(_imp->handleLastPos);
+        }
         endHandleDrag();
         e->accept();
 
@@ -14925,6 +14936,12 @@ SceneViewport::event(QEvent* e)
 void
 SceneViewport::keyPressEvent(QKeyEvent* e)
 {
+    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle)) {
+        _imp->dragModifiers = e->modifiers() | Qt::ControlModifier;
+        if (!_imp->handleEndOwed) {
+            dragHandle(_imp->handleLastPos);
+        }
+    }
     if (_imp->reselecting && isReselectKey(e->modifiers(), e->key())) {
         const bool commit = (e->key() != Qt::Key_Escape);
         if (commit && _imp->selectionActions.commitReselect) {
@@ -15147,6 +15164,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 void
 SceneViewport::keyReleaseEvent(QKeyEvent* e)
 {
+    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle)) {
+        _imp->dragModifiers = e->modifiers() & ~Qt::ControlModifier;
+        if (!_imp->handleEndOwed) {
+            dragHandle(_imp->handleLastPos);
+        }
+    }
     if ((e->key() == Qt::Key_Space) && _imp->spaceHeld) {
         if (!e->isAutoRepeat()) {
             _imp->spaceHeld = false;

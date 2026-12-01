@@ -447,6 +447,49 @@ TEST(SceneGizmo, SnapRoundsDragsToTheGridOrToIncrements)
     EXPECT_NEAR(1.5, change, 1e-9);
     ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(40., 0.), &change, nullptr, increments));
     EXPECT_NEAR(1.4, change, 1e-9);
+
+    // A step finer than the smallest factor does not lower that floor.
+    SnapSettings tiny = increments;
+    tiny.scaleStep = 1e-6;
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(0.0001, 0., 0.)), &change, nullptr, tiny));
+    EXPECT_NEAR(0.001, change, 1e-12);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(0., 1000.), &change, nullptr, tiny));
+    EXPECT_NEAR(0.001, change, 1e-12);
+}
+
+TEST(SceneGizmo, ARingKeepsTurningPastHalfATurn)
+{
+    const View view = frontView();
+    const Frame frame = identityFrame();
+    const int ringZ = makeHandle(eHandleKindRotate, 2);
+    const PXR_NS::GfVec3d unitX(1., 0., 0.);
+    const auto at = [](double degrees) {
+        return PXR_NS::GfVec3d(std::cos(degrees * M_PI / 180.), std::sin(degrees * M_PI / 180.), 0.);
+    };
+    SnapSettings increments;
+    increments.mode = eSnapModeIncrements;
+    increments.rotateStep = 15.;
+    double change = 0.;
+
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(190.)), &change, nullptr, increments));
+    EXPECT_NEAR(-165., change, 1e-9);
+
+    RotateTrack track;
+    for (double degrees : { 90., 170., 190., 260. }) {
+        ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(degrees)), &change, nullptr, increments, &track));
+        EXPECT_NEAR(std::round(degrees / 15.) * 15., change, 1e-9);
+    }
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(170.)), &change, nullptr, increments, &track));
+    EXPECT_NEAR(165., change, 1e-9);
+
+    RotateTrack clockwise;
+    for (double degrees : { -90., -170., -190., -260. }) {
+        ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(degrees)), &change, nullptr, increments, &clockwise));
+        EXPECT_NEAR(std::round(degrees / 15.) * 15., change, 1e-9);
+    }
+    // The same pixel again, as a modifier change measures it, leaves the turn where it was.
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(-260.)), &change, nullptr, increments, &clockwise));
+    EXPECT_NEAR(-255., change, 1e-9);
 }
 
 TEST(SceneGizmo, TheWidgetsDeltasMoveInPlanesAndScaleFromTheOrigin)

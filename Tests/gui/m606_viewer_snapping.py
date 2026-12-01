@@ -11,6 +11,8 @@ Checks:
     grid spacing the drag used (natronSceneSnapGridSpacing), Y and Z unchanged;
   - with snapping off, a drag of the X ring with Ctrl held during the moves turns rotate X by a
     multiple of 15 degrees;
+  - with snapping off, a drag of the X ring whose Ctrl is pressed after the last move, then the
+    mouse released, still commits a multiple of 15 degrees;
   - with snapping off, the snap hold key held through a drag snaps it to the grid, and its release
     after the drag leaves the view mode alone; tapped without a drag it picks the perspective view;
   - with grid snapping on, a drag of the X arrow of the cube's picked points leaves their centre on
@@ -143,12 +145,12 @@ try:
         mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, modifiers)
         QApplication.processEvents()
 
-    def send_key(v, kind, k):
-        QApplication.sendEvent(v, QKeyEvent(kind, k, Qt.NoModifier))
+    def send_key(v, kind, k, modifiers=Qt.NoModifier):
+        QApplication.sendEvent(v, QKeyEvent(kind, k, modifiers))
         QApplication.processEvents()
 
     def drag_handle(v, handle, offset, move_modifiers=Qt.NoModifier, during=None, steps=10):
-        """Drags handle by offset: a plain press, as a modifier would not start a handle drag, then
+        """Drags handle by offset: a plain press, then
         moves with move_modifiers. during() runs after the first move."""
         pixels = handles()
         if handle not in pixels:
@@ -161,6 +163,23 @@ try:
             if i == 1 and during is not None:
                 during()
         mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton, move_modifiers)
+        QApplication.processEvents()
+        return True
+
+    def drag_handle_ctrl_late(v, handle, offset, steps=10):
+        """Drags handle by offset with no modifier, then presses Ctrl after the last move and
+        releases the mouse with Ctrl still down."""
+        pixels = handles()
+        if handle not in pixels:
+            return False
+        start = pixels[handle]
+        end = start + offset
+        mouse(v, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+        for i in range(1, steps + 1):
+            mouse(v, QEvent.MouseMove, start + (end - start) * (float(i) / steps), Qt.NoButton, Qt.LeftButton)
+        send_key(v, QEvent.KeyPress, Qt.Key_Control, Qt.ControlModifier)
+        mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton, Qt.ControlModifier)
+        send_key(v, QEvent.KeyRelease, Qt.Key_Control)
         QApplication.processEvents()
         return True
 
@@ -276,6 +295,20 @@ try:
                 check(on_multiple(rx, ROTATE_STEP), "Ctrl turns rotate X in %g degree steps (%r)" % (ROTATE_STEP, rx))
                 break
         check(turned, "a Ctrl drag of the X ring turns the light")
+
+        light_rotate.set(0.0, 0.0, 0.0)
+        yield from wait_scene("resetting rotate")
+        turned = False
+        for offset in (QPointF(0.0, 83.0), QPointF(83.0, 0.0)):
+            check(drag_handle_ctrl_late(v, ROTATE_X, offset), "the X ring is drawn")
+            yield from wait_scene("the late Ctrl X ring drag")
+            rx = values(light_rotate)[0]
+            report("NOTE late Ctrl ring drag by %r: rotate X %r" % ((offset.x(), offset.y()), rx))
+            if abs(rx) > TOL:
+                turned = True
+                check(on_multiple(rx, ROTATE_STEP), "Ctrl pressed after the last move snaps the commit to %g degree steps (%r)" % (ROTATE_STEP, rx))
+                break
+        check(turned, "a drag with Ctrl pressed after the last move turns the light")
 
         section("The snap hold key")
         translate_button.click()

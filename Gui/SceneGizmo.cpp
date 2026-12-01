@@ -791,10 +791,19 @@ computeDragChange(const View& view,
                   const GfVec2d& pixel,
                   double* change,
                   double* second,
-                  const SnapSettings& snap)
+                  const SnapSettings& snap,
+                  RotateTrack* track)
 {
     if (!computeRawDragChange(view, frame, handle, pressPixel, pixel, change, second)) {
         return false;
+    }
+    if (track && (getHandleKind(handle) == eHandleKindRotate)) {
+        if (track->valid) {
+            // The principal angle differs from the last turn by the nearest multiple of 360.
+            *change += 360. * std::round((track->degrees - *change) / 360.);
+        }
+        track->valid = true;
+        track->degrees = *change;
     }
     if (snap.mode == eSnapModeNone) {
         return true;
@@ -839,7 +848,7 @@ computeDragChange(const View& view,
     case eHandleKindScale:
     case eHandleKindUniformScale:
         if (increments && (snap.scaleStep > 0.)) {
-            *change = std::max(roundToStep(*change, snap.scaleStep), snap.scaleStep);
+            *change = std::max(roundToStep(*change, snap.scaleStep), std::max(snap.scaleStep, 0.001));
         }
         break;
     }

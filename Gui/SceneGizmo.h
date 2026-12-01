@@ -214,6 +214,15 @@ struct SnapSettings {
 };
 
 /**
+ * @brief The last turn a ring drag measured, which the next is unwrapped against: the angle
+ * between two pixels is only known modulo 360 degrees, and a drag may go round past half a turn.
+ **/
+struct RotateTrack {
+    bool valid = false;
+    double degrees = 0.;
+};
+
+/**
  * @brief The knob change dragging handle from pressPixel to pixel makes, for the frame the op had
  * at the press: for an arrow, the amount added to translate along its axis; for a ring, the
  * degrees added to its component of rotate, measured about the ring's axis; for a box, the factor scale along its axis is
@@ -225,7 +234,8 @@ struct SnapSettings {
  * snap rounds the change. Grid snapping moves the world point the origin is dragged to onto the
  * nearest grid point, then back onto the line or plane the handle moves in, so a tilted axis
  * stops where it passes closest to the grid. Increments round the change itself, a scale factor
- * to at least one step.
+ * to at least one step, or 0.001 if that is smaller. A ring's turn follows track, if given,
+ * across the successive calls of one drag, so that it continues past 180 degrees.
  **/
 bool computeDragChange(const View& view,
                        const Frame& frame,
@@ -234,7 +244,8 @@ bool computeDragChange(const View& view,
                        const PXR_NS::GfVec2d& pixel,
                        double* change,
                        double* second = nullptr,
-                       const SnapSettings& snap = SnapSettings());
+                       const SnapSettings& snap = SnapSettings(),
+                       RotateTrack* track = nullptr);
 
 // The axes the plane handle across axis moves along: the one after it, then the one after that.
 inline int

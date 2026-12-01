@@ -151,7 +151,7 @@ protected:
 
     NodePtr create(const char* pluginId)
     {
-        CreateNodeArgs args(QString::fromUtf8(pluginId), _app->getProject());
+        CreateNodeArgs args(std::string(pluginId), _app->getProject());
         NodePtr node = _app->createNode(args);
         EXPECT_TRUE(bool(node)) << "node creation failed for " << pluginId;
 

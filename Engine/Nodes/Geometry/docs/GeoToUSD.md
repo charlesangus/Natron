@@ -48,7 +48,8 @@ With Define, geometry read from USD whose prim is no longer in the Scene input (
 ## Layer
 
 - **Layer Style**: **Sublayer** (the default) adds the geometry to the scene as a layer of its own, which is converted once and shared. **Copy Into Node Layer** converts the geometry and copies it into the node's own layer, which a USD writer saves along with the rest of the node's opinions.
-- **Author Time Samples**: with Copy Into Node Layer, writes the geometry at every frame of the project range.
+- **Author Time Samples**: with Copy Into Node Layer, whether the geometry is written at every frame of the project range: If Time Dependent (when the geometry varies with time), If Not Specifically Excluded (always) or Never.
+- **Topology Attributes**: how the face and curve vertex counts and face vertex indices are written. Animated time samples them with the points, Static writes them once as defaults from the first frame, and None leaves them out so the prim keeps the Scene input's topology; the node warns where that topology differs from the geometry's.
 - **Default Point Width**: the width of points with no `pscale` attribute.
 
 ## Choosing what is converted

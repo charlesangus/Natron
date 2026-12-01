@@ -101,6 +101,16 @@ enum GeoUsdOtherPrimitivesEnum {
     eGeoUsdOtherOverlayTransforms,
 };
 
+/** @brief How the topology properties (face and curve vertex counts, face vertex indices) are authored. */
+enum GeoUsdTopologyEnum {
+    // Time sampled with the other values.
+    eGeoUsdTopologyAnimated = 0,
+    // Authored once, as a default, from the first time authored.
+    eGeoUsdTopologyStatic,
+    // Not authored: the prim keeps whatever topology the input composes.
+    eGeoUsdTopologyNone,
+};
+
 /** @brief What packed USD primitives become. */
 enum GeoUsdPackedUsdEnum {
     eGeoUsdPackedUsdIgnore = 0,
@@ -185,6 +195,7 @@ struct GeoUsdConvertOptions {
     bool adjustTransformsForInputHierarchy = true;
     // The width authored on UsdGeomPoints that carry no pscale; USD's own fallback is 1.0.
     double defaultPointWidth = 0.01;
+    GeoUsdTopologyEnum topology = eGeoUsdTopologyAnimated;
     // The stage the conversion is composed over, read for placement and transforms.
     GeoUsdInputSceneConstPtr inputScene;
 };
@@ -306,6 +317,15 @@ public:
         return _overlaysWithoutPrim;
     }
 
+    /**
+     * @brief The partitions on prims the input holds whose topology differs from the input's while
+     * the topology is not authored (eGeoUsdTopologyNone): their counts no longer match the points.
+     **/
+    const std::vector<PXR_NS::SdfPath>& droppedTopology() const
+    {
+        return _droppedTopology;
+    }
+
     /** @brief The prims holding packed geometry written as native instances for its shear. */
     const std::vector<PXR_NS::SdfPath>& shearedInstances() const
     {
@@ -416,6 +436,7 @@ private:
     std::vector<std::string> _warnings;
     std::vector<PXR_NS::SdfPath> _shearedInstances;
     std::vector<PXR_NS::SdfPath> _overlaysWithoutPrim;
+    std::vector<PXR_NS::SdfPath> _droppedTopology;
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;

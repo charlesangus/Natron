@@ -725,6 +725,12 @@ geoMatrixFromUsd(const GfMatrix4d& m)
     return out;
 }
 
+static bool
+isTopologyProperty(const TfToken& name)
+{
+    return name == UsdGeomTokens->faceVertexCounts || name == UsdGeomTokens->faceVertexIndices || name == UsdGeomTokens->curveVertexCounts;
+}
+
 enum GeoUsdPlanSourceEnum {
     eGeoUsdSourceBuiltin = 0,
     eGeoUsdSourceStatic,
@@ -1163,6 +1169,9 @@ GeoUsdConvert::build(bool nested)
         }
         planProperties(p);
         trimInputOverrides(p);
+        if (_options.topology == eGeoUsdTopologyNone) {
+            p.properties.erase(std::remove_if(p.properties.begin(), p.properties.end(), [](const PropertyPlan& plan) { return isTopologyProperty(plan.name); }), p.properties.end());
+        }
         addPartitionSpecs(i);
     }
     if (!nested) {
@@ -1597,6 +1606,10 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
         }
     }
 
+    if (!sameTopology && (_options.topology == eGeoUsdTopologyNone)) {
+        _droppedTopology.push_back(p.path);
+    }
+
     std::vector<PropertyPlan> kept;
     std::vector<PropertyPlan> blocks;
     for (PropertyPlan& plan : p.properties) {
@@ -2006,6 +2019,7 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     // The options that change what a partition writes without changing its path or data.
     h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3));
     h.append(U64(_options.packedUsdPrimitives));
+    h.append(U64(_options.topology));
     for (const std::string& name : _options.pathAttributes) {
         h.append(U64(std::hash<std::string>()(name)));
     }
@@ -2434,6 +2448,7 @@ GeoUsdConvert::authorSpec(const SdfLayerHandle& layer,
     if (type == SdfSpecTypePseudoRoot) {
         return true;
     }
+    const bool staticTopology = (_options.topology == eGeoUsdTopologyStatic) && (type == SdfSpecTypeAttribute) && isTopologyProperty(path.GetNameToken());
     SdfVariability variability = SdfVariabilityVarying;
     VtValue v;
     if (field(path, SdfFieldKeys->Variability, &v) && v.IsHolding<SdfVariability>()) {
@@ -2470,7 +2485,14 @@ GeoUsdConvert::authorSpec(const SdfLayerHandle& layer,
             continue;
         }
         if (name == SdfFieldKeys->Default && !time.IsDefault() && variability == SdfVariabilityVarying) {
-            layer->SetTimeSample(path, time.GetValue(), value);
+            if (staticTopology) {
+                // Every frame finds the first one's default there already.
+                if (!layer->HasField(path, SdfFieldKeys->Default)) {
+                    layer->SetField(path, name, value);
+                }
+            } else {
+                layer->SetTimeSample(path, time.GetValue(), value);
+            }
         } else {
             layer->SetField(path, name, value);
         }

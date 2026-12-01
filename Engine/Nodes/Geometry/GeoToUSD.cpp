@@ -168,6 +168,7 @@ struct NodeSettings {
     GeoUsdConvertOptions options;
     bool copy = false;
     bool timeSamples = false;
+    int authorTimeSamples = 0;
     bool reference = false;
     GeoToUSD::ReferenceTypeEnum referenceType = GeoToUSD::eReferenceTypeWeakerPayload;
     GeoToUSD::ReferencePrimitiveEnum referencePrimitive = GeoToUSD::eReferencePrimitiveAutomatic;
@@ -647,16 +648,46 @@ GeoToUSD::initializeKnobs()
     page->addKnob(pointWidth);
     _defaultPointWidth = pointWidth;
 
-    KnobBoolPtr samples = createKnob<KnobBool>(tr("Author Time Samples"));
+    KnobChoicePtr samples = createKnob<KnobChoice>(tr("Author Time Samples"));
     samples->setName(kGeoToUSDParamAuthorTimeSamples);
-    samples->setHintToolTip(tr("With Layer Style Copy Into Node Layer: evaluates the geometry at every frame of the "
-                               "project range and authors each value as a time sample. Off, the layer holds the "
-                               "current frame only.")
+    samples->setHintToolTip(tr("With Layer Style Copy Into Node Layer: whether the geometry is evaluated at every frame "
+                               "of the project range and each value authored as a time sample. Otherwise the layer "
+                               "holds the current frame only.")
                                 .toStdString());
-    samples->setDefaultValue(false);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("ifTimeDependent", tr("If Time Dependent").toStdString(),
+                                       tr("Time samples are authored when the geometry varies with time.").toStdString()));
+        options.push_back(ChoiceOption("ifNotExcluded", tr("If Not Specifically Excluded").toStdString(),
+                                       tr("Time samples are authored whether or not the geometry varies with time.").toStdString()));
+        options.push_back(ChoiceOption("never", tr("Never").toStdString(),
+                                       tr("The layer holds the current frame only.").toStdString()));
+        samples->populateChoices(options);
+    }
+    samples->setDefaultValue((int)eAuthorTimeSamplesIfTimeDependent);
     samples->setAnimationEnabled(false);
     page->addKnob(samples);
     _authorTimeSamples = samples;
+
+    KnobChoicePtr topology = createKnob<KnobChoice>(tr("Topology Attributes"));
+    topology->setName(kGeoToUSDParamTopologyAttributes);
+    topology->setHintToolTip(tr("How the face and curve vertex counts and the face vertex indices are authored.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("animated", tr("Animated").toStdString(),
+                                       tr("Authored with the other values, as time samples when Author Time Samples applies.").toStdString()));
+        options.push_back(ChoiceOption("static", tr("Static").toStdString(),
+                                       tr("Authored once, as a default, from the first frame, while the points are still time sampled.").toStdString()));
+        options.push_back(ChoiceOption("none", tr("None").toStdString(),
+                                       tr("Not authored: the prim keeps the topology the Scene input gives it. The node warns "
+                                          "where that topology differs from the geometry's.")
+                                           .toStdString()));
+        topology->populateChoices(options);
+    }
+    topology->setDefaultValue((int)eGeoUsdTopologyAnimated);
+    topology->setAnimationEnabled(false);
+    page->addKnob(topology);
+    _topologyAttributes = topology;
 
     updateKnobsEnabled();
 }
@@ -837,7 +868,19 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     // A referenced layer is converted on its own, so nothing above the prefix moves it.
     options.adjustTransformsForInputHierarchy = !settings->reference && boolValue(node->_adjustTransformsForInputHierarchy, true);
     settings->copy = !settings->reference && (choiceValue(node->_layerStyle, (int)eLayerStyleSublayer) == (int)eLayerStyleCopyIntoNodeLayer);
-    settings->timeSamples = settings->copy && boolValue(node->_authorTimeSamples, false);
+    settings->authorTimeSamples = choiceValue(node->_authorTimeSamples, (int)eAuthorTimeSamplesIfTimeDependent);
+    settings->timeSamples = settings->copy && (settings->authorTimeSamples == (int)eAuthorTimeSamplesIfNotExcluded);
+    switch (choiceValue(node->_topologyAttributes, (int)eGeoUsdTopologyAnimated)) {
+    case (int)eGeoUsdTopologyStatic:
+        options.topology = eGeoUsdTopologyStatic;
+        break;
+    case (int)eGeoUsdTopologyNone:
+        options.topology = eGeoUsdTopologyNone;
+        break;
+    default:
+        options.topology = eGeoUsdTopologyAnimated;
+        break;
+    }
     if (settings->reference) {
         const int type = choiceValue(node->_referenceType, (int)eReferenceTypeWeakerPayload);
         settings->referenceType = ((type >= 0) && (type <= (int)eReferenceTypeStrongerReference)) ? (ReferenceTypeEnum)type : eReferenceTypeWeakerPayload;
@@ -977,6 +1020,7 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendI64((std::int64_t)options.kindAuthoring);
     h.appendBool(options.adjustTransformsForInputHierarchy);
     h.appendDouble(options.defaultPointWidth);
+    h.appendI64((std::int64_t)options.topology);
     h.appendBool(settings.reference);
     std::string key = instanceKey + "-" + hexKey(h.finalize());
     if (timeKeyed) {
@@ -1225,8 +1269,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     }
     const ScenePayload upstream = args.getInputScene(kGeoToUSDInputScene);
 
-    std::vector<double> frames;
-    if (settings.timeSamples) {
+    const auto sampleFrames = [&]() {
         const AppInstancePtr app = getApp();
         double first = args.time;
         double last = args.time;
@@ -1236,35 +1279,43 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         SceneLayerEdit range;
         range.firstFrame = first;
         range.lastFrame = last;
-        frames = SceneNodeAuthoring::getSampleFrames(range);
+
+        return SceneNodeAuthoring::getSampleFrames(range);
+    };
+    std::vector<double> frames;
+    if (settings.timeSamples) {
+        frames = sampleFrames();
     } else {
         frames.push_back(args.time);
     }
 
-    std::vector<Gathered> gathered(frames.size());
-    std::vector<RenderRoIRetCode> codes(frames.size(), eRenderRoIRetCodeOk);
-    std::vector<std::string> errors(frames.size());
+    std::vector<Gathered> gathered;
+    std::vector<RenderRoIRetCode> codes;
+    std::vector<std::string> errors;
     RenderCancellation cancel(this);
-    std::atomic<bool> failed(false);
     // This render's evaluation holds a ReadScope that the helpers read under.
     const bool reading = SceneWriteBarrier::isReadingOnThisThread();
     const std::function<void(double)> hook = frameGatheredHook();
     const SceneEvaluationContext& inputContext = args.getInputContext(kGeoToUSDInputScene);
-    const auto gatherFrame = [&](int i) {
-        if (failed.load(std::memory_order_relaxed)) {
-            return;
-        }
-        SceneWriteBarrier::SharedReadScope shared(reading);
-        // The Scene input's payload is evaluated at args.time; other frames evaluate their own.
-        const ScenePayload* given = (frames[i] == args.time) ? &upstream : nullptr;
-        codes[i] = _imp->gather(this, frames[i], args.view, given, inputContext, settings, cancel, &gathered[i], &errors[i]);
-        if (codes[i] != eRenderRoIRetCodeOk) {
-            failed = true;
-        } else if (hook) {
-            hook(frames[i]);
-        }
-    };
-    {
+    const auto gatherFrames = [&]() {
+        gathered.assign(frames.size(), Gathered());
+        codes.assign(frames.size(), eRenderRoIRetCodeOk);
+        errors.assign(frames.size(), std::string());
+        std::atomic<bool> failed(false);
+        const auto gatherFrame = [&](int i) {
+            if (failed.load(std::memory_order_relaxed)) {
+                return;
+            }
+            SceneWriteBarrier::SharedReadScope shared(reading);
+            // The Scene input's payload is evaluated at args.time; other frames evaluate their own.
+            const ScenePayload* given = (frames[i] == args.time) ? &upstream : nullptr;
+            codes[i] = _imp->gather(this, frames[i], args.view, given, inputContext, settings, cancel, &gathered[i], &errors[i]);
+            if (codes[i] != eRenderRoIRetCodeOk) {
+                failed = true;
+            } else if (hook) {
+                hook(frames[i]);
+            }
+        };
         // An upstream expression a helper evaluates needs the GIL, which a script evaluating this
         // node may hold while it waits for the helpers.
         std::optional<PythonUnlockedWhileWaiting> unlocked;
@@ -1272,6 +1323,13 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
             unlocked.emplace();
         }
         parallelForCancellable((int)frames.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, gatherFrame);
+    };
+    gatherFrames();
+    // Whether the geometry varies with time is only known once its nodes have rendered.
+    if (!cancel.check() && settings.copy && (settings.authorTimeSamples == (int)eAuthorTimeSamplesIfTimeDependent) && !settings.timeSamples && (codes.front() == eRenderRoIRetCodeOk) && isFrameVaryingOrAnimated_Recursive()) {
+        settings.timeSamples = true;
+        frames = sampleFrames();
+        gatherFrames();
     }
     if (cancel.check()) {
         return eStatusFailed;
@@ -1375,6 +1433,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
     ContentHasher facts;
     facts.appendBool(copy);
+    facts.appendI64((std::int64_t)settings.options.topology);
     facts.appendString(identifier);
     facts.appendBool(settings.reference);
     if (settings.reference) {
@@ -1525,7 +1584,8 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
     const std::vector<PXR_NS::SdfPath> noPaths;
     const std::vector<PXR_NS::SdfPath>& overlaysWithoutPrim = reported ? reported->overlaysWithoutPrim() : noPaths;
-    const bool warn = !missing.empty() || !sheared.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty();
+    const std::vector<PXR_NS::SdfPath>& droppedTopology = reported ? reported->droppedTopology() : noPaths;
+    const bool warn = !missing.empty() || !sheared.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty();
     QString message;
     const auto section = [&](const QString& heading) {
         if (!message.isEmpty()) {
@@ -1548,6 +1608,13 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     if (!overlaysWithoutPrim.empty()) {
         section(tr("Overlaid, but not in the Scene input, so not drawn:"));
         for (const PXR_NS::SdfPath& path : overlaysWithoutPrim) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
+        }
+    }
+    if (!droppedTopology.empty()) {
+        section(tr("Topology Attributes is None, but the topology differs from the Scene input's, so its counts no "
+                   "longer match these points:"));
+        for (const PXR_NS::SdfPath& path : droppedTopology) {
             message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
         }
     }

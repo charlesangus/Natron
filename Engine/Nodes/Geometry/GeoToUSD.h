@@ -61,6 +61,7 @@
 #define kGeoToUSDParamParentPrimitiveKind "parentPrimitiveKind"
 #define kGeoToUSDParamLayerStyle "layerStyle"
 #define kGeoToUSDParamAuthorTimeSamples "authorTimeSamples"
+#define kGeoToUSDParamTopologyAttributes "topologyAttributes"
 #define kGeoToUSDParamDefaultPointWidth "defaultPointWidth"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
@@ -94,6 +95,12 @@ public:
     enum LayerStyleEnum {
         eLayerStyleSublayer = 0,
         eLayerStyleCopyIntoNodeLayer
+    };
+
+    enum AuthorTimeSamplesEnum {
+        eAuthorTimeSamplesIfTimeDependent = 0,
+        eAuthorTimeSamplesIfNotExcluded,
+        eAuthorTimeSamplesNever
     };
 
     enum ReferenceTypeEnum {
@@ -206,7 +213,8 @@ private:
     KnobBoolWPtr _makeInstanceable;
     KnobChoiceWPtr _parentPrimitiveKind;
     KnobChoiceWPtr _layerStyle;
-    KnobBoolWPtr _authorTimeSamples;
+    KnobChoiceWPtr _authorTimeSamples;
+    KnobChoiceWPtr _topologyAttributes;
     KnobDoubleWPtr _defaultPointWidth;
 
     struct Implementation;

@@ -594,6 +594,7 @@ TEST_F(DeepChannelMergeTest, KeyMixScalesByMix)
     DeepImagePtr a;
     NodePtr keyMix = createKeyMix(&b, &a);
     ASSERT_TRUE(bool(keyMix));
+    connectMask(keyMix);
     setDouble(keyMix, kDeepKeyMixParamMix, 0.25);
 
     DeepImagePtr output;
@@ -601,7 +602,7 @@ TEST_F(DeepChannelMergeTest, KeyMixScalesByMix)
     ASSERT_TRUE(output != NULL);
     for (int y = 0; y < kHeight; ++y) {
         for (int x = 0; x < kWidth; ++x) {
-            expectMixedPixel(*b, *a, *output, x, y, 0.25f);
+            expectMixedPixel(*b, *a, *output, x, y, maskAt(x, y) * 0.25f);
         }
     }
 

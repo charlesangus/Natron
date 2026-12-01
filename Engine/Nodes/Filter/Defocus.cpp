@@ -738,6 +738,7 @@ Defocus::initializeKnobs()
     _apertureKnobs = Optics::ApertureKnobs::create(this, page, "aperture", "Aperture", apertureOptions);
 
     _tracedLensKnobs.create(this, page, _apertureKnobs);
+    _tracedLensKnobs.setPreviewSettings([this](const KnobReader& reader) { return lensPreview(reader); });
 
     KnobChoicePtr sideKnob = AppManager::createKnob<KnobChoice>(this, tr("Focus Side"));
     sideKnob->setName(kDefocusParamFocusSide);
@@ -916,12 +917,8 @@ Defocus::getParams(double time,
         params.cocAtInfinity = dof.uncappedCoc(0.);
     }
     if (traced) {
-        _tracedLensKnobs.read(reader, &params.traced);
-        LensTrace::LensTableParams& table = params.traced.table;
-        table.focalLengthMm = focalLength;
-        table.fNumber = fStop;
-        table.focusDistanceMm = tracedFocusDistanceMm(focusDistance * 1000.);
-        table.fieldRadiusMm = tracedFieldRadiusMm(filmBack, imageWidth, imageHeight);
+        readTracedLens(reader, imageWidth, imageHeight, &params.traced);
+        const LensTrace::LensTableParams& table = params.traced.table;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         params.lens = LensAberrationParams();
         params.lens.perCell = true;
@@ -930,6 +927,47 @@ Defocus::getParams(double time,
     }
 
     return params;
+}
+
+void
+Defocus::readTracedLens(const KnobReader& reader,
+                        double imageWidth,
+                        double imageHeight,
+                        TracedLensSettings* settings) const
+{
+    _tracedLensKnobs.read(reader, settings);
+    LensTrace::LensTableParams& table = settings->table;
+    table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
+    table.focusDistanceMm = tracedFocusDistanceMm(reader.value(_focusDistance) * 1000.);
+    table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);
+}
+
+std::shared_ptr<const Optics::LensPreviewSettings>
+Defocus::lensPreview(const KnobReader& reader) const
+{
+    const DefocusParams params = getParams(reader.time(), reader.view());
+    std::shared_ptr<TracedLensPreview> preview = std::make_shared<TracedLensPreview>();
+    preview->iris = params.shape;
+    preview->aspectRatio = params.aspectRatio;
+    double imageWidth = 0.;
+    double imageHeight = 0.;
+    NodeMetadataConstPtr metadata = getRenderMetadata(reader.time(), reader.view());
+    if (metadata) {
+        const double par = metadata->getPixelAspectRatio(-1);
+        const RectI format = metadata->getOutputFormat();
+        imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
+        imageHeight = (double)format.height();
+        if ((imageWidth > 0.) && (imageHeight > 0.)) {
+            const double diagonal = std::hypot(imageWidth, imageHeight);
+            preview->cornerX = imageWidth / diagonal;
+            preview->cornerY = imageHeight / diagonal;
+        }
+    }
+    // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
+    readTracedLens(reader, imageWidth, imageHeight, &preview->settings);
+
+    return preview;
 }
 
 double

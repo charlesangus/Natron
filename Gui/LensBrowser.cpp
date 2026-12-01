@@ -25,6 +25,7 @@
 #include "LensBrowser.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -33,6 +34,7 @@
 CLANG_DIAG_OFF(uninitialized)
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -60,6 +62,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
@@ -622,6 +625,14 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
         tab.label = new QLabel(_imp->tabs);
         tab.label->setAlignment(Qt::AlignCenter);
         tab.label->setMinimumSize(480, 260);
+        QString objectName = QString::fromUtf8("lensPreview");
+        for (const QChar c : p.name) {
+            if (c.isLetterOrNumber()) {
+                objectName += c;
+            }
+        }
+        tab.label->setObjectName(objectName);
+        tab.label->setProperty("previewState", QString::fromUtf8("empty"));
         tab.watcher = new QFutureWatcher<QImage>(this);
         QObject::connect(tab.watcher, SIGNAL(finished()), this, SLOT(onPreviewReady()));
         _imp->tabs->addTab(tab.label, p.name);
@@ -754,6 +765,9 @@ LensBrowser::onSelectionChanged()
         }
         tab.lensId = id;
         tab.label->clear();
+        tab.label->setProperty("lensId", id);
+        tab.label->setProperty("previewError", QString());
+        tab.label->setProperty("previewState", QString::fromUtf8(loaded ? "rendering" : "empty"));
         if (!loaded) {
             continue;
         }
@@ -821,6 +835,9 @@ LensBrowser::onPreviewReady()
         }
         const QImage image = watcher->result();
         tab.label->setPixmap(image.isNull() ? QPixmap() : QPixmap::fromImage(image));
+        tab.label->setProperty("previewError", image.text(QString::fromUtf8("error")));
+        tab.label->setProperty("previewState", QString::fromUtf8("ready"));
+        Q_EMIT previewFinished(tab.name, tab.lensId);
     }
 }
 
@@ -864,6 +881,130 @@ LensBrowser::closeEvent(QCloseEvent* e)
     }
     QDialog::closeEvent(e);
 }
+
+namespace {
+
+const QColor kBokehBackground(16, 16, 16);
+
+QImage
+bokehErrorImage(const QSize& size,
+                const QString& message)
+{
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(kBokehBackground);
+    QPainter painter(&image);
+    painter.setPen(QColor(230, 130, 120));
+    painter.drawText(image.rect().adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap, message);
+    painter.end();
+    image.setText(QString::fromUtf8("error"), message);
+
+    return image;
+}
+
+int
+displayLevel(float v)
+{
+    return (int)std::lround(255. * std::pow(std::clamp((double)v, 0., 1.), 1. / 2.2));
+}
+
+} // namespace
+
+QImage
+lensBokehPreview(const Prescription& lens,
+                 const Optics::LensPreviewContext& context,
+                 const QSize& size,
+                 const std::atomic<bool>& cancelled)
+{
+    TracedLensPreview preview;
+    if (const TracedLensPreview* node = dynamic_cast<const TracedLensPreview*>(context.settings.get())) {
+        preview = *node;
+    } else {
+        preview.settings.table.glassVendor = context.glassVendor;
+        preview.settings.table.abbeOffset = context.abbeOffset;
+        preview.settings.table.useAspheric = context.useAspheric;
+        if (context.aperture) {
+            preview.iris.aperture = *context.aperture;
+        }
+    }
+
+    const QStringList captions = QStringList() << QCoreApplication::translate("LensBrowser", "Centre")
+                                               << QCoreApplication::translate("LensBrowser", "Corner");
+    const std::vector<double> rhos = { 0., 0.8 };
+    const int captionHeight = 22;
+    const int cell = std::max(32, std::min(size.width() / (int)rhos.size(), size.height() - 2 * captionHeight));
+    const int half = cell / 2 - 2;
+    const double aspect = (std::isfinite(preview.aspectRatio) && (preview.aspectRatio > 0.)) ? preview.aspectRatio : 1.;
+    // Room for kernels that reach past the thin-lens radius, as rim cuts and coma move them.
+    const double radius = 0.3 * cell / std::max(1., aspect);
+
+    std::vector<std::array<BokehKernel, 3>> kernels;
+    std::string error;
+    if (!tracedPreviewKernels(lens, preview, rhos, radius, half, [&cancelled]() { return cancelled.load(); }, &kernels, &error)) {
+        return cancelled ? QImage() : bokehErrorImage(size, QString::fromStdString(error));
+    }
+
+    // A caustic's few hot pixels would leave the rest of a kernel black at its peak.
+    std::vector<float> weights;
+    for (const std::array<BokehKernel, 3>& rgb : kernels) {
+        for (const BokehKernel& kernel : rgb) {
+            for (float w : kernel.weights()) {
+                if (w > 0.f) {
+                    weights.push_back(w);
+                }
+            }
+        }
+    }
+    if (weights.empty()) {
+        return bokehErrorImage(size, QCoreApplication::translate("LensBrowser", "No light passes this lens at the node's settings."));
+    }
+    const std::size_t white = std::min(weights.size() - 1, (std::size_t)(weights.size() * 0.995));
+    std::nth_element(weights.begin(), weights.begin() + white, weights.end());
+    const float scale = 1.f / weights[white];
+
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(kBokehBackground);
+    const int left = (size.width() - (int)rhos.size() * cell) / 2;
+    for (std::size_t n = 0; n < kernels.size(); ++n) {
+        if (cancelled) {
+            return QImage();
+        }
+        const int cx = left + (int)n * cell + cell / 2;
+        const int cy = captionHeight + cell / 2;
+        for (int dy = -half; dy <= half; ++dy) {
+            // Kernel offsets have y up.
+            const int py = cy - dy;
+            if ((py < 0) || (py >= size.height())) {
+                continue;
+            }
+            QRgb* row = reinterpret_cast<QRgb*>(image.scanLine(py));
+            for (int dx = -half; dx <= half; ++dx) {
+                const int px = cx + dx;
+                if ((px < 0) || (px >= size.width())) {
+                    continue;
+                }
+                const float r = kernels[n][0].at(dx, dy);
+                const float g = kernels[n][1].at(dx, dy);
+                const float b = kernels[n][2].at(dx, dy);
+                if ((r > 0.f) || (g > 0.f) || (b > 0.f)) {
+                    row[px] = qRgb(displayLevel(r * scale), displayLevel(g * scale), displayLevel(b * scale));
+                }
+            }
+        }
+    }
+
+    QPainter painter(&image);
+    painter.setPen(QColor(200, 200, 200));
+    for (int n = 0; n < (int)rhos.size(); ++n) {
+        painter.drawText(QRect(left + n * cell, 0, cell, captionHeight), Qt::AlignCenter, captions[n]);
+    }
+    const LensTrace::LensTableParams& table = preview.settings.table;
+    const QString footer = QCoreApplication::translate("LensBrowser", "%1 mm, f/%2, a highlight at infinity")
+                               .arg(QString::number(table.focalLengthMm, 'g', 4), QString::number(table.fNumber, 'g', 3));
+    painter.drawText(QRect(0, size.height() - captionHeight, size.width(), captionHeight), Qt::AlignCenter, footer);
+    painter.end();
+
+    return image;
+} // lensBokehPreview
 
 NATRON_NAMESPACE_EXIT
 

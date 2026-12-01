@@ -122,6 +122,9 @@ public:
 
     DefocusParams getParams(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    /// The settings the lens browser's bokeh preview renders with: a TracedLensPreview.
+    std::shared_ptr<const Optics::LensPreviewSettings> lensPreview(const KnobReader& reader) const WARN_UNUSED_RETURN;
+
     /**
      * @brief The kernel's radii in pixels at context's scale: size and its aspect ratio halved,
      * horizontally divided by the pixel aspect ratio.
@@ -233,6 +236,12 @@ protected:
                                     std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
 private:
+    /// Reads the traced lens knobs into settings, with the table's geometry for an image of imageWidth x imageHeight.
+    void readTracedLens(const KnobReader& reader,
+                        double imageWidth,
+                        double imageHeight,
+                        TracedLensSettings* settings) const;
+
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;

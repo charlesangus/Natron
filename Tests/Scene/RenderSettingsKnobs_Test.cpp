@@ -849,6 +849,33 @@ TEST_F(RenderSettingsKnobsTest, GeneratedSettingsAreGrouped)
     }
 }
 
+// Storm declares its volume settings with a name only: each gets a knob in the Volumes group, a
+// tooltip that says what it does, and the declared default, so USD's memory limit is kept.
+TEST_F(RenderSettingsKnobsTest, StormVolumeSettingsGetKnobsInVolumesWithTooltips)
+{
+    const std::string prefix = "natronTestSettingsRenderer";
+    RenderSettingsKnobs::DescriptorList list;
+    list.push_back(descriptor("volumeRaymarchingStepSize", VtValue(1.f)));
+    list.push_back(descriptor("volumeRaymarchingStepSizeLighting", VtValue(10.f)));
+    list.push_back(descriptor("volumeMaxTextureMemoryPerField", VtValue(128.f)));
+    RenderSettingsKnobs::setDescriptorsForTests(kRenderer, list);
+    NodePtr node = createSettings();
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = settingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    for (const char* key : { "volumeRaymarchingStepSize", "volumeRaymarchingStepSizeLighting", "volumeMaxTextureMemoryPerField" }) {
+        KnobIPtr k = settings->knob(kRenderer, key);
+        ASSERT_TRUE(bool(k)) << key;
+        EXPECT_EQ(prefix + "Volumes", k->getParentKnob()->getName()) << key;
+        EXPECT_EQ(std::string::npos, k->getHintToolTip().find(std::string("The ") + key + " setting")) << key;
+    }
+    KnobDouble* memory = dynamic_cast<KnobDouble*>(settings->knob(kRenderer, "volumeMaxTextureMemoryPerField").get());
+    ASSERT_TRUE(memory != nullptr);
+    EXPECT_EQ(128., memory->getDefaultValue(0));
+    EXPECT_NE(std::string::npos, settings->knob(kRenderer, "volumeMaxTextureMemoryPerField")->getHintToolTip().find("megabytes"));
+    getApp()->getProject()->reset(false, true);
+}
+
 // Prints every installed delegate's declared settings: the list the curated groups are built from.
 TEST_F(RenderSettingsKnobsTest, DumpEveryDelegatesDescriptors)
 {

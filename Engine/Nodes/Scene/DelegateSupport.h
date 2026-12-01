@@ -120,6 +120,19 @@ std::string volumeWarningText(const PXR_NS::UsdStageRefPtr& stage,
                               const std::string& rendererName,
                               const std::atomic<bool>* cancel = nullptr) WARN_UNUSED_RETURN;
 
+/**
+ * @brief The line telling the artist which of volumes' fields a delegate that downsamples its
+ * field textures shows at a lower resolution: those whose dense size, estimated from their grids'
+ * metadata, is over limitMegabytes or the field prim's own textureMemory. Empty when none is.
+ * Partial once cancel is set, for the caller to drop.
+ **/
+std::string downsampleText(const PXR_NS::UsdStageRefPtr& stage,
+                           const std::vector<PXR_NS::SdfPath>& volumes,
+                           PXR_NS::UsdTimeCode time,
+                           double limitMegabytes,
+                           const std::string& rendererName,
+                           const std::atomic<bool>* cancel = nullptr) WARN_UNUSED_RETURN;
+
 // Whether line is one volumeWarningText() writes, of any renderer.
 bool isVolumeWarningLine(const std::string& line) WARN_UNUSED_RETURN;
 } // namespace DelegateSupport

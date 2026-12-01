@@ -502,6 +502,29 @@ TEST(DelegateSupportWarnings, AValidVolumeRaisesNoWarning)
     EXPECT_EQ(std::string(), volumeWarning(body, DelegateSupport::VolumeLimits::moonRay()));
 }
 
+std::string
+downsampleWarning(const std::string& body,
+                  double limitMegabytes)
+{
+    const PXR_NS::UsdStageRefPtr stage = stageOf(body);
+    if (!stage) {
+        return "no stage";
+    }
+
+    return DelegateSupport::downsampleText(stage, DelegateSupport::volumePrims(stage), PXR_NS::UsdTimeCode(1.), limitMegabytes, "Storm");
+}
+
+// The message names the prim, its field and the setting; raising the limit clears it.
+TEST(DelegateSupportWarnings, StormSaysWhenAFieldIsOverItsTextureMemory)
+{
+    const std::string body = volumeScene({ { "density", kFrame1Vdb, "density" } });
+    const std::string warning = downsampleWarning(body, 0.0001);
+    EXPECT_TRUE(has(warning, "Storm shows these volume fields at a lower resolution")) << warning;
+    EXPECT_TRUE(has(warning, "Volume Max Texture Memory Per Field")) << warning;
+    EXPECT_TRUE(has(warning, "/Vol (density)")) << warning;
+    EXPECT_EQ(std::string(), downsampleWarning(body, 1000000.));
+}
+
 TEST(DelegateSupportWarnings, AMissingFileIsNamedByVolumeAndField)
 {
     const std::string warning = volumeWarning(volumeScene({ { "density", NATRON_TESTS_FIXTURES_DIR "/no-such-volume.vdb", "density" } }), DelegateSupport::VolumeLimits());

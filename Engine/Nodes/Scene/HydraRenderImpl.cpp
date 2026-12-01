@@ -912,6 +912,30 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
     return engine;
 }
 
+// Storm's texture memory limit per volume field, in MB: the setting when the render sets it, else
+// the default Storm declares, else the 128 MB of HdStVolume::defaultMaxTextureMemoryPerField.
+double
+stormFieldMemoryLimit(const std::map<std::string, VtValue>& settings,
+                      const std::string& renderer)
+{
+    const char* const key = "volumeMaxTextureMemoryPerField";
+    VtValue value;
+    const std::map<std::string, VtValue>::const_iterator set = settings.find(key);
+    if (set != settings.end()) {
+        value = set->second;
+    } else {
+        for (const RenderSettingsKnobs::Descriptor& d : RenderSettingsKnobs::descriptors(renderer)) {
+            if (d.key == key) {
+                value = d.defaultValue;
+                break;
+            }
+        }
+    }
+    const VtValue number = VtValue::Cast<double>(value);
+
+    return number.IsEmpty() ? 128. : number.UncheckedGet<double>();
+}
+
 struct EngineEntry {
     // The render delegate the engine was made with, and the name its errors give it.
     std::string renderer;
@@ -951,6 +975,8 @@ struct EngineEntry {
     std::string volumeWarning;
     UsdTimeCode volumeTime = UsdTimeCode::Default();
     U64 volumeWrites = 0;
+    // Storm's texture memory limit per field, in MB, volumeWarning was worked out under.
+    double volumeLimit = 0.;
     bool volumeChecked = false;
     bool volumesFound = false;
     // Whether the stage authors values that change in time, found at the stage edit and write
@@ -2296,13 +2322,25 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     // delegate has read them: one that does not initialise the library itself then fails its own
     // first read instead of passing on Natron's. False when cancelled.
     const auto checkVolumes = [&]() {
-        if (!entry.volumeChecked || (entry.volumeWrites != writeCount) || ((entry.volumeTime != request.time) && !entry.volumes.empty() && timeVarying())) {
+        const bool storm = RenderDelegates::isStorm(renderer);
+        const double limit = storm ? stormFieldMemoryLimit(entry.settings, renderer) : 0.;
+        if (!entry.volumeChecked || (entry.volumeLimit != limit) || (entry.volumeWrites != writeCount) || ((entry.volumeTime != request.time) && !entry.volumes.empty() && timeVarying())) {
             const DelegateSupport::VolumeLimits limits = MoonRayAovs::isMoonRay(renderer) ? DelegateSupport::VolumeLimits::moonRay() : DelegateSupport::VolumeLimits();
             std::string warning = DelegateSupport::volumeWarningText(stage, entry.volumes, request.time, limits, entry.rendererName, cancel ? cancel->requestedFlag() : nullptr);
             if (cancel && cancel->requested()) {
                 return false;
             }
+            if (storm) {
+                const std::string downsampled = DelegateSupport::downsampleText(stage, entry.volumes, request.time, limit, entry.rendererName, cancel ? cancel->requestedFlag() : nullptr);
+                if (cancel && cancel->requested()) {
+                    return false;
+                }
+                if (!downsampled.empty()) {
+                    warning += (warning.empty() ? "" : "\n") + downsampled;
+                }
+            }
             entry.volumeWarning.swap(warning);
+            entry.volumeLimit = limit;
             entry.volumeTime = request.time;
             entry.volumeWrites = writeCount;
             entry.volumeChecked = true;

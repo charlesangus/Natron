@@ -83,6 +83,7 @@ set(Tests_SOURCES
     GeoDetailCache_Test.cpp
     GeoDict_Test.cpp
     GeoDictOps_Test.cpp
+    GeoDeformCapture_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
     GeoFileFormat_Test.cpp

@@ -1,0 +1,438 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Geo/GeoCaptureCache.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoLattice.h"
+#include "Engine/Nodes/Geometry/GeoPointDeform.h"
+
+NATRON_NAMESPACE_USING
+
+static_assert(GeoLattice::kNodeSpec.outputKind == eDataKindGeometry, "GeoLattice produces geometry");
+static_assert(GeoPointDeform::kNodeSpec.outputKind == eDataKindGeometry, "GeoPointDeform produces geometry");
+
+namespace {
+constexpr double kPi = 3.14159265358979323846;
+// P is stored as float32.
+constexpr double kTolerance = 1e-5;
+
+typedef std::array<double, 3> V3;
+
+GeoDetail
+pointsDetail(const std::vector<V3>& points,
+             const std::vector<V3>* normals = nullptr)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints((GeoIndex)points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        b.setPointPosition(first + (GeoOffset)i, points[i][0], points[i][1], points[i][2]);
+    }
+    if (normals) {
+        GeoAttribute& n = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "N", eGeoStorageFloat32, 3, eGeoTypeInfoNormal, false });
+        for (std::size_t i = 0; i < normals->size(); ++i) {
+            for (int c = 0; c < 3; ++c) {
+                n.set<float>((std::size_t)(first + (GeoOffset)i), (float)(*normals)[i][(std::size_t)c], c);
+            }
+        }
+    }
+
+    return b.finish();
+}
+
+std::vector<V3>
+positionsOf(const GeoDetail& detail)
+{
+    std::vector<V3> out;
+    detail.pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        out.push_back(detail.pointPosition(p));
+    });
+
+    return out;
+}
+
+std::vector<V3>
+normalsOf(const GeoDetail& detail)
+{
+    std::vector<V3> out;
+    const GeoAttribute* n = detail.findAttribute(eGeoAttribClassPoint, "N");
+    if (!n) {
+        return out;
+    }
+    detail.pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        out.push_back({ (double)n->get<float>((std::size_t)p, 0), (double)n->get<float>((std::size_t)p, 1), (double)n->get<float>((std::size_t)p, 2) });
+    });
+
+    return out;
+}
+
+// Points spread unevenly through [-0.8, 0.8]^3.
+std::vector<V3>
+interiorPoints()
+{
+    std::vector<V3> out;
+    for (int k = 0; k < 4; ++k) {
+        for (int j = 0; j < 4; ++j) {
+            for (int i = 0; i < 4; ++i) {
+                out.push_back({ -0.8 + 0.5 * i + 0.013 * j, -0.75 + 0.48 * j + 0.021 * k, -0.7 + 0.45 * k + 0.017 * i });
+            }
+        }
+    }
+
+    return out;
+}
+
+// The grid points of [-1, 1]^3 cut into divisions cells, x fastest; without the interior ones when shellOnly.
+std::vector<V3>
+latticePoints(int divisions,
+              bool shellOnly = false)
+{
+    std::vector<V3> out;
+    for (int k = 0; k <= divisions; ++k) {
+        for (int j = 0; j <= divisions; ++j) {
+            for (int i = 0; i <= divisions; ++i) {
+                const bool surface = i == 0 || j == 0 || k == 0 || i == divisions || j == divisions || k == divisions;
+                if (shellOnly && !surface) {
+                    continue;
+                }
+                out.push_back({ -1. + 2. * i / divisions, -1. + 2. * j / divisions, -1. + 2. * k / divisions });
+            }
+        }
+    }
+
+    return out;
+}
+
+std::vector<V3>
+translated(std::vector<V3> points,
+           const V3& by)
+{
+    for (V3& p : points) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            p[c] += by[c];
+        }
+    }
+
+    return points;
+}
+
+// Rotation by angle (radians) about a unit axis.
+std::array<double, 9>
+rotation(const V3& axis,
+         double angle)
+{
+    const double c = std::cos(angle);
+    const double s = std::sin(angle);
+    const double t = 1. - c;
+    const double x = axis[0], y = axis[1], z = axis[2];
+
+    return { t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+             t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+             t * x * z - s * y, t * y * z + s * x, t * z * z + c };
+}
+
+V3
+rotate(const std::array<double, 9>& m,
+       const V3& v)
+{
+    return { m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2] };
+}
+
+std::vector<V3>
+rotated(std::vector<V3> points,
+        const std::array<double, 9>& m)
+{
+    for (V3& p : points) {
+        p = rotate(m, p);
+    }
+
+    return points;
+}
+
+GeoDetail
+latticed(const GeoDetail& source,
+         const GeoDetail& rest,
+         const GeoDetail& deformed,
+         const GeoLatticeParams& params,
+         GeoCaptureCache* cache = nullptr,
+         bool* ok = nullptr,
+         std::string* error = nullptr)
+{
+    GeoDetailBuilder b(source);
+    const bool result = geoLattice(b, rest, deformed, params, cache, error);
+    if (ok) {
+        *ok = result;
+    }
+
+    return b.finish();
+}
+
+GeoDetail
+pointDeformed(const GeoDetail& source,
+              const GeoDetail& rest,
+              const GeoDetail& deformed,
+              const GeoPointDeformParams& params,
+              GeoCaptureCache* cache = nullptr,
+              bool* ok = nullptr,
+              std::string* error = nullptr)
+{
+    GeoDetailBuilder b(source);
+    const bool result = geoPointDeform(b, rest, deformed, params, cache, error);
+    if (ok) {
+        *ok = result;
+    }
+
+    return b.finish();
+}
+
+void
+expectNear(const std::vector<V3>& actual,
+           const std::vector<V3>& expected)
+{
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            EXPECT_NEAR(actual[i][c], expected[i][c], kTolerance) << "point " << i << " component " << c;
+        }
+    }
+}
+
+GeoLatticeParams
+latticeParams(GeoLatticeInterpolationEnum interpolation)
+{
+    GeoLatticeParams p;
+    p.divisions = { 2, 2, 2 };
+    p.interpolation = interpolation;
+    p.order = { 3, 3, 3 };
+
+    return p;
+}
+
+const GeoLatticeInterpolationEnum kInterpolations[] = {
+    eGeoLatticeInterpolationLinear,
+    eGeoLatticeInterpolationBezier,
+    eGeoLatticeInterpolationNurbs,
+};
+
+GeoPointDeformParams
+pointDeformParams()
+{
+    GeoPointDeformParams p;
+    p.radius = 10.;
+    p.minPoints = 1;
+    p.maxPoints = 16;
+
+    return p;
+}
+
+// The corners and centre of [-1, 1]^3, plus two points that break its symmetry.
+std::vector<V3>
+cloudPoints()
+{
+    std::vector<V3> out = latticePoints(1);
+    out.push_back({ 0., 0., 0. });
+    out.push_back({ 0.3, -0.2, 0.5 });
+    out.push_back({ -0.4, 0.6, -0.1 });
+
+    return out;
+}
+} // anonymous namespace
+
+TEST(GeoDeformCaptureTest, LatticeIdenticalInputsLeaveGeometryUnchanged)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail cage = pointsDetail(latticePoints(2));
+    for (GeoLatticeInterpolationEnum interpolation : kInterpolations) {
+        SCOPED_TRACE((int)interpolation);
+        bool ok = false;
+        std::string error;
+        const GeoDetail out = latticed(source, cage, cage, latticeParams(interpolation), nullptr, &ok, &error);
+        ASSERT_TRUE(ok) << error;
+        expectNear(positionsOf(out), positionsOf(source));
+    }
+}
+
+TEST(GeoDeformCaptureTest, LatticeTranslationTranslatesGeometry)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const V3 offset = { 0.5, -0.25, 1.25 };
+    const GeoDetail rest = pointsDetail(latticePoints(2));
+    const GeoDetail moved = pointsDetail(translated(latticePoints(2), offset));
+    for (GeoLatticeInterpolationEnum interpolation : kInterpolations) {
+        SCOPED_TRACE((int)interpolation);
+        bool ok = false;
+        std::string error;
+        const GeoDetail out = latticed(source, rest, moved, latticeParams(interpolation), nullptr, &ok, &error);
+        ASSERT_TRUE(ok) << error;
+        expectNear(positionsOf(out), translated(positionsOf(source), offset));
+    }
+}
+
+TEST(GeoDeformCaptureTest, LatticeShellWithoutInteriorPointsStillTranslates)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const V3 offset = { -0.3, 0.7, 0.2 };
+    const GeoDetail rest = pointsDetail(latticePoints(3, true));
+    const GeoDetail moved = pointsDetail(translated(latticePoints(3, true), offset));
+    GeoLatticeParams p = latticeParams(eGeoLatticeInterpolationBezier);
+    p.divisions = { 3, 3, 3 };
+    bool ok = false;
+    std::string error;
+    expectNear(positionsOf(latticed(source, rest, rest, p, nullptr, &ok, &error)), positionsOf(source));
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(latticed(source, rest, moved, p, nullptr, &ok, &error)), translated(positionsOf(source), offset));
+    ASSERT_TRUE(ok) << error;
+}
+
+TEST(GeoDeformCaptureTest, LatticeRecapturesOnlyWhenTheRestLatticeChanges)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail rest = pointsDetail(latticePoints(2));
+    const GeoLatticeParams p = latticeParams(eGeoLatticeInterpolationBezier);
+    GeoCaptureCache cache;
+    for (int frame = 0; frame < 4; ++frame) {
+        const V3 offset = { 0.1 * frame, -0.2 * frame, 0.05 * frame };
+        bool ok = false;
+        std::string error;
+        const GeoDetail out = latticed(source, rest, pointsDetail(translated(latticePoints(2), offset)), p, &cache, &ok, &error);
+        ASSERT_TRUE(ok) << error;
+        expectNear(positionsOf(out), translated(positionsOf(source), offset));
+    }
+    EXPECT_EQ(cache.captureCount(), 1u);
+
+    const GeoDetail newRest = pointsDetail(translated(latticePoints(2), { 0.1, 0., 0. }));
+    bool ok = false;
+    (void)latticed(source, newRest, newRest, p, &cache, &ok);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(cache.captureCount(), 2u);
+}
+
+TEST(GeoDeformCaptureTest, LatticeMismatchedCountsNameBoth)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    std::vector<V3> fewer = latticePoints(2);
+    fewer.pop_back();
+    bool ok = true;
+    std::string error;
+    (void)latticed(source, pointsDetail(latticePoints(2)), pointsDetail(fewer), latticeParams(eGeoLatticeInterpolationLinear), nullptr, &ok,
+                   &error);
+    EXPECT_FALSE(ok);
+    EXPECT_NE(error.find("27"), std::string::npos) << error;
+    EXPECT_NE(error.find("26"), std::string::npos) << error;
+}
+
+TEST(GeoDeformCaptureTest, PointDeformIdenticalInputsLeaveGeometryUnchanged)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail cloud = pointsDetail(cloudPoints());
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = pointDeformed(source, cloud, cloud, pointDeformParams(), nullptr, &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), positionsOf(source));
+}
+
+TEST(GeoDeformCaptureTest, PointDeformTranslationTranslatesGeometry)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const V3 offset = { 1.5, 0.25, -0.75 };
+    for (GeoPointDeformFalloffEnum falloff : { eGeoPointDeformFalloffInverseDistance, eGeoPointDeformFalloffElendt }) {
+        SCOPED_TRACE((int)falloff);
+        GeoPointDeformParams p = pointDeformParams();
+        p.falloff = falloff;
+        p.radius = 1.;
+        p.maxPoints = 4;
+        bool ok = false;
+        std::string error;
+        const GeoDetail out = pointDeformed(source, pointsDetail(cloudPoints()), pointsDetail(translated(cloudPoints(), offset)), p, nullptr,
+                                            &ok, &error);
+        ASSERT_TRUE(ok) << error;
+        expectNear(positionsOf(out), translated(positionsOf(source), offset));
+    }
+}
+
+TEST(GeoDeformCaptureTest, PointDeformRotationRotatesGeometryAndNormals)
+{
+    const std::vector<V3> points = interiorPoints();
+    std::vector<V3> normals;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        normals.push_back(i % 2 ? V3 { 0., 0., 1. } : V3 { 0.6, 0.8, 0. });
+    }
+    const GeoDetail source = pointsDetail(points, &normals);
+    const double l = std::sqrt(1. + 4. + 9.);
+    const std::array<double, 9> m = rotation({ 1. / l, 2. / l, 3. / l }, 35. * kPi / 180.);
+    bool ok = false;
+    std::string error;
+    const GeoDetail out = pointDeformed(source, pointsDetail(cloudPoints()), pointsDetail(rotated(cloudPoints(), m)), pointDeformParams(), nullptr,
+                                        &ok, &error);
+    ASSERT_TRUE(ok) << error;
+    expectNear(positionsOf(out), rotated(positionsOf(source), m));
+    expectNear(normalsOf(out), rotated(normalsOf(source), m));
+}
+
+TEST(GeoDeformCaptureTest, PointDeformRecapturesOnlyWhenTheRestPointsChange)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    const GeoDetail rest = pointsDetail(cloudPoints());
+    const GeoPointDeformParams p = pointDeformParams();
+    GeoCaptureCache cache;
+    for (int frame = 0; frame < 4; ++frame) {
+        const std::array<double, 9> m = rotation({ 0., 0., 1. }, 0.2 * frame);
+        bool ok = false;
+        std::string error;
+        const GeoDetail out = pointDeformed(source, rest, pointsDetail(rotated(cloudPoints(), m)), p, &cache, &ok, &error);
+        ASSERT_TRUE(ok) << error;
+        expectNear(positionsOf(out), rotated(positionsOf(source), m));
+    }
+    EXPECT_EQ(cache.captureCount(), 1u);
+
+    const GeoDetail newRest = pointsDetail(translated(cloudPoints(), { 0., 0.2, 0. }));
+    bool ok = false;
+    (void)pointDeformed(source, newRest, newRest, p, &cache, &ok);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(cache.captureCount(), 2u);
+}
+
+TEST(GeoDeformCaptureTest, PointDeformMismatchedCountsNameBoth)
+{
+    const GeoDetail source = pointsDetail(interiorPoints());
+    std::vector<V3> more = cloudPoints();
+    more.push_back({ 2., 2., 2. });
+    bool ok = true;
+    std::string error;
+    (void)pointDeformed(source, pointsDetail(cloudPoints()), pointsDetail(more), pointDeformParams(), nullptr, &ok, &error);
+    EXPECT_FALSE(ok);
+    EXPECT_NE(error.find("11"), std::string::npos) << error;
+    EXPECT_NE(error.find("12"), std::string::npos) << error;
+}

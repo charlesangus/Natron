@@ -109,12 +109,6 @@ public:
      **/
     const Entry* user(quint32 userId) const;
 
-    /**
-     * @brief The users other than this one that have nodeId selected, or its panel open.
-     **/
-    std::vector<Entry> remoteUsersSelecting(const std::string& nodeId) const;
-    std::vector<Entry> remoteUsersWithPanelOpen(const std::string& nodeId) const;
-
 Q_SIGNALS:
 
     /**

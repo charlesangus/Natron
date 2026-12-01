@@ -29,17 +29,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-namespace {
-
-bool
-contains(const std::vector<std::string>& ids,
-         const std::string& id)
-{
-    return std::find(ids.begin(), ids.end(), id) != ids.end();
-}
-
-} // namespace
-
 SessionPresence::SessionPresence(QObject* parent)
     : QObject(parent)
 {
@@ -253,32 +242,6 @@ SessionPresence::user(quint32 userId) const
     std::map<quint32, Entry>::const_iterator found = _users.find(userId);
 
     return (found == _users.end()) ? nullptr : &found->second;
-}
-
-std::vector<SessionPresence::Entry>
-SessionPresence::remoteUsersSelecting(const std::string& nodeId) const
-{
-    std::vector<Entry> found;
-    for (const std::pair<const quint32, Entry>& user : _users) {
-        if ((!_hasLocalUser || (user.first != _local.userId)) && contains(user.second.selection, nodeId)) {
-            found.push_back(user.second);
-        }
-    }
-
-    return found;
-}
-
-std::vector<SessionPresence::Entry>
-SessionPresence::remoteUsersWithPanelOpen(const std::string& nodeId) const
-{
-    std::vector<Entry> found;
-    for (const std::pair<const quint32, Entry>& user : _users) {
-        if ((!_hasLocalUser || (user.first != _local.userId)) && contains(user.second.openPanels, nodeId)) {
-            found.push_back(user.second);
-        }
-    }
-
-    return found;
 }
 
 NATRON_NAMESPACE_EXIT

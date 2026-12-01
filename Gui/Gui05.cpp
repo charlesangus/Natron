@@ -320,6 +320,9 @@ Gui::showLiveSessionPersonalViewer(const NodePtr& node)
     }
     LiveSessionPresenceTracker* tracker = getLiveSessionPresenceTracker();
     if (tracker && tracker->getLeader()) {
+        // The viewers were recreated: follow the leader's again instead of the one the reload left current.
+        tracker->applyLeaderViewer();
+
         return;
     }
     ViewerInstance* viewer = node->isEffectViewer();

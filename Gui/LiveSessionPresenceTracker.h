@@ -92,6 +92,11 @@ public:
     std::optional<quint32> getLeader() const;
 
     /**
+     * @brief Shows the leader's viewer and state here, when following, such as after a reload recreated the viewers.
+     **/
+    void applyLeaderViewer();
+
+    /**
      * @brief Centres the node graph on the nodes userId has selected.
      **/
     void frameSelectionOf(quint32 userId);
@@ -121,7 +126,6 @@ private:
     void refreshMarks();
     void applySelectionMarks(const std::string& nodeId);
     void applyPanelMarks(const std::string& nodeId);
-    void applyLeaderViewer();
     void showLeaderLabel(ViewerTab* tab, const QString& name);
     void watchFollowedViewer(ViewerTab* tab);
     void unwatchFollowedViewer();

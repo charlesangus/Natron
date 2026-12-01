@@ -123,7 +123,7 @@ Acceptance sketch:
 
 ## Phase 429.2: Node
 
-- [ ] M429.P2.T1 — `GeoAttribPaint` node with every control and the attribute table
+- [x] M429.P2.T1 — `GeoAttribPaint` node with every control and the attribute table
   - files: `Engine/Nodes/Geometry/GeoAttribPaint.{h,cpp,reg.inc}` (new), `Tests/Scene/GeoAttribPaint_Test.cpp` (new)
   - approach:
     - Spec: mirror `GeoEdit`'s spec and knob style (`GeoEdit.h:116-131`, `GeoEdit.cpp:437-460`). Add the NodeSpec fields from Scope and every knob in Scope, with the listed script names, labels, defaults, ranges and pages. Tooltips say what each does, and none names another application.
@@ -131,7 +131,7 @@ Acceptance sketch:
     - Cook: this task outputs the input with each listed attribute created at its default (color (1, 1, 1), float 0, integer 0) or kept when present, applying any cache decoded from `bakedGeometry` when its point count matches.
   - verify: gtests. Every knob exists with its default (the list from Scope, table-driven). GeoPrimitive grid → GeoAttribPaint with rows `color Cd` and `float mask` outputs point `Cd` (1, 1, 1) and `mask` 0. An existing float1 `Cd` is an error naming both types. Downstream `GeoUsdConvert` authors `primvars:mask`. Renaming a row with a cache moves it.
   - size: L
-- [ ] M429.P2.T2 — Stroke replay, the point cache and its controls
+- [x] M429.P2.T2 — Stroke replay, the point cache and its controls
   - files: `Engine/Nodes/Geometry/GeoAttribPaint.{h,cpp}`, `Tests/Scene/GeoAttribPaint_Test.cpp`
   - approach:
     - Paint context: `renderGeometry` builds a `GeoPaintMesh` per input content hash, held as `std::shared_ptr<const PaintContext>` (input detail, mesh, input hash) and exposed through `getPaintContext()` for the interact.
@@ -142,7 +142,7 @@ Acceptance sketch:
     - Abort: polls as in Edge cases.
   - verify: gtests driving strokes through the knobs (no GUI). Two strokes on a grid give the hand-computed `Cd`. Undoing the second (resetting `strokeGeometry`) gives the first-stroke output from the LRU without replay; a counter on the replay path stays unchanged. Changing the input point count replays with a warning for skipped samples. Bypass with a translated input and Re-Send Rays follows the surface. Clear Stroke History plus Recache warns and keeps the output. Save off leaves `bakedGeometry` empty after the write, and reloading the project replays to the same values. An aborted replay returns Aborted.
   - size: L
-- [ ] M429.P2.T3 — Strokes File and Baked Geometry File
+- [x] M429.P2.T3 — Strokes File and Baked Geometry File
   - files: `Engine/Nodes/Geometry/GeoAttribPaint.{h,cpp}`, `Tests/Scene/GeoAttribPaint_Test.cpp`
   - approach:
     - Moving: Move Strokes to File writes the decoded strokes detail with `geoFileWrite` to `strokesFile`, then clears `strokeGeometry`. An empty path becomes `<project dir>/<node script name>_strokes.ngeo` and is set on the knob; an unsaved project gives an error dialog. Move Baked Geometry to File works the same way.
@@ -150,7 +150,7 @@ Acceptance sketch:
     - Cook: when a hidden knob is empty and its file knob is set, the cook reads the file. A missing or unreadable file is a node error naming it.
   - verify: gtests. Move then reload gives identical output. Load from File restores the knob. A missing file gives an error with the path.
   - size: M
-- [ ] M429.P2.T4 — Engine-side paint interact
+- [x] M429.P2.T4 — Engine-side paint interact
   - files: `Engine/Nodes/Geometry/GeoAttribPaintInteract.{h,cpp}` (new), `Engine/Nodes/Geometry/GeoAttribPaint.{h,cpp}` (owns it), `Tests/Scene/GeoAttribPaint_Test.cpp`
   - approach:
     - API: modelled on `USDTexturePaintInteract`'s shape (`USDTexturePaintInteract.h:58-120`) but with its own API: `penDown(camera, w, h, u, v, pressure, timestamp, time, Qt::MouseButton, Qt::KeyboardModifiers, const GeoDetailConstPtr& displayed)`, `penMotion`, and `penUp(std::string* before, std::string* after)`, which returns the `strokeGeometry` texts for the caller's undo. Also `resizeBrush(double factor)` (Radius, or Spray Size for Screen) and `brushPreview(...)`, which gives the cursor's hit, normal and world or pixel radius for drawing.
@@ -161,7 +161,7 @@ Acceptance sketch:
     - No context: kicks a worker-thread `evaluateGeometry` of the input and returns false. Main thread only, never waits.
   - verify: gtests calling the interact with a synthetic camera over a grid. LMB paints FG, Shift+MMB smooths, and Ctrl+LMB erases per the knobs. Sample FG copies the hit's `Cd` into `fgColor`. After `penUp`, `after` decodes to one more stroke than `before`. A pen-down before any cook returns false and later succeeds. Paint on Displayed Node with a mismatched detail returns false with the message.
   - size: L
-- [ ] M429.P2.T5 — Attribute visualization while painting
+- [x] M429.P2.T5 — Attribute visualization while painting
   - files: `Engine/EffectInstance.h`, `Engine/ViewerInstance.cpp` (`evaluateGeometryInput` only, `:4301-4342`), `Engine/Nodes/Geometry/GeoAttribPaint.{h,cpp}`, `Tests/Scene/GeoAttribPaint_Test.cpp`
   - approach:
     - Hook: `virtual GeoDetailConstPtr EffectInstance::getViewerDisplayDetail(const GeoDetailConstPtr& output) const` returns `output` by default. It is cheap and any-thread.

@@ -22,8 +22,9 @@ Checks:
   - the stage's camera /cam is listed under Look Through, and looking through it works;
   - with Show Stage In Geometry off, only the moved quad is drawn and /cam is not listed.
   - with a GeoDelete after the GeoTransform deleting every primitive, viewing it inside draws /World/b
-    alone, since /World/a is deactivated; turning the node's Deactivate Removed Primitives off redraws
-    the view with /World/a kept, and turning it back on removes it again.
+    alone, since /World/a is deactivated; turning the node's Deactivate Removed Primitives off lists
+    /World/a in the view's stage again and, framed, draws it kept at its unmoved place, and turning
+    it back on removes it again.
 
 The GeoTransform's translate is set through its knob, not by dragging its handle in the viewer. The
 quads are found in the view's framebuffer as runs of pixels that differ from its corner, since there
@@ -579,7 +580,17 @@ try:
         check(ok, "with /World/a deleted inside and deactivated, the view inside draws /World/b alone")
 
         deactivate.setValue(False)
-        ok = yield ("until", lambda: two_quads() is not None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: row_of(PRIM_A, row_of(WORLD)).isValid() and scene_drawn(), POLL_TIMEOUT_S)
+        check(ok, "turning Deactivate Removed Primitives off lists /World/a in the view's stage again")
+        # The kept /World/a is the input's, unmoved, so it lies outside the range framed around
+        # the moved one; reframing again covers a view that had not synced yet on the first press.
+        ok = False
+        for _ in range(5):
+            key(Qt.Key_A)
+            yield settle()
+            ok = yield ("until", lambda: two_quads() is not None, PICK_TIMEOUT_S)
+            if ok:
+                break
         shot("m612-usdgeomodify-deleted-kept.png")
         check(ok, "turning Deactivate Removed Primitives off redraws the view inside with /World/a kept")
         deactivate.setValue(True)

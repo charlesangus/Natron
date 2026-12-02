@@ -229,9 +229,9 @@ public:
     /**
      * @brief Test-only: hook is called on the main thread once it has claimed a request made through
      * requestExecutionOnMainThread() and before executeOnMainThread() runs it, with no lock of this class
-     * held, and with the thread that made the request. nullptr disables it.
+     * held, with the thread that made the request and the request's arguments. nullptr disables it.
      **/
-    static void setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*));
+    static void setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&));
 
     /**
      * @brief Requests the thread to execute the given task. Inherit GenericThreadStartArgs to customize the action.

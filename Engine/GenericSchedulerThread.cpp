@@ -59,7 +59,7 @@ public:
 
 std::atomic<int> idleTransitionDelayMs(0);
 std::atomic<void (*)(GenericSchedulerThread*, GenericSchedulerThread::StopWindowPointEnum)> stopWindowHook(nullptr);
-std::atomic<void (*)(GenericSchedulerThread*)> mainThreadRequestHook(nullptr);
+std::atomic<void (*)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&)> mainThreadRequestHook(nullptr);
 
 void
 reachStopWindowPoint(GenericSchedulerThread* thread,
@@ -405,7 +405,7 @@ GenericSchedulerThread::setStopWindowHookForTesting(void (*hook)(GenericSchedule
 }
 
 void
-GenericSchedulerThread::setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*))
+GenericSchedulerThread::setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&))
 {
     mainThreadRequestHook.store(hook);
 }
@@ -825,8 +825,8 @@ GenericSchedulerThreadPrivate::runPendingMainThreadRequest(std::uint64_t request
         args = mainThreadRequestArgs;
     }
 
-    if (void (*hook)(GenericSchedulerThread*) = mainThreadRequestHook.load()) {
-        hook(_p);
+    if (void (*hook)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&) = mainThreadRequestHook.load()) {
+        hook(_p, args);
     }
     _p->executeOnMainThread(args);
 

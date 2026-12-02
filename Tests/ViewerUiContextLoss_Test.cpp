@@ -415,16 +415,17 @@ onStopWindowPoint(GenericSchedulerThread* thread,
 }
 
 // Main thread only, as the main-thread request hook runs there. Called once, for the next frame the viewer's
-// current-frame scheduler publishes.
-std::function<void()> gBeforeNextPublish;
+// current-frame scheduler publishes, with the number of tiles holding pixels that it would show.
+std::function<void(int)> gBeforeNextPublish;
 
 void
-onMainThreadRequest(GenericSchedulerThread* thread)
+onMainThreadRequest(GenericSchedulerThread* thread,
+                    const GenericThreadExecOnMainThreadArgsPtr& args)
 {
     if (gBeforeNextPublish && dynamic_cast<ViewerCurrentFrameRequestScheduler*>(thread)) {
-        std::function<void()> beforePublish;
+        std::function<void(int)> beforePublish;
         beforePublish.swap(gBeforeNextPublish);
-        beforePublish();
+        beforePublish(ViewerCurrentFrameRequestScheduler::countTilesToShowForTesting(args));
     }
 }
 
@@ -562,7 +563,9 @@ TEST_F(ViewerUiContextLoss, ClearingTheContextBeforeAFramePublishesDropsTheFrame
     // Cleared from inside the request, as the render is only started, and the frame only published, by events the
     // main thread processes: waiting for the request without processing them never sees it, and processing them
     // runs it before a wait could return.
-    gBeforeNextPublish = [this]() {
+    std::atomic<int> tilesToShow { -1 };
+    gBeforeNextPublish = [this, &tilesToShow](int tiles) {
+        tilesToShow = tiles;
         _viewer->invalidateUiContext();
         _ui.cleared = true;
     };
@@ -571,6 +574,7 @@ TEST_F(ViewerUiContextLoss, ClearingTheContextBeforeAFramePublishesDropsTheFrame
     _viewer->forceFullComputationOnNextFrame();
     _viewer->renderCurrentFrame(true);
     ASSERT_TRUE(pumpUntil([this]() { return _ui.cleared.load(); }, kWaitMs)) << "no frame was about to be published";
+    EXPECT_GT(tilesToShow.load(), 0) << "the request the context was cleared before held no frame to show";
 
     ASSERT_TRUE(pumpUntil([this]() { return _watch.settled(); }, kWaitMs)) << "the scheduler never went idle";
     EXPECT_EQ(0, _ui.usesAfterClear.load());

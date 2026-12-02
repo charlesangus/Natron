@@ -629,13 +629,7 @@ ViewerInstance::clearLastRenderedImage()
 {
     EffectInstance::clearLastRenderedImage();
 
-    if (qApp && (qApp->thread() == QThread::currentThread())) {
-        if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
-            uiContext->clearLastRenderedImage();
-        }
-    } else {
-        _imp->withUiContext([](OpenGLViewerI* uiContext) { uiContext->clearLastRenderedImage(); });
-    }
+    _imp->withUiContext([](OpenGLViewerI* uiContext) { uiContext->clearLastRenderedImage(); });
     {
         QMutexLocker k(&_imp->lastRenderParamsMutex);
         _imp->lastRenderParams[0].reset();
@@ -4862,10 +4856,16 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                 const ViewerHandoffFormat format = (inArgs.params->depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
                                 // Compiled here so that the main thread drawing the root never has to.
                                 const utilityProfile::Span handoffTimed("viewer_handoff_prepare");
-                                ViewerHandoffResult prepared;
-                                const bool hasUi = _imp->withUiContext([&](OpenGLViewerI* uiContext) {
-                                    prepared = uiContext->prepareHandoff(inArgs.params->displayProcessor, format);
+                                // Taken under the lock and run after it: a first-use compile can take long enough
+                                // that a viewer closing meanwhile would stall the main thread on it.
+                                ViewerHandoffPrepareFn prepare;
+                                const bool hasUi = _imp->withUiContext([&prepare](OpenGLViewerI* uiContext) {
+                                    prepare = uiContext->handoffPreparer();
                                 });
+                                ViewerHandoffResult prepared;
+                                if (prepare) {
+                                    prepared = prepare(inArgs.params->displayProcessor, format);
+                                }
                                 if (prepared) {
                                     deviceColor = found->second;
                                     hasDeviceColor = true;

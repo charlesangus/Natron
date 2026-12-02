@@ -287,12 +287,17 @@ public:
     // which can need the GIL.
     void writeUiContext(OpenGLViewerI* viewer);
 
-    // Calls fn with the UI context under uiContextMutex and returns true, or returns false without calling it once the
-    // context is cleared. fn must not take uiContextMutex again.
+    // Calls fn with the UI context and returns true, or returns false without calling it once the context is cleared.
+    // Off the main thread fn runs under uiContextMutex and must not take it again. The main thread, the only writer,
+    // never takes it here: it would wait for a render thread holding it, and deadlock if that thread waits for the GIL
+    // the main thread holds.
     template <typename Fn>
     bool withUiContext(Fn&& fn) const
     {
-        std::lock_guard<std::mutex> k(uiContextMutex);
+        std::unique_lock<std::mutex> k(uiContextMutex, std::defer_lock);
+        if (!qApp || (QThread::currentThread() != qApp->thread())) {
+            k.lock();
+        }
         OpenGLViewerI* const viewer = uiContext.load();
         if (!viewer) {
             return false;
@@ -571,8 +576,8 @@ Q_SIGNALS:
 
 public:
     const ViewerInstance* const instance;
-    // Written on the main thread only, under uiContextMutex. The main thread may read it directly; any other thread
-    // reads it through withUiContext(), or only tests it for null.
+    // Written on the main thread only, under uiContextMutex. The main thread reads it without the lock, directly or
+    // through withUiContext(); any other thread reads it through withUiContext(), or only tests it for null.
     std::atomic<OpenGLViewerI*> uiContext;
     mutable QMutex forceRenderMutex;
     bool forceRender[2]; /*!< true when we want to by-pass the cache*/

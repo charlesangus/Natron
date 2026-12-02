@@ -44,6 +44,7 @@
 #include "RenderSettingsTestUtils.h"
 #include "Scene/ShaderBuilderTestUtils.h"
 
+#include "Engine/AppManager.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -316,7 +317,8 @@ protected:
 
     // Renders the RGBA of the USDRender node; false after a gtest failure. The render runs off the
     // main thread, as renders do outside the tests: LiveTextureStore renders no natron:// texture on
-    // the main thread, so a plate would show the missing-texture colour.
+    // the main thread, so a plate would show the missing-texture colour. clearAllCaches() belongs
+    // to the main thread, so the caches are emptied here on both sides of a render through them.
     bool render(CyclesRender* out)
     {
         DelegateWarnings warnings;
@@ -325,10 +327,12 @@ protected:
         std::vector<RenderedPlane> planes;
         std::string error;
         bool rendered = false;
+        appPTR->clearAllCaches();
         std::thread worker([&]() {
-            rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error);
+            rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error, false /*byPassCache*/);
         });
         worker.join();
+        appPTR->clearAllCaches();
         out->delegateWarnings = warnings.messages();
         EXPECT_TRUE(rendered) << error;
         if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)_size * (std::size_t)_size * 4)) {

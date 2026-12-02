@@ -1005,23 +1005,29 @@ TEST_F(USDRenderNodeTest, ACameraEditReusesTheSettingsWhileASettingsEditReadsThe
     EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
     EXPECT_EQ(moved, planes[0].pixels);
 
+    settleSceneJobs();
     summaryReads = USDRender::settingsSummaryReadCount();
     setupReads = USDRender::renderSetupReadCount();
     cameraReads = USDRender::renderSetupCameraReadCount();
     disableMotionBlur->setValue(!disableMotionBlur->getValue());
     ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    settleSceneJobs();
     EXPECT_LT(summaryReads, USDRender::settingsSummaryReadCount());
     ASSERT_TRUE(render()) << error;
+    settleSceneJobs();
     EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
     EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
 
+    settleSceneJobs();
     summaryReads = USDRender::settingsSummaryReadCount();
     setupReads = USDRender::renderSetupReadCount();
     ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight + 2));
     ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    settleSceneJobs();
     EXPECT_LT(summaryReads, USDRender::settingsSummaryReadCount());
     EXPECT_EQ((double)(kHeight + 2), rodOf(node).y2);
     ASSERT_TRUE(render()) << error;
+    settleSceneJobs();
     EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
     EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
 }
@@ -1117,6 +1123,8 @@ TEST_F(USDRenderNodeTest, AStaticSettingsScopeIsEvaluatedOnceForEveryFrame)
     connectNodes(sphere, settings, 0, true);
     connectNodes(settings, node, 0, true);
     EXPECT_EQ((double)kHeight, rodAt(node, 1.).y2);
+    settleSceneJobs();
+    (void)rodAt(node, 1.);
     settleSceneJobs();
 
     const std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();

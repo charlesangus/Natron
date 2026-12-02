@@ -43,8 +43,8 @@ FROM aswf/ci-vfxall:2027-clang21.1
 # compressed it adds to the AppImage.
 # NATRON_CYCLES_SHA256 is of <NATRON_CYCLES_REPO>/archive/<commit>.tar.gz.
 ARG NATRON_CYCLES_REPO=https://github.com/charlesangus/cycles
-ARG NATRON_CYCLES_COMMIT=f8b0523f09502b12e8ecd41ab3228bee5e3191c2
-ARG NATRON_CYCLES_SHA256=abddc587d0bb10e4868973e01b24da4ca656e610e233c54026d6e8d0629ae3d0
+ARG NATRON_CYCLES_COMMIT=3d9d10a5dc6c04950cfd7c0a69d7c2cef4781c88
+ARG NATRON_CYCLES_SHA256=2a9746a9dee63f54efb0b1469beb622cdbe6da2579d42dc08140249a2b5ef471
 ARG NATRON_CYCLES_OIDN=ON
 COPY build-cycles.sh /tmp/build-cycles.sh
 RUN NATRON_CYCLES_REPO="$NATRON_CYCLES_REPO" \
@@ -55,7 +55,7 @@ RUN NATRON_CYCLES_REPO="$NATRON_CYCLES_REPO" \
 
 # --- MoonRay: renderer and Hydra render delegate, CPU only ----------------
 # Built from Natron's fork of DreamWorks' openmoonray super-repository
-# (charlesangus/openmoonray, branch natron/v2026.29.1) against this image's
+# (charlesangus/openmoonray, branch natron/m651-field-dependencies) against this image's
 # USD, TBB, Boost, Embree, OpenVDB, OpenImageIO, OpenEXR and OpenImageDenoise,
 # and installed relocatably into /opt/moonray: hdMoonray's plug-ins under
 # plugin/, the rdl2 scene-object DSOs in rdl2dso/, MoonRay's own libraries in
@@ -67,7 +67,7 @@ RUN NATRON_CYCLES_REPO="$NATRON_CYCLES_REPO" \
 # is fetched for the build only. Right after Cycles: the other slow layer,
 # changed more often than Cycles, so its rebuilds leave the Cycles layer cached.
 ARG NATRON_MOONRAY_REPO=https://github.com/charlesangus/openmoonray.git
-ARG NATRON_MOONRAY_COMMIT=fadea617b0ccf25a560b916bc62c8f557f16ec54
+ARG NATRON_MOONRAY_COMMIT=8aee2ff740218536e24ff46bb851c2036ba35637
 ARG NATRON_MOONRAY_ISPC_VERSION=v1.21.0
 ARG NATRON_MOONRAY_ISPC_SHA256=fe658893799af46c9cac0153f0bdc9a2ff93541fff9b17cf6b09ffc7576cfdcc
 COPY build-moonray.sh /tmp/build-moonray.sh

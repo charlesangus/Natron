@@ -319,6 +319,10 @@ target_link_libraries(Tests
         lensfun::lensfun
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}
+        # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.
+        OpenVDB::openvdb
+        # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
+        Imath::Imath
 )
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
@@ -447,6 +451,7 @@ set(GuiTests_SOURCES
     ThemedIcon_Test.cpp
     TransformGroupGlobalModeTarget_Test.cpp
     UndoHistory_Test.cpp
+    USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
     ValueKnobGlobalModeTarget_Test.cpp
     ViewerPixelGrid_Test.cpp
@@ -470,6 +475,7 @@ target_link_libraries(GuiTests
         Qt::Test
         Python3::Python
         ${NATRON_USD_ENGINE_LIBRARIES}
+        usdVol
 )
 natron_link_embedded_python(GuiTests)
 # TestExitReport.cpp replaces these for the libraries too.

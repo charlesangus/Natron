@@ -69,6 +69,7 @@
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
@@ -2049,10 +2050,14 @@ colourMismatches(const std::vector<GfVec4f>& colour,
 
     return mismatches;
 }
+
+// A device time per kernel thread far below any device's, so that the most passes allowed fit one submission of
+// even an interactive frame. A loaded runner times passes slow enough that each takes a submission of its own.
+const double kFastPassNsPerWork = 1e-3;
 } // anon namespace
 
-// Once the device has timed a pass, the passes the film does not show go several to a submission, and draw what
-// passes submitted and waited for one by one draw.
+// On a device fast enough, the passes the film does not show go several to a submission, and draw what passes
+// submitted and waited for one by one draw.
 GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWaitedForDraw)
 {
     UtilityScene scene;
@@ -2061,6 +2066,17 @@ GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWait
 
     WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
     const std::atomic<bool> stop(false);
+
+    // The fixed time below would hide passes never timed, which leave every pass a submission of its own. That one
+    // frame learns a time holds however fast the device is.
+    {
+        DeviceFilm timed;
+
+        ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), batchedRasterFrame(), openShutter(), timed, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+        EXPECT_GT(executor.passTimeForTesting(true), 0.);
+    }
+
+    executor.fixPassTimeForTesting(kFastPassNsPerWork);
 
     for (const bool interactive : { false, true }) {
         SCOPED_TRACE(interactive ? "interactive" : "final");
@@ -2100,6 +2116,8 @@ GPU_TEST_F(NatronUtilityRaster, AStopBetweenBatchedSubmissionsEndsTheFrameAndThe
     std::atomic<bool> stop(false);
     const WavefrontFrame frame = batchedRasterFrame();
     DeviceFilm waited;
+
+    executor.fixPassTimeForTesting(kFastPassNsPerWork);
 
     ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
 
@@ -2370,7 +2388,11 @@ public:
 
         parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
         parameters.gpuEnabled = false;
-        _engine.reset(new UsdImagingGLEngine(parameters));
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
@@ -2439,7 +2461,7 @@ private:
 
     SdfLayerRefPtr _layer;
     UsdStageRefPtr _stage;
-    std::unique_ptr<UsdImagingGLEngine> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
 
 // A Raster frame that cannot rasterize is the Ray frame, warned about with the reason.

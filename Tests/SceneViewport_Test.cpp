@@ -517,10 +517,19 @@ protected:
     QImage render()
     {
         bool converged = false;
+        // A delegate's engine going on its worker, after a switch to Storm or a previous test's
+        // refinement, defers the Storm engine's build: those tries drew nothing, so they don't count.
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
 
-        for (int i = 0; i < 4 && !converged; ++i) {
+        for (int i = 0; i < 4 && !converged;) {
             converged = renderFrame();
+            if (!converged && _renderer.isEngineDeferred() && (std::chrono::steady_clock::now() < end)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            ++i;
         }
+        EXPECT_FALSE(_renderer.isEngineDeferred()) << "the Storm engine was still deferred after 120 s";
         EXPECT_TRUE(converged) << "Storm did not converge";
 
         return _fbo->toImage();

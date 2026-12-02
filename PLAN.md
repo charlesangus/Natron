@@ -706,7 +706,7 @@ future core work has solid ground to build on.
 | M696 | Cycles Engine Construction Race | done | - | bosley-executor-2 | E14 | | | [M696-cycles-engine-construction-race.md](PLAN/MILESTONES/M696-cycles-engine-construction-race.md) |
 | M697 | Render Test Determinism | done | - | bosley-executor-2 | E2 | | | [M697-render-test-determinism.md](PLAN/MILESTONES/M697-render-test-determinism.md) |
 | M698 | Writer Abort Atomicity | done | M697 | bosley-executor-2 | E14 | | | [M698-writer-abort-atomicity.md](PLAN/MILESTONES/M698-writer-abort-atomicity.md) |
-| M699 | Non-Blocking Viewport Engine Build | doing | M696 | bosley-executor-2 | E14 | | | [M699-non-blocking-viewport-engine-build.md](PLAN/MILESTONES/M699-non-blocking-viewport-engine-build.md) |
+| M699 | Non-Blocking Viewport Engine Build | done | M696 | bosley-executor-2 | E14 | | | [M699-non-blocking-viewport-engine-build.md](PLAN/MILESTONES/M699-non-blocking-viewport-engine-build.md) |
 | M700 | CI Test Determinism II | doing | M697 | bosley-executor-2 | E14 | | | [M700-ci-test-determinism-ii.md](PLAN/MILESTONES/M700-ci-test-determinism-ii.md) |
 | M701 | Multi-Dimension Expression Listeners | doing | M638 | bosley-executor-2 | E14 | | | [M701-multi-dimension-expression-listeners.md](PLAN/MILESTONES/M701-multi-dimension-expression-listeners.md) |
 | M702 | Utility Renderer Stop Latency | doing | M697 | bosley-executor-2 | E14 | | | [M702-utility-renderer-stop-latency.md](PLAN/MILESTONES/M702-utility-renderer-stop-latency.md) |

@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-02T14:00:00Z — change-request — Non-blocking viewer close in unthreaded render mode
+- refs: M699
+- from: bosley-executor-2 (user decision 2026-12-02 on M699 - Non-Blocking Viewport Engine Build)
+
+In unthreaded render mode, closing a 3D viewer or losing its GL context still waits on the GUI thread while the Storm engine is torn down (`EngineLifecycle` section taken on the GUI thread in SceneViewport's close/context-loss paths). Threaded mode never blocks since M699. Make close and context loss non-blocking in unthreaded mode too: retire the engine and destroy it later (the next idle tick or a worker that can bind the shared context), with a GUI script that closes a viewer mid-build and checks the event loop stays responsive. Small/medium, E14.
+
 ### 2026-12-02T04:30:00Z — change-request — m172 GUI script: a floated 2D viewer's host overlay captures blank
 - refs: M172
 - from: bosley-executor-2 (seen on M699 - Non-Blocking Viewport Engine Build's gates, then reproduced without M699 on the F21 build, run 46806367451)

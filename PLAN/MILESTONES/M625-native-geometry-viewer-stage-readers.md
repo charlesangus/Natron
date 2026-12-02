@@ -44,3 +44,5 @@ Member of F41 - Native Geometry Scene Index. Several viewer features find native
 **Verification gate:** ctest and the framing, highlight, handle and GeoDisplay GUI scripts pass under Xvfb on Storm. PR CI is green against the F41 - Native Geometry Scene Index branch.
 
 ## Decisions
+
+- 2026-12-02 — Built speculatively on M608 - Geometry Group Picker (user): M608 is done but F40 - 3D Viewer Tools has not landed, so the milestone branch is F41 with M608 merged in. Its PR into F41 waits until F40 lands on main and main is merged into F41, which drops the M608 diff.

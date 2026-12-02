@@ -31,6 +31,7 @@
 
 #include <QByteArray>
 
+#define XXH_INLINE_ALL
 #include "xxhash.h"
 
 #include "Engine/Geo/GeoFileFormat.h"

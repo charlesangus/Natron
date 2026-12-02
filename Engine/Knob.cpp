@@ -6244,9 +6244,6 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
                     ///We still want to clone the master's dimension because otherwise we couldn't edit the curve e.g in the curve editor
                     ///For example we use it for roto knobs where selected beziers have their knobs slaved to the gui knobs
                     const std::vector<std::pair<int, int>>& targets = it->second[matched[m]].targets;
-                    if (targets.empty()) {
-                        refresh.clones.insert(std::make_tuple(master, matched[m], -1));
-                    }
                     for (std::size_t t = 0; t < targets.size(); ++t) {
                         refresh.clones.insert(std::make_tuple(master, matched[m], targets[t].first));
                     }

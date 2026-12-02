@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -55,6 +56,11 @@ NATRON_NAMESPACE_ENTER
  * inside the engine's, under HfPluginRegistry's plug-in reference counts, which are not locked
  * either. A delegate that starts or ends a session there (Cycles, MoonRay's Arras) holds the
  * section that long.
+ *
+ * Lock order, with StormGLSection: a thread that may wait for both enters this section first. A
+ * thread inside a StormGLSection never waits to enter this one, only tries (tryRun()), or it
+ * would hold every Storm draw of the process, the viewers' included, behind another thread's
+ * session ending. A thread the main thread waits for only tries either section.
  **/
 namespace EngineLifecycle {
 class Section {
@@ -112,6 +118,52 @@ tryRun(F&& body)
 
     return true;
 }
+
+/**
+ * @brief A try-locker that keeps trying, waiting while it was last turned away: a thread entering
+ * a section by waiting, from outside any, holds back for up to a tenth of a second while one is
+ * and one was turned away within that time, so that steady traffic of those cannot keep it out for
+ * good. One per try-locker, set from one thread at a time.
+ **/
+class TryWaiter {
+public:
+    TryWaiter() = default;
+
+    ~TryWaiter();
+
+    void setWaiting(bool waiting);
+
+private:
+    TryWaiter(const TryWaiter&) = delete;
+    TryWaiter& operator=(const TryWaiter&) = delete;
+
+    std::atomic<bool> _waiting { false };
+};
+
+/**
+ * @brief tryRun(), the waiter waiting from a turn-away until it gets in.
+ **/
+template <typename F>
+bool
+tryRun(F&& body,
+       TryWaiter* waiter)
+{
+    const Section section(std::try_to_lock);
+
+    waiter->setWaiting(!section.owns());
+    if (!section.owns()) {
+        return false;
+    }
+    tbb::this_task_arena::isolate(std::forward<F>(body));
+
+    return true;
+}
+
+// Whether the calling thread is inside a section.
+bool isHeldOnThisThread() WARN_UNUSED_RETURN;
+
+// How many TryWaiters are waiting.
+int getTryWaiterCount() WARN_UNUSED_RETURN;
 
 /**
  * @brief Deletes an engine held by its own type, UsdImagingGLEngine's destructor not being virtual.

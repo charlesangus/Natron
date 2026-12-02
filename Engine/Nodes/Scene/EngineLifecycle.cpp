@@ -50,6 +50,14 @@ thread_local int tDepth = 0;
 std::atomic<int> gThreadsInside(0);
 std::atomic<int> gMaxThreadsInside(0);
 std::atomic<std::uint64_t> gSectionCount(0);
+// How many TryWaiters are waiting.
+std::atomic<int> gTryWaiters(0);
+// The longest a blocking entrant holds back for them: past a try-locker's retry interval, short
+// enough that the entrant, which may be a render thread, hardly notices.
+const std::chrono::milliseconds kTryWaiterYield(100);
+// When a TryWaiter was last turned away, in steady_clock ticks. One that has not tried for longer
+// than kTryWaiterYield, a hidden view say, has stopped retrying and is not held back for.
+std::atomic<std::chrono::steady_clock::rep> gLastTurnedAway(0);
 // Set, inside a section, once registerAllSceneIndices() has made every registration added so far.
 std::atomic<bool> gAllRegistered(false);
 
@@ -60,6 +68,22 @@ std::size_t gAddedRegistered = 0;
 } // anon namespace
 
 namespace {
+void
+yieldToTryWaiters()
+{
+    if (gTryWaiters.load() == 0) {
+        return;
+    }
+    const std::chrono::steady_clock::time_point turnedAway { std::chrono::steady_clock::duration(gLastTurnedAway.load()) };
+    if ((std::chrono::steady_clock::now() - turnedAway) > kTryWaiterYield) {
+        return;
+    }
+    const std::chrono::steady_clock::time_point until = std::chrono::steady_clock::now() + kTryWaiterYield;
+    while ((gTryWaiters.load() > 0) && (std::chrono::steady_clock::now() < until)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
 void
 noteEntered()
 {
@@ -76,6 +100,7 @@ Section::Section()
     : _owns(true)
 {
     if (tDepth == 0) {
+        yieldToTryWaiters();
         gLifecycleMutex.lock();
         noteEntered();
     }
@@ -103,6 +128,39 @@ Section::~Section()
     }
     --gThreadsInside;
     gLifecycleMutex.unlock();
+}
+
+bool
+isHeldOnThisThread()
+{
+    return tDepth > 0;
+}
+
+TryWaiter::~TryWaiter()
+{
+    setWaiting(false);
+}
+
+void
+TryWaiter::setWaiting(bool waiting)
+{
+    if (waiting) {
+        gLastTurnedAway = std::chrono::steady_clock::now().time_since_epoch().count();
+    }
+    if (_waiting.exchange(waiting) == waiting) {
+        return;
+    }
+    if (waiting) {
+        ++gTryWaiters;
+    } else {
+        --gTryWaiters;
+    }
+}
+
+int
+getTryWaiterCount()
+{
+    return gTryWaiters.load();
 }
 
 void

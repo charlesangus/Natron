@@ -140,19 +140,37 @@ GeoDisplayBar::GeoDisplayBar(QWidget* parent)
     _highlightGroup->setToolTip(groupTip);
     _highlightGroup->setMaximumWidth(TO_DPIX(160));
     layout->addWidget(_highlightGroup);
+
+    const QString adaptivityTip = tr("How far the isosurface an SDF is shown as merges polygons where the surface is flat, "
+                                     "from 0, every voxel's polygons, to 1, the fewest. Grids of more than ten million active "
+                                     "voxels are shown at least at 0.3. Only the view shows SDFs as surfaces: a render shows "
+                                     "the volume, so use ConvertVDB to polygons to render the surface.");
+    QLabel* adaptivityLabel = new QLabel(tr("SDF Adaptivity"), this);
+    adaptivityLabel->setToolTip(adaptivityTip);
+    layout->addWidget(adaptivityLabel);
+    _sdfAdaptivity = new QDoubleSpinBox(this);
+    _sdfAdaptivity->setObjectName(QString::fromUtf8(kViewerParamSdfAdaptivity));
+    _sdfAdaptivity->setDecimals(2);
+    _sdfAdaptivity->setRange(0., 1.);
+    _sdfAdaptivity->setSingleStep(0.05);
+    _sdfAdaptivity->setValue(kGeoVDBDisplayAdaptivity);
+    _sdfAdaptivity->setKeyboardTracking(false);
+    _sdfAdaptivity->setToolTip(adaptivityTip);
+    layout->addWidget(_sdfAdaptivity);
     layout->addStretch();
 
     for (QCheckBox* box : { _pointMarkers, _pointNumbers, _primitiveNumbers, _normals }) {
         QObject::connect(box, &QCheckBox::toggled, this, [this]() { edited(); });
     }
     QObject::connect(_normalScale, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this]() { edited(); });
+    QObject::connect(_sdfAdaptivity, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this]() { edited(); });
     QObject::connect(_highlightGroup, &QLineEdit::editingFinished, this, [this]() { edited(); });
 }
 
 void
 GeoDisplayBar::setOptions(const GeoDisplayOptions& options)
 {
-    QSignalBlocker b0(_pointMarkers), b1(_pointNumbers), b2(_primitiveNumbers), b3(_normals), b4(_normalScale), b5(_highlightGroup);
+    QSignalBlocker b0(_pointMarkers), b1(_pointNumbers), b2(_primitiveNumbers), b3(_normals), b4(_normalScale), b5(_highlightGroup), b6(_sdfAdaptivity);
 
     _pointMarkers->setChecked(options.pointMarkers);
     _pointNumbers->setChecked(options.pointNumbers);
@@ -160,6 +178,9 @@ GeoDisplayBar::setOptions(const GeoDisplayOptions& options)
     _normals->setChecked(options.normals);
     if (_normalScale->value() != options.normalScale) {
         _normalScale->setValue(options.normalScale);
+    }
+    if (_sdfAdaptivity->value() != options.sdfAdaptivity) {
+        _sdfAdaptivity->setValue(options.sdfAdaptivity);
     }
     const QString group = QString::fromStdString(options.highlightGroup);
     if (_highlightGroup->text() != group) {
@@ -200,6 +221,7 @@ GeoDisplayBar::currentOptions() const
     options.normals = _normals->isChecked();
     options.normalScale = _normalScale->value();
     options.highlightGroup = _highlightGroup->text().trimmed().toStdString();
+    options.sdfAdaptivity = _sdfAdaptivity->value();
 
     return options;
 }

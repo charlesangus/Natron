@@ -106,6 +106,7 @@
 #define kViewerParamNormals "normals"
 #define kViewerParamNormalScale "normalScale"
 #define kViewerParamHighlightGroup "highlightGroup"
+#define kViewerParamSdfAdaptivity "sdfAdaptivity"
 
 NATRON_NAMESPACE_ENTER
 

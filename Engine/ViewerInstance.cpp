@@ -69,6 +69,7 @@ CLANG_DIAG_ON(deprecated)
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobLayerSelect.h"
@@ -1219,6 +1220,17 @@ ViewerInstance::initializeKnobs()
     createViewerKnob<KnobString>(this, page, tr("Highlight Group"), kViewerParamHighlightGroup,
                                  tr("The point group, else the primitive group, of the geometry viewed to highlight in the 3D view. "
                                     "Empty highlights nothing."));
+    KnobDoublePtr sdfAdaptivity = createViewerKnob<KnobDouble>(this, page, tr("SDF Adaptivity"), kViewerParamSdfAdaptivity,
+                                                               tr("How far the isosurface an SDF is shown as in the 3D view merges "
+                                                                  "polygons where the surface is flat, from 0, every voxel's polygons, "
+                                                                  "to 1, the fewest. Grids of more than ten million active voxels are "
+                                                                  "shown at least at 0.3. Only the view shows SDFs as surfaces: a render "
+                                                                  "shows the volume, so use ConvertVDB to polygons to render the surface."));
+    sdfAdaptivity->setDefaultValue(kGeoVDBDisplayAdaptivity);
+    sdfAdaptivity->setMinimum(0.);
+    sdfAdaptivity->setMaximum(1.);
+    sdfAdaptivity->setDisplayMinimum(0.);
+    sdfAdaptivity->setDisplayMaximum(1.);
 
     if (NodePtr node = getNode()) {
         node->declareLayerKnob(layer, 0, LayerKnobSpec::eRoleInputBound);

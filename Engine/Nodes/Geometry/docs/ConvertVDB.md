@@ -46,3 +46,9 @@ ConvertVDB converts the VDB primitives on its Source input. It can turn them int
 - **Use Adaptivity Field** scales the adaptivity by the **Adaptivity Field** VDB of the Mask input, chosen by name pattern.
 
 Only float and double grids can be turned into polygons. Other grids, such as vector grids, are left as they are, and the node's info names them.
+
+## In the 3D view
+
+The 3D view shows an SDF as its surface: the polygons where the distance is zero, lit and shaded like other geometry. Picking them picks the VDB primitive. A volume that also holds a fog volume is still drawn as a volume. The surface is built in the background, and the volume's bounding box shows until it is ready. The viewer's **SDF Adaptivity** sets how far flat parts of the surface are simplified, 0.1 by default; grids of more than ten million active voxels are shown at 0.3 or coarser.
+
+Renders do not change: USDRender gets the volume, whatever renderer it uses. To render the surface, convert the SDF to Polygons here.

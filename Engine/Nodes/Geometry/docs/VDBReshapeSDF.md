@@ -31,3 +31,9 @@ Only float and double grids marked as level sets are reshaped. Other grids are l
   - **Exterior** trims voxels outside it.
   - **All** trims both, keeping the grid lean.
   All by default.
+
+## In the 3D view
+
+The 3D view shows an SDF as its surface: the polygons where the distance is zero, lit and shaded like other geometry. Picking them picks the VDB primitive. A volume that also holds a fog volume is still drawn as a volume. The surface is built in the background, and the volume's bounding box shows until it is ready. The viewer's **SDF Adaptivity** sets how far flat parts of the surface are simplified, 0.1 by default; grids of more than ten million active voxels are shown at 0.3 or coarser.
+
+Renders do not change: USDRender gets the volume, whatever renderer it uses. To render the surface, turn the SDF into polygons with ConvertVDB.

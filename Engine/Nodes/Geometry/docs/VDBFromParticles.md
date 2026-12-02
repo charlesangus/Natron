@@ -25,3 +25,9 @@ VDBFromParticles turns the points on its Source input into a volume, held in a V
   - **Spherical** draws one sphere per point.
   - **Velocity Trail** also stretches each sphere backwards along the point's velocity `v` with a run of spheres that shrink towards Min Radius. The trail is `v` times **Velocity Scale** long, in world units. **Trail Spacing** is the gap between the trail's spheres, in half-radii: smaller gaps give a smoother trail and take longer. Points with no velocity get no trail.
 - **Attributes** chooses point attributes to carry into grids of their own. It takes space-separated name patterns, with `^` in front of one to leave out what it matches. Each voxel holds the value of the point whose sphere surface is closest. Float attributes with one component make float grids, three components make vector grids, and integer attributes make integer grids. Other attributes are skipped, and the info names them.
+
+## In the 3D view
+
+The 3D view shows an SDF as its surface: the polygons where the distance is zero, lit and shaded like other geometry. Picking them picks the VDB primitive. A volume that also holds a fog volume is still drawn as a volume. The surface is built in the background, and the volume's bounding box shows until it is ready. The viewer's **SDF Adaptivity** sets how far flat parts of the surface are simplified, 0.1 by default; grids of more than ten million active voxels are shown at 0.3 or coarser.
+
+Renders do not change: USDRender gets the volume, whatever renderer it uses. To render the surface, turn the SDF into polygons with ConvertVDB.

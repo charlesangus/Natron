@@ -11600,6 +11600,14 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->renderer.setRefineListener([this, imp = _imp.get()]() {
         imp->postToView([this]() { update(); });
     });
+    // A level set's isosurface meshed for the view reaches the stage as a stage edit.
+    _imp->geoDisplay->setMeshListener([imp = _imp.get()]() {
+        {
+            std::lock_guard<std::mutex> lock(imp->queueMutex);
+            imp->pendingStageEdit = true;
+        }
+        imp->queueChanged.notify_one();
+    });
 #ifdef NATRON_HAVE_GPU
     // A view's GL hand-off keeps the GPU from being recreated; a hidden view never paints to let a lost one go.
     static std::once_flag lossReleaser;
@@ -11635,6 +11643,7 @@ SceneViewport::~SceneViewport()
     _imp->closeView();
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
+    _imp->geoDisplay->setMeshListener(std::function<void()>());
     // Every thread is told before any is waited for: the worker's sync may wait for a frame, and
     // the load batch gives up on the files it is opening.
     {
@@ -15910,6 +15919,8 @@ SceneViewport::paintGL()
         setProperty("natronGeoLabels", labels);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
         setProperty("natronGeoRefreshResyncs", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshResyncCount()));
+        setProperty("natronGeoSdfMeshes", _imp->geoDisplay->getSdfSurfaceCount());
+        setProperty("natronGeoSdfPending", _imp->geoDisplay->getSdfPendingCount());
         int geoFrame = 0;
         setProperty("natronGeoFrame", _imp->geoDisplay->getRefreshFrame(&geoFrame) ? QVariant(geoFrame) : QVariant());
         if (property("natronGeoPublishBounds").toBool()) {

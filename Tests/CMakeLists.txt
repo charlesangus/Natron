@@ -103,6 +103,7 @@ set(Tests_SOURCES
     VDBSdfOps_Test.cpp
     GeoVDBRead_Test.cpp
     VDBWrite_Test.cpp
+    GeoVDBDisplayMesh_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp
     VolumeWrangle_Test.cpp

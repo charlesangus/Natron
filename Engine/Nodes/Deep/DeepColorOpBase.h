@@ -91,12 +91,7 @@ public:
     virtual double perChannel(double value,
                               int colorIndex,
                               double perSampleData) const
-    {
-        Q_UNUSED(colorIndex);
-        Q_UNUSED(perSampleData);
-
-        return value;
-    }
+        = 0;
 
     /**
      * @brief Whether the operation maps a sample's whole colour at once through

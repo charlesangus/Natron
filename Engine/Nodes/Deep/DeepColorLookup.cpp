@@ -40,10 +40,19 @@ class LookupOp
     : public DeepColorOp {
 public:
     explicit LookupOp(const KnobParametricPtr& lut)
+        : _hasLut(lut != nullptr)
     {
-        for (int curve = 0; curve < DeepColorLookup::eCurveCount; ++curve) {
-            _curves[curve] = lut ? CurveSnapshot(lut->getParametricCurve(curve)) : CurveSnapshot();
+        if (!lut) {
+            return;
         }
+        for (int curve = 0; curve < DeepColorLookup::eCurveCount; ++curve) {
+            _curves[curve] = CurveSnapshot(lut->getParametricCurve(curve));
+        }
+    }
+
+    virtual bool passesThrough() const OVERRIDE FINAL
+    {
+        return !_hasLut;
     }
 
     virtual double perChannel(double value,
@@ -59,6 +68,7 @@ public:
     }
 
 private:
+    bool _hasLut;
     CurveSnapshot _curves[DeepColorLookup::eCurveCount];
 };
 } // anonymous namespace

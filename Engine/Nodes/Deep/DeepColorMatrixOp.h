@@ -54,6 +54,14 @@ public:
     {
     }
 
+    virtual double perChannel(double value,
+                              int /*colorIndex*/,
+                              double /*perSampleData*/) const OVERRIDE FINAL
+    {
+        // Unreachable: mapsSampleColor() routes every sample through mapSampleColor().
+        return value;
+    }
+
     virtual bool mapsSampleColor() const OVERRIDE FINAL
     {
         return true;

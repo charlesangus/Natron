@@ -388,6 +388,11 @@ TEST_F(DeepHueMatrixLookupTest, ColorMatrixSingularInvertPassesThroughWithAnErro
     ASSERT_TRUE(output != NULL);
     expectBitExact(*input, *output);
     EXPECT_TRUE(node->hasPersistentMessage());
+
+    setBool(node, kDeepColorMatrixParamInvert, false);
+    DeepImagePtr cleared;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &cleared));
+    EXPECT_FALSE(node->hasPersistentMessage());
 }
 
 TEST_F(DeepHueMatrixLookupTest, ColorLookupDefaultCurvesAreIdentity)

@@ -413,6 +413,15 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
         }
     }
 
+    const DeepColorOpPtr op = makeColorOp(args.time, args.view);
+    if (!op) {
+        return eStatusFailed;
+    }
+    const DeepColorOp* const colorOp = op.get();
+    if (colorOp->passesThrough()) {
+        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+    }
+
     // The side mask is fetched before any image is locked: fetching renders upstream, which may
     // write into a cached image this render would otherwise already hold a read lock on.
     ImagePtr sideMask;
@@ -450,14 +459,6 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
         sideMaskAccess.reset();
     }
 
-    const DeepColorOpPtr op = makeColorOp(args.time, args.view);
-    if (!op) {
-        return eStatusFailed;
-    }
-    const DeepColorOp* const colorOp = op.get();
-    if (colorOp->passesThrough()) {
-        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
-    }
     const bool mapsSampleColor = colorOp->mapsSampleColor();
     const bool readsSampleColor = mapsSampleColor || colorOp->readsSampleColor();
 
@@ -530,8 +531,8 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
                 for (std::size_t c = 0; c < layer.outIndex.size(); ++c) {
                     const double original = in.channels[layer.inIndex[c]][s];
                     const double value = unpremult ? quotientOrInfinity(original, alpha) : original;
-                    const double processed = mapsSampleColor ? mapped[layer.colorIndex[c]] : colorOp->perChannel(value, layer.colorIndex[c], perSampleData);
-                    double result = blendByMask(processed, value, mask);
+                    const double mappedValue = mapsSampleColor ? mapped[layer.colorIndex[c]] : colorOp->perChannel(value, layer.colorIndex[c], perSampleData);
+                    double result = blendByMask(mappedValue, value, mask);
                     if (unpremult) {
                         result = productOrInfinity(result, alpha);
                     }

@@ -1,11 +1,5 @@
 ## Pending
 
-### 2026-12-02T06:30:00Z — change-request — NatronUtilityRaster suite times out on llvmpipe shader compiles
-- refs: M514, M697
-- from: bosley-executor-2 (M672 - Null-Safe Knob Keyframe Setter, PR CI run 46801361309)
-
-ctest 828 `NatronUtilityRaster` hit its 300 s timeout in PR CI's debug Test leg. The watchdog stack shows the main thread inside `lvp_CreateComputePipelines` → `nir_opt_loop_unroll` (called from `gpu::GpuKernel::createPipeline` via `WavefrontGpu` in `expectUntracedMatchesTraced`). The test was still progressing, not deadlocked: `AnUnlitCardAndCubeDrawUntracedAsTraced` passed after 42 s, and the next test after 21 s. With 26 tests in one ctest entry, a slow runner pushes the whole suite past 300 s. Fix options: split the suite into several ctest entries (as Passes/Support/Fallback already are), raise its TIMEOUT, or share a pipeline cache across the suite's WavefrontGpu instances so each kernel compiles once. Unrelated to M672's change.
-
 ### 2026-12-02T04:30:00Z — change-request — m172 GUI script: a floated 2D viewer's host overlay captures blank
 - refs: M172
 - from: bosley-executor-2 (seen on M699 - Non-Blocking Viewport Engine Build's gates, then reproduced without M699 on the F21 build, run 46806367451)
@@ -104,14 +98,6 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 - refs: M430
 - Follow-up found in M430 - Viewer 2D/3D Switch: in a narrow 3D viewer pane (~200 px), the top-right "Updating scene" stale cue (SceneStaleCueOverlay, placed by SceneViewport::placeStaleCue) draws over the left-aligned HUD mode line. This predates M430; the cue came from M481 - Viewer Polygon Budgets. Fix: move the cue below the HUD block, or clip it to the free width. Small; no Feature.
 
-### 2026-12-01T21:40:00Z — change-request — Flaky USDRender camera-only-edit test
-- refs: none
-- from: natron-executor-4 (seen on M21 - Deep Tier-2 Nodes and M624 - Native Geometry Viewer Cutover gates, 2026-12-01)
-
-`USDRenderNodeTest.ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatingTheScene` (Tests/Scene/USDRender_Test.cpp:1037-1038) failed on two unrelated lanes' remote gates today and passed on ctest's rerun each time; the failing run also logged "The file's meters per unit is 0.01; the project's is 1. Match Project Units converts it." (Persistent variant). Small bug-fix milestone under the render/USD epic: find the ordering/state dependency and make it deterministic.
-
-
-Update (bosley-executor-2, 2026-12-02): M697 - Render Test Determinism added a scene-worker settle (`SceneWorker::waitAllIdle`) to the camera-only test, and that test hasn't failed since. A sibling still flakes the same way: `USDRenderNodeTest.ASettingsScopeWithAFileIsEvaluatedOncePerFrame` (`USDRender_Test.cpp:1102`) gave 34 evaluations against 33 expected on the M698 gate (run 46797345929), again with the meters-per-unit message, and passed on rerun. Give every settings-summary counting test in that file the same settle before its baseline and before its check.
 ### 2026-12-01T23:40:00Z — change-request — USDGeoModify GUI script drives the GeoTransform handle
 - refs: none
 - from: natron-executor-4 (deferred from M612 - USDGeoModify Node review round 1, PR #463)

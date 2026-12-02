@@ -1157,3 +1157,21 @@ New milestone, E14: build the viewport engine without blocking paint. Do the bui
 
 `RenderEngine::abortRenderingInternal` (`Engine/OutputSchedulerThread.cpp` ~3091) calls `scheduler->isWorking()` and then `abortThreadedTask()`. If the scheduler thread takes a queued task between those two calls, the abort sees Idle and that task renders unaborted. Closing the gap with `dropPendingTasks(&working)` would also drop the renders queued behind a failed or aborted render on the same writer. Decide which behaviour is intended for writers (render queue, failure path), then fix it atomically with a test. `GenericSchedulerThread::dropPendingTasks(bool* working)` and the stop-window test hooks from M697 make this testable. Small, E14.
 - applied: 2026-12-01 by bosley-executor-2 as M698
+
+### 2026-12-02T06:30:00Z — change-request — NatronUtilityRaster suite times out on llvmpipe shader compiles
+- refs: M514, M697
+- from: bosley-executor-2 (M672 - Null-Safe Knob Keyframe Setter, PR CI run 46801361309)
+
+ctest 828 `NatronUtilityRaster` hit its 300 s timeout in PR CI's debug Test leg. The watchdog stack shows the main thread inside `lvp_CreateComputePipelines` → `nir_opt_loop_unroll` (called from `gpu::GpuKernel::createPipeline` via `WavefrontGpu` in `expectUntracedMatchesTraced`). The test was still progressing, not deadlocked: `AnUnlitCardAndCubeDrawUntracedAsTraced` passed after 42 s, and the next test after 21 s. With 26 tests in one ctest entry, a slow runner pushes the whole suite past 300 s. Fix options: split the suite into several ctest entries (as Passes/Support/Fallback already are), raise its TIMEOUT, or share a pipeline cache across the suite's WavefrontGpu instances so each kernel compiles once. Unrelated to M672's change.
+- applied: 2026-12-02 by bosley-executor-2 → M700 - CI Test Determinism II
+
+### 2026-12-01T21:40:00Z — change-request — Flaky USDRender camera-only-edit test
+- refs: none
+- from: natron-executor-4 (seen on M21 - Deep Tier-2 Nodes and M624 - Native Geometry Viewer Cutover gates, 2026-12-01)
+
+`USDRenderNodeTest.ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatingTheScene` (Tests/Scene/USDRender_Test.cpp:1037-1038) failed on two unrelated lanes' remote gates today and passed on ctest's rerun each time; the failing run also logged "The file's meters per unit is 0.01; the project's is 1. Match Project Units converts it." (Persistent variant). Small bug-fix milestone under the render/USD epic: find the ordering/state dependency and make it deterministic.
+
+
+Update (bosley-executor-2, 2026-12-02): M697 - Render Test Determinism added a scene-worker settle (`SceneWorker::waitAllIdle`) to the camera-only test, and that test hasn't failed since. A sibling still flakes the same way: `USDRenderNodeTest.ASettingsScopeWithAFileIsEvaluatedOncePerFrame` (`USDRender_Test.cpp:1102`) gave 34 evaluations against 33 expected on the M698 gate (run 46797345929), again with the meters-per-unit message, and passed on rerun. Give every settings-summary counting test in that file the same settle before its baseline and before its check.
+- applied: 2026-12-02 by bosley-executor-2 → M700 - CI Test Determinism II
+

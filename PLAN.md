@@ -707,6 +707,7 @@ future core work has solid ground to build on.
 | M697 | Render Test Determinism | done | - | bosley-executor-2 | E2 | | | [M697-render-test-determinism.md](PLAN/MILESTONES/M697-render-test-determinism.md) |
 | M698 | Writer Abort Atomicity | done | M697 | bosley-executor-2 | E14 | | | [M698-writer-abort-atomicity.md](PLAN/MILESTONES/M698-writer-abort-atomicity.md) |
 | M699 | Non-Blocking Viewport Engine Build | doing | M696 | bosley-executor-2 | E14 | | | [M699-non-blocking-viewport-engine-build.md](PLAN/MILESTONES/M699-non-blocking-viewport-engine-build.md) |
+| M700 | CI Test Determinism II | doing | M697 | bosley-executor-2 | E14 | | | [M700-ci-test-determinism-ii.md](PLAN/MILESTONES/M700-ci-test-determinism-ii.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
 | M642 | Pause At Loop Wrap | todo | - |  | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |

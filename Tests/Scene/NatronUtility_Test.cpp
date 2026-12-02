@@ -76,6 +76,7 @@
 #include <QTemporaryDir>
 #include <QtGlobal>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
@@ -203,7 +204,11 @@ public:
 
         parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
         parameters.gpuEnabled = false;
-        _engine.reset(new UsdImagingGLEngine(parameters));
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
         EXPECT_EQ(TfToken(kRenderDelegateUtilityId), _engine->GetCurrentRendererId());
         _engine->SetEnablePresentation(false);
         _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
@@ -396,7 +401,7 @@ private:
     }
 
     SdfLayerRefPtr _layer;
-    std::unique_ptr<UsdImagingGLEngine> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
 // A 4x4 texture whose texel in column x of row y, counted from the top of the file, is
 // (80 x, 80 y, 20 (x + y) + 60, 255).

@@ -118,9 +118,15 @@ DeepPositionMatte::initializeMatteKnobs(const KnobPagePtr& page)
     center->setEvaluateOnChange(false);
     center->setHintToolTip(tr("Pick a point in a viewer showing the Position Data layer to move the selection there: "
                               "the picked colour's R, G and B are taken as the X, Y and Z of the point and set the "
-                              "Selection's Translate. Its alpha is ignored."));
+                              "Selection's Translate. Its alpha is ignored. Deep Pick reads the point from one deep "
+                              "sample instead of the flattened image."));
     page->addKnob(center);
     _center = center;
+
+    createDeepPickKnobs(page, tr("Pick a pixel in a viewer to move the selection to the position of one of the Source's "
+                                 "deep samples there, the one Sample Area names: its Position Data sets Center and the "
+                                 "Selection's Translate. The position is divided by the sample's alpha when Unpremult "
+                                 "Position Data is on."));
 
     createSelectionKnobs(page, &_selection);
 
@@ -220,5 +226,17 @@ DeepPositionMatte::knobChanged(KnobI* k,
 
     return true;
 } // DeepPositionMatte::knobChanged
+
+void
+DeepPositionMatte::applyDeepPick(const std::array<double, 3>& data,
+                                 double /*time*/)
+{
+    KnobColorPtr center = _center.lock();
+
+    if (center) {
+        // The reason a colour pick gives, so Center moves Translate as one undo step as it does for one.
+        center->setValues(data[0], data[1], data[2], ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+    }
+}
 
 NATRON_NAMESPACE_EXIT

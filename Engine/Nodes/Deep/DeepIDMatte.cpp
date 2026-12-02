@@ -25,9 +25,11 @@
 
 #include "DeepIDMatte.h"
 
+#include <array>
 #include <cfloat>
 #include <memory>
 
+#include "Engine/AppInstance.h"
 #include "Engine/KnobTypes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -96,9 +98,14 @@ DeepIDMatte::initializeMatteKnobs(const KnobPagePtr& page)
     idPick->setEvaluateOnChange(false);
     idPick->setHintToolTip(tr("Pick a sample in a viewer showing the ID Channel to set ID: only the picked colour's "
                               "R is used, so view the ID channel in red or as a grey single channel. Pick where the "
-                              "nearest sample is opaque, as the viewer shows the flattened image."));
+                              "nearest sample is opaque, as the viewer shows the flattened image, or use Deep Pick, "
+                              "which reads one deep sample."));
     page->addKnob(idPick);
     _idPick = idPick;
+
+    createDeepPickKnobs(page, tr("Pick a pixel in a viewer to set ID from one of the Source's deep samples there, the "
+                                 "one Sample Area names: its ID Channel value, divided by the sample's alpha when "
+                                 "Unpremult ID is on."));
 
     KnobDoublePtr id = createKnob<KnobDouble>(tr("ID"));
     id->setName(kDeepIDMatteParamId);
@@ -152,6 +159,26 @@ DeepIDMatte::knobChanged(KnobI* k,
     }
 
     return true;
+}
+
+void
+DeepIDMatte::applyDeepPick(const std::array<double, 3>& data,
+                           double /*time*/)
+{
+    KnobDoublePtr id = _id.lock();
+
+    if (!id) {
+        return;
+    }
+    AppInstancePtr app = getApp();
+    const bool oneUndoStep = app && !app->isCreatingPythonGroup();
+    if (oneUndoStep) {
+        setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
+    }
+    id->setValue(data[0]);
+    if (oneUndoStep) {
+        setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
+    }
 }
 
 NATRON_NAMESPACE_EXIT

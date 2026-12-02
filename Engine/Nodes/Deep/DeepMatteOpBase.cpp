@@ -26,6 +26,8 @@
 #include "DeepMatteOpBase.h"
 
 #include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,12 +35,14 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/DeepLayers.h"
+#include "Engine/DeepPixelOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -161,6 +165,8 @@ DeepMatteOpBase::DeepMatteOpBase(NodePtr node)
     , _dataChannel()
     , _unpremultData()
     , _operation()
+    , _sampleArea()
+    , _deepPick()
 {
 }
 
@@ -452,6 +458,149 @@ DeepMatteOpBase::isColourPickChange(ValueChangedReasonEnum reason) const
 
     return !loading && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh) && (reason != eValueChangedReasonRestoreDefault);
 }
+
+void
+DeepMatteOpBase::createDeepPickKnobs(const KnobPagePtr& page,
+                                     const QString& pickHint)
+{
+    KnobChoicePtr sampleArea = createKnob<KnobChoice>(tr("Sample Area"));
+
+    sampleArea->setName(kDeepMatteOpParamSampleArea);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("closest", tr("Closest").toStdString(), tr("The sample nearest the camera.").toStdString()));
+        options.push_back(ChoiceOption("furthest", tr("Furthest").toStdString(), tr("The sample furthest from the camera.").toStdString()));
+        sampleArea->populateChoices(options);
+    }
+    sampleArea->setDefaultValue((int)eDeepMatteSampleAreaClosest);
+    sampleArea->setAnimationEnabled(false);
+    sampleArea->setEvaluateOnChange(false);
+    sampleArea->setHashExempt(true);
+    sampleArea->setHintToolTip(tr("Which of the picked pixel's deep samples Deep Pick reads."));
+    page->addKnob(sampleArea);
+    _sampleArea = sampleArea;
+
+    KnobDoublePtr deepPick = createKnob<KnobDouble>(tr("Deep Pick"), 2);
+    deepPick->setName(kDeepMatteOpParamDeepPick);
+    for (int d = 0; d < 2; ++d) {
+        deepPick->setMinimum(-DBL_MAX, d);
+        deepPick->setMaximum(DBL_MAX, d);
+    }
+    deepPick->setPositionPicker(true);
+    deepPick->setAnimationEnabled(false);
+    deepPick->setEvaluateOnChange(false);
+    deepPick->setIsPersistent(false);
+    deepPick->setHashExempt(true);
+    deepPick->setHintToolTip(pickHint);
+    page->addKnob(deepPick);
+    _deepPick = deepPick;
+}
+
+void
+DeepMatteOpBase::applyDeepPick(const std::array<double, 3>& /*data*/,
+                               double /*time*/)
+{
+}
+
+bool
+DeepMatteOpBase::pickedSampleData(const std::vector<std::string>& channelNames,
+                                  const std::vector<DeepSample>& samples,
+                                  const std::vector<std::string>& dataNames,
+                                  DeepMatteSampleAreaEnum area,
+                                  bool unpremult,
+                                  std::array<double, 3>* data)
+{
+    const DeepSample* picked = NULL;
+
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        const DeepSample& sample = samples[i];
+        if (std::isnan(sample.z)) {
+            continue;
+        }
+        if (!picked) {
+            picked = &sample;
+            continue;
+        }
+        const bool sameFront = (sample.z == picked->z);
+        const bool better = (area == eDeepMatteSampleAreaFurthest) ? ((sample.z > picked->z) || (sameFront && std::isgreater(sample.zback, picked->zback))) : ((sample.z < picked->z) || (sameFront && std::isless(sample.zback, picked->zback)));
+        if (better) {
+            picked = &sample;
+        }
+    }
+    if (!picked) {
+        return false;
+    }
+
+    std::vector<std::string>::const_iterator alphaIt = std::find(channelNames.begin(), channelNames.end(), std::string("A"));
+    const std::size_t alphaIndex = (std::size_t)(alphaIt - channelNames.begin());
+    const double alpha = (alphaIt != channelNames.end()) && (alphaIndex < picked->channels.size()) ? picked->channels[alphaIndex] : 1.;
+    std::array<double, 3> values = { 0., 0., 0. };
+    for (std::size_t i = 0; (i < dataNames.size()) && (i < 3); ++i) {
+        std::vector<std::string>::const_iterator found = std::find(channelNames.begin(), channelNames.end(), dataNames[i]);
+        const std::size_t index = (std::size_t)(found - channelNames.begin());
+        if ((found == channelNames.end()) || (index >= picked->channels.size())) {
+            continue;
+        }
+        const double value = picked->channels[index];
+        values[i] = (unpremult && (alpha != 0.)) ? quotientOrInfinity(value, alpha) : value;
+    }
+    *data = values;
+
+    return true;
+} // DeepMatteOpBase::pickedSampleData
+
+bool
+DeepMatteOpBase::pickDeepSampleAt(double x,
+                                  double y,
+                                  double time,
+                                  ViewIdx view)
+{
+    if (!_deepPick.lock()) {
+        return false;
+    }
+    std::list<ImageLayerDesc> present;
+    getPresentLayers(time, view, 0, &present);
+    std::vector<std::string> dataNames;
+    QString error;
+    if (!getAuxiliaryChannels(time, view, present, &dataNames, &error)) {
+        return false;
+    }
+    std::vector<std::string> channelNames;
+    std::vector<DeepSample> samples;
+    if (!sampleNodeDeepInputAt(getNode(), 0, time, view, x, y, &channelNames, &samples)) {
+        return false;
+    }
+    KnobChoicePtr sampleArea = _sampleArea.lock();
+    const DeepMatteSampleAreaEnum area = (sampleArea && (sampleArea->getValue() == (int)eDeepMatteSampleAreaFurthest)) ? eDeepMatteSampleAreaFurthest : eDeepMatteSampleAreaClosest;
+    std::array<double, 3> data;
+    if (!pickedSampleData(channelNames, samples, dataNames, area, readBoolKnob(_unpremultData, time, true), &data)) {
+        return false;
+    }
+    applyDeepPick(data, time);
+
+    return true;
+} // DeepMatteOpBase::pickDeepSampleAt
+
+bool
+DeepMatteOpBase::knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread)
+{
+    KnobDoublePtr deepPick = _deepPick.lock();
+
+    if (!deepPick || (k != deepPick.get())) {
+        return DeepColorOpBase::knobChanged(k, reason, view, time, originatedFromMainThread);
+    }
+    // Only a pick or a typed position reads the samples: a restore or an undo must not move the knobs it sets.
+    const bool picked = (reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonUserEdited);
+    if (originatedFromMainThread && picked && isColourPickChange(reason)) {
+        pickDeepSampleAt(deepPick->getValueAtTime(time, 0), deepPick->getValueAtTime(time, 1), time, ViewIdx(0));
+    }
+
+    return true;
+} // DeepMatteOpBase::knobChanged
 
 DeepColorOpPtr
 DeepMatteOpBase::makeColorOp(double time,

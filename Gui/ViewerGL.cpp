@@ -2450,6 +2450,9 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
             mustRedraw = true;
             overlaysCaught = true;
         }
+        // On the press only: a position pick may start a render, which a drag would repeat per move.
+        // A failed colour pick still places lastPickerPos, and a position picker reads its own input.
+        _imp->viewerTab->getGui()->setPositionPickersPosition(_imp->lastPickerPos.x(), _imp->lastPickerPos.y());
     }
 
     if (!overlaysCaught && isMouseShortcut(kShortcutGroupViewer, kShortcutIDMousePickAlternateColor, modifiers, button) && displayingImage()) {
@@ -2461,6 +2464,7 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
             mustRedraw = true;
             overlaysCaught = true;
         }
+        _imp->viewerTab->getGui()->setPositionPickersPosition(_imp->lastPickerPos.x(), _imp->lastPickerPos.y());
     }
 
     const bool rectanglePickDefault = isMouseShortcut(kShortcutGroupViewer, kShortcutIDMouseRectanglePick, modifiers, button);

@@ -86,6 +86,9 @@ protected:
 
     virtual DeepMatteSourcePtr makeMatteSource(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void applyDeepPick(const std::array<double, 3>& data,
+                               double time) OVERRIDE FINAL;
+
 private:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_DEEPIDMATTE,

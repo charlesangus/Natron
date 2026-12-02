@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <cmath>
 #include <list>
 #include <memory>
@@ -53,6 +54,8 @@
 #define kDeepMatteOpParamUniformScale "uniformScale"
 #define kDeepMatteOpParamSkew "skew"
 #define kDeepMatteOpParamPivot "pivot"
+#define kDeepMatteOpParamSampleArea "sampleArea"
+#define kDeepMatteOpParamDeepPick "deepPick"
 
 NATRON_NAMESPACE_ENTER
 
@@ -64,6 +67,11 @@ enum DeepMatteOperationEnum {
     eDeepMatteOperationOut,
     eDeepMatteOperationMin,
     eDeepMatteOperationMax,
+};
+
+enum DeepMatteSampleAreaEnum {
+    eDeepMatteSampleAreaClosest = 0,
+    eDeepMatteSampleAreaFurthest,
 };
 
 namespace DeepMatteMath {
@@ -155,6 +163,41 @@ public:
 
     virtual ~DeepMatteOpBase();
 
+    /**
+     * @brief Renders the Source's deep samples at the pixel holding the canonical position (x, y),
+     * synchronously on the calling thread, picks the one Sample Area names and passes its input
+     * data, read as the matte reads it, to applyDeepPick().
+     *
+     * Returns false, changing nothing, when the node has no Deep Pick, the input data cannot be
+     * resolved, the Source has no deep data there, or the pixel holds no sample.
+     **/
+    bool pickDeepSampleAt(double x,
+                          double y,
+                          double time,
+                          ViewIdx view);
+
+    /**
+     * @brief The input data of the sample area picks among samples, whose channels are named by
+     * channelNames: the closest sample has the smallest Z, the furthest the largest, ZBack breaking
+     * a tie and samples with no depth skipped. data receives the channels dataNames lists, divided
+     * by the sample's alpha when unpremult is on and that alpha is not zero, then zeros up to three.
+     * A channel the samples lack reads as zero.
+     *
+     * Returns false, leaving data untouched, when no sample has a depth.
+     **/
+    static bool pickedSampleData(const std::vector<std::string>& channelNames,
+                                 const std::vector<DeepSample>& samples,
+                                 const std::vector<std::string>& dataNames,
+                                 DeepMatteSampleAreaEnum area,
+                                 bool unpremult,
+                                 std::array<double, 3>* data);
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE;
+
 protected:
     virtual DeepMatteDataSpec matteDataSpec() const = 0;
 
@@ -203,6 +246,20 @@ protected:
      **/
     bool isColourPickChange(ValueChangedReasonEnum reason) const;
 
+    /**
+     * @brief Creates Sample Area and Deep Pick on page. A point picked in a viewer with Deep Pick on
+     * reads the Source's deep samples there and calls applyDeepPick(); pickHint tells what it sets.
+     **/
+    void createDeepPickKnobs(const KnobPagePtr& page,
+                             const QString& pickHint);
+
+    /**
+     * @brief Sets the node's knobs from a picked sample's input data, as one undo step. Only nodes
+     * that call createDeepPickKnobs() are ever asked to.
+     **/
+    virtual void applyDeepPick(const std::array<double, 3>& data,
+                               double time);
+
 private:
     virtual void initializeLeadingKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
 
@@ -224,6 +281,8 @@ private:
     KnobChannelSelectWPtr _dataChannel;
     KnobBoolWPtr _unpremultData;
     KnobChoiceWPtr _operation;
+    KnobChoiceWPtr _sampleArea;
+    KnobDoubleWPtr _deepPick;
 };
 
 NATRON_NAMESPACE_EXIT

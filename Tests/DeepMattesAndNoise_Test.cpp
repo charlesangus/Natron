@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -199,6 +200,57 @@ noiseChannels(int x,
     channels["A"] = 1.f;
 
     return channels;
+}
+
+// An image of kWidth x kHeight whose every pixel holds two samples: near at depth 1, stored first,
+// and far at depth 3, with the channels named and zero for a channel a sample leaves out.
+DeepImagePtr
+makeTwoSampleImage(const std::vector<std::string>& names,
+                   const Channels& near,
+                   const Channels& far)
+{
+    const RectI bounds(0, 0, kWidth, kHeight);
+    DeepImagePtr image = std::make_shared<DeepImage>(bounds, RenderScale::identity, ViewIdx(0));
+    SampleTable& table = image->getSampleTableForWriting();
+
+    for (int i = 0; i < kWidth * kHeight; ++i) {
+        table.setCount((std::size_t)i, 2);
+    }
+    table.recomputeOffsets();
+
+    std::vector<std::string> all(names);
+    all.push_back("Z");
+    all.push_back("ZBack");
+    for (std::size_t c = 0; c < all.size(); ++c) {
+        float* data = image->getChannelForWriting(all[c]).dataForWriting();
+        const bool depth = (all[c] == "Z") || (all[c] == "ZBack");
+        const Channels::const_iterator nearValue = near.find(all[c]);
+        const Channels::const_iterator farValue = far.find(all[c]);
+        for (int i = 0; i < kWidth * kHeight; ++i) {
+            const U64 offset = table.getOffset((std::size_t)i);
+            data[offset] = depth ? 1.f : ((nearValue == near.end()) ? 0.f : nearValue->second);
+            data[offset + 1] = depth ? 3.f : ((farValue == far.end()) ? 0.f : farValue->second);
+        }
+    }
+    image->setTidy(true);
+
+    return image;
+}
+
+double
+knobValue(const NodePtr& node,
+          const char* name,
+          int dimension)
+{
+    KnobDoubleBase* knob = dynamic_cast<KnobDoubleBase*>(node->getKnobByName(name).get());
+
+    return knob ? knob->getValue(dimension) : std::nan("");
+}
+
+DeepMatteOpBase*
+matteOf(const NodePtr& node)
+{
+    return dynamic_cast<DeepMatteOpBase*>(node->getEffectInstance().get());
 }
 } // namespace
 
@@ -684,12 +736,69 @@ TEST_F(DeepMattesAndNoiseTest, NoiseEvolutionAndTypeChangeTheField)
     for (int type = eDeepNoiseTypeCellular; type <= eDeepNoiseTypeValue; ++type) {
         settings.noiseType = (DeepNoiseTypeEnum)type;
         const double v = DeepNoiseMath::Field(settings).value(p);
-        EXPECT_FALSE(std::isnan(v)) << type;
+        EXPECT_GE(v, 0.) << type;
+        EXPECT_LE(v, 1.) << type;
+        EXPECT_NE(base, v) << type;
         EXPECT_EQ(v, DeepNoiseMath::Field(settings).value(p)) << type;
     }
-    const double far[3] = { 1e300, 0., 0. };
     settings.noiseType = eDeepNoiseTypeSimplex;
-    EXPECT_EQ(0.5, DeepNoiseMath::Field(settings).value(far));
+    for (int fractal = eDeepNoiseFractalTypeBillow; fractal <= eDeepNoiseFractalTypeRigidMulti; ++fractal) {
+        settings.fractalType = (DeepNoiseFractalTypeEnum)fractal;
+        EXPECT_NE(base, DeepNoiseMath::Field(settings).value(p)) << fractal;
+    }
+    settings.fractalType = eDeepNoiseFractalTypeFBM;
+    const double far[3] = { 1e300, -3e12, 7e9 };
+    const double farValue = DeepNoiseMath::Field(settings).value(far);
+    EXPECT_GE(farValue, 0.);
+    EXPECT_LE(farValue, 1.);
+    const double notFinite[3] = { std::numeric_limits<double>::infinity(), 0., 0. };
+    EXPECT_EQ(0.5, DeepNoiseMath::Field(settings).value(notFinite));
+}
+
+TEST_F(DeepMattesAndNoiseTest, NoiseCellularOptionsShapeTheField)
+{
+    const double points[3][3] = { { 0.41, -1.7, 2.3 }, { 3.9, 0.2, -5.1 }, { -7.3, 4.4, 0.05 } };
+    DeepNoiseMath::Settings settings;
+
+    settings.noiseType = eDeepNoiseTypeCellular;
+    for (int function = eDeepNoiseDistanceFunctionNatural; function <= eDeepNoiseDistanceFunctionManhattan; ++function) {
+        settings.distanceFunction = (DeepNoiseDistanceFunctionEnum)function;
+        std::vector<double> byType;
+        for (int type = eDeepNoiseCellularTypeCellValue; type <= eDeepNoiseCellularTypeDistance2Div; ++type) {
+            settings.cellularType = (DeepNoiseCellularTypeEnum)type;
+            double sum = 0.;
+            for (const auto& point : points) {
+                const double v = DeepNoiseMath::Field(settings).value(point);
+                EXPECT_GE(v, 0.) << function << " " << type;
+                EXPECT_LE(v, 1.) << function << " " << type;
+                sum += v;
+            }
+            for (double other : byType) {
+                EXPECT_NE(other, sum) << function << " " << type;
+            }
+            byType.push_back(sum);
+        }
+    }
+
+    // A distance ranked further out is never nearer.
+    settings.distanceFunction = eDeepNoiseDistanceFunctionEuclidean;
+    settings.cellularType = eDeepNoiseCellularTypeDistance2;
+    double previous = -1.;
+    for (int rank = 0; rank <= 3; ++rank) {
+        settings.cellularDistanceIndex1 = rank;
+        const double v = DeepNoiseMath::Field(settings).value(points[0]);
+        EXPECT_GE(v, previous) << rank;
+        previous = v;
+    }
+
+    // The indices are held to 0..3 and taken in either order.
+    settings.cellularType = eDeepNoiseCellularTypeDistance2Sub;
+    settings.cellularDistanceIndex0 = 0;
+    settings.cellularDistanceIndex1 = 3;
+    const double ordered = DeepNoiseMath::Field(settings).value(points[1]);
+    settings.cellularDistanceIndex0 = 9;
+    settings.cellularDistanceIndex1 = -2;
+    EXPECT_EQ(ordered, DeepNoiseMath::Field(settings).value(points[1]));
 }
 
 TEST_F(DeepMattesAndNoiseTest, NoiseOfZeroAmplitudeIsIdentity)
@@ -733,4 +842,97 @@ TEST_F(DeepMattesAndNoiseTest, NoiseGradeMatchesDeepGrade)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(grade, &expected));
     ASSERT_TRUE(expected != NULL);
     expectRender(graded, [expected](int x, int y, int c) { return valueAt(*expected, x, y, kColorNames[c]); }, kTolerance);
+}
+
+TEST_F(DeepMattesAndNoiseTest, PositionDeepPickReadsTheClosestOrFurthestSample)
+{
+    Channels near;
+    near["P.x"] = 1.f;
+    near["P.y"] = 2.f;
+    near["P.z"] = 3.f;
+    near["A"] = 1.f;
+    // Premultiplied by its alpha of 0.5: the pick reads (4, 5, 6) with Unpremult Position Data on.
+    Channels far;
+    far["P.x"] = 2.f;
+    far["P.y"] = 2.5f;
+    far["P.z"] = 3.f;
+    far["A"] = 0.5f;
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, makeTwoSampleImage(names({ "A", "P.x", "P.y", "P.z" }), near, far));
+
+    ASSERT_TRUE(node != NULL);
+    setLayer(node, kDeepPositionMatteParamPositionData, "P");
+    DeepMatteOpBase* matte = matteOf(node);
+    ASSERT_TRUE(matte != NULL);
+
+    ASSERT_TRUE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    const double closest[] = { 1., 2., 3. };
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(closest[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
+        EXPECT_NEAR(closest[d], knobValue(node, kDeepMatteOpParamTranslate, d), kTolerance) << d;
+    }
+
+    setChoice(node, kDeepMatteOpParamSampleArea, eDeepMatteSampleAreaFurthest);
+    ASSERT_TRUE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    const double furthest[] = { 4., 5., 6. };
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(furthest[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
+        EXPECT_NEAR(furthest[d], knobValue(node, kDeepMatteOpParamTranslate, d), kTolerance) << d;
+    }
+
+    EXPECT_FALSE(matte->pickDeepSampleAt(-5.5, -5.5, kTime, ViewIdx(0)));
+    EXPECT_NEAR(4., knobValue(node, kDeepMatteOpParamTranslate, 0), kTolerance);
+}
+
+TEST_F(DeepMattesAndNoiseTest, IDDeepPickReadsTheClosestOrFurthestSample)
+{
+    Channels near;
+    near["object.id"] = 4.f;
+    near["A"] = 1.f;
+    Channels far;
+    far["object.id"] = 3.5f;
+    far["A"] = 0.5f;
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPIDMATTE, makeTwoSampleImage(names({ "A", "object.id" }), near, far));
+
+    ASSERT_TRUE(node != NULL);
+    setChannel(node, kDeepIDMatteParamIdChannel, "object.id");
+    DeepMatteOpBase* matte = matteOf(node);
+    ASSERT_TRUE(matte != NULL);
+
+    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    EXPECT_NEAR(4., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
+
+    setChoice(node, kDeepMatteOpParamSampleArea, eDeepMatteSampleAreaFurthest);
+    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    EXPECT_NEAR(7., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
+
+    setBool(node, kDeepIDMatteParamUnpremultId, false);
+    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    EXPECT_NEAR(3.5, knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
+}
+
+TEST_F(DeepMattesAndNoiseTest, ColourPickersStillSetTranslateAndID)
+{
+    const DeepImagePtr input = makeImage(names({ "A", "P.x", "P.y", "P.z", "object.id" }), [](int, int) {
+        Channels channels;
+        channels["A"] = 1.f;
+
+        return channels;
+    });
+    NodePtr position = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
+    NodePtr id = createNodeOn(PLUGINID_NATRON_DEEPIDMATTE, input);
+
+    ASSERT_TRUE(position != NULL);
+    ASSERT_TRUE(id != NULL);
+
+    KnobColor* center = dynamic_cast<KnobColor*>(position->getKnobByName(kDeepPositionMatteParamCenter).get());
+    ASSERT_TRUE(center != NULL);
+    center->setValues(0.5, -1., 2., ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+    EXPECT_NEAR(0.5, knobValue(position, kDeepMatteOpParamTranslate, 0), kTolerance);
+    EXPECT_NEAR(-1., knobValue(position, kDeepMatteOpParamTranslate, 1), kTolerance);
+    EXPECT_NEAR(2., knobValue(position, kDeepMatteOpParamTranslate, 2), kTolerance);
+
+    KnobColor* idPick = dynamic_cast<KnobColor*>(id->getKnobByName(kDeepIDMatteParamIdPick).get());
+    ASSERT_TRUE(idPick != NULL);
+    idPick->setValues(6., 0., 0., ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+    EXPECT_NEAR(6., knobValue(id, kDeepIDMatteParamId, 0), kTolerance);
 }

@@ -399,7 +399,8 @@ private:
     void serviceAdmittedFrames();
     void waitUntilNextFrameIsDue();
     void reseedAdmission(int fromTime, RenderDirectionEnum direction);
-    void abortPendingFrameSteps();
+    // With onlyWhileAborting, aborts nothing unless an abort is still being processed.
+    void abortPendingFrameSteps(bool onlyWhileAborting);
     void stopAdmittedFrames();
     // The last the ending step does with this scheduler, which stopRender() may let go of as soon as it returns.
     void postFinishedFrameStep(FrameStepDone done);

@@ -1167,8 +1167,9 @@ void
 OutputSchedulerThread::onAbortRequested(bool /*keepOldestRender*/)
 {
     // Otherwise the queued tasks of a frame submitted to the RenderScheduler are only dropped as they are popped, and
-    // its future finishes late.
-    abortPendingFrameSteps();
+    // its future finishes late. This runs after the abort is flagged, by when the aborted render may have stopped and
+    // the next one started, whose steps must keep running.
+    abortPendingFrameSteps(true);
 
     /// If the scheduler is asleep waiting for the buffer to be filling up, we post a fake request
     /// that will not be processed anyway because the first thing it does is checking for abort
@@ -1179,11 +1180,16 @@ OutputSchedulerThread::onAbortRequested(bool /*keepOldestRender*/)
 }
 
 void
-OutputSchedulerThread::abortPendingFrameSteps()
+OutputSchedulerThread::abortPendingFrameSteps(bool onlyWhileAborting)
 {
     std::vector<AbortableRenderInfoPtr> pending;
     {
         QMutexLocker l(&_imp->pendingStepsMutex);
+        // The thread clears the abort flag before it takes its next task, and a step registers under this lock, so
+        // while the flag reads set here every step belongs to the render being aborted.
+        if (onlyWhileAborting && !isBeingAborted()) {
+            return;
+        }
         for (std::multimap<U64, AbortableRenderInfoPtr>::const_iterator it = _imp->pendingSteps.begin(); it != _imp->pendingSteps.end(); ++it) {
             if (it->second) {
                 pending.push_back(it->second);
@@ -1568,7 +1574,7 @@ OutputSchedulerThread::stopAdmittedFrames()
 {
     _imp->stoppingAdmittedFrames = true;
     _imp->admissionExhausted = true;
-    abortPendingFrameSteps();
+    abortPendingFrameSteps(false);
     for (;;) {
         runFinishedFrameSteps();
         QMutexLocker l(&_imp->bufMutex);
@@ -3088,9 +3094,8 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
         ret |= _imp->currentFrameScheduler->abortThreadedTask(keepOldestRender);
     }
 
-    if ( _imp->scheduler && _imp->scheduler->isWorking() ) {
-        //If any playback active, abort it
-        ret |= _imp->scheduler->abortThreadedTask(keepOldestRender);
+    if (_imp->scheduler) {
+        ret |= _imp->scheduler->abortThreadedTaskIfWorking(keepOldestRender);
     }
 
     return ret;

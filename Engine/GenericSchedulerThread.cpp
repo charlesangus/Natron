@@ -441,6 +441,37 @@ GenericSchedulerThread::abortThreadedTask(bool keepOldestRender)
 }
 
 bool
+GenericSchedulerThread::abortThreadedTaskIfWorking(bool keepOldestRender)
+{
+    if (!isRunning()) {
+        return false;
+    }
+
+    reachStopWindowPoint(this, eStopWindowBeforeReadingWork);
+
+    bool requested = false;
+    {
+        QMutexLocker k1(&_imp->enqueuedTasksMutex);
+        QMutexLocker k2(&_imp->abortRequestedMutex);
+        const bool working = getThreadState() == eThreadStateActive;
+        const bool alreadyAborting = keepOldestRender && (_imp->abortRequested > 0);
+        if (working && !alreadyAborting) {
+            ++_imp->abortRequested;
+            requested = true;
+        }
+    }
+
+    reachStopWindowPoint(this, eStopWindowWorkRead);
+
+    if (!requested) {
+        return false;
+    }
+    onAbortRequested(keepOldestRender);
+
+    return true;
+}
+
+bool
 GenericSchedulerThread::isBeingAborted() const
 {
     QMutexLocker l(&_imp->abortRequestedMutex);

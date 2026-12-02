@@ -64,7 +64,8 @@ public:
 
     /*Set the embedded widget. Only 1 widget can be embedded
        by FloatingWidget. Once set, this function does nothing
-       for subsequent calls. The window is at least minSize, clamped to the screen.*/
+       for subsequent calls. The window is at least minSize, shrunk to fit the
+       available area of the screen holding the docked widget, frame included.*/
     void setWidget(QWidget* w, const QSize& minSize = QSize());
 
     void removeEmbeddedWidget();

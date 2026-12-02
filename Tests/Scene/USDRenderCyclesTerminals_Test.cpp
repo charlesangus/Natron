@@ -47,25 +47,25 @@ const double kSameMean = 1e-3;
 class USDRenderCyclesTerminalsTest
     : public CyclesShaderTest {
 protected:
-    // A diffuse surface displaced by a checker: the checker's squares are 0.3 units apart in height.
+    // A diffuse surface displaced by sine bands 0.3 units high, about three across the plane. The
+    // material keeps the default Bump method, which only tilts the shading normal: a height with a
+    // slope everywhere, unlike a checker's flat steps, changes the shading of the whole plane.
     void displacedPlane(NodePtr* displacement)
     {
         ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
         NodePtr diffuse = shader("cycles_diffuse_bsdf");
-        NodePtr checker = shader("cycles_checker_texture");
+        NodePtr wave = shader("cycles_wave_texture");
         *displacement = shader("cycles_displacement");
-        ASSERT_TRUE(diffuse && checker && *displacement);
+        ASSERT_TRUE(diffuse && wave && *displacement);
         ASSERT_TRUE(set(diffuse, "color", { 0.8, 0.8, 0.8 }));
-        ASSERT_TRUE(set(checker, "color1", { 0., 0., 0. }));
-        ASSERT_TRUE(set(checker, "color2", { 1., 1., 1. }));
-        ASSERT_TRUE(set(checker, "scale", { 4. }));
+        ASSERT_TRUE(set(wave, "scale", { 0.25 }));
         ASSERT_TRUE(set(*displacement, "scale", { 0.3 }));
-        ASSERT_TRUE(connect(checker, "fac", *displacement, "height"));
+        ASSERT_TRUE(connect(wave, "fac", *displacement, "height"));
         ASSERT_TRUE(connectTerminal(diffuse, "BSDF", "cycles_surface"));
     }
 };
 
-// The Cycles Displacement terminal moves the shading of the plane by the checker, and taking the
+// The Cycles Displacement terminal moves the shading of the plane by the bands, and taking the
 // shader off it gives back the plane without it.
 TEST_F(USDRenderCyclesTerminalsTest, GoldenDisplacementTerminalChangesTheRenderUntilItIsRemoved)
 {

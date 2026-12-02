@@ -58,6 +58,8 @@ try:
     project_format.setValue(next((i for i, o in enumerate(format_options) if "shaderCycles" in str(o)), len(format_options) - 1))
 
     read = make("USDRead", 0, 0)
+    # Geometry, not the default BBox: a Cycles view leaves boxed prims out of its frame.
+    read.getParam("initialDraw").setValue(3)
     read.getParam("filename").setValue(FIXTURE)
     builder = make("USDMaterialBuilder", 200, 0)
     builder.getParam("primPath").setValue(MATERIAL)

@@ -37,7 +37,9 @@
 #include "Scene/ProjectionTestUtils.h"
 
 #include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
 using namespace CyclesShaderTestUtils;
@@ -70,6 +72,10 @@ TEST_F(USDRenderCyclesLooksTest, GoldenPrincipledWithPlates)
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
     }
+    // At the default format, the checkerboard's squares are finer than the render's pixels.
+    ProjectPtr project = getApp()->getProject();
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(Format(0, 0, 256, 256, "plates", 1.));
     ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
     NodePtr plate = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
     NodePtr input = shader(PLUGINID_NATRON_INPUT);

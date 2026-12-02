@@ -28,6 +28,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -49,6 +50,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
@@ -162,6 +164,7 @@ protected:
         HydraRender::releaseAllCpuEngines();
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
         SceneQueryPool::instance().releaseIdle();
+        LiveTextureStore::instance().clear();
         BaseTest::TearDown();
     }
 
@@ -311,7 +314,9 @@ protected:
         return false;
     }
 
-    // Renders the RGBA of the USDRender node; false after a gtest failure.
+    // Renders the RGBA of the USDRender node; false after a gtest failure. The render runs off the
+    // main thread, as renders do outside the tests: LiveTextureStore renders no natron:// texture on
+    // the main thread, so a plate would show the missing-texture colour.
     bool render(CyclesRender* out)
     {
         DelegateWarnings warnings;
@@ -319,7 +324,11 @@ protected:
         layers.push_back(ImageLayerDesc::getRGBAComponents());
         std::vector<RenderedPlane> planes;
         std::string error;
-        const bool rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+        bool rendered = false;
+        std::thread worker([&]() {
+            rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+        });
+        worker.join();
         out->delegateWarnings = warnings.messages();
         EXPECT_TRUE(rendered) << error;
         if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)kSize * (std::size_t)kSize * 4)) {

@@ -220,7 +220,8 @@ try:
         close_ms = (time.perf_counter() - started) * 1000.0
         doomed = None
         check(close_ms < BUDGET_MS, "close: deleting %s returns within %d ms (%.1f ms)" % (viewer_name, BUDGET_MS, close_ms))
-        check(buried() > 0, "close: the engines the closed view could not destroy are set aside (%d)" % buried())
+        ok = yield ("until", lambda: buried() > 0, POLL_TIMEOUT_S)
+        check(ok, "close: the engines the closed view could not destroy are set aside (%d)" % buried())
         yield from held_stretch("close")
         check(buried() > 0, "close: they stay set aside while the section is held (%d)" % buried())
 

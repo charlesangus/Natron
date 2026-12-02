@@ -13,7 +13,7 @@
 
 ## Phase 707.1: Fix
 
-- [ ] M707.P1.T1 — Make the floated-viewer host-overlay check capture a drawn viewer
+- [x] M707.P1.T1 — Make the floated-viewer host-overlay check capture a drawn viewer
   - files: `Tests/gui/m172_gl_context_loss.py` (the host-overlay floated cases and its grab helper), the float path (`grep -rn "floatPane\|FloatingWidget" Gui`), `Gui/ViewerGL*.cpp` (paint/overlay, grabFramebuffer), recent history `git log --oneline -- Gui/ViewerGL.cpp Gui/FloatingWidget.cpp Gui/TabWidget.cpp`
   - approach: Read how the script floats the viewer and grabs it, and what the float path does to the GL widget (reparenting a QOpenGLWidget recreates its context and FBO). Decide which side is wrong from code evidence; add diagnostics to the script (widget size, isVisible, window handle) so the gate log shows the state if it still fails. Record the cause in Decisions.
   - verify: GUI gate `--gui "Tests/gui/m172_gl_context_loss.py"` passes, including `[host-overlay] floated` and `floated-twice`, with text pixels >= 448.
@@ -21,3 +21,4 @@
 
 ## Decisions
 - 2026-12-02 (PM, from the implementer's trace) — Product bug: `TabWidget::floatPane` closed the splitter (moving the sibling pane up) before `FloatingWidget::setWidget` read the pane's size, so the floated window took the squashed post-layout size (full width, little height); beside a tall viewer the floated viewer's image area was 0 px and both grabs returned null. The pane's docked size is now taken first and the window is at least that size (clamped to the screen). The script notes each floated widget's size, visibility, exposure and frame count in results.txt without waiting on or checking them: a wait on that state timed out on the runner although the logged state met it (the guitest `until` runner treats an exception in a predicate as false).
+- 2026-12-02 (PM) — Merged as PR #484 (d8eff8b1d0) after two green PR CI attempts on run 46924353890 (attempts 2 and 4; attempt 3 lost to a runner image-pull failure).

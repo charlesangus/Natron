@@ -20,3 +20,4 @@
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM, from the implementer's trace) — Product bug: `TabWidget::floatPane` closed the splitter (moving the sibling pane up) before `FloatingWidget::setWidget` read the pane's size, so the floated window took the squashed post-layout size (full width, little height); beside a tall viewer the floated viewer's image area was 0 px and both grabs returned null. The pane's docked size is now taken first and the window is at least that size (clamped to the screen). The script waits for the floated viewer to be sized, exposed and to swap a frame, and logs that state.

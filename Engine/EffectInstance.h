@@ -417,6 +417,24 @@ public:
     }
 
     /**
+     * @brief The detail a viewer shows for @p output, this effect's evaluated detail: @p output
+     * itself by default. Cheap and callable from any thread.
+     **/
+    virtual GeoDetailConstPtr getViewerDisplayDetail(const GeoDetailConstPtr& output) const
+    {
+        return output;
+    }
+
+    /**
+     * @brief A number that changes whenever getViewerDisplayDetail() would answer differently for
+     * the same output; 0 while it returns the output itself. Any thread.
+     **/
+    virtual U64 getViewerDisplayRevision() const
+    {
+        return 0;
+    }
+
+    /**
      * @brief A version of what the node puts out for UDIM tile at time in view: it changes when an
      * edit can change that tile, and stays put for edits that change only other tiles. The default
      * is the node's content hash with each input folded in by its udimTileVersion() instead of its

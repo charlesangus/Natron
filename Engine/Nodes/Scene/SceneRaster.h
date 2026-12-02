@@ -80,6 +80,9 @@ struct CameraArgs {
     // When set, the camera is this, and cameraPath, pixelAspect and fit are ignored. When not set,
     // the camera is the prim at cameraPath.
     std::optional<ExplicitCamera> explicitCamera;
+    // When set, the buffers are drawn through this frustum as it is, and cameraPath,
+    // explicitCamera, pixelAspect and fit are ignored.
+    std::optional<PXR_NS::GfFrustum> frustum;
     // The texture coordinate primvar, with or without its "primvars:" namespace, whose per-pixel
     // value CameraBuffers::st and udimTile hold; empty to skip them.
     PXR_NS::TfToken stName;
@@ -119,8 +122,8 @@ struct CameraBuffers {
 };
 
 /**
- * @brief The frustum renderCamera draws args through: the explicit camera as it is, or the camera
- * at args.cameraPath conformed per args.fit to width * pixelAspect / height. False, with
+ * @brief The frustum renderCamera draws args through: args.frustum or the explicit camera as it
+ * is, or the camera at args.cameraPath conformed per args.fit to width * pixelAspect / height. False, with
  * *errorMessage set, on the same camera and size errors as renderCamera.
  **/
 bool cameraFrustum(const PXR_NS::UsdStageRefPtr& stage,
@@ -156,6 +159,10 @@ struct BakeArgs {
     // When set and true, drawing stops and bakeUV returns false with an empty error.
     std::function<bool()> cancelled;
 };
+
+// Whether args' size and UDIM tile are ones bakeUV() can bake, with its errors.
+bool validBakeSize(const BakeArgs& args,
+                   std::string* errorMessage) WARN_UNUSED_RETURN;
 
 struct BakeBuffers {
     int width = 0;
@@ -264,6 +271,29 @@ bool triangulateMeshes(const PXR_NS::UsdStageRefPtr& stage,
                        std::string* errorMessage) WARN_UNUSED_RETURN;
 
 /**
+ * @brief The meshes renderCamera draws for prims, read into *meshes in drawnMeshes() order, each
+ * with the st primvar stName where it can be read and with no st (both st and hasSt empty) where
+ * it cannot or stName is empty.
+ **/
+void readDrawnMeshes(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::vector<PXR_NS::SdfPath>& prims,
+                     const PXR_NS::TfToken& stName,
+                     PXR_NS::UsdTimeCode time,
+                     std::vector<TriangulatedMesh>* meshes);
+
+/**
+ * @brief renderCamera() over meshes given as data rather than read from a stage: every mesh is
+ * drawn, and primIndex and meshPaths index meshes. The camera is args.frustum or the explicit
+ * camera; args.prims and args.time are ignored, and a mesh's st is used where it has one when
+ * args.stName is set. False, with *errorMessage set, when there is neither, the explicit camera is
+ * degenerate, or the size is empty.
+ **/
+bool renderCamera(const std::vector<TriangulatedMesh>& meshes,
+                  const CameraArgs& args,
+                  CameraBuffers* buffers,
+                  std::string* errorMessage) WARN_UNUSED_RETURN;
+
+/**
  * @brief A mesh laid out in its texture space as bakeUV() lays it out, read from the stage once,
  * so that the tile can be baked a band of rows at a time: a band's buffers are all that is held,
  * however large the tile.
@@ -278,6 +308,16 @@ public:
 
     // Reads the mesh as bakeUV() does, with its errors. The stage is only read here.
     bool prepare(const PXR_NS::UsdStageRefPtr& stage,
+                 const BakeArgs& args,
+                 std::string* errorMessage) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Lays out mesh, by its st, as the stage overload lays out the mesh it reads; only
+     * coverage, worldPosition and worldNormal are baked, and args.primPath, stName and time are
+     * ignored. False, with *errorMessage set, when args.readerStName or args.shadingFrame is set,
+     * the mesh has no st, or the tile or size is invalid.
+     **/
+    bool prepare(const TriangulatedMesh& mesh,
                  const BakeArgs& args,
                  std::string* errorMessage) WARN_UNUSED_RETURN;
 
@@ -308,6 +348,10 @@ bool udimTiles(const PXR_NS::UsdStageRefPtr& stage,
                PXR_NS::UsdTimeCode time,
                std::set<int>* tiles,
                std::string* errorMessage) WARN_UNUSED_RETURN;
+
+// udimTiles() over a mesh given as data, by its st; a mesh with no st covers no tile.
+void udimTiles(const TriangulatedMesh& mesh,
+               std::set<int>* tiles);
 } // namespace SceneRaster
 
 NATRON_NAMESPACE_EXIT

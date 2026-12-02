@@ -44,6 +44,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/TexturePaintBasePrivate.h"
@@ -258,13 +259,16 @@ USDTexturePaint::openInputScene(const EffectInstancePtr& input,
 }
 
 bool
-USDTexturePaint::matchedMeshes(const TexturePaintInputScene& scene,
-                               const std::string& pattern,
-                               const std::string& stName,
-                               TexturePaintMeshes* meshes,
-                               std::string* error) const
+USDTexturePaint::openMeshSource(const EffectInstancePtr& input,
+                                double time,
+                                ViewIdx view,
+                                double fps,
+                                const std::string& pattern,
+                                const std::string& stName,
+                                std::shared_ptr<const PaintMeshSource>* source,
+                                std::string* error) const
 {
-    return USDTexturePaintCache::matchedMeshes(scene.stage, pattern, PXR_NS::TfToken(stName), &meshes->paths, error);
+    return PaintMeshSource::open(input, time, view, pattern, PXR_NS::TfToken(stName), fps, source, error);
 }
 
 std::vector<KnobStringPtr>

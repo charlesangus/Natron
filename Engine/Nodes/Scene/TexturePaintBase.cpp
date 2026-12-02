@@ -86,6 +86,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -991,21 +992,12 @@ TexturePaintBase::getCoveredTiles(double time,
         }
     }
 
-    TexturePaintInputScene scene;
-    if (!openInputScene(getInput(meshInput()), time, view, fps, &scene, error)) {
+    std::shared_ptr<const PaintMeshSource> source;
+    if (!openMeshSource(getInput(meshInput()), time, view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &source, error)) {
         return false;
     }
-    if (scene.stage) {
-        const PXR_NS::TfToken stName(primvar.empty() ? std::string("st") : primvar);
-        TexturePaintMeshes meshes;
-        if (!matchedMeshes(scene, getPrimPatternExpression(), stName.GetString(), &meshes, error)) {
-            return false;
-        }
-        for (const PXR_NS::SdfPath& mesh : meshes.paths) {
-            if (!SceneRaster::udimTiles(scene.stage, mesh, stName, scene.time, tiles, error)) {
-                return false;
-            }
-        }
+    if (source && !source->coveredTiles(tiles, error)) {
+        return false;
     }
 
     // A few, so that the frames an animated scene plays through each keep theirs.
@@ -1934,39 +1926,33 @@ TexturePaintBase::runBakeOutput(BakeOutputRun& run,
             }
         }
     } rollBack = { run.undoFiles, _tileEpoch, weakSelf(), control.cancelled, true };
-    TexturePaintInputScene scene;
-    if (!openInputScene(run.input, run.time, run.view, run.fps, &scene, error)) {
+    const PXR_NS::TfToken stName(run.primvar.empty() ? std::string("st") : run.primvar);
+    std::shared_ptr<const PaintMeshSource> source;
+    if (!openMeshSource(run.input, run.time, run.view, run.fps, run.expression, stName.GetString(), &source, error)) {
         return false;
     }
-    if (!scene.stage) {
+    if (!source) {
         *error = tr("There is no input scene to bake the painted texture of.").toStdString();
 
         return false;
     }
-    const PXR_NS::TfToken stName(run.primvar.empty() ? std::string("st") : run.primvar);
-    TexturePaintMeshes matched;
-    if (!matchedMeshes(scene, run.expression, stName.GetString(), &matched, error)) {
-        return false;
-    }
-    const std::vector<PXR_NS::SdfPath>& meshes = matched.paths;
+    const std::vector<PXR_NS::SdfPath>& meshes = source->targets();
     std::set<int> tiles;
-    for (const PXR_NS::SdfPath& mesh : meshes) {
-        if (!SceneRaster::udimTiles(scene.stage, mesh, stName, scene.time, &tiles, error)) {
-            return false;
-        }
+    if (!source->coveredTiles(&tiles, error)) {
+        return false;
     }
     if (tiles.empty()) {
         *error = tr("Prim Pattern matches no mesh with the primvar %1 to bake the painted texture of.").arg(QString::fromStdString(stName.GetString())).toStdString();
 
         return false;
     }
-    LiveTextureStore::instance().prepare(SceneOps::getLiveTextures(scene.scene), run.time);
+    source->prepareLiveTextures(run.time);
     const bool animated = getTextureMode() == eTextureModeAnimated;
     const double steps = (double)tiles.size() * (double)(run.lastFrame - run.firstFrame + 1);
     double stepsDone = 0.;
     std::set<std::string> swept;
     // The scene of the frame an Animated Paint Only bake composes the Bake Inputs base over.
-    std::unique_ptr<TexturePaintInputScene> frameScene;
+    std::shared_ptr<const PaintMeshSource> frameSource;
     double frameSceneTime = 0.;
     for (int frame = run.firstFrame; frame <= run.lastFrame; ++frame) {
         const double frameTime = animated ? (double)frame : run.time;
@@ -2017,24 +2003,23 @@ TexturePaintBase::runBakeOutput(BakeOutputRun& run,
                     if (!MaterialBake::purposePath(paintOnlyPattern(framePattern), purpose.toStdString(), tile, &paintPath, error)) {
                         return false;
                     }
-                    if (animated && (!frameScene || (frameSceneTime != frameTime))) {
-                        frameScene.reset(new TexturePaintInputScene);
-                        if (!openInputScene(run.input, frameTime, run.view, run.fps, frameScene.get(), error)) {
+                    if (animated && (!frameSource || (frameSceneTime != frameTime))) {
+                        // The meshes matched at the bake's time, read at the frame's.
+                        std::shared_ptr<const PaintMeshSource> opened;
+                        frameSource.reset();
+                        if (!openMeshSource(run.input, frameTime, run.view, run.fps, run.expression, std::string(), &opened, error)) {
                             return false;
                         }
-                        if (!frameScene->stage) {
+                        if (!opened) {
                             *error = tr("There is no input scene to bake the painted texture of.").toStdString();
 
                             return false;
                         }
+                        frameSource = opened->withTargets(meshes, stName);
                         frameSceneTime = frameTime;
                     }
-                    const TexturePaintInputScene& baseScene = animated ? *frameScene : scene;
                     USDTexturePaintCache::TileArgs baseArgs;
-                    baseArgs.stage = baseScene.stage;
-                    baseArgs.meshes = meshes;
-                    baseArgs.stName = stName;
-                    baseArgs.time = baseScene.time;
+                    baseArgs.source = animated ? frameSource : source;
                     baseArgs.udimTile = tile;
                     baseArgs.size = run.size;
                     baseArgs.basePath = getBasePath(purpose.toStdString(), tile, frameTime);
@@ -3420,28 +3405,17 @@ TexturePaintBase::buildTiles(double time,
         return true;
     }
 
-    TexturePaintInputScene scene;
     EffectInstancePtr input = getInput(meshInput());
     const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
-    if (!openInputScene(input, time, view, fps, &scene, error)) {
+    const std::string primvar = getUvPrimvar();
+    USDTexturePaintCache::TileArgs args;
+    if (!openMeshSource(input, time, view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &args.source, error)) {
         return false;
     }
-    USDTexturePaintCache::TileArgs args;
     args.udimTile = tile;
     args.size = size;
     args.paintOnly = paintOnly;
     args.cancelled = cancelled;
-    if (scene.stage) {
-        args.stage = scene.stage;
-        args.time = scene.time;
-        const std::string primvar = getUvPrimvar();
-        args.stName = PXR_NS::TfToken(primvar.empty() ? std::string("st") : primvar);
-        TexturePaintMeshes matched;
-        if (!matchedMeshes(scene, getPrimPatternExpression(), args.stName.GetString(), &matched, error)) {
-            return false;
-        }
-        args.meshes = std::move(matched.paths);
-    }
 
     std::vector<std::pair<RotoLayerPtr, NodePtr>> sessions;
     for (const RotoLayerPtr& session : laid) {
@@ -4255,21 +4229,23 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
     if (mode == PaintThrough::eModeCamera) {
         const AppInstancePtr app = getApp();
         const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
-        TexturePaintInputScene opened;
+        std::shared_ptr<const PaintMeshSource> opened;
         std::string sceneError;
         std::string unresolved;
-        bool resolved = openInputScene(getInput(meshInput()), frame, direct.view, fps, &opened, &sceneError) && opened.stage;
+        bool resolved = openMeshSource(getInput(meshInput()), frame, direct.view, fps, std::string(), std::string(), &opened, &sceneError) && opened;
+        const PXR_NS::UsdStageRefPtr stage = resolved ? opened->cameraStage() : PXR_NS::UsdStageRefPtr();
+        resolved = resolved && stage;
         if (resolved) {
             std::string path = cameraPath;
             if (path.empty()) {
-                const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(opened.stage);
+                const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
                 path = cameras.empty() ? std::string() : cameras.front().GetString();
             }
             if (path.empty()) {
                 resolved = false;
                 unresolved = tr("The scene has no camera to project through.").toStdString();
             } else {
-                resolved = projector.resolve(opened.stage, path, opened.time, region.width() / region.height(), fit, &unresolved);
+                resolved = projector.resolve(stage, path, opened->time(), region.width() / region.height(), fit, &unresolved);
             }
         } else {
             unresolved = cameraPath.empty() ? tr("No scene to find a camera in.").toStdString() : tr("No scene to find the camera \"%1\" in.").arg(QString::fromStdString(cameraPath)).toStdString();
@@ -4334,29 +4310,24 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
 {
     const AppInstancePtr app = getApp();
     const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
-    TexturePaintInputScene scene;
+    const std::string primvar = getUvPrimvar();
+    std::shared_ptr<const PaintMeshSource> source;
 
-    if (!openInputScene(getInput(meshInput()), direct.time, direct.view, fps, &scene, error)) {
+    if (!openMeshSource(getInput(meshInput()), direct.time, direct.view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &source, error)) {
         return false;
     }
-    if (!scene.stage) {
+    if (!source) {
         return true;
     }
     PaintMeshIndex::Key key;
-    const NodePtr input = getNode()->getInput(meshInput());
-    key.sceneHash = input ? input->getHashValue() : 0;
-    const std::string primvar = getUvPrimvar();
-    key.stName = PXR_NS::TfToken(primvar.empty() ? std::string("st") : primvar);
-    key.time = scene.time;
-    TexturePaintMeshes matched;
-    if (!matchedMeshes(scene, getPrimPatternExpression(), key.stName.GetString(), &matched, error)) {
-        return false;
-    }
-    key.meshes = std::move(matched.paths);
+    key.sceneHash = source->hash();
+    key.stName = source->stName();
+    key.time = source->time();
+    key.meshes = source->targets();
     if (key.meshes.empty()) {
         return true;
     }
-    if (!direct.index.buildFromStage(scene.stage, key, 0, error)) {
+    if (!direct.index.buildFromSource(*source, key, 0, error)) {
         return false;
     }
     (void)getSessionCamera(session, &direct.camera);
@@ -4378,8 +4349,8 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
     TexelPages::BaseFill colours;
     if (!paintOnly && direct.plane.isColorLayer()) {
         std::vector<PXR_NS::GfVec3f> meshColours;
-        for (const PXR_NS::SdfPath& path : key.meshes) {
-            meshColours.push_back(USDTexturePaintCache::meshBaseColor(scene.stage->GetPrimAtPath(path), scene.time));
+        for (std::size_t i = 0; i < key.meshes.size(); ++i) {
+            meshColours.push_back(source->constantBase(i));
         }
         colours = TexelSplat::meshColourBase(direct.coverage, meshColours);
     }
@@ -6004,27 +5975,19 @@ TexturePaintBase::runSessionBake(double time,
     AppInstancePtr app = getApp();
     const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
     const std::string primvar = getUvPrimvar();
-    TexturePaintInputScene scene;
+    std::shared_ptr<const PaintMeshSource> source;
 
-    if (!openInputScene(getInput(meshInput()), time, view, fps, &scene, error)) {
+    if (!openMeshSource(getInput(meshInput()), time, view, fps, getPrimPatternExpression(), primvar.empty() ? std::string("st") : primvar, &source, error)) {
         return false;
     }
-    if (!scene.stage) {
+    if (!source) {
         return true;
     }
-    const PXR_NS::TfToken stName(primvar.empty() ? std::string("st") : primvar);
-    TexturePaintMeshes matched;
-    if (!matchedMeshes(scene, getPrimPatternExpression(), stName.GetString(), &matched, error)) {
+    std::set<int> tiles;
+    if (!source->coveredTiles(&tiles, error)) {
         return false;
     }
-    const std::vector<PXR_NS::SdfPath>& meshes = matched.paths;
-    std::set<int> tiles;
-    for (const PXR_NS::SdfPath& mesh : meshes) {
-        if (!SceneRaster::udimTiles(scene.stage, mesh, stName, scene.time, &tiles, error)) {
-            return false;
-        }
-    }
-    LiveTextureStore::instance().prepare(SceneOps::getLiveTextures(scene.scene), time);
+    source->prepareLiveTextures(time);
     const std::list<ImageLayerDesc> planes = getOutputPlanes(time, view);
     double tilesDone = 0.;
     for (int tile : tiles) {

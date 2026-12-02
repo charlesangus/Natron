@@ -29,13 +29,16 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/AppManager.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Engine/Nodes/Scene/TextureProjection.h"
+#include "Engine/Nodes/Scene/USDTexturePaintCache.h"
 #include "Engine/Plugin.h"
 
 NATRON_NAMESPACE_USING
@@ -331,4 +334,109 @@ TEST(TextureProjection, AMissingCameraFailsNamingItsPath)
 
     EXPECT_FALSE(TextureProjection::project(stage, source(), args, &result, &error));
     EXPECT_NE(std::string::npos, error.find("/nowhere")) << error;
+}
+
+namespace {
+// A smaller quad at z = 1, in front of part of the target, its st over the middle of the tile.
+const char* const kSide = R"(
+def Mesh "Side"
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-0.5, -0.5, 1), (0.5, -0.5, 1), (0.5, 0.5, 1), (-0.5, 0.5, 1)]
+    texCoord2f[] primvars:st = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)] (
+        interpolation = "vertex"
+    )
+}
+)";
+
+bool
+sameFloats(const std::vector<float>& a,
+           const std::vector<float>& b)
+{
+    return (a.size() == b.size()) && (a.empty() || (std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0));
+}
+} // anon namespace
+
+TEST(TextureProjectionTest, SourceMatchesStage)
+{
+    PXR_NS::UsdStageRefPtr stage = openStage(target() + kSide + kOccluder);
+    ASSERT_TRUE(bool(stage));
+
+    // A gradient, so that any shift of where a texel samples shows.
+    std::vector<float> pixels((std::size_t)kImageSize * kImageSize * 4);
+    std::vector<float> mask((std::size_t)kImageSize * kImageSize);
+    for (int y = 0; y < kImageSize; ++y) {
+        for (int x = 0; x < kImageSize; ++x) {
+            const std::size_t i = (std::size_t)x + (std::size_t)y * kImageSize;
+            pixels[i * 4] = (float)x / kImageSize;
+            pixels[i * 4 + 1] = (float)y / kImageSize;
+            pixels[i * 4 + 2] = 0.5f;
+            pixels[i * 4 + 3] = 1.f;
+            mask[i] = (float)(x + y) / (2 * kImageSize);
+        }
+    }
+    TextureProjection::SourceImage image;
+    image.rgba = pixels.data();
+    image.width = kImageSize;
+    image.height = kImageSize;
+
+    const std::string pattern = "/Target /Side /Occluder /cam";
+    const PXR_NS::TfToken stName("st");
+    std::vector<PXR_NS::SdfPath> matched;
+    std::string error;
+    ASSERT_TRUE(USDTexturePaintCache::matchedMeshes(stage, pattern, stName, &matched, &error)) << error;
+    ASSERT_EQ(2u, matched.size());
+    std::shared_ptr<const PaintMeshSource> source;
+    ASSERT_TRUE(UsdPaintMeshSource::create(stage, PXR_NS::UsdTimeCode::Default(), pattern, stName, 0, std::shared_ptr<UsdPaintMeshSource::Scene>(), &source, &error)) << error;
+    ASSERT_TRUE(bool(source));
+    ASSERT_TRUE(source->targets() == matched);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        TextureProjection::Args args = projectionArgs();
+        args.edgeDilation = 2;
+        if (pass == 1) {
+            args.explicitCamera = explicitCamera();
+            args.projectBackFaces = true;
+        }
+        // The source is read once and reused, as a tile's sessions reuse it.
+        for (std::size_t t = 0; t < matched.size(); ++t) {
+            args.meshPath = matched[t];
+            TextureProjection::Result fromStage;
+            TextureProjection::Result fromSource;
+            ASSERT_TRUE(TextureProjection::project(stage, image, args, &fromStage, &error)) << error;
+            ASSERT_TRUE(TextureProjection::project(*source, t, image, args, &fromSource, &error)) << error;
+            EXPECT_EQ(fromStage.width, fromSource.width);
+            EXPECT_EQ(fromStage.height, fromSource.height);
+            EXPECT_TRUE(sameFloats(fromStage.rgba, fromSource.rgba)) << matched[t].GetString() << ", pass " << pass;
+            EXPECT_TRUE(fromStage.coverage == fromSource.coverage) << matched[t].GetString() << ", pass " << pass;
+        }
+
+        std::vector<float> base((std::size_t)kSize * kSize * 4, 0.25f);
+        std::vector<float> overStage = base;
+        std::vector<float> overSource = base;
+        ASSERT_TRUE(TextureProjection::projectOver(stage, image, mask.data(), args, matched, overStage.data(), &error)) << error;
+        ASSERT_TRUE(TextureProjection::projectOver(*source, image, mask.data(), args, overSource.data(), &error)) << error;
+        EXPECT_TRUE(sameFloats(overStage, overSource)) << "pass " << pass;
+        EXPECT_FALSE(sameFloats(base, overSource)) << "pass " << pass;
+    }
+
+    // Each source reports what the stage's projection reports.
+    TextureProjection::Args args = projectionArgs();
+    args.cameraPath = PXR_NS::SdfPath("/nowhere");
+    TextureProjection::Result result;
+    std::string stageError;
+    std::string sourceError;
+    EXPECT_FALSE(TextureProjection::project(stage, image, args, &result, &stageError));
+    EXPECT_FALSE(TextureProjection::project(*source, 0, image, args, &result, &sourceError));
+    EXPECT_EQ(stageError, sourceError);
+
+    args = projectionArgs();
+    args.width = 0;
+    std::vector<float> rgba((std::size_t)kSize * kSize * 4, 0.f);
+    stageError.clear();
+    sourceError.clear();
+    EXPECT_FALSE(TextureProjection::projectOver(stage, image, mask.data(), args, matched, rgba.data(), &stageError));
+    EXPECT_FALSE(TextureProjection::projectOver(*source, image, mask.data(), args, rgba.data(), &sourceError));
+    EXPECT_EQ(stageError, sourceError);
 }

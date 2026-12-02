@@ -74,6 +74,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct TexturePaintInputScene;
+
 /**
  * @brief Paints on the meshes of the input scene that Prim Pattern matches, laid out by UV Primvar
  * (TexturePaintBase). Bake Inputs bakes the look of the materials bound to the meshes into the
@@ -176,17 +178,14 @@ protected:
     virtual void initializeSourceKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
     virtual void initializeBaseKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
     virtual void initializeBasePaths(const std::string& name) OVERRIDE FINAL;
-    virtual bool openInputScene(const EffectInstancePtr& input,
+    virtual bool openMeshSource(const EffectInstancePtr& input,
                                 double time,
                                 ViewIdx view,
                                 double fps,
-                                TexturePaintInputScene* scene,
+                                const std::string& pattern,
+                                const std::string& stName,
+                                std::shared_ptr<const PaintMeshSource>* source,
                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    virtual bool matchedMeshes(const TexturePaintInputScene& scene,
-                               const std::string& pattern,
-                               const std::string& stName,
-                               TexturePaintMeshes* meshes,
-                               std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string getUvPrimvar() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     // The Bake Inputs file of purpose at tile, as getBakedInputPath().
     virtual std::string getBasePath(const std::string& purpose, int tile, double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -212,6 +211,14 @@ private:
 
     // The baked file of purpose at tile, empty when the last bake wrote none.
     std::string getBakedInputPath(const std::string& purpose, int tile, double time) const WARN_UNUSED_RETURN;
+
+    // Opens the scene of input at time into *scene, which Bake Inputs bakes the look of whole.
+    bool openInputScene(const EffectInstancePtr& input,
+                        double time,
+                        ViewIdx view,
+                        double fps,
+                        TexturePaintInputScene* scene,
+                        std::string* error) const WARN_UNUSED_RETURN;
 
     PrimSelector _primPattern;
     KnobStringWPtr _uvPrimvar;

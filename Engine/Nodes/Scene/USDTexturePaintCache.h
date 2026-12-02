@@ -45,6 +45,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class PaintMeshSource;
+
 /**
  * @brief How a texture paint node turns its sessions into UDIM tiles, and the disk cache it keeps them in.
  *
@@ -79,7 +81,15 @@ bool matchedMeshes(const PXR_NS::UsdStageRefPtr& stage,
                    std::vector<PXR_NS::SdfPath>* meshes,
                    std::string* error) WARN_UNUSED_RETURN;
 
+// Of the prims selected, in their order, the meshes matchedMeshes() keeps.
+std::vector<PXR_NS::SdfPath> meshesWithPrimvar(const PXR_NS::UsdStageRefPtr& stage,
+                                               const std::vector<PXR_NS::SdfPath>& selected,
+                                               const PXR_NS::TfToken& stName) WARN_UNUSED_RETURN;
+
 struct TileArgs {
+    // When set, the meshes are its targets read at its time with its stName, and stage, meshes,
+    // stName and time are ignored.
+    std::shared_ptr<const PaintMeshSource> source;
     PXR_NS::UsdStageRefPtr stage;
     std::vector<PXR_NS::SdfPath> meshes;
     PXR_NS::TfToken stName = PXR_NS::TfToken("st");

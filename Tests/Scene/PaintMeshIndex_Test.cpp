@@ -36,6 +36,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 
 NATRON_NAMESPACE_USING
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -352,4 +353,127 @@ TEST(PaintMeshIndex, AnEmptyIndexHitsNothingAndHidesNothing)
     std::uint8_t seen = 2;
     index.visible(&point, nullptr, 1, perspectiveCamera(), 0.01, &seen);
     EXPECT_EQ(1, seen);
+}
+
+namespace {
+// A target quad at z = 0, a second target in front of part of it, and a quad without st above
+// both that only occludes.
+const char* const kPaintScene = R"(#usda 1.0
+def Mesh "Floor"
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+        interpolation = "vertex"
+    )
+}
+def Mesh "Step"
+{
+    int[] faceVertexCounts = [3, 3]
+    int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+    point3f[] points = [(0, 0, 1), (1.5, 0, 1), (1.5, 1.5, 1), (0, 1.5, 1)]
+    texCoord2f[] primvars:st = [(1.1, 0.1), (1.9, 0.1), (1.9, 0.9), (1.1, 0.9)] (
+        interpolation = "vertex"
+    )
+}
+def Mesh "Lid"
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-1.5, -1.5, 3), (-0.5, -1.5, 3), (-0.5, -0.5, 3), (-1.5, -0.5, 3)]
+}
+)";
+
+bool
+sameMesh(const SceneRaster::TriangulatedMesh& a,
+         const SceneRaster::TriangulatedMesh& b)
+{
+    return (a.path == b.path) && (a.worldPoints == b.worldPoints) && (a.triangles == b.triangles) && (a.faceIndices == b.faceIndices) && (a.normals == b.normals) && (a.st == b.st) && (a.hasSt == b.hasSt);
+}
+
+bool
+sameMeshes(const std::vector<SceneRaster::TriangulatedMesh>& a,
+           const std::vector<SceneRaster::TriangulatedMesh>& b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!sameMesh(a[i], b[i])) {
+            return false;
+        }
+    }
+
+    return true;
+}
+} // anonymous namespace
+
+TEST(PaintMeshIndexTest, BuildFromSourceMatchesStage)
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(kPaintScene));
+    UsdStageRefPtr stage = UsdStage::Open(layer);
+    ASSERT_TRUE(bool(stage));
+
+    std::shared_ptr<const PaintMeshSource> source;
+    std::string error;
+    ASSERT_TRUE(UsdPaintMeshSource::create(stage, UsdTimeCode::Default(), "/Floor /Step /Lid", TfToken("st"), 7, std::shared_ptr<UsdPaintMeshSource::Scene>(), &source, &error)) << error;
+    ASSERT_TRUE(bool(source));
+    ASSERT_EQ(2u, source->targets().size());
+
+    PaintMeshIndex::Key key;
+    key.sceneHash = source->hash();
+    key.meshes = source->targets();
+    key.stName = source->stName();
+    key.time = source->time();
+
+    PaintMeshIndex fromStage;
+    PaintMeshIndex fromSource;
+    ASSERT_TRUE(fromStage.buildFromStage(stage, key, 1, &error)) << error;
+    ASSERT_TRUE(fromSource.buildFromSource(*source, key, 1, &error)) << error;
+    EXPECT_TRUE(fromSource.isBuiltFrom(key));
+    EXPECT_TRUE(sameMeshes(fromStage.targets(), fromSource.targets()));
+    EXPECT_TRUE(sameMeshes(fromStage.occluders(), fromSource.occluders()));
+    ASSERT_EQ(1u, fromSource.occluders().size());
+    EXPECT_EQ(SdfPath("/Lid"), fromSource.occluders()[0].path);
+
+    // The same rays meet the same surfaces, the occluder hiding the floor under it from both.
+    int hits = 0;
+    int misses = 0;
+    for (int y = 0; y < 24; ++y) {
+        for (int x = 0; x < 24; ++x) {
+            const double u = (x + 0.5) / 24.;
+            const double v = (y + 0.5) / 24.;
+            PaintMeshIndex::Hit a;
+            PaintMeshIndex::Hit b;
+            const bool hitA = fromStage.raycast(perspectiveCamera(), u, v, &a);
+            const bool hitB = fromSource.raycast(perspectiveCamera(), u, v, &b);
+            ASSERT_EQ(hitA, hitB) << x << ", " << y;
+            if (!hitA) {
+                ++misses;
+                continue;
+            }
+            ++hits;
+            EXPECT_EQ(a.mesh, b.mesh) << x << ", " << y;
+            EXPECT_EQ(a.triangle, b.triangle) << x << ", " << y;
+            EXPECT_TRUE(a.barycentrics == b.barycentrics) << x << ", " << y;
+            EXPECT_TRUE(a.st == b.st) << x << ", " << y;
+            EXPECT_EQ(a.udimTile, b.udimTile) << x << ", " << y;
+            EXPECT_EQ(a.distance, b.distance) << x << ", " << y;
+        }
+    }
+    EXPECT_GT(hits, 0);
+    EXPECT_GT(misses, 0);
+
+    PaintMeshIndex missing;
+    std::string stageError;
+    std::string sourceError;
+    PaintMeshIndex::Key wrong = key;
+    wrong.meshes.push_back(SdfPath("/Nowhere"));
+    const UsdPaintMeshSource wrongSource(stage, key.time, wrong.meshes, key.stName);
+    EXPECT_FALSE(missing.buildFromStage(stage, wrong, 1, &stageError));
+    EXPECT_FALSE(missing.buildFromSource(wrongSource, wrong, 1, &sourceError));
+    EXPECT_EQ(stageError, sourceError);
+    EXPECT_FALSE(missing.isBuiltFrom(wrong));
 }

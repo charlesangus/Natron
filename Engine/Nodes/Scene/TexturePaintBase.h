@@ -94,8 +94,7 @@ class USDTexturePaintBaker;
 struct USDTexturePaintFileStep;
 class USDTexturePaintInteract;
 struct USDTexturePaintDirect;
-struct TexturePaintInputScene;
-struct TexturePaintMeshes;
+class PaintMeshSource;
 
 namespace SceneRaster {
 struct ExplicitCamera;
@@ -818,21 +817,20 @@ protected:
     // Gives the base path knobs their defaults on a node just created, named name.
     virtual void initializeBasePaths(const std::string& name) = 0;
 
-    // Opens the scene of input at time into *scene; false with *error set when it has none.
-    virtual bool openInputScene(const EffectInstancePtr& input,
+    /**
+     * Opens the meshes of input at time into *source: the targets are those pattern picks that
+     * carry the UV primvar stName, none when stName is empty. *source is left null when input has
+     * no scene; false with *error set when it cannot be opened. The source is read on the calling
+     * thread only.
+     **/
+    virtual bool openMeshSource(const EffectInstancePtr& input,
                                 double time,
                                 ViewIdx view,
                                 double fps,
-                                TexturePaintInputScene* scene,
+                                const std::string& pattern,
+                                const std::string& stName,
+                                std::shared_ptr<const PaintMeshSource>* source,
                                 std::string* error) const WARN_UNUSED_RETURN
-        = 0;
-
-    // The meshes of scene that pattern picks and that carry the UV primvar stName.
-    virtual bool matchedMeshes(const TexturePaintInputScene& scene,
-                               const std::string& pattern,
-                               const std::string& stName,
-                               TexturePaintMeshes* meshes,
-                               std::string* error) const WARN_UNUSED_RETURN
         = 0;
 
     // The UV primvar the meshes are painted through.

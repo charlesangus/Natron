@@ -55,10 +55,6 @@ struct TexturePaintInputScene {
     PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default();
 };
 
-struct TexturePaintMeshes {
-    std::vector<PXR_NS::SdfPath> paths;
-};
-
 namespace TexturePaintShared {
 /**
  * The purposes, UDIM tiles and first and last frames a bake record names, and whether it was

@@ -851,6 +851,47 @@ protected:
     // The base bakes' path knobs.
     virtual std::vector<KnobOutputFilePtr> getBasePathKnobs() const WARN_UNUSED_RETURN = 0;
 
+    // The input the paint-through Camera mode lists and resolves its cameras on.
+    virtual int cameraInput() const WARN_UNUSED_RETURN
+    {
+        return meshInput();
+    }
+
+    /**
+     * @brief Makes the base of tile at time ready before getBasePath() is asked for it, on the
+     * thread that builds or bakes the tile; cancelled tells when to give up. *warning receives
+     * what the user should know about the base, kept with the tile. False with *error set when it
+     * cannot be made; false with *error empty when cancelled.
+     **/
+    virtual bool prepareBase(int /*tile*/,
+                             double /*time*/,
+                             ViewIdx /*view*/,
+                             const std::function<bool()>& /*cancelled*/,
+                             std::string* /*warning*/,
+                             std::string* /*error*/)
+    {
+        return true;
+    }
+
+    // Whether a tile with no base file starts from the meshes' constant colour, else from transparent black.
+    virtual bool hasConstantBase() const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    // What else the base depends on, which the tile cache key holds; 0 for nothing.
+    virtual U64 getBaseHash() const WARN_UNUSED_RETURN
+    {
+        return 0;
+    }
+
+    /**
+     * @brief The directory the tiles of this node are cached in, named by its cache ID, in
+     * *directory. False with *error set when it cannot be claimed: no tile is written to a
+     * directory nothing holds, and the claim is tried again after a while.
+     **/
+    bool getTileDirectory(std::string* directory, std::string* error) const WARN_UNUSED_RETURN;
+
     // What the baker's closures hold instead of this, so that a bake never outlives the node unseen.
     std::weak_ptr<TexturePaintBase> weakSelf();
 
@@ -974,12 +1015,8 @@ private:
     // Locks Output Mode while a Bake Output is in effect.
     void refreshOutputModeLock();
 
-    /**
-     * @brief The directory the tiles of this node are cached in, named by its cache ID, in
-     * *directory. False with *error set when it cannot be claimed: no tile is written to a
-     * directory nothing holds, and the claim is tried again after a while.
-     **/
-    bool getTileDirectory(std::string* directory, std::string* error) const WARN_UNUSED_RETURN;
+    // Connects the input cameraInput() names, when it is not the mesh input, to a through view's Camera input.
+    void connectThroughViewCamera(const NodePtr& viewNode) const;
 
     /**
      * @brief The sessions a tile lays over its base, in order. With only, the sessions that are

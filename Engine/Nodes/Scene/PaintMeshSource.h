@@ -67,7 +67,7 @@ public:
      * nothing is matched and targets() is empty; the pattern is then only read by viewMeshes().
      * False, with *error set, when the input cannot be evaluated or composed or the pattern is
      * invalid. An input of geometry is read by GeoPaintMeshSource, pattern being its primitive
-     * group, with no camera scene; its errors.
+     * group, with the scene of cameraInput, when there is one, as its camera scene; its errors.
      **/
     static bool open(const EffectInstancePtr& input,
                      double time,
@@ -76,7 +76,8 @@ public:
                      const PXR_NS::TfToken& stName,
                      double fps,
                      std::shared_ptr<const PaintMeshSource>* source,
-                     std::string* error) WARN_UNUSED_RETURN;
+                     std::string* error,
+                     const EffectInstancePtr& cameraInput = EffectInstancePtr()) WARN_UNUSED_RETURN;
 
     const std::vector<PXR_NS::SdfPath>& targets() const;
     const PXR_NS::TfToken& stName() const;

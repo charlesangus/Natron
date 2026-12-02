@@ -448,7 +448,8 @@ USDTexturePaintThroughView::renderView(double time,
     const std::string pattern = primPattern ? primPattern->getValue() : std::string();
     // No texture coordinates: the pattern is read only once the camera is found.
     std::shared_ptr<const PaintMeshSource> source;
-    if (!PaintMeshSource::open(input, time, view, pattern, PXR_NS::TfToken(), fps, &source, error)) {
+    const EffectInstancePtr cameraInput = (getNInputs() > kUSDTexturePaintThroughViewInputCamera) ? getInput(kUSDTexturePaintThroughViewInputCamera) : EffectInstancePtr();
+    if (!PaintMeshSource::open(input, time, view, pattern, PXR_NS::TfToken(), fps, &source, error, cameraInput)) {
         if (cancelled()) {
             error->clear();
         }

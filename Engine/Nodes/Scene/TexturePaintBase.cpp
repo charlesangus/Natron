@@ -661,7 +661,7 @@ TexturePaintBase::initializeKnobs()
     throughPage->addKnob(previewOpacity);
     _previewOpacity = previewOpacity;
     for (int i = 0; i < paintThroughInputs().second; ++i) {
-        _paintThrough[i] = PaintThrough::createKnobs(this, throughPage, "Bg" + std::to_string(paintThroughInputs().first + i + 1));
+        _paintThrough[i] = PaintThrough::createKnobs(this, throughPage, getInputLabel(paintThroughInputs().first + i));
     }
 } // TexturePaintBase::initializeKnobs
 
@@ -1381,6 +1381,7 @@ TexturePaintBase::configurePaintThroughPreview(const void* owner,
             viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
         }
     }
+    connectThroughViewCamera(viewNode);
 
     return true;
 }
@@ -1525,6 +1526,10 @@ TexturePaintBase::getTileCacheKey(double time,
     }
     const NodePtr input = getNode()->getInput(meshInput());
     hasher.appendU64(input ? input->getHashValue() : 0);
+    const U64 baseHash = getBaseHash();
+    if (baseHash) {
+        hasher.appendU64(baseHash);
+    }
 
     // A Bg input is read only by the strokes that name it as their Source, so only those tiles change with it.
     for (const int inputNb : getPaintThroughInputsInUse()) {
@@ -2022,6 +2027,11 @@ TexturePaintBase::runBakeOutput(BakeOutputRun& run,
                     baseArgs.source = animated ? frameSource : source;
                     baseArgs.udimTile = tile;
                     baseArgs.size = run.size;
+                    baseArgs.constantBase = hasConstantBase();
+                    std::string baseWarning;
+                    if (!prepareBase(tile, frameTime, run.view, control.cancelled, &baseWarning, error)) {
+                        return false;
+                    }
                     baseArgs.basePath = getBasePath(purpose.toStdString(), tile, frameTime);
                     baseArgs.cancelled = control.cancelled;
                     std::shared_ptr<std::vector<float>> overBase = std::make_shared<std::vector<float>>();
@@ -3204,7 +3214,11 @@ TexturePaintBase::ensureTiles(double time,
     // has been evaluated; before that it is a digest unique to the session. Keyed by that, the
     // tiles composed on a first render would never be found again.
     const EffectInstancePtr input = getInput(meshInput());
-    if (input) {
+    if (input && !input->producesSceneData() && input->producesGeometryData()) {
+        GeoDetailConstPtr detail;
+        std::string ignored;
+        (void)input->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, view), &detail, &ignored);
+    } else if (input) {
         ScenePayload scene;
         std::string ignored;
         (void)input->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view), &scene, &ignored);
@@ -3337,6 +3351,10 @@ TexturePaintBase::buildTiles(double time,
         return false;
     }
     const bool paintOnly = getOutputMode() == eOutputModePaintOnly;
+    std::string baseWarning;
+    if (!paintOnly && getBakedOutputPath(kTexturePaintPurposeDiffuseColor, tile, time).empty() && !prepareBase(tile, time, view, cancelled, &baseWarning, error)) {
+        return false;
+    }
 
     // A base file deleted or unreadable since the bake is an error rather than the constant
     // colour, which would paint over a look other than the one painted against.
@@ -3415,6 +3433,7 @@ TexturePaintBase::buildTiles(double time,
     args.udimTile = tile;
     args.size = size;
     args.paintOnly = paintOnly;
+    args.constantBase = hasConstantBase();
     args.cancelled = cancelled;
 
     std::vector<std::pair<RotoLayerPtr, NodePtr>> sessions;
@@ -3505,6 +3524,9 @@ TexturePaintBase::buildTiles(double time,
                 lines.push_back(tr("Baked inputs of another size than the Tile Resolution, %1, are resampled to it: %2.")
                                     .arg(size)
                                     .arg(resampled.join(QString::fromUtf8("; "))));
+            }
+            if (!baseWarning.empty()) {
+                lines.push_back(QString::fromStdString(baseWarning));
             }
             *note = lines.join(QLatin1Char('\n')).toStdString();
         }
@@ -4185,7 +4207,7 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
     }
     const PaintThrough::FitModeEnum fit = knobs.getFitMode();
     const std::string cameraPath = knobs.camera.getPath();
-    const NodePtr scene = getNode()->getInput(meshInput());
+    const NodePtr scene = getNode()->getInput(cameraInput());
     ContentHasher hasher;
     hasher.appendI64(inputNb);
     hasher.appendU64(input->getHashValue());
@@ -4341,13 +4363,17 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
     std::map<int, std::string> basePaths;
     for (int tile : direct.coverage->tiles()) {
         const std::string output = getBakedOutputPath(purpose, tile, direct.time);
+        std::string baseWarning;
+        if (output.empty() && !paintOnly && !prepareBase(tile, direct.time, direct.view, std::function<bool()>(), &baseWarning, error)) {
+            return false;
+        }
         const std::string path = (output.empty() && !paintOnly) ? getBasePath(purpose, tile, direct.time) : output;
         if (!path.empty()) {
             basePaths[tile] = path;
         }
     }
     TexelPages::BaseFill colours;
-    if (!paintOnly && direct.plane.isColorLayer()) {
+    if (!paintOnly && direct.plane.isColorLayer() && hasConstantBase()) {
         std::vector<PXR_NS::GfVec3f> meshColours;
         for (std::size_t i = 0; i < key.meshes.size(); ++i) {
             meshColours.push_back(source->constantBase(i));
@@ -5367,6 +5393,25 @@ TexturePaintBase::syncThroughView(const RotoLayerPtr& session,
             viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
         }
     }
+    connectThroughViewCamera(viewNode);
+}
+
+void
+TexturePaintBase::connectThroughViewCamera(const NodePtr& viewNode) const
+{
+    if (cameraInput() == meshInput()) {
+        return;
+    }
+    if (viewNode->getNInputs() <= kUSDTexturePaintThroughViewInputCamera) {
+        return;
+    }
+    const NodePtr camera = getNode()->getInput(cameraInput());
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputCamera) != camera) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputCamera);
+        if (camera) {
+            viewNode->connectInputBase(camera, kUSDTexturePaintThroughViewInputCamera);
+        }
+    }
 }
 
 bool
@@ -5640,7 +5685,7 @@ TexturePaintBase::refreshPaintThroughCameraMenu(int inputNb)
     SceneMenuRefresh& refresh = _cameraMenuRefresh[index];
     bool noViewer = false;
     const SceneEvaluationContext viewerContext = refresh.getContext(this, &noViewer);
-    const EffectInstancePtr input = getInput(meshInput());
+    const EffectInstancePtr input = getInput(cameraInput());
     const double time = getCurrentTime();
     SceneEvaluationContext context = viewerContext;
     if (input) {

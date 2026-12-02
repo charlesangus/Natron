@@ -41,9 +41,12 @@
 // Py_LIMITED_API, which USD's headers cannot be compiled under.
 
 #define PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW "USDTexturePaintThroughView"
+#define PLUGINID_NATRON_GEOTEXTUREPAINTTHROUGHVIEW "GeoTexturePaintThroughView"
 
 #define kUSDTexturePaintThroughViewInputScene 0
 #define kUSDTexturePaintThroughViewInputImage 1
+// Only GeoTexturePaintThroughView has it: the scene its Camera mode finds the camera in.
+#define kUSDTexturePaintThroughViewInputCamera 2
 
 #define kUSDTexturePaintThroughViewParamCameraToWorld "cameraToWorld"
 #define kUSDTexturePaintThroughViewParamViewHeight "viewHeight"
@@ -157,7 +160,7 @@ public:
     double getAspect() const WARN_UNUSED_RETURN;
 
 private:
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     /**
@@ -200,6 +203,47 @@ private:
     KnobDoubleWPtr _translate;
     KnobDoubleWPtr _rotate;
     KnobDoubleWPtr _scale;
+};
+
+// The paint-through view of GeoTexturePaint: its geometry, and the scene its Camera mode finds the camera in.
+class GeoTexturePaintThroughView
+    : public USDTexturePaintThroughView {
+public:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Geometry", .kind = eDataKindGeometry, .optional = true },
+        InputSpec { .label = "Image" },
+        InputSpec { .label = "Camera", .kind = eDataKindScene, .optional = true },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_GEOTEXTUREPAINTTHROUGHVIEW,
+        .label = "GeoTexturePaintThroughView",
+        .description = "A paint-through input of a GeoTexturePaint session, placed on the session's view or projected "
+                       "through a camera of the Camera scene onto its polygons, which the session's Reveal and Clone "
+                       "strokes read.",
+        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .internal = true,
+        .outputKind = eDataKindImage,
+        .inputs = kInputs,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new GeoTexturePaintThroughView(node);
+    }
+
+    explicit GeoTexturePaintThroughView(NodePtr node)
+        : USDTexturePaintThroughView(node)
+    {
+    }
+
+private:
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
 };
 
 NATRON_NAMESPACE_EXIT

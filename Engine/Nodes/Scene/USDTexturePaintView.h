@@ -39,6 +39,7 @@
 // Py_LIMITED_API, which USD's headers cannot be compiled under.
 
 #define PLUGINID_NATRON_USDTEXTUREPAINTVIEW "USDTexturePaintView"
+#define PLUGINID_NATRON_GEOTEXTUREPAINTVIEW "GeoTexturePaintView"
 
 #define kUSDTexturePaintViewParamCameraToWorld "cameraToWorld"
 #define kUSDTexturePaintViewParamViewHeight "viewHeight"
@@ -166,7 +167,7 @@ public:
     double getAspect() const WARN_UNUSED_RETURN;
 
 private:
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     /**
@@ -186,6 +187,44 @@ private:
     KnobStringWPtr _baseFiles;
     KnobIntWPtr _baseResolution;
     KnobBoolWPtr _paintOnly;
+};
+
+// The session view of GeoTexturePaint: the polygons of the geometry on its input that Prim Pattern, a primitive group, selects.
+class GeoTexturePaintView
+    : public USDTexturePaintView {
+public:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Geometry", .kind = eDataKindGeometry, .optional = true },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_GEOTEXTUREPAINTVIEW,
+        .label = "GeoTexturePaintView",
+        .description = "The unlit view of a GeoTexturePaint session's polygons through its camera, which the session's "
+                       "strokes are painted over.",
+        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .internal = true,
+        .outputKind = eDataKindImage,
+        .inputs = kInputs,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new GeoTexturePaintView(node);
+    }
+
+    explicit GeoTexturePaintView(NodePtr node)
+        : USDTexturePaintView(node)
+    {
+    }
+
+private:
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
 };
 
 NATRON_NAMESPACE_EXIT

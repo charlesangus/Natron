@@ -102,6 +102,8 @@ struct TileArgs {
     std::string basePath;
     // With no basePath, the base is transparent black on every plane rather than the constant one.
     bool paintOnly = false;
+    // With no basePath and this unset, the base is transparent black on every plane, as for paintOnly.
+    bool constantBase = true;
     // When it returns true the composition stops and fails, between meshes and projections.
     std::function<bool()> cancelled;
 };

@@ -234,7 +234,8 @@ PaintMeshSource::open(const EffectInstancePtr& input,
                       const PXR_NS::TfToken& stName,
                       double fps,
                       std::shared_ptr<const PaintMeshSource>* source,
-                      std::string* error)
+                      std::string* error,
+                      const EffectInstancePtr& cameraInput)
 {
     source->reset();
     if (!input) {
@@ -252,8 +253,16 @@ PaintMeshSource::open(const EffectInstancePtr& input,
         if (!detail || (detail->primitiveCount() == 0)) {
             return true;
         }
+        ScenePayload cameraScene;
+        if (cameraInput && (cameraInput->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view), &cameraScene, error) != EffectInstance::eRenderRoIRetCodeOk)) {
+            if (error->empty()) {
+                *error = QObject::tr("The camera scene could not be evaluated.").toStdString();
+            }
+
+            return false;
+        }
         std::shared_ptr<const GeoPaintMeshSource> geoSource;
-        if (!GeoPaintMeshSource::create(detail, pattern, ScenePayload(), time, fps, stName, &geoSource, error)) {
+        if (!GeoPaintMeshSource::create(detail, pattern, cameraScene, time, fps, stName, &geoSource, error)) {
             return false;
         }
         *source = geoSource;

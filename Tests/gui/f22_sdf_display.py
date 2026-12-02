@@ -126,6 +126,7 @@ try:
         return tuple(sorted(s[i] for s in samples)[len(samples) // 2] for i in range(3))
 
     def show(node, label):
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "connect the Viewer to " + label)
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")

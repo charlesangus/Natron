@@ -306,9 +306,11 @@ namespace Session {
         }
 
         void
-        emitFields(YAML::Emitter&,
-                   const ResyncRequestMessage&)
+        emitFields(YAML::Emitter& em,
+                   const ResyncRequestMessage& message)
         {
+            emitIntField(em, "seq", static_cast<long long>(message.seq));
+            emitStringField(em, "projectYaml", message.projectYaml);
         }
 
         void
@@ -454,9 +456,15 @@ namespace Session {
         }
 
         void
-        readFields(MapReader&,
-                   ResyncRequestMessage*)
+        readFields(MapReader& reader,
+                   ResyncRequestMessage* message)
         {
+            if (reader.has("seq")) {
+                message->seq = readSeq(reader, "seq");
+            }
+            if (reader.has("projectYaml")) {
+                message->projectYaml = readStringField(reader, "projectYaml");
+            }
         }
 
         void

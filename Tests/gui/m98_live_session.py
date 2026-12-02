@@ -349,6 +349,12 @@ try:
         return "ok"
 
     _reloads = {"n": 0}
+    _host_resyncs = []
+
+    def note_host_resync(message):
+        # The host says why it sends a client the whole project, and where their copies differed.
+        if "is reloading the project" in message:
+            _host_resyncs.append(message)
 
     def count_reload(message):
         # The client says this each time a checksum differs and it loads the host's project again.
@@ -693,6 +699,9 @@ try:
         ok = yield ("until", lambda: hosted.match(status_text()) is not None, 10.0)
         require(ok, "the status bar says the project is hosted on a port", status_text())
         port = int(hosted.match(status_text()).group(1))
+        host_bar = main_gui().statusBar()
+        _keep.append(host_bar)
+        host_bar.messageChanged.connect(note_host_resync)
         check(port > 0, "the host listens on the port the system chose: %d" % port)
         check(action_enabled("actionLeaveLiveSession") and not action_enabled("actionJoinLiveSession"),
               "while hosting, only Leave is enabled")
@@ -770,6 +779,7 @@ try:
         yield from converged("after-checksum")
         answer = yield from client_do("reloads")
         check(answer == "0", "the client reloaded the project %s time(s) during the session" % answer)
+        check(not _host_resyncs, "the host sent no client the whole project again (%s)" % " | ".join(_host_resyncs))
         activate()
 
         # ---- stop

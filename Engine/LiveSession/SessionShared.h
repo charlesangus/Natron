@@ -59,10 +59,17 @@ std::vector<std::string> graphOpNodeIds(const Serialization::GraphOp& op);
 
 /**
  * @brief project.yaml as the bundle writer writes it, less what each peer keeps for itself and no
- * operation sends: the timeline position, the knobs' dimension fold state (saved as a knob nothing
- * has folded or unfolded saves) and the viewers' 3D view states.
+ * operation sends: what Serialization::editableState() leaves out (the timeline position, cache
+ * IDs, the saving version, project ID and creation date), the knobs' dimension fold state (saved
+ * as a knob nothing has folded or unfolded saves) and the viewers' 3D view states.
  **/
 std::string canonicalProjectYaml(const ProjectPtr& project);
+
+/**
+ * @brief Where two canonicalProjectYaml() texts first differ, for a log: the enclosing YAML keys
+ * (node, knob), the line, each side's text there and how many lines differ. Empty when equal.
+ **/
+std::string describeYamlDifference(const std::string& hostYaml, const std::string& peerYaml);
 
 /**
  * @brief A hex SHA-256 of canonicalProjectYaml() and the blob members it names.

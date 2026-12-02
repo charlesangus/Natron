@@ -25,9 +25,11 @@
 
 #include "SessionShared.h"
 
+#include <algorithm>
 #include <cctype>
 #include <list>
 #include <set>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 
@@ -44,6 +46,7 @@
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Bundle/ZipStore.h"
 #include "Serialization/NodeSerialization.h"
+#include "Serialization/Ops/SnapshotDiff.h"
 #include "Serialization/ProjectSerialization.h"
 #include "Serialization/Yaml/ManifestYaml.h"
 
@@ -95,9 +98,85 @@ namespace {
             DefaultFoldStateSerializationScope defaultFoldState;
             project->toSerialization(&serialization);
         }
-        serialization.timelineCurrentTime = 0;
-        clearSceneViews(serialization.nodes.nodes);
-        writer->setProject(serialization);
+        // Cache IDs, the saving version and the creation date are each process's own, so a
+        // node one peer had to make with a fresh cache ID would differ on every checksum after.
+        Serialization::ProjectSerialization state = Serialization::editableState(serialization);
+        clearSceneViews(state.nodes.nodes);
+        writer->setProject(state);
+    }
+
+    std::vector<std::string_view>
+    splitLines(const std::string& text)
+    {
+        std::vector<std::string_view> lines;
+        std::size_t start = 0;
+        while (start < text.size()) {
+            std::size_t end = text.find('\n', start);
+            if (end == std::string::npos) {
+                end = text.size();
+            }
+            lines.push_back(std::string_view(text).substr(start, end - start));
+            start = end + 1;
+        }
+
+        return lines;
+    }
+
+    std::size_t
+    indentOf(std::string_view line)
+    {
+        std::size_t indent = 0;
+        while ((indent < line.size()) && ((line[indent] == ' ') || (line[indent] == '-'))) {
+            ++indent;
+        }
+
+        return indent;
+    }
+
+    std::string
+    keyOf(std::string_view line)
+    {
+        line.remove_prefix(indentOf(line));
+        const std::size_t colon = line.find(':');
+
+        return std::string(line.substr(0, colon));
+    }
+
+    std::string
+    shortLine(std::string_view line)
+    {
+        line.remove_prefix(std::min(line.size(), line.find_first_not_of(' ')));
+        const std::size_t kMaxChars = 160;
+        if (line.size() > kMaxChars) {
+            return std::string(line.substr(0, kMaxChars)) + "...";
+        }
+
+        return std::string(line);
+    }
+
+    // The keys of the lines enclosing lines[index], outermost first.
+    std::string
+    yamlPathOf(const std::vector<std::string_view>& lines,
+               std::size_t index)
+    {
+        std::vector<std::string> keys;
+        std::size_t indent = (index < lines.size()) ? indentOf(lines[index]) : 0;
+        for (std::size_t i = std::min(index, lines.size()); (i-- > 0) && (indent > 0);) {
+            if (lines[i].find_first_not_of(' ') == std::string_view::npos) {
+                continue;
+            }
+            const std::size_t lineIndent = indentOf(lines[i]);
+            if (lineIndent < indent) {
+                keys.push_back(keyOf(lines[i]));
+                indent = lineIndent;
+            }
+        }
+        std::string path;
+        for (std::vector<std::string>::const_reverse_iterator it = keys.rbegin(); it != keys.rend(); ++it) {
+            path += (path.empty() ? "" : " > ") + *it;
+        }
+
+        return path.empty() ? std::string("top level") : path;
     }
 
     // Connecting an input on the peer turns its mask switch on there, as an edit would, while
@@ -238,6 +317,35 @@ canonicalProjectYaml(const ProjectPtr& project)
     writerFor(project, &writer);
 
     return writer.projectYaml();
+}
+
+std::string
+describeYamlDifference(const std::string& hostYaml,
+                       const std::string& peerYaml)
+{
+    if (hostYaml == peerYaml) {
+        return std::string();
+    }
+    const std::vector<std::string_view> host = splitLines(hostYaml);
+    const std::vector<std::string_view> peer = splitLines(peerYaml);
+    std::size_t first = 0;
+    while ((first < host.size()) && (first < peer.size()) && (host[first] == peer[first])) {
+        ++first;
+    }
+    std::size_t common = 0;
+    while ((common < host.size() - first) && (common < peer.size() - first) && (host[host.size() - 1 - common] == peer[peer.size() - 1 - common])) {
+        ++common;
+    }
+    const std::size_t hostSpan = host.size() - first - common;
+    const std::size_t peerSpan = peer.size() - first - common;
+    const std::vector<std::string_view>& located = (first < host.size()) ? host : peer;
+    std::string text = yamlPathOf(located, first) + " (line " + std::to_string(first + 1) + "): host ";
+    text += (hostSpan > 0) ? ("\"" + shortLine(host[first]) + "\"") : std::string("has nothing");
+    text += ", peer ";
+    text += (peerSpan > 0) ? ("\"" + shortLine(peer[first]) + "\"") : std::string("has nothing");
+    text += "; " + std::to_string(hostSpan) + " host line(s) against " + std::to_string(peerSpan) + " peer line(s) differ";
+
+    return text;
 }
 
 std::string

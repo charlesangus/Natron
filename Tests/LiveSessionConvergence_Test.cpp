@@ -45,6 +45,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QUuid>
 
 #include "BaseTest.h"
 
@@ -350,6 +351,11 @@ peerCommand(const AppInstancePtr& app,
         if (!node->replaceInput(source, inputNb)) {
             return "failed";
         }
+    } else if (verb == "move") {
+        double x = 0.;
+        double y = 0.;
+        in >> x >> y;
+        node->setPosition(x, y);
     } else if (verb == "destroy") {
         node->destroyNode(true, false);
     } else if (verb == "rename") {
@@ -1068,4 +1074,168 @@ TEST_F(LiveSessionDerivedStateTest, FoldingAKnobOnOneSideLeavesTheChecksumsEqual
     for (int i = 0; i < kClientCount; ++i) {
         EXPECT_EQ(_peers[i]->state().loads, loadsBefore[i]) << "client " << (i + 1);
     }
+}
+
+namespace {
+std::vector<PeerState>
+statesOf(const std::vector<std::unique_ptr<Peer>>& peers)
+{
+    std::vector<PeerState> states;
+    for (const std::unique_ptr<Peer>& peer : peers) {
+        states.push_back(peer->state());
+    }
+
+    return states;
+}
+} // namespace
+
+// The edits of a session in the GUI, from both sides: knob drags through many values, node
+// moves, nodes made and connected, with checksums sent in between. None may reload a client.
+TEST_F(LiveSessionDerivedStateTest, DragsMovesAndNewNodesFromBothSidesNeverReload)
+{
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectConverged();
+    const std::vector<PeerState> before = statesOf(_peers);
+    NodePtr blur = hostNode("Blur1");
+    ASSERT_NE(blur, nullptr);
+    KnobDoubleBasePtr size = doubleKnob(blur, kBlurParamSize);
+    ASSERT_NE(size, nullptr);
+
+    for (int step = 0; step < 40; ++step) {
+        size->setValue(1. + 0.5 * step, ViewSpec::all(), 0);
+        if ((step % 4) == 0) {
+            blur->setPosition(100. + step, 50. - step);
+        }
+        _host->flushLocalEdits();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        if ((step % 10) == 9) {
+            _host->broadcastChecksum();
+        }
+    }
+    for (int step = 0; step < 40; ++step) {
+        ASSERT_EQ(_peers[0]->command(std::string("set Grade1 ") + kGradeParamMultiply + " " + std::to_string(1. + 0.1 * step)), "ok");
+        if ((step % 4) == 0) {
+            ASSERT_EQ(_peers[0]->command("move Grade1 " + std::to_string(200 + step) + " " + std::to_string(80 - step)), "ok");
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        if ((step % 10) == 9) {
+            _host->broadcastChecksum();
+        }
+    }
+    ASSERT_EQ(_peers[1]->command("named Fresh"), "ok");
+    ASSERT_EQ(_peers[1]->command("move Fresh 300 120"), "ok");
+    ASSERT_EQ(_peers[1]->command("connect Fresh Mask Blur1"), "ok");
+    NodePtr made = createIn(_hostApp, PLUGINID_NATRON_GRADE);
+    ASSERT_NE(made, nullptr);
+    made->setPosition(-120., 40.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, blur, made, false));
+    _host->flushLocalEdits();
+
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+    expectConverged();
+    expectChecksumsMatch();
+    const std::vector<PeerState> after = statesOf(_peers);
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].mismatches, before[i].mismatches) << "client " << (i + 1) << ": " << _host->lastResyncReason().toStdString();
+        EXPECT_EQ(after[i].loads, before[i].loads) << "client " << (i + 1);
+    }
+}
+
+// A cache ID is each process's own: a peer that had to give a node a fresh one, as a PyPlug's
+// script does for the nodes it makes, still has the host's project.
+TEST_F(LiveSessionDerivedStateTest, ACacheIDOfItsOwnLeavesTheChecksumsEqual)
+{
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectConverged();
+    const std::vector<PeerState> before = statesOf(_peers);
+    NodePtr blur = hostNode("Blur1");
+    ASSERT_NE(blur, nullptr);
+    const std::string checksum = LiveSession::projectChecksum(_hostApp->getProject());
+    const std::string cacheID = blur->getCacheID();
+    blur->adoptSerializedCacheID(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    ASSERT_NE(blur->getCacheID(), cacheID);
+    EXPECT_EQ(LiveSession::projectChecksum(_hostApp->getProject()), checksum);
+
+    doubleKnob(blur, kBlurParamSize)->setValue(7., ViewSpec::all(), 0);
+    _host->flushLocalEdits();
+    ASSERT_TRUE(quiesce());
+    expectChecksumsMatch();
+    const std::vector<PeerState> after = statesOf(_peers);
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].loads, before[i].loads) << "client " << (i + 1);
+    }
+}
+
+// A client whose copy really differs is reloaded, and the host says where the copies differed.
+TEST_F(LiveSessionDerivedStateTest, AReloadedClientIsReportedWithWhereItDiffered)
+{
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodePtr blur = hostNode("Blur1");
+    NodePtr grade = hostNode("Grade1");
+    ASSERT_TRUE(blur && grade);
+    KnobDoubleBasePtr size = doubleKnob(blur, kBlurParamSize);
+    ASSERT_NE(size, nullptr);
+    size->setValue(3., ViewSpec::all(), 0);
+    _host->flushLocalEdits();
+    ASSERT_TRUE(quiesce());
+    expectConverged();
+    const std::vector<PeerState> before = statesOf(_peers);
+
+    {
+        // An edit no client is sent.
+        GraphEditRecorder::Suppress suppress;
+        size->setValue(9., ViewSpec::all(), 0);
+    }
+    doubleKnob(grade, kGradeParamMultiply)->setValue(2., ViewSpec::all(), 0);
+    _host->flushLocalEdits();
+    ASSERT_TRUE(quiesce());
+    _host->broadcastChecksum();
+    ASSERT_TRUE(runUntil([this, &before]() {
+        for (int i = 0; i < kClientCount; ++i) {
+            if (_peers[i]->state().loads <= before[i].loads) {
+                return false;
+            }
+        }
+
+        return true;
+    })) << "a client was not reloaded";
+    ASSERT_TRUE(quiesce());
+
+    const std::string reason = _host->lastResyncReason().toStdString();
+    EXPECT_NE(reason.find("Blur1"), std::string::npos) << reason;
+    EXPECT_NE(reason.find(kBlurParamSize), std::string::npos) << reason;
+    const std::vector<PeerState> after = statesOf(_peers);
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].mismatches, before[i].mismatches + 1) << "client " << (i + 1);
+    }
+    expectConverged();
+    expectChecksumsMatch();
+}
+
+TEST(LiveSessionYamlDifference, NamesTheEnclosingKeysAndBothLines)
+{
+    const std::string host = "nodes:\n  Blur1:\n    knobs:\n      size: 3\n      channels: rgba\n  Grade1:\n    plugin: grade\n";
+    const std::string peer = "nodes:\n  Blur1:\n    knobs:\n      size: 4\n      channels: rgba\n  Grade1:\n    plugin: grade\n";
+    EXPECT_EQ(LiveSession::describeYamlDifference(host, host), std::string());
+    const std::string text = LiveSession::describeYamlDifference(host, peer);
+    EXPECT_NE(text.find("nodes > Blur1 > knobs (line 4)"), std::string::npos) << text;
+    EXPECT_NE(text.find("host \"size: 3\""), std::string::npos) << text;
+    EXPECT_NE(text.find("peer \"size: 4\""), std::string::npos) << text;
+    EXPECT_NE(text.find("1 host line(s) against 1 peer line(s)"), std::string::npos) << text;
+
+    const std::string shorter = "nodes:\n  Blur1:\n    knobs:\n      channels: rgba\n  Grade1:\n    plugin: grade\n";
+    const std::string missing = LiveSession::describeYamlDifference(host, shorter);
+    EXPECT_NE(missing.find("host \"size: 3\", peer has nothing"), std::string::npos) << missing;
 }

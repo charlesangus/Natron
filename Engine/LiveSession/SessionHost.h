@@ -125,6 +125,12 @@ public:
     int rejectCount() const;
 
     /**
+     * @brief Why the host last sent a client the whole project again, with where that client's
+     * copy differed when it said; empty while no client has been reloaded.
+     **/
+    QString lastResyncReason() const;
+
+    /**
      * @brief Who is in the session, the host user first, as user 0.
      **/
     SessionPresence* presence() const;

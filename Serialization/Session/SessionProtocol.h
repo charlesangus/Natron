@@ -127,8 +127,14 @@ namespace Session {
     struct SaveRequestMessage {
     };
 
-    // Client to host: send the whole project again, as a welcome.
+    /**
+     * @brief Client to host: send the whole project again, as a welcome. seq is the last edit the
+     * client applied and projectYaml its canonical project.yaml then, for the host to report where
+     * the two differ; both are left out by a client that has no project.
+     **/
     struct ResyncRequestMessage {
+        std::uint64_t seq = 0;
+        std::string projectYaml;
     };
 
     // Either way: the session ends for the receiver, for reason.

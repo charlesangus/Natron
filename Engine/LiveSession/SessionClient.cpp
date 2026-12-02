@@ -675,7 +675,14 @@ struct SessionClient::Implementation {
         ++mismatches;
         awaitingProject = true;
         Q_EMIT publicInterface->sessionMessage(QString::fromUtf8("The project differs from the host's at edit %1: reloading it from the host.").arg(checksum.seq));
-        send(ResyncRequestMessage {});
+        ResyncRequestMessage request;
+        request.seq = seq;
+        try {
+            request.projectYaml = LiveSession::canonicalProjectYaml(p);
+        } catch (const std::exception&) {
+            // The host reloads this copy all the same; it only cannot say where it differed.
+        }
+        send(request);
     }
 
     void handle(const SessionMessage& message)

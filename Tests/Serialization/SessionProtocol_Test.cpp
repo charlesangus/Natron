@@ -135,6 +135,7 @@ everyMessage()
     messages.push_back(ChecksumMessage { 44, "9f86d081884c7d659a2feaa0c55ad015" });
     messages.push_back(SaveRequestMessage {});
     messages.push_back(ResyncRequestMessage {});
+    messages.push_back(ResyncRequestMessage { 44, "nodes:\n  Blur1:\n    plugin: net.sf.cimg.CImgBlur\n" });
     messages.push_back(ByeMessage { "The host closed the session." });
     messages.push_back(samplePresence());
     messages.push_back(PresenceMessage { 0, "host", NodeUiColor { 1.f, 0.5f, 0.f }, true, {}, {}, std::nullopt });

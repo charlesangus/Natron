@@ -33,7 +33,10 @@
 #include <vector>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QFile>
 #include <QtCore/QPointer>
 #include <QtCore/QStringList>
 #include <QtCore/QTimer>
@@ -42,6 +45,7 @@
 #include <QtNetwork/QTcpSocket>
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GraphOpApply.h"
 #include "Engine/LiveSession/SessionPresence.h"
@@ -91,6 +95,9 @@ struct Peer {
     QElapsedTimer closingFor;
     bool wantsResync = false;
     bool wantsSave = false;
+    // What the client sent with its last resync request: the edit it was at and its project.
+    std::uint64_t resyncSeq = 0;
+    std::string resyncYaml;
 };
 
 } // namespace
@@ -106,6 +113,7 @@ struct SessionHost::Implementation {
     std::vector<std::unique_ptr<Peer>> retired;
     std::uint64_t seq = 0;
     std::uint64_t lastChecksumSeq = std::numeric_limits<std::uint64_t>::max();
+    QString lastResyncReason;
     quint32 nextUserId = 1;
     QString displayName;
     // Names of peers that left, refused to a new join until releaseName(): a rejoin before the
@@ -500,6 +508,7 @@ struct SessionHost::Implementation {
             }
         }
         if (fullResync) {
+            reportResync(peer, QString::fromUtf8("its edit could not be applied (%1)").arg(QString::fromUtf8(reasons.c_str())));
             sendWelcome(peer);
 
             return;
@@ -650,8 +659,10 @@ struct SessionHost::Implementation {
         }
         if (const OpsMessage* ops = std::get_if<OpsMessage>(&message)) {
             applyClientOps(peer, *ops);
-        } else if (std::holds_alternative<ResyncRequestMessage>(message)) {
+        } else if (const ResyncRequestMessage* resync = std::get_if<ResyncRequestMessage>(&message)) {
             peer->wantsResync = true;
+            peer->resyncSeq = resync->seq;
+            peer->resyncYaml = resync->projectYaml;
         } else if (std::holds_alternative<SaveRequestMessage>(message)) {
             peer->wantsSave = true;
         } else if (const PresenceMessage* sent = std::get_if<PresenceMessage>(&message)) {
@@ -661,13 +672,73 @@ struct SessionHost::Implementation {
         }
     }
 
+    // Where the client's copy, as it sent it, differs from the host's project. Both are written
+    // to the temporary folder so that the whole of each can be compared.
+    QString divergenceOf(const Peer* peer)
+    {
+        ProjectPtr p = project();
+        QString text = QString::fromUtf8("its checksum differed at edit %1").arg(peer->resyncSeq);
+        if (!p || peer->resyncYaml.empty()) {
+            return text;
+        }
+        std::string hostYaml;
+        try {
+            hostYaml = LiveSession::canonicalProjectYaml(p);
+        } catch (const std::exception& e) {
+            return text + QString::fromUtf8(", and the host's project could not be written: %1").arg(QString::fromUtf8(e.what()));
+        }
+        const std::string difference = LiveSession::describeYamlDifference(hostYaml, peer->resyncYaml);
+        if (difference.empty()) {
+            text += QString::fromUtf8(", but its copy equals the host's now");
+        } else {
+            text += QString::fromUtf8(": first at %1").arg(QString::fromUtf8(difference.c_str()));
+        }
+        if (seq != peer->resyncSeq) {
+            text += QString::fromUtf8(" (the host is at edit %1, so later edits may show too)").arg(seq);
+        }
+        QString stem = peer->name;
+        for (QChar& c : stem) {
+            if (!c.isLetterOrNumber()) {
+                c = QLatin1Char('_');
+            }
+        }
+        const QString hostPath = QDir::temp().filePath(QString::fromUtf8("natron-live-session-%1-host.yaml").arg(stem));
+        const QString peerPath = QDir::temp().filePath(QString::fromUtf8("natron-live-session-%1-client.yaml").arg(stem));
+        if (writeText(hostPath, hostYaml) && writeText(peerPath, peer->resyncYaml)) {
+            text += QString::fromUtf8(". Both copies: %1 and %2").arg(hostPath, peerPath);
+        }
+
+        return text;
+    }
+
+    static bool writeText(const QString& path,
+                          const std::string& text)
+    {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            return false;
+        }
+
+        return file.write(text.data(), static_cast<qint64>(text.size())) == static_cast<qint64>(text.size());
+    }
+
+    void reportResync(const Peer* peer,
+                      const QString& reason)
+    {
+        lastResyncReason = reason;
+        const QString message = QString::fromUtf8("%1 is reloading the project: %2.").arg(peer->name, reason);
+        appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Live session"), QDateTime::currentDateTime(), message);
+        Q_EMIT publicInterface->sessionMessage(message);
+    }
+
     // Requests repeated while the host was busy are answered once, after the edits sent with
     // them.
     void serveRequests(Peer* peer)
     {
         if (peer->wantsResync && !peer->closing) {
             peer->wantsResync = false;
-            Q_EMIT publicInterface->sessionMessage(QString::fromUtf8("%1 diverged and is reloading the project.").arg(peer->name));
+            reportResync(peer, divergenceOf(peer));
+            peer->resyncYaml.clear();
             sendWelcome(peer);
         }
         if (peer->wantsSave && !peer->closing) {
@@ -973,6 +1044,12 @@ int
 SessionHost::rejectCount() const
 {
     return _imp->rejects;
+}
+
+QString
+SessionHost::lastResyncReason() const
+{
+    return _imp->lastResyncReason;
 }
 
 SessionPresence*

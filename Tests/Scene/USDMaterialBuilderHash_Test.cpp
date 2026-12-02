@@ -279,7 +279,7 @@ TEST_F(USDMaterialBuilderHashTest, APlainGroupsInteriorReachesWhatFollowsTheGrou
     NodePtr inner = createShaderNode(getApp(), PLUGINID_NATRON_DOT, builderGraph(group));
     NodePtr after = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
     ASSERT_TRUE(groupOutput && inner && after);
-    ASSERT_TRUE(groupOutput->connectInput(inner, 0));
+    ASSERT_TRUE(groupOutput->replaceInput(inner, 0));
     ASSERT_TRUE(after->connectInput(group, 0));
 
     EXPECT_FALSE(bool(inner->getBuilderOfResultNode()));

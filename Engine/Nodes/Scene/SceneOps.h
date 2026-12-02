@@ -80,6 +80,9 @@ struct SceneLayerEdit {
     // What layer composes from outside the stack, such as the stack layer of another input it
     // references (createStackLayer()): the author sets it, and the layer's entry holds it.
     std::shared_ptr<const SceneLayerDependencies>* dependencies = nullptr;
+    // The node authoring the layer, which its entry records. Null for a layer no node owns.
+    NodeWPtr author;
+    std::string authorName;
 };
 
 /**
@@ -109,6 +112,8 @@ struct SceneReparentArgs {
     SceneLayerMemo::Key overridesKey;
     // Names the authored layers, for debugging.
     std::string layerTag;
+    // The node grafting, which every entry of the result records as its author.
+    NodePtr author;
     // The context each input was evaluated on, index for index with inputs, whose load set its
     // roots and links are read with and whose reach gathers where loads change those reads.
     // Empty: SceneEvaluationContext::current() for every input.
@@ -189,7 +194,8 @@ PXR_NS::SdfLayerRefPtr createNodeLayer(const std::string& tag);
  **/
 ScenePayload appendLayer(const ScenePayload& base,
                          const PXR_NS::SdfLayerRefPtr& layer,
-                         U64 layerHash);
+                         U64 layerHash,
+                         const NodePtr& author = NodePtr());
 
 /**
  * @brief The properties layer authors whose relationship targets or attribute connections lie
@@ -220,7 +226,8 @@ SceneLinkIndex getLinks(const ScenePayload& payload);
 /**
  * @brief appendLayer() for an entry taken from another payload, keeping what it depends on alive
  * in the stack it returns too. Code that restacks layers goes through here, so a graft layer
- * never loses the wrapper it references.
+ * never loses the wrapper it references. An entry without a region goes into base's innermost
+ * open region, and the regions open on base stay open on the result.
  **/
 ScenePayload appendEntry(const ScenePayload& base,
                          const SceneLayerEntry& entry);
@@ -346,6 +353,106 @@ PXR_NS::SdfLayerRefPtr createStackLayer(const ScenePayload& input,
  * @brief The payload's layers, weakest first.
  **/
 std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
+
+/**
+ * @brief payload's stack with every entry flagged as context (SceneLayerEntry::context): the same
+ * layers, composing the same stage with the same metadata, under another stack hash, and no
+ * region left open.
+ **/
+ScenePayload markContext(const ScenePayload& payload);
+
+/**
+ * @brief True when an entry of payload is flagged as context.
+ **/
+bool hasContext(const ScenePayload& payload);
+
+/**
+ * @brief payload's stack without its context entries, the others in order, keeping payload's
+ * metadata: the edits after a break, composed under the stage metadata of the whole scene. Empty
+ * when every entry is context.
+ **/
+ScenePayload stripContext(const ScenePayload& payload);
+
+/**
+ * @brief The regions open on payload, outermost first: appendEntry() puts an entry that has none
+ * into the innermost.
+ **/
+std::vector<SceneLayerRegionPtr> getOpenRegions(const ScenePayload& payload);
+
+// The innermost region open on payload, null when none is.
+SceneLayerRegionPtr getInnermostOpenRegion(const ScenePayload& payload);
+
+/**
+ * @brief The region of each of payload's entries, weakest first, null for an entry outside every
+ * region.
+ **/
+std::vector<SceneLayerRegionPtr> regionsOf(const ScenePayload& payload);
+
+// True when region is ancestor or nested in it.
+bool isRegionWithin(const SceneLayerRegion* region,
+                    const SceneLayerRegion* ancestor);
+
+// How many of payload's entries lie in region or a region nested in it.
+std::size_t countRegionEntries(const ScenePayload& payload,
+                               const SceneLayerRegion* region);
+
+/**
+ * @brief True when entry's layer is a file or sublayers one, as a USDRead's does: a boundary
+ * claimPreceding() stops at, since flattening layers on both sides of a file into one would change
+ * their strength against it.
+ **/
+bool isFileEntry(const SceneLayerEntry& entry);
+
+/**
+ * @brief payload with a new region, authored by node, open inside its innermost one: the entries
+ * appended next go into it. The layers are unchanged.
+ **/
+ScenePayload openRegion(const ScenePayload& payload,
+                        const std::string& node,
+                        const SceneLayerRegionSettings& settings);
+
+// payload with its innermost region closed; payload itself when none is open.
+ScenePayload closeRegion(const ScenePayload& payload);
+
+// payload with no region open, as a merge, a break or a re-parenting node leaves it.
+ScenePayload closeAllRegions(const ScenePayload& payload);
+
+/**
+ * @brief payload with settings merged into its innermost open region (stronger), the entries
+ * already in it and the regions nested in it moved to the region replacing it. payload itself
+ * when no region is open.
+ **/
+ScenePayload setOpenRegionSettings(const ScenePayload& payload,
+                                   const SceneLayerRegionSettings& settings);
+
+/**
+ * @brief The indices, weakest first, of the entries a USDConfigureLayer gathering the preceding
+ * layers claims: walking down from the strongest, every entry of the innermost open region (or of
+ * none) until a boundary: a file entry, a context entry, or an entry of another region. Below a
+ * merge's strongest layer the walk goes on through every input, skipping the entries sealed
+ * behind a boundary of their own input.
+ **/
+std::vector<std::size_t> getPrecedingRun(const ScenePayload& payload);
+
+/**
+ * @brief payload with getPrecedingRun()'s entries moved into a new region, authored by node,
+ * nested in the innermost open region. payload itself when the run is empty.
+ **/
+ScenePayload claimPreceding(const ScenePayload& payload,
+                            const std::string& node,
+                            const SceneLayerRegionSettings& settings);
+
+/**
+ * @brief Parses one custom data row into datum: a namespaced identifier name, type one of
+ * KnobLayerCustomData::typeNames(), and text read by it. Array items are separated by whitespace;
+ * a String Array item may be quoted to hold spaces. Float is a double and Integer an int. False,
+ * with error saying what is wrong, when the row does not parse.
+ **/
+bool parseCustomDatum(const std::string& name,
+                      const std::string& type,
+                      const std::string& text,
+                      SceneLayerCustomDatum* datum,
+                      std::string* error);
 
 /**
  * @brief A digest of what in the payload decides which prims its stage composes and what a prim

@@ -6,8 +6,7 @@ scatter makes the cue show twice:
   - narrow view (about 200 px wide): the cue's rect does not intersect the HUD's text rect, and
     is still right-aligned, below the HUD block.
 
-The HUD rect is rebuilt from the view's published HUD lines and its font, from the view's top
-left at (8, 6) as the view draws them. The measured rects are in the check text.
+The HUD rect is the view's natronSceneHudRect property. The measured rects are in the check text.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m710-stale-cue-wide.png,
 m710-stale-cue-narrow.png) and results.txt go to $NATRON_GUI_TEST_OUT (default
@@ -26,13 +25,10 @@ SCATTER_COUNT = 20000
 SLOW_COUNTS = (2000000, 2100000)
 STYLE_CORNER_DOT = 2
 NARROW_WIDTH = 200
-HUD_LEFT = 8
-HUD_TOP = 6
 EDGE_SLACK = 24
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QApplication, QWidget
 
     from guitest import check, finish, plugin_problem, report, require, run, shot, viewer_up
@@ -68,15 +64,11 @@ try:
                 and not v.property("natronSceneError") and not v.property("natronSceneComposing"))
 
     def hud_rect(v):
-        metrics = v.fontMetrics()
-        lines = [str(v.property(name) or "") for name in ("natronSceneHud", "natronSceneBudgetHud", "natronSceneLoadsHeldHud")]
-        shown = [line for line in lines if line]
-        if not shown:
+        rect = v.property("natronSceneHudRect")
+        if rect is None or rect.isNull():
             return None
-        widest = max(metrics.horizontalAdvance(line) for line in shown)
         geometry = v.geometry()
-        return QRect(geometry.left() + HUD_LEFT, geometry.top() + HUD_TOP,
-                     min(widest, max(0, geometry.width() - 2 * HUD_LEFT)), len(shown) * metrics.height())
+        return rect.translated(geometry.left(), geometry.top())
 
     def cue_state():
         """(the view's geometry, the cue's, the HUD text's), each None when absent. Nothing is held
@@ -161,11 +153,11 @@ try:
                 shot("m710-stale-cue-narrow.png")
             ok = yield ("until", lambda: scene_drawn() and cue_state()[1] is None, POLL_TIMEOUT_S)
             check(ok, "narrow: the cue goes once the view has caught up")
+        finally:
             v = view()
             if v is not None:
                 v.setMinimumWidth(0)
                 v.setMaximumWidth(16777215)
-        finally:
             style.setValue(saved[0])
             delay.setValue(saved[1])
             count.setValue(SCATTER_COUNT)

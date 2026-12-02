@@ -60,3 +60,7 @@ Once F40 - 3D Viewer Tools (with M604 - GeoTransform Viewer Handles) and F42 - G
 ### 2026-12-01T23:30:00Z — change-request — USDVolume Level-Set Isosurface Display
 
 New milestone in F22 - Native VDB (after F1 lands on main): level-set fields read by USDVolume (and any UsdVolVolume whose OpenVDBAsset `fieldClass` is `levelSet`) display in the viewer as an isosurface mesh, the same mesher, cache and async path F22 adds for native VDB prims. Needs a viewer-side loader for the field's grid (from `filePath` + `fieldName`, honouring time-sampled paths for sequences). Viewer-only; renders unchanged. User decision 2026-12-01 ("Isosurface mesh").
+
+### 2026-12-02T17:10:00Z — bug — Remote Build Dispatch Lookup Gives Up Too Early
+
+`tools/ci/remote/build.sh` waits a hard-coded 300 s (`FIND_TIMEOUT_SECS`, line 109) for the dispatched remote-build.yml run to appear. On 2026-12-02 under load, three dispatches (F22 #518cffd6, #ec320bd1; M354 #edf17761) appeared 5–6 min later and ran, but build.sh had already exited "no run with token … appeared", so the gate reported failure with stale local results and a relaunch started a duplicate run. Fix: make the wait longer (e.g. 900 s) and overridable by env, and on timeout print the token so the run can be adopted; ideally a `--attach <run-id>` mode that collects an existing run's ctest/GUI/goldens results.

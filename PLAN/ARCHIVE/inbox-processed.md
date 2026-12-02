@@ -1141,3 +1141,19 @@ Two more tests failed now and then in F21 member gates' debug ctest, unrelated t
 - `USDRenderStormTest` crashed during a Hydra render. It may share the root cause with the engine-construction segfault; check that entry's fix against it first.
 - `NatronUtilityCancelLatency` missed its cancel-latency bound on a loaded runner, the same pattern as `SchedulerAbortLatency`. Make the bound deterministic, for example by measuring the time from cancel to the next check rather than wall time, or by giving debug CI a calibrated margin.
 - Applied 2026-12-01 → M696 / M697 (bosley-executor-2).
+
+### 2026-12-01T18:30:00Z — change-request — Viewer never blocks paint on an engine build
+- refs: M696
+- from: bosley-executor-2 (user decision 2026-12-01 on M696 - Cycles Engine Construction Race, review round 1)
+
+M696 serialises every `UsdImagingGLEngine` construction and destruction under one process-wide lock (`EngineLifecycle`), because USD's per-engine tracker and HfPluginRegistry's reference counts are unlocked. A Cycles or MoonRay delegate's destructor, which ends its session, runs under that lock. So the 3D viewer's engine build (`SceneViewport` `ensureEngine` on its render thread) can wait behind another thread's Cycles teardown, and the GUI paint waits on that render thread.
+
+New milestone, E14: build the viewport engine without blocking paint. Do the build asynchronously, keep showing the last frame (or an empty viewport) until the engine is ready, and have paint never wait on a thread that may hold or wait for the lifecycle lock. Add a test that holds the lifecycle lock from another thread and checks that the viewer still paints within a frame budget. Depends on M696.
+- applied: 2026-12-01 by bosley-executor-2 as M699
+
+### 2026-12-01T19:00:00Z — change-request — Non-viewer abort can miss a task being taken
+- refs: M697
+- from: bosley-executor-2 (M697 - Render Test Determinism review round 1; the fix was declined as out of scope)
+
+`RenderEngine::abortRenderingInternal` (`Engine/OutputSchedulerThread.cpp` ~3091) calls `scheduler->isWorking()` and then `abortThreadedTask()`. If the scheduler thread takes a queued task between those two calls, the abort sees Idle and that task renders unaborted. Closing the gap with `dropPendingTasks(&working)` would also drop the renders queued behind a failed or aborted render on the same writer. Decide which behaviour is intended for writers (render queue, failure path), then fix it atomically with a test. `GenericSchedulerThread::dropPendingTasks(bool* working)` and the stop-window test hooks from M697 make this testable. Small, E14.
+- applied: 2026-12-01 by bosley-executor-2 as M698

@@ -1,0 +1,36 @@
+# M699 - Non-Blocking Viewport Engine Build
+
+M696 - Cycles Engine Construction Race serialises every `UsdImagingGLEngine` construction and destruction under one process-wide lock (`EngineLifecycle`, `Engine/Nodes/Scene/EngineLifecycle.{h,cpp}`), because USD's per-engine instance tracker and `HfPluginRegistry`'s reference counts are unlocked. A Cycles or MoonRay delegate's destructor, which ends its session, runs under that lock. So the 3D viewer's engine build (`SceneViewport`'s engine creation on its render thread) can wait behind another thread's Cycles teardown, and the GUI paint waits on that render thread. The user accepted that stall for M696 on condition of this follow-up (user, 2026-12-01). Viewer stalls are not an acceptable known limitation.
+
+## Scope
+
+**In:**
+- Build and destroy the viewport's engines (main and selection) off the paint path. Paint never waits on a thread that may hold or wait for the lifecycle lock.
+- Until the new engine is ready, keep showing the last frame, or an empty viewport when there is none, and show the existing "Updating scene" stale cue.
+- A test that holds the lifecycle lock from another thread and checks that the viewer still paints within a frame budget.
+
+**Out:**
+- Removing the process-wide lock or patching USD.
+- Making delegate teardown itself faster.
+
+**Edge cases:**
+- **A delegate switch while a build is in flight:** the stale build is discarded when it finishes, and destroyed off the paint path.
+- **Viewer closed while a build is in flight:** close doesn't wait on the lock; the engine is destroyed when the build ends.
+- **Selection picking before the selection engine exists:** the pick returns no hit and is retried, or waits off the GUI thread; it never blocks paint.
+
+## Phase 699.1: Async engine build
+
+- [ ] M699.P1.T1 — Build and release viewport engines off the paint path
+  - files: `Gui/SceneViewport.{h,cpp}` (engine creation and the selection engine, the render thread hand-off, the stale cue), `Engine/Nodes/Scene/EngineLifecycle.{h,cpp}` (a try-lock or "busy" query if needed), `Engine/Nodes/Scene/HydraRenderImpl.{h,cpp}` (shared engine factory)
+  - approach: Find every place the viewport creates, swaps or deletes a `UsdImagingGLEngine` (main and selection). Move creation to a worker task that publishes the finished engine to the render thread through an atomic swap. Move deletion to a worker that takes the `EngineLifecycle` Deleter. The render thread checks for a ready engine without blocking; while none is ready, it presents the last frame and keeps the stale cue up. Any GUI-thread wait on the render thread must have nothing behind it that can wait for the lifecycle lock.
+  - verify: existing viewport GUI scripts (m205_object_select, m226_scene_hierarchy, m248_render_delegates, m254_progressive_viewer) pass; delegate switch in the viewer still swaps renderers.
+  - size: L
+- [ ] M699.P1.T2 — Test that paint survives a held lifecycle lock
+  - files: `Engine/Nodes/Scene/EngineLifecycle.{h,cpp}` (a test hook to hold a Section from another thread), a Gui test (`Tests/gui/` script or a Gui gtest beside the existing SceneViewport tests)
+  - approach: Hold an `EngineLifecycle` Section from a helper thread for several seconds, trigger a viewport engine rebuild (delegate switch), and check that the viewport keeps painting with no paint call over the frame budget (e.g. 100 ms). Then release, and check the new engine draws.
+  - verify: the test fails on main (paint waits behind the held lock) and passes with T1.
+  - size: M
+
+## Decisions
+
+- 2026-12-01 — Filed from M696 review round 1 (user): ship M696 with the teardown under the lock, and fix the viewer stall here.

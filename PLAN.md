@@ -705,6 +705,8 @@ future core work has solid ground to build on.
 | M639 | Ctest Load Flakes | done | - | | E2 |  | | [M639-ctest-load-flakes.md](PLAN/MILESTONES/M639-ctest-load-flakes.md) |
 | M696 | Cycles Engine Construction Race | done | - | bosley-executor-2 | E14 | | | [M696-cycles-engine-construction-race.md](PLAN/MILESTONES/M696-cycles-engine-construction-race.md) |
 | M697 | Render Test Determinism | done | - | bosley-executor-2 | E2 | | | [M697-render-test-determinism.md](PLAN/MILESTONES/M697-render-test-determinism.md) |
+| M698 | Writer Abort Atomicity | doing | M697 | bosley-executor-2 | E14 | | | [M698-writer-abort-atomicity.md](PLAN/MILESTONES/M698-writer-abort-atomicity.md) |
+| M699 | Non-Blocking Viewport Engine Build | doing | M696 | bosley-executor-2 | E14 | | | [M699-non-blocking-viewport-engine-build.md](PLAN/MILESTONES/M699-non-blocking-viewport-engine-build.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
 | M642 | Pause At Loop Wrap | todo | - |  | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |
@@ -736,7 +738,7 @@ future core work has solid ground to build on.
 | M668 | Cycles Empty Volume Race | todo | M652 |  | E9 |  | | [M668-cycles-empty-volume-race.md](PLAN/MILESTONES/M668-cycles-empty-volume-race.md) |
 | M669 | Layered Read Breakout | todo | M79 |  | E3 |  | | [M669-layered-read-breakout.md](PLAN/MILESTONES/M669-layered-read-breakout.md) |
 | M671 | MikkTSpace Normal Map Decoding | todo | M313 |  | E19 |  | | [M671-mikktspace-normal-map-decoding.md](PLAN/MILESTONES/M671-mikktspace-normal-map-decoding.md) |
-| M672 | Null-Safe Knob Keyframe Setter | todo | - |  | E14 |  | | [M672-null-safe-knob-keyframe-setter.md](PLAN/MILESTONES/M672-null-safe-knob-keyframe-setter.md) |
+| M672 | Null-Safe Knob Keyframe Setter | doing | - | bosley-executor-2 | E14 |  | | [M672-null-safe-knob-keyframe-setter.md](PLAN/MILESTONES/M672-null-safe-knob-keyframe-setter.md) |
 | M670 | Content-Fit Render Bounds | todo | M572 |  | E9 |  | | [M670-content-fit-render-bounds.md](PLAN/MILESTONES/M670-content-fit-render-bounds.md) |
 | M673 | Connected IOR In Delegates | todo | M650 |  | E9 |  | | [M673-connected-ior-in-delegates.md](PLAN/MILESTONES/M673-connected-ior-in-delegates.md) |
 | M674 | ContentBasedFill Node | todo | M238 |  | E3 |  | | [M674-contentbasedfill-node.md](PLAN/MILESTONES/M674-contentbasedfill-node.md) |

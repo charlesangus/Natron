@@ -52,3 +52,5 @@ Code: `RenderThread` (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~1065, `runAndWai
 ## Decisions
 
 - 2026-11-30 — Filed from the inbox: the MoonRay hang (seen in M460's PR CI) and the SceneWorker thread segfault (seen in F28's PR #395) are fixed together, as the second entry asked.
+
+- 2026-12-01 (bosley-executor-2) — Hang seen again in a different MoonRay suite: `USDRenderMoonRayLiveTextureTest.TheFilterHoldsTwoFilesPerTextureAndLetsGoOfRemovedOnes` stalled 150 s in `renderOffMainThread`, render thread in `arras4::network::SocketPeer::receive` (M629 gate, run 46781839823); passed on ctest's rerun. Main had M696 (no MoonRay pause) at the time.

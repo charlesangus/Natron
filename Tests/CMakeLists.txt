@@ -230,6 +230,7 @@ set(Tests_SOURCES
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
     PyLinks_Test.cpp
+    PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp
     PyPlugInstantiate_Test.cpp
     PySetExpressionEvaluates_Test.cpp

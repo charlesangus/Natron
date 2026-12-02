@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -964,7 +965,8 @@ authorShaderNetwork(const NodePtr& result,
             return false;
         }
     }
-    const NetworkNode* output = result ? dynamic_cast<const NetworkNode*>(result->getEffectInstance().get()) : NULL;
+    // Held, as the material is authored on scene workers while the main thread may destroy result.
+    const std::shared_ptr<const NetworkNode> output = result ? std::dynamic_pointer_cast<const NetworkNode>(result->getEffectInstance()) : std::shared_ptr<const NetworkNode>();
     const NodeCollectionPtr group = result ? result->getGroup() : NodeCollectionPtr();
     NetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, recorded, warnings);
     bool anyTerminal = false;

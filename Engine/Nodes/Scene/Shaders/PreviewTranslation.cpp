@@ -26,6 +26,7 @@
 #include "PreviewTranslation.h"
 
 #include <algorithm>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -248,10 +249,12 @@ readRenderer(const std::string& target,
     return true;
 } // readRenderer
 
-const NetworkNode*
+// The shader effect of node, owned by the caller too: the preview is authored on scene workers
+// while the main thread may destroy node, which releases the node's own reference to its effect.
+std::shared_ptr<const NetworkNode>
 networkOf(const NodePtr& node)
 {
-    return node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+    return node ? std::dynamic_pointer_cast<const NetworkNode>(node->getEffectInstance()) : std::shared_ptr<const NetworkNode>();
 }
 
 // What feeds port of node past any Dots, null when the port is not shown or nothing feeds it.
@@ -267,7 +270,7 @@ NodePtr
 surfaceSource(const NodePtr& result,
               const std::string& target)
 {
-    const NetworkNode* output = networkOf(result);
+    const std::shared_ptr<const NetworkNode> output = networkOf(result);
 
     if (!output) {
         return NodePtr();
@@ -357,7 +360,7 @@ public:
     NodePtr followLayers(NodePtr node)
     {
         for (int depth = 0; node && depth < kMaxLayers; ++depth) {
-            const NetworkNode* network = networkOf(node);
+            const std::shared_ptr<const NetworkNode> network = networkOf(node);
             const std::map<std::string, std::string>::const_iterator layered = network ? _map.layered.find(network->layout().getShaderId()) : _map.layered.end();
             if (layered == _map.layered.end()) {
                 return node;
@@ -514,7 +517,7 @@ private:
     {
         *followed = false;
         const PreviewInput* input = findPreviewInput(rule.input);
-        const NetworkNode* textureNetwork = networkOf(texture);
+        const std::shared_ptr<const NetworkNode> textureNetwork = networkOf(texture);
         const std::map<std::string, TextureRule>::const_iterator textureRule = textureNetwork ? _map.textures.find(textureNetwork->layout().getShaderId()) : _map.textures.end();
         if ((textureRule == _map.textures.end()) || (input->kind == InputKind::Int)) {
             return true;
@@ -818,7 +821,7 @@ authorPreview(const NodePtr& result,
         return false;
     }
     const NodePtr followed = author.followLayers(surface);
-    const NetworkNode* network = networkOf(followed);
+    const std::shared_ptr<const NetworkNode> network = networkOf(followed);
     const std::string shaderId = network ? network->layout().getShaderId() : std::string();
     const std::map<std::string, std::vector<InputRule>>::const_iterator rules = renderer.surfaces.find(shaderId);
     if (!network || (rules == renderer.surfaces.end())) {

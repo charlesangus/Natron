@@ -205,7 +205,7 @@ protected:
         connectNodes(assign, settings, 0, true);
         connectNodes(settings, _render, 0, true);
 
-        return RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize);
+        return RenderSettingsTestUtils::configure(settings, kCamera, _size, _size);
     }
 
     NodePtr shader(const std::string& id)
@@ -326,13 +326,13 @@ protected:
         std::string error;
         bool rendered = false;
         std::thread worker([&]() {
-            rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+            rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error);
         });
         worker.join();
         out->delegateWarnings = warnings.messages();
         EXPECT_TRUE(rendered) << error;
-        if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)kSize * (std::size_t)kSize * 4)) {
-            ADD_FAILURE() << "the render gave no " << kSize << " x " << kSize << " RGBA plane";
+        if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)_size * (std::size_t)_size * 4)) {
+            ADD_FAILURE() << "the render gave no " << _size << " x " << _size << " RGBA plane";
 
             return false;
         }
@@ -360,6 +360,8 @@ protected:
         return false;
     }
 
+    // The width and height of the render; pixelAt reads kSize renders only.
+    int _size = kSize;
     NodePtr _render;
     NodePtr _builder;
     NodeCollectionPtr _graph;

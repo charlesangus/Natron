@@ -108,8 +108,20 @@ ACRONYMS = {
 
 TOLERANCE = 1e-6
 
-SPACE_DESCRIPTION = ("The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's "
-                     "transform gives the space, and a camera prim also gives the projection.")
+SHADER_MANIFEST_SOURCE = os.path.join(ROOT, "Engine", "Nodes", "Scene", "Shaders", "ShaderManifest.cpp")
+
+
+def space_description(source=SHADER_MANIFEST_SOURCE):
+    """The hint Natron gives a coordinate-system knob: kCoordinateSystemHint in ShaderManifest.cpp."""
+    with open(source, encoding="utf-8") as f:
+        text = f.read()
+    match = re.search(r'\bkCoordinateSystemHint\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*)+);', text)
+    if not match:
+        raise SystemExit("%s: no kCoordinateSystemHint string constant" % source)
+    return "".join(json.loads(piece) for piece in re.findall(r'"(?:[^"\\]|\\.)*"', match.group(1)))
+
+
+SPACE_DESCRIPTION = space_description()
 
 
 def label_from_script_name(name):

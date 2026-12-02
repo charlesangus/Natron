@@ -54,6 +54,9 @@ const char* const kRendererPreview = kShaderTargetPreview;
 // Attributes no group lists go on this page, or on kControlsPage when the node has no groups.
 const char* const kOtherPage = "Other";
 const char* const kControlsPage = "Controls";
+// tools/shaders/audit_shader_nodes.py reads this sentence into the generated node docs.
+const char* const kCoordinateSystemHint = "The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's "
+                                          "transform gives the space, and a camera prim also gives the projection.";
 
 const std::map<std::string, PortTypeClass>&
 cyclesTypeTable()
@@ -518,9 +521,7 @@ mapMoonRayAttribute(const QJsonObject& json,
     attribute->port.typeClass = typeClassOf(moonRayTypeTable(), attribute->port.type);
     attribute->hint = toStd(json.value(QLatin1String("comment")));
     if (attribute->knob == NetworkKnobKind::String && (type == "SceneObject*")) {
-        attribute->hint += std::string(attribute->hint.empty() ? "" : "\n\n")
-            + "The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's "
-              "transform gives the space, and a camera prim also gives the projection.";
+        attribute->hint += std::string(attribute->hint.empty() ? "" : "\n\n") + kCoordinateSystemHint;
     }
     attribute->group = toStd(json.value(QLatin1String("subgroup")));
 

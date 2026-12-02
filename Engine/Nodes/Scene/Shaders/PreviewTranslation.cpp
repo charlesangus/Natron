@@ -230,8 +230,8 @@ readRenderer(const std::string& target,
         const QJsonObject outputs = body.value(QLatin1String("outputs")).toObject();
         for (QJsonObject::const_iterator output = outputs.constBegin(); output != outputs.constEnd(); ++output) {
             const std::string channel = toStd(output.value().toString());
-            if ((channel != "rgb") && (channel != "a")) {
-                *error = target + " texture " + toStd(it.key()) + " reads " + channel + ", not rgb or a";
+            if ((channel != "rgb") && (channel != "r") && (channel != "g") && (channel != "b") && (channel != "a")) {
+                *error = target + " texture " + toStd(it.key()) + " reads " + channel + ", not rgb, r, g, b or a";
 
                 return false;
             }
@@ -524,7 +524,16 @@ private:
             output = textureNetwork->getOutputPorts().front().name;
         }
         const std::map<std::string, std::string>::const_iterator channel = textureRule->second.outputs.find(output);
-        if ((channel == textureRule->second.outputs.end()) || ((input->kind == InputKind::Color) && (channel->second == "a"))) {
+        if (channel == textureRule->second.outputs.end()) {
+            warn("The preview cannot follow the output " + output + " of " + texture->getScriptName_mt_safe() + ": " + rule.input
+                 + " keeps its value.");
+
+            return true;
+        }
+        if ((input->kind == InputKind::Color) && (channel->second != "rgb")) {
+            warn("The preview cannot read the single-channel output " + output + " of " + texture->getScriptName_mt_safe() + " as the colour "
+                 + rule.input + ", which keeps its value.");
+
             return true;
         }
         const NodePtr imageSource = portSource(texture, *textureNetwork, textureRule->second.file);
@@ -562,7 +571,7 @@ private:
             connected = SceneNodeAuthoring::connectOpacityToAlpha(_surface, shader);
         } else {
             const bool rgb = (input->kind == InputKind::Color);
-            const PXR_NS::UsdShadeOutput textureOutput = shader.CreateOutput(PXR_NS::TfToken(rgb ? "rgb" : (channel->second == "a" ? "a" : "r")),
+            const PXR_NS::UsdShadeOutput textureOutput = shader.CreateOutput(PXR_NS::TfToken(rgb ? "rgb" : (channel->second == "rgb" ? "r" : channel->second)),
                                                                              rgb ? PXR_NS::SdfValueTypeNames->Float3 : PXR_NS::SdfValueTypeNames->Float);
             PXR_NS::UsdShadeInput shaderInput = _surface.CreateInput(PXR_NS::TfToken(rule.input), inputType(input->kind));
             connected = textureOutput && shaderInput && shaderInput.ConnectToSource(textureOutput);
@@ -631,7 +640,7 @@ private:
         }
         if (scale) {
             const PXR_NS::UsdShadeInput factor = shader->CreateInput(PXR_NS::TfToken("scale"), PXR_NS::SdfValueTypeNames->Float4);
-            // This shader is the scaled input's alone, which reads either its rgb or its alpha.
+            // This shader is the scaled input's alone, which reads one of its outputs.
             if (!factor || !SceneNodeAuthoring::authorValue(factor.GetAttr(), *_edit, isAnimated(scale), [scale](double frame) {
                     const float s = (float)knobComponent(scale, frame, 0);
 

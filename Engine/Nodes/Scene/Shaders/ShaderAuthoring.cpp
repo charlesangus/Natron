@@ -546,7 +546,9 @@ private:
         }
         *promoted = true;
         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
-        const std::string interfaceName = parameter->getName();
+        // The arrays of a ramp share one knob, so one builder parameter; each array needs its own
+        // interface input, named the same way whichever node's ramp is promoted.
+        const std::string interfaceName = attribute.rampArray.empty() ? parameter->getName() : parameter->getName() + "_" + attribute.rampArray;
         if (!type) {
             warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves are not supported yet.");
 

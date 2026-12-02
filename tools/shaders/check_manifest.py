@@ -50,7 +50,7 @@ PREVIEW_INPUTS = {
     "ior": "float",
     "occlusion": "float",
 }
-TEXTURE_CHANNELS = ("rgb", "a")
+TEXTURE_CHANNELS = ("rgb", "r", "g", "b", "a")
 COLOR_TYPES = {"color", "vector", "point", "normal", "Rgb", "Vec3f"}
 SCALAR_TYPES = {"float", "Float", "int", "Int", "boolean", "Bool"}
 

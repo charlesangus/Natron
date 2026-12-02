@@ -196,9 +196,11 @@ that read neither network (Storm):
 - `layered`: shaders that combine others, and the port of the branch the preview follows. The
   preview warns that the other branches are left out.
 - `textures`: texture nodes a `from` attribute can follow, the image input holding their file, and
-  which UsdUVTexture output stands for each of their outputs (`rgb`, or `a` for alpha). A followed
-  texture becomes a UsdUVTexture reading the same file, or the same image when an Input of the
-  builder feeds it; an alpha output on `opacity` cuts the surface out.
+  which UsdUVTexture output stands for each of their outputs (`rgb`, one channel `r`, `g` or `b`,
+  or `a` for alpha). A followed texture becomes a UsdUVTexture reading the same file, or the same
+  image when an Input of the builder feeds it; an alpha output on `opacity` cuts the surface out. A
+  number reads the named channel, or red from `rgb`. The preview warns, naming the output, when a
+  texture output has no entry or a single channel feeds a colour; that input keeps its value.
 - `unmapped`: the flat colour of a surface the map does not know. The preview warns, naming the
   shader.
 

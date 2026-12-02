@@ -408,6 +408,9 @@
           "file": "file",
           "outputs": {
             "rgb": "rgb",
+            "r": "r",
+            "g": "g",
+            "b": "b",
             "a": "a"
           }
         }

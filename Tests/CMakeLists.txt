@@ -59,6 +59,7 @@ set(Tests_SOURCES
     DeepExpressionEvaluator_Test.cpp
     DeepFlatten_Test.cpp
     DeepHueMatrixLookup_Test.cpp
+    DeepHoldoutOutputs_Test.cpp
     DeepImage_Test.cpp
     DeepImageCache_Test.cpp
     DeepInfo_Test.cpp

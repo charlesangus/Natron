@@ -1,0 +1,436 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <list>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QString>
+
+#include <pxr/base/vt/array.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdShade/material.h>
+
+#include "Scene/MoonRayShaderTestUtils.h"
+
+#include "Engine/Curve.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/ScenePayload.h"
+
+NATRON_NAMESPACE_USING
+using namespace MoonRayShaderTestUtils;
+
+namespace {
+const char* const kKnownIssues = NATRON_TESTS_FIXTURES_DIR "/../Scene/MoonRayShaderKnownIssues.json";
+const char* const kHalves = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-halves.png";
+const char* const kRejectedFixture = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-rejected.usda";
+
+// The reason the user accepted for each MoonRay shader node id that still warns when rendered.
+std::map<std::string, std::string>
+knownIssues()
+{
+    std::map<std::string, std::string> ret;
+    QFile file(QString::fromUtf8(kKnownIssues));
+    if (!file.open(QIODevice::ReadOnly)) {
+        ADD_FAILURE() << "cannot read " << kKnownIssues;
+
+        return ret;
+    }
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+    if (!document.isObject()) {
+        ADD_FAILURE() << kKnownIssues << " is not a JSON object of shader id to reason: " << error.errorString().toStdString();
+
+        return ret;
+    }
+    const QJsonObject issues = document.object();
+    for (QJsonObject::const_iterator it = issues.begin(); it != issues.end(); ++it) {
+        ret[it.key().toStdString()] = it.value().toString().toStdString();
+    }
+
+    return ret;
+}
+
+bool
+allFinite(const MoonRayRender& render)
+{
+    for (float v : render.rgba.pixels) {
+        if (!std::isfinite(v)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// The plug-in ID of a node of the MoonRay manifest: its plugin_id, or its id when it has none.
+std::string
+pluginIdOf(const QJsonObject& node)
+{
+    const QString pluginId = node.value(QLatin1String("plugin_id")).toString();
+
+    return (pluginId.isEmpty() ? node.value(QLatin1String("id")).toString() : pluginId).toStdString();
+}
+} // anon namespace
+
+class USDRenderMoonRayShadersTest
+    : public MoonRayShaderTest {
+protected:
+    // What rendering a shader on its terminal brings that the plain DwaBaseMaterial baseline did
+    // not: the node's warning, the delegate's warnings and pixels that are not finite. Empty when
+    // clean.
+    std::string problemsOf(const MoonRayRender& render,
+                           const MoonRayRender& baseline)
+    {
+        std::ostringstream ret;
+        if (!render.warning.empty() && (render.warning != baseline.warning)) {
+            ret << "node warning: " << render.warning << "\n";
+        }
+        const std::set<std::string> known(baseline.delegateWarnings.begin(), baseline.delegateWarnings.end());
+        for (const std::string& message : render.delegateWarnings) {
+            if (!known.count(message)) {
+                ret << "delegate warning: " << message << "\n";
+            }
+        }
+        if (!allFinite(render)) {
+            ret << "pixels that are not finite\n";
+        }
+
+        return ret.str();
+    }
+
+    // Wires a node of pluginId into the material by its kind: a material to the surface terminal,
+    // a displacement or volume to its own terminal, a normal map to the input normal of a
+    // DwaBaseMaterial on the surface, and a map to the first colour or number of that material it
+    // connects to. The nodes made are added to made. False, with *why set, for a node no terminal
+    // can take.
+    bool wire(const std::string& pluginId,
+              const std::string& kind,
+              std::vector<NodePtr>* made,
+              std::string* why)
+    {
+        NodePtr node = shader(pluginId);
+        if (!node) {
+            *why = "it cannot be created";
+
+            return false;
+        }
+        made->push_back(node);
+        const std::vector<OutputPortDescriptor>& outputs = shaderEffect(node)->getOutputPorts();
+        if (outputs.empty()) {
+            *why = "it has no output";
+
+            return false;
+        }
+        if (kind == "material") {
+            return connectTerminal(node, outputs[0].name, "moonray_surface");
+        }
+        if (kind == "displacement") {
+            return connectTerminal(node, outputs[0].name, "moonray_displacement");
+        }
+        if (kind == "volume") {
+            return connectTerminal(node, outputs[0].name, "moonray_volume");
+        }
+        NodePtr material = shader("DwaBaseMaterial");
+        if (!material) {
+            *why = "there is no DwaBaseMaterial to show it through";
+
+            return false;
+        }
+        made->push_back(material);
+        NetworkNode* to = shaderEffect(material);
+        const std::vector<std::string> ports = (kind == "normal_map") ? std::vector<std::string>(1, "input_normal")
+                                                                      : std::vector<std::string> { "albedo", "roughness", "input_normal" };
+        for (const std::string& port : ports) {
+            (void)to->showPort(port);
+            if (NetworkNode::checkConnection(*shaderEffect(node), outputs[0].name, *to, port) == NetworkNode::eConnectionOk) {
+                return connect(node, outputs[0].name, material, port) && connectTerminal(material, "out", "moonray_surface");
+            }
+        }
+        *why = "its output connects to no colour, number or normal of a DwaBaseMaterial";
+
+        return false;
+    }
+
+    // The material the builder authors, composed.
+    PXR_NS::UsdStageRefPtr builderStage()
+    {
+        ScenePayload payload;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, _builder->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+
+        return SceneOps::compose(payload);
+    }
+};
+
+// Every MoonRay shader node renders on its terminal with nothing for the node or the delegate to
+// warn about, but those listed in MoonRayShaderKnownIssues.json with the reason the user accepted.
+// A listed node that renders clean is a stale entry and fails too, so the list only shrinks. The
+// result of each node is printed.
+TEST_F(USDRenderMoonRayShadersTest, EveryShaderRendersOnItsTerminalWithoutWarnings)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kBoxFixture, kBox));
+    const std::map<std::string, std::string> known = knownIssues();
+    const QJsonArray nodes = shaderManifest("moonray").value(QLatin1String("nodes")).toArray();
+    ASSERT_GT(nodes.size(), 0);
+
+    MoonRayRender baseline;
+    {
+        NodePtr material = shader("DwaBaseMaterial");
+        ASSERT_TRUE(connectTerminal(material, "out", "moonray_surface"));
+        ASSERT_TRUE(render(&baseline));
+        EXPECT_TRUE(baseline.warning.empty()) << baseline.warning;
+        material->destroyNode(true, false);
+    }
+
+    std::set<std::string> ids;
+    std::map<std::string, std::string> problems;
+    for (const QJsonValue& value : nodes) {
+        const QJsonObject node = value.toObject();
+        const std::string id = node.value(QLatin1String("id")).toString().toStdString();
+        const std::string kind = node.value(QLatin1String("kind")).toString().toStdString();
+        ids.insert(id);
+        SCOPED_TRACE(id);
+        // The watchdog keeps the phase's pointer, past this test's locals.
+        static std::list<std::string> phases;
+        phases.push_back("shader " + id);
+        TestWatchdog::setPhase(phases.back().c_str());
+
+        std::vector<NodePtr> made;
+        std::string why;
+        std::string result = "clean";
+        if (!wire(pluginIdOf(node), kind, &made, &why)) {
+            problems[id] = "no terminal takes it: " + why + "\n";
+            result = problems[id];
+        } else {
+            MoonRayRender rendered;
+            if (render(&rendered)) {
+                const std::string found = problemsOf(rendered, baseline);
+                if (!found.empty()) {
+                    problems[id] = found;
+                    result = found;
+                }
+            }
+        }
+        std::cout << "[ moonray  ] " << id << " (" << kind << "): " << result << (result == "clean" ? "\n" : "") << std::flush;
+        for (const NodePtr& n : made) {
+            n->destroyNode(true, false);
+        }
+    }
+
+    for (const std::pair<const std::string, std::string>& problem : problems) {
+        EXPECT_TRUE(known.count(problem.first)) << problem.first << " renders with\n"
+                                                << problem.second;
+    }
+    for (const std::pair<const std::string, std::string>& issue : known) {
+        EXPECT_TRUE(ids.count(issue.first)) << kKnownIssues << " lists " << issue.first << ", which is no MoonRay shader node";
+        EXPECT_TRUE(!ids.count(issue.first) || problems.count(issue.first)) << issue.first << " now renders clean: remove it from " << kKnownIssues
+                                                                            << " (\"" << issue.second << "\")";
+    }
+}
+
+// A material with a MoonRay surface and a universal one is authored in the moonray render context,
+// and MoonRay renders that surface: the plane is the DwaBaseMaterial's green, not the preview
+// surface's red.
+TEST_F(USDRenderMoonRayShadersTest, TheMoonRaySurfaceWinsOverTheUniversalOne)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr dwa = shader("DwaBaseMaterial");
+    NodePtr preview = shader("preview_UsdPreviewSurface");
+    ASSERT_TRUE(dwa && preview);
+    ASSERT_TRUE(set(dwa, "albedo", { 0.1, 0.8, 0.1 }));
+    ASSERT_TRUE(set(preview, "diffuseColor", { 0.8, 0.1, 0.1 }));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+    ASSERT_TRUE(connectTerminal(preview, "surface", "preview_surface"));
+
+    const PXR_NS::UsdStageRefPtr stage = builderStage();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath(kMaterialPath)));
+    ASSERT_TRUE(bool(material));
+    EXPECT_TRUE(material.GetSurfaceOutput(PXR_NS::TfToken("moonray")).HasConnectedSource());
+    EXPECT_TRUE(material.GetSurfaceOutput().HasConnectedSource());
+
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    EXPECT_TRUE(rendered.warning.empty()) << rendered.warning;
+    const float* centre = pixelAt(rendered, kSize / 2, kSize / 2);
+    EXPECT_GT(centre[1], 2.f * centre[0]) << "red " << centre[0] << ", green " << centre[1];
+}
+
+// A file input is authored as an asset path, which MoonRay reads as the resolved file: the plane
+// shows the image's red half on its left and its green half on its right.
+TEST_F(USDRenderMoonRayShadersTest, AnImageMapReadsItsAssetPath)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr image = shader("ImageMap");
+    NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(image && dwa);
+    ASSERT_TRUE(setText(image, "texture", std::string(kHalves)));
+    ASSERT_TRUE(connect(image, "out", dwa, "albedo"));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    EXPECT_TRUE(rendered.warning.empty()) << rendered.warning;
+    const float* left = pixelAt(rendered, 14, kSize / 2);
+    const float* right = pixelAt(rendered, 34, kSize / 2);
+    EXPECT_GT(left[0], 2.f * left[1]) << "left: red " << left[0] << ", green " << left[1];
+    EXPECT_GT(right[1], 2.f * right[0]) << "right: red " << right[0] << ", green " << right[1];
+}
+
+// A menu is authored by the name of its entry, which MoonRay takes as the entry's value: turning
+// a ramp from running along v to running along u changes the plane.
+TEST_F(USDRenderMoonRayShadersTest, AMenuEntryReachesItsMoonRayValue)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr ramp = shader("RampMap");
+    NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(ramp && dwa);
+    ASSERT_TRUE(connect(ramp, "out", dwa, "albedo"));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+    MoonRayRender alongV;
+    ASSERT_TRUE(render(&alongV));
+    EXPECT_TRUE(alongV.warning.empty()) << alongV.warning;
+
+    ASSERT_TRUE(setText(ramp, "ramp_type", std::string("u")));
+    MoonRayRender alongU;
+    ASSERT_TRUE(render(&alongU));
+    EXPECT_TRUE(alongU.warning.empty()) << alongU.warning;
+    EXPECT_GT(meanDifference(alongV, alongU), 0.01);
+}
+
+// A ramp is authored as the positions, values and interpolations arrays MoonRay reads, one entry
+// per control point of its curve knob: adding a white point to the middle of a dark ramp adds an
+// entry to each and brightens the plane.
+TEST_F(USDRenderMoonRayShadersTest, AnEditedRampIsAuthoredAsItsArrays)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr ramp = shader("RampMap");
+    NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(ramp && dwa);
+    ASSERT_TRUE(connect(ramp, "out", dwa, "albedo"));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+    MoonRayRender before;
+    ASSERT_TRUE(render(&before));
+
+    const KnobParametricPtr curves = std::dynamic_pointer_cast<KnobParametric>(shaderEffect(ramp)->getAttributeKnob("positions"));
+    ASSERT_TRUE(bool(curves));
+    int points = 0;
+    ASSERT_EQ(eStatusOK, curves->getNControlPoints(0, &points));
+    for (int d = 0; d < curves->getDimension(); ++d) {
+        ASSERT_EQ(eStatusOK, curves->addControlPoint(eValueChangedReasonUserEdited, d, 0.5, 1., eKeyframeTypeLinear));
+    }
+
+    const PXR_NS::UsdStageRefPtr stage = builderStage();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(std::string(kMaterialPath) + "/moonray/" + ramp->getScriptName_mt_safe()));
+    ASSERT_TRUE(bool(prim)) << "the builder authored no ramp";
+    PXR_NS::VtFloatArray positions;
+    PXR_NS::VtVec3fArray colors;
+    PXR_NS::VtIntArray interpolations;
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:positions")).Get(&positions));
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:colors")).Get(&colors));
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:interpolations")).Get(&interpolations));
+    EXPECT_EQ((std::size_t)points + 1, positions.size());
+    EXPECT_EQ(positions.size(), colors.size());
+    EXPECT_EQ(positions.size(), interpolations.size());
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        if (positions[i] == 0.5f) {
+            EXPECT_EQ(PXR_NS::GfVec3f(1.f, 1.f, 1.f), colors[i]);
+            EXPECT_EQ(1, interpolations[i]);
+        }
+    }
+
+    MoonRayRender after;
+    ASSERT_TRUE(render(&after));
+    EXPECT_TRUE(after.warning.empty()) << after.warning;
+    EXPECT_GT(meanDifference(before, after), 0.01);
+}
+
+// What MoonRay cannot take of a material reaches the render node's warning, naming the material and
+// each part: an attribute its shader lacks, a menu value the shader lacks and a shader MoonRay does
+// not have. It is not reported as a material MoonRay could not render, and the rest still renders.
+TEST_F(USDRenderMoonRayShadersTest, WhatTheDelegateRejectsIsNamedInTheNodeWarning)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    _render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(read && settings && _render);
+    KnobFile* file = dynamic_cast<KnobFile*>(read->getKnobByName(kUSDReadParamFile).get());
+    KnobChoice* renderer = dynamic_cast<KnobChoice*>(_render->getKnobByName(kUSDRenderParamRenderer).get());
+    ASSERT_TRUE(file && renderer);
+    file->setValue(std::string(kRejectedFixture));
+    ASSERT_TRUE(selectEntry(renderer, kMoonRayRendererId));
+    connectNodes(read, settings, 0, true);
+    connectNodes(settings, _render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize));
+
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    const std::string& warning = rendered.warning;
+    for (const char* part : { "MoonRay could not take all of the material /World/Looks/Bad", "not_an_attribute", "'sideways'", "NoSuchShader" }) {
+        EXPECT_NE(std::string::npos, warning.find(part)) << "the warning does not name " << part << ":\n"
+                                                         << warning;
+    }
+    EXPECT_EQ(std::string::npos, warning.find("could not render these materials")) << warning;
+    EXPECT_NEAR(1.f, pixelAt(rendered, kSize / 2, kSize / 2)[3], 1e-3f);
+}

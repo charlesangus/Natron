@@ -2412,6 +2412,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             if (!logged.empty()) {
                 entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + logged;
             }
+            const std::string rejected = MoonRayAovs::rejectionText(engine->GetRenderStats());
+            if (!rejected.empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + rejected;
+            }
             entry.errors = MoonRayAovs::errorText(stage, notices);
         }
     }

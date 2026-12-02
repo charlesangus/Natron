@@ -32,6 +32,7 @@
 #include <sstream>
 #include <utility>
 
+#include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -163,6 +164,92 @@ tableValue(const NetworkAttribute& attribute,
 
     return PXR_NS::VtValue(array);
 }
+
+// A ramp interpolation code for a control point's interpolation: the inverse of the manifest's
+// mapping, with linear for the curve interpolations a ramp lacks.
+int
+rampInterpolationCode(KeyframeTypeEnum interpolation)
+{
+    switch (interpolation) {
+    case eKeyframeTypeConstant:
+        return 0;
+    case eKeyframeTypeSmooth:
+        return 4;
+    case eKeyframeTypeCatmullRom:
+        return 5;
+    case eKeyframeTypeCubic:
+        return 6;
+    default:
+        return 1;
+    }
+}
+
+// The array of its ramp an attribute holds, from the control points of the ramp's knob. The first
+// dimension's points give the positions and interpolations; each dimension gives its own values,
+// read off its curve where it has fewer points.
+PXR_NS::VtValue
+rampValue(const NetworkAttribute& attribute,
+          const KnobParametricPtr& knob)
+{
+    const int dimensions = knob->getDimension();
+    std::vector<KeyFrameSet> keys;
+
+    for (int d = 0; d < dimensions; ++d) {
+        const CurvePtr curve = knob->getParametricCurve(d);
+        keys.push_back(curve ? curve->getKeyFrames_mt_safe() : KeyFrameSet());
+    }
+    if (keys.empty()) {
+        return PXR_NS::VtValue();
+    }
+    const KeyFrameSet& points = keys.front();
+    if (attribute.rampArray == "positions") {
+        PXR_NS::VtFloatArray array;
+        for (const KeyFrame& point : points) {
+            array.push_back((float)point.getTime());
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    if (attribute.rampArray == "interpolation_types") {
+        PXR_NS::VtIntArray array;
+        for (const KeyFrame& point : points) {
+            array.push_back(rampInterpolationCode(point.getInterpolation()));
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    const auto valueAt = [&knob, &keys, &points](int dimension, std::size_t index) {
+        const KeyFrameSet& own = keys[dimension];
+        if (own.size() == points.size()) {
+            KeyFrameSet::const_iterator it = own.begin();
+            std::advance(it, index);
+
+            return (float)it->getValue();
+        }
+        KeyFrameSet::const_iterator it = points.begin();
+        std::advance(it, index);
+        double value = 0.;
+        if (knob->getValue(dimension, it->getTime(), &value) != eStatusOK) {
+            value = 0.;
+        }
+
+        return (float)value;
+    };
+    if (dimensions == 1) {
+        PXR_NS::VtFloatArray array;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            array.push_back(valueAt(0, i));
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    PXR_NS::VtVec3fArray array;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        array.push_back(PXR_NS::GfVec3f(valueAt(0, i), valueAt(std::min(1, dimensions - 1), i), valueAt(std::min(2, dimensions - 1), i)));
+    }
+
+    return PXR_NS::VtValue(array);
+} // rampValue
 
 PXR_NS::GfMatrix4d
 matrixValue(const KnobDoublePtr& knob,
@@ -461,7 +548,7 @@ private:
         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
         const std::string interfaceName = parameter->getName();
         if (!type) {
-            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves and ramps are not supported yet.");
+            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves are not supported yet.");
 
             return true;
         }
@@ -523,7 +610,7 @@ private:
         }
         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
         if (!type) {
-            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves and ramps are not supported yet.");
+            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves are not supported yet.");
 
             return true;
         }
@@ -626,8 +713,13 @@ private:
 
             return k && author(usdAttribute, animated, [k, &attribute](double frame) { return tableValue(attribute, k->getValueAtTime(frame, 0)); });
         }
+        case NetworkKnobKind::Parametric: {
+            const KnobParametricPtr k = std::dynamic_pointer_cast<KnobParametric>(knob);
+            const PXR_NS::VtValue value = k ? rampValue(attribute, k) : PXR_NS::VtValue();
+
+            return !value.IsEmpty() && author(usdAttribute, false, [&value](double /*frame*/) { return value; });
+        }
         case NetworkKnobKind::None:
-        case NetworkKnobKind::Parametric:
             break;
         }
 
@@ -737,6 +829,15 @@ inputValueType(const NetworkAttribute& attribute)
 
         return PXR_NS::SdfValueTypeNames->FloatArray;
     case NetworkKnobKind::Parametric:
+        if (attribute.rampArray == "positions") {
+            return PXR_NS::SdfValueTypeNames->FloatArray;
+        }
+        if (attribute.rampArray == "interpolation_types") {
+            return PXR_NS::SdfValueTypeNames->IntArray;
+        }
+        if (attribute.rampArray == "values") {
+            return (attribute.dimensions == 3) ? PXR_NS::SdfValueTypeNames->Color3fArray : PXR_NS::SdfValueTypeNames->FloatArray;
+        }
         break;
     }
 

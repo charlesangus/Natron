@@ -445,6 +445,7 @@ mapMoonRayAttribute(const QJsonObject& json,
         // The ramp's arrays are filled in once all of them are read; see rampCurves().
         attribute->knob = NetworkKnobKind::Parametric;
         attribute->ramp = toStd(structure.value(QLatin1String("name")));
+        attribute->rampArray = toStd(structure.value(QLatin1String("path")));
         if (attribute->ramp.empty()) {
             *error = "attribute " + attribute->name + " belongs to a ramp with no name";
 
@@ -488,6 +489,12 @@ mapMoonRayAttribute(const QJsonObject& json,
     } else if (type == "String") {
         attribute->knob = json.contains(QLatin1String("asset")) ? NetworkKnobKind::File : NetworkKnobKind::String;
         attribute->defaultText = toStd(value);
+    } else if ((type == "SceneObject*") && ((toStd(json.value(QLatin1String("interface"))) == "Node") || (toStd(json.value(QLatin1String("interface"))) == "Camera"))) {
+        // A shader space is named, not wired: the name of a coordinate system bound to the
+        // geometry, whose prim (a camera for a projection) gives the space.
+        attribute->knob = NetworkKnobKind::String;
+        attribute->linkable = false;
+        attribute->portOnly = false;
     } else if ((type == "SceneObject*") || (type == "SceneObjectVector")) {
         attribute->knob = NetworkKnobKind::None;
     } else if ((type == "FloatVector") || (type == "IntVector") || (type == "RgbVector")) {
@@ -510,6 +517,11 @@ mapMoonRayAttribute(const QJsonObject& json,
     attribute->port.type = interface.empty() ? type : interface;
     attribute->port.typeClass = typeClassOf(moonRayTypeTable(), attribute->port.type);
     attribute->hint = toStd(json.value(QLatin1String("comment")));
+    if (attribute->knob == NetworkKnobKind::String && (type == "SceneObject*")) {
+        attribute->hint += std::string(attribute->hint.empty() ? "" : "\n\n")
+            + "The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's "
+              "transform gives the space, and a camera prim also gives the projection.";
+    }
     attribute->group = toStd(json.value(QLatin1String("subgroup")));
 
     return true;

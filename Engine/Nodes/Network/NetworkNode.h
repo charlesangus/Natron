@@ -120,6 +120,8 @@ struct NetworkAttribute {
     // The ramp this attribute holds one array of (its positions, values or interpolations). The
     // attributes of a ramp share one Parametric knob, named after the ramp.
     std::string ramp;
+    // Which array of its ramp the attribute holds: positions, values or interpolation_types.
+    std::string rampArray;
     // The default of a String, File or Table knob.
     std::string defaultText;
     std::vector<NetworkChoice> choices;

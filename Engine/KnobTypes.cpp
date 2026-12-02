@@ -249,6 +249,7 @@ KnobDouble::KnobDouble(KnobHolder* holder,
     , _valueIsNormalized(dimension, eValueIsNormalizedNone)
     , _defaultValuesAreNormalized(false)
     , _hasHostOverlayHandle(false)
+    , _positionPicker(false)
 {
 }
 
@@ -277,6 +278,7 @@ KnobDouble::KnobDouble(KnobHolder* holder,
     , _valueIsNormalized(dimension, eValueIsNormalizedNone)
     , _defaultValuesAreNormalized(false)
     , _hasHostOverlayHandle(false)
+    , _positionPicker(false)
 {
     if (dimension >= 4) {
         disableSlider();

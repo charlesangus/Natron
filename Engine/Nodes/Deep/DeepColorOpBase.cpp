@@ -53,6 +53,8 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+const int kMaxAuxiliaryChannels = 3;
+
 bool
 isDeepDepthOrAlpha(const std::string& name)
 {
@@ -113,8 +115,10 @@ DeepColorOpBase::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
-    KnobChannelSetPtr channels = createKnob<KnobChannelSet>(tr("Channels"));
-    channels->setName(kDeepColorOpParamChannels);
+    initializeLeadingKnobs(page);
+
+    KnobChannelSetPtr channels = createKnob<KnobChannelSet>(channelsKnobLabel());
+    channels->setName(channelsKnobName());
     channels->setAnimationEnabled(false);
     {
         std::vector<ChannelSetRow> rgb(1);
@@ -122,8 +126,7 @@ DeepColorOpBase::initializeKnobs()
         rgb[0].layerOrPattern = kNatronColorViewRGB;
         channels->setDefaultValue(channels->encodeRows(rgb));
     }
-    channels->setHintToolTip(tr("The layers and channels of the Source's samples this node processes. A, Z and ZBack "
-                                "are never processed, and a channel past the third of a layer passes through."));
+    channels->setHintToolTip(channelsKnobHint());
     page->addKnob(channels);
     _channels = channels;
 
@@ -191,6 +194,40 @@ DeepColorOpBase::initializeKnobs()
         node->declareLayerKnob(deepMask, 0, LayerKnobSpec::eRoleInputBound);
     }
 } // DeepColorOpBase::initializeKnobs
+
+void
+DeepColorOpBase::initializeLeadingKnobs(const KnobPagePtr& /*page*/)
+{
+}
+
+std::string
+DeepColorOpBase::channelsKnobName() const
+{
+    return kDeepColorOpParamChannels;
+}
+
+QString
+DeepColorOpBase::channelsKnobLabel() const
+{
+    return tr("Channels");
+}
+
+QString
+DeepColorOpBase::channelsKnobHint() const
+{
+    return tr("The layers and channels of the Source's samples this node processes. A, Z and ZBack "
+              "are never processed, and a channel past the third of a layer passes through.");
+}
+
+bool
+DeepColorOpBase::getAuxiliaryChannels(double /*time*/,
+                                      ViewIdx /*view*/,
+                                      const std::list<ImageLayerDesc>& /*present*/,
+                                      std::vector<std::string>* /*names*/,
+                                      QString* /*error*/) const
+{
+    return true;
+}
 
 StatusEnum
 DeepColorOpBase::getRegionOfDefinition(U64 /*hash*/,
@@ -361,6 +398,29 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
     std::list<ImageLayerDesc> present;
     getPresentLayers(args.time, args.view, 0, &present);
 
+    std::vector<int> auxiliaryIn;
+    {
+        std::vector<std::string> auxiliaryNames;
+        QString error;
+        bool found = getAuxiliaryChannels(args.time, args.view, present, &auxiliaryNames, &error);
+        if (auxiliaryNames.size() > (std::size_t)kMaxAuxiliaryChannels) {
+            auxiliaryNames.resize(kMaxAuxiliaryChannels);
+        }
+        for (std::size_t i = 0; found && (i < auxiliaryNames.size()); ++i) {
+            const int index = inIndexFor(auxiliaryNames[i]);
+            if (index < 0) {
+                error = tr("The Source has no channel %1.").arg(QString::fromStdString(auxiliaryNames[i]));
+                found = false;
+            }
+            auxiliaryIn.push_back(index);
+        }
+        if (!found) {
+            setPersistentMessage(eMessageTypeError, error.toStdString());
+
+            return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+        }
+    }
+
     std::vector<std::string> channelsToWrite;
     std::vector<ProcessedLayer> processed;
     {
@@ -460,7 +520,8 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
     }
 
     const bool mapsSampleColor = colorOp->mapsSampleColor();
-    const bool readsSampleColor = mapsSampleColor || colorOp->readsSampleColor();
+    const bool readsAuxiliary = !mapsSampleColor && !auxiliaryIn.empty();
+    const bool readsSampleColor = mapsSampleColor || (colorOp->readsSampleColor() && !readsAuxiliary);
 
     return renderDeepFromInput(args, input, channelsToWrite, -1, [&](int x, int y, const DeepPixelView& in, const MutableDeepPixelView& out) {
         double side = 1.;
@@ -485,7 +546,8 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
                 side = 1. - side;
             }
         }
-        const float* const alphaData = ((in.alphaChannelIndex >= 0) && (unpremult || unpremultDeepMask)) ? in.channels[in.alphaChannelIndex] : nullptr;
+        const float* const alphaData = ((in.alphaChannelIndex >= 0) && (unpremult || unpremultDeepMask || readsAuxiliary)) ? in.channels[in.alphaChannelIndex] : nullptr;
+        double auxiliary[kMaxAuxiliaryChannels];
 
         for (int s = 0; s < in.numSamples; ++s) {
             const double alpha = alphaData ? (double)alphaData[s] : 1.;
@@ -505,6 +567,13 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
             }
             const double mask = productOrInfinity(productOrInfinity(mix, side), deep);
             const bool passThrough = (side == 0.) || (deep == 0.) || (unpremult && (alpha == 0.));
+            double auxiliaryData = 0.;
+            if (readsAuxiliary && !passThrough) {
+                for (std::size_t i = 0; i < auxiliaryIn.size(); ++i) {
+                    auxiliary[i] = in.channels[auxiliaryIn[i]][s];
+                }
+                auxiliaryData = colorOp->perSampleAuxiliary(auxiliary, (int)auxiliaryIn.size(), alpha);
+            }
 
             for (std::size_t l = 0; l < processed.size(); ++l) {
                 const ProcessedLayer& layer = processed[l];
@@ -514,7 +583,7 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
                     }
                     continue;
                 }
-                double perSampleData = 0.;
+                double perSampleData = auxiliaryData;
                 double mapped[3] = { 0., 0., 0. };
                 if (readsSampleColor) {
                     double color[3];

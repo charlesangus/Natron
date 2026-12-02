@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-02T19:00:00Z — change-request — Flaky ProgressiveRenderTest.AMoonRayRenderShowsItsImagesBetweenSampleCounts
+- refs: M678
+- from: bosley-executor-2 (seen on M708 - Viewer Renders Without UI Context's gate 2, run 46926635545; passed on ctest's rerun)
+
+`Tests/Scene/ProgressiveRender_Test.cpp:2462`: `waitUntil(sameCount() >= kFrames, "three frames of one sample count")` timed out after 120 s (also a failure at :618). The MoonRay progressive render never published three frames at one sample count. Possibly the same MoonRay stall as M678 - MoonRay Hang And SceneWorker Threads; fold it in there or fix on its own. Don't loosen the wait.
+
 ### 2026-12-02T18:00:00Z — change-request — Scheduler task stranded when an abort lands as the thread goes idle
 - refs: M703
 - from: bosley-executor-2 (found fixing M703 - Writer Cancel Before Start review round 1)

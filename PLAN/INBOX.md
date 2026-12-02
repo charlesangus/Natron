@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-02T18:00:00Z — change-request — Scheduler task stranded when an abort lands as the thread goes idle
+- refs: M703
+- from: bosley-executor-2 (found fixing M703 - Writer Cancel Before Start review round 1)
+
+In `GenericSchedulerThread::run()`, an abort can land after the thread has decided to go idle but before it writes the idle state. A task queued in that window goes into `queuedTaskWhileProcessingAbort`, and the next reset only moves that queue back when the state is Aborted, so the task is stranded until a later abort moves it (a writer render that never starts). Pre-existing; make the idle transition and the abort-queue hand-back atomic, with a stop-window test. Small, E14.
+
 ### 2026-12-02T14:00:00Z — change-request — Non-blocking viewer close in unthreaded render mode
 - refs: M699
 - from: bosley-executor-2 (user decision 2026-12-02 on M699 - Non-Blocking Viewport Engine Build)

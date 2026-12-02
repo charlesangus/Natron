@@ -95,7 +95,7 @@ try:
     read = make("USDRead", 0, 0)
     param(read, "filename").setValue(layer_path)
     # The default Initial Draw boxes each top-level prim, which would hide the cube's colour.
-    require(set_choice(param(read, "initialDraw"), "full"), "USDRead1's Initial Draw offers Full")
+    require(set_choice(param(read, "initialDraw"), "geometry"), "USDRead1's Initial Draw offers Geometry")
     probe = make("USDWrite", 600, 0)
     layered = make("USDWrite", 600, 100)
     edit = make("USDEditPrim", 0, 100)

@@ -14,7 +14,7 @@
 
 ## Phase 708.1: Fix
 
-- [ ] M708.P1.T1 — Guard the viewer's UI context against concurrent clearing
+- [x] M708.P1.T1 — Guard the viewer's UI context against concurrent clearing
   - files: `Engine/ViewerInstance.{h,cpp}` (`uiContext`, `setUiContext`/clear, every `_imp->uiContext->`), `Engine/ViewerInstancePrivate.h`, `Gui/ViewerGL.cpp` (where it clears the context on destruction), `Tests/SchedulerAbortLatency_Test.cpp`
   - approach: Classify each use by thread. Make reading the context race-free (a QPointer read on another thread is not enough). Render-thread users take a snapshot and bail when it is null; clearing aborts renders and the frame is dropped. No UI-thread waits.
   - verify: new test clears the context mid-render (and right before a frame publishes) with no crash; ctest green.
@@ -22,3 +22,4 @@
 
 ## Decisions
 - 2026-12-02 (PM, from the implementer) — `uiContext` is an atomic pointer written only on the main thread under `uiContextMutex`; off-main-thread callers go through `withUiContext`, holding the lock for that one short call (a bare snapshot could dangle, since the ViewerGL is deleted right after the clear). Main-thread uses read it directly with a null check (the main thread is the only writer); `updateViewer` drops a frame published after the clear. `invalidateUiContext()` clears, then aborts every render (oldest included), the engine without restart, and the running placement plan, none of which waits. The context is cleared by `ViewerTab::~ViewerTab`, not ViewerGL. `withUiContext` takes the lock only off the main thread. The handoff compile runs after the lock is released: under it a render takes only `handoffPreparer()`, a function holding the device, not the ViewerGL.
+- 2026-12-02 (PM) — Merged as PR #488 (5b7ff9bf23) on run 46951160064: attempt 2 green; attempt 1's only failure was the known MoonRay progressive-test flake (diagnosed unrelated, fixed by M711), merged past it per the user's standing rule.

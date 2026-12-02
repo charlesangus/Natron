@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-02T04:30:00Z — change-request — m172 GUI script: a floated 2D viewer's host overlay captures blank
+- refs: M172
+- from: bosley-executor-2 (seen on M699 - Non-Blocking Viewport Engine Build's gates, then reproduced without M699 on the F21 build, run 46806367451)
+
+`Tests/gui/m172_gl_context_loss.py` fails twice, deterministically: `[host-overlay] floated` and `floated-twice` measure 0 text pixels (docked 1496, need 448), and results.txt notes "could not save .../m172-host-overlay-floated.png". Both `widget.grab()` and the screen-grab fallback returned null for the floated 2D `ViewerGL`, so either the floated viewer is zero-size or uninitialised when captured, or it really stops drawing. It reproduces on main's code, with no M699. Find whether the viewer or the script is wrong; viewer and float changes since M172 (M514, F28, M481, F29) are suspects. Small, E10 or E2.
+
 ### 2026-12-02T03:00:00Z — change-request — A dimension reading two dimensions of one knob refreshes on only one
 - refs: M638
 - from: bosley-executor-2 (M638 - Self-Dimension Expression Listeners, review round 1 fixer)

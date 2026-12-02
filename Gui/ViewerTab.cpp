@@ -1691,7 +1691,7 @@ ViewerTab::onActiveInputDataKindChanged()
         });
         if (Gui* gui = getGui()) {
             if (GuiAppInstancePtr guiApp = gui->getApp()) {
-                QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget);
+                QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
             }
         }
         _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {

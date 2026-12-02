@@ -32,6 +32,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include <QtCore/QElapsedTimer>
@@ -99,14 +100,28 @@ public:
     /**
      * @brief Ends the open stroke: appends it to the strokes, clears activeStroke and, with Update
      * Point Cache on Stroke on, turns Bypass Point Cache off. @p before and @p after are the
-     * strokeGeometry texts around the change, for the caller's undo step. False when no stroke is
-     * open.
+     * strokeGeometry texts around the change, for the caller's undo step; @p bypassTurnedOff,
+     * when given, says whether Bypass Point Cache was turned off, for the same step. False when no
+     * stroke is open.
      **/
     bool penUp(std::string* before,
-               std::string* after);
+               std::string* after,
+               bool* bypassTurnedOff = nullptr);
 
-    // Commits the open stroke without an undo step, as when the node is disabled or its panel closes.
+    /**
+     * @brief Ends the open stroke as penUp() does, as when the node is disabled, its panel closes or
+     * a pen-down comes while a stroke is open, and keeps the change for takeEndedStroke().
+     **/
     void endStroke();
+
+    /**
+     * @brief The change of the strokes ended by endStroke() since the last call, for the caller's
+     * undo step: strokeGeometry before and after, and whether Bypass Point Cache was turned off.
+     * False when none ended.
+     **/
+    bool takeEndedStroke(std::string* before,
+                         std::string* after,
+                         bool* bypassTurnedOff);
 
     bool isPenDown() const WARN_UNUSED_RETURN
     {
@@ -154,6 +169,14 @@ private:
         std::shared_ptr<const GeoPaintMesh> mesh;
     };
 
+    struct MeshHashMemo {
+        std::weak_ptr<const GeoDetail> detail;
+        U64 hash = 0;
+    };
+
+    // The hash of what the paint mesh of detail is built from, computed once per detail.
+    static U64 meshHashOf(const GeoDetailConstPtr& detail,
+                          MeshHashMemo* memo);
     bool hitSource(const GeoDetailConstPtr& displayed,
                    double time,
                    HitSource* source);
@@ -191,6 +214,14 @@ private:
         bool building = false;
     };
     std::shared_ptr<DisplayedMesh> _displayedMesh;
+    struct EndedStroke {
+        std::string before;
+        std::string after;
+        bool bypassTurnedOff = false;
+    };
+    std::optional<EndedStroke> _ended;
+    MeshHashMemo _inputHash;
+    MeshHashMemo _displayedHash;
 };
 
 NATRON_NAMESPACE_EXIT

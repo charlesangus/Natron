@@ -73,9 +73,12 @@ public:
 
     void setProvider(const std::function<NodePtr()>& provider);
 
+    // Where a stroke ended outside a release (target change, node disabled) records its undo step.
+    void setUndoHistory(const std::function<UndoHistory*()>& history);
+
     /**
      * @brief Reads the node to paint from the provider. A node that stops being it has its open
-     * stroke committed without an undo step and stops showing its Attribute; the new one starts
+     * stroke committed as one undo step and stops showing its Attribute; the new one starts
      * showing it. True when the node changed.
      **/
     bool followTarget();
@@ -151,9 +154,13 @@ private:
     void endGesture();
     void setBlockingUndo(bool block);
     void onDisabledToggled(bool disabled);
+    // Records the strokes the node's interact ended by itself, in history or else _history's.
+    void recordEndedStroke(const NodePtr& node,
+                           UndoHistory* history);
 
     QWidget* _view;
     std::function<NodePtr()> _provider;
+    std::function<UndoHistory*()> _history;
     NodeWPtr _target;
     QMetaObject::Connection _disabledConnection;
     GestureEnum _gesture = eGestureNone;

@@ -82,8 +82,8 @@ GeoPaintSample geoPaintMirrorSample(const GeoPaintStroke& stroke,
                                     const GeoPaintSample& sample);
 
 /**
- * @brief The hit for a pen over no polygon: the point whose projection through @p camera lies
- * nearest (u, v), within @p spraySize pixels of the sample's viewWidth x viewHeight view, the
+ * @brief The hit for a pen over no polygon: the point no polygon uses (GeoPaintMesh::loosePoints)
+ * whose projection through @p camera lies nearest (u, v), within @p spraySize pixels of the sample's viewWidth x viewHeight view, the
  * lowest point number on a tie. Fills @p sample's hit fields with that point, its position and
  * normal (GeoPaintMesh::pointNormals), primitive -1. False, with the hit fields cleared, when no
  * point lies that near.

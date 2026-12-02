@@ -14939,6 +14939,7 @@ SceneViewport::setAttribPaintNodeProvider(const std::function<NodePtr()>& provid
 {
     if (!_imp->attribPaint) {
         _imp->attribPaint = std::make_unique<GeoAttribPaintTool>(this);
+        _imp->attribPaint->setUndoHistory([this]() { return _imp->undoHistory.data(); });
     }
     _imp->attribPaint->setProvider(provider);
 }

@@ -87,6 +87,8 @@ struct GeoPaintMesh {
     GeoConnectivity pieces;
     // Per point number, the point numbers sharing a polygon edge with it, ascending.
     std::vector<std::vector<GeoIndex>> pointNeighbours;
+    // The point numbers no polygon uses, ascending: the only points geoPaintHitFallback() offers.
+    std::vector<GeoIndex> loosePoints;
     // Built on first use by geoPaintMeshFindUv(); shared by copies.
     std::shared_ptr<GeoPaintUvGrid> uvGrid;
 

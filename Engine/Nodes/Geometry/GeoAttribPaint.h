@@ -319,8 +319,13 @@ private:
     bool currentStrokes(StrokeSet* out,
                         std::string* error) const;
     bool currentCommittedCache(CacheEntry* out) const;
+    // Whether entry's cache holds the result of the first entry.strokeCount strokes.
+    static bool coversPrefix(const CacheEntry& entry,
+                             const std::vector<GeoPaintStroke>& strokes);
+    // Sets the strokes and makes cache, keyed as the result of their first covered, the committed one.
     void rewriteCommitted(const std::vector<GeoPaintStroke>& strokes,
                           const std::shared_ptr<const GeoPaintCache>& cache,
+                          std::size_t covered,
                           bool clearActive,
                           bool undoable);
     // Writes the entry to bakedGeometry now. Main thread.

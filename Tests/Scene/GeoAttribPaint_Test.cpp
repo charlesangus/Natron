@@ -849,6 +849,27 @@ TEST_F(GeoAttribPaintNodeTest, UpdateOffWarnsUntilBypassIsOn)
     EXPECT_EQ(std::string::npos, message(paint).find("Update Point Cache on Stroke is off")) << message(paint);
 }
 
+TEST_F(GeoAttribPaintNodeTest, RenamingWithUpdateOffKeepsTheStrokesThePointCacheLacks)
+{
+    const NodePtr paint = paintOverGrid();
+    ASSERT_TRUE(bool(paint));
+    const GeoPaintStroke first = fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 1.);
+    const GeoPaintStroke second = fillStroke(eGeoPaintModeMultiply, { 0.5, 0.5, 0.5 }, 1.);
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ first }));
+    ASSERT_TRUE(bool(pull(paint)));
+    setBool(paint, kGeoAttribPaintParamUpdatePointCacheOnStroke, false);
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ first, second }));
+    const GeoDetailConstPtr frozen = pull(paint);
+    ASSERT_TRUE(bool(frozen));
+    expectTuple(pointTuple(frozen, "Cd", 0), 1., 0., 0.);
+
+    setTable(paint, { { "color", "tint" } });
+    setBool(paint, kGeoAttribPaintParamUpdatePointCacheOnStroke, true);
+    const GeoDetailConstPtr out = pull(paint, 1., true /*byPassCache*/);
+    ASSERT_TRUE(bool(out));
+    expectTuple(pointTuple(out, "tint", 0), 0.5, 0., 0.);
+}
+
 TEST_F(GeoAttribPaintNodeTest, WithSaveOffTheCacheIsNotStoredAndAReloadReplaysToTheSameValues)
 {
     const NodePtr paint = paintOverGrid();
@@ -971,6 +992,80 @@ TEST_F(GeoAttribPaintNodeTest, AMissingStrokesFileIsAnErrorWithItsPath)
     EXPECT_NE(std::string::npos, loadError.find(path)) << loadError;
 }
 
+TEST_F(GeoAttribPaintNodeTest, ResetAllChangesAlsoEmptiesBothFiles)
+{
+    const NodePtr paint = paintOverGrid();
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 1.) }));
+    ASSERT_TRUE(bool(pull(paint)));
+    node->applyPendingCacheWrite();
+    setString(paint, kGeoAttribPaintParamBakedGeometryFile, tempPath("reset_baked.ngeo"));
+    setString(paint, kGeoAttribPaintParamStrokesFile, tempPath("reset_strokes.ngeo"));
+    std::string error;
+    ASSERT_TRUE(node->moveBakedGeometryToFile(&error)) << error;
+    ASSERT_TRUE(node->moveStrokesToFile(&error)) << error;
+    const GeoDetailConstPtr fromFiles = pull(paint, 1., true /*byPassCache*/);
+    ASSERT_TRUE(bool(fromFiles));
+    expectTuple(pointTuple(fromFiles, "Cd", 0), 1., 0., 0.);
+
+    KnobButton* reset = knob<KnobButton>(paint, kGeoAttribPaintParamResetAllChanges);
+    ASSERT_TRUE(reset != NULL);
+    reset->trigger();
+    EXPECT_EQ(std::string(), knob<KnobOutputFile>(paint, kGeoAttribPaintParamStrokesFile)->getValue());
+    EXPECT_EQ(std::string(), knob<KnobOutputFile>(paint, kGeoAttribPaintParamBakedGeometryFile)->getValue());
+    const GeoDetailConstPtr out = pull(paint, 1., true /*byPassCache*/);
+    ASSERT_TRUE(bool(out));
+    for (GeoIndex p = 0; p < out->pointCount(); ++p) {
+        expectTuple(pointTuple(out, "Cd", p), 1., 1., 1.);
+    }
+}
+
+TEST_F(GeoAttribPaintNodeTest, ClearingTheHistoryOfStrokesInAFileAppliesThemOnce)
+{
+    const NodePtr paint = paintOverGrid();
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeMultiply, { 0.5, 0.5, 0.5 }, 1.) }));
+    ASSERT_TRUE(bool(pull(paint)));
+    setString(paint, kGeoAttribPaintParamStrokesFile, tempPath("clear_strokes.ngeo"));
+    std::string error;
+    ASSERT_TRUE(node->moveStrokesToFile(&error)) << error;
+    const GeoDetailConstPtr fromFile = pull(paint);
+    ASSERT_TRUE(bool(fromFile));
+    expectTuple(pointTuple(fromFile, "Cd", 0), 0.5, 0.5, 0.5);
+
+    KnobButton* clear = knob<KnobButton>(paint, kGeoAttribPaintParamClearStrokeHistory);
+    ASSERT_TRUE(clear != NULL);
+    clear->trigger();
+    EXPECT_EQ(std::string(), knob<KnobOutputFile>(paint, kGeoAttribPaintParamStrokesFile)->getValue());
+    const GeoDetailConstPtr out = pull(paint, 1., true /*byPassCache*/);
+    ASSERT_TRUE(bool(out));
+    expectTuple(pointTuple(out, "Cd", 0), 0.5, 0.5, 0.5);
+}
+
+TEST_F(GeoAttribPaintNodeTest, RenamingAPaintedRowRenamesTheStrokesOfTheStrokesFile)
+{
+    const NodePtr paint = paintOverGrid();
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 1.) }));
+    ASSERT_TRUE(bool(pull(paint)));
+    setString(paint, kGeoAttribPaintParamStrokesFile, tempPath("rename_strokes.ngeo"));
+    std::string error;
+    ASSERT_TRUE(node->moveStrokesToFile(&error)) << error;
+    ASSERT_TRUE(bool(pull(paint)));
+
+    setTable(paint, { { "color", "tint" } });
+    const std::vector<GeoPaintStroke> strokes = decoded(knob<KnobString>(paint, kGeoAttribPaintParamStrokeGeometry)->getValue());
+    ASSERT_EQ(1u, strokes.size());
+    EXPECT_EQ("tint", strokes[0].attribute);
+    const GeoDetailConstPtr out = pull(paint, 1., true /*byPassCache*/);
+    ASSERT_TRUE(bool(out));
+    expectTuple(pointTuple(out, "tint", 0), 1., 0., 0.);
+    EXPECT_TRUE(out->findAttribute(eGeoAttribClassPoint, "Cd") == nullptr);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The paint interact
 
@@ -1055,6 +1150,73 @@ TEST_F(GeoAttribPaintNodeTest, APenDownBeforeAnyCookStartsOneAndLaterSucceeds)
     EXPECT_FALSE(interact->message().empty());
     QThreadPool::globalInstance()->waitForDone();
     EXPECT_TRUE(interact->penDown(camera, 100, 100, 0.5, 0.5, 1., 0., 1., Qt::LeftButton, Qt::NoModifier)) << interact->message();
+    interact->endStroke();
+}
+
+TEST_F(GeoAttribPaintNodeTest, EveryEndedStrokeIsKeptForOneUndoStep)
+{
+    const NodePtr paint = paintOverGrid();
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(bool(pull(paint)));
+    GeoAttribPaintInteract* interact = node->getInteract();
+    const SceneRaster::ExplicitCamera camera = orthoDownY({ 0., 5., 0. }, 2.);
+    std::string before;
+    std::string after;
+    bool bypassTurnedOff = true;
+    EXPECT_FALSE(interact->takeEndedStroke(&before, &after, &bypassTurnedOff));
+
+    ASSERT_TRUE(interact->penDown(camera, 100, 100, 0.5, 0.5, 1., 0., 1., Qt::LeftButton, Qt::NoModifier)) << interact->message();
+    interact->endStroke();
+    ASSERT_TRUE(interact->takeEndedStroke(&before, &after, &bypassTurnedOff));
+    EXPECT_EQ(0u, decoded(before).size());
+    EXPECT_EQ(1u, decoded(after).size());
+    EXPECT_FALSE(bypassTurnedOff);
+    EXPECT_FALSE(interact->takeEndedStroke(&before, &after, &bypassTurnedOff));
+
+    // A pen-down while a stroke is open ends it; both strokes make one change.
+    const std::string start = knob<KnobString>(paint, kGeoAttribPaintParamStrokeGeometry)->getValue();
+    ASSERT_TRUE(interact->penDown(camera, 100, 100, 0.5, 0.5, 1., 0., 1., Qt::LeftButton, Qt::NoModifier)) << interact->message();
+    ASSERT_TRUE(interact->penDown(camera, 100, 100, 0.55, 0.5, 1., 0., 1., Qt::LeftButton, Qt::NoModifier)) << interact->message();
+    interact->endStroke();
+    ASSERT_TRUE(interact->takeEndedStroke(&before, &after, &bypassTurnedOff));
+    EXPECT_EQ(start, before);
+    EXPECT_EQ(3u, decoded(after).size());
+    EXPECT_EQ(after, knob<KnobString>(paint, kGeoAttribPaintParamStrokeGeometry)->getValue());
+}
+
+TEST_F(GeoAttribPaintNodeTest, APenUpReportsTurningBypassOff)
+{
+    const NodePtr paint = paintOverGrid();
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(bool(pull(paint)));
+    setBool(paint, kGeoAttribPaintParamBypassPointCache, true);
+    GeoAttribPaintInteract* interact = node->getInteract();
+    ASSERT_TRUE(interact->penDown(orthoDownY({ 0., 5., 0. }, 2.), 100, 100, 0.5, 0.5, 1., 0., 1., Qt::LeftButton, Qt::NoModifier))
+        << interact->message();
+    std::string before;
+    std::string after;
+    bool bypassTurnedOff = false;
+    ASSERT_TRUE(interact->penUp(&before, &after, &bypassTurnedOff));
+    EXPECT_TRUE(bypassTurnedOff);
+    EXPECT_FALSE(knob<KnobBool>(paint, kGeoAttribPaintParamBypassPointCache)->getValue());
+}
+
+TEST_F(GeoAttribPaintNodeTest, PaintOnDisplayedNodeUsesTheInputMeshForAPaintedOutput)
+{
+    const NodePtr paint = paintOverGrid();
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 0.5) }));
+    const GeoDetailConstPtr displayed = pull(paint);
+    ASSERT_TRUE(bool(displayed));
+    QThreadPool::globalInstance()->waitForDone();
+    setBool(paint, kGeoAttribPaintParamPaintOnDisplayedNode, true);
+    GeoAttribPaintInteract* interact = node->getInteract();
+    // A detail differing from the input only by painted values needs no mesh of its own.
+    EXPECT_TRUE(interact->penDown(orthoDownY({ 0., 5., 0. }, 2.), 100, 100, 0.5, 0.5, 1., 0., 1., Qt::LeftButton, Qt::NoModifier, displayed))
+        << interact->message();
     interact->endStroke();
 }
 

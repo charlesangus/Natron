@@ -1263,8 +1263,21 @@ GeoAttribPaint::writeBaked(const CacheEntry& entry,
 }
 
 void
+GeoAttribPaint::coversPrefix(const CacheEntry& entry,
+                             const std::vector<GeoPaintStroke>& strokes)
+{
+    if (!entry.cache || (entry.strokeCount > strokes.size())) {
+        return false;
+    }
+    const std::vector<GeoPaintStroke> prefix(strokes.begin(), strokes.begin() + (std::ptrdiff_t)entry.strokeCount);
+
+    return strokesHash(encodeStrokes(prefix)) == entry.cache->strokesHash;
+}
+
+void
 GeoAttribPaint::rewriteCommitted(const std::vector<GeoPaintStroke>& strokes,
                                  const std::shared_ptr<const GeoPaintCache>& cache,
+                                 std::size_t covered,
                                  bool clearActive,
                                  bool undoable)
 {
@@ -1272,9 +1285,11 @@ GeoAttribPaint::rewriteCommitted(const std::vector<GeoPaintStroke>& strokes,
     CacheEntry entry;
     if (cache) {
         auto rekeyed = std::make_shared<GeoPaintCache>(*cache);
-        rekeyed->strokesHash = strokesHash(text);
+        covered = std::min(covered, strokes.size());
+        const std::vector<GeoPaintStroke> prefix(strokes.begin(), strokes.begin() + (std::ptrdiff_t)covered);
+        rekeyed->strokesHash = strokesHash(encodeStrokes(prefix));
         entry.cache = rekeyed;
-        entry.strokeCount = strokes.size();
+        entry.strokeCount = covered;
         std::lock_guard<std::mutex> guard(_lock);
         _committed = entry;
         insertLru(entry.cache, entry.strokeCount);
@@ -1283,6 +1298,15 @@ GeoAttribPaint::rewriteCommitted(const std::vector<GeoPaintStroke>& strokes,
         setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
     }
     setHidden(_strokeGeometry.lock(), text, undoable);
+    // An empty strokeGeometry reads Strokes File, whose strokes the rewrite has replaced.
+    const KnobOutputFilePtr strokesFile = _strokesFile.lock();
+    if (text.empty() && strokesFile && !strokesFile->getValue().empty()) {
+        if (undoable) {
+            strokesFile->setValueFromPlugin(std::string(), ViewSpec::all(), 0);
+        } else {
+            strokesFile->setValue(std::string());
+        }
+    }
     if (clearActive) {
         setHidden(_activeStroke.lock(), std::string(), undoable);
     }
@@ -1322,6 +1346,11 @@ GeoAttribPaint::resetAllChanges()
     setHidden(_strokeGeometry.lock(), std::string(), true);
     setHidden(_activeStroke.lock(), std::string(), true);
     setHidden(_bakedGeometry.lock(), std::string(), true);
+    for (const KnobOutputFilePtr& file : { _strokesFile.lock(), _bakedGeometryFile.lock() }) {
+        if (file && !file->getValue().empty()) {
+            file->setValueFromPlugin(std::string(), ViewSpec::all(), 0);
+        }
+    }
     setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
 }
 
@@ -1340,19 +1369,25 @@ GeoAttribPaint::resetAttribute()
 
         return;
     }
+    CacheEntry committed;
+    const bool cached = currentCommittedCache(&committed) && coversPrefix(committed, *strokes.strokes);
     std::vector<GeoPaintStroke> kept;
-    for (const GeoPaintStroke& stroke : *strokes.strokes) {
+    std::size_t covered = 0;
+    for (std::size_t i = 0; i < strokes.strokes->size(); ++i) {
+        const GeoPaintStroke& stroke = (*strokes.strokes)[i];
         if (stroke.attribute != name) {
             kept.push_back(stroke);
+            if (cached && (i < committed.strokeCount)) {
+                ++covered;
+            }
         }
     }
-    CacheEntry committed;
     std::shared_ptr<GeoPaintCache> cache;
-    if (currentCommittedCache(&committed)) {
+    if (cached) {
         cache = std::make_shared<GeoPaintCache>(*committed.cache);
         cache->layers.erase(name);
     }
-    rewriteCommitted(kept, cache, false, true);
+    rewriteCommitted(kept, cache, covered, false, true);
 }
 
 void
@@ -1365,7 +1400,7 @@ GeoAttribPaint::clearStrokeHistory()
 
         return;
     }
-    rewriteCommitted(std::vector<GeoPaintStroke>(), committed.cache, true, true);
+    rewriteCommitted(std::vector<GeoPaintStroke>(), committed.cache, 0, true, true);
 }
 
 void
@@ -1428,6 +1463,26 @@ GeoAttribPaint::onAttributesTableChanged()
             }
         }
     }
+    StrokeSet strokes;
+    if (!renames.empty()) {
+        std::string error;
+        if (!currentStrokes(&strokes, &error)) {
+            // The strokes cannot follow the new name, so the row keeps the old one.
+            auto before = _lastTable.begin();
+            for (auto after = table.begin(); after != table.end(); ++after, ++before) {
+                if ((before->size() < 2) || (after->size() < 2)) {
+                    continue;
+                }
+                const std::pair<std::string, std::string> rename((*before)[1], (*after)[1]);
+                if (std::find(renames.begin(), renames.end(), rename) != renames.end()) {
+                    (*after)[1] = (*before)[1];
+                }
+            }
+            renames.clear();
+            reverted = true;
+            warning = "The painted attribute cannot be renamed: " + error;
+        }
+    }
     if (reverted) {
         _editingTable = true;
         knob->setTable(table);
@@ -1438,20 +1493,14 @@ GeoAttribPaint::onAttributesTableChanged()
         _tableWarning = warning;
     }
     if (!renames.empty()) {
-        StrokeSet strokes;
-        std::string error;
-        const KnobStringPtr strokeKnob = _strokeGeometry.lock();
-        std::vector<GeoPaintStroke> renamed;
-        if (strokeKnob && readStrokes(strokeKnob->getValue(), &strokes, &error)) {
-            renamed = *strokes.strokes;
-        }
+        std::vector<GeoPaintStroke> renamed = *strokes.strokes;
         std::vector<GeoPaintStroke> active;
         const KnobStringPtr activeKnob = _activeStroke.lock();
         std::string activeError;
         const bool hasActive = activeKnob && !activeKnob->getValue().empty() && decodeStrokes(activeKnob->getValue(), &active, &activeError);
         CacheEntry committed;
         std::shared_ptr<GeoPaintCache> cache;
-        if (currentCommittedCache(&committed)) {
+        if (currentCommittedCache(&committed) && coversPrefix(committed, renamed)) {
             cache = std::make_shared<GeoPaintCache>(*committed.cache);
         }
         for (const auto& rename : renames) {
@@ -1478,7 +1527,7 @@ GeoAttribPaint::onAttributesTableChanged()
             std::lock_guard<std::mutex> guard(_lock);
             _active.reset();
         }
-        rewriteCommitted(renamed, cache, false, false);
+        rewriteCommitted(renamed, cache, committed.strokeCount, false, false);
         if (hasActive) {
             setHidden(activeKnob, encodeStrokes(active), false);
         }

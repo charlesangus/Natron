@@ -23,6 +23,7 @@
 #include <cmath>
 #include <vector>
 
+#include <QUndoCommand>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
 #include <QtCore/QVariant>
@@ -41,6 +42,7 @@
 #include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Gui/SceneTransformTarget.h"
+#include "Gui/UndoHistory.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -146,6 +148,82 @@ attributeOf(const NodePtr& node)
     return knob ? QString::fromStdString(knob->getActiveEntry().id) : QString();
 }
 
+/**
+ * @brief A stroke's change of strokeGeometry, and of Bypass Point Cache when the stroke turned it
+ * off, already made when the command is pushed, so that the first redo does nothing.
+ **/
+class PaintStrokeCommand
+    : public QUndoCommand {
+public:
+    PaintStrokeCommand(const NodePtr& node,
+                       const std::string& before,
+                       const std::string& after,
+                       bool bypassTurnedOff,
+                       const QString& text)
+        : QUndoCommand(text)
+        , _node(node)
+        , _before(before)
+        , _after(after)
+        , _bypassTurnedOff(bypassTurnedOff)
+    {
+    }
+
+    void undo() override
+    {
+        write(true);
+    }
+
+    void redo() override
+    {
+        if (_firstRedo) {
+            _firstRedo = false;
+
+            return;
+        }
+        write(false);
+    }
+
+private:
+    void write(bool old)
+    {
+        const NodePtr node = _node.lock();
+        GeoAttribPaint* effect = paintEffect(node);
+        if (!effect) {
+            return;
+        }
+        effect->beginChanges();
+        if (const KnobStringPtr knob = effect->getStrokeGeometryKnob()) {
+            knob->setValue(old ? _before : _after, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+        }
+        if (_bypassTurnedOff) {
+            if (const KnobBoolPtr bypass = knobOf<KnobBool>(node, kGeoAttribPaintParamBypassPointCache)) {
+                bypass->setValue(old, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+            }
+        }
+        effect->endChanges();
+    }
+
+    NodeWPtr _node;
+    std::string _before;
+    std::string _after;
+    bool _bypassTurnedOff;
+    bool _firstRedo = true;
+};
+
+void
+recordStroke(const NodePtr& node,
+             const std::string& before,
+             const std::string& after,
+             bool bypassTurnedOff,
+             UndoHistory* history)
+{
+    if (!node || !history || ((before == after) && !bypassTurnedOff)) {
+        return;
+    }
+    const QString text = trTool("Paint %1 on %2").arg(attributeOf(node), QString::fromStdString(node->getLabel_mt_safe()));
+    history->push(new PaintStrokeCommand(node, before, after, bypassTurnedOff, text), UndoScope(UndoScope::holderForNode(node)));
+}
+
 bool
 isResizeModifiers(Qt::KeyboardModifiers modifiers)
 {
@@ -236,10 +314,30 @@ GeoAttribPaintTool::GeoAttribPaintTool(QWidget* view)
 
 GeoAttribPaintTool::~GeoAttribPaintTool()
 {
-    // The view is being destroyed: it is not asked to repaint.
+    // The view and its undo history are being destroyed: neither is used again.
     _view = nullptr;
+    _history = nullptr;
     setBlockingUndo(false);
     setTarget(NodePtr());
+}
+
+void
+GeoAttribPaintTool::setUndoHistory(const std::function<UndoHistory*()>& history)
+{
+    _history = history;
+}
+
+void
+GeoAttribPaintTool::recordEndedStroke(const NodePtr& node,
+                                      UndoHistory* history)
+{
+    GeoAttribPaintInteract* interact = interactOf(node);
+    std::string before;
+    std::string after;
+    bool bypassTurnedOff = false;
+    if (interact && interact->takeEndedStroke(&before, &after, &bypassTurnedOff)) {
+        recordStroke(node, before, after, bypassTurnedOff, history ? history : (_history ? _history() : nullptr));
+    }
 }
 
 void
@@ -288,6 +386,7 @@ GeoAttribPaintTool::setTarget(const NodePtr& node)
             if (interact->isPenDown()) {
                 interact->endStroke();
             }
+            recordEndedStroke(previous, nullptr);
         }
         if (GeoAttribPaint* effect = paintEffect(previous)) {
             effect->setVisualizationActive(false);
@@ -317,10 +416,12 @@ GeoAttribPaintTool::onDisabledToggled(bool disabled)
     if (!disabled) {
         return;
     }
-    if (GeoAttribPaintInteract* interact = interactOf(_target.lock())) {
+    const NodePtr node = _target.lock();
+    if (GeoAttribPaintInteract* interact = interactOf(node)) {
         if (interact->isPenDown()) {
             interact->endStroke();
         }
+        recordEndedStroke(node, nullptr);
     }
     // The button stays held so the rest of the drag starts nothing else.
     if (_gesture != eGestureNone) {
@@ -427,6 +528,10 @@ GeoAttribPaintTool::press(const ViewState& view,
 
         return true;
     }
+    if (interact->isPenDown()) {
+        interact->endStroke();
+    }
+    recordEndedStroke(node, nullptr);
     const double u = pos.x() / std::max(1, view.width);
     const double v = 1. - pos.y() / std::max(1, view.height);
     const bool began = interact->penDown(view.camera, view.pixelWidth, view.pixelHeight, u, v, pressure, timestamp, time, button, modifiers, displayed);
@@ -500,12 +605,9 @@ GeoAttribPaintTool::release(UndoHistory* history,
         GeoAttribPaintInteract* interact = effect ? effect->getInteract() : nullptr;
         std::string before;
         std::string after;
-        if (interact && interact->penUp(&before, &after) && (before != after)) {
-            const KnobStringPtr knob = effect->getStrokeGeometryKnob();
-            if (knob) {
-                applySceneStringEdit(node, knob, before, after, history,
-                                     trTool("Paint %1 on %2").arg(attributeOf(node), QString::fromStdString(node->getLabel_mt_safe())));
-            }
+        bool bypassTurnedOff = false;
+        if (interact && interact->penUp(&before, &after, &bypassTurnedOff)) {
+            recordStroke(node, before, after, bypassTurnedOff, history);
         }
     } else if (gesture == eGestureResize) {
         const KnobDoublePtr knob = brushSizeKnob(node);

@@ -34,6 +34,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QTimer>
 
+#include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
@@ -81,6 +82,46 @@ choiceOf(const GeoAttribPaint* node,
     const KnobChoicePtr knob = knobOf<KnobChoice>(node, name);
 
     return knob ? knob->getValue() : 0;
+}
+
+void
+hashIndexMap(ContentHasher& hasher,
+             const GeoIndexMap& map)
+{
+    hasher.appendI64(map.offsetSize());
+    hasher.appendI64(map.size());
+    if (map.isTrivial()) {
+        return;
+    }
+    for (GeoOffset p = 0; p < map.pageCount(); ++p) {
+        if (const GeoIndexMap::LivePage* live = map.livePage(p)) {
+            hasher.appendI64(p);
+            hasher.appendBytes(live->words.data(), sizeof(live->words));
+        }
+    }
+}
+
+// A hash of what buildGeoPaintMesh() reads: the index maps, the topology, P, N and uv. Painted
+// attributes are left out, so a displayed detail that differs from the input only by them hashes
+// as the input does.
+U64
+meshHash(const GeoDetail& detail)
+{
+    ContentHasher hasher;
+    hashIndexMap(hasher, detail.pointMap());
+    hashIndexMap(hasher, detail.vertexMap());
+    hashIndexMap(hasher, detail.primitiveMap());
+    hasher.appendU64(detail.topology().contentHash());
+    const GeoAttribute* p = detail.findAttribute(eGeoAttribClassPoint, "P");
+    const GeoAttribute* n = detail.findAttribute(eGeoAttribClassPoint, "N");
+    hasher.appendU64(p ? p->contentHash() : 0);
+    hasher.appendU64(n ? n->contentHash() : 0);
+    for (int c = 0; c < kGeoAttribClassCount; ++c) {
+        const GeoAttribute* uv = detail.findAttribute((GeoAttribClassEnum)c, "uv");
+        hasher.appendU64(uv ? uv->contentHash() : 0);
+    }
+
+    return hasher.finalize();
 }
 
 } // namespace
@@ -142,6 +183,21 @@ GeoAttribPaintInteract::requestEvaluation(double time)
     });
 }
 
+U64
+GeoAttribPaintInteract::meshHashOf(const GeoDetailConstPtr& detail,
+                                   MeshHashMemo* memo)
+{
+    if (!detail) {
+        return 0;
+    }
+    if (memo->detail.lock() != detail) {
+        memo->detail = detail;
+        memo->hash = meshHash(*detail);
+    }
+
+    return memo->hash;
+}
+
 bool
 GeoAttribPaintInteract::hitSource(const GeoDetailConstPtr& displayed,
                                   double time,
@@ -167,8 +223,11 @@ GeoAttribPaintInteract::hitSource(const GeoDetailConstPtr& displayed,
 
         return false;
     }
-    const U64 hash = displayed->contentHash();
-    if (hash == context->inputHash) {
+    const U64 hash = meshHashOf(displayed, &_displayedHash);
+    if (hash == meshHashOf(context->input, &_inputHash)) {
+        // The same geometry as the input, so the input's mesh indexes it.
+        source->detail = displayed;
+
         return true;
     }
     const std::shared_ptr<DisplayedMesh> cell = _displayedMesh;
@@ -490,8 +549,12 @@ GeoAttribPaintInteract::flush()
 
 bool
 GeoAttribPaintInteract::penUp(std::string* before,
-                              std::string* after)
+                              std::string* after,
+                              bool* bypassTurnedOff)
 {
+    if (bypassTurnedOff) {
+        *bypassTurnedOff = false;
+    }
     if (!_penDown) {
         return false;
     }
@@ -516,6 +579,9 @@ GeoAttribPaintInteract::penUp(std::string* before,
         const KnobBoolPtr bypass = knobOf<KnobBool>(_node, kGeoAttribPaintParamBypassPointCache);
         if (bypass && bypass->getValue()) {
             bypass->setValue(false);
+            if (bypassTurnedOff) {
+                *bypassTurnedOff = true;
+            }
         }
     }
     _stroke = GeoPaintStroke();
@@ -533,9 +599,33 @@ GeoAttribPaintInteract::penUp(std::string* before,
 void
 GeoAttribPaintInteract::endStroke()
 {
-    std::string before;
-    std::string after;
-    (void)penUp(&before, &after);
+    EndedStroke ended;
+    if (!penUp(&ended.before, &ended.after, &ended.bypassTurnedOff) || (ended.before == ended.after)) {
+        return;
+    }
+    if (_ended) {
+        // Two strokes ended before the caller took the first: one change from the first's before.
+        _ended->after = ended.after;
+        _ended->bypassTurnedOff = _ended->bypassTurnedOff || ended.bypassTurnedOff;
+    } else {
+        _ended = ended;
+    }
+}
+
+bool
+GeoAttribPaintInteract::takeEndedStroke(std::string* before,
+                                        std::string* after,
+                                        bool* bypassTurnedOff)
+{
+    if (!_ended) {
+        return false;
+    }
+    *before = _ended->before;
+    *after = _ended->after;
+    *bypassTurnedOff = _ended->bypassTurnedOff;
+    _ended.reset();
+
+    return true;
 }
 
 void
@@ -570,9 +660,12 @@ GeoAttribPaintInteract::brushPreview(const SceneRaster::ExplicitCamera& camera,
     source.inputMesh = context->mesh;
     source.detail = context->input;
     source.mesh = context->mesh;
-    if (displayed && boolOf(_node, kGeoAttribPaintParamPaintOnDisplayedNode) && (displayed->contentHash() != context->inputHash)) {
+    const U64 displayedHash = (displayed && boolOf(_node, kGeoAttribPaintParamPaintOnDisplayedNode)) ? meshHashOf(displayed, &_displayedHash) : 0;
+    if (displayedHash && (displayedHash == meshHashOf(context->input, &_inputHash))) {
+        source.detail = displayed;
+    } else if (displayedHash) {
         std::lock_guard<std::mutex> guard(_displayedMesh->lock);
-        if (!_displayedMesh->mesh || (_displayedMesh->hash != displayed->contentHash())) {
+        if (!_displayedMesh->mesh || (_displayedMesh->hash != displayedHash)) {
             return false;
         }
         source.detail = displayed;

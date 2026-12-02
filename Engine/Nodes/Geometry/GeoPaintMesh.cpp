@@ -331,7 +331,12 @@ buildGeoPaintMesh(const GeoDetail& detail,
         }
     }
 
-    for (std::vector<GeoIndex>& neighbours : out->pointNeighbours) {
+    for (std::size_t i = 0; i < pointCount; ++i) {
+        std::vector<GeoIndex>& neighbours = out->pointNeighbours[i];
+        if (neighbours.empty()) {
+            out->loosePoints.push_back((GeoIndex)i);
+            continue;
+        }
         std::sort(neighbours.begin(), neighbours.end());
         neighbours.erase(std::unique(neighbours.begin(), neighbours.end()), neighbours.end());
     }

@@ -455,3 +455,27 @@ TEST(GeoAttribPaintBrushTest, FallbackPicksTheNearestProjectedPoint)
     const std::set<GeoIndex> nearest = { 0 };
     EXPECT_EQ(painted(stencil(cloud, mesh, hardStroke(eGeoPaintShapeNearestPoint, 0.15), s)), nearest);
 }
+
+TEST(GeoAttribPaintBrushTest, FallbackOffersOnlyPointsNoPolygonUses)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    b.setPointPosition(first, 0.2, 0., -0.5);
+    b.setPointPosition(first + 1, 0.3, 0., -0.5);
+    b.setPointPosition(first + 2, 0.25, 0., -0.6);
+    b.setPointPosition(first + 3, 0.7, 0., -0.5);
+    const GeoOffset corners[3] = { first, first + 1, first + 2 };
+    b.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(corners, 3));
+    const GeoDetail detail = b.finish();
+    const GeoPaintMesh mesh = buildMesh(detail);
+    ASSERT_EQ(1u, mesh.loosePoints.size());
+    EXPECT_EQ(3, mesh.loosePoints[0]);
+
+    // Three pixels off the triangle's corner, beside the triangle: no hit.
+    GeoPaintSample s = view(0.17, 0.5);
+    EXPECT_FALSE(geoPaintHitFallback(detail, mesh, s.camera, s.u, s.v, 5., &s));
+
+    s = view(0.72, 0.5);
+    ASSERT_TRUE(geoPaintHitFallback(detail, mesh, s.camera, s.u, s.v, 5., &s));
+    EXPECT_EQ(3, s.point);
+}

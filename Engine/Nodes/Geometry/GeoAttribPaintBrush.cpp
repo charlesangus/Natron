@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <unordered_set>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -171,13 +172,13 @@ geoPaintHitFallback(const GeoDetail& detail,
 {
     clearHit(sample);
     GfFrustum frustum;
-    if ((sample->viewWidth <= 0) || (sample->viewHeight <= 0) || !(spraySize >= 0.) || !geoPaintFrustum(camera, &frustum)) {
+    if (mesh.loosePoints.empty() || (sample->viewWidth <= 0) || (sample->viewHeight <= 0) || !(spraySize >= 0.) || !geoPaintFrustum(camera, &frustum)) {
         return false;
     }
     const GeoPaintProjector projector(frustum);
     GeoIndex best = -1;
     double bestDistance = spraySize;
-    for (GeoIndex i = 0; i < mesh.pointCount(); ++i) {
+    for (GeoIndex i : mesh.loosePoints) {
         const std::array<double, 3> p = detail.pointPosition(mesh.pointOffsets[(std::size_t)i]);
         double pu, pv;
         if (!projector.project(toVec(p), &pu, &pv)) {
@@ -287,7 +288,7 @@ geoPaintStencil(const GeoDetail& detail,
             break;
         }
         // Flood over polygon edges through points within the radius.
-        std::vector<char> visited((std::size_t)pointCount, 0);
+        std::unordered_set<GeoIndex> visited;
         std::vector<GeoIndex> queue;
         if (triangle >= 0) {
             for (GeoIndex corner : mesh.cornerPoints[(std::size_t)triangle]) {
@@ -296,9 +297,7 @@ geoPaintStencil(const GeoDetail& detail,
         } else {
             queue.push_back(seed);
         }
-        for (GeoIndex p : queue) {
-            visited[(std::size_t)p] = 1;
-        }
+        visited.insert(queue.begin(), queue.end());
         for (std::size_t head = 0; head < queue.size(); ++head) {
             if (((head % kAbortStride) == 0) && isAborted()) {
                 return;
@@ -310,8 +309,7 @@ geoPaintStencil(const GeoDetail& detail,
             }
             candidates.emplace_back(p, falloff(d, radius, stroke.softEdge));
             for (GeoIndex n : mesh.pointNeighbours[(std::size_t)p]) {
-                if (!visited[(std::size_t)n]) {
-                    visited[(std::size_t)n] = 1;
+                if (visited.insert(n).second) {
                     queue.push_back(n);
                 }
             }

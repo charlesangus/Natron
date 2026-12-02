@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-02T01:30:00Z — change-request — Utility renderer stop latency over 500 ms under load
+- refs: M697
+- from: bosley-executor-2 (seen in the M672 - Null-Safe Knob Keyframe Setter gate, run 46781067111; passed on ctest's rerun)
+
+`Backends/NatronUtilityCancelLatency` (`Tests/Scene/NatronUtilityCancel_Test.cpp:547`) failed with the renderer's own measured stop latency (`kUtilityStatStopLatencyMs`, added by M697 - Render Test Determinism) at 509 ms against the 500 ms bound. That number already excludes scheduling delay, so on a loaded runner the Utility renderer really took over 500 ms between the stop request and the stopped frame returning. Find which stage doesn't check for a stop often enough (a long pass, a BVH build, a GPU wait), and make it check. Don't raise the bound. Small, E19 or E2.
+
 ### 2026-12-02T00:30:00Z — change-request — Cancel before the writer takes its render
 - refs: M698
 - from: bosley-executor-2 (M698 - Writer Abort Atomicity)

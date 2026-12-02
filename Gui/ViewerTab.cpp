@@ -1854,6 +1854,7 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneBreadcrumbBar->hide();
         _imp->sceneViewport->hide();
         // Lets go of the scene's layers; the viewport keeps its stage and engine for the next one.
+        _imp->sceneHandedOver = ScenePayload();
         _imp->sceneViewport->clearScene();
         _imp->viewer->show();
     }
@@ -2013,6 +2014,7 @@ ViewerTab::showEvaluatedScene(int frame,
         _imp->infoWidget[0]->setShowingKeptSimulationFrame(keptFrame);
     }
     if (!ok) {
+        _imp->sceneHandedOver = ScenePayload();
         _imp->sceneViewport->setError(QString::fromStdString(error));
 
         return;
@@ -2024,7 +2026,9 @@ ViewerTab::showEvaluatedScene(int frame,
     _imp->sceneViewport->setHudMessages(messages);
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
-        if (!changed && onlyNewGeometry) {
+        // The geometry layer refreshes in place, but the layers stacked over it, such as a texture
+        // paint preview's binding, change the stack without changing the geometry.
+        if (!changed && onlyNewGeometry && scene.isSameStack(_imp->sceneHandedOver)) {
             return;
         }
     }
@@ -2037,6 +2041,7 @@ ViewerTab::showEvaluatedScene(int frame,
         _imp->sceneViewport->cancelPendingLoads();
     }
     _imp->sceneViewport->setSceneEvaluatedFor(loadSet, reach);
+    _imp->sceneHandedOver = scene;
     _imp->sceneViewport->setScene(scene, frame, fps);
 }
 

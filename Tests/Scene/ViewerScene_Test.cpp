@@ -758,6 +758,7 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     std::string error;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &plain, &error)) << error;
     EXPECT_EQ(0u, countViewerBoundMeshes(plain));
+    EXPECT_TRUE(_viewer->showGeometryFrame(0, getApp()->getTimeLine()->currentFrame()));
 
     // The preview is part of the viewer's hash.
     const U64 hashBefore = _viewer->getHash();
@@ -771,6 +772,10 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     EXPECT_EQ(plain.getNumLayers() + 1, previewed.getNumLayers());
     EXPECT_EQ(1u, GeoViewerLayer::findLayers(previewed).size());
     EXPECT_GT(countViewerBoundMeshes(previewed), 0u);
+    // The geometry shown is unchanged, so the 3D view learns of the preview from the stack alone.
+    const int frame = getApp()->getTimeLine()->currentFrame();
+    EXPECT_FALSE(_viewer->showGeometryFrame(0, frame));
+    EXPECT_FALSE(previewed.isSameStack(plain));
     // The viewer shows the grid, not the paint node's display source.
     EXPECT_FALSE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, NULL));
 
@@ -790,6 +795,8 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     const LiveTextureSourceList after = SceneOps::getLiveTextures(rebaked);
     ASSERT_FALSE(after.empty());
     EXPECT_NE(uriBefore, after.front().getUri(1.));
+    EXPECT_FALSE(_viewer->showGeometryFrame(0, frame));
+    EXPECT_FALSE(rebaked.isSameStack(previewed));
 
     // Geometry that does not feed the paint node gets no binding.
     _viewerNode->disconnectInput(0);

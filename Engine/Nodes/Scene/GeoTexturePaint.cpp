@@ -414,7 +414,7 @@ GeoTexturePaint::prepareBase(int tile,
         if (!renderBaseImage(baseNode, tile, textureTime, view, isCancelled, &rgba, &baseWarning, error)) {
             return false;
         }
-    } else if (!rasterizeCd(tile, textureTime, view, &rgba, error)) {
+    } else if (!rasterizeCd(tile, textureTime, view, isCancelled, &rgba, error)) {
         return false;
     }
     if (isCancelled()) {
@@ -575,6 +575,7 @@ bool
 GeoTexturePaint::rasterizeCd(int tile,
                              double time,
                              ViewIdx view,
+                             const std::function<bool()>& cancelled,
                              std::vector<float>* rgba,
                              std::string* error) const
 {
@@ -592,6 +593,11 @@ GeoTexturePaint::rasterizeCd(int tile,
     const int size = getTileResolution();
     rgba->assign((std::size_t)size * size * 4, 0.f);
     for (std::size_t i = 0; i < geo->targets().size(); ++i) {
+        if (cancelled()) {
+            error->clear();
+
+            return false;
+        }
         std::shared_ptr<const SceneRaster::TriangulatedMesh> mesh;
         if (!geo->triangulate(i, &mesh, error)) {
             return false;

@@ -874,13 +874,19 @@ public:
     bool getActiveDisplaySceneNode(NodePtr* sceneNode) const;
 
     /**
-     * @brief Sets the node, a texture paint node binding a primitive group, whose binding the 3D
-     * view shows on geometry input A shows when that geometry feeds the node's geometry input,
-     * as getSceneDisplaySource() declares it. Held weakly, its hash part of this viewer's.
-     * Null clears it. MT-safe.
+     * @brief Requests the node, a texture paint node binding a primitive group, whose binding the
+     * 3D view shows on geometry input A shows when that geometry feeds the node's geometry input,
+     * as getSceneDisplaySource() declares it. Held weakly. Null clears it. Main thread only.
+     *
+     * The request applies only while input A is geometry that feeds the node; only then is the
+     * node's hash part of this viewer's and are its edits re-rendering this viewer. Re-evaluated
+     * here and whenever refreshActiveInputDataKind() runs.
      **/
     void setGeometryPaintPreview(const NodePtr& node);
+    // The requested preview, applying or not. MT-safe.
     NodePtr getGeometryPaintPreview() const WARN_UNUSED_RETURN;
+    // The requested preview while it applies, null otherwise. MT-safe.
+    NodePtr getAppliedGeometryPaintPreview() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether the last scene evaluated for the given texture's input came from an image
@@ -1217,11 +1223,15 @@ private:
                                std::string* cameraPath,
                                std::vector<std::string>* messages);
 
-    // The geometry paint preview when its geometry input is viewed, or is upstream of viewed;
-    // null otherwise. Never evaluates.
-    EffectInstancePtr findGeometryPreviewFor(const EffectInstancePtr& viewed,
-                                             double time,
-                                             ViewIdx view) const WARN_UNUSED_RETURN;
+    // preview's effect when its geometry input is viewed, or is upstream of viewed; null
+    // otherwise. Never evaluates.
+    static EffectInstancePtr findGeometryPreviewFor(const NodePtr& preview,
+                                                    const EffectInstancePtr& viewed,
+                                                    double time,
+                                                    ViewIdx view) WARN_UNUSED_RETURN;
+
+    // Applies the requested geometry paint preview, or stops applying it, as input A now warrants.
+    void refreshGeometryPaintPreview();
 
     bool claimScenePublish(const ViewerArgs& inArgs,
                            std::unique_lock<std::mutex>& publish);

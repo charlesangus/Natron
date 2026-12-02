@@ -1153,9 +1153,11 @@ private:
                      const U64* unlessPast,
                      std::string* error);
 
-    // Opens what direct paints with: the meshes' index, the bases, the pages.
+    // Opens what direct paints with: the meshes' index, the bases, the pages. False with *error
+    // empty when cancelled, leaving direct unprepared.
     bool prepareDirectPaint(USDTexturePaintDirect& direct,
                             const RotoLayerPtr& session,
+                            const std::function<bool()>& cancelled,
                             std::string* error);
 
     // Lays the strokes of direct's session not laid yet, under direct's mutex.

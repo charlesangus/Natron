@@ -319,8 +319,8 @@ TEST(GeoPaintMeshSourceTest, NonPolygonInSelectionFails)
     const GeoDetailConstPtr detail = std::make_shared<const GeoDetail>(b.finish());
 
     EXPECT_EQ(createError(detail, std::string()), "2 selected primitives are not polygons (polyline, packed geometry)");
-    EXPECT_EQ(createError(detail, "1"), "1 selected primitives are not polygons (polyline)");
-    EXPECT_EQ(createError(detail, "2"), "1 selected primitives are not polygons (packed geometry)");
+    EXPECT_EQ(createError(detail, "1"), "1 selected primitive is not a polygon (polyline)");
+    EXPECT_EQ(createError(detail, "2"), "1 selected primitive is not a polygon (packed geometry)");
 }
 
 TEST(GeoPaintMeshSourceTest, NonPolygonOutsideSelectionIgnored)
@@ -380,7 +380,7 @@ TEST(GeoPaintMeshSourceTest, MissingUvNamesCount)
     addQuad(withDetailUv, 0.);
     setTuple(withDetailUv.addAttribute(eGeoAttribClassDetail, floatDesc("uv", 2)), 0, { 0.5f, 0.5f });
     const GeoDetailConstPtr detailUv = std::make_shared<const GeoDetail>(withDetailUv.finish());
-    EXPECT_EQ(createError(detailUv, std::string()), "1 selected polygons have no uv attribute (uv is a detail attribute): add one with GeoUVProject or GeoUVFlatten");
+    EXPECT_EQ(createError(detailUv, std::string()), "1 selected polygon has no uv attribute (uv is a detail attribute): add one with GeoUVProject or GeoUVFlatten");
 }
 
 TEST(GeoPaintMeshSourceTest, UvTuple3UsesFirstTwo)

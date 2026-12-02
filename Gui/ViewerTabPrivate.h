@@ -88,8 +88,6 @@ struct ViewerTabPrivate
     NodeWPtr sceneViewedNode;
     // The scene last handed to sceneViewport, empty after an error or a clear.
     ScenePayload sceneHandedOver;
-    // The GeoTexturePaint given to the viewer as its geometry paint preview.
-    NodeWPtr geometryPaintPreview;
     QVBoxLayout* mainLayout;
 
     /*Viewer Settings*/

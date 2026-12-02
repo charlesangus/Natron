@@ -1095,12 +1095,12 @@ TEST_F(GeoTexturePaintTest, NonPolygonSelectionIsError)
     int type = -1;
     std::string message = persistentMessage(paint, &type);
     EXPECT_EQ((int)eMessageTypeError, type);
-    EXPECT_NE(std::string::npos, message.find("1 selected primitives are not polygons (packed geometry)")) << message;
+    EXPECT_NE(std::string::npos, message.find("1 selected primitive is not a polygon (packed geometry)")) << message;
 
     std::vector<std::string> files;
     std::string error;
     EXPECT_FALSE(bool(getPaint(paint)->bakeOutput(1., ViewIdx(0), &files, &error)));
-    EXPECT_NE(std::string::npos, error.find("not polygons")) << error;
+    EXPECT_NE(std::string::npos, error.find("not a polygon")) << error;
     EXPECT_TRUE(files.empty());
 
     // A selection of polygons only paints, whatever else the geometry holds.
@@ -1133,7 +1133,7 @@ TEST_F(GeoTexturePaintTest, MissingUvIsErrorWithCount)
     EXPECT_FALSE(bool(renderTile(paint)));
     message = persistentMessage(paint, &type);
     EXPECT_EQ((int)eMessageTypeError, type);
-    EXPECT_NE(std::string::npos, message.find("1 selected polygons have no uv attribute")) << message;
+    EXPECT_NE(std::string::npos, message.find("1 selected polygon has no uv attribute")) << message;
 
     std::vector<std::string> files;
     std::string error;

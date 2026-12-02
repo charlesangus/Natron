@@ -652,7 +652,10 @@ try:
         def message():
             return paint.getPersistentMessage() or ""
 
-        ok = yield ("until", lambda: "not polygons" in message(), POLL_TIMEOUT_S)
+        def not_polygons(text):
+            return "not polygons" in text or "not a polygon" in text
+
+        ok = yield ("until", lambda: not_polygons(message()), POLL_TIMEOUT_S)
         report("NOTE GeoTexturePaint's message after the stroke: %r" % (message(),))
         if not ok:
             report("NOTE no message from the stroke; viewing GeoTexturePaint makes it render")
@@ -662,10 +665,10 @@ try:
         shot("m427-f-packed-stroke-refused.png")
 
         require(set_a(paint), "view GeoTexturePaint")
-        ok = yield ("until", lambda: "not polygons" in message()
-                    and any("not polygons" in m for m in viewer_messages()), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: not_polygons(message())
+                    and any(not_polygons(m) for m in viewer_messages()), POLL_TIMEOUT_S)
         report("NOTE viewer messages %r" % (viewer_messages(),))
-        check("not polygons" in message(), "GeoTexturePaint reports that the selected primitives are not polygons (%r)"
+        check(not_polygons(message()), "GeoTexturePaint reports that the selected primitives are not polygons (%r)"
               % (message(),))
         check(ok, "the viewer shows that error")
         check(bake_generation() == generation, "still no bake (bakeGeneration %d, was %d)"

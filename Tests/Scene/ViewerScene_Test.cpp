@@ -846,6 +846,60 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     EXPECT_EQ(0u, countViewerBoundMeshes(cleared));
 }
 
+TEST_F(ViewerSceneTest, GeometryPaintPreviewLeavesViewersItDoesNotApplyTo)
+{
+    NodePtr grid = createGeoGrid();
+    NodePtr other = createGeoGrid();
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTEXTUREPAINT));
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(grid && other && paint && constant);
+    connectNodes(grid, paint, kGeoTexturePaintInputGeometry, true);
+    KnobIntPtr generation = std::dynamic_pointer_cast<KnobInt>(paint->getKnobByName(kTexturePaintParamBakeGeneration));
+    ASSERT_TRUE(bool(generation));
+
+    const auto expectLeftAlone = [&](const char* what) {
+        EXPECT_EQ(paint, _viewer->getGeometryPaintPreview()) << what;
+        EXPECT_FALSE(bool(_viewer->getAppliedGeometryPaintPreview())) << what;
+        std::list<ViewerInstance*> reached;
+        paint->hasViewersConnected(&reached);
+        EXPECT_TRUE(reached.empty()) << what;
+        const U64 hash = _viewer->getHash();
+        generation->setValue(generation->getValue() + 1);
+        EXPECT_EQ(hash, _viewer->getHash()) << what;
+    };
+
+    // An image: requesting the preview changes nothing, nor do edits of the paint node.
+    connectNodes(constant, _viewerNode, 0, true);
+    ASSERT_NE(eDataKindGeometry, _viewer->getActiveInputDataKind());
+    const U64 imageHash = _viewer->getHash();
+    _viewer->setGeometryPaintPreview(paint);
+    EXPECT_EQ(imageHash, _viewer->getHash());
+    expectLeftAlone("image");
+
+    // Geometry that does not feed the paint node.
+    _viewerNode->disconnectInput(0);
+    connectNodes(other, _viewerNode, 0, true);
+    ASSERT_EQ(eDataKindGeometry, _viewer->getActiveInputDataKind());
+    expectLeftAlone("unrelated geometry");
+
+    // Geometry feeding it: the preview applies.
+    _viewerNode->disconnectInput(0);
+    connectNodes(grid, _viewerNode, 0, true);
+    EXPECT_EQ(paint, _viewer->getAppliedGeometryPaintPreview());
+    std::list<ViewerInstance*> reached;
+    paint->hasViewersConnected(&reached);
+    ASSERT_EQ(1u, reached.size());
+    EXPECT_EQ(_viewer, reached.front());
+    const U64 appliedHash = _viewer->getHash();
+    generation->setValue(generation->getValue() + 1);
+    EXPECT_NE(appliedHash, _viewer->getHash());
+
+    // Back on an image, the preview stops applying though it stays requested.
+    _viewerNode->disconnectInput(0);
+    connectNodes(constant, _viewerNode, 0, true);
+    expectLeftAlone("image again");
+}
+
 class SceneDisplaySourceTest
     : public BaseTest {
 };

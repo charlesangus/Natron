@@ -31,6 +31,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include <QString>
+
 #ifdef emit
 #define NATRON_GEOPAINTMESHSOURCE_RESTORE_EMIT
 #undef emit
@@ -44,6 +46,7 @@
 #endif
 
 #include "Engine/ContentHasher.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -345,7 +348,10 @@ GeoPaintMeshSource::create(const GeoDetailConstPtr& detail,
         for (GeoPrimitiveTypeEnum type : otherTypes) {
             types += (types.empty() ? "" : ", ") + std::string(primitiveTypeName(type));
         }
-        *error = std::to_string(notPolygons) + " selected primitives are not polygons (" + types + ")";
+        const QString typeList = QString::fromStdString(types);
+        const QString message = (notPolygons == 1) ? EffectInstance::tr("1 selected primitive is not a polygon (%1)").arg(typeList)
+                                                   : EffectInstance::tr("%1 selected primitives are not polygons (%2)").arg(notPolygons).arg(typeList);
+        *error = message.toStdString();
 
         return false;
     }
@@ -390,13 +396,17 @@ GeoPaintMeshSource::create(const GeoDetailConstPtr& detail,
     const GeoAttribute* uv = findExported(d, "uv", 2, 3, &uvClass);
     if (!stName.IsEmpty() && (selectedPolygons > 0)) {
         if (!uv) {
-            *error = std::to_string(selectedPolygons) + " selected polygons have no uv attribute: add one with GeoUVProject or GeoUVFlatten";
+            const QString message = (selectedPolygons == 1) ? EffectInstance::tr("1 selected polygon has no uv attribute: add one with GeoUVProject or GeoUVFlatten")
+                                                            : EffectInstance::tr("%1 selected polygons have no uv attribute: add one with GeoUVProject or GeoUVFlatten").arg(selectedPolygons);
+            *error = message.toStdString();
 
             return false;
         }
         // The scene reader rejects a constant st, which is what a detail uv becomes.
         if (uvClass == eGeoAttribClassDetail) {
-            *error = std::to_string(selectedPolygons) + " selected polygons have no uv attribute (uv is a detail attribute): add one with GeoUVProject or GeoUVFlatten";
+            const QString message = (selectedPolygons == 1) ? EffectInstance::tr("1 selected polygon has no uv attribute (uv is a detail attribute): add one with GeoUVProject or GeoUVFlatten")
+                                                            : EffectInstance::tr("%1 selected polygons have no uv attribute (uv is a detail attribute): add one with GeoUVProject or GeoUVFlatten").arg(selectedPolygons);
+            *error = message.toStdString();
 
             return false;
         }
@@ -414,7 +424,7 @@ GeoPaintMeshSource::create(const GeoDetailConstPtr& detail,
         data->camera->lease = SceneQueryPool::instance().borrow(cameraScene, SceneLoadSet::everything(), error);
         if (!data->camera->lease.getStage()) {
             if (error->empty()) {
-                *error = "USD could not compose the camera scene.";
+                *error = EffectInstance::tr("USD could not compose the camera scene.").toStdString();
             }
 
             return false;
@@ -520,7 +530,7 @@ GeoPaintMeshSource::resolveCamera(const SceneRaster::CameraArgs& args,
 {
     const UsdStageRefPtr stage = cameraStage();
     if (!args.frustum && !args.explicitCamera && !stage) {
-        *error = "There is no camera scene to find the camera " + args.cameraPath.GetString() + " in.";
+        *error = EffectInstance::tr("There is no camera scene to find the camera %1 in.").arg(QString::fromStdString(args.cameraPath.GetString())).toStdString();
 
         return false;
     }
@@ -549,7 +559,7 @@ GeoPaintMeshSource::readTarget(std::size_t i,
     const SdfPath& path = targets()[i];
     const Data::Partition* partition = _data->find(path);
     if (!partition) {
-        *error = path.GetString() + " is not a mesh of the input geometry.";
+        *error = EffectInstance::tr("%1 is not a mesh of the input geometry.").arg(QString::fromStdString(path.GetString())).toStdString();
 
         return false;
     }

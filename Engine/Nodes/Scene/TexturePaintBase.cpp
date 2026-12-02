@@ -4338,6 +4338,7 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
 bool
 TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
                                      const RotoLayerPtr& session,
+                                     const std::function<bool()>& cancelled,
                                      std::string* error)
 {
     const AppInstancePtr app = getApp();
@@ -4374,7 +4375,7 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
     for (int tile : direct.coverage->tiles()) {
         const std::string output = getBakedOutputPath(purpose, tile, direct.time);
         std::string baseWarning;
-        if (output.empty() && !paintOnly && !prepareBase(tile, direct.time, direct.view, std::function<bool()>(), &baseWarning, error)) {
+        if (output.empty() && !paintOnly && !prepareBase(tile, direct.time, direct.view, cancelled, &baseWarning, error)) {
             return false;
         }
         const std::string path = (output.empty() && !paintOnly) ? getBasePath(purpose, tile, direct.time) : output;
@@ -4530,7 +4531,7 @@ TexturePaintBase::paintDirect(USDTexturePaintDirect& direct,
 
     std::lock_guard<std::mutex> lock(direct.mutex);
     if (!direct.prepared) {
-        if (!prepareDirectPaint(direct, session, error)) {
+        if (!prepareDirectPaint(direct, session, cancelled, error)) {
             return false;
         }
         direct.prepared = true;

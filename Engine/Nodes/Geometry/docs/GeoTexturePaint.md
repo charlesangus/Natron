@@ -47,9 +47,12 @@ The controls and what they do are the ones on the USDTexturePaint page: Tile Res
 
 The brush's **Source** menu reads "background" as the base texture under the strokes, and "background2" to "background10" as the Bg2 to Bg10 inputs. The Paint Through page has a group per input, named Bg2 to Bg10, with Mode, Translate, Rotate, Scale, Camera, Camera Path and Fit Mode, and the node's Preview Opacity, all as on the USDTexturePaint page. In Camera mode the camera is picked from the cameras of the Camera input. With no Camera input connected, or a Camera Path that does not resolve, the node warns and that input reveals transparent black.
 
-## Static geometry
+## Animated geometry
 
-The geometry is static. The texture is built against one frame of it: the first frame of the project range. Geometry that animates is not followed, so strokes painted at a later frame land on the layout of that first frame.
+Texture Mode decides which frame of the geometry the texture is built against.
+
+- **Static** (the default) builds one texture against one frame of the geometry: the first frame of the project range. Geometry that animates is not followed, so strokes painted at a later frame land on the layout of that first frame.
+- **Animated** builds a texture per frame, each against the geometry as it is at that frame: the geometry and its base, from the Base input or `Cd`, are taken again at every frame, and the strokes are projected onto each frame's layout. Bake Output writes a file per frame of the project range, so Bake Output Path needs a frame number (`####`).
 
 ## Viewing the paint
 

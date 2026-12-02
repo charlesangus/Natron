@@ -4221,7 +4221,7 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     }
     outArgs->geometryPreview.reset();
     if ((textureIndex == 0) && outArgs->geometryUpstream && !outArgs->displaySource) {
-        outArgs->geometryPreview = findGeometryPreviewFor(outArgs->activeInputToRender, time, view);
+        outArgs->geometryPreview = findGeometryPreviewFor(getAppliedGeometryPaintPreview(), outArgs->activeInputToRender, time, view);
     }
 
     // Before rendering we check that all mandatory inputs in the graph are connected else we fail.
@@ -4422,13 +4422,13 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
 } // ViewerInstance::evaluateGeometryInput
 
 EffectInstancePtr
-ViewerInstance::findGeometryPreviewFor(const EffectInstancePtr& viewed,
+ViewerInstance::findGeometryPreviewFor(const NodePtr& preview,
+                                       const EffectInstancePtr& viewed,
                                        double time,
-                                       ViewIdx view) const
+                                       ViewIdx view)
 {
-    const NodePtr node = getGeometryPaintPreview();
-    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
-    if (!viewed || !effect || !node->isActivated()) {
+    const EffectInstancePtr effect = preview ? preview->getEffectInstance() : EffectInstancePtr();
+    if (!viewed || !effect || !preview->isActivated()) {
         return EffectInstancePtr();
     }
     SceneDisplaySource declared;
@@ -4466,27 +4466,11 @@ ViewerInstance::findGeometryPreviewFor(const EffectInstancePtr& viewed,
 void
 ViewerInstance::setGeometryPaintPreview(const NodePtr& node)
 {
-    NodePtr previous;
     {
         std::lock_guard<std::mutex> k(_imp->geometryPaintPreviewMutex);
-        previous = _imp->geometryPaintPreview.lock();
-        if (previous == node) {
-            return;
-        }
         _imp->geometryPaintPreview = node;
     }
-    const NodePtr self = getNode();
-    if (previous) {
-        previous->removeOffGraphViewer(self.get());
-    }
-    // Any edit of the preview, of its knobs or its inputs, then re-renders this viewer and moves
-    // its hash, as one of a node it is downstream of would.
-    if (node && self) {
-        node->addOffGraphViewer(self);
-    }
-    if (self) {
-        self->markHashDirty();
-    }
+    refreshGeometryPaintPreview();
 }
 
 NodePtr
@@ -4497,17 +4481,61 @@ ViewerInstance::getGeometryPaintPreview() const
     return _imp->geometryPaintPreview.lock();
 }
 
+NodePtr
+ViewerInstance::getAppliedGeometryPaintPreview() const
+{
+    std::lock_guard<std::mutex> k(_imp->geometryPaintPreviewMutex);
+
+    return _imp->geometryPaintPreviewApplied.lock();
+}
+
+void
+ViewerInstance::refreshGeometryPaintPreview()
+{
+    const NodePtr self = getNode();
+    const NodePtr requested = getGeometryPaintPreview();
+    NodePtr applied;
+    if (self && requested && (getActiveInputDataKind() == eDataKindGeometry)) {
+        int a = -1, b = -1;
+        getActiveInputs(a, b);
+        const EffectInstancePtr inputA = (a >= 0) ? getInput(a) : EffectInstancePtr();
+        if (findGeometryPreviewFor(requested, inputA, getCurrentTime(), ViewIdx(0))) {
+            applied = requested;
+        }
+    }
+    NodePtr previous;
+    {
+        std::lock_guard<std::mutex> k(_imp->geometryPaintPreviewMutex);
+        previous = _imp->geometryPaintPreviewApplied.lock();
+        if (previous == applied) {
+            return;
+        }
+        _imp->geometryPaintPreviewApplied = applied;
+    }
+    if (previous && self) {
+        previous->removeOffGraphViewer(self.get());
+    }
+    // Any edit of the preview, of its knobs or its inputs, then re-renders this viewer and moves
+    // its hash, as one of a node it is downstream of would.
+    if (applied) {
+        applied->addOffGraphViewer(self);
+    }
+    if (self) {
+        self->markHashDirty();
+    }
+}
+
 void
 ViewerInstance::appendNodeContentHash(ContentHasher& h) const
 {
-    const NodePtr preview = getGeometryPaintPreview();
+    const NodePtr preview = getAppliedGeometryPaintPreview();
     h.appendU64(preview ? preview->getStoredContentHash() : 0);
 }
 
 void
 ViewerInstance::appendExtraHashSources(std::vector<NodePtr>* sources) const
 {
-    if (const NodePtr preview = getGeometryPaintPreview()) {
+    if (const NodePtr preview = getAppliedGeometryPaintPreview()) {
         sources->push_back(preview);
     }
 }
@@ -7835,6 +7863,7 @@ ViewerInstance::refreshActiveInputDataKind()
     if (!getNode()) {
         return;
     }
+    refreshGeometryPaintPreview();
 
     const DataKindEnum kinds[2] = { getInputDataKindForTexture(0), getInputDataKindForTexture(1) };
     int a = -1, b = -1;

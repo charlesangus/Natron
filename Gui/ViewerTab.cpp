@@ -1695,8 +1695,8 @@ ViewerTab::onActiveInputDataKindChanged()
             if (GuiAppInstancePtr guiApp = gui->getApp()) {
                 QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
                 // The viewer shows a GeoTexturePaint's binding on the geometry feeding it while its
-                // panel is open. Edits of that node re-render the viewer through the downstream
-                // walks, as setGeometryPaintPreview() registers it with the node.
+                // panel is open. While that applies, edits of that node re-render the viewer through
+                // the downstream walks, as the viewer registers itself with the node.
                 const auto refreshPreview = [this, paintNode]() {
                     if (!_imp->viewerNode) {
                         return;
@@ -1705,12 +1705,9 @@ ViewerTab::onActiveInputDataKindChanged()
                     if (previewNode && !dynamic_cast<GeoTexturePaint*>(previewNode->getEffectInstance().get())) {
                         previewNode.reset();
                     }
-                    if (previewNode == _imp->geometryPaintPreview.lock()) {
-                        return;
-                    }
-                    _imp->geometryPaintPreview = previewNode;
+                    const NodePtr appliedBefore = _imp->viewerNode->getAppliedGeometryPaintPreview();
                     _imp->viewerNode->setGeometryPaintPreview(previewNode);
-                    if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
+                    if (_imp->viewerNode->getAppliedGeometryPaintPreview() != appliedBefore) {
                         _imp->viewerNode->renderCurrentFrame(true);
                     }
                 };

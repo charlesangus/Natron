@@ -83,7 +83,7 @@ public:
                        "Path names the texture files the node writes, with a <UDIM> token for the tile number. The "
                        "output image is the tile Output Tile names. Camera is a scene whose cameras the Paint Through "
                        "page's Camera mode projects through. Bg2 to Bg10 are images that the Reveal and Clone brushes "
-                       "read as their Source, \"background 2\" to \"background 10\": the Paint Through page places "
+                       "read as their Source, \"background2\" to \"background10\": the Paint Through page places "
                        "each on the view or projects it through a camera.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
@@ -187,9 +187,11 @@ private:
                          std::string* error) const WARN_UNUSED_RETURN;
 
     // The geometry's `Cd` over tile, alpha 1 where a polygon covers it; empty without `Cd`.
+    // False with *error empty when cancelled.
     bool rasterizeCd(int tile,
                      double time,
                      ViewIdx view,
+                     const std::function<bool()>& cancelled,
                      std::vector<float>* rgba,
                      std::string* error) const WARN_UNUSED_RETURN;
 

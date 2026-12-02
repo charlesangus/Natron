@@ -68,6 +68,7 @@
 #include "Engine/RenderScale.h"
 #include "Engine/RenderScheduler.h"
 #include "Engine/RenderStats.h"
+#include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -107,6 +108,46 @@ public:
 
 private:
     int _saved;
+};
+
+// Restores the render-threads preference, whose change also resizes the global pool: declare it after a
+// PoolSizeGuard so that the pool size is restored last.
+class RenderThreadsPreferenceGuard {
+public:
+    RenderThreadsPreferenceGuard()
+        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("noRenderThreads"))
+        , _saved(_knob ? _knob->getValue() : 0)
+        , _savedToRender(0)
+    {
+        int perEffect = 0;
+        appPTR->getNThreadsSettings(&_savedToRender, &perEffect);
+    }
+
+    ~RenderThreadsPreferenceGuard()
+    {
+        if (_knob && (_knob->getValue() != _saved)) {
+            _knob->setValue(_saved);
+        }
+        appPTR->setNThreadsToRender(_savedToRender);
+    }
+
+    bool valid() const
+    {
+        return bool(_knob);
+    }
+
+    void set(int value)
+    {
+        _knob->setValue(value);
+    }
+
+    RenderThreadsPreferenceGuard(const RenderThreadsPreferenceGuard&) = delete;
+    RenderThreadsPreferenceGuard& operator=(const RenderThreadsPreferenceGuard&) = delete;
+
+private:
+    KnobIntPtr _knob;
+    int _saved;
+    int _savedToRender;
 };
 
 std::vector<float>
@@ -611,6 +652,85 @@ TEST_F(PoolSharing, NCPUsOutsideATaskUseTheLegacyFormula)
         EXPECT_EQ(3, AppTLS::currentThreadBudget());
     }
     EXPECT_EQ(0, AppTLS::currentThreadBudget());
+}
+
+TEST_F(PoolSharing, StableNCPUsIgnoreThePoolLoadAndFollowThePreferences)
+{
+    const int kPoolMax = 4;
+    PoolSizeGuard pool(kPoolMax);
+    ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone((int)kRenderTimeoutMs));
+
+    int nThreadsToRender = 0;
+    int nThreadsPerEffect = 0;
+    appPTR->getNThreadsSettings(&nThreadsToRender, &nThreadsPerEffect);
+    ASSERT_NE(-1, nThreadsToRender) << "rendering is set single-threaded";
+
+    const int hardware = appPTR->getHardwareIdealThreadCount();
+    const int perEffect = (nThreadsPerEffect > 0) ? nThreadsPerEffect : std::max(1, std::min(kPoolMax, hardware));
+    const int expected = AppManager::computeNCPUsAvailable(kPoolMax, 0, 0, perEffect);
+    EXPECT_EQ(expected, appPTR->getStableNCPUsForEffect());
+
+    // Park all but one pool thread; the remaining task samples both counts from inside the pool.
+    const int kParked = kPoolMax - 1;
+    QSemaphore arrived;
+    QSemaphore release;
+    QSemaphore finished;
+    for (int i = 0; i < kParked; ++i) {
+        QThreadPool::globalInstance()->start([&]() {
+            arrived.release();
+            release.acquire();
+            finished.release();
+        });
+    }
+    arrived.acquire(kParked);
+
+    EXPECT_EQ(expected, appPTR->getStableNCPUsForEffect()) << "with " << kParked << " pool threads busy";
+    EXPECT_GE(QThreadPool::globalInstance()->activeThreadCount(), kParked);
+    EXPECT_LE(appPTR->getNCPUsAvailableForEffect(), kPoolMax - kParked + 1)
+        << "the momentary count should see the busy threads";
+
+    std::atomic<int> insideTask(-1);
+    std::atomic<int> insideBudget(-1);
+    QSemaphore sampled;
+    QThreadPool::globalInstance()->start([&]() {
+        insideTask = appPTR->getStableNCPUsForEffect();
+        {
+            AppTLS::ThreadBudgetScope budget(1);
+            insideBudget = appPTR->getStableNCPUsForEffect();
+        }
+        sampled.release();
+    });
+    sampled.acquire();
+    EXPECT_EQ(expected, insideTask.load()) << "inside a task on a full pool";
+    EXPECT_EQ(expected, insideBudget.load()) << "inside a task with a budget of one thread";
+
+    release.release(kParked);
+    finished.acquire(kParked);
+    ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone((int)kRenderTimeoutMs));
+
+    {
+        AppTLS::ThreadBudgetScope budget(1);
+        EXPECT_EQ(1, appPTR->getNCPUsAvailableForEffect());
+        EXPECT_EQ(expected, appPTR->getStableNCPUsForEffect()) << "inside a budget of one thread";
+    }
+
+    // The render-threads preference is the one input that moves it; it also resizes the pool.
+    {
+        RenderThreadsPreferenceGuard preference;
+        ASSERT_TRUE(preference.valid());
+
+        const int kTwoThreads = 2;
+        preference.set(kTwoThreads);
+        ASSERT_EQ(kTwoThreads, QThreadPool::globalInstance()->maxThreadCount());
+        const int perEffectAtTwo = (nThreadsPerEffect > 0) ? nThreadsPerEffect : std::max(1, std::min(kTwoThreads, hardware));
+        EXPECT_EQ(AppManager::computeNCPUsAvailable(kTwoThreads, 0, 0, perEffectAtTwo), appPTR->getStableNCPUsForEffect());
+
+        preference.set(-1);
+        EXPECT_EQ(1, appPTR->getStableNCPUsForEffect()) << "rendering off the pool";
+    }
+    // Restoring the preference resizes the pool from its own value, not to this test's size.
+    QThreadPool::globalInstance()->setMaxThreadCount(kPoolMax);
+    EXPECT_EQ(expected, appPTR->getStableNCPUsForEffect()) << "after the preference is restored";
 }
 
 TEST_F(PoolSharing, ChainAloneGetsThePoolUpToTheCores)

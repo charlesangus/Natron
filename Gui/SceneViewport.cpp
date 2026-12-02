@@ -654,10 +654,9 @@ public:
 };
 
 /**
- * The threads a viewer's Cycles engine asks for, on its worker: the budget the thread preferences
- * give one effect, less a core for the interface. It is the budget with the pool idle, not
- * getNCPUsAvailableForEffect()'s, which follows the pool's busy threads from moment to moment:
- * each change of the count rebuilds every Cycles engine of the process.
+ * The threads a viewer's Cycles engine asks for, on its worker: the stable per-effect budget less a
+ * core for the interface. Not getNCPUsAvailableForEffect(), which follows the pool's busy threads
+ * from moment to moment: each change of the count rebuilds every Cycles engine of the process.
  **/
 int
 refineThreads()
@@ -666,18 +665,8 @@ refineThreads()
     if (!app) {
         return 1;
     }
-    int toRender = 0;
-    int perEffect = 0;
-    app->getNThreadsSettings(&toRender, &perEffect);
-    if (toRender == -1) {
-        return 1;
-    }
-    const int poolMax = app->getMaxThreadCount();
-    if (perEffect == 0) {
-        perEffect = std::max(1, std::min(poolMax, app->getHardwareIdealThreadCount()));
-    }
 
-    return std::max(1, AppManager::computeNCPUsAvailable(poolMax, 0, 0, perEffect) - 1);
+    return std::max(1, app->getStableNCPUsForEffect() - 1);
 }
 /**
  * @brief Collects, while it lives, whether the stage's change notices touched anything outside

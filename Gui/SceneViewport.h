@@ -67,6 +67,10 @@ class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
 
+namespace EngineLifecycle {
+class TryWaiter;
+}
+
 class SceneStage;
 struct SceneDrawDelta;
 struct SceneDrawChange;
@@ -1094,13 +1098,15 @@ public:
 
         /**
          * @brief Destroys them unless another thread holds the viewer lock, the StormGLSection or
-         * an engine lifecycle section: true if none is left. Needs a context of their share group
-         * current.
+         * an engine lifecycle section: true if none is left. waiter is set waiting while the
+         * section turns this away. Needs a context of their share group current.
          **/
-        bool tryDestroy();
+        bool tryDestroy(EngineLifecycle::TryWaiter* waiter);
 
         // tryDestroy(), waiting for all three. Outside any StormGLSection.
         void destroy();
+
+        std::size_t count() const;
 
     private:
         RetiredEngines(const RetiredEngines&) = delete;

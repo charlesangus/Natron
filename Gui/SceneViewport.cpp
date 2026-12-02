@@ -8830,8 +8830,14 @@ SceneViewportRenderer::RetiredEngines::~RetiredEngines()
     }
 }
 
+std::size_t
+SceneViewportRenderer::RetiredEngines::count() const
+{
+    return _imp->engines.size();
+}
+
 bool
-SceneViewportRenderer::RetiredEngines::tryDestroy()
+SceneViewportRenderer::RetiredEngines::tryDestroy(EngineLifecycle::TryWaiter* waiter)
 {
     if (_imp->engines.empty()) {
         return true;
@@ -8843,7 +8849,7 @@ SceneViewportRenderer::RetiredEngines::tryDestroy()
     }
     const StormGLSection section(std::try_to_lock);
 
-    return section.owns() && EngineLifecycle::tryRun([this]() { _imp->engines.clear(); });
+    return section.owns() && EngineLifecycle::tryRun([this]() { _imp->engines.clear(); }, waiter);
 }
 
 void
@@ -10431,40 +10437,31 @@ public:
         return *graveyard;
     }
 
-    // With the context retired was built in current, about to go.
+    // dying is the context retired was built in, about to go; it need not be current.
     void bury(const SceneViewportRenderer* owner,
+              QOpenGLContext* dying,
               std::unique_ptr<SceneViewportRenderer::RetiredEngines> retired)
     {
-        QOpenGLContext* dying = QOpenGLContext::currentContext();
-        if (!retired || !dying) {
+        if (!retired) {
+            return;
+        }
+        if (!dying) {
+            qWarning() << "SceneViewport: no GL context to destroy" << retired->count() << "Storm engine(s) in";
+
             return;
         }
         Grave* grave = nullptr;
         for (const std::unique_ptr<Grave>& existing : _graves) {
-            if (existing->group == dying->shareGroup()) {
+            if (existing->group && (existing->group == dying->shareGroup())) {
                 grave = existing.get();
             }
         }
         if (!grave) {
             std::unique_ptr<Grave> made(new Grave);
             made->group = dying->shareGroup();
-            {
-                // llvmpipe's shader compiles while the context is made raise FE_INVALID, which debug builds trap.
-                const boost_adaptbx::floating_point::FpTrapGuard noTraps;
-                made->surface.reset(new QOffscreenSurface(dying->screen()));
-                made->surface->setFormat(dying->format());
-                made->surface->create();
-                made->context.reset(new QOpenGLContext());
-                made->context->setFormat(dying->format());
-                made->context->setScreen(dying->screen());
-                made->context->setShareContext(dying);
-            }
-            if (!made->surface->isValid() || !made->context->create() || !QOpenGLContext::areSharing(made->context.get(), dying)) {
-                // No other context of the group can have them: they go in their own, waiting.
-                retired->destroy();
-
-                return;
-            }
+            // On failure a later tick makes it from another context of the group, should one be
+            // left: this one is going.
+            (void)makeKeeper(*made, dying);
             grave = made.get();
             _graves.push_back(std::move(made));
         }
@@ -10508,17 +10505,24 @@ public:
     }
 
 private:
+    // Ticks in a row a grave's context could not be made or made current before its engines are
+    // leaked, and ticks in a row engines were held up before that is logged.
+    static const int kMaxContextFailures = 25;
+    static const int kStarvedTicksLogged = 250;
+
     struct Buried {
         const SceneViewportRenderer* owner = nullptr;
         std::unique_ptr<SceneViewportRenderer::RetiredEngines> engines;
     };
 
     struct Grave {
-        QOpenGLContextGroup* group = nullptr;
+        // Null once the group is gone, and its objects with it.
+        QPointer<QOpenGLContextGroup> group;
         std::unique_ptr<QOffscreenSurface> surface;
         // Declared after the surface, so that it goes first.
         std::unique_ptr<QOpenGLContext> context;
         std::vector<Buried> engines;
+        int contextFailures = 0;
     };
 
     struct HeldView {
@@ -10552,21 +10556,59 @@ private:
         return false;
     }
 
+    static bool makeKeeper(Grave& grave,
+                           QOpenGLContext* share)
+    {
+        // llvmpipe's shader compiles while the context is made raise FE_INVALID, which debug builds trap.
+        const boost_adaptbx::floating_point::FpTrapGuard noTraps;
+        grave.surface.reset(new QOffscreenSurface(share->screen()));
+        grave.surface->setFormat(share->format());
+        grave.surface->create();
+        grave.context.reset(new QOpenGLContext());
+        grave.context->setFormat(share->format());
+        grave.context->setScreen(share->screen());
+        grave.context->setShareContext(share);
+        if (grave.surface->isValid() && grave.context->create() && QOpenGLContext::areSharing(grave.context.get(), share)) {
+            return true;
+        }
+        grave.context.reset();
+        grave.surface.reset();
+
+        return false;
+    }
+
+    // Whether grave's context is current, made first if it could not be when buried.
+    static bool makeKeeperCurrent(Grave& grave)
+    {
+        if (!grave.context) {
+            const QList<QOpenGLContext*> shares = grave.group ? grave.group->shares() : QList<QOpenGLContext*>();
+            if (shares.isEmpty() || !makeKeeper(grave, shares.first())) {
+                return false;
+            }
+        }
+        const boost_adaptbx::floating_point::FpTrapGuard noTraps;
+
+        return grave.context->makeCurrent(grave.surface.get());
+    }
+
     // Whether none of grave's engines is left. With wait, waits for what holds them up.
     bool destroyIn(Grave& grave,
                    bool wait)
     {
         QOpenGLContext* previous = QOpenGLContext::currentContext();
         QSurface* previousSurface = previous ? previous->surface() : nullptr;
-        if (!grave.context->makeCurrent(grave.surface.get())) {
+        if (!grave.group || !makeKeeperCurrent(grave)) {
+            ++grave.contextFailures;
+
             return false;
         }
+        grave.contextFailures = 0;
         for (std::size_t index = 0; index < grave.engines.size();) {
             bool gone = true;
             if (wait) {
                 grave.engines[index].engines->destroy();
             } else {
-                gone = grave.engines[index].engines->tryDestroy();
+                gone = grave.engines[index].engines->tryDestroy(&_waiter);
             }
             if (gone) {
                 grave.engines.erase(grave.engines.begin() + index);
@@ -10585,12 +10627,27 @@ private:
 
     void destroyAll(bool wait)
     {
+        bool heldUp = false;
         for (std::size_t index = 0; index < _graves.size();) {
-            if (destroyIn(*_graves[index], wait)) {
+            Grave& grave = *_graves[index];
+            if (destroyIn(grave, wait)) {
                 _graves.erase(_graves.begin() + index);
-            } else {
-                ++index;
+                continue;
             }
+            if (wait || !grave.group || (grave.contextFailures >= kMaxContextFailures)) {
+                qWarning() << "SceneViewport: leaking Storm engines no GL context of their share group is left to destroy";
+                _graves.erase(_graves.begin() + index);
+                continue;
+            }
+            heldUp = heldUp || (grave.contextFailures == 0);
+            ++index;
+        }
+        if (_graves.empty()) {
+            _waiter.setWaiting(false);
+        }
+        _starvedTicks = heldUp ? (_starvedTicks + 1) : 0;
+        if (_starvedTicks == kStarvedTicksLogged) {
+            qWarning() << "SceneViewport: other threads have held up destroying a closed view's Storm engines for" << (kStarvedTicksLogged * kEngineRetryMs) << "ms";
         }
         for (std::size_t index = 0; index < _closed.size();) {
             if (holdsEnginesOf(_closed[index].owner)) {
@@ -10601,26 +10658,36 @@ private:
             }
         }
         publish();
-        if (!wait && !_graves.empty() && _retry) {
+        if (!_retry) {
+            return;
+        }
+        if (!wait && !_graves.empty()) {
             _retry->start();
+        } else {
+            _retry->stop();
         }
     }
 
-    // For GUI tests: how many releases still hold engines.
+    // For GUI tests: how many engines wait to be destroyed.
     void publish()
     {
-        int count = 0;
+        std::size_t count = 0;
         for (const std::unique_ptr<Grave>& grave : _graves) {
-            count += static_cast<int>(grave->engines.size());
+            for (const Buried& buried : grave->engines) {
+                count += buried.engines->count();
+            }
         }
         if (QCoreApplication* application = QCoreApplication::instance()) {
-            application->setProperty("natronSceneEnginesBuried", count);
+            application->setProperty("natronSceneEnginesBuried", static_cast<int>(count));
         }
     }
 
     std::vector<std::unique_ptr<Grave>> _graves;
     std::vector<HeldView> _closed;
     QPointer<QTimer> _retry;
+    // So that threads waiting to enter an engine lifecycle section let these go first.
+    EngineLifecycle::TryWaiter _waiter;
+    int _starvedTicks = 0;
 };
 
 // Set by GUI tests through natronSceneHoldEngineLifecycleMs. Outlives the view that set it, so that
@@ -11687,8 +11754,10 @@ struct SceneViewport::Implementation {
         if (!QOpenGLContext::supportsThreadedOpenGL() || !AppManager::instance()->isOpenGLLoaded()) {
             return false;
         }
-        // For tests of the path taken where threaded GL is not supported.
-        if (qEnvironmentVariableIsSet("NATRON_SCENE_VIEWPORT_UNTHREADED")) {
+        // NATRON_SCENE_VIEWPORT_UNTHREADED, a test hook: GUI tests take the path of a GL without
+        // threaded contexts on one that has them.
+        static const bool unthreadedForTesting = qEnvironmentVariableIsSet("NATRON_SCENE_VIEWPORT_UNTHREADED");
+        if (unthreadedForTesting) {
             return false;
         }
         // A surface is created on the main thread and may be used from any.
@@ -11846,7 +11915,7 @@ struct SceneViewport::Implementation {
      * usually shares with them, and otherwise the render thread makes its context again, the engine
      * going first under the viewer lock, without the main thread waiting for either.
      **/
-    void releaseGLResources()
+    void releaseGLResources(QOpenGLContext* context)
     {
         {
             std::lock_guard<std::mutex> lock(rebuildShareMutex);
@@ -11860,7 +11929,12 @@ struct SceneViewport::Implementation {
 
                 return;
             }
-            EngineGraveyard::instance().bury(&renderer, renderer.releaseGLRetiringEngines());
+            const bool released = GLContextLoss::runWithContextCurrent(context, [this, context]() {
+                EngineGraveyard::instance().bury(&renderer, context, renderer.releaseGLRetiringEngines());
+            });
+            if (!released) {
+                qWarning() << "SceneViewport: the scene view's GL context could not be made current to let its GL objects go";
+            }
 
             return;
         }
@@ -16345,7 +16419,7 @@ SceneViewport::initializeGL()
     // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
     GLContextLoss::watch(this, [this]() {
-        _imp->releaseGLResources();
+        _imp->releaseGLResources(context());
     });
     _imp->glInitialized = true;
     if (_imp->usesRenderThread && _imp->renderLoop) {

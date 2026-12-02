@@ -8,12 +8,14 @@ cube is drawn (natronSceneRenderThread false), the script has another thread hol
 lifecycle section (natronSceneHoldEngineLifecycleMs), as a render delegate ending its session
 would, and triggers Cache > Free GPU Memory so that the view's engine build waits on it. Then:
   - context loss: Viewer1's tab goes to a pane of its own, which is floated, so the view's GL
-    context goes. The engines it could not destroy are set aside (natronSceneEnginesBuried > 0),
-    a timer keeps firing within BUDGET_MS while the section stays held, and once it is let go they
+    context goes. floatPane returns within BUDGET_MS, the engines it could not destroy are set
+    aside (natronSceneEnginesBuried > 0), a timer started before the float keeps firing within
+    BUDGET_MS through the release and while the section stays held, and once it is let go they
     are destroyed (natronSceneEnginesBuried back to 0) and the floated view draws the cube again;
   - close: the section is held again, the build owed again, and Viewer1 is deleted. The delete
-    returns within BUDGET_MS, a timer keeps firing within BUDGET_MS while the section stays held,
-    and once it is let go the engines set aside are destroyed. A new Viewer then draws the cube.
+    returns within BUDGET_MS, a timer started before the delete keeps firing within BUDGET_MS
+    through the release and while the section stays held, and once it is let go the engines set
+    aside are destroyed. A new Viewer then draws the cube.
 Natron must not crash on the way.
 
 With NATRON_MAIN_HEARTBEAT=1 the main thread's longest gap over each held stretch is reported too.
@@ -33,8 +35,9 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
-# Long past every check made while it is held, and let go by the script well before.
-HOLD_MS = 20000
+# Longer than all the polls made while it is held put together, so that it never runs out before
+# the script lets it go.
+HOLD_MS = 120000
 HELD_S = 2.0
 BUDGET_MS = 100.0
 TICK_MS = 10
@@ -143,21 +146,26 @@ try:
         ok = yield ("until", deferred, POLL_TIMEOUT_S)
         require(ok, "%s: the view's engine build waits on the held section" % label)
 
-    def held_stretch(label):
-        """A timer fires every TICK_MS for HELD_S; the longest gap between firings, in ms."""
-        ticks = []
+    def start_ticks():
+        """A timer firing every TICK_MS from now: the times it fired, and the timer."""
+        ticks = [time.perf_counter()]
         timer = QTimer()
         timer.setInterval(TICK_MS)
         timer.timeout.connect(lambda: ticks.append(time.perf_counter()))
         timer.start()
+        return ticks, timer
+
+    def held_stretch(label, ticks, timer):
+        """Lets the timer run for HELD_S more, then checks the longest gap since start_ticks()."""
         yield ("sleep", int(HELD_S * 1000))
         timer.stop()
         gaps = [(b - a) * 1000.0 for a, b in zip(ticks, ticks[1:])]
         longest = max(gaps) if gaps else float("inf")
-        report("NOTE %s: held for %.1f s, %d ticks, longest gap %.1f ms" % (label, HELD_S, len(ticks), longest))
-        check(len(ticks) > 1 and longest < BUDGET_MS,
-              "%s: the event loop turns within %d ms while the section is held (longest gap %.1f ms)"
-              % (label, BUDGET_MS, longest))
+        report("NOTE %s: %d ticks over the release and %.1f s held, longest gap %.1f ms"
+               % (label, len(ticks), HELD_S, longest))
+        check(len(ticks) > 2 and longest < BUDGET_MS,
+              "%s: the event loop turns within %d ms through the release and while the section is held"
+              " (longest gap %.1f ms)" % (label, BUDGET_MS, longest))
         gap_report(label)
 
     def steps():
@@ -187,15 +195,16 @@ try:
                 "context loss: move %s into a pane of its own" % viewer_name)
         yield ("sleep", SETTLE_MS)
         poke("natronMainGapReset")
+        ticks, timer = start_ticks()
         started = time.perf_counter()
         app.getTabWidget(split_name).floatPane()
         float_ms = (time.perf_counter() - started) * 1000.0
+        check(float_ms < BUDGET_MS, "context loss: floatPane returns within %d ms (%.1f ms)" % (BUDGET_MS, float_ms))
         ok = yield ("until", view_floating, POLL_TIMEOUT_S)
         require(ok, "context loss: the scene view is in a floating window")
-        report("NOTE context loss: floatPane returned in %.1f ms" % float_ms)
         ok = yield ("until", lambda: buried() > 0, POLL_TIMEOUT_S)
         check(ok, "context loss: the engines the lost context could not destroy are set aside (%d)" % buried())
-        yield from held_stretch("context loss")
+        yield from held_stretch("context loss", ticks, timer)
         check(buried() > 0, "context loss: they stay set aside while the section is held (%d)" % buried())
         shot("m709-context-loss-held.png")
         check(hold_lifecycle(0), "context loss: the scene view is up to let the section go")
@@ -215,6 +224,7 @@ try:
         doomed = app.getNode(viewer_name)
         require(doomed is not None, "close: %s exists" % viewer_name)
         poke("natronMainGapReset")
+        ticks, timer = start_ticks()
         started = time.perf_counter()
         doomed.destroy(False)
         close_ms = (time.perf_counter() - started) * 1000.0
@@ -222,7 +232,7 @@ try:
         check(close_ms < BUDGET_MS, "close: deleting %s returns within %d ms (%.1f ms)" % (viewer_name, BUDGET_MS, close_ms))
         ok = yield ("until", lambda: buried() > 0, POLL_TIMEOUT_S)
         check(ok, "close: the engines the closed view could not destroy are set aside (%d)" % buried())
-        yield from held_stretch("close")
+        yield from held_stretch("close", ticks, timer)
         check(buried() > 0, "close: they stay set aside while the section is held (%d)" % buried())
 
         section("close let go")

@@ -65,6 +65,8 @@ namespace {
 const char* const kKnownIssues = NATRON_TESTS_FIXTURES_DIR "/../Scene/MoonRayShaderKnownIssues.json";
 const char* const kHalves = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-halves.png";
 const char* const kRejectedFixture = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-rejected.usda";
+// The suites the every-shader render is split across.
+const int kShaderShards = 4;
 
 // The reason the user accepted for each MoonRay shader node id that still warns when rendered.
 std::map<std::string, std::string>
@@ -164,7 +166,7 @@ protected:
             return false;
         }
         if (kind == "material") {
-            return connectTerminal(node, outputs[0].name, "moonray_surface");
+            return bindMaterialInputs(node, made, why) && connectTerminal(node, outputs[0].name, "moonray_surface");
         }
         if (kind == "displacement") {
             return connectTerminal(node, outputs[0].name, "moonray_displacement");
@@ -193,6 +195,114 @@ protected:
         return false;
     }
 
+    // A material that layers, mixes or switches others fails or shows nothing with its material
+    // inputs unbound, so its first two get a plain material of the interface each takes: a hair
+    // material where a hair layer is taken, a DwaBaseMaterial otherwise.
+    bool bindMaterialInputs(const NodePtr& node,
+                            std::vector<NodePtr>* made,
+                            std::string* why)
+    {
+        int bound = 0;
+        for (const NetworkAttribute& attribute : shaderEffect(node)->layout().attributes) {
+            if (bound == 2) {
+                break;
+            }
+            if (!attribute.portOnly || (attribute.port.typeClass != PortTypeClass::Closure)) {
+                continue;
+            }
+            const std::string feeder = (attribute.port.type == "DwaBaseHairLayerable") ? "HairMaterial_v3" : "DwaBaseMaterial";
+            NodePtr material = shader(feeder);
+            if (!material) {
+                *why = "there is no " + feeder + " to bind to " + attribute.name;
+
+                return false;
+            }
+            made->push_back(material);
+            if (!connect(material, "out", node, attribute.name)) {
+                *why = feeder + " does not bind to " + attribute.name;
+
+                return false;
+            }
+            ++bound;
+        }
+
+        return true;
+    }
+
+    // Renders every MoonRay shader node whose place in the manifest is shard modulo kShaderShards on
+    // its terminal; see the tests below.
+    void renderEveryShaderOfShard(int shard)
+    {
+        if (!moonRayOrSkip()) {
+            return;
+        }
+        ASSERT_TRUE(buildGraph(kBoxFixture, kBox));
+        const std::map<std::string, std::string> known = knownIssues();
+        const QJsonArray nodes = shaderManifest("moonray").value(QLatin1String("nodes")).toArray();
+        ASSERT_GT(nodes.size(), 0);
+        MoonRayRender baseline;
+        {
+            NodePtr material = shader("DwaBaseMaterial");
+            ASSERT_TRUE(connectTerminal(material, "out", "moonray_surface"));
+            ASSERT_TRUE(render(&baseline));
+            EXPECT_TRUE(baseline.warning.empty()) << baseline.warning;
+            material->destroyNode(true, false);
+        }
+        std::set<std::string> ids;
+        std::set<std::string> rendered;
+        std::map<std::string, std::string> problems;
+        for (int i = 0; i < nodes.size(); ++i) {
+            const QJsonObject node = nodes[i].toObject();
+            const std::string id = node.value(QLatin1String("id")).toString().toStdString();
+            const std::string kind = node.value(QLatin1String("kind")).toString().toStdString();
+            ids.insert(id);
+            if (i % kShaderShards != shard) {
+                continue;
+            }
+            rendered.insert(id);
+            SCOPED_TRACE(id);
+            // The watchdog keeps the phase's pointer, past this test's locals.
+            static std::list<std::string> phases;
+            phases.push_back("shader " + id);
+            TestWatchdog::setPhase(phases.back().c_str());
+            std::vector<NodePtr> made;
+            std::string why;
+            std::string result = "clean";
+            if (!wire(pluginIdOf(node), kind, &made, &why)) {
+                problems[id] = "no terminal takes it: " + why + "\n";
+                result = problems[id];
+            } else {
+                MoonRayRender image;
+                std::string failure;
+                if (render(&image, &failure)) {
+                    const std::string found = problemsOf(image, baseline);
+                    if (!found.empty()) {
+                        problems[id] = found;
+                        result = found;
+                    }
+                } else {
+                    problems[id] = "the render failed: " + failure + "\n";
+                    result = problems[id];
+                }
+            }
+            std::cout << "[ moonray  ] " << id << " (" << kind << "): " << result << (result == "clean" ? "\n" : "") << std::flush;
+            for (const NodePtr& n : made) {
+                n->destroyNode(true, false);
+            }
+        }
+        for (const std::pair<const std::string, std::string>& problem : problems) {
+            EXPECT_TRUE(known.count(problem.first)) << problem.first << " renders with\n"
+                                                    << problem.second;
+        }
+        for (const std::pair<const std::string, std::string>& issue : known) {
+            if (shard == 0) {
+                EXPECT_TRUE(ids.count(issue.first)) << kKnownIssues << " lists " << issue.first << ", which is no MoonRay shader node";
+            }
+            EXPECT_TRUE(!rendered.count(issue.first) || problems.count(issue.first)) << issue.first << " now renders clean: remove it from " << kKnownIssues
+                                                                                     << " (\"" << issue.second << "\")";
+        }
+    }
+
     // The material the builder authors, composed.
     PXR_NS::UsdStageRefPtr builderStage()
     {
@@ -207,70 +317,39 @@ protected:
 // Every MoonRay shader node renders on its terminal with nothing for the node or the delegate to
 // warn about, but those listed in MoonRayShaderKnownIssues.json with the reason the user accepted.
 // A listed node that renders clean is a stale entry and fails too, so the list only shrinks. The
-// result of each node is printed.
-TEST_F(USDRenderMoonRayShadersTest, EveryShaderRendersOnItsTerminalWithoutWarnings)
+// result of each node is printed. Each render starts a MoonRay render process, so the shaders are
+// split across suites, each its own ctest entry within the suite timeout and the watchdog's limit.
+class USDRenderMoonRayEveryShader1Test
+    : public USDRenderMoonRayShadersTest {
+};
+class USDRenderMoonRayEveryShader2Test
+    : public USDRenderMoonRayShadersTest {
+};
+class USDRenderMoonRayEveryShader3Test
+    : public USDRenderMoonRayShadersTest {
+};
+class USDRenderMoonRayEveryShader4Test
+    : public USDRenderMoonRayShadersTest {
+};
+
+TEST_F(USDRenderMoonRayEveryShader1Test, RendersOnItsTerminalWithoutWarnings)
 {
-    if (!moonRayOrSkip()) {
-        return;
-    }
-    ASSERT_TRUE(buildGraph(kBoxFixture, kBox));
-    const std::map<std::string, std::string> known = knownIssues();
-    const QJsonArray nodes = shaderManifest("moonray").value(QLatin1String("nodes")).toArray();
-    ASSERT_GT(nodes.size(), 0);
+    renderEveryShaderOfShard(0);
+}
 
-    MoonRayRender baseline;
-    {
-        NodePtr material = shader("DwaBaseMaterial");
-        ASSERT_TRUE(connectTerminal(material, "out", "moonray_surface"));
-        ASSERT_TRUE(render(&baseline));
-        EXPECT_TRUE(baseline.warning.empty()) << baseline.warning;
-        material->destroyNode(true, false);
-    }
+TEST_F(USDRenderMoonRayEveryShader2Test, RendersOnItsTerminalWithoutWarnings)
+{
+    renderEveryShaderOfShard(1);
+}
 
-    std::set<std::string> ids;
-    std::map<std::string, std::string> problems;
-    for (const QJsonValue& value : nodes) {
-        const QJsonObject node = value.toObject();
-        const std::string id = node.value(QLatin1String("id")).toString().toStdString();
-        const std::string kind = node.value(QLatin1String("kind")).toString().toStdString();
-        ids.insert(id);
-        SCOPED_TRACE(id);
-        // The watchdog keeps the phase's pointer, past this test's locals.
-        static std::list<std::string> phases;
-        phases.push_back("shader " + id);
-        TestWatchdog::setPhase(phases.back().c_str());
+TEST_F(USDRenderMoonRayEveryShader3Test, RendersOnItsTerminalWithoutWarnings)
+{
+    renderEveryShaderOfShard(2);
+}
 
-        std::vector<NodePtr> made;
-        std::string why;
-        std::string result = "clean";
-        if (!wire(pluginIdOf(node), kind, &made, &why)) {
-            problems[id] = "no terminal takes it: " + why + "\n";
-            result = problems[id];
-        } else {
-            MoonRayRender rendered;
-            if (render(&rendered)) {
-                const std::string found = problemsOf(rendered, baseline);
-                if (!found.empty()) {
-                    problems[id] = found;
-                    result = found;
-                }
-            }
-        }
-        std::cout << "[ moonray  ] " << id << " (" << kind << "): " << result << (result == "clean" ? "\n" : "") << std::flush;
-        for (const NodePtr& n : made) {
-            n->destroyNode(true, false);
-        }
-    }
-
-    for (const std::pair<const std::string, std::string>& problem : problems) {
-        EXPECT_TRUE(known.count(problem.first)) << problem.first << " renders with\n"
-                                                << problem.second;
-    }
-    for (const std::pair<const std::string, std::string>& issue : known) {
-        EXPECT_TRUE(ids.count(issue.first)) << kKnownIssues << " lists " << issue.first << ", which is no MoonRay shader node";
-        EXPECT_TRUE(!ids.count(issue.first) || problems.count(issue.first)) << issue.first << " now renders clean: remove it from " << kKnownIssues
-                                                                            << " (\"" << issue.second << "\")";
-    }
+TEST_F(USDRenderMoonRayEveryShader4Test, RendersOnItsTerminalWithoutWarnings)
+{
+    renderEveryShaderOfShard(3);
 }
 
 // A material with a MoonRay surface and a universal one is authored in the moonray render context,

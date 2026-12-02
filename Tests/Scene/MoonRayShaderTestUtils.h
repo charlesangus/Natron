@@ -30,6 +30,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -358,10 +359,12 @@ protected:
         return false;
     }
 
-    // Renders the RGBA of the USDRender node; false after a gtest failure. The render runs off the
-    // main thread, as renders do outside the tests: LiveTextureStore renders no natron:// texture on
-    // the main thread, so a plate would show the missing-texture colour.
-    bool render(MoonRayRender* out)
+    // Renders the RGBA of the USDRender node; false after a gtest failure, or with *failure set
+    // instead when failure is given. The render runs off the main thread, as renders do outside the
+    // tests: LiveTextureStore renders no natron:// texture on the main thread, so a plate would show
+    // the missing-texture colour.
+    bool render(MoonRayRender* out,
+                std::string* failure = nullptr)
     {
         DelegateWarnings warnings;
         std::list<ImageLayerDesc> layers;
@@ -374,9 +377,14 @@ protected:
         });
         worker.join();
         out->delegateWarnings = warnings.messages();
-        EXPECT_TRUE(rendered) << error;
         if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)_size * (std::size_t)_size * 4)) {
-            ADD_FAILURE() << "the render gave no " << _size << " x " << _size << " RGBA plane";
+            std::ostringstream why;
+            why << (rendered ? std::string() : "renderRoI failed: " + error + "; ") << "the render gave no " << _size << " x " << _size << " RGBA plane";
+            if (failure) {
+                *failure = why.str();
+            } else {
+                ADD_FAILURE() << why.str();
+            }
 
             return false;
         }

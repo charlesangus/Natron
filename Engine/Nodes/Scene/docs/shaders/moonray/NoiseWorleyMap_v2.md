@@ -24,8 +24,8 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 | --- | --- | --- | --- | --- | --- |
 | Space | `space` | Int | world | knob only | The space to calculate the noise in Options: render, camera, world, screen, object, reference, texture, input texture coordinates, hair_surface_uv, hair_closest_surface_uv. |
 | Input Texture Coordinates | `input_texture_coordinates` | Vec3f | 0 0 0 | port | User specified UVs |
-| Object Space | `object_space` | SceneObject* |  | port only | Directly connect object to use that object's space. |
-| Camera | `camera` | SceneObject* |  | port only | Camera used to define camera and screen space |
+| Object Space | `object_space` | SceneObject* |  | knob only | Directly connect object to use that object's space. The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's transform gives the space, and a camera prim also gives the projection. |
+| Camera | `camera` | SceneObject* |  | knob only | Camera used to define camera and screen space. The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's transform gives the space, and a camera prim also gives the projection. |
 
 ## Adjustment
 

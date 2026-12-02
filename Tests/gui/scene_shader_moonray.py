@@ -219,6 +219,11 @@ try:
         yield ("sleep", SETTLE_MS)
         save_shots(shot_name)
 
+    def rewire_to_red():
+        # connectInput() refuses an input that is already connected.
+        material.disconnectInput(sg.input_index(material, "albedo"))
+        sg.connect(red, "out", material, "albedo")
+
     def steps():
         require(assign.connectInput(0, read), "connect USDRead1 to the assign's Scene input")
         require(assign.connectInput(1, builder), "connect the builder to the assign's Material input")
@@ -249,8 +254,8 @@ try:
                               "scene_shader_moonray_blue")
         yield from edit_shows("connecting the green checkerboard to the material's Albedo",
                               lambda: sg.connect(green, "out", material, "albedo"), 1, "scene_shader_moonray_green")
-        yield from edit_shows("rewiring the Albedo to the red checkerboard",
-                              lambda: sg.connect(red, "out", material, "albedo"), 0, "scene_shader_moonray_rewired")
+        yield from edit_shows("rewiring the Albedo to the red checkerboard", rewire_to_red, 0,
+                              "scene_shader_moonray_rewired")
         yield from edit_shows("disconnecting the checkerboard",
                               lambda: material.disconnectInput(sg.input_index(material, "albedo")), 2,
                               "scene_shader_moonray_unwired")

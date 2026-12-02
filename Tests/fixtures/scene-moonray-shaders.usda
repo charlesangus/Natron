@@ -1118,7 +1118,9 @@ def Xform "World"
 
     def DistantLight "Sun"
     {
-        float inputs:intensity = 3
+        # Intensity is radiance, and this light fills only a 0.5 degree disc: this is what it takes to shade a grey card near 0.4.
+        float inputs:intensity = 48000
+        float inputs:angle = 0.5
         float3 xformOp:rotateXYZ = (-35, 25, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
     }

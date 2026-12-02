@@ -87,7 +87,7 @@ nothing above is specific to shaders.
 | `default` | The renderer's default. Absent for attributes with no value (`port_only`). Vectors and colours are lists, matrices are lists of rows (MoonRay) or the 12 floats of a 3×4 transform (Cycles). An enum default is the value as it is authored: the enum name for Cycles and Preview, the integer for MoonRay. |
 | `enum` | Optional. The choices, `{name, value}`, sorted by value. |
 | `linkable` | The attribute can be driven by a connection, so it can be shown as a port. |
-| `port_only` | The attribute has no value and is always a port: Cycles closures, MoonRay `SceneObject` bindings. Implies `linkable`. |
+| `port_only` | The attribute has no value and is always a port: Cycles closures, MoonRay `SceneObject` bindings. Implies `linkable`. Natron overrides it for a MoonRay `SceneObject*` whose `interface` is `Node` or `Camera` (a projector or shader space): that is a string knob naming a coordinate system bound to the geometry, never a port. |
 | `array` | The attribute holds a list (ramps, curves, tile lists). |
 | `group` | Optional. MoonRay's group for the attribute. Absent means the node's main page. |
 | `comment` | Optional. MoonRay's description, used as the tooltip. |

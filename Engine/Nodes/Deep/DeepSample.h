@@ -58,7 +58,8 @@ inline constexpr InputSpec kDeepSampleInputs[] = {
  * The node is an identity of its Source and none of its knobs enter its hash, so moving the
  * position or changing what the table shows re-renders nothing. The samples are read on a worker
  * thread, and only while the settings panel is shown; each new read aborts the one it replaces,
- * and the table text is only ever written on the main thread.
+ * hiding the panel aborts the one running, and the table text is only ever written on the main
+ * thread.
  *
  * The Samples knob holds a status line, then, when the pixel has samples, a tab-separated header
  * line and one tab-separated row per sample.
@@ -116,6 +117,12 @@ public:
      **/
     bool isRefreshPending() const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Aborts the read requestRefresh() started, if it is still running, and drops any read
+     * not started yet. The table keeps the text it shows. Main thread only.
+     **/
+    void cancelRefresh();
+
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
 private:
@@ -165,24 +172,23 @@ private:
         double x = 0.;
         double y = 0.;
         bool accumulate = false;
-        std::set<std::string> selected;
     };
 
     struct Sampler;
 
     /**
      * @brief Fills request from the knobs at time and view, or returns false with *status set to
-     * the line the table shows when there is nothing to read.
+     * the line the table shows when no Source is connected. Reads nothing upstream.
      **/
     bool makeRequest(double time, ViewIdx view, SampleRequest* request, std::string* status);
 
     /**
-     * @brief The Samples text for request, read on the calling thread. False when abortInfo was
-     * aborted, in which case there is no text to show.
+     * @brief The Samples text for request: the Source's layers and samples, read on the calling
+     * thread. False when abortInfo was aborted, in which case there is no text to show.
      **/
-    static bool readTable(const SampleRequest& request,
-                          const AbortableRenderInfoPtr& abortInfo,
-                          std::string* text);
+    bool readTable(const SampleRequest& request,
+                   const AbortableRenderInfoPtr& abortInfo,
+                   std::string* text);
 
     void requestRefreshAt(double time);
     void requestSamplingIfShown(double time);

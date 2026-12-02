@@ -37,6 +37,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QClipboard>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QPointer>
@@ -62,15 +63,18 @@ deepSampleOf(const KnobIPtr& knob)
     return knob ? dynamic_cast<DeepSampleNode*>(knob->getHolder()) : 0;
 }
 
-// A knob's _show() only follows the knob's own visibility, not the settings panel's, so opening
-// the panel is caught here: a child's show event also fires when its window is shown.
-class ShowNotifyingWidget
+// A knob's _show() and _hide() only follow the knob's own visibility, not the settings panel's,
+// so opening and closing the panel are caught here: a child's show and hide events also fire when
+// its window is shown or hidden.
+class VisibilityNotifyingWidget
     : public QWidget {
 public:
-    ShowNotifyingWidget(QWidget* parent,
-                        const std::function<void()>& onShow)
+    VisibilityNotifyingWidget(QWidget* parent,
+                              const std::function<void()>& onShow,
+                              const std::function<void()>& onHide)
         : QWidget(parent)
         , _onShow(onShow)
+        , _onHide(onHide)
     {
     }
 
@@ -83,8 +87,17 @@ protected:
         }
     }
 
+    virtual void hideEvent(QHideEvent* e) OVERRIDE
+    {
+        QWidget::hideEvent(e);
+        if (_onHide) {
+            _onHide();
+        }
+    }
+
 private:
     std::function<void()> _onShow;
+    std::function<void()> _onHide;
 };
 } // anon namespace
 
@@ -118,11 +131,17 @@ void
 DeepSampleTable::createWidget(QHBoxLayout* layout)
 {
     QPointer<DeepSampleTable> self(this);
-    _container = new ShowNotifyingWidget(layout->parentWidget(), [self]() {
+    const std::function<void()> onShow = [self]() {
         if (self) {
             self->requestRefresh();
         }
-    });
+    };
+    const std::function<void()> onHide = [self]() {
+        if (self) {
+            self->cancelRefresh();
+        }
+    };
+    _container = new VisibilityNotifyingWidget(layout->parentWidget(), onShow, onHide);
     _container->setObjectName(QString::fromUtf8("DeepSampleTable"));
     _container->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     QVBoxLayout* column = new QVBoxLayout(_container);
@@ -173,6 +192,7 @@ DeepSampleTable::_hide()
     if (_container) {
         _container->hide();
     }
+    cancelRefresh();
 }
 
 void
@@ -197,6 +217,16 @@ DeepSampleTable::requestRefresh()
 
     if (node) {
         node->requestRefresh();
+    }
+}
+
+void
+DeepSampleTable::cancelRefresh()
+{
+    DeepSampleNode* node = deepSampleOf(getKnob());
+
+    if (node) {
+        node->cancelRefresh();
     }
 }
 

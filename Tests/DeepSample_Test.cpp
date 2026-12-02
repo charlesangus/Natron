@@ -25,9 +25,11 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -56,6 +58,7 @@
 #include "Engine/Nodes/Deep/DeepConstant.h"
 #include "Engine/Nodes/Deep/DeepSample.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/TimeLine.h"
@@ -147,6 +150,42 @@ row(float z,
 }
 
 const char* const kHeader = "Z\tZBack\tA\tR\tG\tB\textra.v";
+
+struct HeldRender {
+    std::atomic<bool> entered { false };
+    std::atomic<bool> released { false };
+    std::atomic<bool> left { false };
+};
+
+// A source hook that holds the render it runs in until held->released is set, so that a test can
+// act while a read is known to be in flight. The timeout only keeps a failed test from hanging.
+std::function<void()>
+holdUntilReleased(const std::shared_ptr<HeldRender>& held)
+{
+    return [held]() {
+        held->entered = true;
+        QElapsedTimer timer;
+        timer.start();
+        while (!held->released && (timer.elapsed() < 10000)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        held->left = true;
+    };
+}
+
+// Waits without running the event loop, so nothing queued to the main thread is delivered.
+bool
+waitWithoutEvents(const std::function<bool()>& done)
+{
+    QElapsedTimer timer;
+
+    timer.start();
+    while (!done() && (timer.elapsed() < 10000)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    return done();
+}
 
 std::string
 expectedRawTable()
@@ -529,24 +568,76 @@ TEST_F(DeepSampleTest, RefreshFollowsTheFrame)
 
 TEST_F(DeepSampleTest, OnlyTheLatestRequestFillsTheTable)
 {
-    NodePtr sample = createSampleOf(makeImage());
+    NodePtr source = createTrackedNode(kTestPluginIDDeepRenderSource);
+    ASSERT_TRUE(source != NULL);
+    NodePtr sample = createTrackedNode(PLUGINID_NATRON_DEEPSAMPLE);
     DeepSampleNode* effect = effectOf(sample);
-
     ASSERT_TRUE(effect != NULL);
-    setPosition(sample, 0.5, 0.5);
-    effect->buildTable(kTime, ViewIdx(0));
-    const std::string empty = tableText(sample);
+    connectNodes(source, sample, 0, true);
     setPosition(sample, 1.5, 0.5);
-    effect->buildTable(kTime, ViewIdx(0));
-    const std::string full = tableText(sample);
-    ASSERT_NE(empty, full);
 
+    std::shared_ptr<HeldRender> held = std::make_shared<HeldRender>();
+    deepRenderTestSourceHook() = holdUntilReleased(held);
     effect->requestRefresh();
-    setPosition(sample, 0.5, 0.5);
+    ASSERT_TRUE(waitWithoutEvents([held]() {
+        return held->entered.load();
+    }));
+
+    // With no Source the newer request is answered at once, so the older read, released only
+    // afterwards, is the one that would land last.
+    disconnectNodes(source, sample, true);
     effect->requestRefresh();
-    ASSERT_TRUE(waitForRefresh(effect));
-    pumpEvents(50);
-    EXPECT_EQ(empty, tableText(sample));
+    const std::string noSource("No Source is connected.");
+    EXPECT_EQ(noSource, tableText(sample));
+
+    held->released = true;
+    ASSERT_TRUE(waitWithoutEvents([held]() {
+        return held->left.load();
+    }));
+    pumpEvents(500);
+    EXPECT_EQ(noSource, tableText(sample));
+}
+
+TEST_F(DeepSampleTest, ANodeDroppedDuringAReadIsReleasedOnTheMainThread)
+{
+    NodePtr source = createTrackedNode(kTestPluginIDDeepRenderSource);
+    ASSERT_TRUE(source != NULL);
+    NodePtr sample = createNode(QString::fromUtf8(PLUGINID_NATRON_DEEPSAMPLE));
+    ASSERT_TRUE(sample != NULL);
+    connectNodes(source, sample, 0, true);
+    setPosition(sample, 1.5, 0.5);
+    DeepSampleNode* effect = effectOf(sample);
+    ASSERT_TRUE(effect != NULL);
+
+    std::shared_ptr<HeldRender> held = std::make_shared<HeldRender>();
+    deepRenderTestSourceHook() = holdUntilReleased(held);
+    effect->requestRefresh();
+    ASSERT_TRUE(waitWithoutEvents([held]() {
+        return held->entered.load();
+    }));
+
+    // Taking the node out of the project without destroying it leaves the worker's reference the
+    // only one, and nothing has waited for the read to stop.
+    NodeWPtr weak = sample;
+    getApp()->getProject()->removeNode(sample.get());
+    sample.reset();
+    effect = nullptr;
+
+    held->released = true;
+    ASSERT_TRUE(waitWithoutEvents([held]() {
+        return held->left.load();
+    }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_FALSE(weak.expired()) << "the worker released the node on its own thread";
+
+    QElapsedTimer timer;
+    timer.start();
+    while (!weak.expired() && (timer.elapsed() < 10000)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(weak.expired()) << "the node handed back to the main thread was never released";
+    deepRenderTestSourceHook() = std::function<void()>();
 }
 
 TEST_F(DeepSampleTest, DeletingTheNodeDuringAReadIsSafe)

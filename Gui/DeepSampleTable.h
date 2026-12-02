@@ -115,6 +115,7 @@ private:
 
     void rebuild();
     void requestRefresh();
+    void cancelRefresh();
 
     KnobIWPtr _knob;
     QWidget* _container;

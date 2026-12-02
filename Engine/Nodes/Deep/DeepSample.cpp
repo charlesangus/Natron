@@ -77,7 +77,6 @@ indexOf(const std::vector<std::string>& names,
 } // namespace
 
 struct DeepSampleNode::Sampler {
-    DeepSampleNode* owner = nullptr;
     std::mutex mutex;
     std::condition_variable wake;
     std::condition_variable idle;
@@ -86,8 +85,7 @@ struct DeepSampleNode::Sampler {
     bool quit = false;
     std::thread worker;
 
-    void request(const SampleRequest& r,
-                 const std::weak_ptr<Sampler>& token)
+    void request(const SampleRequest& r)
     {
         std::lock_guard<std::mutex> locker(mutex);
         if (quit) {
@@ -98,8 +96,8 @@ struct DeepSampleNode::Sampler {
             running->setAborted();
         }
         if (!worker.joinable()) {
-            worker = std::thread([this, token]() {
-                run(token);
+            worker = std::thread([this]() {
+                run();
             });
         }
         wake.notify_one();
@@ -119,7 +117,7 @@ struct DeepSampleNode::Sampler {
         }
     }
 
-    void run(const std::weak_ptr<Sampler>& token)
+    void run()
     {
         std::unique_lock<std::mutex> locker(mutex);
         for (;;) {
@@ -134,21 +132,32 @@ struct DeepSampleNode::Sampler {
             running = AbortableRenderInfo::create(true, 0);
             const AbortableRenderInfoPtr abortInfo = running;
             locker.unlock();
+
+            // The references taken here may become the last ones while the read runs. They are
+            // handed back to the main thread rather than dropped here, so that the node, and with
+            // it this sampler, is never destroyed on this thread; that is what lets shutdown()
+            // always join. Without an application there is no main thread to hand them to.
+            QCoreApplication* app = QCoreApplication::instance();
+            NodePtr node = app ? r.node.lock() : NodePtr();
+            EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+            DeepSampleNode* reader = dynamic_cast<DeepSampleNode*>(effect.get());
             std::string text;
-            const bool read = DeepSampleNode::readTable(r, abortInfo, &text) && !abortInfo->isAborted();
+            const bool read = reader && reader->readTable(r, abortInfo, &text) && !abortInfo->isAborted();
+
             locker.lock();
             running.reset();
             idle.notify_all();
-            if (quit) {
-                return;
-            }
-            if (read && QCoreApplication::instance()) {
-                DeepSampleNode* self = owner;
+            if (node) {
                 const U64 serial = r.serial;
-                QMetaObject::invokeMethod(QCoreApplication::instance(), [token, self, serial, text]() {
-                    if (token.lock()) {
+                auto deliver = [node = std::move(node), effect = std::move(effect), read, serial, text = std::move(text)]() mutable {
+                    DeepSampleNode* self = dynamic_cast<DeepSampleNode*>(effect.get());
+                    if (read && self && (node->getEffectInstance() == effect)) {
                         self->onSamplesRead(serial, text);
-                    } }, Qt::QueuedConnection);
+                    }
+                    effect.reset();
+                    node.reset();
+                };
+                QMetaObject::invokeMethod(app, std::move(deliver), Qt::QueuedConnection);
             }
         }
     }
@@ -164,12 +173,7 @@ struct DeepSampleNode::Sampler {
             }
             wake.notify_one();
         }
-        if (!worker.joinable()) {
-            return;
-        }
-        if (worker.get_id() == std::this_thread::get_id()) {
-            worker.detach();
-        } else {
+        if (worker.joinable()) {
             worker.join();
         }
     }
@@ -186,7 +190,6 @@ DeepSampleNode::DeepSampleNode(NodePtr node)
     , _shownSerial(0)
     , _hashRefreshPending(false)
 {
-    _sampler->owner = this;
 }
 
 DeepSampleNode::~DeepSampleNode()
@@ -398,17 +401,8 @@ DeepSampleNode::makeRequest(double time,
                             SampleRequest* request,
                             std::string* status)
 {
-    EffectInstancePtr input = getInput(0);
-
-    if (!input) {
+    if (!getInput(0)) {
         *status = tr("No Source is connected.").toStdString();
-
-        return false;
-    }
-    const EffectInstancePtr effect = input->getNearestNonDisabled(time);
-    const NodePtr effectNode = effect ? effect->getNode() : NodePtr();
-    if (!effectNode || (effectNode->getEffectiveOutputDataKind() != eDataKindDeep)) {
-        *status = tr("The Source is not a deep image.").toStdString();
 
         return false;
     }
@@ -421,34 +415,51 @@ DeepSampleNode::makeRequest(double time,
     request->x = position ? position->getValueAtTime(time, 0, view) : 0.;
     request->y = position ? position->getValueAtTime(time, 1, view) : 0.;
     request->accumulate = accumulate ? accumulate->getValueAtTime(time, 0, view) : false;
-    request->selected.clear();
-
-    KnobChannelSetPtr channels = _channels.lock();
-    if (channels) {
-        std::list<ImageLayerDesc> present;
-        getPresentLayers(time, view, 0, &present);
-        const std::vector<ResolvedLayer> resolved = channels->resolve(present);
-        for (std::vector<ResolvedLayer>::const_iterator it = resolved.begin(); it != resolved.end(); ++it) {
-            const bool colour = it->desc.isColorLayer();
-            for (int c = 0; c < it->desc.getNumComponents(); ++c) {
-                const bool chosen = (c >= 4) ? !colour : it->isChannelSelected(c);
-                if (chosen) {
-                    request->selected.insert(DeepLayers::channelName(it->desc, c));
-                }
-            }
-        }
-    }
 
     return true;
-} // DeepSampleNode::makeRequest
+}
 
 bool
 DeepSampleNode::readTable(const SampleRequest& request,
                           const AbortableRenderInfoPtr& abortInfo,
                           std::string* text)
 {
-    const NodePtr node = request.node.lock();
+    const EffectInstancePtr input = getInput(0);
 
+    if (!input) {
+        *text = tr("No Source is connected.").toStdString();
+
+        return true;
+    }
+    const EffectInstancePtr effect = input->getNearestNonDisabled(request.time);
+    const NodePtr effectNode = effect ? effect->getNode() : NodePtr();
+    if (!effectNode || (effectNode->getEffectiveOutputDataKind() != eDataKindDeep)) {
+        *text = tr("The Source is not a deep image.").toStdString();
+
+        return true;
+    }
+
+    std::set<std::string> selected;
+    KnobChannelSetPtr channels = _channels.lock();
+    if (channels) {
+        std::list<ImageLayerDesc> present;
+        getPresentLayers(request.time, request.view, 0, &present);
+        const std::vector<ResolvedLayer> resolved = channels->resolve(present);
+        for (std::vector<ResolvedLayer>::const_iterator it = resolved.begin(); it != resolved.end(); ++it) {
+            const bool colour = it->desc.isColorLayer();
+            for (int c = 0; c < it->desc.getNumComponents(); ++c) {
+                const bool chosen = (c >= 4) ? !colour : it->isChannelSelected(c);
+                if (chosen) {
+                    selected.insert(DeepLayers::channelName(it->desc, c));
+                }
+            }
+        }
+    }
+    if (abortInfo && abortInfo->isAborted()) {
+        return false;
+    }
+
+    const NodePtr node = getNode();
     if (!node) {
         return false;
     }
@@ -463,10 +474,10 @@ DeepSampleNode::readTable(const SampleRequest& request,
 
         return true;
     }
-    *text = formatSamples(channelNames, samples, request.selected, request.accumulate);
+    *text = formatSamples(channelNames, samples, selected, request.accumulate);
 
     return true;
-}
+} // DeepSampleNode::readTable
 
 void
 DeepSampleNode::buildTable(double time,
@@ -512,7 +523,14 @@ DeepSampleNode::requestRefreshAt(double time)
 
         return;
     }
-    _sampler->request(request, _sampler);
+    _sampler->request(request);
+}
+
+void
+DeepSampleNode::cancelRefresh()
+{
+    _sampler->cancel(false);
+    _shownSerial = _requestSerial;
 }
 
 bool

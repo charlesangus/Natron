@@ -35,3 +35,5 @@ Since F4 - Heavy Scene Viewer, a USDRead's file digest is a random per-process v
   - size: M
 
 **Verification gate:** full build and ctest green; the audit report is attached to the PR body, with any remaining unstable cache either fixed here or filed.
+- 2026-12-02 (user) — "Our general principle is that the user has to reload files to see changes except on launch. So long as we're matching that behaviour, we're good."
+- 2026-12-02 (PM) — Cancelled. Main already matches the principle: the pre-walk digest is per-process, so no earlier session's cache entry is used before the file is read again on launch. The stat-based digest (c4c111e4a4, PR #467) would reuse disk-cache entries after launch even when only a sublayer changed, which breaks the principle. PR #467 closed; branch `milestone/m629-stable-usdread-placeholder-digest` kept on the remote for reference. Texture-paint tiles stay fixed by F11's evaluate-the-input-first.

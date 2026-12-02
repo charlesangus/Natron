@@ -48,6 +48,8 @@ struct SceneLayerReads {
     // or project edit after it leaves the layer unmemoized.
     bool valuesRead = false;
     SceneLayerMemo::Key valuesReadUnder;
+    // The node's layers form a lineage (SceneLayerMemo::setLineage()).
+    bool lineage = false;
 };
 
 /**

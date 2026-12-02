@@ -259,7 +259,7 @@ RadialLayout::outputAnchor(const std::string& /*outputName*/,
 ConnectorHit
 RadialLayout::hitTest(const QPointF& scenePos,
                       double grabRadius,
-                      double unconnectedInputGrabRadius) const
+                      double danglingGrabRadius) const
 {
     ConnectorHit hit;
     const std::vector<Edge*>& inputEdges = _node->getInputsArrows();
@@ -267,7 +267,7 @@ RadialLayout::hitTest(const QPointF& scenePos,
     for (std::size_t i = 0; i < inputEdges.size(); ++i) {
         const Edge* edge = inputEdges[i];
         double d2 = 0.;
-        if (!edge || !edge->isVisible() || !hitEdge(edge, scenePos, grabRadius, unconnectedInputGrabRadius, &d2)) {
+        if (!edge || !edge->isVisible() || !hitEdge(edge, scenePos, grabRadius, danglingGrabRadius, &d2)) {
             continue;
         }
         if ((hit.kind == eConnectorKindNone) || (d2 < hit.dist2)) {
@@ -278,7 +278,7 @@ RadialLayout::hitTest(const QPointF& scenePos,
     }
     const Edge* output = _node->getOutputArrow();
     double d2 = 0.;
-    if (output && output->isVisible() && hitEdge(output, scenePos, grabRadius, unconnectedInputGrabRadius, &d2)) {
+    if (output && output->isVisible() && hitEdge(output, scenePos, grabRadius, danglingGrabRadius, &d2)) {
         if ((hit.kind == eConnectorKindNone) || (d2 < hit.dist2)) {
             hit.kind = eConnectorKindOutput;
             hit.inputNb = -1;

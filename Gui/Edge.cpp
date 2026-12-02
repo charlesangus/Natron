@@ -48,6 +48,7 @@
 #include "Engine/ViewerInstance.h"
 #include "Global/Enums.h"
 #include "Gui/ConnectorLayout.h"
+#include "Gui/DotGui.h"
 #include "Gui/EdgeLabelMetrics.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraph.h"
@@ -66,16 +67,61 @@
 #endif
 
 #define EDGE_LENGTH_MIN 0.1
-#define EDGE_PEN_WIDTH 2
 #define ARROW_OFFSET 3 // offset of the arrow tip from the object border
-#define ARROW_SIZE_CONNECTED 14
-#define ARROW_SIZE_DISCONNECTED 10
 #define ARROW_HEAD_ANGLE ( (2 * M_PI) / 15 ) // 24 degrees opening angle is a nice thin arrow
+// Dash lengths are in pen widths; they are scaled to stay the pixel lengths of a pipe this wide.
+#define DASH_PEN_WIDTH 2.
 
-// number of offset pixels from the arrow that determine if a click is contained in the arrow or not
-#define kGraphicalContainerOffset 10
+// Grab radii in viewport pixels. The minimums are the fixed radii used before the radius followed
+// the pipe width, so a thin pipe is never harder to grab than it was.
+#define GRAB_RADIUS_MIN 10.
+#define GRAB_RADIUS_PER_WIDTH 4.
+#define DANGLING_GRAB_RADIUS_MIN 18.
+#define DANGLING_GRAB_RADIUS_PER_WIDTH 8.
+// The nub's radius as a fraction of the Output Stub Length.
+#define OUTPUT_NUB_RADIUS_PER_STUB_LENGTH 0.6
+// Viewport pixels between a Dot's disk and the inner edge of its output ring.
+#define DOT_RING_GAP 6.
 
 NATRON_NAMESPACE_ENTER
+
+static int
+pipeWidthPreference()
+{
+    // Knob::setValue does not enforce the knob minimum, so a Python script can still store 0 or less.
+    return std::max(1, appPTR->getCurrentSettings()->getPipeWidth());
+}
+
+// The Arrowhead Width and Length preferences are multiples of the pipe width. As with the pipe
+// width, a Python script can store values under the knob minimum.
+static double
+arrowheadWidthMultiple()
+{
+    return std::max(1., appPTR->getCurrentSettings()->getArrowheadWidth());
+}
+
+static double
+arrowheadLengthMultiple()
+{
+    return std::max(1., appPTR->getCurrentSettings()->getArrowheadLength());
+}
+
+static void
+layArrowHead(const QPointF& tip,
+             double angle,
+             double pipeWidth,
+             double scale,
+             QPolygonF* head)
+{
+    const double width = arrowheadWidthMultiple() * pipeWidth * scale;
+    const double length = arrowheadLengthMultiple() * pipeWidth * scale;
+    const QPointF along(std::cos(angle), std::sin(angle));
+    const QPointF across(-along.y(), along.x());
+    const QPointF base = tip + along * length;
+
+    head->clear();
+    *head << tip << (base + across * (width / 2.)) << (base - across * (width / 2.));
+}
 
 struct EdgePrivate
 {
@@ -88,11 +134,12 @@ struct EdgePrivate
     NodeGuiWPtr dest;
     NodeGuiWPtr source;
     QColor defaultColor;
-    bool isSpliceHint;
     QColor renderingColor;
     bool useRenderingColor;
     bool useHighlight;
     bool useSelected;
+    bool hoverHighlight;
+    bool hiddenByPreview;
     bool paintWithDash;
     bool optional;
     bool paintBendPoint;
@@ -111,6 +158,16 @@ struct EdgePrivate
     // The two ends' type classes differ, so the pipe fades from one colour to the other.
     bool pipeConverts;
     bool pipeArray;
+    // The full circle of the output nub, drawn as its lower half; null unless this is an output
+    // stub laid out in the Nub style and not being dragged.
+    QRectF nubRect;
+    // A Dot's output in the Nub style is a ring around its disk instead, drawn only while hovered.
+    // ringRect is the circle the ring's stroke is centred on; null when there is no ring. ringHit is
+    // where a press pulls a new pipe, which is also the ring's shape and the gap left out of its
+    // stroke, so the drawing, the hover highlight and the press always agree.
+    QRectF ringRect;
+    DotRingGeometry ringHit;
+    double ringStrokeWidth;
 
     EdgePrivate(Edge* publicInterface,
                 int inputNb)
@@ -122,11 +179,12 @@ struct EdgePrivate
         , dest()
         , source()
         , defaultColor(Qt::black)
-        , isSpliceHint(false)
         , renderingColor(243, 149, 0)
         , useRenderingColor(false)
         , useHighlight(false)
         , useSelected(false)
+        , hoverHighlight(false)
+        , hiddenByPreview(false)
         , paintWithDash(false)
         , optional(false)
         , paintBendPoint(false)
@@ -144,6 +202,10 @@ struct EdgePrivate
         , pipeDestColor()
         , pipeConverts(false)
         , pipeArray(false)
+        , nubRect()
+        , ringRect()
+        , ringHit()
+        , ringStrokeWidth(0.)
     {
     }
 
@@ -158,7 +220,7 @@ Edge::Edge(int inputNb_,
 {
     _imp->dest = dest_;
 
-    setPen(QPen(Qt::black, EDGE_PEN_WIDTH, Qt::SolidLine, Qt::SquareCap, Qt::BevelJoin));
+    setPen(QPen(Qt::black, pipeWidthPreference(), Qt::SolidLine, Qt::SquareCap, Qt::BevelJoin));
     _imp->initLabel();
     setAcceptedMouseButtons(Qt::LeftButton);
     initLine();
@@ -198,11 +260,11 @@ Edge::Edge(const NodeGuiPtr& src,
 {
     _imp->source = src;
     assert(src);
-    setPen(QPen(Qt::black, EDGE_PEN_WIDTH, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    setPen(QPen(Qt::black, pipeWidthPreference(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setAcceptedMouseButtons(Qt::LeftButton);
     initLine();
-    //setFlag(QGraphicsItem::ItemStacksBehindParent);
-    setZValue(15);
+    // Above the pipes, which leave from under a node's nub or through a Dot's ring.
+    setZValue(16);
 }
 
 Edge::~Edge()
@@ -338,16 +400,6 @@ Edge::selectionColorWithAlpha(int alpha)
     return QColor::fromRgbF(r, g, b, alpha / 255.);
 }
 
-void
-Edge::setIsSpliceHint(bool hint)
-{
-    if (hint && _imp->isPipe) {
-        return;
-    }
-    _imp->isSpliceHint = hint;
-    appearanceChanged();
-}
-
 bool
 Edge::isBendPointVisible() const
 {
@@ -481,6 +533,40 @@ Edge::setUseHighlight(bool highlight)
 }
 
 void
+Edge::setHoverHighlight(bool hover)
+{
+    if (_imp->hoverHighlight == hover) {
+        return;
+    }
+    _imp->hoverHighlight = hover;
+    setData(kHoverHighlightDataKey, hover);
+    appearanceChanged();
+}
+
+bool
+Edge::isHoverHighlighted() const
+{
+    return _imp->hoverHighlight;
+}
+
+void
+Edge::setHiddenByPreview(bool hidden)
+{
+    if (_imp->hiddenByPreview == hidden) {
+        return;
+    }
+    _imp->hiddenByPreview = hidden;
+    setData(kHiddenByPreviewDataKey, hidden);
+    appearanceChanged();
+}
+
+bool
+Edge::isHiddenByPreview() const
+{
+    return _imp->hiddenByPreview;
+}
+
+void
 Edge::setUseSelected(bool val)
 {
     if (_imp->useSelected == val) {
@@ -555,7 +641,8 @@ Edge::buildPipe(const NodeGuiPtr& source,
     _imp->arrowHead.clear();
     _imp->paintBendPoint = false;
     _imp->bendPointHiddenAutomatically = false;
-    _imp->isSpliceHint = false;
+    _imp->nubRect = QRectF();
+    _imp->ringRect = QRectF();
     if (_imp->label) {
         _imp->label->hide();
         _imp->enoughSpaceToShowLabel = false;
@@ -646,11 +733,56 @@ Edge::initLineNow()
     }
 
     QPointF dst;
+    QRectF nubRect;
+    QRectF ringRect;
+    DotRingGeometry ringHit;
+    double ringStrokeWidth = 0.;
+
+    const bool nubStyle = appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub;
+    const bool sourceIsDot = dynamic_cast<DotGui*>(source.get()) != 0;
+    const bool dotRing = nubStyle && sourceIsDot;
+    // In the Nub style a node's pipes all leave from the nub's centre, the middle of its bottom
+    // edge. A Dot's pipes leave from its centre in any direction, as in the other styles. A node
+    // whose outputs are ports has no nub: its pipes leave from the port.
+    const bool fromNub = source && nubStyle && !sourceIsDot && source->getConnectorLayout()->hasOutputEdge();
+    const QPointF bottomCentre = QPointF(sourceBBOX.x(), sourceBBOX.y()) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height());
 
     if (dest) {
         dst = destAnchor.point;
     } else if (source && !dest) {
-        dst = QPointF( sourceBBOX.x(), sourceBBOX.y() ) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height() + 10);
+        const double stubLength = TO_DPIY(appPTR->getCurrentSettings()->getOutputStubLength());
+        if (dotRing) {
+            // Zoomed out, the gap and the stroke keep their size at zoom 1 in viewport pixels, and
+            // the reach past the ring is the pipes' grab radius, so the ring stays visible and
+            // grabbable however small the disk gets. The graph re-lays the ring when its zoom
+            // changes (NodeGraph::refreshDotRingZoom()).
+            NodeGraph* graph = source->getDagGui();
+            const double zoom = graph ? std::abs(graph->transform().m11()) : 1.;
+            const double perPixel = (zoom > 0.) ? std::max(1., 1. / zoom) : 1.;
+            const QPointF centre = sourceBBOX.center();
+            ringHit.centre = centre;
+            ringHit.innerRadius = sourceBBOX.width() / 2.;
+            ringStrokeWidth = pen().widthF() * perPixel;
+            const double ringRadius = ringHit.innerRadius + TO_DPIX(DOT_RING_GAP) * sc * perPixel + ringStrokeWidth / 2.;
+            const double grabRadius = std::max(grabRadiusPixels(false) / ((zoom > 0.) ? zoom : 1.), arrowheadWidthPixels() / 2.);
+            ringHit.outerRadius = ringRadius + ringStrokeWidth / 2. + grabRadius;
+            // The gap faces the far end of the Dot's input pipe as drawn: the node it comes from,
+            // or the tip of the arrow dangling from the Dot while it has none. The input pipe
+            // re-lays this ring whenever it is laid out itself (see the end of this function), so
+            // the gap follows the input as it moves.
+            Edge* input = source->getInputArrow(0);
+            if (input && (input != this) && !input->line().isNull()) {
+                ringHit.hasGap = dotRingGapAngle(centre, mapFromItem(input, input->line().p2()), &ringHit.gapAngle);
+            }
+            ringRect = QRectF(centre.x() - ringRadius, centre.y() - ringRadius, 2. * ringRadius, 2. * ringRadius);
+            dst = centre;
+        } else if (nubStyle && !sourceIsDot) {
+            const double radius = stubLength * OUTPUT_NUB_RADIUS_PER_STUB_LENGTH;
+            nubRect = QRectF(bottomCentre.x() - radius, bottomCentre.y() - radius, 2. * radius, 2. * radius);
+            dst = bottomCentre + QPointF(0., radius);
+        } else {
+            dst = bottomCentre + QPointF(0., stubLength);
+        }
     }
 
     std::vector<QLineF> dstEdges;
@@ -667,7 +799,7 @@ Edge::initLineNow()
 
     if (source && dest) {
         /// This is a connected edge, either input or output
-        srcpt = sourceAnchor.point;
+        srcpt = fromNub ? bottomCentre : sourceAnchor.point;
         setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
     } else if (!source && dest) {
         /// The edge is an input edge which is unconnected
@@ -676,7 +808,8 @@ Edge::initLineNow()
         setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
     } else if (source && !dest) {
         /// The edge is an output edge which is unconnected
-        srcpt = QPointF( sourceBBOX.x(), sourceBBOX.y() ) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height() / 2.);
+        // From the nub's centre, so that a pipe dragged out of the nub leaves from there.
+        srcpt = fromNub ? bottomCentre : sourceAnchor.point;
         setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
     }
 
@@ -698,7 +831,12 @@ Edge::initLineNow()
     if (source && dest) {
         QPointF srcInteresect;
         bool foundSrcIntersection = false;
-        if (foundDstIntersection) {
+        if (foundDstIntersection && fromNub) {
+            // The pipe ends on the source's bottom edge, where a bounded intersection with that
+            // edge is down to rounding.
+            srcInteresect = srcpt;
+            foundSrcIntersection = true;
+        } else if (foundDstIntersection) {
             ///Find the intersection with the source bbox
             for (int i = 0; i < 4; ++i) {
                 QLineF::IntersectionType type = srcEdges[i].intersects(line(), &srcInteresect);
@@ -804,24 +942,27 @@ Edge::initLineNow()
         arrowIntersect = dst;
     }
 
-    qreal arrowSize;
-    if (source && dest) {
-        arrowSize = TO_DPIX(ARROW_SIZE_CONNECTED) * sc;
-    } else {
-        arrowSize = TO_DPIX(ARROW_SIZE_DISCONNECTED) * sc;
-    }
-    QPointF arrowP1 = arrowIntersect + QPointF(std::cos(a + ARROW_HEAD_ANGLE / 2) * arrowSize,
-                                               std::sin(a + ARROW_HEAD_ANGLE / 2) * arrowSize);
-    QPointF arrowP2 = arrowIntersect + QPointF(std::cos(a - ARROW_HEAD_ANGLE / 2) * arrowSize,
-                                               std::sin(a - ARROW_HEAD_ANGLE / 2) * arrowSize);
-    //_drawLine = QLineF((arrowP1+arrowP2)/2, line().p2());
-
     // The arrow head is part of boundingRect() and shape(), and setLine() above has already
     // announced the geometry change the line itself makes.
     prepareGeometryChange();
     _imp->arrowHead.clear();
-    _imp->arrowHead << arrowIntersect << arrowP1 << arrowP2;
+    _imp->nubRect = nubRect;
+    _imp->ringRect = ringRect;
+    _imp->ringHit = ringHit;
+    _imp->ringStrokeWidth = ringStrokeWidth;
+    if (nubRect.isNull() && ringRect.isNull()) {
+        layArrowHead(arrowIntersect, a, pen().widthF(), sc, &_imp->arrowHead);
+    }
     reportGeometryToGraph(this);
+
+    if (!_imp->isOutputEdge && (_imp->inputNb == 0) && dynamic_cast<DotGui*>(dest.get())) {
+        // Laid out now rather than through initLine(): a node refresh batch may be flushing this
+        // edge, and the ring's gap must face where this pipe now arrives from.
+        Edge* output = dest->getOutputArrow();
+        if (output && output->isDotRing()) {
+            output->initLineNow();
+        }
+    }
 } // initLine
 
 // The line's rect grown by the pen width, which holds the line stroked with any cap or join. Item
@@ -842,17 +983,137 @@ Edge::boundingRect() const
 
         return _imp->pipe.boundingRect().adjusted(-margin, -margin, margin, margin);
     }
-    // The arrow head is painted, stroked with the same pen, outside the line's own rect, exactly
-    // as shape() below already accounts for.
+    // The arrow head is painted outside the line's own rect, exactly as shape() below already
+    // accounts for.
     QRectF rect = strokedLineBounds(line(), pen().widthF());
     QRectF headRect = _imp->arrowHead.boundingRect();
 
     if (!headRect.isNull()) {
-        const qreal margin = pen().widthF() / 2.;
-        rect = rect.united(headRect.adjusted(-margin, -margin, margin, margin));
+        // Padded a pixel for antialiasing.
+        rect = rect.united(headRect.adjusted(-1., -1., 1., 1.));
+    }
+    if (!_imp->nubRect.isNull()) {
+        // The lower half only, padded a pixel for antialiasing.
+        QRectF lowerHalf = _imp->nubRect;
+        lowerHalf.setTop(_imp->nubRect.center().y());
+        rect = rect.united(lowerHalf.adjusted(-1., -1., 1., 1.));
+    }
+    if (!_imp->ringRect.isNull()) {
+        // The ring's hit area, which holds its stroke, padded a pixel for antialiasing.
+        const QPointF c = _imp->ringHit.centre;
+        const double r = _imp->ringHit.outerRadius + 1.;
+        rect = rect.united(QRectF(c.x() - r, c.y() - r, 2. * r, 2. * r));
     }
 
     return rect;
+}
+
+static QPainterPath
+nubPath(const QRectF& circle)
+{
+    QPainterPath path;
+
+    path.moveTo(circle.center());
+    path.arcTo(circle, 180., 180.);
+    path.closeSubpath();
+
+    return path;
+}
+
+bool
+dotRingGapAngle(const QPointF& centre,
+                const QPointF& inputSource,
+                double* gapAngle)
+{
+    const QPointF d = inputSource - centre;
+    if ((d.x() == 0.) && (d.y() == 0.)) {
+        return false;
+    }
+    *gapAngle = std::atan2(d.y(), d.x());
+
+    return true;
+}
+
+bool
+isPointInDotRingHitArea(const DotRingGeometry& ring,
+                        const QPointF& point)
+{
+    const QPointF d = point - ring.centre;
+    const double r = std::sqrt(d.x() * d.x() + d.y() * d.y());
+    if ((r <= ring.innerRadius) || (r > ring.outerRadius)) {
+        return false;
+    }
+    if (!ring.hasGap) {
+        return true;
+    }
+    const double fromGap = std::remainder(std::atan2(d.y(), d.x()) - ring.gapAngle, 2. * M_PI);
+
+    return std::abs(fromGap) >= M_PI * kDotRingGapFraction;
+}
+
+// QPainterPath measures arcs in degrees counter-clockwise on screen, from +x towards -y.
+static void
+dotRingArcDegrees(const DotRingGeometry& ring,
+                  double* start,
+                  double* span)
+{
+    if (!ring.hasGap) {
+        *start = 0.;
+        *span = 360.;
+
+        return;
+    }
+    const double halfGap = 180. * kDotRingGapFraction;
+    *start = -ring.gapAngle * 180. / M_PI + halfGap;
+    *span = 360. - 2. * halfGap;
+}
+
+static QRectF
+circleRect(const QPointF& centre,
+           double radius)
+{
+    return QRectF(centre.x() - radius, centre.y() - radius, 2. * radius, 2. * radius);
+}
+
+QPainterPath
+dotRingHitPath(const DotRingGeometry& ring)
+{
+    QPainterPath path;
+
+    if (!ring.hasGap) {
+        // The annulus, under the default odd-even fill.
+        path.addEllipse(ring.centre, ring.outerRadius, ring.outerRadius);
+        path.addEllipse(ring.centre, ring.innerRadius, ring.innerRadius);
+
+        return path;
+    }
+    double start, span;
+    dotRingArcDegrees(ring, &start, &span);
+    const QRectF outer = circleRect(ring.centre, ring.outerRadius);
+    path.arcMoveTo(outer, start);
+    path.arcTo(outer, start, span);
+    path.arcTo(circleRect(ring.centre, ring.innerRadius), start + span, -span);
+    path.closeSubpath();
+
+    return path;
+}
+
+QPainterPath
+dotRingArcPath(const DotRingGeometry& ring,
+               double radius)
+{
+    QPainterPath path;
+    double start, span;
+
+    dotRingArcDegrees(ring, &start, &span);
+    const QRectF rect = circleRect(ring.centre, radius);
+    path.arcMoveTo(rect, start);
+    path.arcTo(rect, start, span);
+    if (!ring.hasGap) {
+        path.closeSubpath();
+    }
+
+    return path;
 }
 
 QPainterPath
@@ -860,14 +1121,26 @@ Edge::shape() const
 {
     if (_imp->isPipe) {
         QPainterPathStroker stroker;
-        stroker.setWidth(std::max(getDrawnPen().widthF(), (qreal)kGraphicalContainerOffset));
+        stroker.setWidth(getDrawnPen().widthF());
 
         return stroker.createStroke(_imp->pipe);
     }
     QPainterPath path = QGraphicsLineItem::shape();
 
-    path.addPolygon(_imp->arrowHead);
-
+    if (_imp->arrowHead.size() == 3) {
+        // The head winds against the pipe's stroke, so simply adding it would cancel the winding
+        // where the pipe runs through the head and leave a hole along its axis.
+        QPainterPath head;
+        head.addPolygon(_imp->arrowHead);
+        head.closeSubpath();
+        path = path.united(head);
+    }
+    if (!_imp->nubRect.isNull()) {
+        path.addPath(nubPath(_imp->nubRect));
+    }
+    if (!_imp->ringRect.isNull()) {
+        path.addPath(dotRingHitPath(_imp->ringHit));
+    }
 
     return path;
 }
@@ -911,12 +1184,90 @@ Edge::dist2ToSegment(const QLineF& line,
                               p1.y() + t * ( p2.y() - p1.y() ) ) );
 }
 
-bool
-Edge::contains(const QPointF &point) const
+double
+Edge::arrowheadWidthPixels()
 {
-    double d2 = _imp->isPipe ? dist2ToPath(_imp->pipe, point) : dist2ToSegment(line(), point);
+    return arrowheadWidthMultiple() * pipeWidthPreference();
+}
 
-    return d2 <= kGraphicalContainerOffset * kGraphicalContainerOffset;
+double
+Edge::grabRadiusPixels(bool dangling)
+{
+    const double width = pipeWidthPreference();
+    // A press anywhere on the arrowhead is within reach of the line through its axis.
+    const double headReach = arrowheadWidthPixels() / 2.;
+
+    if (dangling) {
+        return std::max(TO_DPIX(std::max(DANGLING_GRAB_RADIUS_MIN, DANGLING_GRAB_RADIUS_PER_WIDTH * width)), headReach);
+    }
+
+    return std::max(TO_DPIX(std::max(GRAB_RADIUS_MIN, GRAB_RADIUS_PER_WIDTH * width)), headReach);
+}
+
+bool
+Edge::isDangling() const
+{
+    return !_imp->source.lock() || !_imp->dest.lock();
+}
+
+bool
+Edge::isScenePointOnNub(const QPointF& scenePoint) const
+{
+    if (!_imp->ringRect.isNull()) {
+        return isPointInDotRingHitArea(_imp->ringHit, mapFromScene(scenePoint));
+    }
+
+    return !_imp->nubRect.isNull() && nubPath(_imp->nubRect).contains(mapFromScene(scenePoint));
+}
+
+bool
+Edge::isScenePointOnArrowhead(const QPointF& scenePoint) const
+{
+    return (_imp->arrowHead.size() == 3) && _imp->arrowHead.containsPoint(mapFromScene(scenePoint), Qt::OddEvenFill);
+}
+
+bool
+Edge::isDotRing() const
+{
+    return !_imp->ringRect.isNull();
+}
+
+bool
+Edge::getDotRingStroke(QPainterPath* centreLine,
+                       double* strokeWidth) const
+{
+    if (_imp->ringRect.isNull()) {
+        return false;
+    }
+    *centreLine = dotRingArcPath(_imp->ringHit, _imp->ringRect.width() / 2.);
+    *strokeWidth = _imp->ringStrokeWidth;
+
+    return true;
+}
+
+void
+Edge::refreshPipeWidth()
+{
+    const int width = pipeWidthPreference();
+
+    if (pen().width() == width) {
+        return;
+    }
+    QPen p = pen();
+    p.setWidth(width);
+    setPen(p);
+}
+
+// Higher wins over lower whatever the distances: a press on a drawn nub, then on a drawn
+// arrowhead, picks that item over pipes that merely pass nearer.
+static int
+pickPriority(const EdgeNearbyCandidate& candidate)
+{
+    if (candidate.onNub) {
+        return 2;
+    }
+
+    return candidate.onArrowhead ? 1 : 0;
 }
 
 double
@@ -945,34 +1296,52 @@ bool
 isEdgeCandidateWithinReach(const QPointF& scenePos,
                            const EdgeNearbyCandidate& candidate,
                            double grabRadius,
-                           double unconnectedInputGrabRadius,
+                           double danglingGrabRadius,
                            double* dist2)
 {
-    double radius = candidate.isUnconnectedInput ? unconnectedInputGrabRadius : grabRadius;
+    const double radius = candidate.isDangling ? danglingGrabRadius : grabRadius;
 
-    *dist2 = Edge::dist2ToSegment(candidate.line, scenePos);
+    *dist2 = (candidate.drawnDist2 >= 0.) ? candidate.drawnDist2 : Edge::dist2ToSegment(candidate.line, scenePos);
 
-    return !(*dist2 > radius * radius);
+    return candidate.onArrowhead || !(*dist2 > radius * radius);
 }
 
 int
 pickNearestEdgeCandidate(const QPointF& scenePos,
                          const std::vector<EdgeNearbyCandidate>& candidates,
                          double grabRadius,
-                         double unconnectedInputGrabRadius)
+                         double danglingGrabRadius)
 {
     int nearestIndex = -1;
+    int nearestPriority = 0;
     double nearestDist2 = 0.;
+    int ringIndex = -1;
 
     for (std::size_t i = 0; i < candidates.size(); ++i) {
-        double d2 = 0.;
-        if (!isEdgeCandidateWithinReach(scenePos, candidates[i], grabRadius, unconnectedInputGrabRadius, &d2)) {
+        if (candidates[i].isDotRing) {
+            // A Dot's ring has no line to grab along, only its own hit area.
+            if (candidates[i].onNub && (ringIndex == -1)) {
+                ringIndex = (int)i;
+            }
             continue;
         }
-        if ((nearestIndex == -1) || (d2 < nearestDist2)) {
+        double d2 = 0.;
+        if (!isEdgeCandidateWithinReach(scenePos, candidates[i], grabRadius, danglingGrabRadius, &d2)) {
+            continue;
+        }
+        const int priority = pickPriority(candidates[i]);
+        if ((nearestIndex == -1) || (priority > nearestPriority) || ((priority == nearestPriority) && (d2 < nearestDist2))) {
             nearestIndex = (int)i;
+            nearestPriority = priority;
             nearestDist2 = d2;
         }
+    }
+
+    // The pipes a Dot feeds all leave from its centre, through its ring, so a ring that gave way
+    // to the pipes within reach could never be grabbed once the graph is zoomed out and the grab
+    // radius covers the whole ring. Only a nub or an arrowhead under the press beats it.
+    if ((ringIndex != -1) && (nearestPriority == 0)) {
+        return ringIndex;
     }
 
     return nearestIndex;
@@ -989,15 +1358,10 @@ Edge::dragSource(const QPointF & src)
         a = 2 * M_PI - a;
     }
 
-    double arrowSize = TO_DPIX(ARROW_SIZE_DISCONNECTED);
-    QPointF arrowP1 = line().p1() + QPointF(std::cos(a + ARROW_HEAD_ANGLE / 2) * arrowSize,
-                                            std::sin(a + ARROW_HEAD_ANGLE / 2) * arrowSize);
-    QPointF arrowP2 = line().p1() + QPointF(std::cos(a - ARROW_HEAD_ANGLE / 2) * arrowSize,
-                                            std::sin(a - ARROW_HEAD_ANGLE / 2) * arrowSize);
     prepareGeometryChange();
-    _imp->arrowHead.clear();
-    _imp->arrowHead << line().p1() << arrowP1 << arrowP2;
-
+    _imp->nubRect = QRectF();
+    _imp->ringRect = QRectF();
+    layArrowHead(line().p1(), a, pen().widthF(), 1., &_imp->arrowHead);
 
     if (_imp->label) {
         QPointF pos( ( ( line().p1().x() + src.x() ) / 2. ) - 5, ( ( line().p1().y() + src.y() ) / 2. ) - 5 );
@@ -1018,14 +1382,10 @@ Edge::dragDest(const QPointF & dst)
         a = 2 * M_PI - a;
     }
 
-    double arrowSize = TO_DPIX(ARROW_SIZE_DISCONNECTED);
-    QPointF arrowP1 = line().p1() + QPointF(std::cos(a + ARROW_HEAD_ANGLE / 2) * arrowSize,
-                                            std::sin(a + ARROW_HEAD_ANGLE / 2) * arrowSize);
-    QPointF arrowP2 = line().p1() + QPointF(std::cos(a - ARROW_HEAD_ANGLE / 2) * arrowSize,
-                                            std::sin(a - ARROW_HEAD_ANGLE / 2) * arrowSize);
     prepareGeometryChange();
-    _imp->arrowHead.clear();
-    _imp->arrowHead << line().p1() << arrowP1 << arrowP2;
+    _imp->nubRect = QRectF();
+    _imp->ringRect = QRectF();
+    layArrowHead(line().p1(), a, pen().widthF(), 1., &_imp->arrowHead);
 
     if (_imp->label) {
         QPointF pos(((dst.x() + line().p2().x()) / 2.) - 5, ((dst.y() + line().p2().y()) / 2.) - 5);
@@ -1127,8 +1487,8 @@ Edge::getDrawnPen() const
     QPen myPen = pen();
     if (_imp->paintWithDash) {
         QVector<qreal> dashStyle;
-        qreal space = 4;
-        dashStyle << 3 << space;
+        const qreal unit = DASH_PEN_WIDTH / std::max(myPen.widthF(), 1.);
+        dashStyle << 3 * unit << 4 * unit;
         myPen.setDashPattern(dashStyle);
     } else {
         myPen.setStyle(Qt::SolidLine);
@@ -1137,9 +1497,7 @@ Edge::getDrawnPen() const
     QColor color;
     // A highlight marks a pipe an edit in progress will change, which matters more than the
     // selection of its node.
-    if (_imp->isSpliceHint) {
-        color = selectionColorWithAlpha(100);
-    } else if (_imp->useHighlight) {
+    if (_imp->useHighlight || _imp->hoverHighlight) {
         color = selectionColorWithAlpha();
     } else if (_imp->useSelected) {
         color = Qt::white;
@@ -1168,7 +1526,7 @@ Edge::paint(QPainter* painter,
 {
     NodeGuiPtr dst = _imp->dest.lock();
     NodeGraph* graph = dst ? dst->getDagGui() : NULL;
-    if (graph && graph->isDoingNavigatorRender()) {
+    if ((graph && graph->isDoingNavigatorRender()) || _imp->hiddenByPreview) {
         return;
     }
     if (!graph) {
@@ -1185,7 +1543,7 @@ Edge::paint(QPainter* painter,
     const QColor color = myPen.color();
 
     if (_imp->isPipe) {
-        const bool overridden = _imp->isSpliceHint || _imp->useHighlight || _imp->useSelected || _imp->useRenderingColor;
+        const bool overridden = _imp->useHighlight || _imp->hoverHighlight || _imp->useSelected || _imp->useRenderingColor;
         if (_imp->pipeConverts && !overridden) {
             const QPointF start = _imp->pipe.pointAtPercent(0.);
             const QPointF end = _imp->pipe.pointAtPercent(1.);
@@ -1201,24 +1559,41 @@ Edge::paint(QPainter* painter,
         return;
     }
 
-    painter->setPen(myPen);
+    if (!_imp->nubRect.isNull()) {
+        painter->fillPath(nubPath(_imp->nubRect), color);
 
+        return;
+    }
+    if (!_imp->ringRect.isNull()) {
+        // Shown only while a press would pull a pipe from the Dot, so always in the hover colour.
+        if (_imp->hoverHighlight) {
+            // Flat caps end the stroke where the gap's hit test does.
+            painter->setPen(QPen(color, _imp->ringStrokeWidth, Qt::SolidLine, Qt::FlatCap));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(dotRingArcPath(_imp->ringHit, _imp->ringRect.width() / 2.));
+        }
 
-    painter->drawLine( line() );
-
-    if (graph && graph->isLowDetail()) {
         return;
     }
 
-    myPen.setStyle(Qt::SolidLine);
     painter->setPen(myPen);
+
+    const bool drawHead = (_imp->arrowHead.size() == 3) && !(graph && graph->isLowDetail());
+    QLineF drawnLine = line();
+    if (drawHead) {
+        // The pipe stops at the head's base: past it, its width and cap would blunt the head's tip.
+        drawnLine.setP1((_imp->arrowHead[1] + _imp->arrowHead[2]) / 2.);
+    }
+    painter->drawLine(drawnLine);
+
+    if (!drawHead) {
+        return;
+    }
 
     QPainterPath headPath;
     headPath.addPolygon(_imp->arrowHead);
     headPath.closeSubpath();
-    myPen.setJoinStyle(Qt::MiterJoin);
     painter->fillPath(headPath, color);
-    painter->strokePath(headPath, myPen); // also draw the outline, or arrows are too small
 
     if (_imp->paintBendPoint) {
         QRectF arcRect(_imp->middlePoint.x() - 5, _imp->middlePoint.y() - 5, 10, 10);

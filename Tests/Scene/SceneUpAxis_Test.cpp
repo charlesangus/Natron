@@ -483,13 +483,17 @@ TEST_F(SceneUpAxisTest, ChangingTheMaterialsScopeReauthorsASceneLayer)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(camera, &after, &error)) << error;
     const PXR_NS::SdfLayerRefPtr afterLayer = getTopLayer(after);
     ASSERT_TRUE(bool(afterLayer));
-    EXPECT_NE(beforeLayer, afterLayer);
+    // The scope keys the layer, so it is authored again, but a camera authors nothing under it:
+    // the same content keeps the layer object stages already compose.
+    EXPECT_NE(before.getStackHash(), after.getStackHash());
+    EXPECT_EQ(beforeLayer, afterLayer);
 
     // An invalid scope turns the feature off, which keys differently again.
     setProjectMaterialsScope("/a/b");
     ScenePayload off;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(camera, &off, &error)) << error;
-    EXPECT_NE(afterLayer, getTopLayer(off));
+    EXPECT_NE(after.getStackHash(), off.getStackHash());
+    EXPECT_EQ(afterLayer, getTopLayer(off));
 }
 
 TEST_F(SceneUpAxisTest, MatchTogglesConvertAZUpCentimetreFileToTheProject)

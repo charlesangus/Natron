@@ -2419,7 +2419,9 @@ EffectInstance::getExtraContextReads() const
 RenderContextReadSet
 Node::getExtraContextReads() const
 {
-    return _imp->effect ? _imp->effect->getExtraContextReads() : RenderContextReadSet();
+    const EffectInstancePtr effect = _imp->effectForWorker();
+
+    return effect ? effect->getExtraContextReads() : RenderContextReadSet();
 }
 
 RenderContextReadSet
@@ -2432,25 +2434,28 @@ void
 Node::getContextReadSuccessors(std::vector<NodePtr>* successors,
                                std::vector<RenderContextReadSet>* overridden) const
 {
-    if (!_imp->effect) {
+    // Settings workers walk a graph that a project reset may be tearing down, which takes the
+    // effect away mid-walk.
+    const EffectInstancePtr effect = _imp->effectForWorker();
+    if (!effect) {
         return;
     }
     for (U32 i = 0, n = getInputSlotCount(); i < n; ++i) {
         NodePtr input = getInput(i);
         if (input && (input.get() != this)) {
             successors->push_back(std::move(input));
-            overridden->push_back(_imp->effect->getOverriddenContextVariables((int)i));
+            overridden->push_back(effect->getOverriddenContextVariables((int)i));
         }
     }
     std::set<NodePtr> dependencies;
-    _imp->effect->getAllExpressionDependenciesRecursive(dependencies);
+    effect->getAllExpressionDependenciesRecursive(dependencies);
     for (const NodePtr& dependency : dependencies) {
         if (dependency && (dependency.get() != this)) {
             successors->push_back(dependency);
             overridden->push_back(RenderContextReadSet());
         }
     }
-    _imp->effect->appendExtraContextReadSuccessors(successors, overridden);
+    effect->appendExtraContextReadSuccessors(successors, overridden);
 }
 
 namespace {
@@ -2479,10 +2484,11 @@ mergeSuccessorReads(RenderContextReadSet* reads,
 void
 Node::appendOwnContextReads(RenderContextReadSet* reads) const
 {
-    if (!_imp->effect) {
+    const EffectInstancePtr effect = _imp->effectForWorker();
+    if (!effect) {
         return;
     }
-    const KnobsVec knobs = _imp->effect->getKnobs_mt_safe();
+    const KnobsVec knobs = effect->getKnobs_mt_safe();
     for (const KnobIPtr& knob : knobs) {
         if (knob && knob->hasContextReadSources()) {
             reads->merge(knob->getContextReadSet());

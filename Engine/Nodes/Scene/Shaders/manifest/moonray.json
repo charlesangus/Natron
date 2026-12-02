@@ -4,11 +4,11 @@
   "source": {
     "description": "rdl2 class JSON exported from each rdl2 DSO by rdl2_json_exporter",
     "repository": "https://github.com/charlesangus/openmoonray.git",
-    "commit": "d169038bc95a8908abb64025a306413213dca36e",
+    "commit": "8aee2ff740218536e24ff46bb851c2036ba35637",
     "submodules": {
       "moonray/moonray": {
         "repository": "https://github.com/charlesangus/moonray",
-        "commit": "ffb02edaa5e9aa3324c61637b6d0ae7368e365f7"
+        "commit": "f73f7b62165eb3265b3ce7d662f309a0f3b59655"
       },
       "moonray/moonshine": {
         "repository": "https://github.com/dreamworksanimation/moonshine.git",
@@ -33786,6 +33786,25 @@
           "port_only": false,
           "array": false,
           "comment": "When opacity is 1.0 then the geometry is fully opaque, if it is smaller than 1.0 then the geometry is translucent, when it is 0 the geometry is transparent. Note that even a fully transparent object still receives lighting as, for example, perfectly clear glass still has a specular response."
+        },
+        {
+          "name": "opacityMode",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "transparent",
+              "value": 0
+            },
+            {
+              "name": "presence",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "How opacity below 1 is interpreted. With transparent, opacity reduces the diffuse response in favor of transmission through a dielectric of the given ior, while the specular response and emission keep their full weight, as glass does. With presence, opacity scales the whole response, specular and emission included, as if the geometry were partly absent. Ignored when opacityThreshold is above 0."
         },
         {
           "name": "opacityThreshold",

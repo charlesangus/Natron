@@ -115,12 +115,12 @@ public:
 
     /**
      * @brief The node's connector nearest scenePos among those within reach of it, or a hit of
-     * kind eConnectorKindNone. An unconnected input is reached from unconnectedInputGrabRadius,
-     * anything else from grabRadius.
+     * kind eConnectorKindNone. An unconnected input is reached from danglingGrabRadius, anything
+     * else from grabRadius.
      **/
     virtual ConnectorHit hitTest(const QPointF& scenePos,
                                  double grabRadius,
-                                 double unconnectedInputGrabRadius) const
+                                 double danglingGrabRadius) const
         = 0;
 
     /**
@@ -130,7 +130,7 @@ public:
     virtual bool hitEdge(const Edge* edge,
                          const QPointF& scenePos,
                          double grabRadius,
-                         double unconnectedInputGrabRadius,
+                         double danglingGrabRadius,
                          double* dist2) const;
 
     /**
@@ -140,7 +140,7 @@ public:
     static bool hitEdgeLine(const Edge* edge,
                             const QPointF& scenePos,
                             double grabRadius,
-                            double unconnectedInputGrabRadius,
+                            double danglingGrabRadius,
                             double* dist2);
 
     /**

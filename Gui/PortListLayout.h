@@ -104,12 +104,12 @@ public:
 
     virtual ConnectorHit hitTest(const QPointF& scenePos,
                                  double grabRadius,
-                                 double unconnectedInputGrabRadius) const OVERRIDE;
+                                 double danglingGrabRadius) const OVERRIDE;
 
     virtual bool hitEdge(const Edge* edge,
                          const QPointF& scenePos,
                          double grabRadius,
-                         double unconnectedInputGrabRadius,
+                         double danglingGrabRadius,
                          double* dist2) const OVERRIDE;
 
     // Gives the connectors a halo and dims the node's other ports.

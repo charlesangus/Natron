@@ -108,6 +108,7 @@ NodeGraphPrivate::NodeGraphPrivate(NodeGraph* p,
     , itemGridStale()
     , antiAliasing(appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled())
     , lowDetail(false)
+    , dotRingZoom(1.)
     , lowDetailFontHeight(QFontMetrics(QApplication::font()).height())
     , stackingBatchDepth(0)
     , loadStackingBatchOpen(false)

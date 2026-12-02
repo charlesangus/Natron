@@ -190,12 +190,14 @@ NodeGraph::NodeGraph(Gui* gui,
 
     QObject::connect(appPTR->getCurrentSettings().get(), SIGNAL(settingsSaved()), this, SLOT(onSettingsSaved()));
 
+    // The splice and kiss previews draw the pipes the drop would leave, in the Selection colour,
+    // in place of the edges those pipes replace.
     _imp->_hintInputEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
-    _imp->_hintInputEdge->setIsSpliceHint(true);
+    _imp->_hintInputEdge->setUseHighlight(true);
     _imp->_hintInputEdge->hide();
 
     _imp->_hintOutputEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
-    _imp->_hintOutputEdge->setIsSpliceHint(true);
+    _imp->_hintOutputEdge->setUseHighlight(true);
     _imp->_hintOutputEdge->hide();
 
     _imp->_kissPreviewEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
@@ -276,12 +278,21 @@ NodeGraph::onSettingsSaved()
     for (NodesGuiList::const_iterator it = _imp->_nodes.begin(); it != _imp->_nodes.end(); ++it) {
         (*it)->refreshCategoryColor();
         (*it)->refreshEdgesDataKindPen(true);
+        (*it)->refreshEdgesPipeStyle();
         (*it)->refreshLinkLinesAppearance();
     }
     for (NodesGuiList::const_iterator it = _imp->_nodesTrash.begin(); it != _imp->_nodesTrash.end(); ++it) {
         (*it)->refreshCategoryColor();
         (*it)->refreshEdgesDataKindPen(true);
+        (*it)->refreshEdgesPipeStyle();
         (*it)->refreshLinkLinesAppearance();
+    }
+    Edge* const graphEdges[] = { _imp->_hintInputEdge, _imp->_hintOutputEdge, _imp->_kissPreviewEdge };
+    for (std::size_t i = 0; i < sizeof(graphEdges) / sizeof(graphEdges[0]); ++i) {
+        if (graphEdges[i]) {
+            graphEdges[i]->refreshPipeWidth();
+            graphEdges[i]->initLine();
+        }
     }
     // scene()->update() below repaints everything.
     _imp->invalidateLowDetailLayers(false);
@@ -509,6 +520,7 @@ NodeGraph::paintEvent(QPaintEvent* e)
 
     // The zooms refresh it as they happen; this catches any other change to the transform.
     refreshDetailLevel();
+    refreshDotRingZoom();
     _imp->flushLowDetailUpdates(&e->region());
 
     QGraphicsView::paintEvent(e);

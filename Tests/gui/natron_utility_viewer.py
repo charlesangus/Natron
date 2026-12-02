@@ -205,6 +205,10 @@ try:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     viewer.setPosition(0, 150)
+    # The polygon budget binds to Storm only, and its HUD line under Storm would land in the
+    # silhouette compared against Natron Utility's frame.
+    require(viewer.getParam("polygonBudget") is not None, "the Viewer has a polygonBudget knob")
+    viewer.getParam("polygonBudget").setValue(False)
 
     def view():
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]

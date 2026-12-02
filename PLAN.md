@@ -282,7 +282,7 @@ future core work has solid ground to build on.
 | M694 | Deep World And Sample Tools | done | - | natron-executor-4 | E8 | F23 | | [M694-deep-world-and-sample-tools.md](PLAN/MILESTONES/M694-deep-world-and-sample-tools.md) |
 | M695 | Deep Slice And Merge Holdout | done | M21 | natron-executor-4 | E8 | F23 | | [M695-deep-slice-and-merge-holdout.md](PLAN/MILESTONES/M695-deep-slice-and-merge-holdout.md) |
 | M51 | Native Deep Filtering | done | M18, M60 | natron-executor-4 | E8 | F23 | | [M51-deep-filtering-opendcx.md](PLAN/MILESTONES/M51-deep-filtering-opendcx.md) |
-| M32 | Deep Sample Node | doing | M18, M60 | natron-executor-4 | E8 | F23 | | [M32-deep-sample-node.md](PLAN/MILESTONES/M32-deep-sample-node.md) |
+| M32 | Deep Sample Node | doing | M18, M60, M692 | natron-executor-4 | E8 | F23 | | [M32-deep-sample-node.md](PLAN/MILESTONES/M32-deep-sample-node.md) |
 | M93 | Serialization Boundary | done | - | slate-ferret | E7 | | | [M93-serialization-boundary.md](PLAN/MILESTONES/M93-serialization-boundary.md) |
 | M100 | Content Node Hashing | done | M93 | bosley-native-nodes | E7 | | | [M100-content-node-hashing.md](PLAN/MILESTONES/M100-content-node-hashing.md) |
 | M16 | Project Format Redesign | done | M93 | bosley-native-nodes | E7 | | | [M16-project-file-format-redesign.md](PLAN/MILESTONES/M16-project-file-format-redesign.md) |

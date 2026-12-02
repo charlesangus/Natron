@@ -29,19 +29,19 @@ When a builder's preview terminal is empty, translate one of its native networks
 
 ## Phase 356.1: Translate
 
-- [ ] M356.P1.T1 — Translate a network to preview
+- [x] M356.P1.T1 — Translate a network to preview
   - files: `Engine/Nodes/Scene/Shaders/PreviewTranslation.{h,cpp}`, `Engine/Nodes/Scene/Shaders/manifest/preview_map.json`, `Tests/Scene/ShaderPreviewTranslation_Test.cpp`
   - approach: from a surface terminal, look the shader up in the table, then map each input's value or followed image connection to `UsdPreviewSurface` inputs with any per-input conversion. `check_manifest.py` validates the table's names against the manifests.
   - verify: gtest — Principled BSDF and `DwaBaseMaterial` values map to expected inputs; a connected image becomes a `UsdUVTexture`; an unmapped shader yields a flat colour and a warning naming it; a stale name fails the check.
   - size: L
 
-- [ ] M356.P1.T2 — Author it live from the builder
+- [x] M356.P1.T2 — Author it live from the builder
   - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.cpp`, `Tests/Scene/ShaderPreviewAuthoring_Test.cpp`
   - approach: if the preview terminal is empty and a source exists, author the translation under `<material>/preview` on universal `outputs:surface`. Pick the source as in Scope. It takes part in the builder's hash through its source knobs, and the active renderer where that is the deciding input.
   - verify: gtest — an empty preview terminal authors the translated network; wiring one replaces it; an edit to a mapped source knob changes it; a change to an unmapped knob leaves the output identical.
   - size: M
 
-- [ ] M356.P1.T3 — Check Storm shows it
+- [x] M356.P1.T3 — Check Storm shows it
   - files: `Tests/gui/material_builder_auto_preview.py`, `Engine/Nodes/Scene/docs/USDMaterialBuilder.md`
   - approach: build a Cycles look and a MoonRay look with a plate, without a preview, and view both in Storm. Document how the source is picked and what is approximated.
   - verify: an Xvfb script at 1920x1080 shows each look's colour and plate in Storm and updates on a knob edit; screenshots go to the user.

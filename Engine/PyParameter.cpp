@@ -1021,7 +1021,7 @@ Param::_addAsDependencyOf(int fromExprDimension,
     if ( (thisDimension != -1) && (thisDimension != 0) && ( thisDimension >= getValueCallerKnob->getDimension() ) ) {
         return;
     }
-    if (getValueCallerKnob == expressionKnob) {
+    if ((getValueCallerKnob == expressionKnob) && ((thisDimension < 0) || (thisDimension == fromExprDimension))) {
         return;
     }
 

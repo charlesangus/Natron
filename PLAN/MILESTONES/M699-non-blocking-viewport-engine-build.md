@@ -34,3 +34,5 @@ M696 - Cycles Engine Construction Race serialises every `UsdImagingGLEngine` con
 ## Decisions
 
 - 2026-12-01 — Filed from M696 review round 1 (user): ship M696 with the teardown under the lock, and fix the viewer stall here.
+
+- 2026-12-01 (PM) — Departure from T1's approach: engines are not built on a worker, because Storm engines belong to the GL context they are built in. Instead the viewport only try-locks `EngineLifecycle` (`tryRun`, `Section(std::try_to_lock)`). A busy lock defers the build: it keeps the last frame, shows the "Updating scene" cue and retries every 40 ms. An engine it can't delete is parked and deleted later. Picks return no hit while busy. Waits remain only when the GL context itself goes. Remaining indirect waits (StormGLSection, HydraRenderImpl's engineMutex) and the risk of retry starvation are for review. Implemented in 4f939bbc16.

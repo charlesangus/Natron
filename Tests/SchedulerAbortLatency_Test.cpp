@@ -1125,8 +1125,10 @@ namespace {
 
 // Meets a writer's abort with its scheduler thread taking the render: the thread is held before it looks for the task
 // until the abort is about to read whether a task runs, and the abort then waits for the task to be taken before it
-// reads that, while the thread waits for the read before it runs the task. Static, as the hook may still be returning
-// on the scheduler thread when a test ends.
+// reads that, while the thread waits for the read before it runs the task. The abort is then held before it acts on
+// the scheduler until the render queued behind starts a frame, whose render is held until the window is disarmed: the
+// abort's late work meets that render's frame in flight. Static, as the hooks may still be returning on other threads
+// when a test ends.
 class WriterAbortWindow {
 public:
     static WriterAbortWindow& instance()
@@ -1168,7 +1170,20 @@ public:
     {
         std::lock_guard<std::mutex> l(_mutex);
 
-        return _window == eWindowWorkRead;
+        return _window == eWindowNextRenderStarted;
+    }
+
+    // From the render of the slow effect, which only the render queued behind the aborted one reaches in the window.
+    void holdNextRender()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        if (_window == eWindowWorkRead) {
+            _window = eWindowNextRenderStarted;
+            _cond.notify_all();
+        }
+        if (_window == eWindowNextRenderStarted) {
+            _cond.wait(l, [this]() { return _window == eWindowReleased; });
+        }
     }
 
 private:
@@ -1179,6 +1194,7 @@ private:
         eWindowAborting,
         eWindowTaskTaken,
         eWindowWorkRead,
+        eWindowNextRenderStarted,
         eWindowReleased
     };
 
@@ -1224,8 +1240,7 @@ private:
             break;
         case GenericSchedulerThread::eStopWindowWorkRead:
             if ((_window == eWindowTaskTaken) && (thread == _target)) {
-                _window = eWindowWorkRead;
-                _cond.notify_all();
+                moveOn(l, eWindowWorkRead, eWindowNextRenderStarted);
             }
             break;
         case GenericSchedulerThread::eStopWindowBeforeDroppingTasks:
@@ -1256,9 +1271,12 @@ struct FinishedRenders {
 } // namespace
 
 // An abort of a writer as its scheduler thread takes the render aborts that render, and the render queued on the
-// writer behind it still runs in full once it has stopped.
+// writer behind it still runs in full once it has stopped, even with the abort's work on the scheduler still to come
+// while that render has a frame in flight.
 TEST_F(SchedulerAbortLatency, AWriterAbortAsTheThreadTakesTheRenderAbortsItAndKeepsTheNextRender)
 {
+    // The render queued behind must render the slow effect itself, not reuse the first render's image.
+    setSlowKnobs(0);
     NodePtr writer = createNativeWriter();
     ASSERT_TRUE(bool(writer));
     connectNodes(_slow, writer, 0, true);
@@ -1281,6 +1299,7 @@ TEST_F(SchedulerAbortLatency, AWriterAbortAsTheThreadTakesTheRenderAbortsItAndKe
     ASSERT_TRUE(pumpUntil([&]() { return (finished->count() >= 1) && !engine->isDoingSequentialRender(); }, kWatchdogMs));
 
     WriterAbortWindow& window = WriterAbortWindow::instance();
+    CountingTestRegistry::setRenderHook([](const Node* /*node*/) { WriterAbortWindow::instance().holdNextRender(); });
     window.arm();
     writerEffect->renderFullSequence(false, false, NULL, 1, 10, 1);
     writerEffect->renderFullSequence(false, false, NULL, 11, 12, 1);
@@ -1294,7 +1313,7 @@ TEST_F(SchedulerAbortLatency, AWriterAbortAsTheThreadTakesTheRenderAbortsItAndKe
         windowPassed = window.windowPassed();
         window.disarm();
     }
-    EXPECT_TRUE(windowPassed) << "the abort did not read whether the thread works as it took the render";
+    EXPECT_TRUE(windowPassed) << "the abort did not read whether the thread works as it took the render, or the next render started no frame before the abort acted on the scheduler";
     EXPECT_TRUE(abortRequested);
 
     const bool bothEnded = pumpUntil([&]() { return finished->count() >= 3; }, kWatchdogMs);

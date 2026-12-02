@@ -11,8 +11,8 @@ An expression that reads another dimension of its own knob never updates: `size.
 - Cycle handling between different knobs, which already works.
 
 **Edge cases:**
-- **Dimension reads itself (`size.w = size.w + 1`):** still refused as a cycle.
-- **w reads h and h reads w:** refused as a cycle, with the same message as a two-knob cycle.
+- **Dimension reads itself (`size.w = size.w + 1`):** registers no listener and evaluates once, as today.
+- **w reads h and h reads w:** behaves like a two-knob value cycle: it terminates, with no error message.
 - **Multiview:** a read of another view of the same dimension counts as cross-dimension.
 
 ## Phase 638.1: Register self-reads
@@ -24,3 +24,7 @@ An expression that reads another dimension of its own knob never updates: `size.
   - size: M
 
 **Verification gate:** full build and ctest green; GUI bench (knob-expression rule) shows no regression.
+
+## Decisions
+
+- 2026-12-01 (PM): there is no value-cycle refusal in the code. The only cycle message is for metadata reads (`Engine/Knob.cpp` ~4487, ~6506), and two-knob value cycles evaluate silently and terminate (`getValueFromExpression` re-entry guard, `Engine/KnobImpl.h` ~500). Self-reads now match that behaviour, with no new refusal; the edge cases above are updated to say so.

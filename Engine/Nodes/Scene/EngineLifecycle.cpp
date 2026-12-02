@@ -38,6 +38,8 @@
 #include "Engine/Nodes/Scene/StormIdPass.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
+#include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -95,6 +97,8 @@ registerAllSceneIndices()
         MoonRayAovs::registerSceneIndices();
         StormPtexBindingFilter::registerForStorm();
         StormTextureBudget::registerForStorm();
+        StormVolumeMaterialFilter::registerForStorm();
+        StormVolumeDefaultMaterial::registerForStorm();
         LiveTextureSceneIndex::registerSceneIndices();
         StormIdTasks::registerSceneIndex();
         gEngineIndicesRegistered = true;

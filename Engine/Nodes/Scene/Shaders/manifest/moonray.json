@@ -34232,37 +34232,6 @@
           "asset": true
         },
         {
-          "name": "output_mode",
-          "type": "Int",
-          "default": 0,
-          "enum": [
-            {
-              "name": "rgb",
-              "value": 0
-            },
-            {
-              "name": "r",
-              "value": 1
-            },
-            {
-              "name": "g",
-              "value": 2
-            },
-            {
-              "name": "b",
-              "value": 3
-            },
-            {
-              "name": "a",
-              "value": 4
-            }
-          ],
-          "linkable": false,
-          "port_only": false,
-          "array": false,
-          "comment": "Controls which channel(s) to output"
-        },
-        {
           "name": "st",
           "type": "Vec2f",
           "default": [1.0, 1.0],
@@ -34386,7 +34355,31 @@
       ],
       "outputs": [
         {
-          "name": "out",
+          "name": "rgb",
+          "type": "SceneObject*",
+          "interface": "Map",
+          "array": false
+        },
+        {
+          "name": "r",
+          "type": "SceneObject*",
+          "interface": "Map",
+          "array": false
+        },
+        {
+          "name": "g",
+          "type": "SceneObject*",
+          "interface": "Map",
+          "array": false
+        },
+        {
+          "name": "b",
+          "type": "SceneObject*",
+          "interface": "Map",
+          "array": false
+        },
+        {
+          "name": "a",
           "type": "SceneObject*",
           "interface": "Map",
           "array": false

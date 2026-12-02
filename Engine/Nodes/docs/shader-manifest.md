@@ -110,7 +110,7 @@ Optional renderer metadata, kept so later milestones need not regenerate:
 
 | Key | Meaning |
 | --- | --- |
-| `name` | The output's name. Every MoonRay shader has one output, `out`: rdl2 binds whole objects. |
+| `name` | The output's name. A MoonRay shader has one output, `out`, since rdl2 binds whole objects, except `UsdUVTexture`: the render delegate sets its `output_mode` from the name of the connected output, so it has one output per channel (`rgb`, `r`, `g`, `b`, `a`) and no `output_mode` control. |
 | `type` | The renderer's type name, as for attributes. MoonRay outputs are `SceneObject*`. |
 | `interface` | MoonRay only: the rdl2 base type the object binds as (`Map`, `NormalMap`, `Material`, `DwaBaseLayerable`, ...). |
 | `array` | The output is a list. |

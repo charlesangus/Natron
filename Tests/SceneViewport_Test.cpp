@@ -69,6 +69,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -2067,7 +2068,12 @@ TEST_F(SceneViewportStorm, DelegatesOnOneHgiShareAResourceRegistry)
     }
     PXR_NS::UsdImagingGLEngine::Parameters parameters;
     parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
-    std::unique_ptr<PXR_NS::UsdImagingGLEngine> engine(new PXR_NS::UsdImagingGLEngine(parameters));
+    std::unique_ptr<PXR_NS::UsdImagingGLEngine, EngineLifecycle::Deleter<PXR_NS::UsdImagingGLEngine>> engine;
+    {
+        const EngineLifecycle::Section section;
+
+        engine.reset(new PXR_NS::UsdImagingGLEngine(parameters));
+    }
     PXR_NS::Hgi* hgi = engine->GetHgi();
     ASSERT_TRUE(hgi != nullptr);
 
@@ -2567,7 +2573,12 @@ withRenderedEngine(TestWatchdog& watchdog,
 
     PXR_NS::UsdImagingGLEngine::Parameters parameters;
     parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
-    std::unique_ptr<SelectionEngine> engine(new SelectionEngine(parameters));
+    std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>> engine;
+    {
+        const EngineLifecycle::Section section;
+
+        engine.reset(new SelectionEngine(parameters));
+    }
     ASSERT_TRUE(engine->GetHgi() != nullptr);
     ASSERT_TRUE(engine->hasSelectionPass());
     {

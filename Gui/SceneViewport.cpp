@@ -32,6 +32,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -57,6 +58,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFocusEvent>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QKeyEvent>
@@ -93,6 +95,7 @@
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -117,6 +120,7 @@
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/UndoGesture.h"
+#include "Engine/ViewerInstance.h"
 #include "Serialization/NodeSerialization.h"
 
 // See UsdIncludes.h: oneTBB, which these include too, declares members named emit().
@@ -163,6 +167,7 @@
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/xformCache.h>
+#include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_SCENEVIEWPORT_RESTORE_EMIT
@@ -233,6 +238,37 @@ const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a frame waits after the paint that asked for it for the window's composition, which
 // a window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
+
+// The payloads a Load All brings in at a time: each chunk is one lock hold, a chance to draw what
+// came in and a point where the budget or low memory can stop the loading.
+const std::size_t kLoadChunkPayloads = 16;
+
+// Whether so little memory is left that another chunk of payloads could exhaust it: under a
+// sixteenth of the system's, or 1 GiB on a small machine.
+bool
+systemMemoryLow()
+{
+    std::ifstream meminfo("/proc/meminfo");
+    unsigned long long totalKiB = 0;
+    unsigned long long availableKiB = 0;
+    std::string key;
+    unsigned long long value = 0;
+    std::string unit;
+
+    while (meminfo >> key >> value) {
+        std::getline(meminfo, unit);
+        if (key == "MemTotal:") {
+            totalKiB = value;
+        } else if (key == "MemAvailable:") {
+            availableKiB = value;
+        }
+    }
+    if ((totalKiB == 0) || (availableKiB == 0)) {
+        return false;
+    }
+
+    return availableKiB < std::max(1024ull * 1024ull, totalKiB / 16);
+}
 // The longest a finished render holds the paints while the GPU completes it. A paint before then
 // shows the frame before, and its composition takes the vertical blank the new frame needed.
 const std::chrono::milliseconds kPresentHoldLimit(50);
@@ -245,6 +281,8 @@ const double kRevealTargetMs = 33.;
 // A step looking at prims it finds nothing to show in, such as those of a subtree shown already,
 // stops here, so the frame it is part of still keeps to the target.
 const int kRevealStepDeadlineMs = 16;
+// The longest a load chunk waits for the budget to know the chunk before.
+const int kLoadPaceMs = 8000;
 // Long enough to span the gaps between the moves of one drag.
 const int kRevealCameraYieldMs = 250;
 // What a frame of the fill streams in of textures, paced between these by what frames cost.
@@ -720,6 +758,81 @@ const int kBoxFloats = 9;
 const float kMarkerPixels = 6.f;
 // Beyond a marker's arms, so a click need not land on its one-pixel lines.
 const float kMarkerPickSlack = 2.f;
+
+// A budget box is boxMin..boxMax mapped by its instance's rows, row vectors on the left as
+// SceneViewBudget::Instances::instanceTransform() has them; a marker sits at the box's centre.
+const char* const kBudgetBoxVertexShader = "#version 330 core\n"
+                                           "uniform mat4 viewProjection;\n"
+                                           "uniform vec3 boxMin;\n"
+                                           "uniform vec3 boxMax;\n"
+                                           "uniform int markers;\n"
+                                           "uniform int shaded;\n"
+                                           "uniform vec2 markerScale;\n"
+                                           "layout(location = 0) in vec3 corner;\n"
+                                           "layout(location = 1) in vec3 row0;\n"
+                                           "layout(location = 2) in vec3 row1;\n"
+                                           "layout(location = 3) in vec3 row2;\n"
+                                           "layout(location = 4) in vec3 row3;\n"
+                                           "out float shade;\n"
+                                           "const float kFaceShades[6] = float[6](0.55, 0.85, 0.65, 1.0, 0.7, 0.9);\n"
+                                           "void main() {\n"
+                                           "    vec3 local = (markers != 0) ? mix(boxMin, boxMax, vec3(0.5)) : mix(boxMin, boxMax, corner);\n"
+                                           "    vec3 world = local.x * row0 + local.y * row1 + local.z * row2 + row3;\n"
+                                           "    vec4 clip = viewProjection * vec4(world, 1.0);\n"
+                                           "    if (markers != 0) {\n"
+                                           "        clip += vec4(corner.xy * markerScale * clip.w, 0.0, 0.0);\n"
+                                           "    }\n"
+                                           "    shade = (shaded != 0) ? kFaceShades[min(gl_VertexID / 6, 5)] : 1.0;\n"
+                                           "    gl_Position = clip;\n"
+                                           "}\n";
+const char* const kBudgetBoxFragmentShader = "#version 330 core\n"
+                                             "uniform vec3 tint;\n"
+                                             "in float shade;\n"
+                                             "out vec4 colour;\n"
+                                             "void main() { colour = vec4(tint * shade, 1.0); }\n";
+// Two triangles per face, six vertices each, faces in the order of kFaceShades.
+const GLfloat kBoxFaces[] = {
+    0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0,
+    0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 1,
+    0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1,
+    0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1,
+    0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1,
+    1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0
+};
+// Unlike the boxes of boxed rows, the selection and unloaded payloads.
+const GLfloat kBudgetBoxTint[] = { 0.85f, 0.45f, 0.95f };
+const int kBudgetBoxRowFloats = 12;
+// What one frame copies of a budget's boxes, a few milliseconds' worth, so that tens of millions of
+// them take frames rather than stall one.
+const std::size_t kBudgetBoxUploadBytes = std::size_t(8) << 20;
+
+// Whether the rules leave Hydra nothing to draw of path's own: it is boxed or hidden, or a Pass
+// Through row above it shows only itself. The rule nearest path, its own included, decides.
+bool
+rulesTakeAway(const SceneDrawFilter::Rules& rules,
+              const SdfPath& path)
+{
+    if (rules.empty()) {
+        return false;
+    }
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        const SceneDrawFilter::Rules::const_iterator found = rules.find(at);
+        if (found == rules.end()) {
+            continue;
+        }
+        switch (found->second) {
+        case SceneDrawFilter::eRuleShow:
+            return false;
+        case SceneDrawFilter::eRulePassThrough:
+            return at != path;
+        case SceneDrawFilter::eRuleHide:
+        case SceneDrawFilter::eRuleHidden:
+            return true;
+        }
+    }
+
+    return false;
+}
 } // anon namespace
 
 std::atomic<U64> engineConstructionCount(0);
@@ -906,6 +1019,60 @@ struct SceneViewportRenderer::Implementation {
     // orders them against loadStage being set, so that none falls between.
     std::mutex earlyLoadsMutex;
     std::vector<SceneDrawLoadRequest> earlyLoads;
+    // The faces each committed load brought in, by the path it loaded. Load thread.
+    std::map<SdfPath, U64> facesByLoad;
+    // The stage's edit count facesByLoad was last checked against.
+    U64 facesEditCount = 0;
+    std::atomic<U64> loadedFaces { 0 };
+    // 0 for none.
+    std::atomic<U64> loadFaceLimit { 0 };
+    std::atomic<int> loadHold { SceneViewportRenderer::eLoadHoldNone };
+
+    // The load thread. Some chunks wait for the budget to know those before, so that what a long
+    // load holds back shows while it goes on; past kLoadPaceMs a chunk goes on anyway. Waiting at
+    // every chunk recounted the stage and changed what Storm draws once per chunk.
+    void paceToBudget()
+    {
+        const U64 target = stageLoadEditCount;
+        // A service asks once for the overridden follow-ups and once for the others.
+        if (target == pacedLoadEdits) {
+            return;
+        }
+        pacedLoadEdits = target;
+        if (!SceneViewBudget::loadChunkWaits(++pacedChunks)) {
+            return;
+        }
+        const U64 serial = loadPaceSerial;
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kLoadPaceMs);
+        while (budgetHolding && (budgetCoveredLoadEdits < target) && !loadPaceQuit && (loadPaceSerial == serial)
+               && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    // Load thread: the follow-up chunks paced since the loads last ran out, and the load edits
+    // the last of them was paced at.
+    U64 pacedChunks = 0;
+    U64 pacedLoadEdits = 0;
+
+    bool admitChunk(bool overridden)
+    {
+        paceToBudget();
+        const U64 limit = loadFaceLimit;
+        if (!overridden && (limit != 0) && (loadedFaces >= limit)) {
+            loadHold = SceneViewportRenderer::eLoadHoldBudget;
+
+            return false;
+        }
+        if (systemMemoryLow()) {
+            loadHold = SceneViewportRenderer::eLoadHoldMemory;
+
+            return false;
+        }
+        loadHold = SceneViewportRenderer::eLoadHoldNone;
+
+        return true;
+    }
     // The stage's load rules as its last load commit left them, for saving without the stage lock.
     std::mutex loadRulesMutex;
     SceneLoadRules loadRules;
@@ -1067,6 +1234,77 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<bool> fillColoursValid { false };
     std::atomic<int> boxesDrawn { 0 };
     std::atomic<int> markersDrawn { 0 };
+    // The budget Storm's filter applies, whose budget boxes the frames draw.
+    SceneDrawBoxes::BudgetPtr appliedBudget;
+    // What the last frame drew budget boxes of, which is what a click picks from.
+    SceneDrawBoxes::BudgetPtr drawnBudgetBoxes;
+    std::atomic<int> budgetBoxes { SceneViewportRenderer::eBudgetBoxesBoxWire };
+    std::atomic<bool> recordBudget { false };
+    // Whether the last service had Storm's filter to take a budget, so one solved since owes a frame.
+    std::atomic<bool> budgetServiceable { false };
+    // Whether a budget is in place, so loads arriving are held for the next one.
+    std::atomic<bool> budgetHolding { false };
+    // The load edits whose prims no budget hold keeps back any more, which the next chunk waits for.
+    std::atomic<U64> budgetCoveredLoadEdits { 0 };
+    // Bumped to end a chunk's wait for the budget, as when the loads are cancelled.
+    std::atomic<U64> loadPaceSerial { 0 };
+    std::atomic<bool> loadPaceQuit { false };
+    // What the stats last recorded, on the render thread.
+    bool recordedBudget = false;
+    U64 budgetApplies = 0;
+    // Of the budget the render thread last refused, so each is counted once.
+    U64 refusedBudgetSerial = 0;
+    // From the end of the last apply until a frame renders with it, on the render thread.
+    bool budgetFrameOwed = false;
+    std::chrono::steady_clock::time_point budgetAppliedAt;
+    U64 budgetFramesRendered = 0;
+    mutable std::mutex budgetMutex;
+    // Under budgetMutex.
+    SceneViewBudget::Camera frameCamera;
+    // When frameCamera last changed, and how many frames had rendered by then.
+    std::chrono::steady_clock::time_point frameCameraAt;
+    U64 frameCameraFrames = 0;
+    SceneViewportRenderer::BudgetStats budgetStats;
+    std::atomic<unsigned long long> frameCameraSerial { 0 };
+    GLuint budgetBoxProgram = 0;
+    // Edges, faces and marker arms.
+    GLuint budgetBoxVaos[3] = { 0, 0, 0 };
+    GLuint budgetBoxShapes[3] = { 0, 0, 0 };
+    // The rows drawn from, and the one the next budget's go into over the frames it takes.
+    GLuint budgetBoxRows[2] = { 0, 0 };
+    int drawnRows = 0;
+    SceneDrawBoxes::BudgetPtr uploadedBudgetBoxes;
+    SceneDrawBoxes::BudgetPtr uploadingBudgetBoxes;
+    std::size_t uploadingBytes = 0;
+    std::atomic<bool> budgetBoxesUploading { false };
+    // What loads brought in while the budget holds it back, boxed on the load thread by the path
+    // each loaded, an empty list for one unloaded since. Under arrivalsMutex.
+    std::mutex arrivalsMutex;
+    std::vector<std::pair<SdfPath, std::vector<SceneDrawBoxes::Box>>> arrivals;
+    struct HeldArrival {
+        // A boxes request made after the stage it came in with, once stamped.
+        U64 epoch = 0;
+        bool stamped = false;
+        std::vector<SceneDrawBoxes::Box> boxes;
+    };
+    // By the path each loaded. On the thread holding the engine.
+    std::map<SdfPath, HeldArrival> heldArrivals;
+    // The drawRulesVersion and stageEditCount heldArrivals were last checked against, and the
+    // drawRules of that version. Written under rulesMutex, on the thread holding the engine alone.
+    U64 heldRulesVersion = 0;
+    U64 heldStageEditCount = 0;
+    SceneDrawFilter::Rules heldRules;
+    // The held count budgetStats was last given.
+    std::size_t publishedHeld = 0;
+    // Drawn as the budget's boxes are, until a budget solved with them in is applied. Under
+    // budgetMutex.
+    std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> heldBoxSet;
+    // As budgetBoxRows and the rest, for heldBoxSet.
+    GLuint heldBoxRows[2] = { 0, 0 };
+    int drawnHeldRows = 0;
+    std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> uploadedHeldBoxes;
+    std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> uploadingHeldBoxes;
+    std::size_t uploadingHeldBytes = 0;
     // Whether feedBoxes() feeds the stand-in's worker. Main thread.
     bool standInEnabled = false;
     // Which rows the stand-in's worker lists, read there.
@@ -1079,6 +1317,46 @@ struct SceneViewportRenderer::Implementation {
     StageNoticeCounter stageNotices;
     bool stageNoticesRegistered = false;
     const std::unique_ptr<SceneDrawTiming> drawTiming { SceneDrawTiming::enabledByEnvironment() ? new SceneDrawTiming : nullptr };
+
+    // With drawTiming alone: from construction to destruction goes to the named span, in the
+    // budget stats and the open timing record.
+    class Span {
+    public:
+        Span(Implementation* imp,
+             const char* name)
+            : _imp(imp->drawTiming ? imp : nullptr)
+            , _name(name)
+            , _start(_imp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point())
+        {
+        }
+
+        ~Span()
+        {
+            if (_imp) {
+                _imp->noteSpan(_name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - _start).count());
+            }
+        }
+
+        Span(const Span&) = delete;
+        Span& operator=(const Span&) = delete;
+
+    private:
+        Implementation* _imp;
+        const char* _name;
+        std::chrono::steady_clock::time_point _start;
+    };
+
+    void noteSpan(const char* name,
+                  double ms)
+    {
+        drawTiming->addSpan(name, ms);
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        SceneViewportRenderer::BudgetStats::Span& span = budgetStats.spans[name];
+        span.lastMs = ms;
+        span.maxMs = (std::max)(span.maxMs, ms);
+        span.totalMs += ms;
+        ++span.count;
+    }
 
     std::atomic<bool> zUp;
     std::atomic<double> metersPerUnit;
@@ -1111,6 +1389,9 @@ struct SceneViewportRenderer::Implementation {
     // to be given them. Touched only by whichever thread holds the engine.
     SdfPathVector selectedPaths;
     bool selectedPathsChanged = true;
+    // Whether the engine renders through a scene camera rather than a free one. Touched only by
+    // whichever thread holds the engine.
+    bool engineThroughCamera = false;
     // The componentHighlight applySelection() last gave the engine. Touched only by whichever
     // thread holds the engine.
     bool componentHighlightApplied = false;
@@ -1118,8 +1399,7 @@ struct SceneViewportRenderer::Implementation {
     // highlight into its colour AOV, so unlike a prim selection a change of one leaves neither the
     // AOVs to grade again nor a kept image. Touched only by whichever thread holds the engine.
     U64 highlightApplied = 0;
-    // Held by its own type: UsdImagingGLEngine's destructor is not virtual.
-    std::unique_ptr<SelectionEngine> engine;
+    std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>> engine;
     std::atomic<bool> engineHeld { false };
     std::atomic<U64> engineCount { 0 };
     // What the engine has yet to be told is selected: the main thread sets it without waiting for
@@ -1191,6 +1471,9 @@ struct SceneViewportRenderer::Implementation {
     // Why the refinement's delegate is not rendering now, from its status: unlike rendererError it
     // does not stop the refinement, which tries the delegate again at the next edit.
     std::string refineError;
+    // Why the camera looked through is not the one rendered from; written by the render path and
+    // read by paintGL under rendererErrorMutex.
+    mutable std::string cameraWarning;
     // Why the last render threw, until a paint takes it.
     std::string renderError;
     // Whether the last render that kept its renderer found Scene Default naming another.
@@ -1216,7 +1499,7 @@ struct SceneViewportRenderer::Implementation {
     struct BackgroundFrame {
         int width = 0;
         int height = 0;
-        GfFrustum frustum;
+        HydraRender::EngineCamera camera;
         UsdImagingGLRenderParams params;
         LightingModeEnum lightingMode = eLightingModeAuto;
         OCIO_NAMESPACE::ConstProcessorRcPtr displayProcessor;
@@ -1288,13 +1571,20 @@ struct SceneViewportRenderer::Implementation {
     // publish it before anyone is told of the change, and nothing else traverses, so no frame or
     // menu on the main thread walks a large stage.
     struct StageSummary {
+        // The sum of the stage's edit and load edit counts.
         U64 editCount = 0;
-        std::vector<SceneGuides::GuidePrim> guidePrims;
+        U64 stageEditCount = 0;
+        U64 loadSetApplyCount = 0;
+        const UsdStage* stage = nullptr;
+        SceneGuides::GuideScan scan;
         bool hasLights = false;
+        std::vector<SdfPath> cameras;
         std::vector<std::string> cameraPaths;
     };
     mutable std::mutex summaryMutex;
     std::shared_ptr<const StageSummary> stageSummary;
+    // Serializes the threads that refresh the summary: each builds on the one before.
+    std::mutex summaryRefreshMutex;
     // Where a stage camera turns about. Kept from the last time the scene's bounds were worked
     // out: a heuristic, not worth a walk of the stage for each pose a drag asks for.
     GfRange3d pivotBounds;
@@ -1306,6 +1596,7 @@ struct SceneViewportRenderer::Implementation {
     U64 guidesRulesVersion = 0;
     double guidesTimeCode = 0.;
     double guidesLength = 0.;
+    std::uint64_t guidesVolumeGeneration = 0;
     std::atomic<double> guideSize { 1. };
     std::vector<DrawnGuide> drawnGuides;
     bool recordDrawnGuides = false;
@@ -1317,7 +1608,7 @@ struct SceneViewportRenderer::Implementation {
     SceneGizmo::Frame overlayHandleFrame;
     bool overlayHandleSelection = false;
     // Indices into guides, unselected cameras, unselected lights and selected ones, without the
-    // look-through camera's.
+    // look-through camera's or unselected volumes'.
     std::vector<int> guideBatches[3];
     // Cleared by the main thread when the selection changes, whichever thread holds the engine.
     std::atomic<bool> guideBatchesValid { false };
@@ -1604,34 +1895,128 @@ struct SceneViewportRenderer::Implementation {
         return stageSummary;
     }
 
-    // Traverses the stage if it changed since the last summary. Needs stageMutex, shared being
-    // enough: readers carry on meanwhile.
-    void refreshStageSummary()
+    // Traverses the whole stage if it changed since the last summary other than by the loads
+    // serviceLoads() commits, which updateStageSummaryForLoads() takes in instead. Needs stageMutex, shared
+    // being enough: readers carry on meanwhile. True if it walked the stage.
+    bool refreshStageSummary()
     {
+        const std::lock_guard<std::mutex> refreshLock(summaryRefreshMutex);
         const UsdStageRefPtr stage = currentStage();
         std::shared_ptr<StageSummary> summary;
 
         if (stage) {
-            // Loads compose prims too; both counts only grow, so their sum moves with either.
-            const U64 editCount = sceneStage->getEditCount() + sceneStage->getLoadEditCount();
             const std::shared_ptr<const StageSummary> current = getStageSummary();
-            if (current && (current->editCount == editCount)) {
-                return;
+            const U64 stageEditCount = sceneStage->getEditCount();
+            const U64 loadSetApplyCount = sceneStage->getLoadSetApplyCount();
+            // A walk of a large stage for each chunk a load commits would hold up every frame.
+            if (current && (current->stage == get_pointer(stage)) && (current->stageEditCount == stageEditCount) && (current->loadSetApplyCount == loadSetApplyCount)) {
+                return false;
             }
+            const Span span(this, "stageSummary");
             summary = std::make_shared<StageSummary>();
-            summary->editCount = editCount;
-            summary->guidePrims = SceneGuides::findGuidePrims(stage, &summary->hasLights);
-            for (const SceneGuides::GuidePrim& guidePrim : summary->guidePrims) {
-                if (guidePrim.kind == SceneGuides::eGuideKindCamera) {
-                    const UsdPrim prim = stage->GetPrimAtPath(guidePrim.path);
-                    if (prim && !prim.IsInstanceProxy()) {
-                        summary->cameraPaths.push_back(guidePrim.path.GetString());
-                    }
-                }
-            }
+            // Loads compose prims too; both counts only grow, so their sum moves with either.
+            summary->editCount = stageEditCount + sceneStage->getLoadEditCount();
+            summary->stageEditCount = stageEditCount;
+            summary->loadSetApplyCount = loadSetApplyCount;
+            summary->stage = get_pointer(stage);
+            summary->scan = SceneGuides::scanGuidesUnder(stage->GetPseudoRoot());
+            finishStageSummary(stage, nullptr, summary.get());
+        }
+        // A volume's field files may now be other ones, or the same names in a new layer's context.
+        if (volumeFiles) {
+            volumeFiles->invalidate();
         }
         std::lock_guard<std::mutex> lock(summaryMutex);
         stageSummary = summary;
+
+        return true;
+    }
+
+    // Updates the summary at and below the paths a load committed, taking stageMutex shared for
+    // each, so that a frame waits for one path's walk at most.
+    void updateStageSummaryForLoads(const SdfPathVector& changed)
+    {
+        if (changed.empty()) {
+            return;
+        }
+        SdfPathVector paths = changed;
+        std::sort(paths.begin(), paths.end());
+        paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+        const Span span(this, "stageSummaryLoads");
+        // Not under summaryRefreshMutex, which refreshStageSummary() takes with stageMutex held:
+        // a summary published meanwhile is built on again instead.
+        for (;;) {
+            const std::shared_ptr<const StageSummary> current = getStageSummary();
+            if (!current) {
+                return;
+            }
+            const std::shared_ptr<StageSummary> summary = std::make_shared<StageSummary>(*current);
+            const auto stale = [this, &summary](const UsdStageRefPtr& stage) {
+                // Another stage, or an edit a full walk takes in, leaves nothing to update.
+                return !stage || (get_pointer(stage) != summary->stage) || (sceneStage->getEditCount() != summary->stageEditCount) || (sceneStage->getLoadSetApplyCount() != summary->loadSetApplyCount);
+            };
+            SdfPath scanned;
+            for (const SdfPath& path : paths) {
+                if (!scanned.IsEmpty() && path.HasPrefix(scanned)) {
+                    continue;
+                }
+                scanned = path;
+                SceneWriteBarrier::ReadScope read;
+                std::shared_lock<std::shared_mutex> lock = lockShared();
+                const UsdStageRefPtr stage = currentStage();
+                if (stale(stage)) {
+                    return;
+                }
+                SceneGuides::replaceGuidesUnder(path, SceneGuides::scanGuidesUnder(stage->GetPrimAtPath(path)), &summary->scan);
+            }
+            SceneWriteBarrier::ReadScope read;
+            std::shared_lock<std::shared_mutex> lock = lockShared();
+            const UsdStageRefPtr stage = currentStage();
+            if (stale(stage)) {
+                return;
+            }
+            // A load committed since the paths were read counts already, its paths still to
+            // come: at worst a frame is drawn with that chunk's guides missing.
+            summary->editCount = summary->stageEditCount + sceneStage->getLoadEditCount();
+            finishStageSummary(stage, current.get(), summary.get());
+            // A loaded payload can bring in a volume's fields, or name its files in a new layer's context.
+            if (volumeFiles) {
+                volumeFiles->invalidate();
+            }
+            std::lock_guard<std::mutex> summaryLock(summaryMutex);
+            if (stageSummary == current) {
+                stageSummary = summary;
+
+                return;
+            }
+        }
+    }
+
+    // Fills in what summary's scan implies. Orders the cameras by traversal again only when they
+    // differ from those of previous. Needs stageMutex.
+    static void finishStageSummary(const UsdStageRefPtr& stage,
+                                   const StageSummary* previous,
+                                   StageSummary* summary)
+    {
+        summary->hasLights = !summary->scan.lights.empty();
+        summary->cameras.clear();
+        for (const SceneGuides::GuidePrim& guidePrim : summary->scan.guidePrims) {
+            if (guidePrim.kind == SceneGuides::eGuideKindCamera) {
+                const UsdPrim prim = stage->GetPrimAtPath(guidePrim.path);
+                if (prim && !prim.IsInstanceProxy()) {
+                    summary->cameras.push_back(guidePrim.path);
+                }
+            }
+        }
+        if (previous && (previous->cameras == summary->cameras)) {
+            summary->cameraPaths = previous->cameraPaths;
+
+            return;
+        }
+        summary->cameraPaths.clear();
+        for (const SdfPath& path : SceneGuides::sortInTraversalOrder(stage, summary->cameras)) {
+            summary->cameraPaths.push_back(path.GetString());
+        }
     }
 
     double guideLength() const
@@ -1650,22 +2035,25 @@ struct SceneViewportRenderer::Implementation {
         const double length = guideLength();
         std::unique_lock<std::mutex> rulesLock(rulesMutex);
         const U64 rulesVersion = drawRulesVersion;
-        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion)) {
+        // Before the build, so that a box landing during it builds them again.
+        const std::uint64_t volumeGeneration = volumeFiles ? volumeFiles->generation() : 0;
+        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion) || (guidesVolumeGeneration != volumeGeneration)) {
             const UsdStageRefPtr stage = currentStage();
             guides.clear();
             if (stage && summary) {
                 // A Hidden row takes its cameras' and lights' guides with it.
                 std::vector<SceneGuides::GuidePrim> shown;
-                shown.reserve(summary->guidePrims.size());
-                for (const SceneGuides::GuidePrim& prim : summary->guidePrims) {
+                shown.reserve(summary->scan.guidePrims.size());
+                for (const SceneGuides::GuidePrim& prim : summary->scan.guidePrims) {
                     if (!SceneDrawFilter::isUnderHiddenRow(drawRules, prim.path)) {
                         shown.push_back(prim);
                     }
                 }
                 rulesLock.unlock();
-                guides = SceneGuides::buildGuides(stage, shown, UsdTimeCode(time), length);
+                guides = SceneGuides::buildGuides(stage, shown, UsdTimeCode(time), length, volumeFiles.get());
             }
             guidesRulesVersion = rulesVersion;
+            guidesVolumeGeneration = volumeGeneration;
             guidesSummary = summary;
             guidesTimeCode = time;
             guidesLength = length;
@@ -1693,8 +2081,12 @@ struct SceneViewportRenderer::Implementation {
                 if (guide.path == lookThrough) {
                     continue;
                 }
+                const bool selectedGuide = isSelected(guide.path);
+                if ((guide.kind == SceneGuides::eGuideKindVolume) && !selectedGuide) {
+                    continue;
+                }
                 const bool isCamera = (guide.kind == SceneGuides::eGuideKindCamera);
-                guideBatches[isSelected(guide.path) ? 2 : (isCamera ? 0 : 1)].push_back(i);
+                guideBatches[selectedGuide ? 2 : (isCamera ? 0 : 1)].push_back(i);
             }
             guideBatchesValid = true;
         }
@@ -1919,6 +2311,43 @@ struct SceneViewportRenderer::Implementation {
         return !lookThrough.empty() && (lookThroughOverridePath == lookThrough);
     }
 
+    // The camera a delegate renders through: the one looked through, unless it is drawn from an
+    // override, a transform its prim does not have, or renderableCamera() rejects it. Empty for
+    // the free camera, with cameraWarning saying why when the camera was rejected. Needs stageMutex.
+    SdfPath renderCameraPath() const
+    {
+        const UsdGeomCamera camera = lookThroughCamera();
+        if (hasLookThroughOverride() || !camera) {
+            setCameraWarningCopy(std::string());
+
+            return SdfPath();
+        }
+        std::string error;
+        if (!HydraRender::renderableCamera(camera.GetPrim().GetStage(), camera.GetPath(), &error)) {
+            setCameraWarningCopy("Looking through " + camera.GetPath().GetString() + " failed: " + error + " Showing the free camera.");
+
+            return SdfPath();
+        }
+        setCameraWarningCopy(std::string());
+
+        return camera.GetPath();
+    }
+
+    // What a delegate renders through at width x height, as computeFrustum() frames it. Needs
+    // stageMutex.
+    HydraRender::EngineCamera engineCamera(int width,
+                                           int height) const
+    {
+        HydraRender::EngineCamera camera;
+        camera.camera = renderCameraPath();
+        camera.fit = HydraRender::eFitModeVertical;
+        camera.frustum = computeFrustum(width, height);
+        camera.width = width;
+        camera.height = height;
+
+        return camera;
+    }
+
     // The camera looked through at the shown time, drawn from the override when there is one.
     // Needs stageMutex.
     GfCamera lookThroughGfCamera(const UsdGeomCamera& camera) const
@@ -1940,7 +2369,8 @@ struct SceneViewportRenderer::Implementation {
 
         if (UsdGeomCamera camera = lookThroughCamera()) {
             GfCamera gfCamera = lookThroughGfCamera(camera);
-            // Keeps the camera's vertical aperture, as usdview does without a camera mask.
+            // Keeps the camera's vertical aperture, as usdview does without a camera mask; the
+            // fit engineCamera() gives is the same.
             CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
 
             return gfCamera.GetFrustum();
@@ -2157,15 +2587,15 @@ struct SceneViewportRenderer::Implementation {
         parameters.rendererPluginId = TfToken(rendererId);
         std::string filterInstanceId;
         try {
-            SceneDrawFilter::registerForAllRenderers();
-            CyclesAovs::registerSceneIndices();
-            StormPtexBindingFilter::registerForStorm();
-            StormTextureBudget::registerForStorm();
-            LiveTextureSceneIndex::registerSceneIndices();
             {
                 TfErrorMark mark;
                 const SceneDrawFilter::EngineScope scope;
-                engine.reset(new SelectionEngine(parameters));
+                engine.reset(EngineLifecycle::run([&]() {
+                    EngineLifecycle::registerAllSceneIndices();
+
+                    return new SelectionEngine(parameters);
+                }));
+                engineThroughCamera = false;
                 filterInstanceId = scope.getInstanceId();
                 applySelection();
                 ++engineCount;
@@ -2201,6 +2631,7 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         drawFilter = SceneDrawFilter::find(filterInstanceId);
+        engineInstanceId = filterInstanceId;
         if (SceneDrawFilter* filter = get_pointer(drawFilter)) {
             filter->setAdmitting(fillPaced && RenderDelegates::isStorm(rendererId));
             filter->seedRules(drawRules);
@@ -2208,7 +2639,6 @@ struct SceneViewportRenderer::Implementation {
         fillOrder.reset();
         fillOrderRows.reset();
         fillOrderViewSet = false;
-        engineInstanceId = filterInstanceId;
         engineHeld = true;
 
         return true;
@@ -2226,6 +2656,15 @@ struct SceneViewportRenderer::Implementation {
         std::lock_guard<std::mutex> lock(rendererErrorMutex);
 
         rendererError = error;
+    }
+
+    void setCameraWarningCopy(const std::string& warning) const
+    {
+        std::lock_guard<std::mutex> lock(rendererErrorMutex);
+
+        if (cameraWarning != warning) {
+            cameraWarning = warning;
+        }
     }
 
     void setRefineErrorCopy(const std::string& error)
@@ -2416,6 +2855,10 @@ struct SceneViewportRenderer::Implementation {
         // at all if it ends where it started.
         std::vector<const SceneDrawDelta*> deltas;
         deltas.reserve(queued.size());
+        std::optional<Span> rulesSpan;
+        if (!queued.empty()) {
+            rulesSpan.emplace(this, "rules");
+        }
         {
             std::lock_guard<std::mutex> rulesLock(rulesMutex);
             for (const QueuedDrawDelta& entry : queued) {
@@ -2433,6 +2876,7 @@ struct SceneViewportRenderer::Implementation {
             boxes->setRules(boxesBlank ? SceneDrawFilter::Rules() : drawRules);
             boxesBlanked = boxesBlank;
         }
+        rulesSpan.reset();
         if (!queued.empty() && progressive && (rendererId != kRenderDelegateStormId)) {
             std::vector<SceneDrawDelta> forwarded;
             forwarded.reserve(queued.size());
@@ -2443,6 +2887,7 @@ struct SceneViewportRenderer::Implementation {
         }
         if (!queued.empty()) {
             if (filter) {
+                const Span span(this, "filterApply");
                 filter->applyDeltas(deltas, drawRevealBatch);
             }
             drawRevealStepDue = true;
@@ -2496,8 +2941,12 @@ struct SceneViewportRenderer::Implementation {
                             filter ? (filter->getHiddenSentCount() - hiddenBefore) : 0,
                             filter ? (filter->getShownSentCount() - shownBefore) : 0, stepped != 0);
         }
-        refreshLightsHidden();
-        refreshDrawStats();
+        serviceBudget(filter);
+        {
+            const Span span(this, "drawStats");
+            refreshLightsHidden();
+            refreshDrawStats();
+        }
     }
 
     // Needs stageMutex. After the renders of a frame: a load landing in one starts a reveal there.
@@ -2630,8 +3079,8 @@ struct SceneViewportRenderer::Implementation {
         frame.imageKept = false;
 
         return kept && sceneStage && (frame.fbo == fbo) && (frame.width == width) && (frame.height == height)
-            && (frame.frustum.ComputeViewMatrix() == frustum.ComputeViewMatrix())
-            && (frame.frustum.ComputeProjectionMatrix() == frustum.ComputeProjectionMatrix())
+            && (frame.camera.frustum.ComputeViewMatrix() == frustum.ComputeViewMatrix())
+            && (frame.camera.frustum.ComputeProjectionMatrix() == frustum.ComputeProjectionMatrix())
             && (frame.params == params)
             && std::equal(frame.background, frame.background + 3, backgroundShown)
             && (frame.displayProcessor == displayProcessor) && (frame.gain == gradeGain()) && (frame.gamma == displayTransform.gamma)
@@ -3201,18 +3650,14 @@ struct SceneViewportRenderer::Implementation {
         engine->SetLightingState(lit ? GlfSimpleLightVector() : GlfSimpleLightVector(1, light), material, GfVec4f(ambient, ambient, ambient, 1.f));
     }
 
-    void setCamera(const GfFrustum& frustum,
-                   int width,
-                   int height,
+    void setCamera(const HydraRender::EngineCamera& camera,
                    bool lit)
     {
         // Buffers of another size are new ones, whatever a render then draws into them.
-        if ((width != aovFrame.width) || (height != aovFrame.height)) {
+        if ((camera.width != aovFrame.width) || (camera.height != aovFrame.height)) {
             aovFrame.valid = false;
         }
-        engine->SetRenderBufferSize(GfVec2i(width, height));
-        engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), width, height)));
-        engine->SetCameraState(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix());
+        HydraRender::setEngineCamera(engine.get(), camera, &engineThroughCamera);
         setLights(lit);
     }
 
@@ -3585,8 +4030,8 @@ struct SceneViewportRenderer::Implementation {
         }
     }
 
-    // The camera and light guides, but the camera looked through's, as one batch of lines per
-    // colour, depth-tested against Storm's presented depth; selected ones in the selection colour.
+    // The camera and light guides, but the camera looked through's, and the selected volumes' boxes,
+    // as one batch of lines per colour, depth-tested against Storm's presented depth; selected ones in the selection colour.
     // Builds them again for a changed stage only if stageReadable, which needs stageMutex.
     void drawGuides(const GfFrustum& frustum,
                     int width,
@@ -3831,7 +4276,7 @@ struct SceneViewportRenderer::Implementation {
     {
         if (boxes) {
             boxes->setTime(timeCode());
-            boxes->setStageVersion(stageEditCount + stageLoadEditCount);
+            boxes->setStageVersion(stageEditCount, stageLoadEditCount);
         }
     }
 
@@ -3861,7 +4306,461 @@ struct SceneViewportRenderer::Implementation {
     {
         const SceneDrawBoxes::ListPtr list = boxes ? boxes->getList() : SceneDrawBoxes::ListPtr();
 
-        return list && !list->boxes.empty();
+        return (list && !list->boxes.empty()) || hasBudgetBoxes() || hasHeldBoxes();
+    }
+
+    bool hasBudgetBoxes() const
+    {
+        const SceneDrawBoxes::BudgetPtr budget = currentBudget();
+
+        return budget && (budgetBoxes != SceneViewportRenderer::eBudgetBoxesOff)
+            && !budget->budgetBoxSet.empty() && solvedForCurrentUnits(budget);
+    }
+
+    // Needs stageMutex. A frame from another camera holds the budget as it is until the next
+    // request, which the main thread makes once the camera rests.
+    void noteFrameCamera(const GfFrustum& frustum)
+    {
+        SceneViewBudget::Camera camera;
+        camera.eye = frustum.GetPosition();
+        camera.viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
+        camera.valid = true;
+        {
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            if (camera == frameCamera) {
+                return;
+            }
+            frameCamera = camera;
+            frameCameraAt = std::chrono::steady_clock::now();
+            frameCameraFrames = budgetFramesRendered;
+        }
+        ++frameCameraSerial;
+        if (boxes) {
+            boxes->cancelBudget();
+        }
+    }
+
+    // Written on the thread holding the engine, read where the overlays are drawn, which with a
+    // render thread is the main thread.
+    void setAppliedBudget(const SceneDrawBoxes::BudgetPtr& budget)
+    {
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        appliedBudget = budget;
+    }
+
+    // A budget the worker solved, or dropped, after the last frame took one in. Nothing else asks
+    // for that frame once the camera rests.
+    bool budgetOwed() const
+    {
+        if (!budgetServiceable || !boxes) {
+            return false;
+        }
+        const SceneDrawBoxes::BudgetPtr budget = boxes->getBudget();
+
+        return (budget != currentBudget()) && (!budget || solvedForCurrentUnits(budget));
+    }
+
+    // A draw state change, time change or stage edit since the solve makes the budget's units another
+    // scene's: its boxes may stand for what is hidden now, its masks for other instances. Loads do
+    // not: what they bring is held back while a budget is in place, and a budget solved without it
+    // in decides what is drawn of everything else, so waiting for a count that a long load keeps
+    // restarting would leave the scene without one.
+    bool solvedForCurrentUnits(const SceneDrawBoxes::BudgetPtr& budget) const
+    {
+        return budget && budget->units && boxes && (budget->units->drawnGeneration == boxes->getDrawnGeneration());
+    }
+
+    // On the render thread, once budget is applied: where the time from the camera's stop to it went.
+    void noteBudgetApplied(const SceneDrawBoxes::Budget& budget,
+                           std::chrono::steady_clock::time_point applyStart)
+    {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        budgetFrameOwed = true;
+        budgetAppliedAt = now;
+        double stopToSolveMs = 0.;
+        {
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            // A camera that moved after the request makes it another stop's.
+            const bool stopped = (frameCameraAt != std::chrono::steady_clock::time_point()) && (frameCameraAt <= budget.requestedAt);
+            stopToSolveMs = stopped ? msBetween(frameCameraAt, budget.solveStartedAt) : -1.;
+            budgetStats.stopToSolveMs = stopToSolveMs;
+            budgetStats.requestToSolveMs = msBetween(budget.requestedAt, budget.solveStartedAt);
+            budgetStats.applyMs = msBetween(applyStart, now);
+            budgetStats.solveToApplyMs = msBetween(budget.solveStartedAt, now);
+            budgetStats.firstFrameMs = -1.;
+            budgetStats.stopToFrameMs = -1.;
+        }
+        if (drawTiming) {
+            if (stopToSolveMs >= 0.) {
+                noteSpan("budgetStopToSolve", stopToSolveMs);
+            }
+            noteSpan("budgetSolve", budget.solveMs);
+            noteSpan("budgetBoxes", budget.boxesMs);
+        }
+    }
+
+    static double msBetween(std::chrono::steady_clock::time_point from,
+                            std::chrono::steady_clock::time_point to)
+    {
+        return (from == std::chrono::steady_clock::time_point()) ? -1. : std::chrono::duration<double, std::milli>(to - from).count();
+    }
+
+    // On the render thread, after the render calls of a frame.
+    void noteBudgetFrameRendered()
+    {
+        ++budgetFramesRendered;
+        if (!budgetFrameOwed) {
+            return;
+        }
+        budgetFrameOwed = false;
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        double firstFrameMs = 0.;
+        double stopToFrameMs = 0.;
+        {
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            firstFrameMs = msBetween(budgetAppliedAt, now);
+            stopToFrameMs = msBetween(frameCameraAt, now);
+            budgetStats.firstFrameMs = firstFrameMs;
+            budgetStats.stopToFrameMs = stopToFrameMs;
+            budgetStats.stopToFrameFrames = budgetFramesRendered - frameCameraFrames;
+        }
+        if (drawTiming) {
+            noteSpan("budgetFirstFrame", firstFrameMs);
+            if (stopToFrameMs >= 0.) {
+                noteSpan("budgetStopToFrame", stopToFrameMs);
+            }
+        }
+    }
+
+    SceneDrawBoxes::BudgetPtr currentBudget() const
+    {
+        std::lock_guard<std::mutex> lock(budgetMutex);
+
+        return appliedBudget;
+    }
+
+    /**
+     * Needs stageMutex, before the frame's render. The prims a load brings in reach Hydra held while
+     * a budget is in place, and go once a budget solved with them in is: the one in place would
+     * draw them whole until then. The boxes are fed first, so that a hold's epoch is a request made
+     * after the stage it came in with. Returns whether the holds changed.
+     */
+    bool serviceBudgetHolds(SceneDrawFilter* filter)
+    {
+        const std::size_t heldBefore = filter->getBudgetHeldCount();
+        const bool holding = appliedBudget && appliedBudget->units && filter->isBudgetBound();
+        budgetHolding = holding;
+        if (!holding) {
+            filter->setBudgetHolding(false);
+            filter->releaseBudgetHolds((std::numeric_limits<unsigned long long>::max)());
+            budgetCoveredLoadEdits = stageLoadEditCount.load();
+            serviceHeldArrivals(false, 0);
+
+            return filter->getBudgetHeldCount() != heldBefore;
+        }
+        feedBoxes();
+        if (heldBefore != 0) {
+            filter->stampBudgetHolds(boxes->getContentGeneration());
+            filter->releaseBudgetHolds(appliedBudget->units->contentGeneration);
+        }
+        if (filter->getBudgetHeldCount() == 0) {
+            budgetCoveredLoadEdits = absorbedLoadEditCount.load();
+        }
+        // With nothing held and every load in Hydra, what came in is drawn or demoted already.
+        serviceHeldArrivals((filter->getBudgetHeldCount() != 0) || (stageLoadEditCount != absorbedLoadEditCount), appliedBudget->units->contentGeneration);
+        // An edit's prims come at once, as before; a load's alone wait.
+        filter->setBudgetHolding((stageLoadEditCount != absorbedLoadEditCount) && (stageEditCount == absorbedEditCount));
+
+        return filter->getBudgetHeldCount() != heldBefore;
+    }
+
+    /**
+     * After the boxes are fed, on the thread holding the engine. Takes in what the load thread boxed,
+     * and drops what the budget solved against applied's content generation, or a later one, takes
+     * in, as the filter releases its holds; without held, everything. A box also goes once the
+     * rules take its prim away, or the stage no longer has it loaded: no budget need be solved for
+     * that, and none may be while the camera moves.
+     */
+    void serviceHeldArrivals(bool held,
+                             U64 applied)
+    {
+        std::vector<std::pair<SdfPath, std::vector<SceneDrawBoxes::Box>>> taken;
+        {
+            std::lock_guard<std::mutex> lock(arrivalsMutex);
+            taken.swap(arrivals);
+        }
+        bool changed = false;
+        if (!held) {
+            changed = !heldArrivals.empty();
+            heldArrivals.clear();
+        } else {
+            std::vector<SdfPath> arrived;
+            for (std::pair<SdfPath, std::vector<SceneDrawBoxes::Box>>& arrival : taken) {
+                for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.lower_bound(arrival.first); (it != heldArrivals.end()) && it->first.HasPrefix(arrival.first);) {
+                    it = heldArrivals.erase(it);
+                    changed = true;
+                }
+                // An earlier arrival above it boxed what this one brings, as an unloaded payload.
+                for (SdfPath at = arrival.first.GetParentPath(); !at.IsEmpty(); at = at.GetParentPath()) {
+                    const std::map<SdfPath, HeldArrival>::iterator above = heldArrivals.find(at);
+                    if (above != heldArrivals.end()) {
+                        changed = dropHeldBoxes(&above->second.boxes, [&arrival](const SdfPath& path) { return path.HasPrefix(arrival.first); }) || changed;
+                    }
+                }
+                if (!arrival.second.empty()) {
+                    HeldArrival& entry = heldArrivals[arrival.first];
+                    entry.boxes = std::move(arrival.second);
+                    arrived.push_back(arrival.first);
+                    changed = true;
+                }
+            }
+            const U64 epoch = boxes->getContentGeneration();
+            for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.begin(); it != heldArrivals.end();) {
+                if (!it->second.stamped) {
+                    it->second.epoch = epoch;
+                    it->second.stamped = true;
+                }
+                if (it->second.epoch <= applied) {
+                    it = heldArrivals.erase(it);
+                    changed = true;
+                } else {
+                    ++it;
+                }
+            }
+            const Span span(this, "heldCheck");
+            changed = dropGoneHeldBoxes(arrived) || changed;
+        }
+        if (!changed) {
+            return;
+        }
+        const Span span(this, "heldRebuild");
+        std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> set;
+        if (!heldArrivals.empty()) {
+            std::vector<SceneDrawBoxes::Box> all;
+            for (const std::pair<const SdfPath, HeldArrival>& entry : heldArrivals) {
+                all.insert(all.end(), entry.second.boxes.begin(), entry.second.boxes.end());
+            }
+            set = std::make_shared<const SceneDrawBoxes::BudgetBoxSet>(SceneDrawBoxes::gprimBudgetBoxes(std::move(all)));
+        }
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        heldBoxSet = set;
+    }
+
+    // Returns whether any of boxes went.
+    static bool dropHeldBoxes(std::vector<SceneDrawBoxes::Box>* boxes,
+                              const std::function<bool(const SdfPath&)>& gone)
+    {
+        const std::size_t before = boxes->size();
+
+        boxes->erase(std::remove_if(boxes->begin(), boxes->end(), [&gone](const SceneDrawBoxes::Box& box) { return gone(box.path); }), boxes->end());
+
+        return boxes->size() != before;
+    }
+
+    /**
+     * Needs stageMutex. Drops the held boxes of prims the rules take away or the stage no longer
+     * has, and the entries of roots no longer loaded: all of them after an edit of the stage;
+     * after an edit of the rules alone, those the rules that changed reach; and those of arrived,
+     * which the load thread boxed under rules that may not be the current ones. An unload comes
+     * in as an arrival. Returns whether any went.
+     */
+    bool dropGoneHeldBoxes(const std::vector<SdfPath>& arrived)
+    {
+        // Only this thread writes heldRules, so reading it past rulesMutex is safe.
+        const SceneDrawFilter::Rules& rules = heldRules;
+        std::vector<SdfPath> changed;
+        bool all = false;
+        {
+            std::lock_guard<std::mutex> lock(rulesMutex);
+            all = (stageEditCount != heldStageEditCount);
+            heldStageEditCount = stageEditCount;
+            if (drawRulesVersion != heldRulesVersion) {
+                if (!all && !heldArrivals.empty()) {
+                    changed = SceneDrawFilter::changedRules(heldRules, drawRules);
+                }
+                heldRules = drawRules;
+                heldRulesVersion = drawRulesVersion;
+            }
+            if (heldArrivals.empty() || (!all && changed.empty() && arrived.empty())) {
+                return false;
+            }
+        }
+        const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
+        bool changedBoxes = false;
+        const auto check = [&](std::map<SdfPath, HeldArrival>::iterator it) {
+            const UsdPrim root = stage ? stage->GetPrimAtPath(it->first) : UsdPrim();
+            if (root && root.IsLoaded() && !rulesTakeAway(rules, it->first)) {
+                changedBoxes = dropHeldBoxes(&it->second.boxes, [&rules, &stage](const SdfPath& path) { return !stage->GetPrimAtPath(path) || rulesTakeAway(rules, path); }) || changedBoxes;
+                if (!it->second.boxes.empty()) {
+                    return std::next(it);
+                }
+            }
+            changedBoxes = true;
+
+            return heldArrivals.erase(it);
+        };
+        if (all) {
+            for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.begin(); it != heldArrivals.end();) {
+                it = check(it);
+            }
+
+            return changedBoxes;
+        }
+        for (const SdfPath& path : arrived) {
+            const std::map<SdfPath, HeldArrival>::iterator found = heldArrivals.find(path);
+            if (found != heldArrivals.end()) {
+                check(found);
+            }
+        }
+        if (changed.empty()) {
+            return changedBoxes;
+        }
+        // The stage is as it was at the last check, so only what the changed rules reach can go.
+        for (std::map<SdfPath, HeldArrival>::iterator it = heldArrivals.begin(); it != heldArrivals.end();) {
+            const SceneDrawFilter::RuleReachEnum reach = SceneDrawFilter::ruleChangeReach(changed, it->first);
+            if (reach == SceneDrawFilter::eRuleReachNone) {
+                ++it;
+                continue;
+            }
+            if ((reach == SceneDrawFilter::eRuleReachAll) && rulesTakeAway(rules, it->first)) {
+                it = heldArrivals.erase(it);
+                changedBoxes = true;
+                continue;
+            }
+            changedBoxes = dropHeldBoxes(&it->second.boxes, [&rules, &changed](const SdfPath& path) {
+                               return (SceneDrawFilter::ruleChangeReach(changed, path) == SceneDrawFilter::eRuleReachAll) && rulesTakeAway(rules, path);
+                           })
+                || changedBoxes;
+            if (it->second.boxes.empty()) {
+                it = heldArrivals.erase(it);
+                changedBoxes = true;
+            } else {
+                ++it;
+            }
+        }
+
+        return changedBoxes;
+    }
+
+    std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> currentHeldBoxes() const
+    {
+        std::lock_guard<std::mutex> lock(budgetMutex);
+
+        return heldBoxSet;
+    }
+
+    bool hasHeldBoxes() const
+    {
+        if (budgetBoxes == SceneViewportRenderer::eBudgetBoxesOff) {
+            return false;
+        }
+        const std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> set = currentHeldBoxes();
+
+        return set && !set->empty();
+    }
+
+    // Needs stageMutex, on the thread holding the engine. Storm's filter alone takes the budget.
+    void serviceBudget(SceneDrawFilter* filter)
+    {
+        const Span serviceSpan(this, "budgetService");
+        const bool storm = (rendererId == kRenderDelegateStormId);
+        bool changed = false;
+        budgetServiceable = filter && storm;
+        if (!filter) {
+            changed = (appliedBudget != nullptr);
+            setAppliedBudget(SceneDrawBoxes::BudgetPtr());
+        } else {
+            if (filter->isBudgetBound() != storm) {
+                // Binding starts from no budget, and unbinding clears it.
+                filter->setBudgetBound(storm);
+                setAppliedBudget(SceneDrawBoxes::BudgetPtr());
+                changed = true;
+            }
+            SceneDrawBoxes::BudgetPtr budget = (storm && boxes) ? boxes->getBudget() : SceneDrawBoxes::BudgetPtr();
+            // The worker solves again for the units now; until then what is applied holds, the
+            // draw states winning over it in the filter.
+            if (budget && !solvedForCurrentUnits(budget)) {
+                if (budget->serial != refusedBudgetSerial) {
+                    refusedBudgetSerial = budget->serial;
+                    std::lock_guard<std::mutex> lock(budgetMutex);
+                    ++budgetStats.solvesRefused;
+                }
+                budget = appliedBudget;
+            }
+            if (budget != appliedBudget) {
+                const std::chrono::steady_clock::time_point applyStart = std::chrono::steady_clock::now();
+                {
+                    const Span span(this, "budgetApply");
+                    filter->applyBudget(budget ? budget->filter : SceneDrawFilter::Budget());
+                }
+                setAppliedBudget(budget);
+                ++budgetApplies;
+                changed = true;
+                if (budget) {
+                    noteBudgetApplied(*budget, applyStart);
+                }
+            }
+            const Span span(this, "budgetHolds");
+            changed = serviceBudgetHolds(filter) || changed;
+        }
+        const bool record = recordBudget;
+        // The filter forgets the holds of prims Hydra lost after a render, which none of the above sees.
+        const std::size_t held = filter ? filter->getBudgetHeldCount() : 0;
+        if (!changed && (record == recordedBudget) && (held == publishedHeld)) {
+            return;
+        }
+        recordedBudget = record;
+        publishedHeld = held;
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        SceneViewportRenderer::BudgetStats& stats = budgetStats;
+        stats.bound = filter && filter->isBudgetBound();
+        stats.serial = appliedBudget ? appliedBudget->serial : 0;
+        const SceneViewBudget::Result none;
+        const SceneViewBudget::Result& result = appliedBudget ? appliedBudget->result : none;
+        stats.counted = result.counted;
+        stats.drawn = result.drawn;
+        stats.limit = result.limit;
+        stats.demoted = result.demotedCount;
+        stats.culled = result.culledCount;
+        stats.aloneOverLimit = result.aloneOverLimit.IsEmpty() ? std::string() : result.aloneOverLimit.GetString();
+        stats.aloneOverLimitInstance = result.aloneOverLimitIsInstance ? (long long)result.aloneOverLimitInstance : -1;
+        stats.hidden = filter ? filter->getBudgetHiddenCount() : 0;
+        stats.masked = filter ? filter->getBudgetMaskedInstanceCount() : 0;
+        stats.facedMeshes = filter ? filter->getBudgetFacedMeshCount() : 0;
+        stats.held = held;
+        stats.applies = budgetApplies;
+        for (int axis = 0; axis < 3; ++axis) {
+            stats.eye[axis] = appliedBudget ? appliedBudget->camera.eye[axis] : 0.;
+        }
+        stats.demoteDistance = result.demoteDistance;
+        stats.demotedPaths.clear();
+        stats.culledPaths.clear();
+        stats.fractionedPaths.clear();
+        if (record) {
+            for (const SdfPath& path : result.demoted) {
+                stats.demotedPaths.push_back(path.GetString());
+            }
+            for (const SdfPath& path : result.culled) {
+                stats.culledPaths.push_back(path.GetString());
+            }
+            for (const auto& instancer : result.instancers) {
+                const SceneViewBudget::InstancerResult& instances = instancer.second;
+                const std::size_t count = std::max({ instances.demoted.size(), instances.culled.size(), instances.kept.size() });
+                for (std::size_t i = 0; i < count; ++i) {
+                    const std::string path = instancer.first.GetString() + "[" + std::to_string(i) + "]";
+                    if ((i < instances.culled.size()) && instances.culled[i]) {
+                        stats.culledPaths.push_back(path);
+                    } else if ((i < instances.demoted.size()) && instances.demoted[i]) {
+                        stats.demotedPaths.push_back(path);
+                    } else if ((i < instances.kept.size()) && !instances.kept[i]) {
+                        stats.fractionedPaths.push_back(path);
+                    }
+                }
+            }
+            std::sort(stats.demotedPaths.begin(), stats.demotedPaths.end());
+            std::sort(stats.culledPaths.begin(), stats.culledPaths.end());
+            std::sort(stats.fractionedPaths.begin(), stats.fractionedPaths.end());
+        }
     }
 
     bool ensureBoxProgram()
@@ -4087,6 +4986,320 @@ struct SceneViewportRenderer::Implementation {
         markersDrawn = int(boxBuffers.markerInstances);
     } // drawBoxes
 
+    bool ensureBudgetBoxesProgram()
+    {
+        if (budgetBoxProgram) {
+            return true;
+        }
+        const GLuint vertex = glCreateShader(GL_VERTEX_SHADER);
+        const GLuint fragment = glCreateShader(GL_FRAGMENT_SHADER);
+        glShaderSource(vertex, 1, &kBudgetBoxVertexShader, nullptr);
+        glShaderSource(fragment, 1, &kBudgetBoxFragmentShader, nullptr);
+        glCompileShader(vertex);
+        glCompileShader(fragment);
+        const GLuint program = glCreateProgram();
+        glAttachShader(program, vertex);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+        glDeleteShader(vertex);
+        glDeleteShader(fragment);
+        GLint linked = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            glDeleteProgram(program);
+
+            return false;
+        }
+        budgetBoxProgram = program;
+        const GLfloat* shapes[3] = { kBoxEdges, kBoxFaces, kMarkerArms };
+        const GLsizeiptr sizes[3] = { sizeof(kBoxEdges), sizeof(kBoxFaces), sizeof(kMarkerArms) };
+        glGenVertexArrays(3, budgetBoxVaos);
+        glGenBuffers(3, budgetBoxShapes);
+        glGenBuffers(2, budgetBoxRows);
+        glGenBuffers(2, heldBoxRows);
+        for (int shape = 0; shape < 3; ++shape) {
+            glBindVertexArray(budgetBoxVaos[shape]);
+            glBindBuffer(GL_ARRAY_BUFFER, budgetBoxShapes[shape]);
+            glBufferData(GL_ARRAY_BUFFER, sizes[shape], shapes[shape], GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+            glBindBuffer(GL_ARRAY_BUFFER, budgetBoxRows[0]);
+            for (GLuint attribute = 1; attribute <= 4; ++attribute) {
+                glEnableVertexAttribArray(attribute);
+                glVertexAttribDivisor(attribute, 1);
+            }
+        }
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        uploadedBudgetBoxes.reset();
+        uploadingBudgetBoxes.reset();
+        uploadedHeldBoxes.reset();
+        uploadingHeldBoxes.reset();
+        budgetBoxesUploading = false;
+
+        return true;
+    } // ensureBudgetBoxesProgram
+
+    // Main thread. The worker built the rows ready to upload; a frame copies at most
+    // kBudgetBoxUploadBytes of them into the one of buffers not drawn from, and the frames
+    // meanwhile draw the last rows all in. True once rows are, drawn then flipping to them.
+    bool uploadBoxRows(const std::vector<float>& rows,
+                       bool restart,
+                       const GLuint buffers[2],
+                       int* drawn,
+                       std::size_t* uploaded)
+    {
+        const std::size_t bytes = rows.size() * sizeof(GLfloat);
+        glBindBuffer(GL_ARRAY_BUFFER, buffers[1 - *drawn]);
+        if (restart) {
+            *uploaded = 0;
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(bytes), nullptr, GL_STATIC_DRAW);
+        }
+        const std::size_t slice = (std::min)(bytes - *uploaded, kBudgetBoxUploadBytes);
+        if (slice > 0) {
+            glBufferSubData(GL_ARRAY_BUFFER, GLintptr(*uploaded), GLsizeiptr(slice), reinterpret_cast<const char*>(rows.data()) + *uploaded);
+            *uploaded += slice;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        if (*uploaded < bytes) {
+            return false;
+        }
+        *drawn = 1 - *drawn;
+
+        return true;
+    }
+
+    bool uploadBudgetBoxes(const SceneDrawBoxes::BudgetPtr& budget)
+    {
+        const bool restart = (uploadingBudgetBoxes != budget);
+        uploadingBudgetBoxes = budget;
+        if (!uploadBoxRows(budget->budgetBoxSet.rows, restart, budgetBoxRows, &drawnRows, &uploadingBytes)) {
+            return false;
+        }
+        uploadedBudgetBoxes = budget;
+        uploadingBudgetBoxes.reset();
+
+        return true;
+    }
+
+    bool uploadHeldBoxes(const std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>& set)
+    {
+        const bool restart = (uploadingHeldBoxes != set);
+        uploadingHeldBoxes = set;
+        if (!uploadBoxRows(set->rows, restart, heldBoxRows, &drawnHeldRows, &uploadingHeldBytes)) {
+            return false;
+        }
+        uploadedHeldBoxes = set;
+        uploadingHeldBoxes.reset();
+
+        return true;
+    }
+
+    // The corners of a budget box's box in world space, mapped by its rows.
+    static void budgetBoxCorners(const SceneDrawBoxes::BudgetBoxRange& range,
+                                 const GLfloat* row,
+                                 GfVec3d corners[8])
+    {
+        for (int corner = 0; corner < 8; ++corner) {
+            const GfVec3d local((corner & 1) ? range.max[0] : range.min[0], (corner & 2) ? range.max[1] : range.min[1], (corner & 4) ? range.max[2] : range.min[2]);
+            for (int axis = 0; axis < 3; ++axis) {
+                corners[corner][axis] = local[0] * row[axis] + local[1] * row[3 + axis] + local[2] * row[6 + axis] + row[9 + axis];
+            }
+        }
+    }
+
+    void recordDrawnBudgetBoxes(const GfFrustum& frustum,
+                                int width,
+                                int height,
+                                bool markers)
+    {
+        const SceneDrawBoxes::BudgetBoxSet& budgetBoxSet = drawnBudgetBoxes->budgetBoxSet;
+        const SceneGizmo::View view(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
+        const auto record = [&](const SceneDrawBoxes::BudgetBoxRange& range, const GLfloat* row, const std::string& path, const char* kind) {
+            GfVec3d corners[8];
+            budgetBoxCorners(range, row, corners);
+            GfVec2d centre;
+            if (!SceneGizmo::project(view, (corners[0] + corners[7]) * 0.5, &centre)) {
+                return;
+            }
+            DrawnBox drawn;
+            drawn.path = path;
+            drawn.kind = kind;
+            drawn.x = drawn.left = drawn.right = centre[0];
+            drawn.y = drawn.top = drawn.bottom = centre[1];
+            for (int corner = 0; (corner < 8) && !markers && range.bounded; ++corner) {
+                GfVec2d p;
+                if (SceneGizmo::project(view, corners[corner], &p)) {
+                    drawn.left = std::min(drawn.left, p[0]);
+                    drawn.right = std::max(drawn.right, p[0]);
+                    drawn.top = std::min(drawn.top, p[1]);
+                    drawn.bottom = std::max(drawn.bottom, p[1]);
+                }
+            }
+            drawnBoxes.push_back(drawn);
+        };
+        const GLfloat identity[kBudgetBoxRowFloats] = { 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f };
+        for (const SceneDrawBoxes::Box& box : budgetBoxSet.boxes) {
+            SceneDrawBoxes::BudgetBoxRange range;
+            range.min = box.min;
+            range.max = (box.kind == SceneDrawBoxes::eKindMarker) ? box.min : box.max;
+            range.bounded = (box.kind != SceneDrawBoxes::eKindMarker);
+            record(range, identity, box.path.GetString(), "budgetBox");
+        }
+        for (const SceneDrawBoxes::BudgetBoxCluster& cluster : budgetBoxSet.clusters) {
+            SceneDrawBoxes::BudgetBoxRange range;
+            range.min = GfVec3f(0.f);
+            range.max = GfVec3f(1.f);
+            record(range, &budgetBoxSet.rows[cluster.row * kBudgetBoxRowFloats], cluster.instancer.GetString() + "[" + std::to_string(cluster.instance) + "]",
+                   "budgetBoxCluster");
+        }
+        for (const SceneDrawBoxes::BudgetBoxRange& range : budgetBoxSet.ranges) {
+            if (range.kind != SceneDrawBoxes::eBudgetBoxRangeGroup) {
+                continue;
+            }
+            const SceneDrawBoxes::BudgetBoxGroup& group = budgetBoxSet.groups[range.at];
+            for (std::size_t at = 0; at < range.count; ++at) {
+                record(range, &budgetBoxSet.rows[(range.first + at) * kBudgetBoxRowFloats], group.instancer.GetString() + "[" + std::to_string(group.indices[at]) + "]",
+                       "budgetBoxInstance");
+            }
+        }
+    } // recordDrawnBudgetBoxes
+
+    // In the budget's tint, depth-tested against the frame's depth like the boxes: one instanced
+    // draw for the gprims' boxes, one for their markers, and one per prototype of each instancer.
+    // Shaded boxes write depth, so they hide one another.
+    void drawBudgetBoxes(const GfFrustum& frustum,
+                         int width,
+                         int height)
+    {
+        drawnBudgetBoxes.reset();
+        unsigned long long boxesShown = 0, instancesShown = 0, markersShown = 0;
+        const int mode = budgetBoxes;
+        const SceneDrawBoxes::BudgetPtr latest = hasBudgetBoxes() ? currentBudget() : SceneDrawBoxes::BudgetPtr();
+        SceneDrawBoxes::BudgetPtr budget;
+        if (latest && ensureBudgetBoxesProgram()) {
+            budget = ((uploadedBudgetBoxes == latest) || uploadBudgetBoxes(latest)) ? latest : uploadedBudgetBoxes;
+            // Boxes solved against other draw states may stand for what the user has hidden since.
+            if (budget && (budget->units != latest->units)
+                && !(budget->units && latest->units && (budget->units->drawnGeneration == latest->units->drawnGeneration))) {
+                budget.reset();
+            }
+        } else {
+            uploadingBudgetBoxes.reset();
+        }
+        // What a load brought in that the budget holds back, until a budget solved with it in is
+        // applied: Hydra draws none of it meanwhile.
+        const std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> latestHeld = hasHeldBoxes() ? currentHeldBoxes() : std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>();
+        std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> held;
+        if (latestHeld && ensureBudgetBoxesProgram()) {
+            // Rows not all in yet leave the last ones up: those boxes are of loads still held, or
+            // the budget has their prims and the next frame drops them.
+            held = ((uploadedHeldBoxes == latestHeld) || uploadHeldBoxes(latestHeld)) ? latestHeld : uploadedHeldBoxes;
+        } else {
+            uploadingHeldBoxes.reset();
+            uploadedHeldBoxes.reset();
+        }
+        budgetBoxesUploading = bool(uploadingBudgetBoxes) || bool(uploadingHeldBoxes);
+        unsigned long long heldShown = 0;
+        if ((budget && !budget->budgetBoxSet.empty()) || (held && !held->empty())) {
+            if (budget && !budget->budgetBoxSet.empty()) {
+                drawnBudgetBoxes = budget;
+                if (recordDrawnBoxes) {
+                    recordDrawnBudgetBoxes(frustum, width, height, mode == SceneViewportRenderer::eBudgetBoxesMarker);
+                }
+            }
+            const GfMatrix4f viewProjection(frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix());
+            glUseProgram(budgetBoxProgram);
+            glUniformMatrix4fv(glGetUniformLocation(budgetBoxProgram, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
+            glUniform3fv(glGetUniformLocation(budgetBoxProgram, "tint"), 1, kBudgetBoxTint);
+            glUniform2f(glGetUniformLocation(budgetBoxProgram, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
+            const GLint boxMinAt = glGetUniformLocation(budgetBoxProgram, "boxMin");
+            const GLint boxMaxAt = glGetUniformLocation(budgetBoxProgram, "boxMax");
+            const GLint markersAt = glGetUniformLocation(budgetBoxProgram, "markers");
+            const GLint shadedAt = glGetUniformLocation(budgetBoxProgram, "shaded");
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_LEQUAL);
+            glDisable(GL_BLEND);
+            glDisable(GL_CULL_FACE);
+            glLineWidth(1.f);
+            const auto drawRanges = [&](const SceneDrawBoxes::BudgetBoxSet& set, GLuint buffer, unsigned long long* gprimsShown) {
+                for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+                    const bool marker = (mode == SceneViewportRenderer::eBudgetBoxesMarker) || !range.bounded;
+                    const bool shaded = !marker && (mode == SceneViewportRenderer::eBudgetBoxesBoxShaded);
+                    const int shape = marker ? 2 : (shaded ? 1 : 0);
+                    glDepthMask(shaded ? GL_TRUE : GL_FALSE);
+                    glUniform3f(boxMinAt, range.min[0], range.min[1], range.min[2]);
+                    glUniform3f(boxMaxAt, range.max[0], range.max[1], range.max[2]);
+                    glUniform1i(markersAt, marker ? 1 : 0);
+                    glUniform1i(shadedAt, shaded ? 1 : 0);
+                    glBindVertexArray(budgetBoxVaos[shape]);
+                    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+                    for (GLuint attribute = 1; attribute <= 4; ++attribute) {
+                        const std::size_t offset = (std::size_t(range.first) * kBudgetBoxRowFloats + (attribute - 1) * 3) * sizeof(GLfloat);
+                        glVertexAttribPointer(attribute, 3, GL_FLOAT, GL_FALSE, kBudgetBoxRowFloats * sizeof(GLfloat), reinterpret_cast<const void*>(offset));
+                    }
+                    glDrawArraysInstanced(shaded ? GL_TRIANGLES : GL_LINES, 0, marker ? 4 : (shaded ? 36 : 24), GLsizei(range.count));
+                    (range.kind == SceneDrawBoxes::eBudgetBoxRangeGprims ? *gprimsShown : instancesShown) += range.count;
+                    if (marker) {
+                        markersShown += range.count;
+                    }
+                }
+            };
+            if (budget && !budget->budgetBoxSet.empty()) {
+                drawRanges(budget->budgetBoxSet, budgetBoxRows[drawnRows], &boxesShown);
+            }
+            if (held && !held->empty()) {
+                drawRanges(*held, heldBoxRows[drawnHeldRows], &heldShown);
+            }
+            glBindVertexArray(0);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            glUseProgram(0);
+            glDepthMask(GL_TRUE);
+            glDepthFunc(GL_LESS);
+            glDisable(GL_DEPTH_TEST);
+        }
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        const bool shown = (boxesShown + instancesShown + heldShown) != 0;
+        if (shown) {
+            ++budgetStats.budgetBoxFrames;
+        } else if ((budgetStats.budgetBoxCount + budgetStats.budgetBoxInstances + budgetStats.heldBoxCount) != 0) {
+            ++budgetStats.budgetBoxDrops;
+        }
+        budgetStats.budgetBoxCount = boxesShown;
+        budgetStats.budgetBoxInstances = instancesShown;
+        if (heldShown != 0) {
+            ++budgetStats.heldBoxFrames;
+        } else if ((budgetStats.held != 0) && (mode != SceneViewportRenderer::eBudgetBoxesOff)) {
+            ++budgetStats.heldBareFrames;
+        }
+        budgetStats.heldBoxCount = heldShown;
+        budgetStats.budgetBoxMarkers = markersShown;
+    } // drawBudgetBoxes
+
+    // The budget box the last frame drew under the pixel (x, y), as pickBox() finds a box.
+    bool pickBudgetBox(const GfFrustum& frustum,
+                       int width,
+                       int height,
+                       int x,
+                       int y,
+                       std::string* path,
+                       GfVec3d* point) const
+    {
+        if (!drawnBudgetBoxes) {
+            return false;
+        }
+        SceneDrawBoxes::BudgetBoxHit hit;
+        if (!SceneDrawBoxes::pickBudgetBox(drawnBudgetBoxes->budgetBoxSet, frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix(), width, height,
+                                           GfVec2d(x + 0.5, y + 0.5), kMarkerPixels + kMarkerPickSlack,
+                                           budgetBoxes == SceneViewportRenderer::eBudgetBoxesMarker, &hit)) {
+            return false;
+        }
+        *path = hit.path.GetString();
+        *point = hit.point;
+
+        return true;
+    }
+
     // The stand-in's wireframe boxes, in grey, over a view already cleared.
     void drawStandInBoxes(const GfFrustum& frustum,
                           int width,
@@ -4134,6 +5347,26 @@ struct SceneViewportRenderer::Implementation {
 
     void releaseBoxesGL()
     {
+        if (budgetBoxProgram) {
+            glDeleteProgram(budgetBoxProgram);
+            glDeleteVertexArrays(3, budgetBoxVaos);
+            glDeleteBuffers(3, budgetBoxShapes);
+            glDeleteBuffers(2, budgetBoxRows);
+            glDeleteBuffers(2, heldBoxRows);
+            budgetBoxProgram = 0;
+            budgetBoxRows[0] = budgetBoxRows[1] = 0;
+            heldBoxRows[0] = heldBoxRows[1] = 0;
+            for (int shape = 0; shape < 3; ++shape) {
+                budgetBoxVaos[shape] = 0;
+                budgetBoxShapes[shape] = 0;
+            }
+        }
+        uploadedBudgetBoxes.reset();
+        uploadingBudgetBoxes.reset();
+        uploadedHeldBoxes.reset();
+        uploadingHeldBoxes.reset();
+        budgetBoxesUploading = false;
+        drawnBudgetBoxes.reset();
         if (boxProgram) {
             glDeleteProgram(boxProgram);
             boxProgram = 0;
@@ -4164,6 +5397,7 @@ struct SceneViewportRenderer::Implementation {
         markersDrawn = 0;
         standInBoxesDrawn = 0;
         drawnBoxList.reset();
+        drawnBudgetBoxes.reset();
         fillDrawnList.reset();
         drawnBoxes.clear();
         const bool fillBoxes = !standIn && !held && hasFillBoxes();
@@ -4190,6 +5424,7 @@ struct SceneViewportRenderer::Implementation {
         }
         if (!held) {
             drawBoxes(frustum, width, height);
+            drawBudgetBoxes(frustum, width, height);
         }
         if (showGuides) {
             drawGuides(frustum, width, height, stageReadable);
@@ -4234,9 +5469,30 @@ struct SceneViewportRenderer::Implementation {
         return path;
     }
 
+    // The visible volume whose box the ray through pixel (x, y) enters first, with the world points
+    // where it enters and leaves the box. Picks volumes for every renderer by their boxes, as a
+    // pick pass may draw no volume. Needs stageMutex.
+    std::string pickVolume(const GfFrustum& frustum,
+                           int width,
+                           int height,
+                           int x,
+                           int y,
+                           GfVec3d* enter,
+                           GfVec3d* exit)
+    {
+        // From the near plane, so a box the near plane cuts is entered where it is drawn.
+        const GfRay ray = frustum.ComputePickRay(GfVec2d(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height));
+        const std::vector<SceneGuides::Guide>& all = currentGuides();
+        const int hit = SceneGuides::hitVolume(ray, all, enter, exit);
+
+        return (hit < 0) ? std::string() : all[hit].path;
+    }
+
     // Last, so that they go first: their workers read the members above.
     std::unique_ptr<SceneDrawBoxes> boxes;
     std::unique_ptr<SceneDrawBoxes> standInBoxes;
+    // The boxes of volumes with no authored extent, read from their files at the shown time.
+    std::unique_ptr<SceneGuides::VolumeFileBounds> volumeFiles;
 };
 
 SceneViewportRenderer::SceneViewportRenderer()
@@ -4289,7 +5545,7 @@ SceneViewportRenderer::SceneViewportRenderer()
         {
             std::shared_lock<std::shared_mutex> lock = imp->lockShared();
             const bool shown = imp->shown && imp->sceneStage && imp->sceneStage->isValid();
-            read(shown ? imp->sceneStage->getStage() : UsdStageRefPtr(), imp->stageEditCount + imp->stageLoadEditCount);
+            read(shown ? imp->sceneStage->getStage() : UsdStageRefPtr(), imp->stageEditCount, imp->stageLoadEditCount);
         }
         if (imp->exclusiveOwed.exchange(false) && imp->readEnded) {
             imp->readEnded();
@@ -4310,6 +5566,10 @@ SceneViewportRenderer::SceneViewportRenderer()
     _imp->standInBoxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished, [imp](const UsdStageRefPtr& stage, const SceneDrawFilter::Rules& rules) {
         return SceneDrawBoxes::standInRows(stage, rules, imp->standInByModel);
     }));
+    const SceneGuides::VolumeFileBounds::StageReader volumeReader = [boxReader](const SceneGuides::VolumeFileBounds::StageRead& read) {
+        boxReader([&read](const UsdStageRefPtr& stage, U64, U64) { read(stage); });
+    };
+    _imp->volumeFiles.reset(new SceneGuides::VolumeFileBounds(volumeReader, boxPublished));
 }
 
 SceneViewportRenderer::~SceneViewportRenderer()
@@ -4317,6 +5577,7 @@ SceneViewportRenderer::~SceneViewportRenderer()
     // Ahead of the rest: until it returns its worker may call the snapshot, which reads
     // stageMutex and the stage. It does not wait for the delegate to stop.
     _imp->progressive.reset();
+    _imp->volumeFiles.reset();
     _imp->standInBoxes.reset();
     _imp->boxes.reset();
     SceneWriteBarrier::unregisterParticipant(_imp->participant);
@@ -4401,6 +5662,8 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         if (!_imp->sceneStage) {
             // The viewer shows what was asked for: nothing loads until a load is requested.
             _imp->sceneStage.reset(new SceneStage(UsdStage::LoadNone));
+            _imp->sceneStage->setLoadChunk(kLoadChunkPayloads);
+            _imp->sceneStage->setLoadAdmission([imp = _imp.get()](bool overridden) { return imp->admitChunk(overridden); });
             const std::shared_ptr<Implementation::LoadsWakeGate> gate = _imp->loadsWakeGate;
             _imp->sceneStage->setLoadsWake([gate]() {
                 std::lock_guard<std::mutex> lock(gate->mutex);
@@ -4640,6 +5903,12 @@ SceneViewportRenderer::needsBackgroundFrame() const
 }
 
 bool
+SceneViewportRenderer::isUploadingBudgetBoxes() const
+{
+    return _imp->budgetBoxesUploading;
+}
+
+bool
 SceneViewportRenderer::needsStageFrame() const
 {
     if (!_imp->takesBackgroundFrames()) {
@@ -4648,7 +5917,8 @@ SceneViewportRenderer::needsStageFrame() const
 
     return !_imp->engineHeld || (_imp->absorbedEditCount != _imp->stageEditCount) || (_imp->absorbedLoadEditCount != _imp->stageLoadEditCount)
         || (_imp->absorbedParamsKey != Implementation::paramsKey(_imp->currentRenderParams()))
-        || (_imp->drawAbsorbed != _imp->drawPosted) || ((_imp->drawRevealing || _imp->drawFilling) && _imp->drawRevealStepDue && !_imp->yieldsToCamera()) || _imp->texturesOwed;
+        || (_imp->drawAbsorbed != _imp->drawPosted) || ((_imp->drawRevealing || _imp->drawFilling) && _imp->drawRevealStepDue && !_imp->yieldsToCamera()) || _imp->texturesOwed
+        || _imp->budgetOwed();
 }
 
 void
@@ -4784,6 +6054,89 @@ SceneViewportRenderer::getRevealYieldMs() const
     return (left > 0) ? int(left) : 0;
 }
 
+bool
+SceneViewportRenderer::requestBudget(const BudgetSettings& settings)
+{
+    SceneViewBudget::Camera camera;
+    {
+        std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+        camera = _imp->frameCamera;
+    }
+    if (!camera.valid || !_imp->boxes) {
+        return false;
+    }
+    SceneViewBudget::Settings solved;
+    solved.limit = settings.limit;
+    solved.countWholeScene = settings.countWholeScene;
+    solved.cullDistance = settings.cullDistance;
+    solved.fractionDistance = settings.fractionDistance;
+    solved.fractionPercent = settings.fractionPercent;
+    const U64 serial = _imp->boxes->requestBudget(camera, solved);
+    std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+    _imp->budgetStats.requested = serial;
+
+    return true;
+}
+
+bool
+SceneViewportRenderer::isBudgetOutstanding() const
+{
+    std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+    const BudgetStats& stats = _imp->budgetStats;
+
+    return stats.bound && ((stats.requested > stats.serial) || (stats.held != 0));
+}
+
+void
+SceneViewportRenderer::stopBudget()
+{
+    if (_imp->boxes) {
+        _imp->boxes->stopBudget();
+        // Counting walks the stage, which nothing needs without a budget.
+        _imp->boxes->setCounting(false);
+    }
+}
+
+unsigned long long
+SceneViewportRenderer::getFrameCameraSerial() const
+{
+    return _imp->frameCameraSerial;
+}
+
+void
+SceneViewportRenderer::setBudgetBoxes(BudgetBoxesEnum budgetBoxes)
+{
+    _imp->budgetBoxes = int(budgetBoxes);
+}
+
+void
+SceneViewportRenderer::setRecordBudget(bool record)
+{
+    _imp->recordBudget = record;
+}
+
+SceneViewportRenderer::BudgetStats
+SceneViewportRenderer::getBudgetStats() const
+{
+    const SceneDrawBoxes::BudgetPtr solved = _imp->boxes ? _imp->boxes->getBudget() : SceneDrawBoxes::BudgetPtr();
+    const unsigned long long discarded = _imp->boxes ? _imp->boxes->getCountsDiscarded() : 0;
+    const SceneDrawBoxes::UnitsPtr units = _imp->boxes ? _imp->boxes->getUnits() : SceneDrawBoxes::UnitsPtr();
+    const unsigned long long computed = _imp->boxes ? _imp->boxes->getUnitsComputed() : 0;
+    const unsigned long long solvesDiscarded = _imp->boxes ? _imp->boxes->getSolvesDiscarded() : 0;
+    std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+    BudgetStats stats = _imp->budgetStats;
+    stats.solved = solved ? solved->serial : 0;
+    stats.countsDiscarded = discarded;
+    stats.countMs = units ? units->countMs : 0.;
+    stats.countReadMs = units ? units->countReadMs : 0.;
+    stats.unitsComputed = computed;
+    stats.solvesDiscarded = solvesDiscarded;
+    stats.solveMs = solved ? solved->solveMs : 0.;
+    stats.boxesMs = solved ? solved->boxesMs : 0.;
+
+    return stats;
+}
+
 int
 SceneViewportRenderer::getDrawnBoxCount() const
 {
@@ -4817,6 +6170,7 @@ SceneViewportRenderer::getDrawFilterStats() const
     stats.absorbed = _imp->drawAbsorbed;
     stats.stageEdits = _imp->stageEditCount;
     stats.stageLoadEdits = _imp->stageLoadEditCount;
+    stats.absorbedLoadEdits = _imp->absorbedLoadEditCount;
     stats.stageNotices = _imp->stageNotices.count;
     stats.resyncedPaths = _imp->stageNotices.resyncedPaths;
     stats.infoOnlyPaths = _imp->stageNotices.infoOnlyPaths;
@@ -4864,7 +6218,8 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     view.valid = true;
     view.width = width;
     view.height = height;
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
+    const GfFrustum& frustum = camera.frustum;
     view.viewMatrix = frustum.ComputeViewMatrix();
     view.projection = frustum.ComputeProjectionMatrix();
     view.params = _imp->currentRenderParams();
@@ -4883,7 +6238,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
     frame.width = width;
     frame.height = height;
-    frame.frustum = frustum;
+    frame.camera = camera;
     frame.params = view.params;
     frame.lightingMode = _imp->lightingMode;
     frame.displayProcessor = _imp->displayProcessor;
@@ -4958,18 +6313,19 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     // The frame was prepared before ensureEngine() gave the engine the selection posted since.
     frame.params.highlight = _imp->componentHighlightApplied;
     section.collectWith(_imp->engine->GetHgi());
+    _imp->noteFrameCamera(frame.camera.frustum);
     if (frame.tintOnly) {
         frame.params.enableSceneLights = _imp->usesSceneLights(frame.lightingMode);
         // Checked again, as the frame may have been prepared before a change the lock kept out. A
         // full frame then: one refused here would be prepared again for the same view.
-        frame.tintOnly = _imp->aovsHold(frame.width, frame.height, frame.frustum, frame.params);
+        frame.tintOnly = _imp->aovsHold(frame.width, frame.height, frame.camera.frustum, frame.params);
     }
     if (frame.tintOnly) {
         // The draw filter is not serviced: a change it took in now would need a render.
         std::string what;
         bool failed = false;
         try {
-            _imp->setCamera(frame.frustum, frame.width, frame.height, frame.params.enableSceneLights);
+            _imp->setCamera(frame.camera, frame.params.enableSceneLights);
         } catch (const std::exception& e) {
             failed = true;
             what = e.what();
@@ -5003,7 +6359,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
 
         return true;
     }
-    _imp->noteFillView(frame.frustum, frame.width, frame.height);
+    _imp->noteFillView(frame.camera.frustum, frame.width, frame.height);
     _imp->serviceDrawFilter(true);
     // A batch of the fill is shown by its first pass, so the next batch follows that image.
     const bool fillStep = _imp->drawFillStep;
@@ -5019,7 +6375,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     bool failed = false;
     try {
         _imp->applyStormSettings();
-        _imp->setCamera(frame.frustum, frame.width, frame.height, frame.params.enableSceneLights);
+        _imp->setCamera(frame.camera, frame.params.enableSceneLights);
         for (; (passes < (fillStep ? 1 : kMaxRenderPasses)) && !converged && !ended(passes); ++passes) {
             RenderDelegates::runRenderFaultHook();
             if (passes == 0) {
@@ -5058,8 +6414,9 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     if (passes == 0) {
         return false;
     }
+    _imp->noteBudgetFrameRendered();
     converged = converged && !_imp->drawFilling;
-    _imp->noteAovs(converged, frame.width, frame.height, frame.frustum, frame.params);
+    _imp->noteAovs(converged, frame.width, frame.height, frame.camera.frustum, frame.params);
     _imp->sceneLit = frame.params.enableSceneLights;
     if (timed) {
         // Only the render thread waits here, and the image could not be shown before the GPU is
@@ -5149,6 +6506,7 @@ SceneViewportRenderer::requestStageUnloadBelowKind(const std::vector<std::string
 void
 SceneViewportRenderer::cancelStageLoads()
 {
+    ++_imp->loadPaceSerial;
     SceneStage* stage = _imp->loadStage;
 
     if (!stage) {
@@ -5166,6 +6524,7 @@ SceneViewportRenderer::cancelStageLoads()
 void
 SceneViewportRenderer::cancelStageLoads(const std::vector<std::string>& paths)
 {
+    ++_imp->loadPaceSerial;
     SceneStage* stage = _imp->loadStage;
 
     if (!stage) {
@@ -5180,6 +6539,146 @@ SceneViewportRenderer::cancelStageLoads(const std::vector<std::string>& paths)
         }
     }
     stage->cancelPendingLoads(toSdfPaths(paths));
+}
+
+void
+SceneViewportRenderer::stopLoadPacing()
+{
+    _imp->loadPaceQuit = true;
+}
+
+bool
+SceneViewportRenderer::setLoadFaceLimit(U64 faces)
+{
+    if (_imp->loadFaceLimit.exchange(faces) == faces) {
+        return false;
+    }
+    SceneStage* stage = _imp->loadStage;
+    if (stage) {
+        stage->releaseHeldLoads();
+    }
+
+    return true;
+}
+
+SceneViewportRenderer::LoadHoldEnum
+SceneViewportRenderer::getStageLoadHold() const
+{
+    const SceneStage* stage = _imp->loadStage;
+
+    if (!stage || !stage->hasHeldLoads()) {
+        return eLoadHoldNone;
+    }
+
+    return LoadHoldEnum(_imp->loadHold.load());
+}
+
+U64
+SceneViewportRenderer::getLoadedFaces() const
+{
+    return _imp->loadedFaces;
+}
+
+void
+SceneViewportRenderer::countCommittedStageLoads(const std::function<bool()>& cancelled)
+{
+    SceneStage* stage = _imp->loadStage;
+
+    if (!stage) {
+        return;
+    }
+    SdfPathVector loaded;
+    SdfPathVector unloaded;
+    stage->takeCommittedLoads(&loaded, &unloaded);
+    std::map<SdfPath, U64>& faces = _imp->facesByLoad;
+    const U64 editCount = stage->getEditCount();
+    const bool edited = editCount != _imp->facesEditCount;
+    if (!edited && loaded.empty() && unloaded.empty()) {
+        return;
+    }
+    if (edited) {
+        // Another scene, or an edit of this one, may have taken away what was loaded.
+        _imp->facesEditCount = editCount;
+        SceneWriteBarrier::ReadScope read;
+        std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+        const UsdStageRefPtr usdStage = stage->getStage();
+        for (std::map<SdfPath, U64>::iterator it = faces.begin(); it != faces.end();) {
+            const UsdPrim prim = usdStage ? usdStage->GetPrimAtPath(it->first) : UsdPrim();
+            if (prim && prim.IsLoaded()) {
+                ++it;
+            } else {
+                it = faces.erase(it);
+            }
+        }
+    }
+    for (const SdfPath& path : unloaded) {
+        for (std::map<SdfPath, U64>::iterator it = faces.lower_bound(path); (it != faces.end()) && it->first.HasPrefix(path);) {
+            it = faces.erase(it);
+        }
+    }
+    if (!unloaded.empty()) {
+        std::lock_guard<std::mutex> lock(_imp->arrivalsMutex);
+        for (const SdfPath& path : unloaded) {
+            _imp->arrivals.emplace_back(path, std::vector<SceneDrawBoxes::Box>());
+        }
+    }
+    // What the budget holds back would otherwise show as nothing until a budget covers it.
+    const bool boxArrivals = _imp->budgetHolding && (_imp->budgetBoxes != eBudgetBoxesOff) && !loaded.empty();
+    SceneDrawFilter::Rules rules;
+    if (boxArrivals) {
+        std::lock_guard<std::mutex> lock(_imp->rulesMutex);
+        rules = _imp->drawRules;
+    }
+    const double time = _imp->timeCode();
+    std::map<SdfPath, U64> prototypes;
+    // A path's walk counts every loaded face below it, payloads a later chunk loaded below it
+    // included, so neither the paths below it in the same take nor those counted before may count
+    // again.
+    std::sort(loaded.begin(), loaded.end());
+    loaded.erase(std::unique(loaded.begin(), loaded.end()), loaded.end());
+    SdfPath counted;
+    for (const SdfPath& path : loaded) {
+        if (cancelled && cancelled()) {
+            break;
+        }
+        if (!counted.IsEmpty() && path.HasPrefix(counted)) {
+            continue;
+        }
+        counted = path;
+        for (std::map<SdfPath, U64>::iterator it = faces.upper_bound(path); (it != faces.end()) && it->first.HasPrefix(path);) {
+            it = faces.erase(it);
+        }
+        std::vector<SceneDrawBoxes::Box> boxed;
+        {
+            // One path at a time, so that a commit waiting for the lock waits for one walk at most.
+            SceneWriteBarrier::ReadScope read;
+            std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+            const UsdStageRefPtr usdStage = stage->getStage();
+            const UsdPrim prim = usdStage ? usdStage->GetPrimAtPath(path) : UsdPrim();
+            if (prim && prim.IsLoaded()) {
+                {
+                    const Implementation::Span span(_imp.get(), "loadFaces");
+                    faces[path] = sceneFacesUnder(prim, &prototypes, cancelled);
+                }
+                if (boxArrivals) {
+                    const Implementation::Span span(_imp.get(), "loadedBoxes");
+                    boxed = SceneDrawBoxes::loadedBoxes(prim, rules, time, cancelled);
+                }
+            } else {
+                faces.erase(path);
+            }
+        }
+        if (boxArrivals) {
+            // Path by path, so the first boxes show before the rest of the chunk is walked.
+            std::lock_guard<std::mutex> lock(_imp->arrivalsMutex);
+            _imp->arrivals.emplace_back(path, std::move(boxed));
+        }
+    }
+    U64 total = 0;
+    for (const std::pair<const SdfPath, U64>& entry : faces) {
+        total += entry.second;
+    }
+    _imp->loadedFaces = total;
 }
 
 bool
@@ -5315,12 +6814,23 @@ SceneViewportRenderer::serviceStageLoads(const std::function<bool()>& cancelled)
         if (committed) {
             committed(committedLoadSet, reevaluate);
         } }, cancelled, prepare);
+    if (!stage->hasPendingLoads()) {
+        imp->pacedChunks = 0;
+    }
     if (cancelled && cancelled()) {
         return serviced;
     }
-    SceneWriteBarrier::ReadScope read;
-    std::shared_lock<std::shared_mutex> lock = imp->lockShared();
-    imp->refreshStageSummary();
+    SdfPathVector committedPaths;
+    stage->getCommittedLoads(&committedPaths);
+    bool walked = false;
+    {
+        SceneWriteBarrier::ReadScope read;
+        std::shared_lock<std::shared_mutex> lock = imp->lockShared();
+        walked = imp->refreshStageSummary();
+    }
+    if (!walked) {
+        imp->updateStageSummaryForLoads(committedPaths);
+    }
 
     return serviced;
 }
@@ -5411,6 +6921,12 @@ U64
 SceneViewportRenderer::getEngineConstructionCount()
 {
     return engineConstructionCount.load();
+}
+
+void
+SceneViewportRenderer::addSceneIndexRegistration()
+{
+    EngineLifecycle::addSceneIndexRegistration(&SceneSelectionTasks::registerSceneIndex);
 }
 
 void
@@ -5770,7 +7286,13 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
             if (!prim) {
                 continue;
             }
-            const GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            if (bound.IsEmpty() && prim.IsA<UsdVolVolume>()) {
+                // With no authored extent, the box the volume's guide draws, from its files.
+                bound = GfBBox3d(SceneGuides::computeVolumeLocalBounds(prim, time, _imp->volumeFiles.get()),
+                                 xforms.GetLocalToWorldTransform(prim))
+                            .ComputeAlignedRange();
+            }
             if (bound.IsEmpty()) {
                 // A camera, light or empty transform has no extent: frame where it is.
                 range.UnionWith(xforms.GetLocalToWorldTransform(prim).Transform(GfVec3d(0.)));
@@ -6452,7 +7974,9 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     }
 
     const UsdStageRefPtr stage = _imp->currentStage();
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
+    const GfFrustum& frustum = camera.frustum;
+    _imp->noteFrameCamera(frustum);
     _imp->sceneLit = _imp->usesSceneLights();
     UsdImagingGLRenderParams params = _imp->renderParams();
     const bool held = _imp->stageHeld;
@@ -6468,7 +7992,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         std::string what;
         bool failed = false;
         try {
-            _imp->setCamera(frustum, width, height, _imp->sceneLit);
+            _imp->setCamera(camera, _imp->sceneLit);
         } catch (const std::exception& e) {
             failed = true;
             what = e.what();
@@ -6490,7 +8014,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         }
     } else if (!kept) {
         Implementation::clearFrameTarget(_imp->backgroundShown);
-        _imp->setCamera(frustum, width, height, _imp->sceneLit);
+        _imp->setCamera(camera, _imp->sceneLit);
         SceneDrawTiming* timing = _imp->drawTiming.get();
         const bool timed = timing && timing->frameStarting(std::chrono::steady_clock::now());
         int passes = 0;
@@ -6530,6 +8054,9 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
             }
         }
         _imp->lastFramePasses = passes;
+        if (passes != 0) {
+            _imp->noteBudgetFrameRendered();
+        }
         _imp->paceTextures();
         _imp->texturesOwed = StormTextureBudget::texturesPending(_imp->engineInstanceId);
         converged = converged && !_imp->texturesOwed && !_imp->drawFilling;
@@ -6698,7 +8225,8 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
 #ifdef NATRON_HAVE_GPU
     _imp->maintainDeviceColor(progressive);
 #endif
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
+    const GfFrustum& frustum = camera.frustum;
     const bool held = _imp->stageHeld;
     HydraRender::ProgressiveRender::Status status;
     if (!held) {
@@ -6711,6 +8239,9 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         }
         HydraRender::ProgressiveRender::View view;
         view.frustum = frustum;
+        view.camera = camera.camera;
+        view.fit = camera.fit;
+        view.pixelAspect = camera.pixelAspect;
         view.width = width;
         view.height = height;
         view.time = UsdTimeCode(_imp->timeCode());
@@ -6859,6 +8390,17 @@ SceneViewportRenderer::pick(int x,
         const GfFrustum frustum = _imp->computeFrustum(width, height);
         const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
         const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
+        GfVec3d volumeEnter, volumeExit;
+        const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+        if (!volumePath.empty()) {
+            const GfMatrix4d viewProjection = viewMatrix * projection;
+            const auto windowDepth = [&viewProjection](const GfVec3d& point) { return (viewProjection.Transform(point)[2] + 1.) * 0.5; };
+            // A prim drawn in front of the volume's box, or inside it, wins.
+            if (path.empty() || (nearest > windowDepth(volumeExit))) {
+                path = volumePath;
+                nearest = windowDepth(volumeEnter);
+            }
+        }
         // A box wins a tie with a prim, and a guide a tie with either.
         GfVec3d boxPoint;
         const SdfPath boxPath = _imp->pickBox(frustum, width, height, x, y, &boxPoint);
@@ -6919,6 +8461,14 @@ SceneViewportRenderer::pick(int x,
         nearestPoint = results.front().hitPoint;
         nearest = viewMatrix.Transform(nearestPoint)[2];
     }
+    GfVec3d volumeEnter, volumeExit;
+    const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+    // A prim drawn in front of the volume's box, or inside it, wins.
+    if (!volumePath.empty() && (path.empty() || (nearest < viewMatrix.Transform(volumeExit)[2]))) {
+        path = volumePath;
+        nearestPoint = volumeEnter;
+        nearest = viewMatrix.Transform(volumeEnter)[2];
+    }
     GfVec3d boxPoint;
     const SdfPath boxPath = _imp->pickBox(frustum, width, height, x, y, &boxPoint);
     if (!boxPath.IsEmpty()) {
@@ -6927,6 +8477,16 @@ SceneViewportRenderer::pick(int x,
             path = boxPath.GetString();
             nearest = z;
             nearestPoint = boxPoint;
+        }
+    }
+    std::string budgetBoxPath;
+    GfVec3d budgetBoxPoint;
+    if (_imp->pickBudgetBox(frustum, width, height, x, y, &budgetBoxPath, &budgetBoxPoint)) {
+        const double z = viewMatrix.Transform(budgetBoxPoint)[2];
+        if (path.empty() || (z >= nearest)) {
+            path = budgetBoxPath;
+            nearest = z;
+            nearestPoint = budgetBoxPoint;
         }
     }
     if (_imp->showGuides) {
@@ -6996,10 +8556,14 @@ SceneViewportRenderer::pickRect(int x0,
             paths.push_back(path);
         }
     }
-    if (_imp->showGuides) {
+    {
         const SceneGizmo::View view(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
         const std::vector<SceneGuides::Guide>& guides = _imp->currentGuides();
         for (int index : SceneGuides::guidesInRect(view, guides, GfVec2d(left, top), GfVec2d(right + 1., bottom + 1.), _imp->lookThrough)) {
+            // Volumes are picked by their boxes whether guides show or not.
+            if (!_imp->showGuides && (guides[index].kind != SceneGuides::eGuideKindVolume)) {
+                continue;
+            }
             if (std::find(paths.begin(), paths.end(), guides[index].path) == paths.end()) {
                 paths.push_back(guides[index].path);
             }
@@ -7021,7 +8585,7 @@ SceneViewportRenderer::releaseGLKeepingEngine()
         kept = std::shared_ptr<void>(engine, [](void* held) {
             StormGLSection section;
 
-            delete static_cast<SelectionEngine*>(held);
+            EngineLifecycle::Deleter<SelectionEngine>()(static_cast<SelectionEngine*>(held));
         });
     }
     _imp->releaseHeldGL();
@@ -7280,6 +8844,14 @@ SceneViewportRenderer::takeRenderError()
 }
 
 std::string
+SceneViewportRenderer::getCameraWarning() const
+{
+    std::lock_guard<std::mutex> lock(_imp->rendererErrorMutex);
+
+    return _imp->cameraWarning;
+}
+
+std::string
 SceneViewportRenderer::getRendererError() const
 {
     std::lock_guard<std::mutex> lock(_imp->rendererErrorMutex);
@@ -7461,26 +9033,6 @@ guiManager()
     return dynamic_cast<GuiApplicationManager*>(AppManager::instance());
 }
 
-bool
-matchesMouseBinding(const char* actionID,
-                    Qt::KeyboardModifiers modifiers,
-                    Qt::MouseButton button)
-{
-    if (GuiApplicationManager* manager = guiManager()) {
-        return manager->matchesMouseShortcut(kShortcutGroupViewer3D, actionID, modifiers, button);
-    }
-    // Without the application, the default preset's bindings.
-    MouseAction action;
-    if (std::string(actionID) == kShortcutIDMouseViewer3DDollyWheel) {
-        action.gesture = eMouseGestureWheel;
-    }
-    std::vector<MouseBinding> bindings;
-    getViewer3DNavigationPresetBindings((int)Settings::eViewer3DNavigationNuke, QString::fromUtf8(actionID), &bindings);
-    action.setBindings(bindings);
-
-    return action.matches(modifiers, button);
-}
-
 // The 3D viewer's default key binding of actionID, for a process without the application.
 const Viewer3DKeyBinding*
 defaultKeyBinding(const char* actionID)
@@ -7583,33 +9135,6 @@ pickwalkForKey(Qt::KeyboardModifiers modifiers,
     }
 
     return -1;
-}
-
-// Whether a mouse binding of the 3D viewer needs Space held.
-bool
-bindingsUseSpace()
-{
-    GuiApplicationManager* manager = guiManager();
-    if (!manager) {
-        return false;
-    }
-    const AppShortcuts& shortcuts = manager->getAllShortcuts();
-    AppShortcuts::const_iterator group = shortcuts.find(QString::fromUtf8(kShortcutGroupViewer3D));
-    if (group == shortcuts.end()) {
-        return false;
-    }
-    for (GroupShortcuts::const_iterator it = group->second.begin(); it != group->second.end(); ++it) {
-        if (!dynamic_cast<const MouseAction*>(it->second)) {
-            continue;
-        }
-        for (std::list<Qt::KeyboardModifiers>::const_iterator m = it->second->modifiers.begin(); m != it->second->modifiers.end(); ++m) {
-            if (*m & kShortcutModifierSpace) {
-                return true;
-            }
-        }
-    }
-
-    return false;
 }
 
 QKeySequence
@@ -8490,6 +10015,95 @@ private:
     std::vector<Dimension> _dimensions;
     bool _firstRedo = true;
 };
+
+/*
+ * A part of the stale cue, a sibling over the 3D view rather than part of its paint: the view's
+ * paints are held while the render thread works, which is when the cue matters most, and the
+ * window still composes a sibling over the frame the view keeps. The corner part draws the dot and
+ * the line naming the work; an edge part is one side of the outline.
+ */
+class SceneStaleCueOverlay
+    : public QWidget {
+public:
+    enum PartEnum {
+        ePartCorner,
+        ePartEdge
+    };
+
+    // Widget pixels from the corner part's right edge to the dot's, and from the dot to the line.
+    static constexpr int kCornerPad = 2;
+    static constexpr int kTextGap = 6;
+    static constexpr int kShadowOffset = 1;
+
+    SceneStaleCueOverlay(QWidget* parent,
+                         PartEnum part)
+        : QWidget(parent)
+        , _part(part)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setFocusPolicy(Qt::NoFocus);
+        setObjectName(QString::fromUtf8((part == ePartCorner) ? "natronSceneStaleCue" : "natronSceneStaleCueEdge"));
+    }
+
+    void setCue(StaleCueStyleEnum style,
+                bool visible,
+                const QString& text)
+    {
+        if ((style == _style) && (visible == _visible) && (text == _text)) {
+            return;
+        }
+        _style = style;
+        _visible = visible;
+        _text = text;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*e*/) override
+    {
+        QPainter painter(this);
+        // Over a view whose paints are held nothing else repaints this area, so the cue drawn last
+        // must be wiped here or it would stay.
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        if (!_visible) {
+            return;
+        }
+        if (_part == ePartEdge) {
+            if (_style == eStaleCueStyleSubtleOutline) {
+                painter.fillRect(rect(), QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha));
+            }
+
+            return;
+        }
+        double textRight = width() - kCornerPad;
+        if (_style == eStaleCueStyleCornerDot) {
+            const double radius = StaleCueLook::kDotRadius;
+            const QPointF centre(width() - kCornerPad - radius, height() / 2.);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha));
+            painter.drawEllipse(centre, radius, radius);
+            textRight = centre.x() - radius - kTextGap;
+        }
+        if (!_text.isEmpty()) {
+            const QRectF textRect(0., 0., std::max(0., textRight - kShadowOffset), height() - kShadowOffset);
+            // The shadow keeps the line readable over a bright scene, where the cue's colour alone washes out.
+            painter.setPen(QColor(0, 0, 0, 160));
+            painter.drawText(textRect.translated(kShadowOffset, kShadowOffset), Qt::AlignRight | Qt::AlignVCenter, _text);
+            painter.setPen(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, 1.));
+            painter.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, _text);
+        }
+    }
+
+private:
+    PartEnum _part;
+    StaleCueStyleEnum _style = eStaleCueStyleOff;
+    bool _visible = false;
+    QString _text;
+};
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 struct SceneViewport::Implementation {
@@ -8632,6 +10246,12 @@ struct SceneViewport::Implementation {
     U64 previewSerial = 0;
 
     std::function<NodePtr()> viewedNodeProvider;
+    // The Viewer node holding the polygon budget knobs, and what runs an edit of them.
+    std::function<NodePtr()> budgetNodeProvider;
+    std::function<void(const QString&, const std::function<void()>&)> budgetEdit;
+    // Restarted by each frame from a new camera; the budget is solved when it runs out.
+    QTimer* cameraIdleTimer = nullptr;
+    unsigned long long seenFrameCamera = 0;
     SceneViewport::SelectionActions selectionActions;
     std::function<NodePtr(const std::string&)> cameraNodeProvider;
     QPointer<UndoHistory> undoHistory;
@@ -9197,6 +10817,9 @@ struct SceneViewport::Implementation {
     // A resize came while paints were held: QOpenGLWidget's own makes its context current.
     bool resizeOwed = false;
     QSize resizeOwedFrom;
+    // A move or resize came while paints were held: the window's image of the widget's area was
+    // painted without the widget, which leaves its frame hidden until that area is painted again.
+    bool composeAreaOwed = false;
     // A paint asked for a frame, which starts once the window has composed that paint.
     bool frameStartOwed = false;
     QTimer* frameStartFallback = nullptr;
@@ -9235,6 +10858,8 @@ struct SceneViewport::Implementation {
         unsigned long long absorbed = 0;
         QVariantList view;
         std::chrono::steady_clock::time_point startedAt;
+        // Took a payload load into Hydra: its sync time is the load's, not the view's.
+        bool tookInLoad = false;
         // Prepared to render no pass, only to grade the last render again and tint it.
         bool tintOnly = false;
     };
@@ -9282,6 +10907,8 @@ struct SceneViewport::Implementation {
     int standInRefillDelayMs = 250;
     // From its start to the GPU finishing it, the last full frame's cost, negative before any.
     double lastFullFrameMs = -1.;
+    // Frames left out of the cost because they took in a load.
+    unsigned long long loadFramesSkipped = 0;
     bool overBudget = false;
     // The view the last paint or frame start saw, and since when.
     QVariantList lastView;
@@ -9433,6 +11060,14 @@ struct SceneViewport::Implementation {
 
     StaleCueStyleEnum staleCueStyle = eStaleCueStyleOff;
     bool staleCueVisible = false;
+    // Made at the first cue with a parent to put them in; the parent may delete them first.
+    QPointer<SceneStaleCueOverlay> staleCueCorner;
+    std::array<QPointer<SceneStaleCueOverlay>, 4> staleCueEdges;
+    // The work the cue names: the latest seen, kept while the cue's hold keeps it up after the work ends.
+    SceneViewport::StaleWorkEnum staleCueWork = SceneViewport::eStaleWorkNone;
+    SceneViewport::StaleWorkEnum staleWorkPublished = SceneViewport::eStaleWorkNone;
+    // While out of date: no event marks the end of every kind of work, so the state is read again.
+    QTimer* outOfDatePoll = nullptr;
     // The isOutOfDate() last announced by outOfDateChanged().
     bool outOfDatePublished = false;
     // The conversion natronGeoBounds was last published for, while a script asks for them.
@@ -9797,6 +11432,12 @@ SceneViewport::SceneViewport(QWidget* parent)
     // documentation of QOpenGLWidget::UpdateBehavior, which says PartialUpdate keeps the
     // framebuffer's content between paints; not checked against Qt's source.
     setUpdateBehavior(QOpenGLWidget::PartialUpdate);
+    // The window composes the widget's frame under its own image of the other widgets, in which
+    // the widget's area is cleared at each of the widget's own paints. A parent painting that area
+    // while paints are held (updates off, so the widget's clear is skipped) would fill it with its
+    // background and hide the last frame; an opaque widget is left out of its parents' backgrounds.
+    // The view always fills its whole area.
+    setAttribute(Qt::WA_OpaquePaintEvent);
 
     if (SceneDrawTiming* timing = _imp->renderer.drawTiming()) {
         // A trace is read after its frame has been shown, so its record changes once more.
@@ -9809,6 +11450,14 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->drawStates.reset(new SceneDrawStateQueue([imp = _imp.get()](const std::function<void()>& run) { imp->postToView(run); },
                                                    [this](const SceneDrawChange& change) { deliverDrawChange(change); }));
 
+    _imp->cameraIdleTimer = new QTimer(this);
+    _imp->cameraIdleTimer->setSingleShot(true);
+    _imp->cameraIdleTimer->setInterval(250);
+    QObject::connect(_imp->cameraIdleTimer, &QTimer::timeout, this, [this]() { onCameraIdle(); });
+    _imp->outOfDatePoll = new QTimer(this);
+    _imp->outOfDatePoll->setSingleShot(true);
+    _imp->outOfDatePoll->setInterval(100);
+    QObject::connect(_imp->outOfDatePoll, &QTimer::timeout, this, [this]() { publishOutOfDate(); });
     _imp->componentWriteTimer = new QTimer(this);
     _imp->componentWriteTimer->setSingleShot(true);
     _imp->componentWriteTimer->setInterval(kComponentDragWriteMs);
@@ -9939,6 +11588,7 @@ SceneViewport::SceneViewport(QWidget* parent)
             if (imp->loadQuit) {
                 return;
             }
+            imp->renderer.countCommittedStageLoads([imp]() { return imp->loadQuit.load(); });
             {
                 SceneDrawRules rules;
                 U64 generation = 0;
@@ -10109,6 +11759,10 @@ SceneViewport::SceneViewport(QWidget* parent)
 SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
+    delete _imp->staleCueCorner.data();
+    for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
+        delete edge.data();
+    }
     _imp->closeView();
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
@@ -10122,6 +11776,7 @@ SceneViewport::~SceneViewport()
         std::lock_guard<std::mutex> lock(_imp->loadWakeMutex);
         _imp->loadQuit = true;
     }
+    _imp->renderer.stopLoadPacing();
     ++_imp->rendererSwitchLatest;
     _imp->renderer.cancelBackgroundFrame();
     _imp->queueChanged.notify_all();
@@ -10425,6 +12080,7 @@ SceneViewport::startBackgroundFrame()
     _imp->postToRenderThread([this, imp, loop, target, w, h, generation, frame]() {
         const double startMs = epochMs();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        const unsigned long long loadEditsBefore = imp->renderer.getDrawFilterStats().absorbedLoadEdits;
         bool converged = false;
         bool rendered = false;
         runLogged("rendering a frame", [imp, target, w, h, &converged, &rendered]() { rendered = imp->renderer.renderBackgroundFrame(imp->ensureRenderTarget(target, w, h), &converged); });
@@ -10443,7 +12099,9 @@ SceneViewport::startBackgroundFrame()
         finished.status = converged ? SceneViewportRenderer::eRenderStatusDone : SceneViewportRenderer::eRenderStatusRefining;
         // Read here: draw changes posted after the frame are taken in by the render thread before
         // the main thread hears of the frame.
-        finished.absorbed = imp->renderer.getDrawFilterStats().absorbed;
+        const SceneViewportRenderer::DrawFilterStats finishedStats = imp->renderer.getDrawFilterStats();
+        finished.absorbed = finishedStats.absorbed;
+        finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
         const auto done = [this, rendered, converged, fence, generation, finished, startMs, costMs, passes, fillCompleteAtStart]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
@@ -10504,6 +12162,9 @@ SceneViewport::refreshPaintHold()
 
     if (hold != _imp->paintsHeld) {
         _imp->paintsHeld = hold;
+        // Whether the window shows the widget's framebuffer as it is, for scripts: held, it shows
+        // the last frame however many paints are asked for.
+        setProperty("natronScenePaintsHeld", hold);
         // With its updates off, an update() asks the window for no composition either.
         setUpdatesEnabled(!hold);
         if (!hold) {
@@ -10511,6 +12172,14 @@ SceneViewport::refreshPaintHold()
                 _imp->resizeOwed = false;
                 QResizeEvent resize(size(), _imp->resizeOwedFrom);
                 QOpenGLWidget::resizeEvent(&resize);
+            }
+            if (_imp->composeAreaOwed) {
+                _imp->composeAreaOwed = false;
+                // The widget's own update() only renders its framebuffer when nothing else in the
+                // window is to be painted, and leaves the window's image of its area as it is.
+                if (QWidget* parent = parentWidget()) {
+                    parent->update(geometry());
+                }
             }
             update();
         }
@@ -10825,9 +12494,19 @@ SceneViewport::isComposing() const
 }
 
 void
+SceneViewport::noteBlankPaint()
+{
+    // Counted for scripts: a paint that leaves a scene's view the background colour alone.
+    if (_imp->renderer.hasScene() && _imp->renderer.getRendererError().empty()) {
+        setProperty("natronSceneBlankPaints", QVariant::fromValue<qulonglong>(property("natronSceneBlankPaints").toULongLong() + 1));
+    }
+}
+
+void
 SceneViewport::paintComposingStatus()
 {
     if (!_imp->presentedScene) {
+        noteBlankPaint();
         float background[3];
         _imp->renderer.getBackgroundColor(background);
         glClearColor(background[0], background[1], background[2], 1.f);
@@ -10855,8 +12534,11 @@ SceneViewport::setStaleCue(StaleCueStyleEnum style,
     }
     _imp->staleCueStyle = style;
     _imp->staleCueVisible = visible;
+    if (!visible && (_imp->staleWorkPublished == eStaleWorkNone)) {
+        _imp->staleCueWork = eStaleWorkNone;
+    }
     setProperty("natronStaleCueVisible", visible);
-    update();
+    placeStaleCue();
 }
 
 bool
@@ -10868,17 +12550,28 @@ SceneViewport::isStaleCueVisible() const
 bool
 SceneViewport::isOutOfDate() const
 {
-    if (_imp->requestedPayload.isEmpty() && _imp->requestedError.isEmpty() && !_imp->renderer.hasScene()) {
-        return false;
-    }
-
-    return (_imp->syncedSerial < _imp->requestedSerial) || _imp->stageAwaitsTakeIn() || _imp->composesScene();
+    return staleWork() != eStaleWorkNone;
 }
 
 void
 SceneViewport::publishOutOfDate()
 {
-    const bool outOfDate = isOutOfDate();
+    const StaleWorkEnum work = staleWork();
+    const bool outOfDate = (work != eStaleWorkNone);
+    if (outOfDate) {
+        _imp->staleCueWork = work;
+        if (isVisible() && !_imp->outOfDatePoll->isActive()) {
+            _imp->outOfDatePoll->start();
+        }
+    } else if (!_imp->staleCueVisible) {
+        _imp->staleCueWork = eStaleWorkNone;
+    }
+    if (work != _imp->staleWorkPublished) {
+        _imp->staleWorkPublished = work;
+        const char* const workNames[] = { "", "loading", "budget", "drawStates", "scene", "rendering" };
+        setProperty("natronSceneStaleWork", QString::fromUtf8(workNames[work]));
+        placeStaleCue();
+    }
     if (outOfDate == _imp->outOfDatePublished) {
         return;
     }
@@ -10913,39 +12606,6 @@ SceneViewport::publishGeoBounds()
         }
     });
     setProperty("natronGeoBounds", QVariantList { low[0], low[1], low[2], high[0], high[1], high[2] });
-}
-
-void
-SceneViewport::paintStaleCue(QPainter& painter)
-{
-    if (!_imp->staleCueVisible) {
-        return;
-    }
-    const QRectF bounds(rect());
-    switch (_imp->staleCueStyle) {
-    case eStaleCueStyleSubtleOutline: {
-        const QColor colour = QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha);
-        const double width = StaleCueLook::kOutlineWidth;
-        painter.fillRect(QRectF(bounds.left(), bounds.top(), bounds.width(), width), colour);
-        painter.fillRect(QRectF(bounds.left(), bounds.bottom() - width, bounds.width(), width), colour);
-        painter.fillRect(QRectF(bounds.left(), bounds.top() + width, width, bounds.height() - 2. * width), colour);
-        painter.fillRect(QRectF(bounds.right() - width, bounds.top() + width, width, bounds.height() - 2. * width), colour);
-        break;
-    }
-    case eStaleCueStyleCornerDot: {
-        const double radius = StaleCueLook::kDotRadius;
-        const QPointF centre(bounds.right() - (StaleCueLook::kDotInset + radius), bounds.top() + (StaleCueLook::kDotInset + radius));
-        painter.save();
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor::fromRgbF(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha));
-        painter.drawEllipse(centre, radius, radius);
-        painter.restore();
-        break;
-    }
-    case eStaleCueStyleOff:
-        break;
-    }
 }
 
 namespace {
@@ -11968,6 +13628,14 @@ SceneViewport::publishState()
     // The payload loads: whether requests wait, how many commits edited the stage, how long the last
     // batch held the viewer lock, and each failed prim's path and error.
     setProperty("natronSceneLoadsPending", _imp->renderer.hasPendingStageLoads());
+    const SceneViewportRenderer::LoadHoldEnum hold = _imp->renderer.getStageLoadHold();
+    const char* const holdNames[] = { "", "budget", "memory" };
+    const QString held = QString::fromUtf8(holdNames[hold]);
+    if (property("natronSceneLoadsHeld").toString() != held) {
+        setProperty("natronSceneLoadsHeld", held);
+        update();
+    }
+    setProperty("natronSceneLoadedFaces", QVariant::fromValue<qulonglong>(_imp->renderer.getLoadedFaces()));
     setProperty("natronSceneLoadEdits", QVariant::fromValue<qulonglong>(_imp->renderer.getStageLoadEditCount()));
     setProperty("natronSceneLoadedLayers", QVariant::fromValue<qulonglong>(_imp->loadedLayerCount));
     setProperty("natronSceneLoadHoldMs", _imp->renderer.getLastStageLoadHoldMs());
@@ -13111,6 +14779,376 @@ SceneViewport::setViewedNodeProvider(const std::function<NodePtr()>& provider)
     _imp->viewedNodeProvider = provider;
 }
 
+namespace {
+struct PolygonBudgetKnobs {
+    bool on = false;
+    bool loadBudget = false;
+    U64 loadLimit = 0;
+    SceneViewportRenderer::BudgetSettings settings;
+    SceneViewportRenderer::BudgetBoxesEnum budgetBoxes = SceneViewportRenderer::eBudgetBoxesBoxWire;
+};
+
+double
+viewerKnobNumber(const NodePtr& node,
+                 const char* name,
+                 double fallback)
+{
+    const KnobIPtr knob = node ? node->getKnobByName(name) : KnobIPtr();
+
+    if (KnobBoolBase* isBool = dynamic_cast<KnobBoolBase*>(knob.get())) {
+        return isBool->getValue() ? 1. : 0.;
+    }
+    if (KnobIntBase* isInt = dynamic_cast<KnobIntBase*>(knob.get())) {
+        return isInt->getValue();
+    }
+    if (KnobDoubleBase* isDouble = dynamic_cast<KnobDoubleBase*>(knob.get())) {
+        return isDouble->getValue();
+    }
+
+    return fallback;
+}
+
+void
+setViewerKnobNumber(const NodePtr& node,
+                    const char* name,
+                    double value)
+{
+    const KnobIPtr knob = node ? node->getKnobByName(name) : KnobIPtr();
+
+    if (KnobBoolBase* isBool = dynamic_cast<KnobBoolBase*>(knob.get())) {
+        isBool->setValue(value != 0.);
+    } else if (KnobIntBase* isInt = dynamic_cast<KnobIntBase*>(knob.get())) {
+        isInt->setValue(int(value));
+    } else if (KnobDoubleBase* isDouble = dynamic_cast<KnobDoubleBase*>(knob.get())) {
+        isDouble->setValue(value);
+    }
+}
+
+// Without a Viewer node, the budget is off.
+PolygonBudgetKnobs
+readPolygonBudgetKnobs(const NodePtr& node)
+{
+    PolygonBudgetKnobs knobs;
+
+    if (!node) {
+        return knobs;
+    }
+    knobs.on = viewerKnobNumber(node, kViewerParamPolygonBudget, 0.) != 0.;
+    knobs.settings.limit = (unsigned long long)std::max(0., viewerKnobNumber(node, kViewerParamPolygonLimit, double(knobs.settings.limit)));
+    knobs.loadBudget = viewerKnobNumber(node, kViewerParamLoadBudget, 0.) != 0.;
+    knobs.loadLimit = U64(std::max(0., viewerKnobNumber(node, kViewerParamLoadLimit, 0.)));
+    knobs.settings.countWholeScene = viewerKnobNumber(node, kViewerParamCountWholeScene, 0.) != 0.;
+    knobs.settings.cullDistance = viewerKnobNumber(node, kViewerParamCullDistance, 0.);
+    knobs.settings.fractionDistance = viewerKnobNumber(node, kViewerParamFractionDistance, 0.);
+    knobs.settings.fractionPercent = viewerKnobNumber(node, kViewerParamFractionPercent, knobs.settings.fractionPercent);
+    const int budgetBoxes = int(viewerKnobNumber(node, kViewerParamBudgetBoxes, 0.));
+    if ((budgetBoxes >= SceneViewportRenderer::eBudgetBoxesBoxWire) && (budgetBoxes <= SceneViewportRenderer::eBudgetBoxesOff)) {
+        knobs.budgetBoxes = SceneViewportRenderer::BudgetBoxesEnum(budgetBoxes);
+    }
+
+    return knobs;
+}
+} // anon namespace
+
+void
+SceneViewport::setPolygonBudgetKnobs(const std::function<NodePtr()>& viewerNode,
+                                     const std::function<void(const QString& text, const std::function<void()>& apply)>& edit)
+{
+    _imp->budgetNodeProvider = viewerNode;
+    _imp->budgetEdit = edit;
+    refreshPolygonBudget();
+}
+
+void
+SceneViewport::refreshPolygonBudget()
+{
+    const PolygonBudgetKnobs knobs = readPolygonBudgetKnobs(_imp->budgetNodeProvider ? _imp->budgetNodeProvider() : NodePtr());
+
+    _imp->renderer.setBudgetBoxes(knobs.budgetBoxes);
+    if (knobs.on) {
+        _imp->cameraIdleTimer->start();
+    } else {
+        _imp->cameraIdleTimer->stop();
+        _imp->renderer.stopBudget();
+    }
+    if (_imp->renderer.setLoadFaceLimit(knobs.loadBudget ? knobs.loadLimit : U64(0))) {
+        // Taking the mutex keeps the wake-up from falling between the thread's check and its wait.
+        {
+            std::lock_guard<std::mutex> lock(_imp->loadWakeMutex);
+        }
+        _imp->loadWake.notify_one();
+        publishState();
+    }
+    update();
+}
+
+void
+SceneViewport::onCameraIdle()
+{
+    const PolygonBudgetKnobs knobs = readPolygonBudgetKnobs(_imp->budgetNodeProvider ? _imp->budgetNodeProvider() : NodePtr());
+
+    // Before the first frame there is no camera to solve for; that frame starts the timer again.
+    if (knobs.on && _imp->renderer.requestBudget(knobs.settings)) {
+        publishOutOfDate();
+    }
+}
+
+void
+SceneViewport::editPolygonBudgetKnob(const char* name,
+                                     const QString& text,
+                                     double value)
+{
+    const NodePtr node = _imp->budgetNodeProvider ? _imp->budgetNodeProvider() : NodePtr();
+
+    if (!node) {
+        return;
+    }
+    const std::string knobName(name);
+    const std::function<void()> apply = [node, knobName, value]() { setViewerKnobNumber(node, knobName.c_str(), value); };
+    if (_imp->budgetEdit) {
+        _imp->budgetEdit(text, apply);
+    } else {
+        apply();
+    }
+    refreshPolygonBudget();
+}
+
+void
+SceneViewport::publishBudget()
+{
+    const NodePtr node = _imp->budgetNodeProvider ? _imp->budgetNodeProvider() : NodePtr();
+    const bool on = node && (viewerKnobNumber(node, kViewerParamPolygonBudget, 0.) != 0.);
+    const unsigned long long cameraSerial = _imp->renderer.getFrameCameraSerial();
+
+    if (cameraSerial != _imp->seenFrameCamera) {
+        _imp->seenFrameCamera = cameraSerial;
+        if (on) {
+            _imp->cameraIdleTimer->start();
+        }
+    }
+    const SceneViewportRenderer::BudgetStats stats = _imp->renderer.getBudgetStats();
+    QString hud;
+    if (on && (stats.serial != 0)) {
+        hud = tr("Budget: %1 / %2 polys, %3 demoted, %4 culled").arg(stats.drawn).arg(stats.limit).arg(stats.demoted).arg(stats.culled);
+        if (!stats.aloneOverLimit.empty()) {
+            QString alone = QString::fromStdString(stats.aloneOverLimit);
+            if (stats.aloneOverLimitInstance >= 0) {
+                alone += QString::fromUtf8("[%1]").arg(stats.aloneOverLimitInstance);
+            }
+            hud += tr(" (%1 alone exceeds the limit)").arg(alone);
+        }
+    }
+    QVariantMap published;
+    published[QString::fromUtf8("on")] = on;
+    published[QString::fromUtf8("bound")] = stats.bound;
+    published[QString::fromUtf8("serial")] = QVariant::fromValue<qulonglong>(stats.serial);
+    published[QString::fromUtf8("requested")] = QVariant::fromValue<qulonglong>(stats.requested);
+    published[QString::fromUtf8("solved")] = QVariant::fromValue<qulonglong>(stats.solved);
+    published[QString::fromUtf8("countsDiscarded")] = QVariant::fromValue<qulonglong>(stats.countsDiscarded);
+    published[QString::fromUtf8("counted")] = QVariant::fromValue<qulonglong>(stats.counted);
+    published[QString::fromUtf8("drawn")] = QVariant::fromValue<qulonglong>(stats.drawn);
+    published[QString::fromUtf8("limit")] = QVariant::fromValue<qulonglong>(stats.limit);
+    published[QString::fromUtf8("demoted")] = QVariant::fromValue<qulonglong>(stats.demoted);
+    published[QString::fromUtf8("culled")] = QVariant::fromValue<qulonglong>(stats.culled);
+    published[QString::fromUtf8("aloneOverLimit")] = QString::fromStdString(stats.aloneOverLimit);
+    published[QString::fromUtf8("aloneOverLimitInstance")] = QVariant::fromValue<qlonglong>(stats.aloneOverLimitInstance);
+    published[QString::fromUtf8("hidden")] = QVariant::fromValue<qulonglong>(stats.hidden);
+    published[QString::fromUtf8("masked")] = QVariant::fromValue<qulonglong>(stats.masked);
+    published[QString::fromUtf8("facedMeshes")] = QVariant::fromValue<qulonglong>(stats.facedMeshes);
+    published[QString::fromUtf8("held")] = QVariant::fromValue<qulonglong>(stats.held);
+    published[QString::fromUtf8("applies")] = QVariant::fromValue<qulonglong>(stats.applies);
+    published[QString::fromUtf8("budgetBoxFrames")] = QVariant::fromValue<qulonglong>(stats.budgetBoxFrames);
+    published[QString::fromUtf8("budgetBoxDrops")] = QVariant::fromValue<qulonglong>(stats.budgetBoxDrops);
+    published[QString::fromUtf8("budgetBoxCount")] = QVariant::fromValue<qulonglong>(stats.budgetBoxCount);
+    published[QString::fromUtf8("budgetBoxInstances")] = QVariant::fromValue<qulonglong>(stats.budgetBoxInstances);
+    published[QString::fromUtf8("budgetBoxMarkers")] = QVariant::fromValue<qulonglong>(stats.budgetBoxMarkers);
+    published[QString::fromUtf8("heldBoxCount")] = QVariant::fromValue<qulonglong>(stats.heldBoxCount);
+    published[QString::fromUtf8("heldBoxFrames")] = QVariant::fromValue<qulonglong>(stats.heldBoxFrames);
+    published[QString::fromUtf8("heldBareFrames")] = QVariant::fromValue<qulonglong>(stats.heldBareFrames);
+    published[QString::fromUtf8("cameraSerial")] = QVariant::fromValue<qulonglong>(cameraSerial);
+    published[QString::fromUtf8("idlePending")] = _imp->cameraIdleTimer->isActive();
+    published[QString::fromUtf8("hud")] = hud;
+    published[QString::fromUtf8("eye")] = QVariantList { stats.eye[0], stats.eye[1], stats.eye[2] };
+    published[QString::fromUtf8("demoteDistance")] = stats.demoteDistance;
+    published[QString::fromUtf8("countMs")] = stats.countMs;
+    published[QString::fromUtf8("countReadMs")] = stats.countReadMs;
+    published[QString::fromUtf8("unitsComputed")] = QVariant::fromValue<qulonglong>(stats.unitsComputed);
+    published[QString::fromUtf8("solveMs")] = stats.solveMs;
+    published[QString::fromUtf8("boxesMs")] = stats.boxesMs;
+    published[QString::fromUtf8("solvesDiscarded")] = QVariant::fromValue<qulonglong>(stats.solvesDiscarded);
+    published[QString::fromUtf8("solvesRefused")] = QVariant::fromValue<qulonglong>(stats.solvesRefused);
+    published[QString::fromUtf8("stopToSolveMs")] = stats.stopToSolveMs;
+    published[QString::fromUtf8("requestToSolveMs")] = stats.requestToSolveMs;
+    published[QString::fromUtf8("solveToApplyMs")] = stats.solveToApplyMs;
+    published[QString::fromUtf8("applyMs")] = stats.applyMs;
+    published[QString::fromUtf8("firstFrameMs")] = stats.firstFrameMs;
+    published[QString::fromUtf8("stopToFrameMs")] = stats.stopToFrameMs;
+    published[QString::fromUtf8("stopToFrameFrames")] = QVariant::fromValue<qulonglong>(stats.stopToFrameFrames);
+    QVariantMap spans;
+    for (const std::pair<const std::string, SceneViewportRenderer::BudgetStats::Span>& span : stats.spans) {
+        QVariantMap entry;
+        entry[QString::fromUtf8("lastMs")] = span.second.lastMs;
+        entry[QString::fromUtf8("maxMs")] = span.second.maxMs;
+        entry[QString::fromUtf8("totalMs")] = span.second.totalMs;
+        entry[QString::fromUtf8("count")] = QVariant::fromValue<qulonglong>(span.second.count);
+        spans[QString::fromStdString(span.first)] = entry;
+    }
+    published[QString::fromUtf8("spans")] = spans;
+    const auto pathList = [](const std::vector<std::string>& paths) {
+        QStringList list;
+        for (const std::string& path : paths) {
+            list.push_back(QString::fromStdString(path));
+        }
+
+        return list;
+    };
+    published[QString::fromUtf8("demotedPaths")] = pathList(stats.demotedPaths);
+    published[QString::fromUtf8("culledPaths")] = pathList(stats.culledPaths);
+    published[QString::fromUtf8("fractionedPaths")] = pathList(stats.fractionedPaths);
+    setProperty("natronSceneBudget", published);
+} // publishBudget
+
+SceneViewport::StaleWorkEnum
+SceneViewport::staleWork() const
+{
+    const Implementation& imp = *_imp;
+
+    if (imp.requestedPayload.isEmpty() && imp.requestedError.isEmpty() && !imp.renderer.hasScene()) {
+        return eStaleWorkNone;
+    }
+    if (imp.renderer.hasOutstandingStageLoads() || (imp.loadRoundsServiced < imp.loadRoundsTaken.load())) {
+        return eStaleWorkLoading;
+    }
+    const bool drawable = imp.renderer.hasScene() && imp.error.isEmpty() && imp.renderer.getRendererError().empty();
+    // While the camera is still to rest the budget held is the one meant for the frames drawn.
+    if (drawable && !imp.cameraIdleTimer->isActive() && imp.renderer.isBudgetOutstanding()) {
+        const NodePtr node = imp.budgetNodeProvider ? imp.budgetNodeProvider() : NodePtr();
+        if (node && (viewerKnobNumber(node, kViewerParamPolygonBudget, 0.) != 0.)) {
+            return eStaleWorkBudget;
+        }
+    }
+    if (isDrawPolicyPending()) {
+        return eStaleWorkDrawStates;
+    }
+    if ((imp.syncedSerial < imp.requestedSerial) || imp.stageAwaitsTakeIn() || imp.composesScene()) {
+        return eStaleWorkScene;
+    }
+    // A frame for the camera alone is left out, as is another delegate's refinement: neither
+    // stands for work on what the view shows.
+    const bool storm = (imp.renderer.getActiveRendererId() == kRenderDelegateStormId);
+    if (drawable && (imp.renderer.needsBackgroundFrame() || (imp.drawJobsQueued > 0) || (storm && (!imp.renderer.isFillComplete() || imp.renderer.isUploadingBudgetBoxes())))) {
+        return eStaleWorkRendering;
+    }
+
+    return eStaleWorkNone;
+}
+
+QString
+SceneViewport::staleWorkText(StaleWorkEnum work) const
+{
+    const QChar ellipsis(0x2026);
+
+    switch (work) {
+    case eStaleWorkLoading:
+        return tr("Loading payloads%1").arg(ellipsis);
+    case eStaleWorkBudget:
+        return tr("Applying budget%1").arg(ellipsis);
+    case eStaleWorkDrawStates:
+        return tr("Applying draw states%1").arg(ellipsis);
+    case eStaleWorkScene:
+        return tr("Updating scene%1").arg(ellipsis);
+    case eStaleWorkRendering:
+        return tr("Rendering%1").arg(ellipsis);
+    case eStaleWorkNone:
+        break;
+    }
+
+    return QString();
+}
+
+void
+SceneViewport::placeStaleCue()
+{
+    Implementation& imp = *_imp;
+    QWidget* parent = parentWidget();
+    const StaleCueStyleEnum style = imp.staleCueStyle;
+    const bool shown = parent && !isHidden() && isVisible() && (style != eStaleCueStyleOff);
+    const QString text = imp.staleCueVisible ? staleWorkText(imp.staleCueWork) : QString();
+
+    if (property("natronSceneStaleCueText").toString() != text) {
+        setProperty("natronSceneStaleCueText", text);
+    }
+    if (!shown) {
+        if (imp.staleCueCorner) {
+            imp.staleCueCorner->hide();
+        }
+        for (const QPointer<SceneStaleCueOverlay>& edge : imp.staleCueEdges) {
+            if (edge) {
+                edge->hide();
+            }
+        }
+
+        return;
+    }
+    const auto ensure = [parent](QPointer<SceneStaleCueOverlay>& part, SceneStaleCueOverlay::PartEnum kind) {
+        if (!part) {
+            part = new SceneStaleCueOverlay(parent, kind);
+        } else if (part->parentWidget() != parent) {
+            part->setParent(parent);
+        }
+    };
+    const auto place = [](SceneStaleCueOverlay* part, const QRect& rect) {
+        if (part->geometry() != rect) {
+            part->setGeometry(rect);
+        }
+        if (part->isHidden()) {
+            part->show();
+            part->raise();
+        }
+    };
+    const QRect area = geometry();
+
+    ensure(imp.staleCueCorner, SceneStaleCueOverlay::ePartCorner);
+    {
+        // Sized for the longest line, so that a change of line never uncovers what a held view
+        // would not repaint.
+        const QFontMetrics metrics = imp.staleCueCorner->fontMetrics();
+        int textWidth = 0;
+        for (int work = eStaleWorkLoading; work <= eStaleWorkRendering; ++work) {
+            textWidth = std::max(textWidth, metrics.horizontalAdvance(staleWorkText(StaleWorkEnum(work))));
+        }
+        const int radius = int(std::ceil(StaleCueLook::kDotRadius));
+        const int inset = int(StaleCueLook::kDotInset);
+        const int height = std::max(metrics.height() + SceneStaleCueOverlay::kShadowOffset, 2 * radius) + 2 * SceneStaleCueOverlay::kCornerPad;
+        const int width = textWidth + SceneStaleCueOverlay::kShadowOffset + SceneStaleCueOverlay::kTextGap + 2 * radius + 2 * SceneStaleCueOverlay::kCornerPad;
+        const int right = area.right() + 1 - inset + SceneStaleCueOverlay::kCornerPad;
+        const int centreY = area.top() + inset + radius;
+        const QRect corner(right - width, centreY - height / 2, width, height);
+        place(imp.staleCueCorner, corner.intersected(area));
+        imp.staleCueCorner->setCue(style, imp.staleCueVisible, text);
+    }
+    const bool outline = (style == eStaleCueStyleSubtleOutline);
+    const int line = std::max(1, int(std::ceil(StaleCueLook::kOutlineWidth)));
+    const QRect sides[4] = {
+        QRect(area.left(), area.top(), area.width(), line),
+        QRect(area.left(), area.bottom() + 1 - line, area.width(), line),
+        QRect(area.left(), area.top() + line, line, std::max(0, area.height() - 2 * line)),
+        QRect(area.right() + 1 - line, area.top() + line, line, std::max(0, area.height() - 2 * line)),
+    };
+    for (std::size_t i = 0; i < imp.staleCueEdges.size(); ++i) {
+        QPointer<SceneStaleCueOverlay>& edge = imp.staleCueEdges[i];
+        if (!outline) {
+            if (edge) {
+                edge->hide();
+            }
+            continue;
+        }
+        ensure(edge, SceneStaleCueOverlay::ePartEdge);
+        place(edge, sides[i]);
+        edge->setCue(style, imp.staleCueVisible, QString());
+    }
+} // placeStaleCue
+
 void
 SceneViewport::setSelectionActions(const SelectionActions& actions)
 {
@@ -13699,6 +15737,7 @@ SceneViewport::resizeEvent(QResizeEvent* e)
             _imp->resizeOwed = true;
             _imp->resizeOwedFrom = e->oldSize();
         }
+        _imp->composeAreaOwed = true;
         refreshPaintHold();
 
         return;
@@ -13724,7 +15763,11 @@ SceneViewport::paintGL()
     if (_imp->usesRenderThread && ((_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning)) {
         // A paint outside the hold, as a framebuffer grab: the render thread is making its context or
         // releasing GL objects the overlays and the refinement share, and the next paint after it
-        // shows the scene.
+        // shows the scene. The framebuffer keeps the frame it shows meanwhile.
+        if (_imp->presentedScene) {
+            return;
+        }
+        noteBlankPaint();
         float background[3];
         _imp->renderer.getBackgroundColor(background);
         glClearColor(background[0], background[1], background[2], 1.f);
@@ -13745,8 +15788,9 @@ SceneViewport::paintGL()
     std::optional<Implementation::PresentFrame> fresh;
     // Boxes over a cleared view stand for the scene, in place of any frame.
     bool standInShown = false;
-    // Nothing of a frame to show: no scene, a renderer that failed, or a stage held out of frames.
-    const bool blank = (w <= 0) || (h <= 0) || !imp->renderer.hasScene() || imp->renderer.isStageHeld() || !imp->renderer.getRendererError().empty();
+    // Nothing of a frame to show: no scene, a renderer that failed, or a stage held out of frames
+    // with no frame from before the hold to keep up.
+    const bool blank = (w <= 0) || (h <= 0) || !imp->renderer.hasScene() || (imp->renderer.isStageHeld() && !(stormOnRenderThread && imp->frontFrame)) || !imp->renderer.getRendererError().empty();
     if (!stormOnRenderThread) {
         imp->presentPacer.clear();
         imp->frontFrame.reset();
@@ -13757,15 +15801,21 @@ SceneViewport::paintGL()
         fresh = imp->presentPacer.takeReady();
         if (fresh) {
             imp->frontFrame = fresh;
-            imp->noteFullFrame(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fresh->startedAt).count());
-            setProperty("natronSceneLastFullFrameMs", imp->lastFullFrameMs);
+            if (fresh->tookInLoad) {
+                // Its cost is the load's sync, which would clear the view to boxes at every load chunk.
+                ++imp->loadFramesSkipped;
+                setProperty("natronSceneLoadFramesSkipped", qulonglong(imp->loadFramesSkipped));
+            } else {
+                imp->noteFullFrame(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fresh->startedAt).count());
+                setProperty("natronSceneLastFullFrameMs", imp->lastFullFrameMs);
+            }
         }
         const QVariantList view = imp->paintedView(w, h);
         imp->noteView(view);
         imp->updateStandInLatch(view);
         imp->renderer.setStandIn(imp->standInWanted(), imp->standInByModel);
         imp->renderer.setFill(imp->standInMode != Settings::eSceneStandInModeOff, imp->standInBudgetMs);
-        standInShown = !blank && ((imp->standInMode == Settings::eSceneStandInModeAlways) || imp->standInLatched);
+        standInShown = !blank && !imp->renderer.isStageHeld() && ((imp->standInMode == Settings::eSceneStandInModeAlways) || imp->standInLatched);
         // The paint never renders: a frame for this camera and size starts on the render thread
         // once the window has composed this paint, and the poll that finds it finished asks for
         // the paint that shows it. Until then the last frame stays up, whatever camera or size it
@@ -13816,6 +15866,7 @@ SceneViewport::paintGL()
     }
     _imp->renderer.setRecordDrawnGuides(property("natronSceneRecordGuides").toBool());
     _imp->renderer.setRecordDrawnBoxes(property("natronSceneRecordBoxes").toBool());
+    _imp->renderer.setRecordBudget(property("natronSceneRecordBudget").toBool());
     SceneViewportRenderer::RenderStatusEnum status = SceneViewportRenderer::eRenderStatusBusy;
     // Whether this paint shows a Storm frame no paint showed before.
     bool newStormFrame = false;
@@ -13831,6 +15882,9 @@ SceneViewport::paintGL()
             status = imp->frontFrame->status;
             newStormFrame = bool(fresh);
         } else {
+            if (!standInShown) {
+                noteBlankPaint();
+            }
             float background[3];
             imp->renderer.getBackgroundColor(background);
             glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -13868,7 +15922,7 @@ SceneViewport::paintGL()
 
         return;
     }
-    _imp->presentedScene = _imp->renderer.hasScene() && !_imp->renderer.isStageHeld();
+    _imp->presentedScene = _imp->renderer.hasScene() && (!_imp->renderer.isStageHeld() || (stormOnRenderThread && imp->frontFrame && !standInShown));
     // Only a paint showing a frame newer than the last one shows more of a reveal.
     if ((_imp->renderer.isDrawRevealing() || _imp->renderer.isDrawFilling()) && (!stormOnRenderThread || fresh)) {
         _imp->renderer.noteDrawRevealPresented();
@@ -13898,7 +15952,7 @@ SceneViewport::paintGL()
     // A frame of a fill still coming in is not the frame of the scene.
     // The fill is the Storm engine's, which another delegate leaves where it was.
     const bool fillComplete = !stormPaint || _imp->renderer.isFillComplete();
-    converged = converged && fillComplete;
+    converged = converged && fillComplete && !_imp->renderer.isUploadingBudgetBoxes();
     const SceneViewportRenderer::CameraExposure exposure = _imp->renderer.getCameraExposure();
     if (!(exposure == _imp->announcedExposure)) {
         _imp->announcedExposure = exposure;
@@ -13910,6 +15964,10 @@ SceneViewport::paintGL()
     publishRefineState();
     publishTransformState();
     publishDrawStats();
+    publishBudget();
+    if (_imp->renderer.isUploadingBudgetBoxes()) {
+        update();
+    }
     // A render-thread frame is shown after its render, once the GPU has finished it, and shows
     // the changes it took in then.
     const unsigned long long absorbed = (stormOnRenderThread && imp->frontFrame) ? imp->frontFrame->absorbed : _imp->renderer.getDrawFilterStats().absorbed;
@@ -13948,6 +16006,8 @@ SceneViewport::paintGL()
     }
     const QString rendererError = QString::fromStdString(_imp->renderer.getRendererError());
     setProperty("natronSceneRendererError", rendererError);
+    const QString cameraWarning = QString::fromStdString(_imp->renderer.getCameraWarning());
+    setProperty("natronSceneCameraWarning", cameraWarning);
     if (_imp->announcedRenderer != _imp->renderer.getActiveRendererId()) {
         // The render row shown or hidden resizes this widget, which inside its paint frees the
         // texture Qt then composes the window from.
@@ -14041,9 +16101,42 @@ SceneViewport::paintGL()
         }
         painter.setPen(QColor(200, 200, 200));
         painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignTop, hud);
+        const QString budgetHud = property("natronSceneBudget").toMap().value(QString::fromUtf8("hud")).toString();
+        if (property("natronSceneBudgetHud").toString() != budgetHud) {
+            setProperty("natronSceneBudgetHud", budgetHud);
+        }
+        int hudLines = 1;
+        if (!budgetHud.isEmpty()) {
+            painter.setPen(QColor(217, 115, 242));
+            painter.drawText(rect().adjusted(8, 6 + painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, budgetHud);
+            ++hudLines;
+        }
+        QString heldHud;
+        switch (_imp->renderer.getStageLoadHold()) {
+        case SceneViewportRenderer::eLoadHoldBudget:
+            heldHud = tr("Load limit reached %1 load again to override (%2 polys loaded)").arg(QChar(0x2014)).arg(_imp->renderer.getLoadedFaces());
+            break;
+        case SceneViewportRenderer::eLoadHoldMemory:
+            heldHud = tr("Loading stopped %1 system memory is low").arg(QChar(0x2014));
+            break;
+        case SceneViewportRenderer::eLoadHoldNone:
+            break;
+        }
+        if (property("natronSceneLoadsHeldHud").toString() != heldHud) {
+            setProperty("natronSceneLoadsHeldHud", heldHud);
+        }
+        if (!heldHud.isEmpty()) {
+            painter.setPen(QColor(230, 160, 80));
+            painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, heldHud);
+        }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignBottom, _imp->lockMessage);
+        }
+        if (!cameraWarning.isEmpty()) {
+            painter.setPen(QColor(230, 160, 80));
+            const int above = _imp->lockMessage.isEmpty() ? 6 : 24;
+            painter.drawText(rect().adjusted(8, 6, -8, -above), Qt::AlignLeft | Qt::AlignBottom | Qt::TextWordWrap, cameraWarning);
         }
     }
     if (!_imp->armedPick.isEmpty()) {
@@ -14055,7 +16148,6 @@ SceneViewport::paintGL()
         painter.setBrush(QColor(255, 255, 255, 30));
         painter.drawRect(QRect(_imp->pressPos, _imp->lastPos).normalized());
     }
-    paintStaleCue(painter);
     painter.end();
     publishOutOfDate();
     if (converged) {
@@ -14093,22 +16185,22 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
     const Qt::MouseButton button = e->button();
     Implementation::DragRoleEnum role = Implementation::eDragRoleNone;
-    if (matchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, button)) {
+    if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, button)) {
         role = Implementation::eDragRoleTumble;
-    } else if (matchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, button)) {
+    } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, button)) {
         role = Implementation::eDragRolePan;
-    } else if (matchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, button)) {
+    } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, button)) {
         role = Implementation::eDragRoleDolly;
-    } else if (matchesMouseBinding(kShortcutIDMouseViewer3DMarquee, modifiers, button)) {
+    } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DMarquee, modifiers, button)) {
         role = Implementation::eDragRoleMarquee;
     }
     bool clickSelects = true;
     SelectionModeEnum mode = eSelectionModeReplace;
-    if (matchesMouseBinding(kShortcutIDMouseViewer3DSelect, modifiers, button)) {
+    if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DSelect, modifiers, button)) {
         mode = eSelectionModeReplace;
-    } else if (matchesMouseBinding(kShortcutIDMouseViewer3DAddToSelection, modifiers, button)) {
+    } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DAddToSelection, modifiers, button)) {
         mode = eSelectionModeAdd;
-    } else if (matchesMouseBinding(kShortcutIDMouseViewer3DToggleSelection, modifiers, button)) {
+    } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DToggleSelection, modifiers, button)) {
         mode = eSelectionModeToggle;
     } else {
         clickSelects = false;
@@ -14563,7 +16655,7 @@ SceneViewport::wheelEvent(QWheelEvent* e)
     const QPoint angle = e->angleDelta();
     const double steps = ((angle.y() != 0) ? angle.y() : angle.x()) / 120.;
 
-    if ((steps == 0.) || !matchesMouseBinding(kShortcutIDMouseViewer3DDollyWheel, mouseBindingModifiers(e->modifiers(), _imp->spaceHeld), Qt::NoButton)) {
+    if ((steps == 0.) || !viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDollyWheel, mouseBindingModifiers(e->modifiers(), _imp->spaceHeld), Qt::NoButton)) {
         e->ignore();
 
         return;
@@ -14591,6 +16683,23 @@ SceneViewport::wheelEvent(QWheelEvent* e)
 bool
 SceneViewport::event(QEvent* e)
 {
+    if ((e->type() == QEvent::Move) && _imp->paintsHeld) {
+        _imp->composeAreaOwed = true;
+    }
+    switch (e->type()) {
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::Hide:
+    case QEvent::ParentChange:
+        placeStaleCue();
+        break;
+    case QEvent::Show:
+        placeStaleCue();
+        publishOutOfDate();
+        break;
+    default:
+        break;
+    }
     // The 3D viewer's keys win over the window shortcuts of the viewer tab around it.
     if (e->type() == QEvent::ShortcutOverride) {
         QKeyEvent* k = static_cast<QKeyEvent*>(e);
@@ -14604,7 +16713,7 @@ SceneViewport::event(QEvent* e)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && (_imp->handle != SceneGizmo::kNoHandle)) || ((k->key() == Qt::Key_Space) && bindingsUseSpace())) {
+            || ((k->key() == Qt::Key_Escape) && (_imp->handle != SceneGizmo::kNoHandle)) || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())) {
             e->accept();
 
             return true;
@@ -14647,7 +16756,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 
         return;
     }
-    if ((e->key() == Qt::Key_Space) && bindingsUseSpace()) {
+    if ((e->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace()) {
         _imp->spaceHeld = true;
         e->accept();
 
@@ -15163,6 +17272,9 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     QObject::connect(guides, &QAction::toggled, this, [this](bool show) {
         setShowGuides(show);
     });
+    if (_imp->budgetNodeProvider) {
+        addPolygonBudgetMenu(&menu);
+    }
 
     if (_imp->geometryContext) {
         menu.addSeparator();
@@ -15181,6 +17293,125 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     menu.exec(globalPos);
     clearGesture();
 } // showContextMenu
+
+// A view of the Viewer's knobs: each edit sets a knob, so it undoes like one.
+void
+SceneViewport::addPolygonBudgetMenu(QMenu* menu)
+{
+    const NodePtr node = _imp->budgetNodeProvider();
+
+    if (!node) {
+        return;
+    }
+    QMenu* budget = menu->addMenu(tr("Polygon Budget"));
+    budget->setObjectName(QString::fromUtf8("polygonBudgetMenu"));
+    const struct
+    {
+        const char* name;
+        QString label;
+    } toggles[] = {
+        { kViewerParamPolygonBudget, tr("Polygon Budget") },
+        { kViewerParamCountWholeScene, tr("Count Whole Scene") },
+        { kViewerParamLoadBudget, tr("Load Budget") },
+    };
+    for (const auto& toggle : toggles) {
+        QAction* action = budget->addAction(toggle.label);
+        action->setObjectName(QString::fromUtf8(toggle.name));
+        action->setCheckable(true);
+        action->setChecked(viewerKnobNumber(node, toggle.name, 0.) != 0.);
+        const char* name = toggle.name;
+        const QString label = toggle.label;
+        QObject::connect(action, &QAction::toggled, this, [this, name, label](bool on) {
+            editPolygonBudgetKnob(name, label, on ? 1. : 0.);
+        });
+    }
+    const auto addRow = [this, budget](const QString& label, QWidget* box) {
+        QWidget* row = new QWidget(budget);
+        QHBoxLayout* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(8, 2, 8, 2);
+        layout->addWidget(new QLabel(label, row));
+        box->setParent(row);
+        layout->addWidget(box);
+        QWidgetAction* action = new QWidgetAction(budget);
+        action->setDefaultWidget(row);
+        budget->addAction(action);
+    };
+    const struct
+    {
+        const char* name;
+        QString label;
+    } limits[] = {
+        { kViewerParamPolygonLimit, tr("Polygon Limit") },
+        { kViewerParamLoadLimit, tr("Load Limit") },
+    };
+    // Face counts pass 2^31 on heavy scenes; a double counts every face exactly up to 2^53.
+    const double largestExactCount = 9007199254740992.;
+    for (const auto& limit : limits) {
+        QDoubleSpinBox* box = new QDoubleSpinBox;
+        box->setObjectName(QString::fromUtf8(limit.name));
+        box->setDecimals(0);
+        box->setRange(0., largestExactCount);
+        box->setGroupSeparatorShown(true);
+        box->setValue(viewerKnobNumber(node, limit.name, 0.));
+        box->setKeyboardTracking(false);
+        addRow(limit.label, box);
+        const char* name = limit.name;
+        const QString label = limit.label;
+        QObject::connect(box, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, name, label](double value) {
+            editPolygonBudgetKnob(name, label, value);
+        });
+    }
+    const struct
+    {
+        const char* name;
+        QString label;
+        double maximum;
+    } numbers[] = {
+        { kViewerParamCullDistance, tr("Cull Distance"), 1e12 },
+        { kViewerParamFractionDistance, tr("Fraction Distance"), 1e12 },
+        { kViewerParamFractionPercent, tr("Fraction Percent"), 100. },
+    };
+    for (const auto& number : numbers) {
+        QDoubleSpinBox* box = new QDoubleSpinBox;
+        box->setObjectName(QString::fromUtf8(number.name));
+        box->setDecimals(3);
+        box->setRange(0., number.maximum);
+        box->setValue(viewerKnobNumber(node, number.name, 0.));
+        box->setKeyboardTracking(false);
+        addRow(number.label, box);
+        const char* name = number.name;
+        const QString label = number.label;
+        QObject::connect(box, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, name, label](double value) {
+            editPolygonBudgetKnob(name, label, value);
+        });
+    }
+    QMenu* budgetBoxSet = budget->addMenu(tr("Budget Boxes"));
+    budgetBoxSet->setObjectName(QString::fromUtf8(kViewerParamBudgetBoxes));
+    QActionGroup* budgetBoxGroup = new QActionGroup(budgetBoxSet);
+    const struct
+    {
+        const char* name;
+        QString label;
+        SceneViewportRenderer::BudgetBoxesEnum value;
+    } budgetBoxItems[] = {
+        { "budgetBoxBoxWire", tr("Box Wire"), SceneViewportRenderer::eBudgetBoxesBoxWire },
+        { "budgetBoxBoxShaded", tr("Box Shaded"), SceneViewportRenderer::eBudgetBoxesBoxShaded },
+        { "budgetBoxMarker", tr("Marker"), SceneViewportRenderer::eBudgetBoxesMarker },
+        { "budgetBoxOff", tr("Off"), SceneViewportRenderer::eBudgetBoxesOff },
+    };
+    const int current = int(viewerKnobNumber(node, kViewerParamBudgetBoxes, 0.));
+    for (const auto& item : budgetBoxItems) {
+        QAction* action = budgetBoxSet->addAction(item.label);
+        action->setObjectName(QString::fromUtf8(item.name));
+        action->setCheckable(true);
+        action->setChecked(current == int(item.value));
+        action->setActionGroup(budgetBoxGroup);
+        const int value = int(item.value);
+        QObject::connect(action, &QAction::triggered, this, [this, value]() {
+            editPolygonBudgetKnob(kViewerParamBudgetBoxes, tr("Budget Boxes"), value);
+        });
+    }
+} // addPolygonBudgetMenu
 
 NATRON_NAMESPACE_EXIT
 

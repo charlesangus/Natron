@@ -72,6 +72,7 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
@@ -183,7 +184,11 @@ public:
 
         parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
         parameters.gpuEnabled = false;
-        _engine.reset(new UsdImagingGLEngine(parameters));
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
         // Direct lighting only, which the expected values are worked out for.
@@ -319,7 +324,7 @@ public:
 private:
     int _size;
     SdfLayerRefPtr _layer;
-    std::unique_ptr<UsdImagingGLEngine> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
 
 // A sphere cage of radius about the origin, its poles on the view axis so the silhouette runs along
@@ -1572,6 +1577,7 @@ TEST(NatronUtilitySubdivRender, ATexturedUvSeamStaysContinuousPerTheInterpolatio
         SCOPED_TRACE(rule.GetString());
         SubdivRender render(rampSeamCage(path, rule), size);
 
+        render.setDevice(kUtilityDeviceCpu);
         render.setSetting(kUtilitySettingSubdivLevel, 3);
         render.render();
         EXPECT_EQ(std::string(), render.warning());

@@ -27,6 +27,7 @@ for finding where the time goes. Everything runs in the `natron-dev` container a
 | `edit_latency.sh`, `edit_latency_bench.py` | Edit-to-viewer latency of Read(raw) -> Develop RAW chain -> Grade or HSVKeyer -> Viewer from a Natron AppImage, with each node's cache state and device per edit; see Edit latency. |
 | `admission_bench.sh` | Both cache admission policies over `edit_latency.sh`, alternating run by run, with peak RSS and disk writes; see Admission policy bench. |
 | `reformat_filter_bench.sh`, `reformat_filter_bench.py` | CPU cost of a 4x Reformat downscale with Cubic and Lanczos 3, a main AppImage against a branch AppImage. |
+| `utility_raster_bench.sh`, `utility_raster_bench.py` | Natron Utility Ray mode against Raster mode on a projected card with motion blur, from a Natron AppImage on a GPU: median and p95 frame time per mode and sample count, and the Ray over Raster ratios. |
 | `classify.py` | Prints a boundedness verdict (CPU, bandwidth, IO, RAM, host overhead) per result record. |
 | `bezier_keying_bench.py` | Keys Roto Beziers at 1..K frames in NatronRenderer and prints the keying time per K, the median per-edit cost and the log-log slope against K. |
 | `geo_scale.py` | Times GeoTransform, GeoEdit, GeoDelete, GeoToUSD, `geoEncodePattern` and `geoExpandPoints` on a 10M-point grid with the bench-only `DISABLED_GeoBenchTest` suite (`Tests/GeoBench_Test.cpp`) of two `Tests` binaries, and prints median time and peak RSS per stage, before against after. |
@@ -269,6 +270,26 @@ python3 tools/bench/cache_probe_bench.py --tests build/release/Tests/Tests --dir
 
 `docs/cache/tiered-cache.md` (Assumed costs) says what each number means and what it decides. Results are appended to
 `build/bench/cache-probe.jsonl`; the exit code is non-zero when `miss_per_frame_ms` passes the 30 ms estimate.
+
+## Utility raster bench
+
+`utility_raster_bench.sh` runs a Natron AppImage on a Vulkan device with ray queries and the raster visibility
+capability; it runs by hand, not in ctest. It renders frame 1 of a projected-card shot with motion blur (the
+camera pans past a static projector while the card slides and turns) through a one-frame Write, in Ray and Raster
+mode alternately, at 9 and 36 samples a pixel, and writes the median and p95 frame times, the Ray over Raster
+ratios and each mode's measured blur to `<out-dir>/results.jsonl`. It exits 3 when Raster falls back to Ray, a
+render fails, either mode's last image has no motion blur (plate edges and card silhouette both smeared wider than
+W / 240 pixels), or the two modes' images are identical.
+
+```
+tools/bench/utility_raster_bench.sh <Natron.AppImage> [out-dir]
+BENCH_SIDES=2 BENCH_REPS=1 BENCH_WARMUPS=0 BENCH_SIZE="480 270" tools/bench/utility_raster_bench.sh <Natron.AppImage> [out-dir]
+BENCH_BLUR_CHECK="a.png b.png" python3 -I tools/bench/utility_raster_bench.py
+```
+
+The last line runs only the blur gate on existing PNGs. The gtest version of the bench, which times the executor
+without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRaster.Bench*'`.
+On llvmpipe the numbers say nothing about hardware; run it on the GPU host.
 
 ## Page-fault bench
 
@@ -632,6 +653,7 @@ whose engine lost the filter fails rather than reporting a cheap nothing.
 | `sibling_shot` | Screen grabs around one change on the sibling row, the branch and the root as control | `*_shot_changed_*`, `*_shot_frame_coverage`, `shot_reading`; `control_changed_pixels` at least 1 |
 | `orbit10k`, `boxes_shot` | orbit10k: `children` on every prim above the depth whose geometry-holding prims number nearest `BENCH_BOXES`, so each prim at that depth is one box, then, once that is on screen, an orbit; boxes_shot: `bbox` on the root and a grab | `orbit_fps`, `boxes_drawn`, `box_depth`, `boxes_presented_ms`, `stand_in_mode` (orbit10k forces Off and restores the previous mode), `paint_count` (orbit10k); skipped until the viewer publishes `natronSceneDrawBoxes` |
 | `draw_budget` | once the loads settled, an unjudged warm-up `bbox` and clear on the sibling row; then `bbox` then clear on the sibling row and on the widest row, `BENCH_BUDGET_REPEATS` times (default 2), then once more each with a trace | `draw_changes`, one entry per change; `sibling_picture_ms_max`, `wide_picture_ms_max`; `traced_stall_ms`; `warmup_change_ms` and `warmup_restore_ms` |
+| `budget_orbit` | the polygon budget at its defaults: an orbit of `BENCH_BUDGET_ORBIT_S` (default 2) seconds, a stop, a wait for the stop's budget to reach the screen, `BENCH_BUDGET_STOPS` times (default 10); the interaction stand-in is Off during it and restored; not applicable when the viewer publishes no `natronSceneBudget` or the Viewer's budget is off | `budget_stops` (per stop: `applied_ms`, `stall_ms`, `worst_frame_ms`, `frames`, `counted`, `drawn`, `demoted`, `culled`, `masked`, `faced_meshes`), `budget_orbit_fps`, `budget_stop_stall_ms`, `budget_stop_worst_frame_ms`; budgets `budget_orbit_fps` at least 30 (GPU only), `budget_stop_stall_ms` and `budget_stop_worst_frame_ms` at most 100, `budget_stops_applied` equal to the stops; judged on Island as well as the city |
 
 `frame_ms` is `total_ms` less `apply_ms`: from the call to the image that shows the change, without the
 render thread's time sending notices. `total_ms` is polled every 50 ms, so it bounds the time rather
@@ -698,6 +720,17 @@ a change, reveal steps included. The results go to `build/bench-gpu/heavy-scene-
 ```
 DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority tools/bench/heavy_scene_gpu_host.sh budget /path/to/Natron.AppImage
 ```
+
+```
+DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority tools/bench/heavy_scene_gpu_host.sh polybudget /path/to/Natron.AppImage
+```
+
+`polybudget` runs `budget_orbit` after `populate_full` and `load_all` on the city and on Island (textures
+staged next to the scene), under Island's RAM guard, with `NATRON_DRAW_STATE_TIMING=1`. Ten stops of two
+seconds of orbit each, about a minute per scene plus the loads. The results go to
+`build/bench-gpu/heavy-scene-polybudget.jsonl`. Locally it runs under Xvfb on the city
+(`BENCH_FIXTURE=city BENCH_LOAD_ALL=1 BENCH_SCENARIOS=populate_full,load_all,budget_orbit
+Tests/gui/run-gui-test.sh tools/bench/heavy_scene_bench.py <AppImage>`); frame figures are not valid there.
 
 `budget` runs only `draw_budget`, with `NATRON_DRAW_STATE_TIMING=1`, for a budget table without the gate: on flat after `populate_full`, on
 the city and Lobby after `populate_full` and `load_all`, and on Island after `populate_full`, under its

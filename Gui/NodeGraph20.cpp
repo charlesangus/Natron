@@ -141,6 +141,41 @@ canSpliceIntoPipe(const NodePtr& destNode,
     return entryNode->canConnectInput(srcNode, entryInput) == Node::eCanConnectInput_ok;
 }
 
+void
+supersedeForPreview(std::vector<std::pair<NodeGuiWPtr, int>>* superseded,
+                    const NodeGuiPtr& owner,
+                    int input)
+{
+    Edge* edge = owner ? owner->getInputArrow(input) : 0;
+    if (edge) {
+        edge->setHiddenByPreview(true);
+        superseded->push_back(std::make_pair(NodeGuiWPtr(owner), input));
+    }
+}
+
+// In the Arrow style an output's stub goes once the output feeds a node; the nub stays.
+void
+supersedeOutputStubForPreview(std::vector<std::pair<NodeGuiWPtr, int>>* superseded,
+                              const NodeGuiPtr& source)
+{
+    if (appPTR->getCurrentSettings()->getOutputStyle() != Settings::eOutputStyleNub) {
+        supersedeForPreview(superseded, source, -1);
+    }
+}
+
+void
+restoreSupersededByPreview(std::vector<std::pair<NodeGuiWPtr, int>>* superseded)
+{
+    for (std::size_t i = 0; i < superseded->size(); ++i) {
+        NodeGuiPtr owner = (*superseded)[i].first.lock();
+        Edge* edge = owner ? owner->getInputArrow((*superseded)[i].second) : 0;
+        if (edge) {
+            edge->setHiddenByPreview(false);
+        }
+    }
+    superseded->clear();
+}
+
 } // anonymous namespace
 
 void
@@ -197,8 +232,8 @@ NodeGraph::clearSpliceHint()
     if (!_imp->_splicePipe) {
         return;
     }
-    _imp->_splicePipe->setUseHighlight(false);
     _imp->_splicePipe = 0;
+    restoreSupersededByPreview(&_imp->_spliceSuperseded);
     _imp->_hintInputEdge->hide();
     _imp->_hintOutputEdge->hide();
 }
@@ -399,7 +434,11 @@ NodeGraph::checkForSpliceHint()
     clearSpliceHint();
     _imp->_splicePipe = bestPipe;
     _imp->_spliceEntryInput = bestEntryInput;
-    bestPipe->setUseHighlight(true);
+    // The preview shows the pipes as the drop leaves them: the pipe itself is re-routed to come
+    // from the exit, and the entry's free input becomes the pipe from the old source.
+    supersedeForPreview(&_imp->_spliceSuperseded, bestPipe->getDest(), bestPipe->getInputNumber());
+    supersedeForPreview(&_imp->_spliceSuperseded, _imp->_spliceEntry, _imp->_spliceEntryInput);
+    supersedeOutputStubForPreview(&_imp->_spliceSuperseded, _imp->_spliceExit);
 
     _imp->_hintInputEdge->setInputNumber(_imp->_spliceEntryInput);
     _imp->_hintInputEdge->setSourceAndDestination(bestPipe->getSource(), _imp->_spliceEntry);
@@ -445,6 +484,7 @@ NodeGraph::clearKissPreview()
     _imp->_kissTarget.reset();
     _imp->_kissInput = -1;
     _imp->_kissFromOutput = false;
+    restoreSupersededByPreview(&_imp->_kissSuperseded);
     if (_imp->_kissPreviewEdge && _imp->_kissPreviewEdge->isVisible()) {
         _imp->_kissPreviewEdge->hide();
     }
@@ -585,16 +625,18 @@ NodeGraph::updateKissPreview()
         return;
     }
 
+    restoreSupersededByPreview(&_imp->_kissSuperseded);
     _imp->_kissDragged = dragged;
     _imp->_kissTarget = target;
     _imp->_kissInput = plan.inputNb;
     _imp->_kissFromOutput = fromOutput;
+    const NodeGuiPtr& kissDest = fromOutput ? target : dragged;
+    const NodeGuiPtr& kissSource = fromOutput ? dragged : target;
+    // The free input the kiss connects is drawn as the connected pipe, not beside it.
+    supersedeForPreview(&_imp->_kissSuperseded, kissDest, plan.inputNb);
+    supersedeOutputStubForPreview(&_imp->_kissSuperseded, kissSource);
     preview->setInputNumber(plan.inputNb);
-    if (fromOutput) {
-        preview->setSourceAndDestination(dragged, target);
-    } else {
-        preview->setSourceAndDestination(target, dragged);
-    }
+    preview->setSourceAndDestination(kissSource, kissDest);
     preview->setVisible(true);
 } // NodeGraph::updateKissPreview
 
@@ -1035,6 +1077,7 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
     QRectF sceneR = visibleSceneRect();
 
     bool mustUpdateNavigator = false;
+    Edge* hoverEdge = 0;
     ///Apply actions
     switch (_imp->_evtState) {
     case eEventStateDraggingArrow: {
@@ -1153,6 +1196,11 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
             // A press on a port picks up a pipe rather than the node, so the node's hand would
             // promise the wrong gesture.
             NearbyItemEnum nearbyItemCode = portNearbyMouse(e->pos(), &portNode, &portInput, &portOutput) ? eNearbyItemNone : hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+            // Only what a press here would pick up is highlighted: on a Dot's disk that is the Dot,
+            // so its ring shows only once the pointer is in the ring's own hit area.
+            if (nearbyItemCode == eNearbyItemNodeEdge) {
+                hoverEdge = nearbyEdge;
+            }
 
             switch (nearbyItemCode) {
             case eNearbyItemNode:
@@ -1188,6 +1236,9 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
 
 
     _imp->_lastMousePos = e->pos();
+
+    // A held arrow follows the cursor, so the search would find the arrow itself.
+    setHoverEdge((e->buttons() == Qt::NoButton && !hasPickedUpArrow()) ? hoverEdge : 0);
 
     // Runs after the switch so that a pan or zoom done by this same move is already applied.
     dragPickedUpArrowToCursor();

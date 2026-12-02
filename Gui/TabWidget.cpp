@@ -710,7 +710,10 @@ TabWidget::floatPane(QPoint* position)
         parent = parent->parentWidget();
     }
 
-
+    // Closing the splitter lays this pane out again at once, in whatever height the parent
+    // splitter leaves the emptied container beside the moved sibling. Next to a pane with tall
+    // minimums that is shorter than a viewer's toolbars, which would float with no image area.
+    const QSize dockedSize = size();
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
     //setParent(0);
@@ -718,8 +721,7 @@ TabWidget::floatPane(QPoint* position)
         closeSplitterAndMoveOtherSplitToParent(parentSplitter);
     }
 
-
-    floatingW->setWidget(this);
+    floatingW->setWidget(this, dockedSize);
 
     if (position) {
         floatingW->move(*position);

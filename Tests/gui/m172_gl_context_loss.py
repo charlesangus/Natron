@@ -19,6 +19,9 @@ framebuffer at each step:
   redocked        the tab moved back to the pane it came from (GuiApp.moveTab()).
   floated-twice   floated, then moved straight into a second floating pane.
   closed          that floating window closed, which moves its tabs to the anchor pane.
+After each float the moved widget must have an area on an exposed window and swap a frame there
+before it is measured; every measurement notes the widget's and window's size, visibility, exposure
+and frame count in results.txt.
 A step passes when the widget still exists, its text-pixel count is at least TEXT_KEEP_FRACTION of
 the baseline, at most SOLID_MAX_FRACTION of those pixels are solid, and natron.log has no new
 GL_ERROR line. A glyph atlas name left over from a dead context names no texture in the new one, so
@@ -81,7 +84,7 @@ PARAM_INTERACT_SKIP = ("no bundled or test plugin has a non-parametric parameter
 try:
     import NatronEngine
     import shiboken6
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import SIGNAL, QObject, QPoint, Qt
     from PySide6.QtGui import QGuiApplication, QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMainWindow
@@ -164,6 +167,50 @@ try:
             image = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(),
                                                                 widget.width(), widget.height()).toImage()
         return image
+
+    # Frames each watched widget has swapped since watching began, keyed by address; None when the
+    # widget offers no frameSwapped signal. The slots are kept here so they outlive their wrappers.
+    frames = {}
+    _frame_slots = []
+
+    def watch_frames(cls, address):
+        if address in frames:
+            return
+        frames[address] = 0
+
+        def swapped():
+            frames[address] += 1
+
+        try:
+            QObject.connect(find_by_ptr(cls, address), SIGNAL("frameSwapped()"), swapped)
+            _frame_slots.append(swapped)
+        except Exception as e:
+            frames[address] = None
+            report("NOTE no frameSwapped signal on the %s at %#x: %s" % (cls, address, e))
+
+    def gl_state(cls, address):
+        """One line of size, visibility and exposure for the widget and its window."""
+        w = find_by_ptr(cls, address)
+        if w is None:
+            return "%s gone" % cls
+        window = w.window()
+        handle = window.windowHandle()
+        return ("%s %dx%d visible=%s in %s %dx%d visible=%s handle=%s exposed=%s frames=%s"
+                % (cls, w.width(), w.height(), w.isVisible(), gt.class_name(window), window.width(),
+                   window.height(), window.isVisible(), handle is not None,
+                   handle is not None and handle.isExposed(), frames.get(address, "unwatched")))
+
+    def drawn_since(cls, address, mark):
+        """Whether the widget has an area on an exposed window and has swapped a frame since mark.
+        A widget moved to another top-level window rebuilds its GL context and has not painted
+        until its first frame there."""
+        w = find_by_ptr(cls, address)
+        if w is None or not w.isVisible() or w.width() <= 0 or w.height() <= 0:
+            return False
+        handle = w.window().windowHandle()
+        if handle is None or not handle.isExposed():
+            return False
+        return frames.get(address) is None or mark is None or frames[address] > mark
 
     def solid_fraction(hits, width, height):
         """The share of hits whose 3x3 neighbourhood is all hits."""
@@ -264,6 +311,7 @@ try:
             if not check(w is not None, "%s: the %s still exists" % (step, label)):
                 survived = False
                 continue
+            report("NOTE %s: %s" % (step, gl_state(cls, address)))
             image = framebuffer(w)
             count, solid = text_pixels(image, label in COLOURED_TEXT_LABELS)
             save_image(image, "m172-%s-%s" % (label.replace(" ", "-"), step))
@@ -296,6 +344,8 @@ try:
         def widget():
             return find_by_ptr(cls, address)
 
+        watch_frames(cls, address)
+
         home = pane_name_of(widget())
         require(home is not None, "the %s is in a pane" % section_name)
 
@@ -308,9 +358,13 @@ try:
         yield ("sleep", SETTLE_MS)
         require((yield from measure("docked", targets, baselines, errors_before)), "the %s is up" % section_name)
 
+        mark = frames[address]
         app.getTabWidget(split_name).floatPane()
         ok = yield ("until", lambda: is_floating(widget()) and widget().isVisible(), POLL_TIMEOUT_S)
         check(ok, "floated: the %s is in a floating window" % section_name)
+        ok = yield ("until", lambda: drawn_since(cls, address, mark), POLL_TIMEOUT_S)
+        check(ok, "floated: the %s has an exposed area and has drawn a frame (%s)"
+              % (section_name, gl_state(cls, address)))
         if not (yield from measure("floated", targets, baselines, errors_before)):
             return
 
@@ -337,9 +391,13 @@ try:
         second.floatPane()
         second = None
         QApplication.processEvents()
+        mark = frames[address]
         check(app.moveTab(tab, app.getTabWidget(second_name)), "floated-twice: moveTab between floating windows")
         ok = yield ("until", lambda: pane_name_of(widget()) == second_name and widget().isVisible(), POLL_TIMEOUT_S)
         check(ok, "floated-twice: the %s is in the second floating window" % section_name)
+        ok = yield ("until", lambda: drawn_since(cls, address, mark), POLL_TIMEOUT_S)
+        check(ok, "floated-twice: the %s has an exposed area and has drawn a frame (%s)"
+              % (section_name, gl_state(cls, address)))
         close_floating_pane(first_name)
         if not (yield from measure("floated-twice", targets, baselines, errors_before)):
             return

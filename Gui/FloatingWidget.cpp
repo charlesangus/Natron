@@ -105,9 +105,9 @@ FloatingWidget::~FloatingWidget()
 }
 
 void
-FloatingWidget::setWidget(QWidget* w)
+FloatingWidget::setWidget(QWidget* w, const QSize& minSize)
 {
-    QSize widgetSize = w->size();
+    QSize widgetSize = w->size().expandedTo(minSize);
 
     assert(w);
     if (_embeddedWidget) {

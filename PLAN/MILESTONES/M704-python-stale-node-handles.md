@@ -21,3 +21,4 @@
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM, from the implementer) — One helper, `lockOrRaise` (`Engine/PyParameter.h`), sets `RuntimeError("The node/parameter no longer exists.")`; Effect/Param/Group methods resolve through it. Bindings with ownership rules early-return via typesystem templates (`rejectDeletedNode/Param/Group`); custom-return bindings check `returnOnPythonError` after the call. Node user-param methods hold a weak node reference instead of a raw holder pointer. `Param.checkIsEditable` now raises on a missing knob. Left out: group methods on a non-group stale Effect (return None/[] as before), App/AppSettings/roto/tracker wrapper classes.

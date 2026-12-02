@@ -38,6 +38,7 @@
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/typeHeaders.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/base/vt/visitValue.h>
@@ -651,6 +652,33 @@ withSubdivision(bool subdivide,
     Reset reset;
     gSubdivides = subdivide;
     job();
+}
+
+std::string
+rejectionText(const VtDictionary& renderStats)
+{
+    const VtDictionary::const_iterator found = renderStats.find("natron:materialRejections");
+    std::string ret;
+
+    if ((found == renderStats.end()) || !found->second.IsHolding<VtDictionary>()) {
+        return ret;
+    }
+    for (const std::pair<const std::string, VtValue>& material : found->second.UncheckedGet<VtDictionary>()) {
+        if (!material.second.IsHolding<std::vector<std::string>>()) {
+            continue;
+        }
+        const std::vector<std::string>& rejections = material.second.UncheckedGet<std::vector<std::string>>();
+        if (rejections.empty()) {
+            continue;
+        }
+        std::string line = "Cycles could not take all of the material " + material.first + ": ";
+        for (std::size_t i = 0; i < rejections.size(); ++i) {
+            line += (i ? "; " : "") + rejections[i];
+        }
+        ret += (ret.empty() ? "" : "\n") + line + ".";
+    }
+
+    return ret;
 }
 
 const DelegateSupport::Support&

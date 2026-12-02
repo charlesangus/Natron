@@ -63,7 +63,125 @@ terminalLabel(const ShaderTerminal& terminal)
     return renderer + " " + shaderLabelFromScriptName(terminal.output);
 }
 
+NetworkChoice
+choice(const std::string& id,
+       const std::string& label)
+{
+    NetworkChoice ret;
+
+    ret.id = id;
+    ret.label = label;
+    ret.value = id;
+
+    return ret;
+}
+
+// One Cycles material setting: a knob of the Output node named after the setting, on the Cycles
+// page.
+NetworkAttribute
+cyclesSetting(const std::string& setting,
+              NetworkKnobKind knob,
+              const std::string& hint)
+{
+    NetworkAttribute attribute;
+
+    attribute.name = std::string(kShaderTargetCycles) + "_" + setting;
+    attribute.label = shaderLabelFromScriptName(attribute.name);
+    attribute.hint = hint;
+    attribute.page = "Cycles";
+    attribute.knob = knob;
+    attribute.targets = { kShaderTargetCycles };
+
+    return attribute;
+}
+
+// The Cycles settings of a material, with the values and defaults of the Cycles Shader's own.
+std::vector<NetworkAttribute>
+cyclesSettings()
+{
+    std::vector<NetworkAttribute> ret;
+
+    NetworkAttribute displacement = cyclesSetting("displacement_method", NetworkKnobKind::Choice,
+                                                  "How the Cycles Displacement terminal moves the surface. Bump only shades as if "
+                                                  "displaced, True moves the geometry's vertices, so the mesh needs vertices dense "
+                                                  "enough to show it, and Both moves them and bumps the detail between them.");
+    displacement.choices = { choice("bump", "Bump"), choice("true", "True"), choice("both", "Both") };
+    ret.push_back(displacement);
+
+    NetworkAttribute emission = cyclesSetting("emission_sampling_method", NetworkKnobKind::Choice,
+                                              "Which sides of an emissive surface Cycles samples as a light. Auto picks from "
+                                              "the emission, None treats the surface as a plain emitter that lights the scene "
+                                              "only where rays happen to hit it.");
+    emission.choices = { choice("none", "None"), choice("auto", "Auto"), choice("front", "Front"), choice("back", "Back"), choice("front_back", "Front Back") };
+    emission.defaultChoice = 1;
+    ret.push_back(emission);
+
+    NetworkAttribute shadow = cyclesSetting("use_transparent_shadow", NetworkKnobKind::Bool,
+                                            "Shadow rays pass through the surface where it is transparent. Off, the "
+                                            "surface casts a full shadow whatever its transparency.");
+    shadow.defaults = { 1. };
+    ret.push_back(shadow);
+
+    NetworkAttribute bump = cyclesSetting("use_bump_map_correction", NetworkKnobKind::Bool,
+                                          "Corrects the shading normals a bump map gives at grazing angles, where they "
+                                          "would face away from the camera and turn black.");
+    bump.defaults = { 1. };
+    ret.push_back(bump);
+
+    NetworkAttribute volumeSampling = cyclesSetting("volume_sampling_method", NetworkKnobKind::Choice,
+                                                    "How Cycles picks the points it shades along a ray through the volume. "
+                                                    "Distance suits dense volumes, Equiangular volumes lit by nearby small "
+                                                    "lights, and Multiple Importance mixes the two.");
+    volumeSampling.choices = { choice("distance", "Distance"), choice("equiangular", "Equiangular"), choice("multiple_importance", "Multiple Importance") };
+    volumeSampling.defaultChoice = 2;
+    ret.push_back(volumeSampling);
+
+    NetworkAttribute interpolation = cyclesSetting("volume_interpolation_method", NetworkKnobKind::Choice,
+                                                   "How the volume's grids are read between their voxels: Linear, or Cubic, "
+                                                   "which is smoother and slower.");
+    interpolation.choices = { choice("linear", "Linear"), choice("cubic", "Cubic") };
+    ret.push_back(interpolation);
+
+    NetworkAttribute stepRate = cyclesSetting("volume_step_rate", NetworkKnobKind::Double,
+                                              "Scales the distance between the steps Cycles takes through a volume whose "
+                                              "density varies. Lower is more accurate and slower.");
+    stepRate.defaults = { 1. };
+    stepRate.hasDisplayMinimum = true;
+    stepRate.displayMinimum = 0.01;
+    stepRate.hasDisplayMaximum = true;
+    stepRate.displayMaximum = 10.;
+    ret.push_back(stepRate);
+
+    NetworkAttribute passId = cyclesSetting("pass_id", NetworkKnobKind::Int,
+                                            "The material's index, which the material index pass writes for every pixel the "
+                                            "material covers.");
+    passId.defaults = { 0. };
+    passId.hasDisplayMinimum = true;
+    passId.displayMinimum = 0.;
+    passId.hasDisplayMaximum = true;
+    passId.displayMaximum = 100.;
+    ret.push_back(passId);
+
+    return ret;
+} // cyclesSettings
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+const std::vector<ShaderSetting>&
+shaderOutputSettings()
+{
+    static const std::vector<ShaderSetting> settings = [] {
+        std::vector<ShaderSetting> ret;
+        const std::string prefix = std::string(kShaderTargetCycles) + "_";
+        for (const NetworkAttribute& attribute : cyclesSettings()) {
+            ret.push_back(ShaderSetting { attribute.name, kShaderTargetCycles, std::string(kShaderTargetCycles) + ":" + attribute.name.substr(prefix.size()) });
+        }
+
+        return ret;
+    }();
+
+    return settings;
+}
 
 const std::vector<ShaderTerminal>&
 shaderOutputTerminals()
@@ -89,7 +207,8 @@ shaderOutputLayout()
     layout.label = "Output";
     layout.description = "The material a builder makes: each renderer reads its surface, displacement "
                          "and volume from the shader connected to that terminal. A terminal with "
-                         "nothing connected leaves that output off the material.";
+                         "nothing connected leaves that output off the material. The knobs are settings "
+                         "of the material as a whole, such as how its displacement is applied.";
     layout.grouping = "Shader";
     layout.targets = { kShaderTargetCycles, kShaderTargetMoonRay };
     layout.builderResult = true;
@@ -108,6 +227,10 @@ shaderOutputLayout()
         layout.attributes.push_back(attribute);
         layout.defaultPorts.push_back(terminal.port);
     }
+    for (const NetworkAttribute& setting : cyclesSettings()) {
+        layout.attributes.push_back(setting);
+    }
+    layout.pages = { "Cycles" };
     layout.searchAliases = { "output", "material", "terminal" };
 
     return layout;

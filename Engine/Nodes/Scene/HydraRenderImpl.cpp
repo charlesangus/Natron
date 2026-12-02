@@ -2372,6 +2372,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             entry.supportChecked = true;
         }
         entry.warning = entry.supportWarning;
+        if (CyclesAovs::isCycles(renderer)) {
+            const std::string rejected = CyclesAovs::rejectionText(engine->GetRenderStats());
+            if (!rejected.empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + rejected;
+            }
+        }
         entry.errors.clear();
         entry.device.clear();
         if (renderer == kRenderDelegateUtilityId) {

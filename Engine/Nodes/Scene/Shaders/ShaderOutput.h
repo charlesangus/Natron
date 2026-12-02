@@ -56,8 +56,23 @@ struct ShaderTerminal {
 const std::vector<ShaderTerminal>& shaderOutputTerminals();
 
 /**
+ * @brief A setting of the material itself, as opposed to one of its shaders: an Output node
+ * knob, authored on the material as config:<key> when it differs from its default.
+ **/
+struct ShaderSetting {
+    // The Output node attribute holding it.
+    std::string attribute;
+    std::string target;
+    // The key the renderer reads it under in the material network's config.
+    std::string key;
+};
+
+// The material settings each renderer reads, in the order of their knobs.
+const std::vector<ShaderSetting>& shaderOutputSettings();
+
+/**
  * @brief The layout of the Output node a material builder reads its material from: one port per
- * terminal, each taking its renderer's nodes only, and no outputs.
+ * terminal, each taking its renderer's nodes only, a knob per material setting, and no outputs.
  **/
 NetworkNodeLayout shaderOutputLayout();
 

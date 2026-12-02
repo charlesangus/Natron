@@ -165,6 +165,55 @@ tableValue(const NetworkAttribute& attribute,
     return PXR_NS::VtValue(array);
 }
 
+// Cycles bakes every curve and ramp into a table of this many entries over its range.
+const int kCurveSamples = 256;
+
+// A curve knob's dimensions sampled at evenly spaced positions across its range: one array of
+// floats for one dimension, of triples for three.
+PXR_NS::VtValue
+curveSamples(const KnobParametricPtr& knob,
+             const PXR_NS::SdfValueTypeName& type)
+{
+    const std::pair<double, double> range = knob->getParametricRange();
+    const int dimensions = knob->getDimension();
+    const auto sample = [&knob, &range, dimensions](int dimension, int index) {
+        const double position = range.first + (range.second - range.first) * index / (kCurveSamples - 1);
+        double value = 0.;
+        if (knob->getValue(std::min(dimension, dimensions - 1), position, &value) != eStatusOK) {
+            value = 0.;
+        }
+
+        return (float)value;
+    };
+
+    if (type == PXR_NS::SdfValueTypeNames->FloatArray) {
+        PXR_NS::VtFloatArray array(kCurveSamples);
+        for (int i = 0; i < kCurveSamples; ++i) {
+            array[i] = sample(0, i);
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    PXR_NS::VtVec3fArray array(kCurveSamples);
+    for (int i = 0; i < kCurveSamples; ++i) {
+        array[i] = PXR_NS::GfVec3f(sample(0, i), sample(1, i), sample(2, i));
+    }
+
+    return PXR_NS::VtValue(array);
+}
+
+// The USD input an attribute is authored as. A USD property name cannot hold '.', so a member of
+// a struct (tex_mapping.scale) is namespaced with ':' instead.
+PXR_NS::TfToken
+inputToken(const std::string& attributeName)
+{
+    std::string name = attributeName;
+
+    std::replace(name.begin(), name.end(), '.', ':');
+
+    return PXR_NS::TfToken(name);
+}
+
 PXR_NS::GfMatrix4d
 matrixValue(const KnobDoublePtr& knob,
             int dimensions,
@@ -266,6 +315,34 @@ public:
         return true;
     }
 
+    /**
+     * @brief Authors the material setting the knob of attribute of the Output node holds as the
+     * material's config:<key>, when the knob differs from its default.
+     **/
+    bool authorSetting(const NetworkNode& output,
+                       const NetworkAttribute& attribute,
+                       const std::string& key,
+                       std::string* errorMessage)
+    {
+        const KnobIPtr knob = output.getAttributeKnob(attribute.name);
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
+        if (!knob || !type || !_stage) {
+            return true;
+        }
+        const bool animated = SceneNodeAuthoring::isAnimated(knob);
+        if (!animated && !knob->hasModifications()) {
+            return true;
+        }
+        const PXR_NS::UsdAttribute usdAttribute = _material.GetPrim().CreateAttribute(PXR_NS::TfToken("config:" + key), type);
+        if (!authorValue(attribute, knob, type, animated, usdAttribute)) {
+            *errorMessage = "Could not author the setting " + key + " of " + _materialPath.GetString();
+
+            return false;
+        }
+
+        return true;
+    }
+
 private:
     void warn(const std::string& warning)
     {
@@ -339,7 +416,7 @@ private:
                 if (connected) {
                     if (_stage) {
                         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
-                        PXR_NS::UsdShadeInput shaderInput = shader->CreateInput(PXR_NS::TfToken(attribute.name), type ? type : ShaderAuthoring::portValueType(attribute.port.type));
+                        PXR_NS::UsdShadeInput shaderInput = shader->CreateInput(inputToken(attribute.name), type ? type : ShaderAuthoring::portValueType(attribute.port.type));
                         if (!shaderInput || !shaderInput.ConnectToSource(source)) {
                             *errorMessage = "Could not connect the input " + attribute.name + " of " + name;
 
@@ -419,7 +496,7 @@ private:
             recorded = _recorded.insert(std::make_pair(source.get(), SceneNodeAuthoring::recordLiveTexture(*_edit, *texture))).first;
         }
         const LiveTextureSource& live = recorded->second;
-        const PXR_NS::UsdShadeInput file = shader.CreateInput(PXR_NS::TfToken(attribute.name), PXR_NS::SdfValueTypeNames->Asset);
+        const PXR_NS::UsdShadeInput file = shader.CreateInput(inputToken(attribute.name), PXR_NS::SdfValueTypeNames->Asset);
         if (!file || !author(file.GetAttr(), live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); })) {
             *errorMessage = "Could not author the image input " + attribute.name + " of " + nodeName;
 
@@ -429,10 +506,10 @@ private:
             const NetworkAttribute* settingAttribute = findAttribute(network, setting.first);
             const PXR_NS::SdfValueTypeName type = settingAttribute ? ShaderAuthoring::inputValueType(*settingAttribute) : PXR_NS::SdfValueTypeName();
             const PXR_NS::VtValue value = settingAttribute ? settingValue(*settingAttribute, setting.second) : PXR_NS::VtValue();
-            if (!type || value.IsEmpty() || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(setting.first)) {
+            if (!type || value.IsEmpty() || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(inputToken(setting.first).GetString())) {
                 continue;
             }
-            const PXR_NS::UsdShadeInput input = shader.CreateInput(PXR_NS::TfToken(setting.first), type);
+            const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(setting.first), type);
             if (!input || !input.Set(value)) {
                 *errorMessage = "Could not author the input " + setting.first + " of " + nodeName;
 
@@ -460,7 +537,7 @@ private:
         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
         const std::string interfaceName = parameter->getName();
         if (!type) {
-            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves and ramps are not supported yet.");
+            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: ramps are not supported yet.");
 
             return true;
         }
@@ -485,7 +562,7 @@ private:
             warn("The builder parameter " + interfaceName + " feeds inputs of different types; " + attribute.name + " of " + nodeName
                  + " reads it as " + found->second.GetTypeName().GetAsToken().GetString() + ".");
         }
-        const PXR_NS::UsdShadeInput input = shader.CreateInput(PXR_NS::TfToken(attribute.name), type);
+        const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), type);
         if (!input || !input.ConnectToSource(found->second)) {
             *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
 
@@ -498,7 +575,7 @@ private:
     bool checkName(const NetworkAttribute& attribute,
                    const std::string& nodeName)
     {
-        if (PXR_NS::SdfPath::IsValidNamespacedIdentifier(attribute.name)) {
+        if (PXR_NS::SdfPath::IsValidNamespacedIdentifier(inputToken(attribute.name).GetString())) {
             return true;
         }
         warn("The input " + attribute.name + " of " + nodeName + " has a name USD cannot hold: it is not authored.");
@@ -517,19 +594,21 @@ private:
             return true;
         }
         const bool animated = SceneNodeAuthoring::isAnimated(knob);
-        if (!animated && !knob->hasModifications()) {
+        // A curve is authored even at its default: the default identity curve is no empty array,
+        // which a renderer may read as no curve at all.
+        if (!animated && !knob->hasModifications() && (attribute.knob != NetworkKnobKind::Parametric)) {
             return true;
         }
         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
         if (!type) {
-            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: curves and ramps are not supported yet.");
+            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: ramps are not supported yet.");
 
             return true;
         }
         if (!checkName(attribute, nodeName) || !_stage) {
             return true;
         }
-        const PXR_NS::UsdAttribute usdAttribute = shader.CreateInput(PXR_NS::TfToken(attribute.name), type).GetAttr();
+        const PXR_NS::UsdAttribute usdAttribute = shader.CreateInput(inputToken(attribute.name), type).GetAttr();
         if (!authorValue(attribute, knob, type, animated, usdAttribute)) {
             *errorMessage = "Could not author the input " + attribute.name + " of " + nodeName;
 
@@ -622,8 +701,12 @@ private:
 
             return k && author(usdAttribute, animated, [k, &attribute](double frame) { return tableValue(attribute, k->getValueAtTime(frame, 0)); });
         }
+        case NetworkKnobKind::Parametric: {
+            const KnobParametricPtr k = std::dynamic_pointer_cast<KnobParametric>(knob);
+
+            return k && author(usdAttribute, false, [k, &type](double /*frame*/) { return curveSamples(k, type); });
+        }
         case NetworkKnobKind::None:
-        case NetworkKnobKind::Parametric:
             break;
         }
 
@@ -722,7 +805,17 @@ inputValueType(const NetworkAttribute& attribute)
 
         return PXR_NS::SdfValueTypeNames->FloatArray;
     case NetworkKnobKind::Parametric:
-        break;
+        if (!attribute.ramp.empty()) {
+            break;
+        }
+        if ((type == "array_float") || (attribute.dimensions == 1)) {
+            return PXR_NS::SdfValueTypeNames->FloatArray;
+        }
+        if (type == "array_color") {
+            return PXR_NS::SdfValueTypeNames->Color3fArray;
+        }
+
+        return PXR_NS::SdfValueTypeNames->Vector3fArray;
     }
 
     return PXR_NS::SdfValueTypeName();
@@ -782,6 +875,14 @@ authorShaderNetwork(const NodePtr& result,
             if (!materialOutput || !materialOutput.ConnectToSource(source)) {
                 *errorMessage = "Could not connect the " + terminal.target + " " + terminal.output + " output of " + materialPath.GetString();
 
+                return false;
+            }
+        }
+    }
+    if (output) {
+        for (const ShaderSetting& setting : shaderOutputSettings()) {
+            const NetworkAttribute* attribute = findAttribute(*output, setting.attribute);
+            if (attribute && !author.authorSetting(*output, *attribute, setting.key, errorMessage)) {
                 return false;
             }
         }

@@ -22,3 +22,4 @@ A writer cancel (progress panel, node abort) that lands after `GenericSchedulerT
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM, from the implementer) — An abort that finds the writer's scheduler idle with a render queued marks that render (a per-task flag, turned into the per-run abort counter when the render is taken), so it runs aborted straight through `stopRender` → `onRenderStopped` → `notifyRenderFinished` and the writer's queue still advances; viewers opt out (`abortQueuedTask = !isViewer`). Known edge: `waitForAbortToComplete` after such an abort returns at once (the thread reads Idle).

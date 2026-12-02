@@ -46,10 +46,10 @@ TWO_ATTRIBUTES = "<type>color</type><name>Cd</name><type>float</type><name>mask<
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QModelIndex, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QModelIndex, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QMainWindow, QTabWidget, QTableView,
+    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QMainWindow, QMessageBox, QTabWidget, QTableView,
                                    QToolButton, QTreeView, QWidget)
 
     import guitest
@@ -487,12 +487,40 @@ try:
               "the view shows the real, red Cd (%d red pixels, %d while mask was shown)" % (reds, state.get("maskReds", 0)))
         shot("m429-panel-closed.png")
 
+    def declining_auto_save(call):
+        """Runs call() while a timer answers No to the modal question about a recent auto-save."""
+        asked = []
+
+        def answer():
+            box = QApplication.activeModalWidget()
+            if isinstance(box, QMessageBox) and "auto-save" in box.text():
+                button = box.button(QMessageBox.StandardButton.No)
+                if button is not None:
+                    asked.append(box.text())
+                    button.click()
+
+        timer = QTimer()
+        timer.timeout.connect(answer)
+        timer.start(200)
+        try:
+            result = call()
+        finally:
+            timer.stop()
+        return result, asked
+
     def reopen(path):
         require(app.saveProjectAs(path), "save the project to " + path)
+        # A missing file would make the load raise a modal error and hang the run.
+        require(os.path.isfile(path), "the saved project is at " + path)
         require(app.resetProject(), "reset the project (close it, keep the window)")
         _found.clear()
         yield ("sleep", SETTLE_MS)
-        require(app.loadProject(path) is not None, "reopen " + path)
+        # An auto-save an edit started can outlive the reset; the load then asks, modally, whether
+        # to use it. The saved project is the one under test.
+        reopened, asked = declining_auto_save(lambda: app.loadProject(path))
+        if asked:
+            report("NOTE declined an auto-save of the closed project (%r)" % (asked[0],))
+        require(reopened is not None, "reopen " + path)
         ok = yield ("until", lambda: app.getNode(paint_name) is not None, LOAD_TIMEOUT_S)
         require(ok, "the GeoAttribPaint is back after reopening")
         ok = yield ("until", lambda: view() is not None and scene_drawn(), LOAD_TIMEOUT_S)
@@ -505,7 +533,7 @@ try:
         section("save")
         expected = cd_values()
         require(expected is not None, "the painted Cd is read before saving")
-        yield from reopen(os.path.join(work_dir, "m429-cache.ntp"))
+        yield from reopen(os.path.join(work_dir, "m429-cache.ntpz"))
         check(bool(app.getNode(paint_name).getParam("bakedGeometry").getValue()),
               "with Save Point Cache to Project on, the project holds the point cache in bakedGeometry")
         ok = yield ("until", lambda: cd_values() == expected, POLL_TIMEOUT_S)
@@ -515,7 +543,7 @@ try:
         node = app.getNode(paint_name)
         node.getParam("savePointCacheToProject").setValue(False)
         yield ("sleep", SETTLE_MS)
-        yield from reopen(os.path.join(work_dir, "m429-no-cache.ntp"))
+        yield from reopen(os.path.join(work_dir, "m429-no-cache.ntpz"))
         check(not app.getNode(paint_name).getParam("bakedGeometry").getValue(),
               "with Save Point Cache to Project off, the project holds no point cache")
         ok = yield ("until", lambda: cd_values() == expected, POLL_TIMEOUT_S)

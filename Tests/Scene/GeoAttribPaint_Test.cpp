@@ -258,7 +258,7 @@ protected:
                           const char* name,
                           const std::string& value)
     {
-        KnobString* k = knob<KnobString>(node, name);
+        KnobStringBase* k = knob<KnobStringBase>(node, name);
         ASSERT_TRUE(k != NULL);
         k->setValue(value);
     }
@@ -368,12 +368,13 @@ protected:
     }
 
     GeoDetailConstPtr pull(const NodePtr& node,
-                           double time = 1.)
+                           double time = 1.,
+                           bool byPassCache = false)
     {
         GeoDetailConstPtr detail;
         std::string error;
 
-        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &detail, &error, time)) << error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &detail, &error, time, byPassCache)) << error;
 
         return detail;
     }
@@ -381,7 +382,8 @@ protected:
     EffectInstance::RenderRoIRetCode evaluate(const NodePtr& node,
                                               GeoDetailConstPtr* detail,
                                               std::string* error,
-                                              double time = 1.)
+                                              double time = 1.,
+                                              bool byPassCache = false)
     {
         AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         ParallelRenderArgsSetter frameRenderArgs(time,
@@ -397,7 +399,7 @@ protected:
                                                  false /*draftMode*/,
                                                  RenderStatsPtr());
 
-        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0)), detail, error);
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), byPassCache), detail, error);
     }
 
     PXR_NS::UsdStageRefPtr writeUsd(const NodePtr& scene,
@@ -866,12 +868,13 @@ TEST_F(GeoAttribPaintNodeTest, WithSaveOffTheCacheIsNotStoredAndAReloadReplaysTo
     node->applyPendingCacheWrite();
     EXPECT_TRUE(baked->getValue().empty());
 
-    // A reloaded project has the strokes and no cache.
+    // A reloaded project has the strokes and no cache. The reloaded node hashes like the first, so
+    // the geometry cache would serve the first node's output: a reload starts from an empty one.
     const NodePtr reloaded = paintOverGrid();
     ASSERT_TRUE(bool(reloaded));
     setBool(reloaded, kGeoAttribPaintParamSavePointCacheToProject, false);
     setString(reloaded, kGeoAttribPaintParamStrokeGeometry, strokes);
-    const GeoDetailConstPtr replayed = pull(reloaded);
+    const GeoDetailConstPtr replayed = pull(reloaded, 1., true /*byPassCache*/);
     ASSERT_TRUE(bool(replayed));
     ASSERT_EQ(out->pointCount(), replayed->pointCount());
     for (GeoIndex p = 0; p < out->pointCount(); ++p) {

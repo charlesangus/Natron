@@ -2805,19 +2805,17 @@ private:
                                  bool copyState) OVERRIDE FINAL;
 
 public:
-
-
     /**
      * @brief Set the value of the knob at the given time and for the given dimension with the given reason.
-     * @param newKey[out] The keyframe that was added if the return value is true.
+     * @param newKey[out] If not NULL, receives the keyframe that was added.
      * @returns True if a keyframe was successfully added, false otherwise.
      **/
     ValueChangedReturnCodeEnum setValueAtTime(double time,
-                                              const T & v,
+                                              const T& v,
                                               ViewSpec view,
                                               int dimension,
                                               Natron::ValueChangedReasonEnum reason,
-                                              KeyFrame* newKey,
+                                              KeyFrame* newKey = NULL,
                                               bool hasChanged = false); //!< set to true if any previous dimension of the same knob have changed
 
     virtual bool setKeyFrame(const KeyFrame& key, ViewSpec view, int dimension, Natron::ValueChangedReasonEnum reason) OVERRIDE FINAL;

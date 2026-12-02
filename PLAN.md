@@ -738,7 +738,7 @@ future core work has solid ground to build on.
 | M664 | Delegate Light Unit Parity | todo | M365 |  | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
 | M665 | Python Destroy Auto-Reconnect | todo | - |  | E14 |  | | [M665-python-destroy-auto-reconnect.md](PLAN/MILESTONES/M665-python-destroy-auto-reconnect.md) |
 | M666 | Viewer UI Context Teardown Race | todo | - |  | E14 |  | | [M666-viewer-ui-context-teardown-race.md](PLAN/MILESTONES/M666-viewer-ui-context-teardown-race.md) |
-| M667 | Stable Cycles Thread Count | todo | - |  | E6 |  | | [M667-stable-cycles-thread-count.md](PLAN/MILESTONES/M667-stable-cycles-thread-count.md) |
+| M667 | Stable Cycles Thread Count | doing | - | bosley-executor-2 | E6 |  | | [M667-stable-cycles-thread-count.md](PLAN/MILESTONES/M667-stable-cycles-thread-count.md) |
 | M668 | Cycles Empty Volume Race | todo | M652 |  | E9 |  | | [M668-cycles-empty-volume-race.md](PLAN/MILESTONES/M668-cycles-empty-volume-race.md) |
 | M669 | Layered Read Breakout | todo | M79 |  | E3 |  | | [M669-layered-read-breakout.md](PLAN/MILESTONES/M669-layered-read-breakout.md) |
 | M671 | MikkTSpace Normal Map Decoding | todo | M313 |  | E19 |  | | [M671-mikktspace-normal-map-decoding.md](PLAN/MILESTONES/M671-mikktspace-normal-map-decoding.md) |

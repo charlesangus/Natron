@@ -26,6 +26,9 @@ SLOW_COUNTS = (2000000, 2100000)
 STYLE_CORNER_DOT = 2
 NARROW_WIDTH = 200
 EDGE_SLACK = 24
+# The cue widget pads its drawn area by SceneStaleCueOverlay::kCornerPad on every side;
+# placement is of the drawn area.
+CUE_PAD = 2
 
 try:
     import NatronEngine
@@ -132,7 +135,8 @@ try:
                 check(True, "wide: the cue shows while the scatter is out of date (%s)" % describe_snap(snap))
                 check(view_rect.right() - cue.right() <= EDGE_SLACK and cue.top() - view_rect.top() <= EDGE_SLACK,
                       "wide: the cue stays at the view's top right (%s)" % describe_snap(snap))
-                check(not cue.intersects(hud), "wide: the cue does not cover the HUD (%s)" % describe_snap(snap))
+                drawn = cue.adjusted(CUE_PAD, CUE_PAD, -CUE_PAD, -CUE_PAD)
+                check(not drawn.intersects(hud), "wide: the cue does not cover the HUD (%s)" % describe_snap(snap))
             else:
                 check(False, "wide: the cue shows while the scatter is out of date (%s)" % describe())
             ok = yield ("until", lambda: scene_drawn() and cue_state()[1] is None, POLL_TIMEOUT_S)
@@ -149,9 +153,10 @@ try:
                 shot("m710-stale-cue-narrow.png")
                 view_rect, cue, hud = snap
                 check(True, "narrow: the cue shows while the scatter is out of date (%s)" % describe_snap(snap))
-                check(not cue.intersects(hud),
+                drawn = cue.adjusted(CUE_PAD, CUE_PAD, -CUE_PAD, -CUE_PAD)
+                check(not drawn.intersects(hud),
                       "narrow: the cue's rect does not intersect the HUD text's rect (%s)" % describe_snap(snap))
-                check(cue.top() > hud.bottom(), "narrow: the cue sits below the HUD block (%s)" % describe_snap(snap))
+                check(drawn.top() > hud.bottom(), "narrow: the cue sits below the HUD block (%s)" % describe_snap(snap))
                 check(view_rect.right() - cue.right() <= EDGE_SLACK,
                       "narrow: the cue stays right-aligned (%s)" % describe_snap(snap))
             else:

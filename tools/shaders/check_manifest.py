@@ -4,6 +4,9 @@
 Fails when a manifest is malformed, or when cycles_layout.json or moonray_layout.json names a node
 or attribute the manifest does not have, puts an attribute in two groups, has a wrong key-port
 list or a wrong image input. Reports every Cycles attribute no group names: Natron puts those in an "Other" group.
+Also fails when preview_map.json, the table that translates surface shaders to UsdPreviewSurface,
+names a node, attribute or output the manifests do not have, or maps a value onto an input of
+another type.
 
 With --diff COMMITTED REGENERATED it compares two manifests instead and names every node,
 attribute and output that differs (tools/shaders/check_manifest_drift.sh uses this).
@@ -19,14 +22,37 @@ import sys
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_DIR = os.path.join(_REPO_ROOT, "Engine", "Nodes", "Scene", "Shaders", "manifest")
-RENDERERS = ("cycles", "moonray")
+RENDERERS = ("cycles", "moonray", "preview")
 SCHEMA = 1
 KEY_PORT_THRESHOLD = 12
 OTHER_GROUP = "Other"
 KINDS = {
     "cycles": {"shader", "texture", "displacement", "utility"},
     "moonray": {"material", "map", "normal_map", "displacement", "volume"},
+    "preview": {"surface", "texture", "primvar_reader"},
 }
+
+
+PREVIEW_MAP = "preview_map.json"
+SURFACE_KINDS = {"cycles": "shader", "moonray": "material"}
+# The UsdPreviewSurface inputs the preview map may set, by the kind of value each takes.
+PREVIEW_INPUTS = {
+    "diffuseColor": "color",
+    "emissiveColor": "color",
+    "specularColor": "color",
+    "useSpecularWorkflow": "int",
+    "metallic": "float",
+    "roughness": "float",
+    "clearcoat": "float",
+    "clearcoatRoughness": "float",
+    "opacity": "float",
+    "opacityThreshold": "float",
+    "ior": "float",
+    "occlusion": "float",
+}
+TEXTURE_CHANNELS = ("rgb", "a")
+COLOR_TYPES = {"color", "vector", "point", "normal", "Rgb", "Vec3f"}
+SCALAR_TYPES = {"float", "Float", "int", "Int", "boolean", "Bool"}
 
 
 FORBIDDEN_NAMES = re.compile(r"\b(nuke|houdini|sidefx|foundry)\b", re.IGNORECASE)
@@ -86,6 +112,8 @@ def validate_manifest(manifest, renderer):
         for key in ("id", "name", "kind", "targets", "attributes", "outputs"):
             if key not in node:
                 errors.append("%s: no %s" % (where, key))
+        if "plugin_id" in node and (not isinstance(node["plugin_id"], str) or not node["plugin_id"]):
+            errors.append("%s: plugin_id must be a non-empty string" % where)
         if node.get("kind") not in KINDS[renderer]:
             errors.append("%s: kind %r" % (where, node.get("kind")))
         if renderer not in node.get("targets", []):
@@ -151,7 +179,7 @@ def check_layout(manifest, layout, renderer):
                     placed.add(attr)
             other.extend((node_id, a) for a in attrs if a not in placed)
         elif "groups" in entry:
-            errors.append("%s: MoonRay groups come from the manifest" % where)
+            errors.append("%s: only Cycles groups come from the layout table" % where)
 
         aliases = entry.get("search_aliases", [])
         if not isinstance(aliases, list) or not all(isinstance(a, str) and a and a == a.strip().lower() for a in aliases):
@@ -201,11 +229,122 @@ def check_layout(manifest, layout, renderer):
     return errors, other
 
 
+def _value_kind(attr):
+    """"color" or "float" for an attribute with a knob value a preview input can read, else None."""
+    if attr.get("port_only") or attr.get("array"):
+        return None
+    if attr["type"] in COLOR_TYPES:
+        return "color"
+    if attr["type"] in SCALAR_TYPES:
+        return "float"
+    return None
+
+
+def _check_preview_rule(where, rule, attrs):
+    errors = []
+    if not isinstance(rule, dict) or (("from" in rule) == ("value" in rule)):
+        return ["%s: needs exactly one of from and value" % where]
+    unknown = sorted(set(rule) - {"from", "scale_by", "value"})
+    if unknown:
+        errors.append("%s: unknown keys %s" % (where, ", ".join(unknown)))
+    kind = PREVIEW_INPUTS[where.rsplit(".", 1)[1]]
+    if "value" in rule:
+        value = rule["value"]
+        size = len(value) if isinstance(value, list) else 1
+        if size != (3 if kind == "color" else 1) or not all(
+                isinstance(v, (int, float)) for v in (value if isinstance(value, list) else [value])):
+            errors.append("%s: value %r does not fit a %s input" % (where, value, kind))
+        if "scale_by" in rule:
+            errors.append("%s: scale_by needs from" % where)
+        return errors
+    source = attrs.get(rule["from"])
+    if source is None:
+        errors.append("%s: from %s, which the manifest does not have" % (where, rule["from"]))
+    else:
+        source_kind = _value_kind(source)
+        if source_kind is None:
+            errors.append("%s: from %s, which has no value" % (where, rule["from"]))
+        elif source_kind == "color" and kind != "color":
+            errors.append("%s: from %s, a colour, onto a %s input" % (where, rule["from"], kind))
+    if "scale_by" in rule:
+        scale = attrs.get(rule["scale_by"])
+        if scale is None:
+            errors.append("%s: scale_by %s, which the manifest does not have" % (where, rule["scale_by"]))
+        elif _value_kind(scale) != "float":
+            errors.append("%s: scale_by %s, which is not a number" % (where, rule["scale_by"]))
+    return errors
+
+
+def check_preview_map(preview, manifests, layouts):
+    """Errors in the preview map, checked against the manifests and layouts, keyed by renderer."""
+    errors = []
+    if preview.get("schema") != SCHEMA:
+        errors.append("preview_map: schema is %r, expected %d" % (preview.get("schema"), SCHEMA))
+    unmapped = preview.get("unmapped", {})
+    color = unmapped.get("diffuseColor") if isinstance(unmapped, dict) else None
+    if set(unmapped) != {"diffuseColor"} or not isinstance(color, list) or len(color) != 3:
+        errors.append("preview_map: unmapped must hold a diffuseColor of three numbers")
+    renderers = preview.get("renderers", {})
+    for renderer in sorted(set(renderers) - set(manifests)):
+        errors.append("preview_map: unknown renderer %s" % renderer)
+    for renderer in sorted(set(renderers) & set(manifests)):
+        entry = renderers[renderer]
+        nodes = {n["id"]: n for n in manifests[renderer]["nodes"]}
+        unknown = sorted(set(entry) - {"surfaces", "layered", "textures"})
+        if unknown:
+            errors.append("preview_map %s: unknown keys %s" % (renderer, ", ".join(unknown)))
+        for node_id, rules in sorted(entry.get("surfaces", {}).items()):
+            where = "preview_map %s %s" % (renderer, node_id)
+            node = nodes.get(node_id)
+            if node is None:
+                errors.append("%s: not in the manifest" % where)
+                continue
+            if node["kind"] != SURFACE_KINDS[renderer]:
+                errors.append("%s: kind %s is not a surface shader" % (where, node["kind"]))
+            attrs = {a["name"]: a for a in node["attributes"]}
+            for name, rule in sorted(rules.items()):
+                if name not in PREVIEW_INPUTS:
+                    errors.append("%s: %s is not a UsdPreviewSurface input the preview sets" % (where, name))
+                    continue
+                errors.extend(_check_preview_rule("%s.%s" % (where, name), rule, attrs))
+        for node_id, branch in sorted(entry.get("layered", {}).items()):
+            where = "preview_map %s layered %s" % (renderer, node_id)
+            node = nodes.get(node_id)
+            if node is None:
+                errors.append("%s: not in the manifest" % where)
+                continue
+            if node_id in entry.get("surfaces", {}):
+                errors.append("%s: also a surface" % where)
+            attr = next((a for a in node["attributes"] if a["name"] == branch), None)
+            if attr is None or not attr["linkable"]:
+                errors.append("%s: branch %s is not a port of the node" % (where, branch))
+        images = layouts.get(renderer, {}).get("nodes", {})
+        for node_id, rule in sorted(entry.get("textures", {}).items()):
+            where = "preview_map %s texture %s" % (renderer, node_id)
+            node = nodes.get(node_id)
+            if node is None:
+                errors.append("%s: not in the manifest" % where)
+                continue
+            if rule.get("file") not in images.get(node_id, {}).get("image_inputs", {}):
+                errors.append("%s: file %s is not an image input of the node" % (where, rule.get("file")))
+            outputs = {o["name"] for o in node["outputs"]}
+            for output, channel in sorted(rule.get("outputs", {}).items()):
+                if output not in outputs:
+                    errors.append("%s: output %s, which the manifest does not have" % (where, output))
+                if channel not in TEXTURE_CHANNELS:
+                    errors.append("%s: output %s reads channel %r, not one of %s" % (where, output, channel, ", ".join(TEXTURE_CHANNELS)))
+            if not rule.get("outputs"):
+                errors.append("%s: no outputs" % where)
+    return errors
+
+
 def check(directory):
-    """Returns (errors, other, summary) for both renderers' files in directory."""
+    """Returns (errors, other, summary) for both renderers' files and the preview map in directory."""
     errors = []
     other = []
     summary = []
+    manifests = {}
+    layouts = {}
     for renderer in RENDERERS:
         try:
             manifest, layout = load(directory, renderer)
@@ -216,11 +355,27 @@ def check(directory):
         errors.extend(manifest_errors)
         if manifest_errors:
             continue
+        manifests[renderer] = manifest
+        layouts[renderer] = layout
         layout_errors, layout_other = check_layout(manifest, layout, renderer)
         errors.extend(layout_errors)
         other.extend((renderer,) + pair for pair in layout_other)
         summary.append("%s %d nodes, %d attributes" % (
             renderer, len(manifest["nodes"]), sum(len(n["attributes"]) for n in manifest["nodes"])))
+    plugins = {}
+    for renderer, manifest in sorted(manifests.items()):
+        for node in manifest["nodes"]:
+            plugin = node.get("plugin_id") or node["id"]
+            if plugin in plugins:
+                errors.append("%s %s: plug-in ID %s is also %s's" % (renderer, node["id"], plugin, plugins[plugin]))
+            plugins[plugin] = renderer
+    if len(manifests) == len(RENDERERS):
+        try:
+            preview = load_json(os.path.join(directory, PREVIEW_MAP))
+        except (OSError, ValueError) as e:
+            errors.append("preview_map: %s" % e)
+        else:
+            errors.extend(check_preview_map(preview, manifests, layouts))
     return errors, other, summary
 
 

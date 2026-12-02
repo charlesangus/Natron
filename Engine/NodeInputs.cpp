@@ -48,6 +48,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/PrecompNode.h"
@@ -287,12 +288,18 @@ Node::getOutputsWithGroupRedirection(NodesList& outputs) const
     if ( !redirections.empty() ) {
         outputs.insert( outputs.begin(), redirections.begin(), redirections.end() );
     } else {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs.push_back(output);
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs.push_back(output);
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs.push_back(std::move(builder));
         }
     }
 }
@@ -305,12 +312,18 @@ Node::appendOutputsWithGroupRedirection(std::vector<NodePtr>* outputs) const
     const EffectInstance* effect = _imp->effect.get();
     const bool mayRedirect = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
     if (!mayRedirect) {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs->push_back(std::move(output));
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs->push_back(std::move(output));
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs->push_back(std::move(builder));
         }
 
         return;
@@ -394,6 +407,18 @@ Node::isPrecompOutputNode() const
     PrecompNodePtr precomp = _imp->precomp.lock();
 
     return precomp && (precomp->getOutputNode().get() == this);
+}
+
+NodePtr
+Node::getBuilderOfResultNode() const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    if (!network || !network->layout().builderResult) {
+        return NodePtr();
+    }
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(getGroup().get());
+
+    return builder ? builder->getNode() : NodePtr();
 }
 
 NodePtr

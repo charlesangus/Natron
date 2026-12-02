@@ -41,8 +41,21 @@ NATRON_NAMESPACE_ENTER
 struct LiveTextureSource;
 struct NetworkAttribute;
 struct SceneLayerEdit;
+class NetworkNode;
 
 namespace ShaderAuthoring {
+// node past any Dots, without following an Input of the builder out.
+NodePtr skipDots(NodePtr node);
+
+// What feeds input inputNb of node past any Dots, without following an Input of the builder out;
+// null for a negative inputNb.
+NodePtr realSource(const NodePtr& node, int inputNb);
+
+const NetworkAttribute* findAttribute(const NetworkNode& network, const std::string& name);
+
+// The input of node a port named port is, -1 for no such port.
+int portInput(const NetworkNode& node, const std::string& port);
+
 // The live texture of the image each Input of a builder brings in, keyed by that Input node.
 typedef std::map<const Node*, LiveTextureSource> InputTextures;
 
@@ -77,6 +90,10 @@ PXR_NS::SdfValueTypeName portValueType(const std::string& type);
  * such as a missing plug-in's placeholder, values that cannot be authored, and the absence of any
  * terminal. With a null stage nothing is authored and only the warnings are gathered; edit may
  * then be null too. Returns false with *errorMessage set when authoring fails.
+ *
+ * A preview terminal's network is authored on the universal render context (outputs:surface).
+ * When recorded is given, the textures recorded in edit are looked up and added there, so that a
+ * second author of the same material records each Input's image once.
  **/
 bool authorShaderNetwork(const NodePtr& result,
                          const PXR_NS::UsdStageRefPtr& stage,
@@ -84,7 +101,8 @@ bool authorShaderNetwork(const NodePtr& result,
                          const SceneLayerEdit* edit,
                          const InputTextures& textures,
                          std::vector<std::string>* warnings,
-                         std::string* errorMessage);
+                         std::string* errorMessage,
+                         InputTextures* recorded = NULL);
 } // namespace ShaderAuthoring
 
 NATRON_NAMESPACE_EXIT

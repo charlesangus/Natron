@@ -42,13 +42,12 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 
 NATRON_NAMESPACE_ENTER
 
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
-// node past any Dots, without following an Input of the builder out.
+namespace ShaderAuthoring {
 NodePtr
 skipDots(NodePtr node)
 {
@@ -59,18 +58,11 @@ skipDots(NodePtr node)
     return node;
 }
 
-// What feeds input inputNb of node past any Dots, without following an Input of the builder out.
 NodePtr
 realSource(const NodePtr& node,
            int inputNb)
 {
-    NodePtr source = node ? node->getRealInput(inputNb) : NodePtr();
-
-    while (source && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
-        source = source->getRealInput(0);
-    }
-
-    return source;
+    return (node && (inputNb >= 0)) ? skipDots(node->getRealInput(inputNb)) : NodePtr();
 }
 
 const NetworkAttribute*
@@ -85,6 +77,24 @@ findAttribute(const NetworkNode& network,
 
     return nullptr;
 }
+
+int
+portInput(const NetworkNode& node,
+          const std::string& port)
+{
+    const std::vector<std::string> ports = node.getPorts();
+    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
+
+    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
+}
+} // namespace ShaderAuthoring
+
+using ShaderAuthoring::findAttribute;
+using ShaderAuthoring::portInput;
+using ShaderAuthoring::realSource;
+using ShaderAuthoring::skipDots;
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 // The value of an image setting: text names a choice, or is a string or a number.
 PXR_NS::VtValue
@@ -107,17 +117,6 @@ settingValue(const NetworkAttribute& attribute,
     }
 
     return PXR_NS::VtValue();
-}
-
-// The input of node a port named port is, -1 for no such port.
-int
-portInput(const NetworkNode& node,
-          const std::string& port)
-{
-    const std::vector<std::string> ports = node.getPorts();
-    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
-
-    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
 }
 
 std::vector<double>
@@ -200,6 +199,7 @@ public:
                   const SceneLayerEdit* edit,
                   const KnobHolder* builder,
                   const ShaderAuthoring::InputTextures& textures,
+                  ShaderAuthoring::InputTextures* recorded,
                   std::vector<std::string>* warnings)
         : _stage(stage)
         , _material(material)
@@ -208,6 +208,7 @@ public:
         , _builder(builder)
         , _textures(textures)
         , _warnings(warnings)
+        , _recorded(recorded ? *recorded : _ownRecorded)
     {
     }
 
@@ -294,7 +295,7 @@ private:
                 _stage->DefinePrim(scopePath, PXR_NS::TfToken("Scope"));
             }
             *shader = PXR_NS::UsdShadeShader::Define(_stage, scopePath.AppendChild(PXR_NS::TfToken(name)));
-            if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(network.layout().pluginId)))) {
+            if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(network.layout().getShaderId())))) {
                 *errorMessage = "Could not author the shader " + name;
 
                 return false;
@@ -569,6 +570,9 @@ private:
             if (dimensions == 2) {
                 return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec2f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1)); });
             }
+            if (dimensions == 4) {
+                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)); });
+            }
             if (type == PXR_NS::SdfValueTypeNames->Double3) {
                 return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3d(k->getValueAtTime(frame, 0), k->getValueAtTime(frame, 1), k->getValueAtTime(frame, 2)); });
             }
@@ -638,8 +642,9 @@ private:
     const ShaderAuthoring::InputTextures& _textures;
     std::vector<std::string>* const _warnings;
     std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader> _shaders;
+    ShaderAuthoring::InputTextures _ownRecorded;
     // The textures recorded in _edit, by the Input bringing each in.
-    std::map<const Node*, LiveTextureSource> _recorded;
+    ShaderAuthoring::InputTextures& _recorded;
     // The material's interface inputs, by name.
     std::map<std::string, PXR_NS::UsdShadeInput> _interface;
 };
@@ -669,6 +674,14 @@ portValueType(const std::string& type)
         { "String", PXR_NS::SdfValueTypeNames->String },
         { "transform", PXR_NS::SdfValueTypeNames->Matrix4d },
         { "Mat4d", PXR_NS::SdfValueTypeNames->Matrix4d },
+        { "float2", PXR_NS::SdfValueTypeNames->Float2 },
+        { "float3", PXR_NS::SdfValueTypeNames->Float3 },
+        { "float4", PXR_NS::SdfValueTypeNames->Float4 },
+        { "color3f", PXR_NS::SdfValueTypeNames->Color3f },
+        { "vector3f", PXR_NS::SdfValueTypeNames->Vector3f },
+        { "normal3f", PXR_NS::SdfValueTypeNames->Normal3f },
+        { "point3f", PXR_NS::SdfValueTypeNames->Point3f },
+        { "asset", PXR_NS::SdfValueTypeNames->Asset },
     };
     const std::map<std::string, PXR_NS::SdfValueTypeName>::const_iterator found = types.find(type);
 
@@ -694,6 +707,8 @@ inputValueType(const NetworkAttribute& attribute)
 
             return (vector.GetType() == PXR_NS::SdfValueTypeNames->Float3.GetType()) || (vector == PXR_NS::SdfValueTypeNames->Double3) ? vector : PXR_NS::SdfValueTypeNames->Float3;
         }
+        case 4:
+            return PXR_NS::SdfValueTypeNames->Float4;
         case 12:
         case 16:
             return PXR_NS::SdfValueTypeNames->Matrix4d;
@@ -735,7 +750,8 @@ authorShaderNetwork(const NodePtr& result,
                     const SceneLayerEdit* edit,
                     const InputTextures& textures,
                     std::vector<std::string>* warnings,
-                    std::string* errorMessage)
+                    std::string* errorMessage,
+                    InputTextures* recorded)
 {
     PXR_NS::UsdShadeMaterial material;
 
@@ -749,7 +765,7 @@ authorShaderNetwork(const NodePtr& result,
     }
     const NetworkNode* output = result ? dynamic_cast<const NetworkNode*>(result->getEffectInstance().get()) : NULL;
     const NodeCollectionPtr group = result ? result->getGroup() : NodeCollectionPtr();
-    NetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, warnings);
+    NetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, recorded, warnings);
     bool anyTerminal = false;
     if (output) {
         for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
@@ -770,7 +786,8 @@ authorShaderNetwork(const NodePtr& result,
             if (!stage) {
                 continue;
             }
-            const PXR_NS::TfToken renderContext(terminal.target);
+            // The preview network is the one every renderer falls back to, so it has no render context.
+            const PXR_NS::TfToken renderContext((terminal.target == kShaderTargetPreview) ? std::string() : terminal.target);
             PXR_NS::UsdShadeOutput materialOutput;
             if (terminal.output == "surface") {
                 materialOutput = material.CreateSurfaceOutput(renderContext);

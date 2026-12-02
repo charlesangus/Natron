@@ -56,6 +56,7 @@ struct RendererGroup {
 const RendererGroup kRenderers[] = {
     { "cycles", "Shader/Cycles" },
     { "moonray", "Shader/MoonRay" },
+    { "preview", "Shader/USD Preview" },
 };
 
 class ShaderRegistrationTest
@@ -79,7 +80,7 @@ protected:
 TEST_F(ShaderRegistrationTest, EveryManifestEntryIsAPluginOutOfTheMenus)
 {
     for (const RendererGroup& entry : kRenderers) {
-        const std::vector<std::string> ids = shaderManifestIds(entry.renderer);
+        const std::vector<std::string> ids = shaderManifestPluginIds(entry.renderer);
         ASSERT_FALSE(ids.empty()) << entry.renderer;
         for (const std::string& id : ids) {
             Plugin* plugin = nullptr;
@@ -101,7 +102,7 @@ TEST_F(ShaderRegistrationTest, EveryManifestEntryIsAPluginOutOfTheMenus)
 TEST_F(ShaderRegistrationTest, EveryManifestEntryCreatesANodeById)
 {
     for (const RendererGroup& entry : kRenderers) {
-        for (const std::string& id : shaderManifestIds(entry.renderer)) {
+        for (const std::string& id : shaderManifestPluginIds(entry.renderer)) {
             NodePtr node = createShaderNode(getApp(), id, getApp()->getProject());
             ASSERT_TRUE(bool(node)) << id;
             NetworkNode* effect = shaderEffect(node);

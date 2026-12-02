@@ -46,7 +46,7 @@
 
 NATRON_NAMESPACE_ENTER
 
-// The manifest of renderer ("cycles", "moonray") as the build embeds it.
+// The manifest of renderer ("cycles", "moonray", "preview") as the build embeds it.
 inline QJsonObject
 shaderManifest(const std::string& renderer)
 {
@@ -76,7 +76,8 @@ shaderManifestNode(const std::string& renderer,
                    const std::string& id)
 {
     for (const QJsonValue& node : shaderManifest(renderer).value(QLatin1String("nodes")).toArray()) {
-        if (node.toObject().value(QLatin1String("id")).toString().toStdString() == id) {
+        const QJsonObject object = node.toObject();
+        if ((object.value(QLatin1String("id")).toString().toStdString() == id) || (object.value(QLatin1String("plugin_id")).toString().toStdString() == id)) {
             return node.toObject();
         }
     }
@@ -91,6 +92,20 @@ shaderManifestIds(const std::string& renderer)
 
     for (const QJsonValue& node : shaderManifest(renderer).value(QLatin1String("nodes")).toArray()) {
         ret.push_back(node.toObject().value(QLatin1String("id")).toString().toStdString());
+    }
+
+    return ret;
+}
+
+// The plug-in IDs of renderer's nodes: each node's plugin_id, or its ID when it has none.
+inline std::vector<std::string>
+shaderManifestPluginIds(const std::string& renderer)
+{
+    std::vector<std::string> ret;
+
+    for (const QJsonValue& node : shaderManifest(renderer).value(QLatin1String("nodes")).toArray()) {
+        const QString pluginId = node.toObject().value(QLatin1String("plugin_id")).toString();
+        ret.push_back((pluginId.isEmpty() ? node.toObject().value(QLatin1String("id")).toString() : pluginId).toStdString());
     }
 
     return ret;

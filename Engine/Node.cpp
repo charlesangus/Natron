@@ -10601,6 +10601,11 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
                 upstreamStampsReadAPrecompOutput = true;
                 sources->push_back(std::move(output));
             }
+        } else if (NetworkBuilder* isBuilder = dynamic_cast<NetworkBuilder*>(input->getEffectInstance().get())) {
+            NodePtr result = isBuilder->getResultNode();
+            if (result) {
+                sources->push_back(std::move(result));
+            }
         }
         sources->push_back(std::move(input));
     }
@@ -10761,6 +10766,7 @@ Node::invalidateUpstreamInputEditStampsFromHere() const
                 pushNode(parentGroup->getNode());
             }
         }
+        pushNode(node->getBuilderOfResultNode());
     }
 }
 

@@ -27,7 +27,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -61,6 +63,40 @@ namespace {
 
 const char* const kPrincipledBsdf = "cycles_principled_bsdf";
 const char* const kImageTexture = "cycles_image_texture";
+
+// Every node the downstream walk of an edit of start reaches, start excluded.
+std::vector<NodePtr>
+downstreamOf(const NodePtr& start)
+{
+    std::vector<NodePtr> reached;
+    std::vector<NodePtr> pending;
+    start->appendOutputsWithGroupRedirection(&pending);
+    while (!pending.empty()) {
+        NodePtr node = pending.back();
+        pending.pop_back();
+        if ((node == start) || (std::find(reached.begin(), reached.end(), node) != reached.end())) {
+            continue;
+        }
+        reached.push_back(node);
+        node->appendOutputsWithGroupRedirection(&pending);
+    }
+
+    return reached;
+}
+
+bool
+contains(const std::vector<NodePtr>& nodes,
+         const NodePtr& node)
+{
+    return std::find(nodes.begin(), nodes.end(), node) != nodes.end();
+}
+
+bool
+contains(const NodesList& nodes,
+         const NodePtr& node)
+{
+    return std::find(nodes.begin(), nodes.end(), node) != nodes.end();
+}
 
 class USDMaterialBuilderHashTest
     : public BaseTest {
@@ -194,4 +230,62 @@ TEST_F(USDMaterialBuilderHashTest, AnEditAboveTheBuilderChangesTheHashOfTheNodeI
     color->setValue(0.25, ViewSpec::all(), 0);
     EXPECT_NE(builderBefore, _builder->getContentHash());
     EXPECT_NE(textureBefore, texture->getContentHash());
+}
+
+TEST_F(USDMaterialBuilderHashTest, AnEditInsideTheBuilderReachesTheBuilderAndTheNodesBelowIt)
+{
+    ASSERT_TRUE(_connected && _roughness);
+    NodePtr below = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(bool(below));
+    ASSERT_TRUE(below->connectInput(_builder, 0));
+
+    EXPECT_EQ(_builder, _output->getBuilderOfResultNode());
+    EXPECT_FALSE(bool(_bsdf->getBuilderOfResultNode()));
+    NodesList outputs;
+    _output->getOutputsWithGroupRedirection(outputs);
+    EXPECT_TRUE(contains(outputs, _builder));
+
+    const std::vector<NodePtr> reached = downstreamOf(_bsdf);
+    EXPECT_TRUE(contains(reached, _output));
+    EXPECT_TRUE(contains(reached, _builder));
+    EXPECT_TRUE(contains(reached, below));
+
+    const U64 before = below->getContentHash();
+    _roughness->setValue(0.8);
+    EXPECT_NE(before, below->getContentHash());
+}
+
+TEST_F(USDMaterialBuilderHashTest, AWalkFromOutsideTheBuilderNeverEntersIt)
+{
+    ASSERT_TRUE(_connected);
+    NodePtr below = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(bool(below));
+    ASSERT_TRUE(below->connectInput(_builder, 0));
+
+    const std::vector<NodePtr> reached = downstreamOf(_builder);
+    EXPECT_TRUE(contains(reached, below));
+    EXPECT_FALSE(contains(reached, _output));
+    EXPECT_FALSE(contains(reached, _bsdf));
+    EXPECT_FALSE(contains(downstreamOf(below), _output));
+}
+
+TEST_F(USDMaterialBuilderHashTest, APlainGroupsInteriorReachesWhatFollowsTheGroupButNotTheGroup)
+{
+    NodePtr group = createNode(QString::fromUtf8(PLUGINID_NATRON_GROUP));
+    ASSERT_TRUE(bool(group));
+    NodeGroup* isGroup = group->isEffectGroup();
+    ASSERT_TRUE(isGroup != nullptr);
+    NodePtr groupOutput = isGroup->getOutputNode(false);
+    NodePtr inner = createShaderNode(getApp(), PLUGINID_NATRON_DOT, builderGraph(group));
+    NodePtr after = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(groupOutput && inner && after);
+    ASSERT_TRUE(groupOutput->replaceInput(inner, 0));
+    ASSERT_TRUE(after->connectInput(group, 0));
+
+    EXPECT_FALSE(bool(inner->getBuilderOfResultNode()));
+    EXPECT_FALSE(bool(groupOutput->getBuilderOfResultNode()));
+    const std::vector<NodePtr> reached = downstreamOf(inner);
+    EXPECT_TRUE(contains(reached, groupOutput));
+    EXPECT_TRUE(contains(reached, after));
+    EXPECT_FALSE(contains(reached, group));
 }

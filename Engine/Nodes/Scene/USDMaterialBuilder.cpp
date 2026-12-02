@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/PreviewTranslation.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -62,7 +63,7 @@ USDMaterialBuilder::USDMaterialBuilder(const NodePtr& node)
 std::vector<std::string>
 USDMaterialBuilder::builderTargets()
 {
-    return { kShaderTargetCycles, kShaderTargetMoonRay };
+    return { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetPreview };
 }
 
 USDMaterialBuilder::~USDMaterialBuilder()
@@ -74,7 +75,10 @@ USDMaterialBuilder::getPluginDescription() const
 {
     return "Builds a material from a network of shader nodes. Dive into the node to add shaders "
            "and connect their ports. The material has one output per renderer whose terminal of the "
-           "Output node is connected, and only the shaders those terminals reach.";
+           "Output node is connected, and only the shaders those terminals reach. Unless the "
+           "Preview Surface terminal is connected, the material also gets a USD Preview Surface "
+           "translated from its Cycles surface, or its MoonRay surface when Cycles has none, which "
+           "the viewport and renderers without a network of their own draw.";
 }
 
 void
@@ -161,7 +165,8 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
     // Gathered on every evaluation, not only when the layer is authored, since this clears
     // messages.
     std::vector<std::string> warnings;
-    if (!ShaderAuthoring::authorShaderNetwork(result, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), NULL, textures, &warnings, errorMessage)) {
+    const PreviewTranslation::PreviewMap& previewMap = PreviewTranslation::builtinPreviewMap();
+    if (!PreviewTranslation::authorMaterial(result, previewMap, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), NULL, textures, &warnings, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
@@ -170,7 +175,7 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
-    const SceneLayerMemo::AuthorFunc author = [&result, &primPath, &textures](const SceneLayerEdit& edit, std::string* error) {
+    const SceneLayerMemo::AuthorFunc author = [&result, &primPath, &textures, &previewMap](const SceneLayerEdit& edit, std::string* error) {
         PXR_NS::SdfPath path;
         if (!SceneNodeAuthoring::getPrimPath(primPath, &path, error)) {
             return false;
@@ -181,7 +186,7 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
         }
         std::vector<std::string> gathered;
 
-        return ShaderAuthoring::authorShaderNetwork(result, stage, path, &edit, textures, &gathered, error);
+        return PreviewTranslation::authorMaterial(result, previewMap, stage, path, &edit, textures, &gathered, error);
     };
     if (!_sceneLayer.emitLayer(*this, ScenePayload(), reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);

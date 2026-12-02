@@ -54,6 +54,12 @@ if [[ -z "${only}" || "${only}" == "moonray" ]]; then
         --diff "${manifest_dir}/moonray.json" "${work}/moonray.json" || status=1
 fi
 
+if [[ -z "${only}" || "${only}" == "preview" ]]; then
+    python3 "${root}/tools/shaders/generate_preview_manifest.py" --output "${work}/preview.json"
+    python3 "${root}/tools/shaders/check_manifest.py" \
+        --diff "${manifest_dir}/preview.json" "${work}/preview.json" || status=1
+fi
+
 if [[ -z "${only}" || "${only}" == "cycles" ]]; then
     if [[ -z "${dump_tool}" ]]; then
         if [[ ! -f "${cycles_source}/src/graph/node_type.h" ]]; then
@@ -73,8 +79,9 @@ if [[ -z "${only}" || "${only}" == "cycles" ]]; then
 fi
 
 # The regenerated manifests must also pass the checks the committed ones do, against the committed
-# layout tables; a renderer not regenerated is checked as committed.
-for renderer in cycles moonray; do
+# layout tables and preview map; a renderer not regenerated is checked as committed.
+cp "${manifest_dir}/preview_map.json" "${work}/"
+for renderer in cycles moonray preview; do
     cp "${manifest_dir}/${renderer}_layout.json" "${work}/"
     if [[ ! -f "${work}/${renderer}.json" ]]; then
         cp "${manifest_dir}/${renderer}.json" "${work}/"
@@ -87,7 +94,7 @@ if [[ "${status}" -ne 0 ]]; then
         "(Engine/Nodes/docs/shader-manifest.md) and update the layout tables" >&2
     if [[ -n "${output_dir}" ]]; then
         mkdir -p "${output_dir}"
-        cp "${work}/cycles.json" "${work}/moonray.json" "${output_dir}/"
+        cp "${work}/cycles.json" "${work}/moonray.json" "${work}/preview.json" "${output_dir}/"
         echo "check_manifest_drift.sh: regenerated manifests written to ${output_dir}" >&2
     fi
 fi

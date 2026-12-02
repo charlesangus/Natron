@@ -10,8 +10,10 @@ manifests in the same format.
 | --- | --- | --- |
 | `Engine/Nodes/Scene/Shaders/manifest/cycles.json` | `tools/shaders/dump_cycles_manifest.cpp` | Cycles' `NodeType` registry, read from the bundled `hdCycles.so` |
 | `Engine/Nodes/Scene/Shaders/manifest/moonray.json` | `tools/shaders/generate_moonray_manifest.py` | MoonRay's rdl2 class JSON (`<moonray>/coredata/`, or exported from `rdl2dso/` with `--from-dsos`) |
+| `Engine/Nodes/Scene/Shaders/manifest/preview.json` | `tools/shaders/generate_preview_manifest.py` | USD's shader registry (Sdr): `UsdPreviewSurface`, `UsdUVTexture` and `UsdPrimvarReader_float2` |
 
-Hand-written layout tables sit next to them (`cycles_layout.json`, `moonray_layout.json`; see
+Hand-written layout tables sit next to them (`cycles_layout.json`, `moonray_layout.json`,
+`preview_layout.json`; see
 [Layout tables](#layout-tables)), and `tools/shaders/check_manifest.py` checks them against the
 manifests.
 
@@ -21,6 +23,7 @@ Both generators run inside the dev image, which carries the bundled renderers:
 
 ```
 python3 tools/shaders/generate_moonray_manifest.py
+python3 tools/shaders/generate_preview_manifest.py
 cmake -S tools/shaders -B build/shader-tools -DCYCLES_SOURCE_DIR=/usr/local/share/cycles-src
 cmake --build build/shader-tools
 build/shader-tools/dump_cycles_manifest --library /usr/local/plugin/usd/hdCycles.so \
@@ -55,7 +58,7 @@ Python's `json.dumps(indent=2)`.
 | Key | Meaning |
 | --- | --- |
 | `schema` | Format version, `1`. |
-| `renderer` | `cycles` or `moonray`. |
+| `renderer` | `cycles`, `moonray` or `preview`. |
 | `source` | Where the data came from: repository, commit (and MoonRay's shader submodules), generator. |
 | `nodes` | The nodes, sorted by `id`. |
 
@@ -64,9 +67,10 @@ Python's `json.dumps(indent=2)`.
 | Key | Meaning |
 | --- | --- |
 | `id` | The node's identifier, written to USD as `info:id`. Cycles: `cycles_<type>`, the form hdCycles resolves (`src/hydra/material.cpp`). MoonRay: the rdl2 class name. |
+| `plugin_id` | Optional. The node's plug-in ID when it cannot be `id` because another manifest has a node of that ID: the preview nodes share theirs with MoonRay's, so they are `preview_<id>`. Plug-in IDs are unique across manifests. |
 | `name` | The renderer's own name for the node: the Cycles node type or the rdl2 class. |
-| `kind` | Cycles: `shader` (has a closure output), `texture`, `displacement` or `utility`. MoonRay: `material`, `map`, `normal_map`, `displacement` or `volume`. |
-| `targets` | The network targets the node supports: `cycles` or `moonray` here. Kernel nodes will declare `kernel`, channel nodes `channels`. |
+| `kind` | Cycles: `shader` (has a closure output), `texture`, `displacement` or `utility`. MoonRay: `material`, `map`, `normal_map`, `displacement` or `volume`. Preview: `surface`, `texture` or `primvar_reader`. |
+| `targets` | The network targets the node supports: `cycles`, `moonray` or `preview` here. Kernel nodes will declare `kernel`, channel nodes `channels`. |
 | `groups` | Optional. The order of the attribute groups (MoonRay's `grouping` metadata). Cycles groups come from `cycles_layout.json`. |
 | `attributes` | The inputs, in the renderer's declaration order. |
 | `outputs` | The outputs, in the renderer's order. |
@@ -79,8 +83,8 @@ nothing above is specific to shaders.
 | Key | Meaning |
 | --- | --- |
 | `name` | The renderer's attribute name. The knob's script name is this name sanitised, and its label the readable form of that (`base_color` → "Base Color"). |
-| `type` | The renderer's type name. Cycles: `SocketType::type_name` (`float`, `color`, `enum`, `closure`, `array_float`, ...). MoonRay: the rdl2 `attrType` (`Float`, `Rgb`, `SceneObject*`, `FloatVector`, ...). |
-| `default` | The renderer's default. Absent for attributes with no value (`port_only`). Vectors and colours are lists, matrices are lists of rows (MoonRay) or the 12 floats of a 3×4 transform (Cycles). An enum default is the value as it is authored: the enum name for Cycles, the integer for MoonRay. |
+| `type` | The renderer's type name. Cycles: `SocketType::type_name` (`float`, `color`, `enum`, `closure`, `array_float`, ...). MoonRay: the rdl2 `attrType` (`Float`, `Rgb`, `SceneObject*`, `FloatVector`, ...). Preview: the Sdf value type USD authors it with (`float`, `color3f`, `float2`, `float4`, `token`, `asset`, ...); a surface's outputs are `terminal`. |
+| `default` | The renderer's default. Absent for attributes with no value (`port_only`). Vectors and colours are lists, matrices are lists of rows (MoonRay) or the 12 floats of a 3×4 transform (Cycles). An enum default is the value as it is authored: the enum name for Cycles and Preview, the integer for MoonRay. |
 | `enum` | Optional. The choices, `{name, value}`, sorted by value. |
 | `linkable` | The attribute can be driven by a connection, so it can be shown as a port. |
 | `port_only` | The attribute has no value and is always a port: Cycles closures, MoonRay `SceneObject` bindings. Implies `linkable`. |
@@ -160,6 +164,48 @@ Optional renderer metadata, kept so later milestones need not regenerate:
 an attribute in two groups, misses a node, lists key ports that are not linkable, or has an image
 input that is already linkable or sets an option the attribute does not have, and it reports
 every Cycles attribute that no group names: those land in an "Other" group.
+
+## Preview map
+
+`preview_map.json` says how a surface shader translates into a UsdPreviewSurface, for renderers
+that read neither network (Storm):
+
+```
+{
+  "schema": 1,
+  "unmapped": {"diffuseColor": [0.5, 0.5, 0.5]},
+  "renderers": {
+    "cycles": {
+      "surfaces": {
+        "cycles_principled_bsdf": {
+          "diffuseColor": {"from": "base_color"},
+          "emissiveColor": {"from": "emission_color", "scale_by": "emission_strength"},
+          "opacity": {"value": 0.25}
+        }
+      },
+      "layered": {"cycles_mix_closure": "closure1"},
+      "textures": {"cycles_image_texture": {"file": "filename", "outputs": {"color": "rgb", "alpha": "a"}}}
+    }
+  }
+}
+```
+
+- `surfaces`: per shader ID, the UsdPreviewSurface inputs it sets. `from` reads an attribute's
+  knob, multiplied by the `scale_by` attribute's when given; `value` sets a constant. A number
+  read into a colour fills all three channels; a colour cannot set a number.
+- `layered`: shaders that combine others, and the port of the branch the preview follows. The
+  preview warns that the other branches are left out.
+- `textures`: texture nodes a `from` attribute can follow, the image input holding their file, and
+  which UsdUVTexture output stands for each of their outputs (`rgb`, or `a` for alpha). A followed
+  texture becomes a UsdUVTexture reading the same file, or the same image when an Input of the
+  builder feeds it; an alpha output on `opacity` cuts the surface out.
+- `unmapped`: the flat colour of a surface the map does not know. The preview warns, naming the
+  shader.
+
+`check_manifest.py` fails when the map names a shader, attribute or port the manifests do not
+have, a shader that is not a surface (a Cycles `shader` or a MoonRay `material`), an input
+UsdPreviewSurface does not have, an attribute whose type does not fit the input, or a texture file
+that is not an image input of its layout table.
 
 ## Node docs and the coverage audit
 

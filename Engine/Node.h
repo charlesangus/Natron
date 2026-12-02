@@ -977,7 +977,8 @@ public:
     void getOutputs_mt_safe(NodesWList& outputs) const;
 
     /**
-     * @brief Same as above but enters into subgroups
+     * @brief Same as above but enters into subgroups, and goes on from a builder's result node to
+     * the builder, which makes its result from that node without an output leading to it.
      **/
     void getOutputsWithGroupRedirection(NodesList& outputs) const;
 
@@ -998,6 +999,12 @@ public:
      * @brief Whether this node is the output node of the precomp it is part of.
      **/
     bool isPrecompOutputNode() const;
+
+    /**
+     * @brief The builder whose result node this is (see NetworkBuilder::getResultNode()); null for
+     * any other node.
+     **/
+    NodePtr getBuilderOfResultNode() const;
 
     /**
      * @brief Walks the body of a loop running from begins up to tail, closed by end: the nodes the
@@ -2706,8 +2713,11 @@ private:
     void appendDraftFlagDependents(std::vector<NodePtr>* dependents) const;
 
     // The nodes an edit of which reaches this one through appendOutputsWithGroupRedirection(), one
-    // step up: the inputs, the output node of an input that is a group or a precomp, and a
-    // GroupInput's container.
+    // step up: the inputs, the output node of an input that is a group or a precomp, the result
+    // node of an input that is a builder, and a GroupInput's container. A builder does not list its
+    // own result node: its Inputs list the builder, so the walk would cycle through them and
+    // memoize their stamps without what feeds the builder; its input-related data never reads its
+    // result anyway.
     void appendInputEditSources(std::vector<NodePtr>* sources) const;
 
     // The newest input-edit stamp of any node upstream of this one, memoized. Main thread only.

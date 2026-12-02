@@ -1348,7 +1348,8 @@ public:
     const int number;
 };
 
-// Holds its thread before it looks for a task, once armed, until released; every task notes whether it ran aborted.
+// Holds its thread before it looks for a task, once armed, until released, and holds one chosen task in its run until
+// that is released; every task notes whether it ran aborted once it is let through.
 class QueuedAbortScheduler
     : public GenericSchedulerThread {
 public:
@@ -1369,6 +1370,7 @@ public:
         setStopWindowHookForTesting(nullptr);
         armed().store(nullptr);
         release();
+        releaseHeldTask();
         quitThread(false);
         waitForThreadToQuit_enforce_blocking();
     }
@@ -1395,6 +1397,29 @@ public:
         {
             std::lock_guard<std::mutex> l(_mutex);
             _holding = false;
+        }
+        _cond.notify_all();
+    }
+
+    void holdTask(int number)
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        _heldTaskNumber = number;
+        _taskHeld = false;
+        _taskReleased = false;
+    }
+
+    void waitForTaskHeld()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this]() { return _taskHeld; });
+    }
+
+    void releaseHeldTask()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _taskReleased = true;
         }
         _cond.notify_all();
     }
@@ -1459,6 +1484,14 @@ private:
         const NumberedTask* task = dynamic_cast<const NumberedTask*>(inArgs.get());
         Run run;
         run.number = task ? task->number : -1;
+        {
+            std::unique_lock<std::mutex> l(_mutex);
+            if (run.number == _heldTaskNumber) {
+                _taskHeld = true;
+                _cond.notify_all();
+                _cond.wait(l, [this]() { return _taskReleased; });
+            }
+        }
         run.state = resolveState();
         run.aborting = isBeingAborted();
         {
@@ -1474,6 +1507,9 @@ private:
     std::condition_variable _cond;
     bool _holding = false;
     bool _held = false;
+    int _heldTaskNumber = -1;
+    bool _taskHeld = false;
+    bool _taskReleased = true;
     std::vector<Run> _runs;
     int _abortsRequested = 0;
 };
@@ -1515,6 +1551,75 @@ TEST(SchedulerAbortLatencyStopWindow, AnAbortBeforeTheThreadTakesAQueuedTaskAbor
     EXPECT_EQ(3, runs[3].number);
     EXPECT_FALSE(runs[3].aborting) << "the abort reached a task queued after it";
     EXPECT_EQ(0, scheduler.abortsRequested());
+}
+
+namespace {
+
+// A task queued while the abort of the running task is being processed goes to the thread once that abort is through.
+// A second abort of everything in that window runs it aborted; a second abort that keeps the oldest render leaves it to
+// run, as a repeated cancel must not reach the render queued after the cancelled one.
+std::vector<QueuedAbortScheduler::Run>
+runsAfterASecondAbortWhileTheFirstIsProcessed(QueuedAbortScheduler& scheduler,
+                                              bool keepOldestRender,
+                                              bool* secondAbortReported)
+{
+    scheduler.holdTask(0);
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
+    scheduler.waitForTaskHeld();
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    EXPECT_TRUE(scheduler.isBeingAborted());
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    *secondAbortReported = scheduler.abortThreadedTaskIfWorking(keepOldestRender, true);
+    scheduler.releaseHeldTask();
+
+    scheduler.waitForRuns(2);
+    scheduler.waitUntilNotActive([]() { return false; });
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+
+    return scheduler.waitForRuns(3);
+}
+
+} // namespace
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingDuringAnAbortRunsTheTaskQueuedMeanwhileAborted)
+{
+    QueuedAbortScheduler scheduler;
+    Watchdog watchdog("an abort of everything while an abort is processed");
+
+    bool secondAbortReported = false;
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterASecondAbortWhileTheFirstIsProcessed(scheduler, false, &secondAbortReported);
+
+    EXPECT_TRUE(secondAbortReported);
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[1].state) << "the task queued during the abort ran unaborted";
+    EXPECT_TRUE(runs[1].aborting);
+    EXPECT_EQ(2, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[2].aborting);
+    EXPECT_EQ(2, scheduler.abortsRequested());
+}
+
+TEST(SchedulerAbortLatencyStopWindow, ARepeatedAbortKeepingTheOldestRenderDuringAnAbortLeavesTheTaskQueuedMeanwhile)
+{
+    QueuedAbortScheduler scheduler;
+    Watchdog watchdog("a repeated abort while an abort is processed");
+
+    bool secondAbortReported = true;
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterASecondAbortWhileTheFirstIsProcessed(scheduler, true, &secondAbortReported);
+
+    EXPECT_FALSE(secondAbortReported);
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "a repeated cancel aborted the task queued after the cancelled one";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(2, runs[2].number);
+    EXPECT_FALSE(runs[2].aborting);
+    EXPECT_EQ(1, scheduler.abortsRequested());
 }
 
 namespace {

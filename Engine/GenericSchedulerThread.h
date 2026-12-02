@@ -298,7 +298,10 @@ public Q_SLOTS:
      * With abortQueuedTask, a thread that is not active and has no abort in progress has the task it
      * takes next marked instead, and true is returned: that task runs as aborted from its start, so
      * it goes through threadLoopOnce() and its stop, and the tasks queued behind it are kept.
-     * onAbortRequested() is not called for it. Without abortQueuedTask, a queued task is left to run.
+     * onAbortRequested() is not called for it. With abortQueuedTask and without keepOldestRender, an
+     * abort already in progress also has the task the thread takes once it is processed marked the
+     * same way, as that task would otherwise run unaborted; with keepOldestRender that task is left
+     * to run. Without abortQueuedTask, a queued task is left to run.
      * This call drops no queued task. Once the thread has processed the abort, with
      * eTaskQueueBehaviorSkipToMostRecent the queued tasks stay queued, which an output's next render
      * relies on as it is queued by the aborted one's stop; with eTaskQueueBehaviorProcessInOrder

@@ -457,35 +457,44 @@ GenericSchedulerThread::abortThreadedTaskIfWorking(bool keepOldestRender,
         QMutexLocker k1(&_imp->enqueuedTasksMutex);
         QMutexLocker k2(&_imp->abortRequestedMutex);
         const bool working = getThreadState() == eThreadStateActive;
-        const bool alreadyAborting = keepOldestRender && (_imp->abortRequested > 0);
+        const bool abortInProgress = _imp->abortRequested > 0;
+        const bool alreadyAborting = keepOldestRender && abortInProgress;
+        const bool inOrder = tasksQueueBehaviour() == eTaskQueueBehaviorProcessInOrder;
+        GenericThreadStartArgsPtr next;
         if (working) {
             if (!alreadyAborting) {
                 ++_imp->abortRequested;
                 requested = true;
             }
-        } else if (abortQueuedTask && (_imp->abortRequested == 0) && !_imp->enqueuedTasks.empty()) {
-            // Marked rather than dropped: the task must still reach its stop, which is what queues an output's next
-            // render and releases whoever waits on this one.
-            const bool inOrder = tasksQueueBehaviour() == eTaskQueueBehaviorProcessInOrder;
-            const GenericThreadStartArgsPtr& next = inOrder ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back();
-            if (next && !next->isNull()) {
-                next->_abortedBeforeTaken = true;
-                markedQueued = true;
+        } else if (abortQueuedTask && !abortInProgress && !_imp->enqueuedTasks.empty()) {
+            next = inOrder ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back();
+        }
+        // An abort being processed already ends the running task, and the tasks queued meanwhile then run: an abort
+        // of everything must reach the one taken next. A repeated abort that keeps the oldest render must not, as
+        // that is the render the first one let through.
+        if (abortQueuedTask && abortInProgress && !keepOldestRender) {
+            const std::list<GenericThreadStartArgsPtr>& queuedDuringAbort = _imp->queuedTaskWhileProcessingAbort;
+            if (!queuedDuringAbort.empty()) {
+                next = inOrder ? queuedDuringAbort.front() : queuedDuringAbort.back();
+            } else if (!inOrder && !_imp->enqueuedTasks.empty()) {
+                next = _imp->enqueuedTasks.back();
             }
+        }
+        // Marked rather than dropped: the task must still reach its stop, which is what queues an output's next
+        // render and releases whoever waits on this one.
+        if (next && !next->isNull()) {
+            next->_abortedBeforeTaken = true;
+            markedQueued = true;
         }
     }
 
     reachStopWindowPoint(this, eStopWindowWorkRead);
 
-    if (markedQueued) {
-        return true;
+    if (requested) {
+        onAbortRequested(keepOldestRender);
     }
-    if (!requested) {
-        return false;
-    }
-    onAbortRequested(keepOldestRender);
 
-    return true;
+    return requested || markedQueued;
 }
 
 bool

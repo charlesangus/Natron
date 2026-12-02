@@ -1223,3 +1223,11 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 
 `Tests/gui/m172_gl_context_loss.py` fails twice, deterministically: `[host-overlay] floated` and `floated-twice` measure 0 text pixels (docked 1496, need 448), and results.txt notes "could not save .../m172-host-overlay-floated.png". Both `widget.grab()` and the screen-grab fallback returned null for the floated 2D `ViewerGL`, so either the floated viewer is zero-size or uninitialised when captured, or it really stops drawing. It reproduces on main's code, with no M699. Find whether the viewer or the script is wrong; viewer and float changes since M172 (M514, F28, M481, F29) are suspects. Small, E10 or E2.
 - applied: 2026-12-02 by bosley-executor-2 → M707
+
+### 2026-12-01T06:00:00Z — change-request — Viewer renders after the UI context is gone
+- refs: M514
+- from: bosley-executor (found fixing SchedulerAbortLatency on M514)
+
+1. `ViewerInstance.cpp` has about 25 unguarded `_imp->uiContext->` uses that assume the UI context outlives renders. A render still preparing a frame when the context is cleared, for example at teardown, dereferences null and segfaults. Guard these, or stop renders before the context goes.
+(Item 2, the scheduler start window, moved to M697.P1.T4.)
+- applied: 2026-12-02 by bosley-executor-2 → M708

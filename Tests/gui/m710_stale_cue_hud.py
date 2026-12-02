@@ -94,15 +94,16 @@ try:
         view_rect, cue, hud = cue_state()
         return "view %s, cue %s, HUD text %s" % (fmt(view_rect), fmt(cue), fmt(hud))
 
-    def cue_up():
-        view_rect, cue, hud = cue_state()
-        return cue is not None and hud is not None
+    def describe_snap(snap):
+        return "view %s, cue %s, HUD text %s" % (fmt(snap[0]), fmt(snap[1]), fmt(snap[2]))
 
-    def cue_clear_of_hud():
-        view_rect, cue, hud = cue_state()
-        return cue is not None and hud is not None and not cue.intersects(hud)
-
-    def slow_scatter(value):
+    def slow_scatter(value, snap):
+        def cue_up():
+            state = cue_state()
+            if state[1] is not None and state[2] is not None:
+                snap[:] = state
+                return True
+            return False
         count.setValue(value)
         ok = yield ("until", cue_up, POLL_TIMEOUT_S)
         return ok
@@ -123,15 +124,17 @@ try:
         style.setValue(STYLE_CORNER_DOT)
         delay.setValue(0)
         try:
-            ok = yield from slow_scatter(SLOW_COUNTS[0])
-            check(ok, "wide: the cue shows while the scatter is out of date (%s)" % describe())
+            snap = []
+            ok = yield from slow_scatter(SLOW_COUNTS[0], snap)
             if ok:
-                view_rect, cue, hud = cue_state()
-                if cue is not None and view_rect is not None:
-                    check(view_rect.right() - cue.right() <= EDGE_SLACK and cue.top() - view_rect.top() <= EDGE_SLACK,
-                          "wide: the cue stays at the view's top right (%s)" % describe())
-                    check(hud is None or not cue.intersects(hud), "wide: the cue does not cover the HUD (%s)" % describe())
                 shot("m710-stale-cue-wide.png")
+                view_rect, cue, hud = snap
+                check(True, "wide: the cue shows while the scatter is out of date (%s)" % describe_snap(snap))
+                check(view_rect.right() - cue.right() <= EDGE_SLACK and cue.top() - view_rect.top() <= EDGE_SLACK,
+                      "wide: the cue stays at the view's top right (%s)" % describe_snap(snap))
+                check(not cue.intersects(hud), "wide: the cue does not cover the HUD (%s)" % describe_snap(snap))
+            else:
+                check(False, "wide: the cue shows while the scatter is out of date (%s)" % describe())
             ok = yield ("until", lambda: scene_drawn() and cue_state()[1] is None, POLL_TIMEOUT_S)
             check(ok, "wide: the cue goes once the view has caught up")
 
@@ -140,17 +143,19 @@ try:
             v.setFixedWidth(NARROW_WIDTH)
             ok = yield ("until", lambda: view() is not None and view().width() == NARROW_WIDTH, POLL_TIMEOUT_S)
             check(ok, "the 3D view is narrowed to %d px (%s)" % (NARROW_WIDTH, describe()))
-            ok = yield from slow_scatter(SLOW_COUNTS[1])
-            check(ok, "narrow: the cue shows while the scatter is out of date (%s)" % describe())
+            snap = []
+            ok = yield from slow_scatter(SLOW_COUNTS[1], snap)
             if ok:
-                ok = yield ("until", cue_clear_of_hud, POLL_TIMEOUT_S)
-                check(ok, "narrow: the cue's rect does not intersect the HUD text's rect (%s)" % describe())
-                view_rect, cue, hud = cue_state()
-                if cue is not None and view_rect is not None and hud is not None:
-                    check(cue.top() > hud.bottom(), "narrow: the cue sits below the HUD block (%s)" % describe())
-                    check(view_rect.right() - cue.right() <= EDGE_SLACK,
-                          "narrow: the cue stays right-aligned (%s)" % describe())
                 shot("m710-stale-cue-narrow.png")
+                view_rect, cue, hud = snap
+                check(True, "narrow: the cue shows while the scatter is out of date (%s)" % describe_snap(snap))
+                check(not cue.intersects(hud),
+                      "narrow: the cue's rect does not intersect the HUD text's rect (%s)" % describe_snap(snap))
+                check(cue.top() > hud.bottom(), "narrow: the cue sits below the HUD block (%s)" % describe_snap(snap))
+                check(view_rect.right() - cue.right() <= EDGE_SLACK,
+                      "narrow: the cue stays right-aligned (%s)" % describe_snap(snap))
+            else:
+                check(False, "narrow: the cue shows while the scatter is out of date (%s)" % describe())
             ok = yield ("until", lambda: scene_drawn() and cue_state()[1] is None, POLL_TIMEOUT_S)
             check(ok, "narrow: the cue goes once the view has caught up")
         finally:

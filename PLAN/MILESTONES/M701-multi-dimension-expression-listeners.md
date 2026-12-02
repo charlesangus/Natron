@@ -15,10 +15,11 @@
 
 ## Phase 701.1: Fix
 
-- [ ] M701.P1.T1 — Keep every (dimension, view) a listener reads and refresh on any of them
+- [x] M701.P1.T1 — Keep every (dimension, view) a listener reads and refresh on any of them
   - files: `Engine/Knob*.{h,cpp}` (`ListenerDim`, `targetDim`/`targetView`, the listener add/remove and the refresh that walks listeners — `grep -rn "ListenerDim\|targetDim" Engine`), the M638 test file for self-dimension listeners (`grep -rln "SelfDimension\|isExpressionEvaluating" Tests`)
   - approach: Replace the single target in `ListenerDim` with a small set of (dimension, view) pairs; registration inserts, removal of an expression clears the listening dimension's set; the change notification refreshes a listening dimension when the changed (dimension, view) is in its set. Keep serialization (if listeners are serialized or rebuilt on load) consistent.
   - verify: new tests: `color.b = color.r + color.g` on one knob — changing `r` and changing `g` each refresh `b`; a second knob with `x = other.size.getValue(0) * other.size.getValue(1)` — changing either dimension refreshes `x`; existing Knob/Expression/Python ctests pass.
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM) — Merged as PR #480 (a942c30d7d) after two green PR CI attempts on run 46866847183 (attempt 2 lost to a GitHub 504 at submodule clone).

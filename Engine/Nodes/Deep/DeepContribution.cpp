@@ -31,6 +31,7 @@
 #include <map>
 
 #include "Engine/DeepImage.h"
+#include "Engine/EffectInstance.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -39,6 +40,21 @@ double
 clampAlpha(double a)
 {
     return (a < 0.) ? 0. : ((a > 1.) ? 1. : a);
+}
+
+bool
+FilterJob::checkAborted()
+{
+    if (abortedFlag.load(std::memory_order_relaxed)) {
+        return true;
+    }
+    if (effect->aborted()) {
+        abortedFlag.store(true, std::memory_order_relaxed);
+
+        return true;
+    }
+
+    return false;
 }
 
 namespace {

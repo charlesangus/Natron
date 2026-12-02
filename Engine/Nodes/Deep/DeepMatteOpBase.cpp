@@ -28,10 +28,12 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <list>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/DeepLayers.h"
@@ -168,11 +170,16 @@ DeepMatteOpBase::DeepMatteOpBase(NodePtr node)
     , _operation()
     , _sampleArea()
     , _deepPick()
+    , _pickReader(new DeepReadWorker)
+    , _pickSerial(0)
+    , _shownPickSerial(0)
+    , _pickEdits(0)
 {
 }
 
 DeepMatteOpBase::~DeepMatteOpBase()
 {
+    _pickReader->shutdown();
 }
 
 void
@@ -552,38 +559,103 @@ DeepMatteOpBase::pickedSampleData(const std::vector<std::string>& channelNames,
     return true;
 } // DeepMatteOpBase::pickedSampleData
 
-bool
-DeepMatteOpBase::pickDeepSampleAt(double x,
-                                  double y,
-                                  double time,
-                                  ViewIdx view)
+void
+DeepMatteOpBase::requestDeepPick(double x,
+                                 double y,
+                                 double time,
+                                 ViewIdx view)
 {
     if (!_deepPick.lock()) {
-        return false;
+        return;
     }
+    PickRequest request;
+    request.serial = ++_pickSerial;
+    request.edits = _pickEdits;
+    request.hash = getHash();
+    request.x = x;
+    request.y = y;
+    request.time = time;
+    request.view = view;
+    KnobChoicePtr sampleArea = _sampleArea.lock();
+    request.area = (sampleArea && (sampleArea->getValue() == (int)eDeepMatteSampleAreaFurthest)) ? eDeepMatteSampleAreaFurthest : eDeepMatteSampleAreaClosest;
+    request.unpremult = readBoolKnob(_unpremultData, time, true);
+
+    _pickReader->request(getNode(), [request](EffectInstance* effect, const AbortableRenderInfoPtr& abortInfo, DeepReadWorker::Delivery* deliver) {
+        DeepMatteOpBase* self = dynamic_cast<DeepMatteOpBase*>(effect);
+        if (!self) {
+            return false;
+        }
+        std::array<double, 3> data = { 0., 0., 0. };
+        const bool found = self->readDeepPick(request, abortInfo, &data);
+        if (abortInfo->isAborted()) {
+            return false;
+        }
+        *deliver = [self, request, found, data]() {
+            self->onDeepPickRead(request, found, data);
+        };
+
+        return true;
+    });
+} // DeepMatteOpBase::requestDeepPick
+
+bool
+DeepMatteOpBase::isDeepPickPending() const
+{
+    return _shownPickSerial < _pickSerial;
+}
+
+bool
+DeepMatteOpBase::readDeepPick(const PickRequest& request,
+                              const AbortableRenderInfoPtr& abortInfo,
+                              std::array<double, 3>* data)
+{
     std::list<ImageLayerDesc> present;
-    getPresentLayers(time, view, 0, &present);
+    getPresentLayers(request.time, request.view, 0, &present);
     std::vector<std::string> dataNames;
     QString error;
-    if (!getAuxiliaryChannels(time, view, present, &dataNames, &error)) {
+    if (!getAuxiliaryChannels(request.time, request.view, present, &dataNames, &error)) {
+        return false;
+    }
+    if (abortInfo && abortInfo->isAborted()) {
         return false;
     }
     std::vector<std::string> channelNames;
     std::vector<DeepSample> samples;
-    if (!sampleNodeDeepInputAt(getNode(), 0, time, view, x, y, &channelNames, &samples)) {
+    if (!sampleNodeDeepInputAt(getNode(), 0, request.time, request.view, request.x, request.y, &channelNames, &samples, abortInfo)) {
         return false;
     }
-    KnobChoicePtr sampleArea = _sampleArea.lock();
-    const DeepMatteSampleAreaEnum area = (sampleArea && (sampleArea->getValue() == (int)eDeepMatteSampleAreaFurthest)) ? eDeepMatteSampleAreaFurthest : eDeepMatteSampleAreaClosest;
-    std::array<double, 3> data;
-    if (!pickedSampleData(channelNames, samples, dataNames, area, readBoolKnob(_unpremultData, time, true), &data)) {
+    if (abortInfo && abortInfo->isAborted()) {
         return false;
+    }
+
+    return pickedSampleData(channelNames, samples, dataNames, request.area, request.unpremult, data);
+} // DeepMatteOpBase::readDeepPick
+
+void
+DeepMatteOpBase::onDeepPickRead(const PickRequest& request,
+                                bool found,
+                                const std::array<double, 3>& data)
+{
+    if (request.serial != _pickSerial) {
+        return;
+    }
+    _shownPickSerial = request.serial;
+    // The hash covers the node's rendered knobs and everything upstream; the edit count covers its
+    // knobs outside the hash, such as Sample Area.
+    if (!found || (request.edits != _pickEdits) || (getHash() != request.hash)) {
+        return;
     }
     UndoStepGuard step(getApp(), tr("Deep Pick").toStdString());
-    applyDeepPick(data, time);
+    applyDeepPick(data, request.time);
+} // DeepMatteOpBase::onDeepPickRead
 
-    return true;
-} // DeepMatteOpBase::pickDeepSampleAt
+void
+DeepMatteOpBase::quitBackgroundWork(bool blocking)
+{
+    DeepColorOpBase::quitBackgroundWork(blocking);
+    _pickReader->cancel(blocking);
+    _shownPickSerial = _pickSerial;
+}
 
 bool
 DeepMatteOpBase::knobChanged(KnobI* k,
@@ -595,13 +667,17 @@ DeepMatteOpBase::knobChanged(KnobI* k,
     KnobDoublePtr deepPick = _deepPick.lock();
 
     if (!deepPick || (k != deepPick.get())) {
+        if (originatedFromMainThread && ((reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonUserEdited))) {
+            ++_pickEdits;
+        }
+
         return DeepColorOpBase::knobChanged(k, reason, view, time, originatedFromMainThread);
     }
     // Only a pick or a typed position reads the samples. An undo or redo restores the knobs the pick
     // set from its own record, so it must not pick again.
     const bool picked = (reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonUserEdited);
     if (originatedFromMainThread && picked && isColourPickChange(reason)) {
-        pickDeepSampleAt(deepPick->getValueAtTime(time, 0), deepPick->getValueAtTime(time, 1), time, ViewIdx(0));
+        requestDeepPick(deepPick->getValueAtTime(time, 0), deepPick->getValueAtTime(time, 1), time, ViewIdx(0));
     }
 
     return true;

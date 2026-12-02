@@ -103,12 +103,9 @@ compactWeights(std::vector<PixelWeight>* weights)
  * their weights, and the output rows, each computed once by whichever thread first counts it and
  * freed once its last pixel is filled.
  **/
-class TransformJob {
+class TransformJob
+    : public DeepContribution::FilterJob {
 public:
-    const EffectInstance* effect = nullptr;
-    RectI inBounds;
-    RectI outBounds;
-    DeepContribution::InputSamples input;
     int numValues = 0;
     int alphaIndex = 0;
     DeepTransform::FilterEnum filter = DeepTransform::eFilterBox;
@@ -116,30 +113,10 @@ public:
     std::vector<Mat3> matrices;
     std::vector<double> matrixWeights;
     std::unique_ptr<OutputRow[]> rows;
-    std::atomic<bool> abortedFlag;
-
-    TransformJob()
-        : abortedFlag(false)
-    {
-    }
 
     int outputStride() const
     {
         return 2 + numValues;
-    }
-
-    bool checkAborted()
-    {
-        if (abortedFlag.load(std::memory_order_relaxed)) {
-            return true;
-        }
-        if (effect->aborted()) {
-            abortedFlag.store(true, std::memory_order_relaxed);
-
-            return true;
-        }
-
-        return false;
     }
 
     void addWeight(double px,

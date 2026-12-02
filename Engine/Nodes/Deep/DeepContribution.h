@@ -34,10 +34,12 @@
 #include "Global/GlobalDefines.h"
 
 #include "Engine/DeepPixelOps.h"
+#include "Engine/RectI.h"
 
 NATRON_NAMESPACE_ENTER
 
 class DeepImage;
+class EffectInstance;
 class SampleTable;
 
 /**
@@ -169,6 +171,30 @@ struct OutputRow {
     void finish(int nonEmpty);
 
     void fill(int ix, int numValues, const MutableDeepPixelView& out);
+};
+
+/**
+ * The state every deep filter render shares across its threads: the effect polled for an abort,
+ * the input and output bounds, and the input's samples. Once any thread sees the abort, every
+ * later checkAborted() returns true without polling the effect again.
+ **/
+class FilterJob {
+public:
+    const EffectInstance* effect = nullptr;
+    RectI inBounds;
+    RectI outBounds;
+    InputSamples input;
+    std::atomic<bool> abortedFlag;
+
+    FilterJob()
+        : abortedFlag(false)
+    {
+    }
+
+    FilterJob(const FilterJob&) = delete;
+    FilterJob& operator=(const FilterJob&) = delete;
+
+    bool checkAborted();
 };
 
 /**

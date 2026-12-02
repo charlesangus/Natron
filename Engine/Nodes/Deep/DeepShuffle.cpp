@@ -50,12 +50,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 bool
-isDepthChannel(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
-}
-
-bool
 findLayer(const std::list<ImageLayerDesc>& layers,
           const std::string& layerID,
           ImageLayerDesc* found)
@@ -267,7 +261,7 @@ DeepShuffle::resolveWrites(double time,
             ChannelWrite write;
             write.name = deepChannelName(outLayer, outDesc, c);
             // The depths are each sample's position, never a layer's channel to shuffle into.
-            if (write.name.empty() || isDepthChannel(write.name) || !taken.insert(write.name).second) {
+            if (write.name.empty() || isDeepDepthChannelName(write.name) || !taken.insert(write.name).second) {
                 continue;
             }
 
@@ -512,7 +506,7 @@ DeepShuffle::renderDeep(const DeepRenderActionArgs& args)
     // DeepImage::getChannels() order without the depths.
     std::map<std::string, int> inputIndex;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (!isDepthChannel(it->first)) {
+        if (!isDeepDepthChannelName(it->first)) {
             const int index = (int)inputIndex.size();
             inputIndex[it->first] = index;
         }
@@ -534,7 +528,7 @@ DeepShuffle::renderDeep(const DeepRenderActionArgs& args)
             const std::map<std::string, int>::const_iterator found = inputIndex.find(writes[c].source);
             if (found != inputIndex.end()) {
                 sourceIndex[c] = found->second;
-            } else if (isDepthChannel(writes[c].source)) {
+            } else if (isDeepDepthChannelName(writes[c].source)) {
                 sourceDepth[c] = (writes[c].source == "Z") ? 0 : 1;
             }
         }

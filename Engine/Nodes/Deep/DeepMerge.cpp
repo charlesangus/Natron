@@ -54,12 +54,6 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 bool
-isDepthChannelName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
-}
-
-bool
 hasSamples(const DeepImagePtr& image)
 {
     return image && (image->getSampleTable().getTotalSampleCount() > 0);
@@ -679,7 +673,7 @@ DeepMerge::renderCombine(const DeepRenderActionArgs& args,
             continue;
         }
         for (std::map<std::string, DeepChannelBuffer>::const_iterator it = image->getChannels().begin(); it != image->getChannels().end(); ++it) {
-            if (!isDepthChannelName(it->first)) {
+            if (!isDeepDepthChannelName(it->first)) {
                 names.insert(it->first);
             }
         }
@@ -733,7 +727,7 @@ DeepMerge::renderHoldout(const DeepRenderActionArgs& args,
     int alphaChannelIndex = -1;
     if (a) {
         for (std::map<std::string, DeepChannelBuffer>::const_iterator it = a->getChannels().begin(); it != a->getChannels().end(); ++it) {
-            if (isDepthChannelName(it->first)) {
+            if (isDeepDepthChannelName(it->first)) {
                 continue;
             }
             if (it->first == "A") {

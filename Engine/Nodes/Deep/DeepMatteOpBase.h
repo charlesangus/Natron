@@ -41,6 +41,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Nodes/Deep/DeepColorOpBase.h"
+#include "Engine/Nodes/Deep/DeepReadWorker.h"
 #include "Engine/Nodes/NonTrappingMath.h"
 
 #define kDeepMatteOpParamOutput "output"
@@ -164,17 +165,24 @@ public:
     virtual ~DeepMatteOpBase();
 
     /**
-     * @brief Renders the Source's deep samples at the pixel holding the canonical position (x, y),
-     * synchronously on the calling thread, picks the one Sample Area names and passes its input
-     * data, read as the matte reads it, to applyDeepPick().
+     * @brief Picks the deep sample at the pixel holding the canonical position (x, y) at time and
+     * view. The Source is rendered there on a worker thread, aborting the pick still running; the
+     * sample Sample Area names then has its input data, read as the matte reads it, passed to
+     * applyDeepPick() on the main thread, in one undo step.
      *
-     * Returns false, changing nothing, when the node has no Deep Pick, the input data cannot be
-     * resolved, the Source has no deep data there, or the pixel holds no sample.
+     * Nothing changes when the node has no Deep Pick, the input data cannot be resolved, the Source
+     * has no deep data or no sample there, or, by the time the read is done, a newer pick was asked
+     * for or the node, its Sample Area or its inputs were edited. Main thread only.
      **/
-    bool pickDeepSampleAt(double x,
-                          double y,
-                          double time,
-                          ViewIdx view);
+    void requestDeepPick(double x,
+                         double y,
+                         double time,
+                         ViewIdx view);
+
+    /**
+     * @brief Whether the last pick requestDeepPick() started has not finished yet.
+     **/
+    bool isDeepPickPending() const WARN_UNUSED_RETURN;
 
     /**
      * @brief The input data of the sample area picks among samples, whose channels are named by
@@ -197,6 +205,8 @@ public:
                              ViewSpec view,
                              double time,
                              bool originatedFromMainThread) OVERRIDE;
+
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE;
 
 protected:
     virtual DeepMatteDataSpec matteDataSpec() const = 0;
@@ -263,6 +273,30 @@ protected:
                                double time);
 
 private:
+    struct PickRequest {
+        U64 serial = 0;
+        U64 edits = 0;
+        U64 hash = 0;
+        double x = 0.;
+        double y = 0.;
+        double time = 0.;
+        ViewIdx view;
+        DeepMatteSampleAreaEnum area = eDeepMatteSampleAreaClosest;
+        bool unpremult = true;
+    };
+
+    /**
+     * @brief Reads the input data of the sample request picks, on the calling thread. False when
+     * there is none or abortInfo was aborted.
+     **/
+    bool readDeepPick(const PickRequest& request,
+                      const AbortableRenderInfoPtr& abortInfo,
+                      std::array<double, 3>* data);
+
+    void onDeepPickRead(const PickRequest& request,
+                        bool found,
+                        const std::array<double, 3>& data);
+
     virtual void initializeLeadingKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
 
     virtual std::string channelsKnobName() const OVERRIDE FINAL;
@@ -285,6 +319,11 @@ private:
     KnobChoiceWPtr _operation;
     KnobChoiceWPtr _sampleArea;
     KnobDoubleWPtr _deepPick;
+
+    std::unique_ptr<DeepReadWorker> _pickReader;
+    U64 _pickSerial;
+    U64 _shownPickSerial;
+    U64 _pickEdits;
 };
 
 NATRON_NAMESPACE_EXIT

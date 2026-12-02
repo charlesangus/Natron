@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Deep/DeepReadWorker.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/ViewIdx.h"
 
@@ -174,8 +175,6 @@ private:
         bool accumulate = false;
     };
 
-    struct Sampler;
-
     /**
      * @brief Fills request from the knobs at time and view, or returns false with *status set to
      * the line the table shows when no Source is connected. Reads nothing upstream.
@@ -201,7 +200,7 @@ private:
     KnobChannelSetWPtr _channels;
     KnobStringWPtr _samples;
 
-    std::shared_ptr<Sampler> _sampler;
+    std::unique_ptr<DeepReadWorker> _sampler;
     U64 _requestSerial;
     U64 _shownSerial;
     std::atomic<bool> _hashRefreshPending;

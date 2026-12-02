@@ -226,6 +226,7 @@ protected:
     virtual void _hide() OVERRIDE;
     virtual void _show() OVERRIDE;
     virtual void setEnabledExtraGui(bool /*enabled*/) {}
+    virtual void removeExtraGui() { }
 
     virtual void onDimensionsFolded() {}
 
@@ -325,6 +326,7 @@ public:
 protected:
     virtual void addExtraWidgets(QHBoxLayout* containerLayout) OVERRIDE;
     virtual void setEnabledExtraGui(bool enabled) OVERRIDE;
+    virtual void removeExtraGui() OVERRIDE;
 
 private:
 
@@ -343,6 +345,7 @@ private:
 
     void onPositionPickerToggled(bool checked);
     void onPositionPickingEnabled(bool enabled);
+    void releasePositionPicker();
 };
 
 class KnobGuiInt

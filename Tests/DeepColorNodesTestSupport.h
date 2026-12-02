@@ -45,6 +45,7 @@
 #include "CacheMemoryPressureGuard.h"
 #include "DeepColorOpTestEffect.h"
 #include "DeepRenderTestEffect.h"
+#include "DeepTestSamples.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -173,44 +174,8 @@ mixedPixel(int x,
     return pixel;
 }
 
-struct ReadSample {
-    float z;
-    float zback;
-    std::map<std::string, float> values;
-
-    float value(const std::string& name) const
-    {
-        const std::map<std::string, float>::const_iterator found = values.find(name);
-
-        return (found == values.end()) ? 0.f : found->second;
-    }
-};
-
-// The samples of (x, y) in storage order; none outside the image.
-inline std::vector<ReadSample>
-samplesAt(const DeepImage& image,
-          int x,
-          int y)
-{
-    std::vector<ReadSample> out;
-    std::vector<std::string> names;
-    std::vector<DeepSample> samples;
-
-    if (!image.getBounds().contains(x, y) || !DeepFlatten::getSamplesAtPixel(image, x, y, &names, &samples)) {
-        return out;
-    }
-    for (std::size_t s = 0; s < samples.size(); ++s) {
-        ReadSample sample;
-        sample.z = samples[s].z;
-        sample.zback = samples[s].zback;
-        for (std::size_t c = 0; c < names.size(); ++c) {
-            sample.values[names[c]] = samples[s].channels[c];
-        }
-        out.push_back(sample);
-    }
-
-    return out;
-}
+using DeepTestSamples::ReadSample;
+using DeepTestSamples::samplesAt;
 
 // The expected value of one colour channel at one sample, given the input sample and the
 // colour index: what the node should write.

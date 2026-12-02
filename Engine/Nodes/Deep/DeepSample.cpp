@@ -27,16 +27,11 @@
 
 #include <algorithm>
 #include <cfloat>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdio>
 #include <iterator>
 #include <list>
-#include <mutex>
-#include <optional>
-#include <thread>
 
-#include <QCoreApplication>
 #include <QMetaObject>
 
 #include "Engine/AbortableRenderInfo.h"
@@ -76,116 +71,13 @@ indexOf(const std::vector<std::string>& names,
 }
 } // namespace
 
-struct DeepSampleNode::Sampler {
-    std::mutex mutex;
-    std::condition_variable wake;
-    std::condition_variable idle;
-    std::optional<SampleRequest> pending;
-    AbortableRenderInfoPtr running;
-    bool quit = false;
-    std::thread worker;
-
-    void request(const SampleRequest& r)
-    {
-        std::lock_guard<std::mutex> locker(mutex);
-        if (quit) {
-            return;
-        }
-        pending = r;
-        if (running) {
-            running->setAborted();
-        }
-        if (!worker.joinable()) {
-            worker = std::thread([this]() {
-                run();
-            });
-        }
-        wake.notify_one();
-    }
-
-    void cancel(bool blocking)
-    {
-        std::unique_lock<std::mutex> locker(mutex);
-        pending.reset();
-        if (running) {
-            running->setAborted();
-        }
-        if (blocking && (worker.get_id() != std::this_thread::get_id())) {
-            idle.wait(locker, [this]() {
-                return !running;
-            });
-        }
-    }
-
-    void run()
-    {
-        std::unique_lock<std::mutex> locker(mutex);
-        for (;;) {
-            wake.wait(locker, [this]() {
-                return quit || pending.has_value();
-            });
-            if (quit) {
-                return;
-            }
-            const SampleRequest r = *pending;
-            pending.reset();
-            running = AbortableRenderInfo::create(true, 0);
-            const AbortableRenderInfoPtr abortInfo = running;
-            locker.unlock();
-
-            // The references taken here may become the last ones while the read runs. They are
-            // handed back to the main thread rather than dropped here, so that the node, and with
-            // it this sampler, is never destroyed on this thread; that is what lets shutdown()
-            // always join. Without an application there is no main thread to hand them to.
-            QCoreApplication* app = QCoreApplication::instance();
-            NodePtr node = app ? r.node.lock() : NodePtr();
-            EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
-            DeepSampleNode* reader = dynamic_cast<DeepSampleNode*>(effect.get());
-            std::string text;
-            const bool read = reader && reader->readTable(r, abortInfo, &text) && !abortInfo->isAborted();
-
-            locker.lock();
-            running.reset();
-            idle.notify_all();
-            if (node) {
-                const U64 serial = r.serial;
-                auto deliver = [node = std::move(node), effect = std::move(effect), read, serial, text = std::move(text)]() mutable {
-                    DeepSampleNode* self = dynamic_cast<DeepSampleNode*>(effect.get());
-                    if (read && self && (node->getEffectInstance() == effect)) {
-                        self->onSamplesRead(serial, text);
-                    }
-                    effect.reset();
-                    node.reset();
-                };
-                QMetaObject::invokeMethod(app, std::move(deliver), Qt::QueuedConnection);
-            }
-        }
-    }
-
-    void shutdown()
-    {
-        {
-            std::lock_guard<std::mutex> locker(mutex);
-            quit = true;
-            pending.reset();
-            if (running) {
-                running->setAborted();
-            }
-            wake.notify_one();
-        }
-        if (worker.joinable()) {
-            worker.join();
-        }
-    }
-};
-
 DeepSampleNode::DeepSampleNode(NodePtr node)
     : NativeEffectBase(node)
     , _position()
     , _accumulate()
     , _channels()
     , _samples()
-    , _sampler(std::make_shared<Sampler>())
+    , _sampler(new DeepReadWorker)
     , _requestSerial(0)
     , _shownSerial(0)
     , _hashRefreshPending(false)
@@ -523,7 +415,19 @@ DeepSampleNode::requestRefreshAt(double time)
 
         return;
     }
-    _sampler->request(request);
+    _sampler->request(request.node, [request](EffectInstance* effect, const AbortableRenderInfoPtr& abortInfo, DeepReadWorker::Delivery* deliver) {
+        DeepSampleNode* reader = dynamic_cast<DeepSampleNode*>(effect);
+        std::string text;
+        if (!reader || !reader->readTable(request, abortInfo, &text)) {
+            return false;
+        }
+        const U64 serial = request.serial;
+        *deliver = [reader, serial, text]() {
+            reader->onSamplesRead(serial, text);
+        };
+
+        return true;
+    });
 }
 
 void

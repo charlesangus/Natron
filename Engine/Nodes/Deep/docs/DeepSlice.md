@@ -27,13 +27,3 @@ splits volumetric samples by alpha.
 
 When Far is at or before Near, the output holds no samples and the node shows a warning rather
 than failing.
-
-## Controls
-
-| Control | Script name | Default | Range |
-| --- | --- | --- | --- |
-| Near | near | 0 | any depth |
-| Far | far | 1e30 | any depth |
-| Near Fade | nearFade | 0 | 0 or more |
-| Far Fade | farFade | 0 | 0 or more |
-| Keep | keep | Inside | Inside, Outside |

@@ -85,3 +85,7 @@ kernel. They are merged the same way, then written out without dividing by the t
 with alpha clamped to 1. Each is then composited under the others gathered in front of it.
 Wherever samples from different depths meet, the result flattens darker and with less coverage
 than the flat blur.
+
+DeepThinner has Color Tolerance and Max Samples controls that work differently: it compares
+premultiplied colours, and its Max Samples drops the samples past the limit, which changes the
+flattened result.

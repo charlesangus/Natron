@@ -367,6 +367,7 @@ KnobGuiValue::~KnobGuiValue()
 void
 KnobGuiValue::removeSpecificGui()
 {
+    removeExtraGui();
     // The column, when there is one, owns "container" as a child, so deleting it is enough.
     if (_imp->belowRowColumn) {
         _imp->belowRowColumn->deleteLater();
@@ -2428,6 +2429,33 @@ KnobGuiDouble::setEnabledExtraGui(bool enabled)
 {
     if (_positionPickerButton) {
         _positionPickerButton->setEnabled(enabled);
+    }
+    if (!enabled) {
+        releasePositionPicker();
+    }
+}
+
+void
+KnobGuiDouble::removeExtraGui()
+{
+    releasePositionPicker();
+    _positionPickerButton = NULL;
+}
+
+void
+KnobGuiDouble::releasePositionPicker()
+{
+    if (!_positionPickerButton || !_positionPickerButton->isChecked()) {
+        return;
+    }
+    bool wasBlocked = _positionPickerButton->blockSignals(true);
+    _positionPickerButton->setChecked(false);
+    _positionPickerButton->blockSignals(wasBlocked);
+
+    KnobDoublePtr knob = _knob.lock();
+    Gui* gui = getGui();
+    if (knob && gui) {
+        gui->removePositionPicker(knob);
     }
 }
 

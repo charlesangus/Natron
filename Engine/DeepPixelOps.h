@@ -207,8 +207,8 @@ struct DeepHoldoutMatte {
 };
 
 /**
- * @brief One deep sample materialized as its own object, for the pixel probe and tests where a
- * single allocation per sample is irrelevant. The ops below never take one; they work on views.
+ * @brief One deep sample materialized as its own object, for single-pixel readers such as the
+ * DeepSample node and Deep Pick, and tests, where a single allocation per sample is irrelevant. The ops below never take one; they work on views.
  **/
 struct DeepSample {
     float z;
@@ -368,7 +368,7 @@ void holdOutSamples(const DeepPixelView& pixel,
                     const MutableDeepPixelView& out);
 
 /**
- * @brief Copies one sample out of a view into its own object. For the pixel probe and tests only.
+ * @brief Copies one sample out of a view into its own object. For single-pixel readers and tests only.
  **/
 DeepSample getSample(const DeepPixelView& pixel,
                      int sampleIndex);

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -35,10 +36,14 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QString>
 
 #include "BaseTest.h"
@@ -254,6 +259,31 @@ DeepMatteOpBase*
 matteOf(const NodePtr& node)
 {
     return dynamic_cast<DeepMatteOpBase*>(node->getEffectInstance().get());
+}
+
+// Runs the event loop until the pick matte was last asked for has finished.
+bool
+waitForPick(DeepMatteOpBase* matte)
+{
+    QElapsedTimer timer;
+
+    timer.start();
+    while (matte->isDeepPickPending() && (timer.elapsed() < 20000)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    return !matte->isDeepPickPending();
+}
+
+bool
+pickAndWait(DeepMatteOpBase* matte,
+            double x,
+            double y)
+{
+    matte->requestDeepPick(x, y, kTime, ViewIdx(0));
+
+    return waitForPick(matte);
 }
 
 // Keeps every record with the serial of the outermost step it was made in.
@@ -973,7 +1003,7 @@ TEST_F(DeepMattesAndNoiseTest, PositionDeepPickReadsTheClosestOrFurthestSample)
     DeepMatteOpBase* matte = matteOf(node);
     ASSERT_TRUE(matte != NULL);
 
-    ASSERT_TRUE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 2.5, 1.5));
     const double closest[] = { 1., 2., 3. };
     for (int d = 0; d < 3; ++d) {
         EXPECT_NEAR(closest[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
@@ -981,14 +1011,14 @@ TEST_F(DeepMattesAndNoiseTest, PositionDeepPickReadsTheClosestOrFurthestSample)
     }
 
     setChoice(node, kDeepMatteOpParamSampleArea, eDeepMatteSampleAreaFurthest);
-    ASSERT_TRUE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 2.5, 1.5));
     const double furthest[] = { 4., 5., 6. };
     for (int d = 0; d < 3; ++d) {
         EXPECT_NEAR(furthest[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
         EXPECT_NEAR(furthest[d], knobValue(node, kDeepMatteOpParamTranslate, d), kTolerance) << d;
     }
 
-    EXPECT_FALSE(matte->pickDeepSampleAt(-5.5, -5.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, -5.5, -5.5));
     EXPECT_NEAR(4., knobValue(node, kDeepMatteOpParamTranslate, 0), kTolerance);
 }
 
@@ -1007,15 +1037,15 @@ TEST_F(DeepMattesAndNoiseTest, IDDeepPickReadsTheClosestOrFurthestSample)
     DeepMatteOpBase* matte = matteOf(node);
     ASSERT_TRUE(matte != NULL);
 
-    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 0.5, 0.5));
     EXPECT_NEAR(4., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
 
     setChoice(node, kDeepMatteOpParamSampleArea, eDeepMatteSampleAreaFurthest);
-    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 0.5, 0.5));
     EXPECT_NEAR(7., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
 
     setBool(node, kDeepIDMatteParamUnpremultId, false);
-    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 0.5, 0.5));
     EXPECT_NEAR(3.5, knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
 }
 
@@ -1068,7 +1098,7 @@ TEST_F(DeepMattesAndNoiseTest, PositionDeepPickIsOneUndoStepForCenterAndTranslat
 
     InstalledRecorder installed(getApp());
     // No Position Data layer: the pick fails and records and changes nothing.
-    EXPECT_FALSE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 2.5, 1.5));
     EXPECT_TRUE(installed.recorder->commands.empty());
     for (int d = 0; d < 3; ++d) {
         EXPECT_NEAR(center[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
@@ -1078,7 +1108,7 @@ TEST_F(DeepMattesAndNoiseTest, PositionDeepPickIsOneUndoStepForCenterAndTranslat
     setLayer(node, kDeepPositionMatteParamPositionData, "P");
     installed.recorder->commands.clear();
     installed.recorder->serials.clear();
-    ASSERT_TRUE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 2.5, 1.5));
     ASSERT_EQ(2u, installed.recorder->commands.size());
     EXPECT_EQ(installed.recorder->serials.front(), installed.recorder->serials.back());
     for (int d = 0; d < 3; ++d) {
@@ -1118,11 +1148,11 @@ TEST_F(DeepMattesAndNoiseTest, IDDeepPickIsOneUndoStep)
     ASSERT_TRUE(matte != NULL);
 
     InstalledRecorder installed(getApp());
-    EXPECT_FALSE(matte->pickDeepSampleAt(-5.5, -5.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, -5.5, -5.5));
     EXPECT_TRUE(installed.recorder->commands.empty());
     EXPECT_NEAR(2., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
 
-    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    ASSERT_TRUE(pickAndWait(matte, 0.5, 0.5));
     ASSERT_EQ(1u, installed.recorder->commands.size());
     EXPECT_NEAR(4., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
     installed.undoAll();
@@ -1171,6 +1201,7 @@ TEST_F(DeepMattesAndNoiseTest, UndoReplayOfPickKnobsMovesNothing)
     EXPECT_NEAR(2., knobValue(id, kDeepIDMatteParamId, 0), kTolerance);
 
     deepPick->setValues(3.5, 1.5, ViewSpec::all(), eValueChangedReasonUserEdited);
+    ASSERT_TRUE(waitForPick(dynamic_cast<DeepMatteOpBase*>(position->getEffectInstance().get())));
     EXPECT_NEAR(1., knobValue(position, kDeepPositionMatteParamCenter, 0), kTolerance);
     EXPECT_NEAR(3., knobValue(position, kDeepMatteOpParamTranslate, 2), kTolerance);
 }

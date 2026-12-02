@@ -48,12 +48,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-bool
-isDepthChannelName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
-}
-
 // One input's buffers resolved against the output's channel list once per render, so that the
 // per-pixel passes only ever index.
 struct KeyMixInput {
@@ -414,7 +408,7 @@ DeepKeyMix::renderDeep(const DeepRenderActionArgs& args)
             continue;
         }
         for (std::map<std::string, DeepChannelBuffer>::const_iterator it = image->getChannels().begin(); it != image->getChannels().end(); ++it) {
-            if (!isDepthChannelName(it->first)) {
+            if (!isDeepDepthChannelName(it->first)) {
                 names.insert(it->first);
             }
         }

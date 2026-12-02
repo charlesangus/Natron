@@ -58,7 +58,7 @@ const int kMaxAuxiliaryChannels = 3;
 bool
 isDeepDepthOrAlpha(const std::string& name)
 {
-    return (name == "A") || (name == "Z") || (name == "ZBack");
+    return (name == "A") || isDeepDepthChannelName(name);
 }
 
 // The channels of one selected layer a render rewrites. colorIn holds the input indices of the

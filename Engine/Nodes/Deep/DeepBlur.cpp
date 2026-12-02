@@ -236,12 +236,9 @@ struct XRow {
  * The shared state of one render: the input's samples, the kernel, and the rows of each pass,
  * each computed once by whichever thread first needs it and freed once its last reader is done.
  **/
-class BlurJob {
+class BlurJob
+    : public DeepContribution::FilterJob {
 public:
-    const EffectInstance* effect = nullptr;
-    RectI inBounds;
-    RectI outBounds;
-    DeepContribution::InputSamples input;
     bool alphaCorrection = true;
     std::vector<char> selected;
     std::vector<float> weightsX;
@@ -254,12 +251,6 @@ public:
     MergeParams xMerge;
     std::unique_ptr<XRow[]> xrows;
     std::unique_ptr<OutputRow[]> yrows;
-    std::atomic<bool> abortedFlag;
-
-    BlurJob()
-        : abortedFlag(false)
-    {
-    }
 
     int recordStride() const
     {
@@ -269,20 +260,6 @@ public:
     int outputStride() const
     {
         return 2 + merge.numValues;
-    }
-
-    bool checkAborted()
-    {
-        if (abortedFlag.load(std::memory_order_relaxed)) {
-            return true;
-        }
-        if (effect->aborted()) {
-            abortedFlag.store(true, std::memory_order_relaxed);
-
-            return true;
-        }
-
-        return false;
     }
 
     void countRowUses()

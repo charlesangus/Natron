@@ -200,7 +200,7 @@ public:
     }
 
     virtual NodePtr getPaintTreeSourceFor(const RotoDrawableItem& item) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    virtual NodePtr getPaintTreeRevealSource(const RotoDrawableItem& item, int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual NodePtr getPaintTreeRevealSource(const RotoDrawableItem& item, int sourceEntry) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool isPaintTreeRoot(const RotoLayer& layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual void onCurveLayerCreated(const RotoLayerPtr& layer) OVERRIDE FINAL;
@@ -735,6 +735,14 @@ public:
 
     // Whether inputNb is one of paintThroughInputs().
     bool isPaintThroughInput(int inputNb) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The paint-through input that entry of a Reveal or Clone stroke's Source menu (foreground,
+     * background, background2 ... background10) reads: "backgroundN" reads BgN, the first of
+     * paintThroughInputs() for N = 2. -1 for foreground, for background (the base texture) and for
+     * an entry past the last Bg input.
+     **/
+    int sourceEntryToInput(int entry) const WARN_UNUSED_RETURN;
 
     // The paint-through knobs of input inputNb, one of paintThroughInputs(); empty knobs for any other.
     PaintThrough::Knobs getPaintThroughKnobs(int inputNb) const WARN_UNUSED_RETURN;

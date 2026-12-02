@@ -67,7 +67,6 @@ public:
         InputSpec { .label = "Bg", .role = InputRole::Variadic, .optional = true, .time = InputTime::Any, .count = 9, .firstNumber = 2 },
     };
 
-    // Bg2 is input 3, which the brush Source menu names "background4": its entry N reads input N - 1.
     static constexpr int kPaintThroughInputCount = 9;
     static constexpr int kFirstPaintThroughInput = 3;
     static_assert(kPaintThroughInputCount <= kMaxPaintThroughInputs, "the paint-through knobs are sized for kMaxPaintThroughInputs");
@@ -84,8 +83,8 @@ public:
                        "Path names the texture files the node writes, with a <UDIM> token for the tile number. The "
                        "output image is the tile Output Tile names. Camera is a scene whose cameras the Paint Through "
                        "page's Camera mode projects through. Bg2 to Bg10 are images that the Reveal and Clone brushes "
-                       "read as their Source: the Paint Through page places each on the view or projects it through a "
-                       "camera.",
+                       "read as their Source, \"background 2\" to \"background 10\": the Paint Through page places "
+                       "each on the view or projects it through a camera.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,

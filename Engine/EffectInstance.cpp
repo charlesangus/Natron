@@ -8056,11 +8056,11 @@ EffectInstance::getPaintTreeSourceFor(const RotoDrawableItem& /*item*/) const
 
 NodePtr
 EffectInstance::getPaintTreeRevealSource(const RotoDrawableItem& /*item*/,
-                                         int inputNb) const
+                                         int sourceEntry) const
 {
     NodePtr node = getNode();
 
-    return node ? node->getInput(inputNb) : NodePtr();
+    return node ? node->getInput(sourceEntry - 1) : NodePtr();
 }
 
 RotoCurveContextPtr

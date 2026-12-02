@@ -5189,7 +5189,7 @@ TEST_F(USDTexturePaintTest, RevealFromBg2PaintsTheInputIntoTheBuffer)
     RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
     reveal->getBrushSourceTypeKnob()->setValue(2);
     paint->getRotoContext()->refreshRotoPaintTree();
-    EXPECT_TRUE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+    EXPECT_TRUE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 2)));
 
     USDTexturePaint::SessionBuffer buffer;
     ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
@@ -5211,7 +5211,7 @@ TEST_F(USDTexturePaintTest, RevealFromAnUnconnectedInputPaintsNothing)
     RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
     reveal->getBrushSourceTypeKnob()->setValue(2);
     paint->getRotoContext()->refreshRotoPaintTree();
-    EXPECT_FALSE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+    EXPECT_FALSE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 2)));
 
     USDTexturePaint::SessionBuffer buffer;
     ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));

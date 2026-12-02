@@ -98,9 +98,8 @@ paintThroughSourceFor(const TexturePaintBase& node,
         return over;
     }
     const KnobChoicePtr source = paint->sourceTypeChoice.lock();
-    // The Source menu is foreground, background, background2 ...: entry N reads input N - 1.
-    const int input = source ? source->getValue() - 1 : -1;
-    if (!node.isPaintThroughInput(input)) {
+    const int input = source ? node.sourceEntryToInput(source->getValue()) : -1;
+    if (input < 0) {
         return over;
     }
 

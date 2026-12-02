@@ -1181,9 +1181,8 @@ TexturePaintBase::getPaintThroughReads() const
         if (!session || isSessionFrozen(session) || !source) {
             continue;
         }
-        // The menu is foreground, background, background2 ...: entry N reads input N - 1.
-        const int input = source->getValue() - 1;
-        if (isPaintThroughInput(input)) {
+        const int input = sourceEntryToInput(source->getValue());
+        if (input >= 0) {
             reads.insert(std::make_pair(session.get(), input));
         }
     }
@@ -1197,6 +1196,14 @@ TexturePaintBase::isPaintThroughInput(int inputNb) const
     const std::pair<int, int> inputs = paintThroughInputs();
 
     return (inputNb >= inputs.first) && (inputNb < inputs.first + inputs.second);
+}
+
+int
+TexturePaintBase::sourceEntryToInput(int entry) const
+{
+    const int inputNb = (entry >= 2) ? paintThroughInputs().first + entry - 2 : -1;
+
+    return isPaintThroughInput(inputNb) ? inputNb : -1;
 }
 
 PaintThrough::Knobs
@@ -1275,10 +1282,8 @@ TexturePaintBase::getActivePaintThroughInput() const
         return -1;
     }
     const KnobChoicePtr source = _paintInteract->sourceTypeChoice.lock();
-    // The Source menu is foreground, background, background2 ...: entry N reads input N - 1.
-    const int input = source ? source->getValue() - 1 : -1;
 
-    return isPaintThroughInput(input) ? input : -1;
+    return source ? sourceEntryToInput(source->getValue()) : -1;
 }
 
 PaintThrough::Placement
@@ -1327,7 +1332,7 @@ TexturePaintBase::paintThroughPreviewNode(const void* owner,
         args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
         args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
         args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
-                                      getNode()->getScriptName_mt_safe() + "_Bg" + std::to_string(inputNb + 1) + "Preview");
+                                      getNode()->getScriptName_mt_safe() + "_" + getInputLabel(inputNb) + "Preview");
         args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
         viewNode = app->createNode(args);
         if (!viewNode) {
@@ -4181,9 +4186,8 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
         return true;
     }
     const KnobChoicePtr source = item.getBrushSourceTypeKnob();
-    // The Source menu is foreground, background, background2 ...: entry N reads input N - 1.
-    const int inputNb = source ? source->getValue() - 1 : -1;
-    if (!isPaintThroughInput(inputNb)) {
+    const int inputNb = source ? sourceEntryToInput(source->getValue()) : -1;
+    if (inputNb < 0) {
         return true;
     }
     const PaintThrough::Knobs knobs = getPaintThroughKnobs(inputNb);
@@ -5300,14 +5304,16 @@ TexturePaintBase::getPaintTreeSourceFor(const RotoDrawableItem& item) const
 
 NodePtr
 TexturePaintBase::getPaintTreeRevealSource(const RotoDrawableItem& item,
-                                           int inputNb) const
+                                           int sourceEntry) const
 {
-    if (inputNb == 0) {
+    // "background" is the session's own view of the base texture.
+    if (sourceEntry == 1) {
         return getPaintTreeSourceFor(item);
     }
     const RotoLayerPtr session = getSessionOf(item);
+    const int inputNb = sourceEntryToInput(sourceEntry);
 
-    return session ? findThroughView(session.get(), inputNb) : NodePtr();
+    return (session && (inputNb >= 0)) ? findThroughView(session.get(), inputNb) : NodePtr();
 }
 
 NodePtr
@@ -5457,7 +5463,7 @@ TexturePaintBase::reconcileThroughViews()
                 args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
                 args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
                 args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
-                                              getNode()->getScriptName_mt_safe() + "_" + session->getScriptName() + "_Bg" + std::to_string(inputNb + 1) + "View");
+                                              getNode()->getScriptName_mt_safe() + "_" + session->getScriptName() + "_" + getInputLabel(inputNb) + "View");
                 args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
                 viewNode = app->createNode(args);
                 if (!viewNode) {

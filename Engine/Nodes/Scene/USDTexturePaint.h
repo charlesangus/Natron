@@ -89,7 +89,6 @@ public:
         InputSpec { .label = "Bg", .role = InputRole::Variadic, .optional = true, .time = InputTime::Any, .count = 9, .firstNumber = 2 },
     };
 
-    // Bg2 is input 1: the brush Source menu's "background N" reads input N - 1.
     static constexpr int kPaintThroughInputCount = 9;
     static constexpr int kFirstPaintThroughInput = 1;
     static_assert(kPaintThroughInputCount <= kMaxPaintThroughInputs, "the paint-through knobs are sized for kMaxPaintThroughInputs");

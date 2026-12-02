@@ -724,6 +724,42 @@ TEST_F(GeoTexturePaintTest, CreatesWithInputs)
     EXPECT_EQ(std::string(PLUGINID_NATRON_GEOTEXTUREPAINTTHROUGHVIEW), effect->throughViewPluginId());
 }
 
+TEST_F(GeoTexturePaintTest, SourceEntriesReadTheBgInputs)
+{
+    NodePtr quads;
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(GeoTexturePaintTestQuadsLayout(), &quads, &session);
+    ASSERT_TRUE(bool(paint));
+    TexturePaintBase* effect = getPaint(paint);
+
+    EXPECT_EQ(-1, effect->sourceEntryToInput(0)) << "foreground";
+    EXPECT_EQ(-1, effect->sourceEntryToInput(1)) << "background";
+    EXPECT_EQ(GeoTexturePaint::kFirstPaintThroughInput, effect->sourceEntryToInput(2)) << "background2 is Bg2, not Base";
+    EXPECT_EQ(std::string("Bg2"), effect->getInputLabel(effect->sourceEntryToInput(2)));
+    EXPECT_EQ(std::string("Bg10"), effect->getInputLabel(effect->sourceEntryToInput(10)));
+    EXPECT_EQ(-1, effect->sourceEntryToInput(11));
+
+    NodePtr base = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr bg2 = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr bg10 = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(base && bg2 && bg10);
+    connectNodes(base, paint, kGeoTexturePaintInputBase, true);
+    connectNodes(bg2, paint, effect->sourceEntryToInput(2), true);
+    connectNodes(bg10, paint, effect->sourceEntryToInput(10), true);
+
+    RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5);
+    ASSERT_TRUE(bool(reveal));
+    reveal->getBrushSourceTypeKnob()->setValue(2);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    EXPECT_EQ(std::vector<int>(1, GeoTexturePaint::kFirstPaintThroughInput), effect->getPaintThroughInputsInUse());
+    EXPECT_TRUE(bool(effect->getPaintTreeRevealSource(*reveal, 2))) << "the buffer reads Bg2";
+
+    reveal->getBrushSourceTypeKnob()->setValue(10);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    EXPECT_EQ(std::vector<int>(1, GeoTexturePaint::kFirstPaintThroughInput + 8), effect->getPaintThroughInputsInUse());
+    EXPECT_TRUE(bool(effect->getPaintTreeRevealSource(*reveal, 10))) << "the buffer reads Bg10";
+}
+
 TEST_F(GeoTexturePaintTest, PaintsQuadSession)
 {
     NodePtr grid = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
@@ -1144,8 +1180,7 @@ protected:
             setColor(addBrushStroke(entry.first, entry.second, eRotoStrokeTypeSolid, "dab", 0.5, 0.6), 0., 0., 1.);
             if (reveal) {
                 RotoStrokeItemPtr stroke = addBrushStroke(entry.first, entry.second, eRotoStrokeTypeReveal, "reveal", 0.45, 0.4);
-                // Bg2 is the brush Source menu's entry its input number plus one names.
-                stroke->getBrushSourceTypeKnob()->setValue((entry.first == _geo) ? GeoTexturePaint::kFirstPaintThroughInput + 1 : 2);
+                stroke->getBrushSourceTypeKnob()->setValue(2);
                 entry.first->getRotoContext()->refreshRotoPaintTree();
             }
         }

@@ -1238,3 +1238,8 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 
 In unthreaded render mode, closing a 3D viewer or losing its GL context still waits on the GUI thread while the Storm engine is torn down (`EngineLifecycle` section taken on the GUI thread in SceneViewport's close/context-loss paths). Threaded mode never blocks since M699. Make close and context loss non-blocking in unthreaded mode too: retire the engine and destroy it later (the next idle tick or a worker that can bind the shared context), with a GUI script that closes a viewer mid-build and checks the event loop stays responsive. Small/medium, E14.
 - applied: 2026-12-02 by bosley-executor-2 → M709
+
+### 2026-12-01T16:05:29Z — change-request
+- refs: M430
+- Follow-up found in M430 - Viewer 2D/3D Switch: in a narrow 3D viewer pane (~200 px), the top-right "Updating scene" stale cue (SceneStaleCueOverlay, placed by SceneViewport::placeStaleCue) draws over the left-aligned HUD mode line. This predates M430; the cue came from M481 - Viewer Polygon Budgets. Fix: move the cue below the HUD block, or clip it to the free width. Small; no Feature.
+- applied: 2026-12-02 by bosley-executor-2 → M710

@@ -2533,7 +2533,10 @@ USDRender::render(const RenderActionArgs& args)
     };
     request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
-    request.threads = appPTR->getNCPUsAvailableForEffect();
+    // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
+    // rather than the pool's momentary one; the copy into the planes below follows the pool's load.
+    request.threads = appPTR->getStableNCPUsForEffect();
+    const int copyThreads = appPTR->getNCPUsAvailableForEffect();
     request.planes = 0;
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         if (!it->second) {
@@ -2611,7 +2614,7 @@ USDRender::render(const RenderActionArgs& args)
         const int insideX1 = std::max(roi.x1, pixels.x1);
         const int insideX2 = std::min(roi.x2, pixels.x2);
         const bool asIs = (plane == ePlaneColor) && (nComps == 4) && (insideX1 < insideX2);
-        parallelForOnGlobalPool(roi.y2 - roi.y1, std::max(1, request.threads), [&](int r) {
+        parallelForOnGlobalPool(roi.y2 - roi.y1, std::max(1, copyThreads), [&](int r) {
             const int y = roi.y1 + r;
             float* row = reinterpret_cast<float*>(access.pixelAt(roi.x1, y));
             if (!row) {

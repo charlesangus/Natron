@@ -14,7 +14,7 @@
 
 ## Phase 704.1: Fix
 
-- [ ] M704.P1.T1 — Raise a Python error from stale Effect/Param handles
+- [x] M704.P1.T1 — Raise a Python error from stale Effect/Param handles
   - files: `Engine/PyNode.{h,cpp}`, `Engine/PyParameter.{h,cpp}`, `Engine/PyNodeGroup.cpp`, `Engine/PyItemsTable.cpp`, `Engine/typesystem_engine.xml`, the generated-binding inject-code, an existing Python test (grep `Tests` for `resetProject` or `PythonAPI`/`Py*_Test.cpp`)
   - approach: Find every method that does `getInternalNode()->` / `_node.lock()->` / knob `lock()->` without a check. Route them through one helper that sets a Python `RuntimeError` and returns a neutral value when the node or knob is gone. Make sure the exception survives the binding layer.
   - verify: new test: reset the project, call several methods (getScriptName, getParam, getLabel, a Param getValue/setValue) on stale handles → each raises, no crash. Fails (crashes) without the fix.
@@ -22,3 +22,4 @@
 
 ## Decisions
 - 2026-12-02 (PM, from the implementer) — One helper, `lockOrRaise` (`Engine/PyParameter.h`), sets `RuntimeError("The node/parameter no longer exists.")`; Effect/Param/Group methods resolve through it. Bindings with ownership rules early-return via typesystem templates (`rejectDeletedNode/Param/Group`); custom-return bindings check `returnOnPythonError` after the call. Node user-param methods hold a weak node reference instead of a raw holder pointer. `Param.checkIsEditable` now raises on a missing knob. Left out: group methods on a non-group stale Effect (return None/[] as before), App/AppSettings/roto/tracker wrapper classes.
+- 2026-12-02 (PM) — Merged as PR #485 (7a33aa273e) after two green PR CI runs: 46924430472 (on 28b7a42e2c, same tree) and 46924349616 attempt 2 (head, empty retrigger commit).

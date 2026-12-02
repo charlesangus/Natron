@@ -2054,6 +2054,9 @@ private:
 
     // Main thread: something that held the stage has let go; carries out the input that found it held.
     void serviceDeferredInput();
+    // Main thread: a queued pick waits for the stage to be drawn; asks for the frame or retry that
+    // brings it.
+    void awaitFill();
 
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);

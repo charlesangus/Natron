@@ -10262,6 +10262,19 @@ struct SceneViewport::Implementation {
     bool pressOwedHandle = false;
     bool pressOwedPick = false;
     PressView pressView;
+    // The press landed on a frame with every prim drawn, if only one kept from an engine let go.
+    bool pressDrawn = true;
+
+    // Storm's fill keeps prims out of Hydra until it admits them, over frames after the engine is
+    // made: an engine not made yet, or still filling, picks through prims a drawn frame showed.
+    bool pickAwaitsFill() const
+    {
+        if ((renderer.getActiveRendererId() != kRenderDelegateStormId) || !renderer.hasScene() || !renderer.getRendererError().empty()) {
+            return false;
+        }
+
+        return !renderer.hasEngine() || renderer.isDrawFilling();
+    }
 
     // A click or marquee released before the stage could say what it hit, oldest first.
     struct DeferredSelection {
@@ -10276,6 +10289,8 @@ struct SceneViewport::Implementation {
         bool components = false;
         SelectionModeEnum mode = eSelectionModeReplace;
         PressView view;
+        // Made on a fully drawn frame: it waits for the stage to be drawn as fully again.
+        bool drawn = true;
     };
     std::deque<DeferredSelection> deferredSelections;
 
@@ -12562,6 +12577,12 @@ SceneViewport::serviceDeferredInput()
                     return;
                 }
             }
+            if (deferred.drawn && _imp->pickAwaitsFill()) {
+                awaitFill();
+                publishDeferred(nullptr);
+
+                return;
+            }
             if (deferred.components) {
                 const GeoComponentSelection picked = deferred.marquee ? pickComponentsIn(deferred.rect, &busy) : pickComponentsAt(deferred.pos, &busy);
                 if (busy) {
@@ -12627,7 +12648,7 @@ SceneViewport::serviceDeferredInput()
         }
     }
     // Left owed if the view moved: the release drops it with the view it remembers.
-    if (_imp->pressOwedPick && (_imp->pressView == view)) {
+    if (_imp->pressOwedPick && (_imp->pressView == view) && !(_imp->pressDrawn && _imp->pickAwaitsFill())) {
         bool busy = false;
         const QString prim = pickPrimAt(_imp->pressPos, &busy);
         if (!busy) {
@@ -12636,6 +12657,19 @@ SceneViewport::serviceDeferredInput()
         }
     }
 } // SceneViewport::serviceDeferredInput
+
+void
+SceneViewport::awaitFill()
+{
+    // A render thread's frames each end in onBackgroundFrameDone(), which retries; the widget's own
+    // paints retry nothing.
+    if (_imp->usesRenderThread) {
+        startBackgroundFrame();
+    } else if (!_imp->engineRetry->isActive()) {
+        _imp->engineRetry->start();
+    }
+    update();
+}
 
 void
 SceneViewport::runWithEngineContext(const std::function<void()>& fn)
@@ -16397,6 +16431,7 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     _imp->pressOwedHandle = handleOwed;
     _imp->pressOwedPick = pickOwed;
     _imp->pressView = _imp->currentView(this);
+    _imp->pressDrawn = !_imp->renderer.isDrawFilling();
     _imp->button = button;
     _imp->pressPos = pos;
     _imp->lastPos = pos;
@@ -16501,6 +16536,7 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     deferred.checkHandle = _imp->pressOwedHandle;
     deferred.mode = mode;
     deferred.view = _imp->pressView;
+    deferred.drawn = _imp->pressDrawn;
     const bool owed = _imp->pressOwedPick || _imp->pressOwedHandle;
     clearGesture();
 
@@ -16517,7 +16553,7 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
     } else if (dragged && (role == Implementation::eDragRoleMarquee)) {
-        bool busy = !_imp->deferredSelections.empty();
+        bool busy = !_imp->deferredSelections.empty() || (deferred.drawn && _imp->pickAwaitsFill());
         QStringList paths;
         if (!busy) {
             paths = pickPrimsIn(marquee, &busy);

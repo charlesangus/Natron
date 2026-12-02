@@ -721,6 +721,8 @@ public:
         bool headlight = false;
         // Why the delegate cannot render, empty if it can.
         std::string error;
+        // What the delegate could not take of the stage as of the last pass, empty if nothing.
+        std::string warning;
     };
 
     // The lock that guards the stage's edits, as a pair of functions, so that its owner may hand

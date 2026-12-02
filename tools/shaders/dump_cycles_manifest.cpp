@@ -1,5 +1,5 @@
 // Writes Natron's Cycles shader manifest (Engine/Nodes/Scene/Shaders/manifest/cycles.json) from the
-// NodeType registry of the bundled Cycles. The image builds Cycles only into the hdCycles Hydra
+// NodeType registry of the bundled Cycles: its shader nodes and the settings of its Shader node. The image builds Cycles only into the hdCycles Hydra
 // plug-in, with its symbols hidden, so this tool loads that plug-in and resolves
 // ccl::NodeType::type_names and ccl::NodeType::find from the library's ELF symbol table. The
 // registry's structures are read through the headers of the same Cycles commit.
@@ -514,6 +514,31 @@ nodeEntry(const std::string& name, const NodeType& type)
         .set("outputs", std::move(outputs));
 }
 
+// The settings of Cycles' Shader node, which a material holds for the whole of its graph.
+Json
+settingsEntry(const NodeType& type)
+{
+    Json settings = Json::array();
+    for (const SocketType& socket : type.inputs) {
+        if (socket.flags & SocketType::INTERNAL) {
+            continue;
+        }
+        Json setting = Json::object();
+        setting.set("name", Json::str(socket.name.string()));
+        setting.set("ui_name", Json::str(socket.ui_name.string()));
+        setting.set("type", Json::str(typeName(socket.type)));
+        Json def;
+        if (defaultValue(socket, def)) {
+            setting.set("default", std::move(def));
+        }
+        if (socket.type == SocketType::ENUM && socket.enum_values != nullptr) {
+            setting.set("enum", enumValues(*socket.enum_values));
+        }
+        settings.push(std::move(setting));
+    }
+    return settings;
+}
+
 std::string
 readFile(const std::string& path)
 {
@@ -618,6 +643,12 @@ main(int argc, char** argv)
             nodes.push(std::move(entry));
         }
 
+        const NodeType* shaderType = find(ustring("shader"));
+        if (shaderType == nullptr) {
+            std::cerr << "dump_cycles_manifest: the registry has no shader node type\n";
+            return 1;
+        }
+
         Json src = Json::object();
         src.set("library", Json::str("hdCycles.so (Cycles NodeType registry)"));
         if (!source.empty()) {
@@ -634,7 +665,8 @@ main(int argc, char** argv)
                         .set("schema", Json::raw("1"))
                         .set("renderer", Json::str("cycles"))
                         .set("source", std::move(src))
-                        .set("nodes", std::move(nodes));
+                        .set("nodes", std::move(nodes))
+                        .set("settings", settingsEntry(*shaderType));
 
         std::ostringstream text;
         root.write(text, 0);

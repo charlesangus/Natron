@@ -743,9 +743,17 @@ buildLayout(const std::string& renderer,
     }
     const std::string fallbackPage = groupOrder.empty() ? kControlsPage : kOtherPage;
 
+    // Cycles leaves some array defaults empty and fills them only where its node is made (an
+    // empty colour ramp alpha is opaque); the layout table holds the values that match.
+    const QJsonObject defaults = cycles ? nodeLayout.value(QLatin1String("defaults")).toObject() : QJsonObject();
+    int defaultsUsed = 0;
     std::set<std::string> knobPages;
     for (const QJsonValue& item : node.value(QLatin1String("attributes")).toArray()) {
-        const QJsonObject json = item.toObject();
+        QJsonObject json = item.toObject();
+        if (defaults.contains(json.value(QLatin1String("name")).toString())) {
+            json.insert(QLatin1String("default"), defaults.value(json.value(QLatin1String("name")).toString()));
+            ++defaultsUsed;
+        }
         NetworkAttribute attribute;
         attribute.name = toStd(json.value(QLatin1String("name")));
         attribute.label = shaderLabelFromScriptName(attribute.name);
@@ -777,6 +785,11 @@ buildLayout(const std::string& renderer,
             knobPages.insert(attribute.page);
         }
         layout->attributes.push_back(attribute);
+    }
+    if (defaultsUsed != defaults.size()) {
+        *error = layout->pluginId + ": a layout default names an attribute the node does not have";
+
+        return false;
     }
     if (!cycles && !preview) {
         rampCurves(node.value(QLatin1String("attributes")).toArray(), layout);

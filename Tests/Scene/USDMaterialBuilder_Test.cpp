@@ -67,9 +67,9 @@ const char* const kImageTexture = "cycles_image_texture";
 const char* const kDwaBaseMaterial = "DwaBaseMaterial";
 const char* const kRampMap = "RampMap";
 const char* const kBadInputBsdf = "TestBadInputNameBsdf";
-const char* const kBadInputName = "rough.ness";
+const char* const kBadInputName = "rough-ness";
 
-// A Principled BSDF whose roughness port has a name USD cannot hold.
+// A Principled BSDF whose roughness port has a name USD cannot hold, even with "." namespaced as ":".
 void
 registerBadInputBsdfOnce()
 {

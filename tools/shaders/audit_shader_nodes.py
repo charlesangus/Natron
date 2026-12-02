@@ -249,8 +249,10 @@ def load(renderer, manifest_dir=MANIFEST_DIR):
         layout = json.load(f).get("nodes", {})
     # An image file attribute is a port an image feeds, as readImageInputs() in ShaderManifest.cpp
     # makes it.
+    # A layout default replaces the manifest's, as buildLayout() in ShaderManifest.cpp does.
     for node in manifest["nodes"]:
         images = layout.get(node["id"], {}).get("image_inputs", {})
+        defaults = layout.get(node["id"], {}).get("defaults", {}) if renderer == "cycles" else {}
         for attribute in node["attributes"]:
             if attribute["name"] in images:
                 attribute["linkable"] = True
@@ -261,6 +263,8 @@ def load(renderer, manifest_dir=MANIFEST_DIR):
                 attribute["linkable"] = False
                 attribute["port_only"] = False
                 attribute["space"] = True
+            if attribute["name"] in defaults:
+                attribute["default"] = defaults[attribute["name"]]
     return manifest, layout
 
 

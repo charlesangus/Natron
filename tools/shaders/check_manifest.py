@@ -142,6 +142,30 @@ def validate_manifest(manifest, renderer):
         outputs = [o.get("name") for o in node.get("outputs", [])]
         if len(set(outputs)) != len(outputs):
             errors.append("%s: duplicate output names" % where)
+    if renderer == "cycles":
+        errors += validate_settings(manifest.get("settings"))
+    elif "settings" in manifest:
+        errors.append("%s: only the Cycles manifest has material settings" % renderer)
+    return errors
+
+
+def validate_settings(settings):
+    """Errors in the Cycles manifest's material settings, its Shader node's own inputs."""
+    if not isinstance(settings, list) or not settings:
+        return ["cycles: no material settings"]
+    errors = []
+    names = [s.get("name") for s in settings]
+    if len(set(names)) != len(names):
+        errors.append("cycles: duplicate material setting names")
+    for setting in settings:
+        where = "cycles setting %s" % setting.get("name")
+        for key in ("name", "type", "default"):
+            if key not in setting:
+                errors.append("%s: no %s" % (where, key))
+        if setting.get("type") == "enum":
+            choices = [c.get("name") for c in setting.get("enum", [])]
+            if not choices or setting.get("default") not in choices:
+                errors.append("%s: its default is not one of its values" % where)
     return errors
 
 
@@ -205,6 +229,20 @@ def check_layout(manifest, layout, renderer):
                     errors.append("%s: image input %s sets %s, which the manifest does not have" % (where, name, setting))
                 elif attr.get("enum") and value not in [option["name"] for option in attr["enum"]]:
                     errors.append("%s: image input %s sets %s to %r, which is not one of its options" % (where, name, setting, value))
+
+        defaults = entry.get("defaults", {})
+        if not isinstance(defaults, dict):
+            errors.append("%s: defaults must be an object" % where)
+            defaults = {}
+        elif defaults and renderer != "cycles":
+            errors.append("%s: only Cycles defaults come from the layout table" % where)
+        for name, value in sorted(defaults.items()):
+            attr = attrs.get(name)
+            if attr is None:
+                errors.append("%s: default for %s, which the manifest does not have" % (where, name))
+            elif not attr["type"].startswith("array_") or not isinstance(value, list) or not value:
+                errors.append("%s: the default for %s must be a non-empty array of an array attribute"
+                              % (where, name))
 
         port_count = len(ports(node))
         if "key_ports" not in entry:
@@ -410,8 +448,9 @@ def diff_manifests(old, new):
     """Differences between a committed manifest and a regenerated one, naming nodes and attributes."""
     out = []
     for key in sorted(set(old) | set(new)):
-        if key != "nodes" and old.get(key) != new.get(key):
+        if key not in ("nodes", "settings") and old.get(key) != new.get(key):
             out.append("%s was %s, regenerated %s" % (key, _describe(old.get(key)), _describe(new.get(key))))
+    out += _diff_named("material", "setting", old.get("settings", []), new.get("settings", []))
     old_nodes = {n["id"]: n for n in old.get("nodes", [])}
     new_nodes = {n["id"]: n for n in new.get("nodes", [])}
     out += ["node %s is gone" % i for i in sorted(old_nodes) if i not in new_nodes]

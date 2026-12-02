@@ -31,6 +31,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/PyNode.h"
+#include "Engine/PyParameter.h" // lockOrRaise
 NATRON_NAMESPACE_ENTER
 NATRON_PYTHON_NAMESPACE_ENTER
 
@@ -49,13 +50,25 @@ Group::~Group()
 {
 }
 
+NodeCollectionPtr
+Group::getLiveCollection() const
+{
+    if (isUnsetReference(_collection)) {
+        return NodeCollectionPtr();
+    }
+
+    return lockOrRaise(_collection, "node");
+}
+
 Effect*
 Group::getNode(const QString& fullySpecifiedName) const
 {
-    if ( !_collection.lock() ) {
+    NodeCollectionPtr collection = getLiveCollection();
+
+    if (!collection) {
         return 0;
     }
-    NodePtr node = _collection.lock()->getNodeByFullySpecifiedName( fullySpecifiedName.toStdString() );
+    NodePtr node = collection->getNodeByFullySpecifiedName(fullySpecifiedName.toStdString());
     if ( node && node->isActivated() ) {
         return new Effect(node);
     } else {
@@ -68,11 +81,13 @@ Group::getChildren() const
 {
     std::list<Effect*> ret;
 
-    if ( !_collection.lock() ) {
+    NodeCollectionPtr collection = getLiveCollection();
+
+    if (!collection) {
         return ret;
     }
 
-    NodesList nodes = _collection.lock()->getNodes();
+    NodesList nodes = collection->getNodes();
 
     for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
         if ((*it)->isActivated() && (*it)->getParentMultiInstanceName().empty()) {

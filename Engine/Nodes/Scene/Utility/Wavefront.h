@@ -224,6 +224,20 @@ public:
     virtual void writeTile(const WavefrontTile& tile) = 0;
 
     /**
+     * @brief Called by an executor before its first writeTile() of a pass, on up to threads threads, the caller
+     * included: does up front, polling stop, what writeTile() would otherwise do unstoppably on the first tile.
+     * Returns false when stop ended it.
+     **/
+    virtual bool prepareTiles(const std::atomic<bool>& stop,
+                              int threads)
+    {
+        (void)stop;
+        (void)threads;
+
+        return true;
+    }
+
+    /**
      * @brief The one buffer the colour goes to, when an executor on a device may keep it there
      * rather than hand it over in tiles; null when the colour must come in tiles.
      **/

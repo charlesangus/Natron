@@ -36,6 +36,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -193,12 +194,15 @@ struct GeoUsdInputPrim {
     PXR_NS::GfMatrix4d world { 1. };
     PXR_NS::GfMatrix4d parentWorld { 1. };
     bool resetsXformStack = false;
-    // The instance prim itself for an instance, and for an instance proxy the nearest instance
-    // above it, which an edit of the proxy has to go to; empty elsewhere.
+    // For an instance or an instance proxy, the instance at or above it that is not itself read
+    // through a prototype: the only one an over composes on, so the one an edit has to go to.
+    // Empty elsewhere.
     PXR_NS::SdfPath instance;
     // Attribute values at the conversion's time, primvars flattened; "<primvar>:indices" is
     // present when the primvar is indexed. Only captured for prims the detail itself names.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::VtValue, PXR_NS::TfToken::HashFunctor> values;
+    // Among the values, the primvars, normals and widths with constant interpolation.
+    std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> constants;
     // Only set for the prims named as material targets: whether the prim is a Material, and the
     // Material it resolves to when it has a binding of its own.
     bool isMaterial = false;
@@ -209,6 +213,9 @@ struct GeoUsdInputPrim {
 /** @brief The input stage's prims at a detail's paths and their ancestors; absent prims are not listed. */
 struct GeoUsdInputScene {
     std::unordered_map<PXR_NS::SdfPath, GeoUsdInputPrim, PXR_NS::SdfPath::Hash> prims;
+    // The names of all the children, active or not, of the prims new geometry may be named
+    // beneath, so that a suffixed name never lands on a prim the detail does not name.
+    std::unordered_map<PXR_NS::SdfPath, std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor>, PXR_NS::SdfPath::Hash> children;
     U64 hash = 0;
 
     const GeoUsdInputPrim* find(const PXR_NS::SdfPath& path) const
@@ -216,6 +223,17 @@ struct GeoUsdInputScene {
         const auto it = prims.find(path);
 
         return it == prims.end() ? nullptr : &it->second;
+    }
+
+    /** @brief Whether the stage holds a prim at @p path, as far as was captured. */
+    bool holds(const PXR_NS::SdfPath& path) const
+    {
+        if (find(path)) {
+            return true;
+        }
+        const auto it = children.find(path.GetParentPath());
+
+        return (it != children.end()) && (it->second.count(path.GetNameToken()) > 0);
     }
 
     /** @brief Whether the prim at @p path is read through the prototype of an instance above it. */
@@ -324,6 +342,9 @@ struct GeoUsdDetailPaths {
     std::vector<PXR_NS::SdfPath> sourcePaths;
     // The prims kGeoUsdMaterialPathAttr names, when options.bindMaterials is set.
     std::vector<PXR_NS::SdfPath> materialTargets;
+    // With options.editInPlace, the prims new geometry may be named beneath with a suffix: the
+    // root, the parents of the source prims of unpathed elements, and the parents of paths.
+    std::vector<PXR_NS::SdfPath> siblingParents;
 };
 GeoUsdDetailPaths geoUsdDetailPaths(const GeoDetail& detail,
                                     const GeoUsdConvertOptions& options);
@@ -350,13 +371,14 @@ PXR_NS::SdfPath geoUsdPlacedPath(const PXR_NS::SdfPath& requested,
 /**
  * @brief Captures @p stage at @p paths and all their ancestors at @p time. Values are read for
  * @p paths only, minus @p transformOnly. The prims of @p materialTargets that exist are captured
- * with what they resolve to as a binding.
+ * with what they resolve to as a binding, and the children's names of @p siblingParents.
  **/
 GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& stage,
                                                  PXR_NS::UsdTimeCode time,
                                                  const std::vector<PXR_NS::SdfPath>& paths,
                                                  const std::vector<PXR_NS::SdfPath>& transformOnly,
-                                                 const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>());
+                                                 const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>(),
+                                                 const std::vector<PXR_NS::SdfPath>& siblingParents = std::vector<PXR_NS::SdfPath>());
 
 /**
  * @brief The translation between a GeoDetail and USD scene description.

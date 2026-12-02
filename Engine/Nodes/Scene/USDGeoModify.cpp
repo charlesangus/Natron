@@ -40,6 +40,7 @@
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -62,9 +63,9 @@ USDGeoModify::getPluginDescription() const
               "the edit leaves alone. Prims whose geometry is deleted inside are deactivated. New "
               "geometry with a relative or no path goes beside the prim it came from, suffixed _0, _1 "
               "when a sibling already has its name, and geometry with no source goes under Path "
-              "Prefix. Prims beneath an instance are read through its prototype: moving one packed "
-              "moves the instance, and any other edit of it, such as of its points, leaves the "
-              "instance as it is, with a warning.")
+              "Prefix. Prims beneath an instance are read through its prototype: moving them packed "
+              "moves the instance when they all put it in one place, and any other edit of them, "
+              "such as of their points, leaves the instance as it is, with a warning.")
         .toStdString();
 }
 
@@ -108,6 +109,36 @@ USDGeoModify::initializeKnobs()
     importPrimvars->setAnimationEnabled(false);
     page->addKnob(importPrimvars);
     _importPrimvars = importPrimvars;
+
+    KnobChoicePtr promote = AppManager::createKnob<KnobChoice>(this, tr("Promote Constants"));
+    promote->setName(kUSDGeoModifyParamPromoteConstants);
+    promote->setHintToolTip(tr("When unpacked, where constant primvars go, and the constant normals, widths and custom "
+                               "attributes that hold one value for the whole prim. Written back, a value that came "
+                               "from a constant primvar and is still the same across its prim stays constant.")
+                                .toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("primitiveIfDifferent", tr("Primitive If Different").toStdString(),
+                                       tr("A detail attribute when every prim read holds the same value, otherwise a "
+                                          "primitive attribute holding each prim's value. A bool value becomes a group, "
+                                          "which the detail cannot hold, so it is always promoted.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("primitive", tr("Primitive").toStdString(),
+                                       tr("A primitive attribute on every primitive of the prim, so prims read the same "
+                                          "way whether or not their values match. A points prim has no primitives and "
+                                          "takes it on its points.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("point", tr("Point").toStdString(), tr("A point attribute on every point of the prim.").toStdString()));
+        options.push_back(ChoiceOption("vertex", tr("Vertex").toStdString(),
+                                       tr("A vertex attribute on every vertex of the prim; a points prim takes it on its points.").toStdString()));
+        options.push_back(ChoiceOption("detail", tr("Detail").toStdString(),
+                                       tr("A detail attribute; where prims hold different values, the last prim read wins.").toStdString()));
+        promote->populateChoices(options);
+    }
+    promote->setDefaultValue((int)eUSDToGeoPromoteConstantsPrimitiveIfDifferent);
+    promote->setAnimationEnabled(false);
+    page->addKnob(promote);
+    _promoteConstants = promote;
 
     KnobStringPtr importAttributes = AppManager::createKnob<KnobString>(this, tr("Import Attributes"));
     importAttributes->setName(kUSDGeoModifyParamImportAttributes);
@@ -199,19 +230,23 @@ USDGeoModify::initializeKnobs()
     _showStageInGeometry = showStage;
     // A viewer looking at a node inside composes its stage from these controls, but the node it
     // views is upstream of the Output, so its hash does not change with them; evaluating on change
-    // would only render the viewers downstream of the group.
-    const KnobIPtr outerKnobs[] = { _primitives.getKnob(), unpack, importPrimvars, importAttributes, timeSample, applyInverse, topology, deactivate, pathPrefix, showStage };
+    // would only render the viewers downstream of the group. The Output's knobs refresh the viewers
+    // from GeoToUSD::knobChanged.
+    const KnobIPtr outerKnobs[] = { _primitives.getKnob(), unpack, importPrimvars, importAttributes, promote, timeSample, applyInverse, showStage };
     for (const KnobIPtr& outer : outerKnobs) {
         const KnobSignalSlotHandlerPtr handler = outer ? outer->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
         if (!handler) {
             continue;
         }
         const KnobIWPtr weakOuter = outer;
-        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, handler.get(), [weakOuter](ViewSpec, int, int) {
+        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, handler.get(), [weakOuter](ViewSpec, int, int reason) {
+            if (reason == (int)eValueChangedReasonTimeChanged) {
+                return;
+            }
             const KnobIPtr knob = weakOuter.lock();
             KnobHolder* holder = knob ? knob->getHolder() : nullptr;
             AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
-            if (app) {
+            if (app && app->getProject() && !app->getProject()->isLoadingProject()) {
                 app->renderAllViewers(true);
             }
         });
@@ -349,6 +384,7 @@ USDGeoModify::createFixedSubGraph()
     aliasInnerKnob(_unpackToPolygons.lock(), input, kUSDToGeoParamUnpack);
     aliasInnerKnob(_importPrimvars.lock(), input, kUSDToGeoParamImportPrimvars);
     aliasInnerKnob(_importAttributes.lock(), input, kUSDToGeoParamImportAttributes);
+    aliasInnerKnob(_promoteConstants.lock(), input, kUSDToGeoParamPromoteConstants);
     aliasInnerKnob(_timeSample.lock(), input, kUSDToGeoParamTimeSample);
     aliasInnerKnob(_applyInverseUsdTransform.lock(), input, kUSDToGeoParamApplyInverseUsdTransform);
     aliasInnerKnob(_topologyAttributes.lock(), output, kGeoToUSDParamTopologyAttributes);

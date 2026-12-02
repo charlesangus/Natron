@@ -42,6 +42,7 @@
 #define kUSDGeoModifyParamUnpackToPolygons "unpackToPolygons"
 #define kUSDGeoModifyParamImportPrimvars "importPrimvars"
 #define kUSDGeoModifyParamImportAttributes "importAttributes"
+#define kUSDGeoModifyParamPromoteConstants "promoteConstants"
 #define kUSDGeoModifyParamTimeSample "timeSample"
 #define kUSDGeoModifyParamApplyInverseUsdTransform "applyInverseUsdTransform"
 #define kUSDGeoModifyParamTopologyAttributes "topologyAttributes"
@@ -153,6 +154,7 @@ private:
     KnobBoolWPtr _unpackToPolygons;
     KnobStringWPtr _importPrimvars;
     KnobStringWPtr _importAttributes;
+    KnobChoiceWPtr _promoteConstants;
     KnobChoiceWPtr _timeSample;
     KnobBoolWPtr _applyInverseUsdTransform;
     KnobChoiceWPtr _topologyAttributes;

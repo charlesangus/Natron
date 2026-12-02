@@ -129,6 +129,103 @@ const char* const kInstancedScene = "#usda 1.0\n"
                                     "    }\n"
                                     "}\n";
 
+// The instance /World/inst, translated by (0, 0, 2), of a prototype holding the instance inner,
+// translated by (0, 0, 1), of a prototype holding the quad m.
+const char* const kNestedInstancedScene = "#usda 1.0\n"
+                                          "\n"
+                                          "class Xform \"InnerProto\"\n"
+                                          "{\n"
+                                          "    def Mesh \"m\"\n"
+                                          "    {\n"
+                                          "        int[] faceVertexCounts = [4]\n"
+                                          "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                          "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                          "    }\n"
+                                          "}\n"
+                                          "\n"
+                                          "class Xform \"Proto\"\n"
+                                          "{\n"
+                                          "    def Xform \"inner\" (\n"
+                                          "        instanceable = true\n"
+                                          "        references = </InnerProto>\n"
+                                          "    )\n"
+                                          "    {\n"
+                                          "        double3 xformOp:translate = (0, 0, 1)\n"
+                                          "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                          "    }\n"
+                                          "}\n"
+                                          "\n"
+                                          "def Xform \"World\"\n"
+                                          "{\n"
+                                          "    def Xform \"inst\" (\n"
+                                          "        instanceable = true\n"
+                                          "        references = </Proto>\n"
+                                          "    )\n"
+                                          "    {\n"
+                                          "        double3 xformOp:translate = (0, 0, 2)\n"
+                                          "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                          "    }\n"
+                                          "}\n";
+
+// The instance /World/inst, translated by (0, 0, 2), of a prototype holding the quads m and n.
+const char* const kTwoProxyInstancedScene = "#usda 1.0\n"
+                                            "\n"
+                                            "class Xform \"Proto\"\n"
+                                            "{\n"
+                                            "    def Mesh \"m\"\n"
+                                            "    {\n"
+                                            "        int[] faceVertexCounts = [4]\n"
+                                            "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                            "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                            "    }\n"
+                                            "\n"
+                                            "    def Mesh \"n\"\n"
+                                            "    {\n"
+                                            "        int[] faceVertexCounts = [4]\n"
+                                            "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                            "        point3f[] points = [(3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0)]\n"
+                                            "    }\n"
+                                            "}\n"
+                                            "\n"
+                                            "def Xform \"World\"\n"
+                                            "{\n"
+                                            "    def Xform \"inst\" (\n"
+                                            "        instanceable = true\n"
+                                            "        references = </Proto>\n"
+                                            "    )\n"
+                                            "    {\n"
+                                            "        double3 xformOp:translate = (0, 0, 2)\n"
+                                            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                            "    }\n"
+                                            "}\n";
+
+// /World holds the meshes a and b, two quads each, with the constant primvar foo holding 1 on a
+// and 2 on b.
+const char* const kConstantPrimvarScene = "#usda 1.0\n"
+                                          "\n"
+                                          "def Xform \"World\"\n"
+                                          "{\n"
+                                          "    def Mesh \"a\"\n"
+                                          "    {\n"
+                                          "        int[] faceVertexCounts = [4, 4]\n"
+                                          "        int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 5, 2]\n"
+                                          "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 0, 0), (2, 1, 0)]\n"
+                                          "        float[] primvars:foo = [1] (\n"
+                                          "            interpolation = \"constant\"\n"
+                                          "        )\n"
+                                          "    }\n"
+                                          "\n"
+                                          "    def Mesh \"b\"\n"
+                                          "    {\n"
+                                          "        int[] faceVertexCounts = [4, 4]\n"
+                                          "        int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 5, 2]\n"
+                                          "        point3f[] points = [(4, 0, 0), (5, 0, 0), (5, 1, 0), (4, 1, 0), (6, 0, 0), (6, 1, 0)]\n"
+                                          "        float[] primvars:foo = [2] (\n"
+                                          "            interpolation = \"constant\"\n"
+                                          "        )\n"
+                                          "    }\n"
+                                          "}\n";
+
 // The points of @p path in world space, empty when it is no point-based prim.
 std::vector<PXR_NS::GfVec3d>
 worldPoints(const PXR_NS::UsdStageRefPtr& stage,
@@ -415,6 +512,9 @@ TEST_F(USDGeoModifyTest, TheFixedGraphIsBuiltAndTheControlsAreLinkedToIt)
 
     knob<KnobBool>(_modify, kUSDGeoModifyParamDeactivateRemovedPrimitives)->setValue(false);
     EXPECT_FALSE(knob<KnobBool>(output, kGeoToUSDParamDeactivateRemovedPrimitives)->getValue());
+    EXPECT_EQ((int)eUSDToGeoPromoteConstantsPrimitiveIfDifferent, knob<KnobChoice>(_modify, kUSDGeoModifyParamPromoteConstants)->getValue());
+    knob<KnobChoice>(_modify, kUSDGeoModifyParamPromoteConstants)->setValue((int)eUSDToGeoPromoteConstantsPoint);
+    EXPECT_EQ((int)eUSDToGeoPromoteConstantsPoint, knob<KnobChoice>(input, kUSDToGeoParamPromoteConstants)->getValue());
     EXPECT_EQ("/" + _modify->getScriptName_mt_safe(), knob<KnobString>(output, kGeoToUSDParamPathPrefix)->getValue());
 }
 
@@ -875,6 +975,78 @@ TEST_F(USDGeoModifyTest, EditingThePointsOfAnInstanceProxyWarnsAndLeavesItsInsta
     EXPECT_EQ((int)eMessageTypeWarning, type) << text.toStdString();
     EXPECT_TRUE(text.contains(QString::fromUtf8("Instance proxies can't be overridden"))) << text.toStdString();
     EXPECT_TRUE(text.contains(QString::fromUtf8("/World/inst/m"))) << text.toStdString();
+}
+
+TEST_F(USDGeoModifyTest, PackedMovingAProxyOfANestedInstanceMovesTheOutermostInstance)
+{
+    build(kNestedInstancedScene, "/World/inst/inner/m");
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    knob<KnobDouble>(transform, kGeoTransformParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    expectSamePoints(worldPoints(input, "/World/inst/inner/m"), worldPoints(output, "/World/inst/inner/m"), PXR_NS::GfVec3d(1., 0., 0.));
+    expectNear(PXR_NS::GfVec3d(1., 0., 2.), worldTranslation(output, "/World/inst"));
+    EXPECT_TRUE(output->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")).IsInstance());
+    EXPECT_TRUE(isActive(output, "/World/inst/inner/m"));
+    int type = 0;
+    const QString text = message(&type);
+    EXPECT_FALSE(text.contains(QString::fromUtf8("Instance proxies"))) << text.toStdString();
+}
+
+TEST_F(USDGeoModifyTest, PackedMovingOnlySomeProxiesOfAnInstanceWarnsAndLeavesItsInstance)
+{
+    build(kTwoProxyInstancedScene, "/World/inst/*");
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    knob<KnobString>(transform, kGeoTransformParamGroup)->setValue(std::string("0"));
+    knob<KnobChoice>(transform, kGeoTransformParamGroupType)->setValueFromID("primitives", 0);
+    knob<KnobDouble>(transform, kGeoTransformParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    expectNear(PXR_NS::GfVec3d(0., 0., 2.), worldTranslation(output, "/World/inst"));
+    for (const char* path : { "/World/inst/m", "/World/inst/n" }) {
+        expectSamePoints(worldPoints(input, path), worldPoints(output, path), PXR_NS::GfVec3d(0.));
+        EXPECT_TRUE(isActive(output, path));
+    }
+    int type = 0;
+    const QString text = message(&type);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("Instance proxies can't be overridden"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/World/inst/m"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/World/inst/n"))) << text.toStdString();
+}
+
+TEST_F(USDGeoModifyTest, EditingInPlaceAConstantPrimvarStaysConstantWithEachPrimsValue)
+{
+    build(kConstantPrimvarScene, "/World/*");
+    knob<KnobBool>(_modify, kUSDGeoModifyParamUnpackToPolygons)->setValue(true);
+    const NodePtr transform = createInside(PLUGINID_NATRON_GEOTRANSFORM);
+    insertInside(transform);
+    knob<KnobDouble>(transform, kGeoTransformParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr input = stageOf(_reader);
+    const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
+    ASSERT_TRUE(input && output);
+    const struct
+    {
+        const char* path;
+        float value;
+    } prims[] = { { "/World/a", 1.f }, { "/World/b", 2.f } };
+    for (const auto& prim : prims) {
+        expectSamePoints(worldPoints(input, prim.path), worldPoints(output, prim.path), PXR_NS::GfVec3d(1., 0., 0.));
+        const PXR_NS::UsdGeomPrimvar foo = PXR_NS::UsdGeomPrimvarsAPI(output->GetPrimAtPath(PXR_NS::SdfPath(prim.path))).GetPrimvar(PXR_NS::TfToken("foo"));
+        ASSERT_TRUE(foo.IsDefined()) << prim.path;
+        EXPECT_EQ(PXR_NS::UsdGeomTokens->constant, foo.GetInterpolation()) << prim.path;
+        PXR_NS::VtFloatArray values;
+        foo.Get(&values);
+        ASSERT_EQ(std::size_t(1), values.size()) << prim.path;
+        EXPECT_EQ(prim.value, values[0]) << prim.path;
+    }
 }
 
 } // anonymous namespace

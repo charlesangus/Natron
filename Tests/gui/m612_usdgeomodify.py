@@ -21,6 +21,9 @@ Checks:
   - a click on /World/b selects nothing, and a click on /World/a selects a prim that is not /World/b;
   - the stage's camera /cam is listed under Look Through, and looking through it works;
   - with Show Stage In Geometry off, only the moved quad is drawn and /cam is not listed.
+  - with a GeoDelete after the GeoTransform deleting every primitive, viewing it inside draws /World/b
+    alone, since /World/a is deactivated; turning the node's Deactivate Removed Primitives off redraws
+    the view with /World/a kept, and turning it back on removes it again.
 
 The GeoTransform's translate is set through its knob, not by dragging its handle in the viewer. The
 quads are found in the view's framebuffer as runs of pixels that differ from its corner, since there
@@ -28,8 +31,9 @@ is no Python access to the view's camera.
 
 Shots: m612-usdgeomodify-inside.png (the node's graph with the GeoTransform),
 m612-usdgeomodify-moved.png (the scene view after the move), m612-usdgeomodify-context.png (the
-GeoTransform viewed with the stage around it) and m612-usdgeomodify-no-context.png (the same with
-Show Stage In Geometry off).
+GeoTransform viewed with the stage around it), m612-usdgeomodify-no-context.png (the same with
+Show Stage In Geometry off), m612-usdgeomodify-deleted.png (the GeoDelete viewed) and
+m612-usdgeomodify-deleted-kept.png (the same with Deactivate Removed Primitives off).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -52,6 +56,7 @@ FIXED_NODES = ("Scene", "Input", "Output", "GroupOutput")
 MOVE_X = 1.0
 CAMERA = "/cam"
 SHOW_STAGE = "showStageInGeometry"
+DEACTIVATE = "deactivateRemovedPrimitives"
 DEFAULT_NAVIGATION_PRESET = 0
 PICK_TIMEOUT_S = 3.0
 HUD_MARGIN = 28
@@ -556,6 +561,34 @@ try:
         ok = yield ("until", lambda: two_quads() is not None, POLL_TIMEOUT_S)
         check(ok, "turning Show Stage In Geometry back on draws the stage around the quad again")
 
+    def deactivate_section(modify, move):
+        """A viewer inside follows Deactivate Removed Primitives, a control the viewed node's
+        hash does not depend on."""
+        deactivate = modify.getParam(DEACTIVATE)
+        require(deactivate is not None, "the USDGeoModify has a %s knob" % DEACTIVATE)
+        output = inner(modify, "Output")
+        delete = make("GeoDelete", 0, 400, modify)
+        require(delete.connectInput(0, move), "connect the GeoTransform into a GeoDelete")
+        output.disconnectInput(0)
+        require(output.connectInput(0, delete), "connect the GeoDelete into the Output")
+        delete.getParam("groupType").setValue(1)
+        delete.getParam("group").setValue("*")
+        require(show_inside(delete, modify), "a viewer shows the GeoDelete inside")
+        ok = yield ("until", lambda: scene_drawn() and one_quad_only(), POLL_TIMEOUT_S)
+        shot("m612-usdgeomodify-deleted.png")
+        check(ok, "with /World/a deleted inside and deactivated, the view inside draws /World/b alone")
+
+        deactivate.setValue(False)
+        ok = yield ("until", lambda: two_quads() is not None, POLL_TIMEOUT_S)
+        shot("m612-usdgeomodify-deleted-kept.png")
+        check(ok, "turning Deactivate Removed Primitives off redraws the view inside with /World/a kept")
+        deactivate.setValue(True)
+        ok = yield ("until", lambda: scene_drawn() and one_quad_only(), POLL_TIMEOUT_S)
+        check(ok, "turning it back on redraws the view inside without /World/a")
+
+        output.disconnectInput(0)
+        require(output.connectInput(0, move), "connect the GeoTransform back into the Output")
+
     def steps():
         require(connect_viewer(usd), "connect the Viewer to the USDRead")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
@@ -631,6 +664,7 @@ try:
         shot("m612-usdgeomodify-moved.png")
 
         yield from context_section(modify, move)
+        yield from deactivate_section(modify, move)
         navigation.setValue(original_navigation)
 
     run(steps())

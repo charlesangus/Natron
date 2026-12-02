@@ -1305,7 +1305,7 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         if (settings.reference) {
             out->referenceScene = geoUsdCaptureInputScene(stage, time, std::vector<PXR_NS::SdfPath>(), std::vector<PXR_NS::SdfPath> { options.rootPath });
         } else {
-            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets);
+            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets, paths.siblingParents);
         }
     }
     if (!settings.reference) {
@@ -2212,7 +2212,8 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         section(QString::fromStdString(referenceWarning));
     }
     if (!untouchedProxies.empty()) {
-        section(tr("Instance proxies can't be overridden, so their instances are left as they are:"));
+        section(tr("Instance proxies can't be overridden, so their instances are left as they are; only moving them "
+                   "packed moves an instance, when its proxies all put it in one place:"));
         for (const PXR_NS::SdfPath& path : untouchedProxies) {
             message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
         }

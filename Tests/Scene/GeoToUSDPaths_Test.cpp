@@ -164,7 +164,7 @@ convertOver(const GeoDetailConstPtr& detail,
 {
     const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(input);
     const GeoUsdDetailPaths paths = geoUsdDetailPaths(*detail, options);
-    options.inputScene = geoUsdCaptureInputScene(stage, PXR_NS::UsdTimeCode::Default(), paths.paths, paths.sourcePaths);
+    options.inputScene = geoUsdCaptureInputScene(stage, PXR_NS::UsdTimeCode::Default(), paths.paths, paths.sourcePaths, paths.materialTargets, paths.siblingParents);
 
     return std::make_unique<const GeoUsdConvert>(detail, options);
 }
@@ -779,6 +779,46 @@ siblingsLayer()
     return layer;
 }
 
+// /World holds the quads /World/a and /World/b, the inactive Xform /World/mesh_0 and the Xform
+// /World/b_0, neither of which any geometry names.
+const char* const kSuffixedSiblingsScene = "#usda 1.0\n"
+                                           "\n"
+                                           "def Xform \"World\"\n"
+                                           "{\n"
+                                           "    def Mesh \"a\"\n"
+                                           "    {\n"
+                                           "        int[] faceVertexCounts = [4]\n"
+                                           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                           "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                           "    }\n"
+                                           "\n"
+                                           "    def Mesh \"b\"\n"
+                                           "    {\n"
+                                           "        int[] faceVertexCounts = [4]\n"
+                                           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                           "        point3f[] points = [(3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0)]\n"
+                                           "    }\n"
+                                           "\n"
+                                           "    def Xform \"mesh_0\" (\n"
+                                           "        active = false\n"
+                                           "    )\n"
+                                           "    {\n"
+                                           "    }\n"
+                                           "\n"
+                                           "    def Xform \"b_0\"\n"
+                                           "    {\n"
+                                           "    }\n"
+                                           "}\n";
+
+PXR_NS::SdfLayerRefPtr
+suffixedSiblingsLayer()
+{
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    EXPECT_TRUE(layer->ImportFromString(kSuffixedSiblingsScene));
+
+    return layer;
+}
+
 GeoUsdConvertOptions
 editingInPlace()
 {
@@ -829,6 +869,17 @@ TEST(GeoToUSDPaths, EditingInPlaceGeometryWithNoPathGoesBesideItsSourceOrUnderTh
         foundSet.insert(path.GetString());
     }
     EXPECT_EQ(pathSet(*convert), foundSet);
+}
+
+TEST(GeoToUSDPaths, EditingInPlaceASuffixSkipsSiblingsNoGeometryNames)
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0.);
+    addQuad(b, 2.);
+    setPrimitiveStrings(b, "path", { "b", "" });
+    setPrimitiveStrings(b, kGeoUsdSourcePathAttr, { "/World/a", "/World/a" });
+    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(std::make_shared<const GeoDetail>(b.finish()), editingInPlace(), suffixedSiblingsLayer());
+    EXPECT_EQ((std::set<std::string> { "/World/b_1", "/World/mesh_1" }), pathSet(*convert));
 }
 
 TEST(GeoToUSDPaths, EditingInPlaceAnEmptyPathValueGoesBesideItsSource)

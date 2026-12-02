@@ -4,7 +4,7 @@ Tolerance: none recorded.
 
 USDGeoModify edits prims of its Scene input with geometry nodes. **Primitives** names the prims to edit. Inside the node, they arrive as geometry, you change them with any geometry nodes, and the result goes back onto the scene as overs at the prims' original paths. Each edited prim keeps its place in the hierarchy, its parents' transforms, its material binding and every property the edit did not touch.
 
-Create the node with prims selected in the 3D view or the Scene Graph panel to fill **Primitives** with them. Shift-double-click the node to go inside.
+Create the node with prims selected in the 3D view or the Scene Graph panel to fill **Primitives** with them. Shift-double-click the node, or click the enter-group button in its panel, to go inside.
 
 ## Inside
 
@@ -24,12 +24,15 @@ Put geometry nodes between **Input** and **Output**. With nothing between them, 
 - New geometry with a relative path, or with none, made from an edited prim (scattered points, say, which keep their source's path) goes beside that prim, under its parent. A path that collides with an existing prim gets a number added, `_0`, `_1`.
 - Geometry with no source prim (a new primitive, say) goes under **Path Prefix**.
 - Absolute paths are used as they are written.
+- A prim beneath an instance (an instance proxy) is read through the instance's prototype, where no override can land. With **Unpack To Polygons** off, moving it moves the outermost instance it is read through, which is not itself beneath another instance. Every edited proxy of that instance must put the instance in the same place; when they disagree (one moved, another not, say), the instance is left as it is and the node warns, listing them. Any other edit of a proxy, such as of its points, leaves its instance as it is with a warning. With **Unpack To Polygons** on, every proxy read is listed in that warning, even when nothing inside changed it.
+- A primvar, normal or width that was constant on its prim stays constant when its value is still the same across the prim's elements, with that prim's own value.
 
 ## Controls
 
 - **Primitives**: the prims to edit, as a pattern of absolute prim paths separated by spaces. Names may use `*` and `?`. When it matches nothing, the output is the input and the node says so.
 - **Unpack To Polygons** (off): off, each prim arrives as one packed primitive, so moving its points moves the whole prim and writes its transform. On, its meshes, curves and points arrive as editable polygons, curves and points.
 - **Import Primvars** (`*`): with **Unpack To Polygons** on, the primvars read onto the geometry as attributes, as globs over their USD names separated by spaces. A glob starting with `^` removes what it matches. `displayColor` becomes `Cd`.
+- **Promote Constants** (Primitive If Different): with **Unpack To Polygons** on, where constant primvars, and constant normals, widths and custom attributes, go. **Primitive If Different** makes a detail attribute when every prim read holds the same value, and otherwise a primitive attribute with each prim's value. **Primitive**, **Point** and **Vertex** copy each prim's value onto its primitives, points or vertices. **Detail** makes a detail attribute, where the last prim read wins when prims differ.
 - **Import Attributes** (empty): with **Unpack To Polygons** on, the custom attributes read besides the primvars, as globs over their names.
 - **Time Sample** (Animated): **Animated** reads the prims at the frame being rendered. **Static** reads them at the inner **Input** node's Import Frame, so the geometry is the same at every frame.
 - **Apply Inverse USD Transform** (on): with **Unpack To Polygons** on, the points are brought into each prim's own space, so writing them back does not apply the prim's transform twice.

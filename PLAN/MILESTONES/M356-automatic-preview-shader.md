@@ -52,3 +52,5 @@ When a builder's preview terminal is empty, translate one of its native networks
 ## Decisions
 
 - 2026-11-05 — **Automatic and live, from the active renderer's network (user):** chosen over an explicit button and a fixed source knob. Hand-wired always wins; unmapped shaders get a flat colour and a warning.
+- 2026-12-01 (user) — Source network is fixed: Cycles if the builder has a surface wired, else MoonRay (no global active renderer exists; viewers and USDRender each pick their own). Supersedes 'from the active renderer's network'.
+- 2026-12-01 (PM) — Restore the builder's Preview terminal (dropped in M352 P1.T1) with UsdPreviewSurface/UsdUVTexture nodes in the builder, so a hand-wired preview wins as specified.

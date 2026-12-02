@@ -653,10 +653,10 @@ TEST_F(USDVolumeMaterialTest, TheEmissionRampColoursCyclesAndStormByTheEmissionG
     EXPECT_EQ(PXR_NS::TfToken("cycles_attribute"), idOf(rangeGrid));
     EXPECT_EQ(PXR_NS::TfToken("Fac"), outputName);
     EXPECT_EQ(std::string("flames"), inputOf<std::string>(rangeGrid, "attribute"));
-    // Emission Strength still scales the same grid.
-    const PXR_NS::UsdShadeShader multiply = sourceOf(cycles, "emission_strength");
-    EXPECT_FLOAT_EQ(3.f, inputOf<float>(multiply, "value2"));
-    EXPECT_EQ(rangeGrid.GetPath(), sourceOf(multiply, "value1").GetPath());
+    // The ramp's colour carries the brightness, so Emission Strength is the strength unscaled by the grid.
+    EXPECT_FALSE(bool(sourceOf(cycles, "emission_strength")));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(cycles, "emission_strength"));
+    EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesEmission))).IsValid());
 
     PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
     ASSERT_TRUE(bool(storm));
@@ -680,6 +680,10 @@ TEST_F(USDVolumeMaterialTest, TheEmissionRampColoursCyclesAndStormByTheEmissionG
     EXPECT_FALSE(bool(sourceOf(cycles, "emission_color")));
     expectNear(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), inputOf<PXR_NS::GfVec3f>(cycles, "emission_color"), "Cycles flat emission_color");
     EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesEmissionRamp))).IsValid());
+    const PXR_NS::UsdShadeShader flatMultiply = sourceOf(cycles, "emission_strength");
+    EXPECT_EQ(PXR_NS::TfToken("cycles_math"), idOf(flatMultiply));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(flatMultiply, "value2"));
+    EXPECT_EQ(std::string("flames"), inputOf<std::string>(sourceOf(flatMultiply, "value1"), "attribute"));
     storm = volumeShaderOf(shadeMaterial, kStormContext);
     ASSERT_TRUE(bool(storm));
     EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialParamUseEmissionRamp))));

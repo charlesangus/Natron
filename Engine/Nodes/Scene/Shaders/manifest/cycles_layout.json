@@ -743,7 +743,9 @@
       ]
     },
     "cycles_rgb_ramp": {
-      "defaults": {"ramp_alpha": [1, 1]},
+      "defaults": {
+        "ramp_alpha": [1, 1]
+      },
       "groups": [
         {
           "name": "Ramp",

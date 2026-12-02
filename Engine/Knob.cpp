@@ -4643,7 +4643,7 @@ KnobHelper::removeExpressionDependencies(int dimension,
             ListenerDimsMap::iterator listener = other->_imp->listeners.find(thisShared);
             if (listener != other->_imp->listeners.end()) {
                 assert(dimension < (int)listener->second.size());
-                listener->second[dimension].isListening = false;
+                listener->second[dimension].stopListening();
 
                 bool hasReference = false;
                 for (std::size_t d = 0; d < listener->second.size(); ++d) {
@@ -6202,7 +6202,6 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
         queued[master] = false;
         KnobHelper* masterKnob = refreshes[master].helper;
         const std::set<int> arrivals = refreshes[master].arrivals;
-        const bool allDimensions = arrivals.count(-1) > 0;
 
         ListenerDimsMap listeners;
         masterKnob->getListeners(listeners);
@@ -6218,7 +6217,7 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
             }
             std::vector<int> matched;
             for (std::size_t i = 0; i < it->second.size(); ++i) {
-                if (it->second[i].isListening && (allDimensions || (it->second[i].targetDim == -1) || arrivals.count(it->second[i].targetDim))) {
+                if (it->second[i].isListening && it->second[i].listensTo(arrivals)) {
                     matched.push_back((int)i);
                 }
             }
@@ -6244,7 +6243,13 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
                 if (!it->second[matched[m]].isExpr) {
                     ///We still want to clone the master's dimension because otherwise we couldn't edit the curve e.g in the curve editor
                     ///For example we use it for roto knobs where selected beziers have their knobs slaved to the gui knobs
-                    refresh.clones.insert(std::make_tuple(master, matched[m], it->second[matched[m]].targetDim));
+                    const std::vector<std::pair<int, int>>& targets = it->second[matched[m]].targets;
+                    if (targets.empty()) {
+                        refresh.clones.insert(std::make_tuple(master, matched[m], -1));
+                    }
+                    for (std::size_t t = 0; t < targets.size(); ++t) {
+                        refresh.clones.insert(std::make_tuple(master, matched[m], targets[t].first));
+                    }
                 }
             }
             if ((index != master) && refreshes[master].childSet.insert(index).second) {
@@ -6569,17 +6574,20 @@ KnobHelper::addListener(const bool isExpression,
         QWriteLocker l(&_imp->mastersMutex);
         ListenerDimsMap::iterator foundListening = _imp->listeners.find(listener);
         if ( foundListening != _imp->listeners.end() ) {
-            foundListening->second[listenerDimension].isListening = true;
-            foundListening->second[listenerDimension].isExpr = isExpression;
-            foundListening->second[listenerDimension].targetDim = listenedToDimension;
-            foundListening->second[listenerDimension].targetView = listenedToView;
+            ListenerDim& dim = foundListening->second[listenerDimension];
+            // A link follows one dimension of its master; only expression reads accumulate.
+            if (!dim.isListening || !isExpression || (dim.isExpr != isExpression)) {
+                dim.targets.clear();
+            }
+            dim.isListening = true;
+            dim.isExpr = isExpression;
+            dim.addTarget(listenedToDimension, listenedToView);
         } else {
             std::vector<ListenerDim>& dims = _imp->listeners[listener];
             dims.resize( listener->getDimension() );
             dims[listenerDimension].isListening = true;
             dims[listenerDimension].isExpr = isExpression;
-            dims[listenerDimension].targetDim = listenedToDimension;
-            dims[listenerDimension].targetView = listenedToView;
+            dims[listenerDimension].addTarget(listenedToDimension, listenedToView);
         }
     }
 
@@ -6605,7 +6613,7 @@ KnobHelper::removeListener(KnobI* listener,
     QWriteLocker l(&_imp->mastersMutex);
     for (ListenerDimsMap::iterator it = _imp->listeners.begin(); it != _imp->listeners.end(); ++it) {
         if (it->first.lock().get() == listener) {
-            it->second[listenerDimension].isListening = false;
+            it->second[listenerDimension].stopListening();
 
             bool hasDimensionListening = false;
             for (std::size_t i = 0; i < it->second.size(); ++i) {

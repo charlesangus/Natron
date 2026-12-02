@@ -77,7 +77,7 @@ public:
 
     virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE FINAL
     {
-        grouping->push_back(PLUGIN_GROUP_3D_USD);
+        grouping->push_back(PLUGIN_GROUP_USD_MATERIALS);
     }
 
     virtual DataKindEnum getOutputDataKind() const OVERRIDE FINAL WARN_UNUSED_RETURN

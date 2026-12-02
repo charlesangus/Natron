@@ -1243,3 +1243,10 @@ In unthreaded render mode, closing a 3D viewer or losing its GL context still wa
 - refs: M430
 - Follow-up found in M430 - Viewer 2D/3D Switch: in a narrow 3D viewer pane (~200 px), the top-right "Updating scene" stale cue (SceneStaleCueOverlay, placed by SceneViewport::placeStaleCue) draws over the left-aligned HUD mode line. This predates M430; the cue came from M481 - Viewer Polygon Budgets. Fix: move the cue below the HUD block, or clip it to the free width. Small; no Feature.
 - applied: 2026-12-02 by bosley-executor-2 → M710
+
+### 2026-12-02T19:00:00Z — change-request — Flaky ProgressiveRenderTest.AMoonRayRenderShowsItsImagesBetweenSampleCounts
+- refs: M678
+- from: bosley-executor-2 (seen on M708 - Viewer Renders Without UI Context's gate 2, run 46926635545; passed on ctest's rerun)
+
+`Tests/Scene/ProgressiveRender_Test.cpp:2462`: `waitUntil(sameCount() >= kFrames, "three frames of one sample count")` timed out after 120 s (also a failure at :618). The MoonRay progressive render never published three frames at one sample count. Possibly the same MoonRay stall as M678 - MoonRay Hang And SceneWorker Threads; fold it in there or fix on its own. Don't loosen the wait. Diagnosis (2026-12-02, also seen in M708 PR CI run 46951160064): not a stall — the render ends `converged 1, samples 2 of 2, restarts 1, frames 3, error ''`. MoonRay publishes at most 12 frames/s (`MoonRaySettings.cpp:222`) and the 32x32, 2-thread render can converge before a third frame at one sample count (`moonRaySamplesOf` reads 1 until done). Fix in the test: make the render reliably outlast three frame intervals (larger image or a higher `maxFps` in the test settings), not a longer wait.
+- applied: 2026-12-02 by bosley-executor-2 → M711

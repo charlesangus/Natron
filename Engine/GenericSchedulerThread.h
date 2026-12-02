@@ -287,9 +287,13 @@ public Q_SLOTS:
 
     /**
      * @brief Same as abortThreadedTask(), but requests nothing and returns false unless the thread is
-     * running a task. Whether it is is read in the section in which the thread takes its tasks, so a
-     * task taken during this call is either seen running and aborted, or still queued and left to run.
-     * Queued tasks are kept: an output's next render waits on the aborted one's stop.
+     * active, which it is from taking a task until it settles after that task returns. The state is
+     * read in the section in which the thread takes its tasks, so a task taken during this call is
+     * either seen active and aborted, or still queued and left to run.
+     * This call drops no queued task. Once the thread has processed the abort, with
+     * eTaskQueueBehaviorSkipToMostRecent the queued tasks stay queued, which an output's next render
+     * relies on as it is queued by the aborted one's stop; with eTaskQueueBehaviorProcessInOrder
+     * the tasks queued before the abort was flagged are discarded, without onQueuedTasksDropped().
      **/
     bool abortThreadedTaskIfWorking(bool keepOldestRender = true);
 

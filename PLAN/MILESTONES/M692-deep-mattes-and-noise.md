@@ -20,7 +20,7 @@ Part of the full DeepC parity split of M21 - Deep Tier-2 Nodes (user, 2026-12-01
 
 ## Phase 692.1: Matte base
 
-- [ ] M692.P1.T1 — Add DeepMatteOpBase
+- [x] M692.P1.T1 — Add DeepMatteOpBase
   - files: Engine/Nodes/Deep/DeepMatteOpBase.{h,cpp}, Tests/DeepMattesAndNoise_Test.cpp, Tests/CMakeLists.txt
   - approach: Derive from DeepColorOpBase (M21); port /tmp/m51-deepc/deepc/src/DeepCMWrapper.cpp and .h: input data layer picker (declareLayerKnob as in DeepRecolor.cpp:95-120), unpremult position, output channels, operation with the 7 modes (default replace). Subclasses supply a per-sample matte value.
   - verify: gtest with a test subclass emitting a constant matte: each of the 7 operations against hand-computed samples on a <=64 px fixture (Tests/DeepRenderTestEffect.h). No GTEST_SKIP, no ASSERT_TRUE(ptr).
@@ -28,17 +28,17 @@ Part of the full DeepC parity split of M21 - Deep Tier-2 Nodes (user, 2026-12-01
 
 ## Phase 692.2: Mattes
 
-- [ ] M692.P2.T1 — Add DeepPositionMatte
+- [x] M692.P2.T1 — Add DeepPositionMatte
   - files: Engine/Nodes/Deep/DeepPositionMatte.{h,cpp,reg.inc}, Engine/Nodes/Deep/docs/DeepPositionMatte.md, Tests/DeepMattesAndNoise_Test.cpp
   - approach: Port DeepCPMatte.cpp: centre picker (standard colour-knob eyedropper), sample area closest/furthest, selection as a 3D transform group, sphere/cube, smooth/linear falloff, falloff=1, falloff gamma=1.
   - verify: gtest on a position fixture: inside, edge and outside samples for sphere and cube, both falloffs.
   - size: M
-- [ ] M692.P2.T2 — Add DeepIDMatte
+- [x] M692.P2.T2 — Add DeepIDMatte
   - files: Engine/Nodes/Deep/DeepIDMatte.{h,cpp,reg.inc}, Engine/Nodes/Deep/docs/DeepIDMatte.md, Tests/DeepMattesAndNoise_Test.cpp
   - approach: Port DeepCID.cpp: id channel, picker, id=0, tolerance=0.5.
   - verify: gtest on an id fixture: exact match, within tolerance, outside tolerance.
   - size: M
-- [ ] M692.P2.T3 — Add DeepNormalMatte on the matte base
+- [x] M692.P2.T3 — Add DeepNormalMatte on the matte base
   - files: Engine/Nodes/Deep/DeepNormalMatte.{h,cpp,reg.inc}, Engine/Nodes/Deep/docs/DeepNormalMatte.md, Tests/DeepMattesAndNoise_Test.cpp
   - approach: New design, no DeepC source: direction picker, angle, falloff, falloff gamma, plus the matte base's operation and output controls. Matte is 1 where the normal is within angle of the direction, falling off beyond it. Defaults chosen and recorded in Decisions.
   - verify: gtest on a normals fixture: aligned, at-angle, opposite normals; falloff and gamma.
@@ -46,12 +46,12 @@ Part of the full DeepC parity split of M21 - Deep Tier-2 Nodes (user, 2026-12-01
 
 ## Phase 692.3: Noise
 
-- [ ] M692.P3.T1 — Vendor FastNoise at libs/FastNoise
+- [x] M692.P3.T1 — Vendor FastNoise at libs/FastNoise
   - files: libs/FastNoise/{LICENSE,VERSION,CMakeLists.txt,FastNoise.h}, libs/CMakeLists.txt
   - approach: Follow the libs/CDT convention (libs/<Name>/ with LICENSE, VERSION, CMakeLists). MIT licence; take the version DeepCPNoise.cpp uses.
   - verify: library target builds in a syntax check; LICENSE and VERSION present.
   - size: M
-- [ ] M692.P3.T2 — Add DeepNoise with all 12 noise controls and the grade block
+- [x] M692.P3.T2 — Add DeepNoise with all 12 noise controls and the grade block
   - files: Engine/Nodes/Deep/DeepNoise.{h,cpp,reg.inc}, Engine/Nodes/Deep/docs/DeepNoise.md, Tests/DeepMattesAndNoise_Test.cpp
   - approach: Port DeepCPNoise.cpp on DeepMatteOpBase (22 controls) linking libs/FastNoise; the grade block reuses DeepGrade's math header from M21.
   - verify: gtest: noise is deterministic per position and seed, zero amplitude is identity, grade block matches DeepGrade on the same values.
@@ -59,11 +59,19 @@ Part of the full DeepC parity split of M21 - Deep Tier-2 Nodes (user, 2026-12-01
 
 ## Phase 692.4: Audit
 
-- [ ] M692.P4.T1 — Params-to-knob audit against DeepC for the four nodes and base
+- [x] M692.P4.T1 — Params-to-knob audit against DeepC for the four nodes and base
   - files: the node .cpp files, DeepMatteOpBase.cpp, /tmp/m51-deepc/deepc/src/DeepCMWrapper.cpp, DeepCPMatte.cpp, DeepCID.cpp, DeepCPNoise.cpp
   - approach: Table every DeepC knob (name, default, range) against the native knob, confirm default output channels (rgb), fix gaps, record the table in `## Decisions`.
   - verify: no open rows; gtests pass.
   - size: M
+
+## Phase 692.5: Deep sample picker
+
+- [ ] M692.P5.T1 — Deep pixel picker with Sample Area
+  - files: `Engine/Nodes/Deep/DeepPositionMatte.{h,cpp}`, `Engine/Nodes/Deep/DeepIDMatte.{h,cpp}`, the viewer picking code the colour eyedropper uses (Gui/), `Tests/DeepMattesAndNoise_Test.cpp`
+  - approach: add DeepC's Sample Area control (Closest / Furthest) to DeepPositionMatte and DeepIDMatte, and a deep pixel picker next to the colour eyedropper: picking a viewer pixel reads that deep pixel's samples from the node's input and takes the closest or furthest sample's position (or ID) into Center (or ID). Reuse the colour eyedropper's viewer interaction; the deep read goes through the node's deep input at the picked pixel.
+  - verify: gtest — picking a pixel with two samples at different depths sets Center/ID from the closest sample with Closest and the furthest with Furthest; the colour eyedropper still works.
+  - size: L
 
 **Verification gate:** gtests in Tests/DeepMattesAndNoise_Test.cpp pass, covering all 7 operations on position and id fixtures; the native plugin list includes the four nodes; the audit has no open rows; PR CI green against feature/f23-deep-nodes.
 
@@ -72,3 +80,5 @@ Part of the full DeepC parity split of M21 - Deep Tier-2 Nodes (user, 2026-12-01
 - 2026-12-01 — Full DeepC parity (user): every DeepC node ships with all its controls and defaults.
 - 2026-12-01 — DeepNormalMatte (user): yes, a new design on the shared matte base: direction picker, angle, falloff, falloff gamma, plus the base's operation and output controls.
 - 2026-12-01 — Pickers (user): colour pickers use the standard colour-knob eyedropper.
+- 2026-12-01 — Implemented P1–P4 as one unit (0165e766a0; FastNoise 0.4.1 vendored at libs/FastNoise). DeepNormalMatte defaults (new design): Direction (0,1,0), Angle 30°, Falloff 15°, Falloff Gamma 1, Unpremult Normal Data on. Deliberate departures: output channels the Source lacks are not created; a missing data channel errors and passes through (DeepC reads zeros); Center and ID Pick are colour pickers driving Translate/ID; zero-alpha samples skip unpremult; DeepNoise keeps DeepC's fixed seed 1337 and reads 0.5 at overflow-range positions.
+- 2026-12-01 — Sample Area (user): add a deep pixel picker so DeepC's Sample Area (Closest/Furthest) works alongside the colour eyedropper — M692.P5.T1.

@@ -195,6 +195,19 @@ primitiveCorners(const GeoDetail& detail,
 
     return corners;
 }
+// Adds an empty dict attribute named "meta" to the class.
+GeoDetail
+withDict(const GeoDetail& source,
+         GeoAttribClassEnum cls)
+{
+    GeoDetailBuilder builder(source);
+    GeoAttributeDesc desc;
+    desc.storage = eGeoStorageDict;
+    desc.name = "meta";
+    builder.addAttribute(cls, desc);
+
+    return builder.finish();
+}
 } // anonymous namespace
 
 TEST(GeoMeasureTest, UnitCubeHasAreaSixAndVolumeOne)
@@ -319,6 +332,26 @@ TEST(GeoMeasureTest, MissingAttributeFails)
     bool ok = true;
     measured(grid(), params, &ok);
     EXPECT_FALSE(ok);
+}
+
+TEST(GeoMeasureTest, DictAttributeFails)
+{
+    GeoMeasureParams pieces;
+    pieces.measure = eGeoMeasureArea;
+    pieces.accumulate = eGeoMeasureAccumulatePiece;
+    pieces.pieceAttribute = "meta";
+    GeoDetailBuilder piecesBuilder(withDict(threeCubes(), eGeoAttribClassPrimitive));
+    std::string error;
+    EXPECT_FALSE(geoMeasure(piecesBuilder, pieces, &error));
+    EXPECT_NE(std::string::npos, error.find("dict"));
+
+    GeoMeasureParams laplacian;
+    laplacian.measure = eGeoMeasureLaplacian;
+    laplacian.attribute = "meta";
+    GeoDetailBuilder laplacianBuilder(withDict(grid(), eGeoAttribClassPoint));
+    error.clear();
+    EXPECT_FALSE(geoMeasure(laplacianBuilder, laplacian, &error));
+    EXPECT_NE(std::string::npos, error.find("dict"));
 }
 
 TEST(GeoConnectivityNodeTest, ThreeMergedCubesGetClassesZeroToTwo)
@@ -522,4 +555,15 @@ TEST(GeoSortTest, MissingAttributeFails)
     bool ok = true;
     sorted(grid(), params, &ok);
     EXPECT_FALSE(ok);
+}
+
+TEST(GeoSortTest, DictAttributeFails)
+{
+    GeoSortParams params;
+    params.primitiveSort = eGeoSortByAttribute;
+    params.primitiveAttribute = "meta";
+    GeoDetail out;
+    std::string error;
+    EXPECT_FALSE(geoSort(withDict(grid(), eGeoAttribClassPrimitive), params, &out, &error));
+    EXPECT_NE(std::string::npos, error.find("dict"));
 }

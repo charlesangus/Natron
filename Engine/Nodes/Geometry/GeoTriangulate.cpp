@@ -46,7 +46,7 @@
 #include <CDT.h>
 
 #include "Engine/ChoiceOption.h"
-#include "Engine/Geo/GeoCurveArc.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 

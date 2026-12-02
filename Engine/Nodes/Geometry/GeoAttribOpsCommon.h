@@ -62,13 +62,13 @@ bool selectElements(const GeoDetail& detail,
                     GeoElementMask* mask,
                     std::string* error);
 
-/** @brief False, with *error naming the attribute, for text and array attributes. */
+/** @brief False, with *error naming the attribute, for text, dict and array attributes. */
 bool requireNumeric(const GeoAttribute& attribute,
                     std::string* error);
 
 /**
  * @brief The attribute of that name, created from @p newDesc when absent, for writing. P is
- * the position attribute. Fails like requireNumeric() for an existing text or array attribute.
+ * the position attribute. Fails like requireNumeric() for an existing text, dict or array attribute.
  **/
 GeoAttribute* writableNumericAttribute(GeoDetailBuilder& builder,
                                        GeoAttribClassEnum cls,

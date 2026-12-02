@@ -34,7 +34,6 @@
 #include <exception>
 #include <map>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -42,6 +41,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoPointTree.h"
@@ -144,9 +144,12 @@ numericComponent(const GeoAttribute& a,
         return double(a.get<float>(offset, component));
     case eGeoStorageFloat64:
         return a.get<double>(offset, component);
-    default:
-        return 0.;
+    case eGeoStorageString:
+    case eGeoStorageDict:
+        break;
     }
+
+    return 0.;
 }
 
 std::array<double, 3>
@@ -174,26 +177,6 @@ bool
 isFloatTuple3(const GeoAttribute& a)
 {
     return (a.storage() == eGeoStorageFloat32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 3 && !a.isArray();
-}
-
-template <typename T>
-void
-sortUnique(std::vector<T>& v)
-{
-    std::sort(v.begin(), v.end());
-    v.erase(std::unique(v.begin(), v.end()), v.end());
-}
-
-GeoIndex
-findRoot(std::vector<GeoIndex>& parent,
-         GeoIndex i)
-{
-    while (parent[std::size_t(i)] != i) {
-        parent[std::size_t(i)] = parent[std::size_t(parent[std::size_t(i)])];
-        i = parent[std::size_t(i)];
-    }
-
-    return i;
 }
 
 // Clusters as compressed rows: cluster c holds members[start[c] .. start[c + 1]), ascending point
@@ -814,26 +797,21 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
 
         std::vector<GeoIndex> clusterOf(n, -1);
         if (sameGeometry) {
-            std::vector<GeoIndex> parent(n);
-            std::iota(parent.begin(), parent.end(), GeoIndex(0));
+            GeoDisjointSets<GeoIndex> sets(n);
             for (std::size_t i = 0; i < n; ++i) {
                 if (snapsTo[i] < 0) {
                     continue;
                 }
-                const GeoIndex a = findRoot(parent, GeoIndex(i));
-                const GeoIndex b = findRoot(parent, snapsTo[i]);
-                if (a != b) {
-                    parent[std::size_t(std::max(a, b))] = std::min(a, b);
-                }
+                sets.unite(GeoIndex(i), snapsTo[i]);
             }
             std::vector<std::size_t> size(n, 0);
             for (std::size_t i = 0; i < n; ++i) {
-                ++size[std::size_t(findRoot(parent, GeoIndex(i)))];
+                ++size[std::size_t(sets.find(GeoIndex(i)))];
             }
             std::vector<GeoIndex> clusterOfRoot(n, -1);
             std::vector<std::size_t> fill;
             for (std::size_t i = 0; i < n; ++i) {
-                const std::size_t root = std::size_t(findRoot(parent, GeoIndex(i)));
+                const std::size_t root = std::size_t(sets.find(GeoIndex(i)));
                 if (size[root] < 2) {
                     continue;
                 }
@@ -994,7 +972,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
         }
 
         if (params.removeDegenerate && !touched.empty()) {
-            sortUnique(touched);
+            geoSortUnique(touched);
             std::vector<GeoOffset> degenerate;
             std::vector<GeoOffset> repeated;
             {
@@ -1028,7 +1006,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
                     for (const GeoOffset v : kept) {
                         distinct.push_back(d.vertexPoint(v));
                     }
-                    sortUnique(distinct);
+                    geoSortUnique(distinct);
                     if (GeoOffset(distinct.size()) < geoPrimitiveMinVertexCount(type)) {
                         degenerate.push_back(prim);
                     } else {
@@ -1077,7 +1055,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
                     affectedPrims.push_back(d.vertexPrimitive(v));
                 }
             }
-            sortUnique(affectedPrims);
+            geoSortUnique(affectedPrims);
             std::vector<GeoOffset> affectedVertices;
             for (const GeoOffset prim : affectedPrims) {
                 const GeoVertexRange range = d.primitiveVertices(prim);
@@ -1086,7 +1064,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
                     affectedPoints.push_back(d.vertexPoint(v));
                 }
             }
-            sortUnique(affectedPoints);
+            geoSortUnique(affectedPoints);
             if (pointN) {
                 recomputeNormals(builder, eGeoAttribClassPoint, affectedPoints, warnings);
             }
@@ -1328,10 +1306,10 @@ GeoFuse::initializeKnobs()
                        tr("The points that snap, as a point group pattern: numbers and ranges (0-10, 0-20:2), group names, "
                           "@attribute comparisons, ^ to remove from the selection and ! to invert a term. Empty for every point."),
                        "");
-    _useTargetGroup = addBool(tr("Target Group"), kGeoFuseParamUseTargetGroup,
+    _useTargetGroup = addBool(tr("Use Target Group"), kGeoFuseParamUseTargetGroup,
                               tr("Limits the points snapped to. Off, the points of the Group snap to each other, or to every point of the target geometry."),
                               false);
-    _targetGroup = addString(tr("Target Group Name"), kGeoFuseParamTargetGroup,
+    _targetGroup = addString(tr("Target Group"), kGeoFuseParamTargetGroup,
                              tr("The points snapped to, as a point group pattern over the target geometry when one is connected, "
                                 "over the Source otherwise. Empty for every point."),
                              "");
@@ -1362,13 +1340,13 @@ GeoFuse::initializeKnobs()
                                  outputOptions(kGeoFuseOutputPositionCount));
     _weightAttribute = addString(tr("Weight Attribute"), kGeoFuseParamWeightAttribute,
                                  tr("The numeric point attribute the weighted methods of Output Positions read."), "weight");
-    _useRadius = addBool(tr("Radius Attribute"), kGeoFuseParamUseRadiusAttribute,
+    _useRadius = addBool(tr("Use Radius Attribute"), kGeoFuseParamUseRadiusAttribute,
                          tr("Reads each point's snap distance from a point attribute instead of Snap Distance."), false);
-    _radius = addString(tr("Radius Attribute Name"), kGeoFuseParamRadiusAttribute,
+    _radius = addString(tr("Radius Attribute"), kGeoFuseParamRadiusAttribute,
                         tr("The numeric point attribute holding each snapping point's distance."), "pscale");
-    _useMatch = addBool(tr("Match Attribute"), kGeoFuseParamUseMatchAttribute,
+    _useMatch = addBool(tr("Use Match Attribute"), kGeoFuseParamUseMatchAttribute,
                         tr("Only snaps points whose values of a point attribute meet the match condition."), false);
-    _match = addString(tr("Match Attribute Name"), kGeoFuseParamMatchAttribute,
+    _match = addString(tr("Match Attribute"), kGeoFuseParamMatchAttribute,
                        tr("The point attribute compared: a number, a vector or a string. With a target geometry it must exist on both."), "name");
     _matchCondition = addChoice(tr("Match Condition"), kGeoFuseParamMatchCondition, tr("Whether the values must be equal or differ."),
                                 { option("equal", tr("Equal Attribute Values")), option("unequal", tr("Unequal Attribute Values")) });
@@ -1410,14 +1388,14 @@ GeoFuse::initializeKnobs()
                                tr("Deletes every point no primitive uses, including ones that were unused before."), false);
     _recomputeNormals = addBool(tr("Recompute Affected Normals"), kGeoFuseParamRecomputeNormals,
                                 tr("Recomputes point or vertex N, where it exists, around the points that snapped."), true);
-    _useSnappedGroup = addBool(tr("Snapped Points Group"), kGeoFuseParamUseSnappedPointsGroup,
+    _useSnappedGroup = addBool(tr("Use Snapped Points Group"), kGeoFuseParamUseSnappedPointsGroup,
                                tr("Puts the points that snapped, and the points they gathered on, in a point group."), false);
-    _snappedGroup = addString(tr("Snapped Points Group Name"), kGeoFuseParamSnappedPointsGroup, tr("The name of the group."), "snapped_points");
-    _useSnappedDestination = addBool(tr("Snapped Destination Attribute"), kGeoFuseParamUseSnappedDestinationAttribute,
+    _snappedGroup = addString(tr("Snapped Points Group"), kGeoFuseParamSnappedPointsGroup, tr("The name of the group."), "snapped_points");
+    _useSnappedDestination = addBool(tr("Use Snapped Destination Attribute"), kGeoFuseParamUseSnappedDestinationAttribute,
                                      tr("Writes, on every point that snapped, the number of the point it gathered on: in the output, or in the "
                                         "target geometry when one is connected. -1 for the other points."),
                                      false);
-    _snappedDestination = addString(tr("Snapped Destination Attribute Name"), kGeoFuseParamSnappedDestinationAttribute,
+    _snappedDestination = addString(tr("Snapped Destination Attribute"), kGeoFuseParamSnappedDestinationAttribute,
                                     tr("The name of the integer point attribute."), "snapped_to");
 
     _attributesToSnap.create(this, page);

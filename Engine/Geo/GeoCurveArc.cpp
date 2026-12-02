@@ -32,7 +32,6 @@
 #include <utility>
 
 #include "Engine/Geo/GeoOpUtils.h"
-#include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -490,60 +489,6 @@ geoCarriedAttributes(const GeoDetail& from,
     }
 
     return pairs;
-}
-
-void
-geoCopyElements(GeoDetailBuilder& builder,
-                const GeoDetail& source,
-                GeoAttribClassEnum cls,
-                std::span<const std::pair<GeoOffset, GeoOffset>> pairs)
-{
-    if (pairs.empty()) {
-        return;
-    }
-    for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
-        const GeoAttribute& from = source.attribute(cls, i);
-        GeoAttribute* to = (cls == eGeoAttribClassPoint && from.name() == GeoDetail::kPositionName)
-            ? &builder.positionForWriting()
-            : builder.attributeForWriting(cls, from.name());
-        if (!to) {
-            continue;
-        }
-        for (const auto& [destination, element] : pairs) {
-            geoCopyElement(*to, std::size_t(destination), from, std::size_t(element));
-        }
-    }
-    for (const std::string& name : source.groupNames(cls)) {
-        const GeoElementGroup* from = source.findGroup(cls, name);
-        GeoElementGroup* to = builder.groupForWriting(cls, name);
-        if (!from || !to) {
-            continue;
-        }
-        for (const auto& [destination, element] : pairs) {
-            const bool member = from->contains(element);
-            if (to->contains(destination) != member) {
-                to->set(destination, member);
-            }
-        }
-    }
-}
-
-void
-geoCarryMix(const GeoAttributePairs& pairs,
-            std::size_t destination,
-            const GeoElementMix& mix)
-{
-    for (const auto& [src, dst] : pairs) {
-        if (mix.a == mix.b || mix.t <= 0.) {
-            geoCopyElement(*dst, destination, *src, std::size_t(mix.a));
-        } else if (mix.t >= 1.) {
-            geoCopyElement(*dst, destination, *src, std::size_t(mix.b));
-        } else {
-            const GeoOffset offsets[2] = { mix.a, mix.b };
-            const double weights[2] = { 1. - mix.t, mix.t };
-            geoBlendElement(*dst, destination, *src, offsets, weights);
-        }
-    }
 }
 
 void

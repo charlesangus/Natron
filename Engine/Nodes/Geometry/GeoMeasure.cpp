@@ -332,6 +332,11 @@ pieceKeys(const GeoDetail& detail,
 
         return false;
     }
+    if (attribute->storage() != eGeoStorageString && !GeoAttribOps::requireNumeric(*attribute, nullptr)) {
+        *error = "The piece attribute \"" + base + "\" holds " + geoKindOf(attribute->desc()) + "; pieces need text or numbers.";
+
+        return false;
+    }
     keys.assign(detail.elementOffsetSize(cls), -1);
     count = 0;
     const std::vector<std::size_t> live = geoLiveOffsets(detail.indexMap(cls));

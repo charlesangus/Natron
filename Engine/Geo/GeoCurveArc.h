@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Engine/Geo/GeoBezier.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 
 NATRON_NAMESPACE_ENTER
@@ -170,13 +171,6 @@ void geoReplaceWithSampledPolylines(GeoDetailBuilder& builder,
                                     std::span<const GeoOffset> removed,
                                     const GeoSampledAttributes& attributes);
 
-/** @brief Two elements of one class of a detail and the weight of the second; a == b for a single element. */
-struct GeoElementMix {
-    GeoOffset a = 0;
-    GeoOffset b = 0;
-    double t = 0.;
-};
-
 /** @brief The points bounding @p sample on curve @p primitive of @p detail, with its weight. */
 GeoElementMix geoSamplePointMix(const GeoDetail& detail,
                                 GeoOffset primitive,
@@ -186,8 +180,6 @@ GeoElementMix geoSamplePointMix(const GeoDetail& detail,
 GeoElementMix geoSampleVertexMix(const GeoDetail& detail,
                                  GeoOffset primitive,
                                  const GeoCurveSample& sample);
-
-typedef std::vector<std::pair<const GeoAttribute*, GeoAttribute*>> GeoAttributePairs;
 
 /**
  * @brief The attributes of class @p cls of @p from paired with the builder's attribute of the
@@ -200,20 +192,6 @@ GeoAttributePairs geoCarriedAttributes(const GeoDetail& from,
                                        GeoAttribClassEnum cls,
                                        bool addMissing,
                                        const GeoDetail* clashWith = nullptr);
-
-/**
- * @brief Copies the attributes and group membership of class @p cls of @p source element
- * pair.second to the builder's element pair.first, for every pair.
- **/
-void geoCopyElements(GeoDetailBuilder& builder,
-                     const GeoDetail& source,
-                     GeoAttribClassEnum cls,
-                     std::span<const std::pair<GeoOffset, GeoOffset>> pairs);
-
-/** @brief Writes element @p destination of every pair from the mix: a copy for a single element, a blend otherwise. */
-void geoCarryMix(const GeoAttributePairs& pairs,
-                 std::size_t destination,
-                 const GeoElementMix& mix);
 
 /**
  * @brief Adds elements [@p first, @p first + @p count) of class @p cls to each group of @p from

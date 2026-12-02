@@ -27,6 +27,7 @@
 
 #include <algorithm>
 
+#include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoPage.h"
 
 NATRON_NAMESPACE_ENTER
@@ -131,19 +132,8 @@ GeoHalfEdge::GeoHalfEdge(const GeoDetail& detail)
 
     // The half-edges leaving a point are joined into fans through twin(prev(h)), which leaves the
     // same point; more than one fan means the polygons around the point meet only at the point.
-    // Every parent is at or below its own slot, so each root search only moves down.
     _nonManifoldPoint.assign(pointSlots, 0);
-    std::vector<std::size_t> parent(count);
-    for (std::size_t i = 0; i < count; ++i) {
-        parent[i] = i;
-    }
-    auto root = [&parent](std::size_t x) {
-        while (parent[x] != x) {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        return x;
-    };
+    GeoDisjointSets<std::size_t> fans(count);
     std::vector<std::size_t> slotOf(count, 0);
     for (std::size_t i = 0; i < count; ++i) {
         slotOf[std::size_t(_outgoing[i])] = i;
@@ -153,11 +143,7 @@ GeoHalfEdge::GeoHalfEdge(const GeoDetail& detail)
         if (t == kNone) {
             continue;
         }
-        const std::size_t a = root(slotOf[i]);
-        const std::size_t b = root(slotOf[std::size_t(t)]);
-        if (a != b) {
-            parent[std::max(a, b)] = std::min(a, b);
-        }
+        fans.unite(slotOf[i], slotOf[std::size_t(t)]);
     }
     for (std::size_t p = 0; p < pointSlots; ++p) {
         const std::size_t from = std::size_t(_outgoingStart[p]);
@@ -165,7 +151,7 @@ GeoHalfEdge::GeoHalfEdge(const GeoDetail& detail)
         bool nonManifold = false;
         for (std::size_t i = from; i < to && !nonManifold; ++i) {
             const HalfEdge& h = _halfEdges[std::size_t(_outgoing[i])];
-            nonManifold = h.isNonManifold() || _halfEdges[std::size_t(h.prev)].isNonManifold() || root(i) != root(from);
+            nonManifold = h.isNonManifold() || _halfEdges[std::size_t(h.prev)].isNonManifold() || fans.find(i) != fans.find(from);
         }
         if (nonManifold) {
             _nonManifoldPoint[p] = 1;

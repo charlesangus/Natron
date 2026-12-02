@@ -112,16 +112,6 @@ isNumericVector(const GeoAttribute* attribute)
     return attribute && geoIsNumeric(*attribute) && attribute->tupleSize() >= 3;
 }
 
-const char*
-kindOf(const GeoAttributeDesc& desc)
-{
-    if (desc.storage == eGeoStorageString) {
-        return desc.isArray ? "a text array" : "text";
-    }
-
-    return desc.isArray ? "a numeric array" : "numeric";
-}
-
 GeoAttribute&
 outputAttribute(GeoDetailBuilder& builder,
                 const GeoAttributeDesc& desc,
@@ -194,8 +184,8 @@ geoRay(GeoDetailBuilder& builder,
                 seen.push_back(name);
                 const GeoAttribute* existing = builder.detail().findAttribute(eGeoAttribClassPoint, name);
                 if (existing && !geoPromotedDesc(existing->desc(), attribute.desc())) {
-                    return fail("Cannot import the attribute \"" + name + "\": the collision's is " + kindOf(attribute.desc())
-                                + " but the point attribute is " + kindOf(existing->desc()) + ".");
+                    return fail("Cannot import the attribute \"" + name + "\": the collision's is " + geoKindOf(attribute.desc())
+                                + " but the point attribute is " + geoKindOf(existing->desc()) + ".");
                 }
                 imports.push_back({ cls, &attribute, nullptr, name, existing ? existing->desc() : attribute.desc(), existing == nullptr });
             }

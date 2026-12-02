@@ -34,7 +34,6 @@
 #include <exception>
 #include <map>
 #include <memory>
-#include <numeric>
 #include <set>
 #include <span>
 #include <string>
@@ -42,7 +41,8 @@
 #include <vector>
 
 #include "Engine/AppManager.h"
-#include "Engine/Geo/GeoCurveArc.h"
+#include "Engine/Geo/GeoConnectivity.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -347,18 +347,6 @@ struct Split {
     std::vector<GeoOffset> vertices;
 };
 
-GeoOffset
-findRoot(std::vector<std::size_t>& parent,
-         std::size_t i)
-{
-    while (parent[i] != i) {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-
-    return GeoOffset(i);
-}
-
 void
 makeManifold(GeoDetailBuilder& builder,
              const GeoElementMask& mask)
@@ -383,8 +371,7 @@ makeManifold(GeoDetailBuilder& builder,
         if (prims.size() < 2) {
             return;
         }
-        std::vector<std::size_t> parent(prims.size());
-        std::iota(parent.begin(), parent.end(), std::size_t(0));
+        GeoDisjointSets<std::size_t> pieces(prims.size());
         auto indexOf = [&prims](GeoOffset prim) {
             return std::size_t(std::lower_bound(prims.begin(), prims.end(), prim) - prims.begin());
         };
@@ -397,16 +384,14 @@ makeManifold(GeoDetailBuilder& builder,
             for (const GeoOffset neighbour : neighbours) {
                 edgeUsers(snapshot, *reverse, point, neighbour, users);
                 if (users.size() == 2 && users[0].prim != users[1].prim) {
-                    const GeoOffset a = findRoot(parent, indexOf(users[0].prim));
-                    const GeoOffset b = findRoot(parent, indexOf(users[1].prim));
-                    parent[std::size_t(a)] = std::size_t(b);
+                    pieces.unite(indexOf(users[0].prim), indexOf(users[1].prim));
                 }
             }
         }
         std::vector<GeoOffset> roots;
         std::vector<Split> fans;
         for (const GeoOffset v : vertices) {
-            const GeoOffset root = findRoot(parent, indexOf(snapshot.vertexPrimitive(v)));
+            const GeoOffset root = GeoOffset(pieces.find(indexOf(snapshot.vertexPrimitive(v))));
             std::size_t fan = 0;
             while (fan < roots.size() && roots[fan] != root) {
                 ++fan;

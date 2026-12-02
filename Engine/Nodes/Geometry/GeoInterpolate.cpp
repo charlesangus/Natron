@@ -27,6 +27,7 @@
 
 #include "Engine/Geo/GeoOpUtils.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -140,6 +141,16 @@ geoElementsEqual(const GeoAttribute& attribute,
 
             return x == y;
         }
+        case eGeoStorageDict: {
+            std::vector<GeoDictConstPtr> x;
+            std::vector<GeoDictConstPtr> y;
+            attribute.getDictArray(a, x);
+            attribute.getDictArray(b, y);
+
+            return std::equal(x.begin(), x.end(), y.begin(), y.end(), [](const GeoDictConstPtr& l, const GeoDictConstPtr& r) {
+                return *l == *r;
+            });
+        }
         }
 
         return false;
@@ -147,6 +158,15 @@ geoElementsEqual(const GeoAttribute& attribute,
     if (attribute.storage() == eGeoStorageString) {
         for (int c = 0; c < attribute.tupleSize(); ++c) {
             if (attribute.getString(a, c) != attribute.getString(b, c)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+    if (attribute.storage() == eGeoStorageDict) {
+        for (int c = 0; c < attribute.tupleSize(); ++c) {
+            if (!(*attribute.getDict(a, c) == *attribute.getDict(b, c))) {
                 return false;
             }
         }
@@ -163,6 +183,7 @@ geoElementsEqual(const GeoAttribute& attribute,
             return double(attribute.get<float>(offset, c));
         case eGeoStorageFloat64:
         case eGeoStorageString:
+        case eGeoStorageDict:
             break;
         }
 

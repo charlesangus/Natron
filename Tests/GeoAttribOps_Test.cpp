@@ -366,6 +366,21 @@ TEST(GeoAttribBlurTest, ProximityAndPinning)
     EXPECT_NE(std::string::npos, error.find("nothing"));
 }
 
+TEST(GeoAttribBlurTest, DictAttributeFails)
+{
+    GeoDetailBuilder base(gridDetail());
+    GeoAttributeDesc desc;
+    desc.name = "meta";
+    desc.storage = eGeoStorageDict;
+    base.addAttribute(eGeoAttribClassPoint, desc);
+    GeoDetailBuilder builder(base.finish());
+    GeoAttribBlurParams p;
+    p.attributes = "meta";
+    std::string error;
+    EXPECT_FALSE(geoAttribBlur(builder, p, &error));
+    EXPECT_NE(std::string::npos, error.find("dict"));
+}
+
 TEST(GeoAttribRandomizeTest, DirectionsAndOrientationsAreUnitLength)
 {
     const GeoDetail grid = gridDetail();

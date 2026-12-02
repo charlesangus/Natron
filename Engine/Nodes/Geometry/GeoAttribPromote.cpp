@@ -161,13 +161,6 @@ componentKey(const GeoAttribute& a,
     return 0;
 }
 
-void
-sortUnique(std::vector<std::size_t>& v)
-{
-    std::sort(v.begin(), v.end());
-    v.erase(std::unique(v.begin(), v.end()), v.end());
-}
-
 struct Promotion {
     GeoAttribute source;
     std::string name;
@@ -356,7 +349,7 @@ GeoAttribPromote::promoteAttributes(GeoDetailBuilder& builder,
             sourcesOf(dest, groups[it->second].sources);
         }
         for (Group& g : groups) {
-            sortUnique(g.sources);
+            geoSortUnique(g.sources);
         }
     } else {
         groups.reserve(destinations.size());
@@ -364,7 +357,7 @@ GeoAttribPromote::promoteAttributes(GeoDetailBuilder& builder,
             Group g;
             g.destinations.push_back(dest);
             sourcesOf(dest, g.sources);
-            sortUnique(g.sources);
+            geoSortUnique(g.sources);
             groups.push_back(std::move(g));
         }
     }
@@ -504,7 +497,7 @@ GeoAttribPromote::initializeKnobs()
     page->addKnob(newClass);
     _newClass = newClass;
 
-    KnobBoolPtr usePiece = AppManager::createKnob<KnobBool>(this, tr("Piece Attribute").toStdString());
+    KnobBoolPtr usePiece = AppManager::createKnob<KnobBool>(this, tr("Use Piece Attribute").toStdString());
     usePiece->setName(kGeoAttribPromoteParamUsePieceAttribute);
     usePiece->setHintToolTip(tr("Promotes per piece: the new class's elements that share a value of the piece attribute all take the "
                                 "result over every element any of them gathers from. Ignored when promoting to the detail.")
@@ -514,7 +507,7 @@ GeoAttribPromote::initializeKnobs()
     page->addKnob(usePiece);
     _usePiece = usePiece;
 
-    KnobStringPtr piece = createKnob<KnobString>(tr("Piece Attribute Name").toStdString());
+    KnobStringPtr piece = createKnob<KnobString>(tr("Piece Attribute").toStdString());
     piece->setName(kGeoAttribPromoteParamPieceAttribute);
     piece->setHintToolTip(tr("The attribute of the new class that names each element's piece: a string, integer or float.").toStdString());
     piece->setDefaultValue("name");
@@ -538,7 +531,7 @@ GeoAttribPromote::initializeKnobs()
     page->addKnob(method);
     _method = method;
 
-    KnobBoolPtr useIndex = AppManager::createKnob<KnobBool>(this, tr("Index Attribute").toStdString());
+    KnobBoolPtr useIndex = AppManager::createKnob<KnobBool>(this, tr("Use Index Attribute").toStdString());
     useIndex->setName(kGeoAttribPromoteParamUseIndexAttribute);
     useIndex->setHintToolTip(tr("Records which element supplied the result as an integer attribute on the new class: its element "
                                 "number in the original class, -1 when nothing was gathered. For Maximum, Minimum, Mode and Median "
@@ -549,7 +542,7 @@ GeoAttribPromote::initializeKnobs()
     page->addKnob(useIndex);
     _useIndex = useIndex;
 
-    KnobStringPtr index = createKnob<KnobString>(tr("Index Attribute Name").toStdString());
+    KnobStringPtr index = createKnob<KnobString>(tr("Index Attribute").toStdString());
     index->setName(kGeoAttribPromoteParamIndexAttribute);
     index->setHintToolTip(tr("The name of the index attribute. With several promoted attributes each gets this name followed by _ and its new name.").toStdString());
     index->setDefaultValue("index");

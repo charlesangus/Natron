@@ -41,7 +41,7 @@
 #include <vector>
 
 #include "Engine/AppManager.h"
-#include "Engine/Geo/GeoCurveArc.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 

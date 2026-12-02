@@ -86,16 +86,6 @@ isBlank(const std::string& pattern)
     return geoSplitPattern(pattern).empty();
 }
 
-const char*
-kindOf(const GeoAttributeDesc& desc)
-{
-    if (desc.storage == eGeoStorageString) {
-        return desc.isArray ? "a text array" : "text";
-    }
-
-    return desc.isArray ? "a numeric array" : "numeric";
-}
-
 double
 fadeAt(double distance,
        bool limited,
@@ -206,7 +196,7 @@ geoAttribTransfer(GeoDetailBuilder& builder,
             const GeoAttribute* existing = builder.detail().findAttribute(cls, attribute.name());
             if (existing && !geoPromotedDesc(existing->desc(), attribute.desc())) {
                 return fail("Cannot transfer the attribute \"" + attribute.name() + "\": the source's is "
-                            + kindOf(attribute.desc()) + " but the destination's is " + kindOf(existing->desc()) + ".");
+                            + geoKindOf(attribute.desc()) + " but the destination's is " + geoKindOf(existing->desc()) + ".");
             }
             planned.push_back({ cls, &attribute, existing ? existing->desc() : attribute.desc(), existing == nullptr });
         }

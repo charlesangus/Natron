@@ -41,6 +41,8 @@
 #include <CDT.h>
 #include <exact_predicates.h>
 
+#include "Engine/Geo/GeoConnectivity.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/PoolParallelFor.h"
 
 NATRON_NAMESPACE_ENTER
@@ -133,43 +135,6 @@ orient3dSign(const Vec3& a,
     return signOf(pred_orient3d(a.data(), b.data(), c.data(), d.data()));
 }
 
-class MinUnionFind {
-public:
-    explicit MinUnionFind(std::size_t size)
-        : _parent(size)
-    {
-        std::iota(_parent.begin(), _parent.end(), 0);
-    }
-
-    std::int32_t find(std::int32_t x)
-    {
-        while (_parent[std::size_t(x)] != x) {
-            _parent[std::size_t(x)] = _parent[std::size_t(_parent[std::size_t(x)])];
-            x = _parent[std::size_t(x)];
-        }
-
-        return x;
-    }
-
-    // The smaller root wins so representatives do not depend on the order of the unions.
-    void unite(std::int32_t a,
-               std::int32_t b)
-    {
-        a = find(a);
-        b = find(b);
-        if (a == b) {
-            return;
-        }
-        if (b < a) {
-            std::swap(a, b);
-        }
-        _parent[std::size_t(b)] = a;
-    }
-
-private:
-    std::vector<std::int32_t> _parent;
-};
-
 void
 parallelFor(int threads,
             std::size_t count,
@@ -192,13 +157,6 @@ parallelFor(int threads,
             body(i);
         }
     });
-}
-
-void
-sortUnique(std::vector<std::int32_t>& v)
-{
-    std::sort(v.begin(), v.end());
-    v.erase(std::unique(v.begin(), v.end()), v.end());
 }
 
 bool
@@ -1298,7 +1256,7 @@ snapCanonical(const std::vector<Vec3>& points,
               double tol)
 {
     const std::size_t n = points.size();
-    MinUnionFind uf(n);
+    GeoDisjointSets<> uf(n);
     if (tol > 0.) {
         struct CellHash {
             std::size_t operator()(const std::array<std::int64_t, 3>& c) const
@@ -1385,7 +1343,7 @@ trianglePointSet(const Context& ctx,
         set.insert(set.end(), e.begin(), e.end());
     }
     set.insert(set.end(), arr.interior[std::size_t(tri)].begin(), arr.interior[std::size_t(tri)].end());
-    sortUnique(set);
+    geoSortUnique(set);
 
     return set;
 }
@@ -1475,7 +1433,7 @@ conform(const Context& ctx,
                     }
                 }
             }
-            sortUnique(prop.missing);
+            geoSortUnique(prop.missing);
         });
         bool changed = false;
         for (std::size_t i = 0; i < active.size(); ++i) {
@@ -1501,13 +1459,13 @@ conform(const Context& ctx,
             }
         }
         for (std::vector<std::int32_t>& e : arr.edgePoints) {
-            sortUnique(e);
+            geoSortUnique(e);
         }
         for (std::vector<std::int32_t>& in : arr.interior) {
-            sortUnique(in);
+            geoSortUnique(in);
         }
         for (Segment& s : arr.segments) {
-            sortUnique(s.splits);
+            geoSortUnique(s.splits);
         }
         if (!changed) {
             break;
@@ -1823,7 +1781,7 @@ geoMeshArrangement(const GeoMeshArrangementInput& input,
     });
 
     {
-        MinUnionFind planes(triCount);
+        GeoDisjointSets<> planes(triCount);
         for (const PairResult& r : pairResults) {
             if (r.coplanar) {
                 planes.unite(r.a, r.b);
@@ -1892,7 +1850,7 @@ geoMeshArrangement(const GeoMeshArrangementInput& input,
         for (std::int32_t& x : v) {
             x = canonical[std::size_t(x)];
         }
-        sortUnique(v);
+        geoSortUnique(v);
     };
     for (std::size_t e = 0; e < ctx.edges.size(); ++e) {
         std::vector<std::int32_t>& list = arr.edgePoints[e];
@@ -2081,7 +2039,7 @@ geoMeshArrangement(const GeoMeshArrangementInput& input,
         i = j;
     }
 
-    MinUnionFind patchSets(result.triangles.size());
+    GeoDisjointSets<> patchSets(result.triangles.size());
     for (const GeoMeshArrangement::Edge& e : result.edges) {
         if (e.seam || e.triangleCount != 2) {
             continue;

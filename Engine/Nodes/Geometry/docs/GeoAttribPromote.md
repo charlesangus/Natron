@@ -12,7 +12,7 @@ GeoAttribPromote moves attributes of its Source input from one element class to 
 - Anything to the detail: every element of the original class. The detail to anything: its one value.
 - Every source element is counted once per destination, in element order, even where a primitive uses a point more than once.
 
-With **Piece Attribute** on, the new class's elements that share a value of the named attribute form a piece. The piece takes the reduction over the union of the elements its members gather from, each counted once, and every member of the piece gets the same result. The piece attribute is read from the new class and may be a string, an integer or a float; it is ignored when the new class is the detail. With a piece attribute the new class may equal the original class.
+With **Use Piece Attribute** on, the new class's elements that share a value of the attribute **Piece Attribute** names form a piece. The piece takes the reduction over the union of the elements its members gather from, each counted once, and every member of the piece gets the same result. The piece attribute is read from the new class and may be a string, an integer or a float; it is ignored when the new class is the detail. With a piece attribute the new class may equal the original class.
 
 A new class equal to the original class without a piece attribute is a warning, and the geometry passes through unchanged. A destination element that gathers nothing keeps the attribute's default.
 
@@ -20,9 +20,9 @@ A new class equal to the original class without a piece attribute is a warning, 
 
 - **Original Name** lists the attributes to promote as space-separated names or globs (`*` matches any run of characters, `?` one character); a term starting with `^` removes what it matches. Nothing matching is a warning.
 - **Original Class** is the class the attributes are on; **New Class** is the class they go to.
-- **Piece Attribute** and its name turn on per-piece promotion.
+- **Use Piece Attribute** and **Piece Attribute** turn on per-piece promotion and name the piece attribute.
 - **Promotion Method** combines the gathered values, per component.
-- **Index Attribute** writes the element that supplied the result as an integer attribute on the new class: its element number in the original class, or -1 when nothing was gathered. It is offered for Maximum, Minimum, Mode, Median, First Match and Last Match. For Maximum, Minimum, Mode and Median each component picks its own value and the first component names the winner; ties go to the earliest element, and Median names the lower middle element. With more than one attribute promoted, each index attribute is the given name, `_` and the attribute's new name.
+- **Use Index Attribute** writes the element that supplied the result as an integer attribute on the new class: its element number in the original class, or -1 when nothing was gathered. It is offered for Maximum, Minimum, Mode, Median, First Match and Last Match. For Maximum, Minimum, Mode and Median each component picks its own value and the first component names the winner; ties go to the earliest element, and Median names the lower middle element. With more than one attribute promoted, each index attribute is **Index Attribute**, `_` and the attribute's new name.
 - **Change New Name** and **New Name** rename the promoted attributes. Each `*` or `?` in the new name stands for what the matching wildcard of Original Name matched, in order: promoting `instance*` as `my*instance` renames `instanceA` to `myAinstance`. Two attributes that end up with one name are an error.
 - **Delete Original** removes the original attributes, except P. Promoting a vertex attribute to a point attribute of the same name always removes the original, because a vertex and a point attribute cannot share a name.
 

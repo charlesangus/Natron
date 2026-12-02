@@ -44,6 +44,7 @@
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoBVH.h"
+#include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoHalfEdge.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoQuadric.h"
@@ -585,25 +586,14 @@ Reducer::classify()
     }
 
     // A point whose triangles form more than one fan (a bowtie) cannot be collapsed safely.
-    std::vector<int> parent;
+    GeoDisjointSets<int> fans;
     std::vector<std::pair<int, int>> spokes;
     for (std::size_t p = 0; p < _pointTris.size(); ++p) {
         const std::vector<int>& tris = _pointTris[p];
         if (tris.size() < 2) {
             continue;
         }
-        parent.resize(tris.size());
-        for (std::size_t i = 0; i < tris.size(); ++i) {
-            parent[i] = static_cast<int>(i);
-        }
-        auto find = [&parent](int x) {
-            while (parent[static_cast<std::size_t>(x)] != x) {
-                parent[static_cast<std::size_t>(x)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(x)])];
-                x = parent[static_cast<std::size_t>(x)];
-            }
-
-            return x;
-        };
+        fans.reset(tris.size());
         spokes.clear();
         for (std::size_t i = 0; i < tris.size(); ++i) {
             const Tri& t = _tris[static_cast<std::size_t>(tris[i])];
@@ -616,12 +606,12 @@ Reducer::classify()
         std::sort(spokes.begin(), spokes.end());
         for (std::size_t i = 1; i < spokes.size(); ++i) {
             if (spokes[i].first == spokes[i - 1].first) {
-                parent[static_cast<std::size_t>(find(spokes[i].second))] = find(spokes[i - 1].second);
+                fans.unite(spokes[i].second, spokes[i - 1].second);
             }
         }
-        const int root = find(0);
+        const int root = fans.find(0);
         for (std::size_t i = 1; i < tris.size(); ++i) {
-            if (find(static_cast<int>(i)) != root) {
+            if (fans.find(static_cast<int>(i)) != root) {
                 _locked[p] = 1;
                 break;
             }

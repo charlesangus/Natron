@@ -43,6 +43,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Curve.h"
 #include "Engine/Geo/GeoCurveArc.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 
 NATRON_NAMESPACE_ENTER

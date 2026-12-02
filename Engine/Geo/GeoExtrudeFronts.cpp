@@ -29,24 +29,13 @@
 #include <cmath>
 #include <cstddef>
 #include <map>
-#include <numeric>
 #include <vector>
+
+#include "Engine/Geo/GeoConnectivity.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
-
-std::size_t
-findRoot(std::vector<std::size_t>& parent,
-         std::size_t i)
-{
-    while (parent[i] != i) {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-
-    return i;
-}
 
 bool
 isExtrudable(const GeoDetail& detail,
@@ -218,8 +207,7 @@ geoExtrudeFronts(const GeoDetail& detail,
         }
     });
 
-    std::vector<std::size_t> parent(faces.size());
-    std::iota(parent.begin(), parent.end(), std::size_t(0));
+    GeoDisjointSets<std::size_t> sets(faces.size());
     if (divide == eGeoExtrudeDivideConnectedComponents) {
         std::map<GeoEdge, std::size_t> firstFace;
         for (std::size_t f = 0; f < faces.size(); ++f) {
@@ -229,11 +217,7 @@ geoExtrudeFronts(const GeoDetail& detail,
                 }
                 const auto inserted = firstFace.try_emplace(edge, f);
                 if (!inserted.second) {
-                    const std::size_t a = findRoot(parent, inserted.first->second);
-                    const std::size_t b = findRoot(parent, f);
-                    if (a != b) {
-                        parent[std::max(a, b)] = std::min(a, b);
-                    }
+                    sets.unite(inserted.first->second, f);
                 }
             });
         }
@@ -242,7 +226,7 @@ geoExtrudeFronts(const GeoDetail& detail,
     std::vector<GeoExtrudeFront> fronts;
     std::vector<std::size_t> frontOfRoot(faces.size(), std::size_t(-1));
     for (std::size_t f = 0; f < faces.size(); ++f) {
-        const std::size_t root = findRoot(parent, f);
+        const std::size_t root = sets.find(f);
         if (frontOfRoot[root] == std::size_t(-1)) {
             frontOfRoot[root] = fronts.size();
             fronts.emplace_back();
@@ -341,8 +325,7 @@ geoExtrudeEdgeFronts(const GeoDetail& detail,
         entryDirections.push_back(edgeDirection(detail, used.second));
     }
 
-    std::vector<std::size_t> parent(entries.size());
-    std::iota(parent.begin(), parent.end(), std::size_t(0));
+    GeoDisjointSets<std::size_t> sets(entries.size());
     if (divide == eGeoExtrudeDivideConnectedComponents) {
         std::map<GeoOffset, std::size_t> firstEdge;
         for (std::size_t k = 0; k < entries.size(); ++k) {
@@ -352,11 +335,7 @@ geoExtrudeEdgeFronts(const GeoDetail& detail,
                 }
                 const auto inserted = firstEdge.try_emplace(p, k);
                 if (!inserted.second) {
-                    const std::size_t a = findRoot(parent, inserted.first->second);
-                    const std::size_t b = findRoot(parent, k);
-                    if (a != b) {
-                        parent[std::max(a, b)] = std::min(a, b);
-                    }
+                    sets.unite(inserted.first->second, k);
                 }
             }
         }
@@ -367,7 +346,7 @@ geoExtrudeEdgeFronts(const GeoDetail& detail,
     std::vector<std::size_t> frontOfRoot(entries.size(), std::size_t(-1));
     std::vector<std::map<GeoOffset, std::size_t>> slots;
     for (std::size_t k = 0; k < entries.size(); ++k) {
-        const std::size_t root = findRoot(parent, k);
+        const std::size_t root = sets.find(k);
         if (frontOfRoot[root] == std::size_t(-1)) {
             frontOfRoot[root] = fronts.size();
             fronts.emplace_back();

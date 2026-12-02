@@ -46,40 +46,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-class DisjointSets {
-public:
-    explicit DisjointSets(std::size_t size)
-        : _parent(size)
-    {
-        for (std::size_t i = 0; i < size; ++i) {
-            _parent[i] = (std::int64_t)i;
-        }
-    }
-
-    std::int64_t find(std::int64_t x)
-    {
-        while (_parent[(std::size_t)x] != x) {
-            _parent[(std::size_t)x] = _parent[(std::size_t)_parent[(std::size_t)x]];
-            x = _parent[(std::size_t)x];
-        }
-
-        return x;
-    }
-
-    void unite(std::int64_t a,
-               std::int64_t b)
-    {
-        a = find(a);
-        b = find(b);
-        if (a != b) {
-            _parent[(std::size_t)std::max(a, b)] = std::min(a, b);
-        }
-    }
-
-private:
-    std::vector<std::int64_t> _parent;
-};
-
 // Numbers the roots in the order of the lowest live offset that reaches them, so equal topology
 // gives equal numbers.
 struct Labeler {
@@ -156,7 +122,7 @@ pointLabels(const GeoDetail& detail,
     if (!useUV) {
         return geoPointConnectivity(detail).labels;
     }
-    DisjointSets sets(keyCount);
+    GeoDisjointSets<std::int64_t> sets(keyCount);
     std::vector<std::int64_t> firstKeyOfPoint(detail.elementOffsetSize(eGeoAttribClassPoint), -1);
     detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
         const GeoVertexRange range = detail.primitiveVertices(prim);
@@ -189,7 +155,7 @@ primitiveLabels(const GeoDetail& detail,
     if (!params.useUVConnectivity && params.primitiveConnection == eGeoConnectivitySharedPoints) {
         return geoPrimitiveConnectivity(detail).labels;
     }
-    DisjointSets sets(detail.elementOffsetSize(eGeoAttribClassPrimitive));
+    GeoDisjointSets<std::int64_t> sets(detail.elementOffsetSize(eGeoAttribClassPrimitive));
     if (params.primitiveConnection == eGeoConnectivitySharedPoints) {
         std::vector<std::int64_t> firstPrimOfKey(keyCount, -1);
         detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {

@@ -8,17 +8,17 @@ GeoFuse snaps points of its Source input that lie near each other onto one posit
 
 **Group** selects the points that snap; empty selects every point. They snap to target points:
 
-- Without a Target input, the target points are the points of **Target Group Name** when **Target Group** is on, otherwise the points of the Group. Points within reach of each other gather together and the Source points are moved.
-- With a Target input, the target points are its points, limited by Target Group Name when Target Group is on. Each snapping Source point takes the position of the target point it snaps to; the Target geometry is never changed and **Modify Target** is ignored.
+- Without a Target input, the target points are the points of **Target Group** when **Use Target Group** is on, otherwise the points of the Group. Points within reach of each other gather together and the Source points are moved.
+- With a Target input, the target points are its points, limited by Target Group when Use Target Group is on. Each snapping Source point takes the position of the target point it snaps to; the Target geometry is never changed and **Modify Target** is ignored.
 
-A target point is within reach when its distance is at most **Snap Distance**, or the snapping point's value of the **Radius Attribute** when that is on. The distance is inclusive, so 0 snaps only points at exactly the same position. A negative radius snaps nothing.
+A target point is within reach when its distance is at most **Snap Distance**, or the snapping point's value of the **Radius Attribute** when **Use Radius Attribute** is on. The distance is inclusive, so 0 snaps only points at exactly the same position. A negative radius snaps nothing.
 
 **Using** picks the target point among those within reach:
 
 - **Least Target Point Number** takes the lowest-numbered one. Without a Target input the joins chain: a point joins the lowest-numbered target within reach, and points that join one another end up in one cluster, however far apart its ends are.
 - **Closest Target Point** takes the nearest one, the lower number on a tie.
 
-With **Match Attribute** on, only target points whose value of the named point attribute meets **Match Condition** are candidates. Numbers and vectors are equal when every component differs by at most **Match Tolerance**; strings must be identical. With a Target input the attribute must exist on both inputs with the same type.
+With **Use Match Attribute** on, only target points whose value of the point attribute **Match Attribute** names meets **Match Condition** are candidates. Numbers and vectors are equal when every component differs by at most **Match Tolerance**; strings must be identical. With a Target input the attribute must exist on both inputs with the same type.
 
 The result does not depend on the number of threads.
 
@@ -59,5 +59,5 @@ With **Fuse Snapped Points** on, the vertices of each cluster's points are moved
 
 ## Outputs
 
-- **Snapped Points Group** puts every point of a cluster that remains in the output in a point group.
-- **Snapped Destination Attribute** writes an integer point attribute: the output number of the point its cluster fused onto, or the Target point number with a Target input, and -1 on points that did not snap.
+- **Use Snapped Points Group** puts every point of a cluster that remains in the output in the point group **Snapped Points Group**.
+- **Use Snapped Destination Attribute** writes the integer point attribute **Snapped Destination Attribute**: the output number of the point its cluster fused onto, or the Target point number with a Target input, and -1 on points that did not snap.

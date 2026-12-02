@@ -46,6 +46,7 @@
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoBVH.h"
+#include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoGroup.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
@@ -785,32 +786,17 @@ Remesher::analyse(std::string* error)
         }
     }
     {
-        std::vector<GeoOffset> parent(pointSize);
-        for (std::size_t p = 0; p < pointSize; ++p) {
-            parent[p] = static_cast<GeoOffset>(p);
-        }
-        auto find = [&parent](GeoOffset p) {
-            while (parent[idx(p)] != p) {
-                parent[idx(p)] = parent[idx(parent[idx(p)])];
-                p = parent[idx(p)];
-            }
-
-            return p;
-        };
+        GeoDisjointSets<GeoOffset> features(pointSize);
         for (const Segment& s : _segments) {
             if (_srcKind[idx(s.a)] == kFeature && _srcKind[idx(s.b)] == kFeature) {
-                const GeoOffset ra = find(s.a);
-                const GeoOffset rb = find(s.b);
-                if (ra != rb) {
-                    parent[idx(std::max(ra, rb))] = std::min(ra, rb);
-                }
+                features.unite(s.a, s.b);
             }
         }
         std::vector<double> turnSum(pointSize, 0.);
         std::vector<int> turnCount(pointSize, 0);
         for (std::size_t p = 0; p < pointSize; ++p) {
             if (_groupPoint[p] && _srcKind[p] == kFeature) {
-                const GeoOffset root = find(static_cast<GeoOffset>(p));
+                const GeoOffset root = features.find(static_cast<GeoOffset>(p));
                 turnSum[idx(root)] += _turn[p];
                 ++turnCount[idx(root)];
             }
@@ -821,7 +807,7 @@ Remesher::analyse(std::string* error)
             if (!_groupPoint[p] || _srcKind[p] != kFeature) {
                 continue;
             }
-            const GeoOffset root = find(static_cast<GeoOffset>(p));
+            const GeoOffset root = features.find(static_cast<GeoOffset>(p));
             const double mean = turnSum[idx(root)] / std::max(1, turnCount[idx(root)]);
             double deviation = _p.boundaryDeviation;
             if (deviationAttribute) {

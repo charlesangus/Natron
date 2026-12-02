@@ -152,8 +152,12 @@ readPointNormals(const GeoDetail& detail,
             case eGeoStorageInt32:
                 v[c] = n->get<std::int32_t>(offset, c);
                 break;
-            default:
+            case eGeoStorageInt64:
                 v[c] = double(n->get<std::int64_t>(offset, c));
+                break;
+            case eGeoStorageString:
+            case eGeoStorageDict:
+                v[c] = 0.;
                 break;
             }
         }
@@ -1492,9 +1496,9 @@ GeoPolyExtrude::initializeKnobs()
     _divideInto = addChoice(tr("Divide Into"), kGeoPolyExtrudeParamDivideInto, tr("How the selected polygons gather into fronts that extrude together."),
                             { option("connectedComponents", tr("Connected Components"), tr("Polygons sharing an edge extrude as one front.")),
                               option("individualElements", tr("Individual Elements"), tr("Every polygon extrudes on its own.")) });
-    _useSplitGroup = addBool(tr("Split Group"), kGeoPolyExtrudeParamUseSplitGroup,
-                             tr("Splits connected polygons or edges into separate fronts at Split Group Name."), false);
-    _splitGroup = addString(tr("Split Group Name"), kGeoPolyExtrudeParamSplitGroup,
+    _useSplitGroup = addBool(tr("Use Split Group"), kGeoPolyExtrudeParamUseSplitGroup,
+                             tr("Splits connected polygons or edges into separate fronts at Split Group."), false);
+    _splitGroup = addString(tr("Split Group"), kGeoPolyExtrudeParamSplitGroup,
                             tr("Where fronts are split. Extruding polygons, the edges they are split along, as an edge group pattern: "
                                "point paths (p3-4-5), edge group names and @attribute comparisons. Extruding edges, the points they "
                                "are split at, as a point group pattern. Empty splits nothing."),
@@ -1566,22 +1570,22 @@ GeoPolyExtrude::initializeKnobs()
 
     page = createKnob<KnobPage>(tr("Output").toStdString());
     _outputFront = addBool(tr("Output Front"), kGeoPolyExtrudeParamOutputFront, tr("Keeps the moved polygons. No effect on edges."), true);
-    _useFrontGroup = addBool(tr("Front Group"), kGeoPolyExtrudeParamUseFrontGroup, tr("Puts the front polygons in a primitive group."), false);
-    _frontGroup = addString(tr("Front Group Name"), kGeoPolyExtrudeParamFrontGroup, tr("The front polygons' group."), "extrudeFront");
+    _useFrontGroup = addBool(tr("Use Front Group"), kGeoPolyExtrudeParamUseFrontGroup, tr("Puts the front polygons in a primitive group."), false);
+    _frontGroup = addString(tr("Front Group"), kGeoPolyExtrudeParamFrontGroup, tr("The front polygons' group."), "extrudeFront");
     _outputBack = addBool(tr("Output Back"), kGeoPolyExtrudeParamOutputBack,
                           tr("Keeps a reversed copy of the original polygons where they were, closing the extrusion. No effect on edges."), false);
-    _useBackGroup = addBool(tr("Back Group"), kGeoPolyExtrudeParamUseBackGroup, tr("Puts the back polygons in a primitive group."), false);
-    _backGroup = addString(tr("Back Group Name"), kGeoPolyExtrudeParamBackGroup, tr("The back polygons' group."), "extrudeBack");
+    _useBackGroup = addBool(tr("Use Back Group"), kGeoPolyExtrudeParamUseBackGroup, tr("Puts the back polygons in a primitive group."), false);
+    _backGroup = addString(tr("Back Group"), kGeoPolyExtrudeParamBackGroup, tr("The back polygons' group."), "extrudeBack");
     _outputSide = addBool(tr("Output Side"), kGeoPolyExtrudeParamOutputSide, tr("Joins the boundary of each front to where it came from with side polygons."), true);
-    _useSideGroup = addBool(tr("Side Group"), kGeoPolyExtrudeParamUseSideGroup, tr("Puts the side polygons in a primitive group."), false);
-    _sideGroup = addString(tr("Side Group Name"), kGeoPolyExtrudeParamSideGroup, tr("The side polygons' group."), "extrudeSide");
-    _useFrontBoundaryGroup = addBool(tr("Front Boundary Group"), kGeoPolyExtrudeParamUseFrontBoundaryGroup,
+    _useSideGroup = addBool(tr("Use Side Group"), kGeoPolyExtrudeParamUseSideGroup, tr("Puts the side polygons in a primitive group."), false);
+    _sideGroup = addString(tr("Side Group"), kGeoPolyExtrudeParamSideGroup, tr("The side polygons' group."), "extrudeSide");
+    _useFrontBoundaryGroup = addBool(tr("Use Front Boundary Group"), kGeoPolyExtrudeParamUseFrontBoundaryGroup,
                                      tr("Puts the edges between the front and the sides in an edge group. Empty when neither the front nor the sides are output."),
                                      false);
-    _frontBoundaryGroup = addString(tr("Front Boundary Group Name"), kGeoPolyExtrudeParamFrontBoundaryGroup, tr("The front boundary edges' group."), "extrudeFrontSeam");
-    _useBackBoundaryGroup = addBool(tr("Back Boundary Group"), kGeoPolyExtrudeParamUseBackBoundaryGroup,
+    _frontBoundaryGroup = addString(tr("Front Boundary Group"), kGeoPolyExtrudeParamFrontBoundaryGroup, tr("The front boundary edges' group."), "extrudeFrontSeam");
+    _useBackBoundaryGroup = addBool(tr("Use Back Boundary Group"), kGeoPolyExtrudeParamUseBackBoundaryGroup,
                                     tr("Puts the edges where the sides meet the original geometry in an edge group."), false);
-    _backBoundaryGroup = addString(tr("Back Boundary Group Name"), kGeoPolyExtrudeParamBackBoundaryGroup, tr("The back boundary edges' group."), "extrudeBackSeam");
+    _backBoundaryGroup = addString(tr("Back Boundary Group"), kGeoPolyExtrudeParamBackBoundaryGroup, tr("The back boundary edges' group."), "extrudeBackSeam");
     _preserveGroups = addBool(tr("Preserve Groups"), kGeoPolyExtrudeParamPreserveGroups,
                               tr("Adds to output groups that already exist instead of emptying them first."), true);
     _copyEdgeGroups = addBool(tr("Copy Edge Groups"), kGeoPolyExtrudeParamCopyEdgeGroups,
@@ -1633,34 +1637,34 @@ GeoPolyExtrude::initializeKnobs()
 
     page = createKnob<KnobPage>(tr("Local Control").toStdString());
     _thicknessScale = addDouble(tr("Thickness Scale"), kGeoPolyExtrudeParamThicknessScale, tr("Multiplies the thickness of the extrusion along the spine."), 1, 1.);
-    _useThicknessAttribute = addBool(tr("Thickness Attribute"), kGeoPolyExtrudeParamUseThicknessAttribute,
+    _useThicknessAttribute = addBool(tr("Use Thickness Attribute"), kGeoPolyExtrudeParamUseThicknessAttribute,
                                      tr("With Curve From Second Input, multiplies the thickness by a point attribute of the spine curve, where it has one."), true);
-    _thicknessAttribute = addString(tr("Thickness Attribute Name"), kGeoPolyExtrudeParamThicknessAttribute, tr("The spine's thickness attribute."), "thickness");
+    _thicknessAttribute = addString(tr("Thickness Attribute"), kGeoPolyExtrudeParamThicknessAttribute, tr("The spine's thickness attribute."), "thickness");
     _useThicknessRamp = addBool(tr("Thickness Ramp"), kGeoPolyExtrudeParamUseThicknessRamp, tr("Shapes the thickness along the extrusion with Thickness Ramp Curve."), true);
     _thicknessRamp = addRamp(tr("Thickness Ramp Curve"), kGeoPolyExtrudeParamThicknessRampCurve,
                              tr("The thickness from the back (left) to the front (right), scaled by twice the curve's value: 0.5 keeps it unchanged and 0.25 halves it."));
     _rangeHalfWidth = addDouble(tr("Range Half-Width"), kGeoPolyExtrudeParamRangeHalfWidth,
                                 tr("The twist, in degrees, that the twist ramp's top and the twist attribute's 1 stand for."), 1, 180.);
-    _useTwistAttribute = addBool(tr("Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("With Curve From Second Input, adds a point attribute of the spine curve, times Range Half-Width, to the twist, where it has one."), true);
-    _twistAttribute = addString(tr("Twist Attribute Name"), kGeoPolyExtrudeParamTwistAttribute, tr("The spine's twist attribute."), "twist");
+    _useTwistAttribute = addBool(tr("Use Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("With Curve From Second Input, adds a point attribute of the spine curve, times Range Half-Width, to the twist, where it has one."), true);
+    _twistAttribute = addString(tr("Twist Attribute"), kGeoPolyExtrudeParamTwistAttribute, tr("The spine's twist attribute."), "twist");
     _useLocalTwistRamp = addBool(tr("Local Twist Ramp"), kGeoPolyExtrudeParamUseLocalTwistRamp, tr("Shapes the twist along the extrusion with Local Twist Ramp Curve."), true);
     _localTwistRamp = addRamp(tr("Local Twist Ramp Curve"), kGeoPolyExtrudeParamLocalTwistRampCurve,
                               tr("The twist from the back (left) to the front (right); 0.5 is none, below twists one way and above the other."));
 
-    _useDistanceScale = addBool(tr("Distance Scale"), kGeoPolyExtrudeParamUseDistanceScale, tr("Multiplies Distance by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
-    _distanceScale = addString(tr("Distance Scale Name"), kGeoPolyExtrudeParamDistanceScale, tr("The distance scale attribute."), "zscale");
-    _useInsetScale = addBool(tr("Inset Scale"), kGeoPolyExtrudeParamUseInsetScale, tr("Multiplies Inset by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
-    _insetScale = addString(tr("Inset Scale Name"), kGeoPolyExtrudeParamInsetScale, tr("The inset scale attribute."), "insetscale");
-    _useTwistScale = addBool(tr("Twist Scale"), kGeoPolyExtrudeParamUseTwistScale, tr("Multiplies Twist by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
-    _twistScale = addString(tr("Twist Scale Name"), kGeoPolyExtrudeParamTwistScale, tr("The twist scale attribute."), "twistscale");
-    _useDivisionsScale = addBool(tr("Divisions Scale"), kGeoPolyExtrudeParamUseDivisionsScale, tr("Multiplies Divisions by a primitive attribute, averaged over each front, or a point attribute when the primitives have none; rounded, at least 1."), false);
-    _divisionsScale = addString(tr("Divisions Scale Name"), kGeoPolyExtrudeParamDivisionsScale, tr("The divisions scale attribute."), "divsscale");
-    _useXDirection = addBool(tr("X Direction"), kGeoPolyExtrudeParamUseXDirection, tr("Reads each front's local X axis from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
-    _xDirection = addString(tr("X Direction Name"), kGeoPolyExtrudeParamXDirection, tr("The local X axis attribute."), "localx");
-    _useZDirection = addBool(tr("Z Direction"), kGeoPolyExtrudeParamUseZDirection, tr("Reads each front's local Z axis, the extrusion direction, from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
-    _zDirection = addString(tr("Z Direction Name"), kGeoPolyExtrudeParamZDirection, tr("The local Z axis attribute."), "localz");
-    _useCenter = addBool(tr("Center"), kGeoPolyExtrudeParamUseCenter, tr("Reads each front's centre from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
-    _center = addString(tr("Center Name"), kGeoPolyExtrudeParamCenter, tr("The centre attribute."), "localctr");
+    _useDistanceScale = addBool(tr("Use Distance Scale"), kGeoPolyExtrudeParamUseDistanceScale, tr("Multiplies Distance by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
+    _distanceScale = addString(tr("Distance Scale"), kGeoPolyExtrudeParamDistanceScale, tr("The distance scale attribute."), "zscale");
+    _useInsetScale = addBool(tr("Use Inset Scale"), kGeoPolyExtrudeParamUseInsetScale, tr("Multiplies Inset by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
+    _insetScale = addString(tr("Inset Scale"), kGeoPolyExtrudeParamInsetScale, tr("The inset scale attribute."), "insetscale");
+    _useTwistScale = addBool(tr("Use Twist Scale"), kGeoPolyExtrudeParamUseTwistScale, tr("Multiplies Twist by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
+    _twistScale = addString(tr("Twist Scale"), kGeoPolyExtrudeParamTwistScale, tr("The twist scale attribute."), "twistscale");
+    _useDivisionsScale = addBool(tr("Use Divisions Scale"), kGeoPolyExtrudeParamUseDivisionsScale, tr("Multiplies Divisions by a primitive attribute, averaged over each front, or a point attribute when the primitives have none; rounded, at least 1."), false);
+    _divisionsScale = addString(tr("Divisions Scale"), kGeoPolyExtrudeParamDivisionsScale, tr("The divisions scale attribute."), "divsscale");
+    _useXDirection = addBool(tr("Use X Direction"), kGeoPolyExtrudeParamUseXDirection, tr("Reads each front's local X axis from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
+    _xDirection = addString(tr("X Direction"), kGeoPolyExtrudeParamXDirection, tr("The local X axis attribute."), "localx");
+    _useZDirection = addBool(tr("Use Z Direction"), kGeoPolyExtrudeParamUseZDirection, tr("Reads each front's local Z axis, the extrusion direction, from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
+    _zDirection = addString(tr("Z Direction"), kGeoPolyExtrudeParamZDirection, tr("The local Z axis attribute."), "localz");
+    _useCenter = addBool(tr("Use Center"), kGeoPolyExtrudeParamUseCenter, tr("Reads each front's centre from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
+    _center = addString(tr("Center"), kGeoPolyExtrudeParamCenter, tr("The centre attribute."), "localctr");
 
     updateVisibility();
 }

@@ -415,7 +415,8 @@ geoExtrudeNumericValue(const GeoAttribute& attribute,
     case eGeoStorageInt64:
         *value = double(attribute.get<std::int64_t>(offset, component));
         break;
-    default:
+    case eGeoStorageString:
+    case eGeoStorageDict:
         return false;
     }
 

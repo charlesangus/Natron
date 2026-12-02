@@ -8,14 +8,14 @@ GeoPolyExtrude pushes polygons of its Source input out along their normals and j
 
 The selected polygons gather into fronts, and each front moves as one piece:
 
-- **Connected Components**: polygons sharing an edge form one front, so a patch extrudes as a single block. With **Split Group** on, edges of **Split Group Name** do not join polygons, which splits the patch along them. An empty split group splits nothing.
+- **Connected Components**: polygons sharing an edge form one front, so a patch extrudes as a single block. With **Use Split Group** on, edges of **Split Group** do not join polygons, which splits the patch along them. An empty split group splits nothing.
 - **Individual Elements**: every polygon is its own front.
 
 A front's normal is the average of its polygons' unit normals, each found by Newell's method so that a non-planar polygon still gets a best-fit normal. Its centre is the average of its points.
 
 ## Edges
 
-When **Group** names edges, as point paths such as `p0-1-2` or edge group names, each run of selected edges joined at shared points is one front, and with **Individual Elements** each edge is its own front. With **Split Group** on, **Split Group Name** is a point pattern, and runs do not join at its points.
+When **Group** names edges, as point paths such as `p0-1-2` or edge group names, each run of selected edges joined at shared points is one front, and with **Individual Elements** each edge is its own front. With **Use Split Group** on, **Split Group** is a point pattern, and runs do not join at its points.
 
 - An edge between two polygons moves along the average of their unit normals.
 - An edge on the boundary of one polygon moves within that polygon's plane, at right angles to the edge and away from the polygon.
@@ -53,12 +53,12 @@ Each division row gets an even share of the transform: translation, rotation and
 
 ## Thickness and twist
 
-- A row's thickness scales its points about the spine. It is **Thickness Scale**, times the **Thickness Attribute** point attribute of a second-input curve where it has one, times twice the **Thickness Ramp**'s value at the row's place along the spine, from the back (left) to the front (right). The ramp's default of 0.5 everywhere keeps the thickness unchanged; 0.25 halves it and 1 doubles it.
-- A row's twist is Twist, spread along the spine, plus the **Local Twist Ramp** and the **Twist Attribute** point attribute of a second-input curve. **Range Half-Width** maps the ramp's 0 to 1 onto minus to plus Range Half-Width degrees, so the default 0.5 adds nothing, and the attribute's value is multiplied by it.
+- A row's thickness scales its points about the spine. It is **Thickness Scale**, times the point attribute **Thickness Attribute** names on a second-input curve where it has one, times twice the **Thickness Ramp**'s value at the row's place along the spine, from the back (left) to the front (right). The ramp's default of 0.5 everywhere keeps the thickness unchanged; 0.25 halves it and 1 doubles it.
+- A row's twist is Twist, spread along the spine, plus the **Local Twist Ramp** and the point attribute **Twist Attribute** names on a second-input curve. **Range Half-Width** maps the ramp's 0 to 1 onto minus to plus Range Half-Width degrees, so the default 0.5 adds nothing, and the attribute's value is multiplied by it.
 
 ## Local attributes
 
-**Distance Scale** to **Center** on the Local Control page each turn on a numeric attribute, named by the control after them. A front reads the attribute's average over its polygons when they have it as a primitive attribute, otherwise over its points. An attribute that is missing, or has too few components, has no effect and raises a warning naming it.
+**Use Distance Scale** to **Use Center** on the Local Control page each turn on a numeric attribute, named by the control after them (**Distance Scale** to **Center**). A front reads the attribute's average over its polygons when they have it as a primitive attribute, otherwise over its points. An attribute that is missing, or has too few components, has no effect and raises a warning naming it.
 
 - **Distance Scale** (`zscale`), **Inset Scale** (`insetscale`) and **Twist Scale** (`twistscale`) multiply the front's Distance, Inset and Twist.
 - **Divisions Scale** (`divsscale`) multiplies Divisions, rounded and at least 1.
@@ -69,7 +69,7 @@ Each division row gets an even share of the transform: translation, rotation and
 - **Output Front** keeps the moved polygons. They are the original polygons, rewired to new points, so they keep their element numbers, attributes and groups. With it off they are deleted.
 - **Output Back** adds a reversed copy of the original polygons where they were, closing the extrusion.
 - **Output Side** adds one quad per boundary edge per division. Side points and vertices take their attributes from the points and vertices they come from; side vertex values blend from the polygon next to the edge, at the back, to the front polygon's own values, at the front. New polygons copy the primitive attributes of the polygon they come from.
-- **Front Group**, **Back Group** and **Side Group** put the front, back and side polygons in primitive groups. **Front Boundary Group** and **Back Boundary Group** put the edges where the sides meet the front and the original geometry in edge groups. With **Preserve Groups** off, an output group that already exists is emptied first.
+- **Use Front Group**, **Use Back Group** and **Use Side Group** put the front, back and side polygons in primitive groups named by **Front Group**, **Back Group** and **Side Group**. **Use Front Boundary Group** and **Use Back Boundary Group** put the edges where the sides meet the front and the original geometry in the edge groups **Front Boundary Group** and **Back Boundary Group** name. With **Preserve Groups** off, an output group that already exists is emptied first.
 - **Copy Edge Groups** adds the new front edges and side row edges to the edge groups of the edges they copy. **Copy Point Groups** adds the new points to the groups of the points they copy. **Copy Primitive Groups** adds the back and side polygons to the groups of the polygon they come from.
 
 ## Normals
@@ -91,6 +91,6 @@ Original points that no polygon uses any more are deleted. Element numbers of de
 ## Controls
 
 - **Group** picks the polygons or edges to extrude, as a primitive or edge group pattern; empty picks every polygon. A group name that does not exist is an error naming it, as is a pattern mixing polygons and edges.
-- **Divide Into**, **Split Group** and **Split Group Name** gather the polygons or edges into fronts.
+- **Divide Into**, **Use Split Group** and **Split Group** gather the polygons or edges into fronts.
 - **Distance**, **Inset**, **Twist**, **Divisions** and **Extrusion Mode** shape the extrusion; the Transform page transforms the front.
 - **Spine Shape** and the Spine page shape the path the rows follow; the Local Control page shapes the thickness and twist along the spine and reads per-front attributes.

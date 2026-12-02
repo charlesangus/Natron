@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoMeshArrangement.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoWindingLabels.h"
@@ -190,38 +191,6 @@ unitNormal(const GeoMeshArrangement& arr,
 
     return { n[0] * s, n[1] * s, n[2] * s };
 }
-
-class UnionFind {
-public:
-    explicit UnionFind(std::size_t n)
-        : _parent(n)
-    {
-        std::iota(_parent.begin(), _parent.end(), 0);
-    }
-
-    std::size_t find(std::size_t x)
-    {
-        while (_parent[x] != x) {
-            _parent[x] = _parent[_parent[x]];
-            x = _parent[x];
-        }
-
-        return x;
-    }
-
-    void unite(std::size_t a,
-               std::size_t b)
-    {
-        a = find(a);
-        b = find(b);
-        if (a != b) {
-            _parent[std::max(a, b)] = std::min(a, b);
-        }
-    }
-
-private:
-    std::vector<std::size_t> _parent;
-};
 
 void
 negateIfNormal(GeoAttribute& attribute,
@@ -1167,7 +1136,7 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
                 trianglesOfEdge[arr.triangleEdges[std::size_t(run[i].triangle)][std::size_t(c)]].push_back(i);
             }
         }
-        UnionFind regions(n);
+        GeoDisjointSets<std::size_t> regions(n);
         std::vector<char> inner(arr.edges.size(), 0);
         std::vector<std::int32_t> innerEdges;
         for (const auto& [e, users] : trianglesOfEdge) {

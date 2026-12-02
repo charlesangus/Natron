@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +52,15 @@ NATRON_NAMESPACE_ENTER
  * offsets are never selected.
  **/
 typedef std::vector<char> GeoElementMask;
+
+/** @brief Sorts @p v and drops repeated values. */
+template <typename T>
+void
+geoSortUnique(std::vector<T>& v)
+{
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+}
 
 /** @brief The live offsets of a map, in element-number order. */
 std::vector<std::size_t> geoLiveOffsets(const GeoIndexMap& map);
@@ -354,6 +364,32 @@ void geoCopyAttributeElements(const GeoAttribute& src,
  * description is replaced and its values carried over through geoCopyAttributeElements().
  **/
 GeoAttribute& geoConformAttribute(GeoDetailBuilder& builder, GeoAttribClassEnum cls, const GeoAttributeDesc& desc);
+
+/** @brief What an attribute of @p desc holds, for messages: "text", "a dict array", "numeric" and so on. */
+const char* geoKindOf(const GeoAttributeDesc& desc);
+
+/** @brief Two elements of one class of a detail and the weight of the second; a == b for a single element. */
+struct GeoElementMix {
+    GeoOffset a = 0;
+    GeoOffset b = 0;
+    double t = 0.;
+};
+
+typedef std::vector<std::pair<const GeoAttribute*, GeoAttribute*>> GeoAttributePairs;
+
+/**
+ * @brief Copies the attributes and group membership of class @p cls of @p source element
+ * pair.second to the builder's element pair.first, for every pair.
+ **/
+void geoCopyElements(GeoDetailBuilder& builder,
+                     const GeoDetail& source,
+                     GeoAttribClassEnum cls,
+                     std::span<const std::pair<GeoOffset, GeoOffset>> pairs);
+
+/** @brief Writes element @p destination of every pair from the mix: a copy for a single element, a blend otherwise. */
+void geoCarryMix(const GeoAttributePairs& pairs,
+                 std::size_t destination,
+                 const GeoElementMix& mix);
 
 /** @brief Fills dst's elements [begin, end) with src's default, converted; nothing for strings and arrays. */
 void geoFillWithDefaultOf(const GeoAttribute& src, GeoAttribute& dst, std::size_t begin, std::size_t end);

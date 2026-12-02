@@ -774,9 +774,13 @@ pieceKind(const GeoAttribute* a)
         return ePieceKindInteger;
     case eGeoStorageString:
         return ePieceKindString;
-    default:
-        return ePieceKindNone;
+    case eGeoStorageFloat32:
+    case eGeoStorageFloat64:
+    case eGeoStorageDict:
+        break;
     }
+
+    return ePieceKindNone;
 }
 
 std::int64_t

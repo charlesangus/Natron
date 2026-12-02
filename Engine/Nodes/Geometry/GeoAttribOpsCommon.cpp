@@ -118,16 +118,6 @@ namespace {
         }
     }
 
-    const char*
-    kindOf(const GeoAttribute& attribute)
-    {
-        if (attribute.storage() == eGeoStorageString) {
-            return attribute.isArray() ? "a text array" : "text";
-        }
-
-        return "a numeric array";
-    }
-
     Vec3
     tupleAt(const std::vector<double>& values,
             int tupleSize,
@@ -163,11 +153,11 @@ bool
 requireNumeric(const GeoAttribute& attribute,
                std::string* error)
 {
-    if (attribute.storage() != eGeoStorageString && !attribute.isArray()) {
+    if (attribute.storage() != eGeoStorageString && attribute.storage() != eGeoStorageDict && !attribute.isArray()) {
         return true;
     }
     if (error) {
-        *error = "The attribute \"" + attribute.name() + "\" holds " + kindOf(attribute) + ", which this node cannot change.";
+        *error = "The attribute \"" + attribute.name() + "\" holds " + geoKindOf(attribute.desc()) + ", which this node cannot change.";
     }
 
     return false;
@@ -211,6 +201,7 @@ readAll(const GeoAttribute& attribute,
         readTyped<double>(attribute, out);
         break;
     case eGeoStorageString:
+    case eGeoStorageDict:
         out.assign(attribute.size() * (std::size_t)attribute.tupleSize(), 0.);
         break;
     }
@@ -235,6 +226,7 @@ editSelected(GeoAttribute& attribute,
         editTyped<double>(attribute, mask, edit);
         break;
     case eGeoStorageString:
+    case eGeoStorageDict:
         break;
     }
 }

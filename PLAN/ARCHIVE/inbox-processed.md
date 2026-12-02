@@ -1216,3 +1216,10 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 
 `Tests/Scene/VolumeRender_Test.cpp:685` (from M652 - Cycles Shutter Dirtying Without Emulation, on F1): `darkened48Same` came out 4.7e-05 against an expected ~0.081, so the "same seconds at 48 fps blur" render didn't blur at all once. Probably a stale or undirtied Cycles render, or a race in velocity or shutter dirtying. Make it deterministic before F1 ships: find out why one render occasionally comes back unblurred. Don't just loosen the check.
 - applied: 2026-12-02 by bosley-executor-2 → M706
+
+### 2026-12-02T04:30:00Z — change-request — m172 GUI script: a floated 2D viewer's host overlay captures blank
+- refs: M172
+- from: bosley-executor-2 (seen on M699 - Non-Blocking Viewport Engine Build's gates, then reproduced without M699 on the F21 build, run 46806367451)
+
+`Tests/gui/m172_gl_context_loss.py` fails twice, deterministically: `[host-overlay] floated` and `floated-twice` measure 0 text pixels (docked 1496, need 448), and results.txt notes "could not save .../m172-host-overlay-floated.png". Both `widget.grab()` and the screen-grab fallback returned null for the floated 2D `ViewerGL`, so either the floated viewer is zero-size or uninitialised when captured, or it really stops drawing. It reproduces on main's code, with no M699. Find whether the viewer or the script is wrong; viewer and float changes since M172 (M514, F28, M481, F29) are suspects. Small, E10 or E2.
+- applied: 2026-12-02 by bosley-executor-2 → M707

@@ -1,0 +1,22 @@
+# M707 - Floated Viewer Overlay Capture
+
+`Tests/gui/m172_gl_context_loss.py` fails deterministically on main: `[host-overlay] floated` and `floated-twice` measure 0 text pixels (docked measures 1496, need 448), and results.txt notes "could not save .../m172-host-overlay-floated.png". Both `widget.grab()` and the screen-grab fallback returned null for the floated 2D `ViewerGL`, so either the floated viewer is zero-size/uninitialised when captured, or it really stops drawing after floating. Seen on M699's gates and reproduced on the F21 build (run 46806367451) without M699. Inbox 2026-12-02T04:30.
+
+## Scope
+
+**In:**
+- Find whether the viewer (a floated 2D viewer stops drawing its host overlay, or never becomes visible/sized) or the script (captures before the floated window is shown/exposed, grabs the wrong widget) is wrong, and fix that side. Suspects since M172: M514, F28, M481, F29 viewer/float changes.
+- If it is a product bug (a user floating a viewer sees no overlay), fix the viewer and keep the script's check.
+
+**Out:**
+- Loosening the pixel threshold.
+
+## Phase 707.1: Fix
+
+- [ ] M707.P1.T1 — Make the floated-viewer host-overlay check capture a drawn viewer
+  - files: `Tests/gui/m172_gl_context_loss.py` (the host-overlay floated cases and its grab helper), the float path (`grep -rn "floatPane\|FloatingWidget" Gui`), `Gui/ViewerGL*.cpp` (paint/overlay, grabFramebuffer), recent history `git log --oneline -- Gui/ViewerGL.cpp Gui/FloatingWidget.cpp Gui/TabWidget.cpp`
+  - approach: Read how the script floats the viewer and grabs it, and what the float path does to the GL widget (reparenting a QOpenGLWidget recreates its context and FBO). Decide which side is wrong from code evidence; add diagnostics to the script (widget size, isVisible, window handle) so the gate log shows the state if it still fails. Record the cause in Decisions.
+  - verify: GUI gate `--gui "Tests/gui/m172_gl_context_loss.py"` passes, including `[host-overlay] floated` and `floated-twice`, with text pixels >= 448.
+  - size: M
+
+## Decisions

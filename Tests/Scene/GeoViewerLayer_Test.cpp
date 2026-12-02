@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <set>
 #include <string>
@@ -34,6 +35,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoPacked.h"
 #include "Engine/Nodes/Geometry/GeoSdfData.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
@@ -431,4 +433,34 @@ TEST(GeoViewerLayer, EdgeHitsMapToPointPairsHighlightsAndAPattern)
     std::set<GeoEdge> selected;
     ASSERT_TRUE(geoSelectEdges(*detail, pattern, &selected, &error)) << pattern << ": " << error;
     EXPECT_EQ(std::vector<GeoEdge>(selected.begin(), selected.end()), all.edges) << pattern;
+}
+
+TEST(GeoViewerLayer, PrimBoundsCoverThePartitionsAtAndBelowAPrim)
+{
+    GeoViewerLayer viewer("viewer-test-bounds");
+    ScenePayload payload;
+    std::string error;
+    viewer.serve(makeDetail(2.));
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
+    const std::shared_ptr<const GeoUsdConvert> convert = viewer.layerConvert();
+    ASSERT_TRUE(convert != nullptr);
+
+    const auto expectBounds = [](const GeoBounds& b, std::array<double, 3> min, std::array<double, 3> max) {
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_DOUBLE_EQ(b.min[i], min[i]) << "axis " << i;
+            EXPECT_DOUBLE_EQ(b.max[i], max[i]) << "axis " << i;
+        }
+    };
+    GeoBounds bounds;
+    ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, "/geo/a", &bounds));
+    expectBounds(bounds, { 0., 0., 0. }, { 1., 1., 2. });
+    ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, "/geo/b", &bounds));
+    expectBounds(bounds, { 5., 0., 0. }, { 6., 1., 0. });
+    // A property path maps to the partition that holds it, a parent to every partition below it.
+    ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, "/geo/a.points", &bounds));
+    expectBounds(bounds, { 0., 0., 0. }, { 1., 1., 2. });
+    ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, "/geo", &bounds));
+    expectBounds(bounds, { 0., 0., 0. }, { 6., 1., 2. });
+    EXPECT_FALSE(GeoViewerLayer::primBounds(*convert, "/elsewhere", &bounds));
+    EXPECT_FALSE(GeoViewerLayer::primBounds(*convert, "", &bounds));
 }

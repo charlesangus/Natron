@@ -8,6 +8,8 @@ texture set, laid out by the UV Primvar (`st` by default): tile 1001 covers 0
 to 1 in u and v, each tile further in u adds 1 and each row up in v adds 10.
 Their UV layouts should not overlap.
 
+GeoTexturePaint is the sibling that paints the polygons of a geometry input, with no GeoToUSD hop.
+
 The strokes painted through one camera form a session. Each session is a layer
 under the node's base layer, and carries its camera (Camera To World, View
 Height, Aspect, Orthographic, Near Clip and Far Clip), its Paint Model, its

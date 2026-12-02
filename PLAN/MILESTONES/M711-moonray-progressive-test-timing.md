@@ -19,3 +19,4 @@
   - size: S
 
 ## Decisions
+- 2026-12-02 (PM, from the implementer) — The test sets `maxFps` to 120 for its MoonRay render (default 12): three frames then take ~25 ms against a ~250 ms render, a ~10x margin, with image size, samples and the wait unchanged.

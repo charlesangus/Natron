@@ -108,17 +108,17 @@ Acceptance sketch:
 
 ## Phase 427.4: Viewer display of the painted geometry
 
-- [ ] M427.P4.T1 — Bind the output onto the viewer geometry layer's primitives
+- [x] M427.P4.T1 — Bind the output onto the viewer geometry layer's primitives
   - files: `Engine/SceneDisplaySource.h`, `Engine/Nodes/Scene/SceneDisplayBinding.{h,cpp}`, `Tests/Scene/SceneDisplayBinding_Test.cpp`
   - approach: add `std::optional<std::string> primitiveGroup` to `OutputBinding`. When it is set, `primPattern` is ignored and `apply` binds on the viewer geometry layers in the payload (`GeoViewerLayer::findLayers`, `layerConvert`). Select with `geoSelectElements` on `convert.detail()`, keep polygons with `uv`, and map selected primitives to each mesh partition's face indices (`partitionPrimitives`). A fully selected partition binds the prim. Otherwise author a `materialBind` GeomSubset of those faces bound with `strongerThanDescendants`. The UV primvar is `st`, as `GeoUsdConvert` maps `uv`. Reuse the preview material, live-texture recording, memo and HUD messages. The scene-pattern path is unchanged.
   - verify: gtests `SceneDisplayBindingTest.GeoGroupBindsSubset` (half a grid's primitives: the subset's faces resolve to the preview material and the rest keep none), `GeoAllSelectedBindsPrim`, `GeoNoMatchMessage`. Existing binding tests pass.
   - size: L
-- [ ] M427.P4.T2 — Geometry route for the display-source hook; `GeoTexturePaint` declares it
+- [x] M427.P4.T2 — Geometry route for the display-source hook; `GeoTexturePaint` declares it
   - files: `Engine/ViewerInstance.{h,cpp}`, `Engine/ViewerInstancePrivate.h`, `Engine/Nodes/Scene/GeoTexturePaint.{h,cpp}`, `Tests/Scene/ViewerScene_Test.cpp`, `Tests/Scene/GeoTexturePaint_Test.cpp`
   - approach: `resolveActiveInputDisplay` (M430, `ViewerInstance.cpp:7387`) also accepts a source whose `sceneInput` is Geometry kind and fed by geometry. The engine route sets `geometryUpstream` and runs `evaluateGeometryInput` (`:4355`) on that input, then applies the binding as the Scene route does. The in-place `natrongeo` refresh is kept: the binding layer is appended over the geometry layer stack. `GeoTexturePaint::getSceneDisplaySource` gives `sceneInput = 0`, no camera, and a binding with `primitiveGroup` = `group` and the textures from its plane purposes, as `USDTexturePaint`'s override does (`USDTexturePaint.cpp:1017-1036` in M430). It is cheap and never evaluates.
   - verify: gtests. Viewing `GeoTexturePaint` with `view3D` on gives ImageScene, and the published stack is the geometry layer plus one binding layer. A bake changes the URI version. An unconnected Geometry input gives the "not connected" error.
   - size: L
-- [ ] M427.P4.T3 — Preview while the panel is open, on geometry containing the input
+- [x] M427.P4.T3 — Preview while the panel is open, on geometry containing the input
   - files: `Engine/ViewerInstance.{h,cpp}`, `Gui/ViewerTab.cpp`, `Gui/ViewerTabPrivate.h`, `Tests/Scene/ViewerScene_Test.cpp`
   - approach: the viewer gets `setGeometryPaintPreview(NodePtr)`, held weakly and counted in the viewer's render hash. ViewerTab sets it to the `GeoTexturePaint` its paint-node provider returns, and clears it when the panel closes. When A is of Geometry kind and the viewed node is the preview node's Geometry input or has it upstream, `evaluateGeometryInput` applies the preview node's binding (P4.T1) to what it shows. Primitives are matched by evaluating Group on the viewed detail. The preview node's hash change after a bake re-evaluates. Nothing is authored into the graph. Evaluation stays off the main thread and keeps the existing abort checks.
   - verify: gtests. With the preview set and the viewer on the GeoPrimitive feeding `GeoTexturePaint`, the stack gains the binding layer. A node not upstream gets none. Clearing the preview drops the layer.
@@ -131,7 +131,7 @@ Acceptance sketch:
   - approach: at 1920x1080 through `Tests/gui/run-gui-test.sh`, one PNG per screenshot, with mouse events sent to the SceneViewport as `m428_uv_operators_paint.py` does. Graph: GeoPrimitive (grid) → GeoUVFlatten → GeoTexturePaint, with point `Cd` set by GeoWrangle. (a) Viewer on GeoUVFlatten with the GeoTexturePaint panel open: drag a red stroke, navigate to close the session, wait on `bakeGeneration`. The pixel at the stroke is red and away from it shows `Cd` [shot]. (b) Set Group to half the grid and paint across both halves: only the grouped half turns red [shot]. (c) Connect a Constant blue as Base: the unpainted area turns blue [shot]. (d) Close the panel: the preview goes [shot]. (e) View GeoTexturePaint with the 3D button: textured grid [shot], 2D shows tile 1001. (f) Merge a packed primitive into the selection: node error shown, no paint [shot]. The scene graph never lists `__NatronViewerPreview`.
   - verify: the script passes via `build.sh --gui`. Screenshots are shared with the user before sign-off.
   - size: L
-- [ ] M427.P5.T2 — Document `GeoTexturePaint` and the shared behaviour
+- [x] M427.P5.T2 — Document `GeoTexturePaint` and the shared behaviour
   - files: `Engine/Nodes/Geometry/docs/GeoTexturePaint.md` (new), `Engine/CMakeLists.txt` (`NatronEngine_NODE_DOCS`, `:230-238`), `Engine/Nodes/Scene/docs/USDTexturePaint.md` (a one-line pointer to the sibling only)
   - approach: cover the inputs (Geometry, Base, Camera, Bg2-Bg10), Group, base precedence, the polygon and `uv` errors and how to fix them (GeoUVProject, GeoUVFlatten), static geometry, the panel-open preview and View 3D, and rendering through GeoToUSD → USDPreviewSurface. Shared controls link to the USDTexturePaint page. No other applications are named. Labels match script names.
   - verify: the Help page for GeoTexturePaint shows the doc (`Node::makeDocumentation` reads `:/Docs/Nodes/GeoTexturePaint.md`), and a review checks knob and label accuracy against `GeoTexturePaint.cpp`.

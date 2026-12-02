@@ -166,6 +166,9 @@ public:
 
     void setListener(const std::function<void()>& listener);
 
+    /** @brief Called on the mesh thread as each mesh starts, once it can be aborted; for tests. */
+    void setStartHook(const std::function<void()>& hook);
+
     /** @brief No mesh queued or in progress. */
     bool isIdle() const;
 
@@ -192,6 +195,7 @@ private:
     std::atomic<bool> _abort { false };
     std::mutex _listenerMutex;
     std::function<void()> _listener;
+    std::function<void()> _startHook;
     std::thread _thread;
 };
 

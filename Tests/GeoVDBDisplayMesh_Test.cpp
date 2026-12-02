@@ -233,18 +233,44 @@ TEST(GeoVDBDisplayMesh, MesherCachesByContentHash)
 TEST(GeoVDBDisplayMesh, LaterRequestsReplaceEarlierOnes)
 {
     GeoVDBDisplayMesher mesher;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool started = false;
+    bool released = false;
+    // Holds the first mesh until the replacing request is posted, so no other mesh can start first.
+    mesher.setStartHook([&]() {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (started) {
+            return;
+        }
+        started = true;
+        changed.notify_all();
+        changed.wait_for(lock, std::chrono::seconds(10), [&]() { return released; });
+    });
     std::vector<GeoVDBDisplayMesher::Request> many;
     for (int i = 0; i < 8; ++i) {
         many.push_back(GeoVDBDisplayMesher::Request { wrap(sphere(0.5 + 0.1 * i)), 0. });
     }
     mesher.request(many);
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(changed.wait_for(lock, std::chrono::seconds(10), [&]() { return started; }));
+    }
     const GeoVDBGridConstPtr last = wrap(sphere(2.));
     mesher.request({ GeoVDBDisplayMesher::Request { last, 0. } });
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+    }
+    changed.notify_all();
     ASSERT_TRUE(waitLanded(mesher, 1));
     EXPECT_TRUE(mesher.find(*last, 0.) != nullptr);
-    // At most the one in progress when the second request came landed before it.
-    EXPECT_LE(mesher.getLandedCount(), U64(2));
-    EXPECT_LE(mesher.cache().count(), std::size_t(2));
+    // The mesh in progress is aborted by the replacing request, and the queued ones are dropped.
+    for (const GeoVDBDisplayMesher::Request& r : many) {
+        EXPECT_TRUE(mesher.find(*r.grid, 0.) == nullptr);
+    }
+    EXPECT_EQ(mesher.getLandedCount(), U64(1));
+    EXPECT_EQ(mesher.cache().count(), std::size_t(1));
 
     // A mesher destroyed while meshing stops without waiting for the mesh.
     GeoVDBDisplayMesher busy;

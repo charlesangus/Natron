@@ -337,6 +337,13 @@ GeoVDBDisplayMesher::setListener(const std::function<void()>& listener)
     _listener = listener;
 }
 
+void
+GeoVDBDisplayMesher::setStartHook(const std::function<void()>& hook)
+{
+    std::lock_guard<std::mutex> lock(_listenerMutex);
+    _startHook = hook;
+}
+
 bool
 GeoVDBDisplayMesher::isIdle() const
 {
@@ -370,6 +377,14 @@ GeoVDBDisplayMesher::run()
             _busy = true;
             _current = job.first;
             _abort = false;
+        }
+        std::function<void()> startHook;
+        {
+            std::lock_guard<std::mutex> lock(_listenerMutex);
+            startHook = _startHook;
+        }
+        if (startHook) {
+            startHook();
         }
         std::shared_ptr<GeoVDBDisplayMesh> mesh = std::make_shared<GeoVDBDisplayMesh>();
         const bool meshed = geoMeshVDBForDisplay(*job.second.grid->grid(), job.second.adaptivity, mesh.get(), [this]() { return _abort.load(); });

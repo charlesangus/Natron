@@ -1548,6 +1548,21 @@ public:
     void setPaintNodeProvider(const std::function<NodePtr()>& provider);
 
     /**
+     * @brief Sets the function that names the GeoAttribPaint node the view paints: one with its
+     * settings panel open, or null for none. While it names one, the view shows its Attribute, and
+     * left or middle drags with no modifier, Shift or Ctrl paint the operation its knobs bind
+     * there, unless the mouse bindings give the drag to navigation. Ctrl+Shift with a left drag or
+     * the wheel resizes the brush.
+     **/
+    void setAttribPaintNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Reads the GeoAttribPaint node to paint again: one that stops being it ends its open
+     * stroke and stops showing its Attribute. Called when a settings panel opens or closes.
+     **/
+    void refreshAttribPaintTarget();
+
+    /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
      * while the natronSceneTransformRecordOnly property is true, they are only recorded into the
      * natronSceneTransformDelta property.

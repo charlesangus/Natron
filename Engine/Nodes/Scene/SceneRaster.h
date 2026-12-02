@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/SceneRasterCamera.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -59,21 +60,6 @@ namespace SceneRaster {
  * tile to the right; 0 outside the 10-wide tile grid.
  **/
 std::int32_t udimTileOf(float u, float v);
-
-// A camera given by its pose and lens rather than by a prim, as the Viewer's own camera is.
-struct ExplicitCamera {
-    // Camera to world, row-major as a GfMatrix4d (translation in the last row); the camera looks
-    // down its -Z with +Y up, as a UsdGeomCamera does. Any scale in it is ignored.
-    double cameraToWorld[16] = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
-    // Perspective: the height the view spans at distance 1 in front of the camera (2 * tan(fovY / 2)).
-    // Orthographic: the height, in world units, the view spans.
-    double viewHeight = 1.;
-    // The view's width over its height; the buffers' size is taken as it is, with no fit applied.
-    double aspect = 1.;
-    bool orthographic = false;
-    double nearClip = 0.1;
-    double farClip = 10000.;
-};
 
 struct CameraArgs {
     PXR_NS::SdfPath cameraPath;

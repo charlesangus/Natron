@@ -45,6 +45,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -1646,7 +1647,7 @@ ViewerTab::onActiveInputDataKindChanged()
             return NodePtr();
         };
         _imp->sceneViewport->setTransformNodeProvider(openEditNode);
-        // The texture paint node whose settings panel was opened last.
+        // The texture paint node whose settings panel was opened last, unless a GeoAttribPaint panel was opened after it.
         _imp->sceneViewport->setPaintNodeProvider([this]() -> NodePtr {
             Gui* gui = getGui();
             if (!gui) {
@@ -1657,6 +1658,9 @@ ViewerTab::onActiveInputDataKindChanged()
                 NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
                 NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
                 NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+                if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT)) {
+                    return NodePtr();
+                }
                 if (panelNode && panelNode->isActivated() && dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
                     return panelNode;
                 }
@@ -1664,6 +1668,32 @@ ViewerTab::onActiveInputDataKindChanged()
 
             return NodePtr();
         });
+        // The GeoAttribPaint whose settings panel was opened last, unless a USDTexturePaint panel was opened after it.
+        _imp->sceneViewport->setAttribPaintNodeProvider([this]() -> NodePtr {
+            Gui* gui = getGui();
+            if (!gui) {
+                return NodePtr();
+            }
+            const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+            for (DockablePanel* dockable : panels) {
+                NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+                NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+                NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+                if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_USDTEXTUREPAINT)) {
+                    return NodePtr();
+                }
+                if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT)) {
+                    return panelNode;
+                }
+            }
+
+            return NodePtr();
+        });
+        if (Gui* gui = getGui()) {
+            if (GuiAppInstancePtr guiApp = gui->getApp()) {
+                QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
+            }
+        }
         _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
             return getSceneViewedNode();
         });

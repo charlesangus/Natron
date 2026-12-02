@@ -49,7 +49,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Geometry/GeoVDBRead.h"
+#include "Engine/Nodes/Geometry/VDBRead.h"
 #include "Engine/Nodes/Geometry/VDBWrite.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -169,7 +169,7 @@ TEST(VDBWrite, WritesEveryGridWithItsNameClassTransformAndVoxels)
     expectSameVoxels(*makeSurface(), *surface);
 
     GeoDetailBuilder readBack;
-    ASSERT_TRUE(GeoVDBRead::readFile(path, "*", readBack, &error)) << error;
+    ASSERT_TRUE(VDBRead::readFile(path, "*", readBack, &error)) << error;
     const GeoDetail read = readBack.finish();
     ASSERT_EQ(GeoIndex(2), read.primitiveCount());
     EXPECT_EQ(std::string("density"), std::string(geoVDBName(read, GeoOffset(0))));
@@ -294,9 +294,9 @@ protected:
         file.write(grids);
         file.close();
 
-        _reader = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOVDBREAD));
+        _reader = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBREAD));
         ASSERT_TRUE(_reader != NULL);
-        KnobFilePtr readerFile = std::dynamic_pointer_cast<KnobFile>(_reader->getKnobByName(kGeoVDBReadParamFile));
+        KnobFilePtr readerFile = std::dynamic_pointer_cast<KnobFile>(_reader->getKnobByName(kVDBReadParamFile));
         ASSERT_TRUE(readerFile != NULL);
         readerFile->setValue(fixture);
 

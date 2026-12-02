@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "ConvertVDB.h"
+#include "VDBConvert.h"
 
 #include <exception>
 #include <limits>
@@ -78,8 +78,8 @@ maskGrid(const GeoDetail* mask,
 } // anonymous namespace
 
 bool
-ConvertVDB::apply(GeoDetailBuilder& builder,
-                  const ConvertVDBParams& params,
+VDBConvert::apply(GeoDetailBuilder& builder,
+                  const VDBConvertParams& params,
                   const GeoDetail* reference,
                   const GeoDetail* mask,
                   std::vector<std::string>* notes,
@@ -120,7 +120,7 @@ ConvertVDB::apply(GeoDetailBuilder& builder,
     };
 
     GeoSdfToPolygonsParams mesh = params.mesh;
-    if (params.target == eConvertVDBTargetPolygons) {
+    if (params.target == eVDBConvertTargetPolygons) {
         if (params.useSurfaceMask) {
             mesh.surfaceMask = maskGrid(mask, params.surfaceMask, "Surface Mask", notes);
         }
@@ -135,7 +135,7 @@ ConvertVDB::apply(GeoDetailBuilder& builder,
         const openvdb::GridClass gridClass = s.grid->getGridClass();
         const bool fog = gridClass == openvdb::GRID_FOG_VOLUME;
         const bool levelSet = gridClass == openvdb::GRID_LEVEL_SET;
-        if (params.target == eConvertVDBTargetPolygons) {
+        if (params.target == eVDBConvertTargetPolygons) {
             if (!scalar) {
                 skipped(s, s.name + " holds " + s.grid->valueType() + " values, not float or double ones, so it was left as it is.");
                 continue;
@@ -157,13 +157,13 @@ ConvertVDB::apply(GeoDetailBuilder& builder,
 
         GeoVDBGridBaseConstPtr grid = s.grid;
         switch (params.vdbClass) {
-        case eConvertVDBClassNoChange:
-            grid = geoConvertVDBValues(grid, params.vdbType, params.vdbPrecision, error);
+        case eVDBConvertClassNoChange:
+            grid = geoVDBConvertValues(grid, params.vdbType, params.vdbPrecision, error);
             if (!grid) {
                 return false;
             }
             break;
-        case eConvertVDBClassFogToSDF:
+        case eVDBConvertClassFogToSDF:
             if (fog && scalar) {
                 grid = geoFogToSdf(*grid, params.fogIsovalue, error);
                 if (!grid) {
@@ -173,7 +173,7 @@ ConvertVDB::apply(GeoDetailBuilder& builder,
                 skipped(s, s.name + " is not a float or double fog volume, so it was not converted to an SDF.");
             }
             break;
-        case eConvertVDBClassSDFToFog:
+        case eVDBConvertClassSDFToFog:
             if (levelSet && scalar) {
                 grid = geoSdfToFog(*grid, error);
                 if (!grid) {
@@ -192,30 +192,30 @@ ConvertVDB::apply(GeoDetailBuilder& builder,
     }
 
     return true;
-} // ConvertVDB::apply
+} // VDBConvert::apply
 
-ConvertVDB::ConvertVDB(NodePtr node)
+VDBConvert::VDBConvert(NodePtr node)
     : NativeEffectBase(node)
 {
 }
 
-ConvertVDB::~ConvertVDB()
+VDBConvert::~VDBConvert()
 {
 }
 
 const NodeSpec*
-ConvertVDB::nodeSpec() const
+VDBConvert::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 void
-ConvertVDB::initializeKnobs()
+VDBConvert::initializeKnobs()
 {
-    const ConvertVDBParams defaults;
+    const VDBConvertParams defaults;
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoAddStringKnob(this, page, tr("Group").toStdString(), kConvertVDBParamGroup,
+    _group = geoAddStringKnob(this, page, tr("Group").toStdString(), kVDBConvertParamGroup,
                               tr("The VDB primitives to convert, by name: space-separated globs, ^ in front of one to "
                                  "leave out what it matches. * converts every one. Polygons are made from grids "
                                  "that are neither SDFs nor fog volumes only when their exact name is listed.")
@@ -231,7 +231,7 @@ ConvertVDB::initializeKnobs()
                                        tr("VDBs of the class, value type and precision asked for, pruned and flood "
                                           "filled.")
                                            .toStdString()));
-        _convertTo = geoAddChoiceKnob(this, page, tr("Convert To").toStdString(), kConvertVDBParamConvertTo,
+        _convertTo = geoAddChoiceKnob(this, page, tr("Convert To").toStdString(), kVDBConvertParamConvertTo,
                                       tr("What the selected grids become.").toStdString(), targets, int(defaults.target));
     }
     {
@@ -246,7 +246,7 @@ ConvertVDB::initializeKnobs()
                                        tr("SDFs become fog volumes: 1 inside, 0 outside, ramping across the "
                                           "interior band.")
                                            .toStdString()));
-        _vdbClass = geoAddChoiceKnob(this, page, tr("VDB Class").toStdString(), kConvertVDBParamVDBClass,
+        _vdbClass = geoAddChoiceKnob(this, page, tr("VDB Class").toStdString(), kVDBConvertParamVDBClass,
                                      tr("The class the VDBs are converted to. Grids already of it, and grids of "
                                         "neither class, are left as they are.")
                                          .toStdString(),
@@ -263,7 +263,7 @@ ConvertVDB::initializeKnobs()
                                      tr("Three components; a scalar is copied into each.").toStdString()));
         types.push_back(ChoiceOption("bool", tr("Bool").toStdString(),
                                      tr("On where the value is not zero.").toStdString()));
-        _vdbType = geoAddChoiceKnob(this, page, tr("VDB Type").toStdString(), kConvertVDBParamVDBType,
+        _vdbType = geoAddChoiceKnob(this, page, tr("VDB Type").toStdString(), kVDBConvertParamVDBType,
                                     tr("The type of value stored in each voxel. Only with VDB Class at No Change: "
                                        "SDFs and fog volumes are always floats.")
                                         .toStdString(),
@@ -274,44 +274,44 @@ ConvertVDB::initializeKnobs()
         precisions.push_back(ChoiceOption("same", tr("Same").toStdString(), tr("Keep the precision.").toStdString()));
         precisions.push_back(ChoiceOption("32", tr("32-bit").toStdString(), ""));
         precisions.push_back(ChoiceOption("64", tr("64-bit").toStdString(), ""));
-        _vdbPrecision = geoAddChoiceKnob(this, page, tr("VDB Precision").toStdString(), kConvertVDBParamVDBPrecision,
+        _vdbPrecision = geoAddChoiceKnob(this, page, tr("VDB Precision").toStdString(), kVDBConvertParamVDBPrecision,
                                          tr("The precision of each value. Only with VDB Class at No Change; bool "
                                             "grids have none.")
                                              .toStdString(),
                                          precisions, int(defaults.vdbPrecision));
     }
 
-    KnobDoublePtr isovalue = geoAddDoubleKnob(this, page, tr("Isovalue").toStdString(), kConvertVDBParamIsovalue,
+    KnobDoublePtr isovalue = geoAddDoubleKnob(this, page, tr("Isovalue").toStdString(), kVDBConvertParamIsovalue,
                                               tr("The level of the surface in grids that are not fog volumes, in world "
                                                  "units for an SDF: above 0 the surface grows outwards.")
                                                   .toStdString(),
                                               defaults.isovalue, -1., 1.);
     isovalue->setMinimum(-std::numeric_limits<double>::max());
     _isovalue = isovalue;
-    _fogIsovalue = geoAddDoubleKnob(this, page, tr("Fog Isovalue").toStdString(), kConvertVDBParamFogIsovalue,
+    _fogIsovalue = geoAddDoubleKnob(this, page, tr("Fog Isovalue").toStdString(), kVDBConvertParamFogIsovalue,
                                     tr("The density at the surface of fog volumes, for polygons and for an SDF.")
                                         .toStdString(),
                                     defaults.fogIsovalue, 0., 1.);
     _fogIsovalue.lock()->setMinimum(-std::numeric_limits<double>::max());
-    _pruneTolerance = geoAddDoubleKnob(this, page, tr("Prune Tolerance").toStdString(), kConvertVDBParamPruneTolerance,
+    _pruneTolerance = geoAddDoubleKnob(this, page, tr("Prune Tolerance").toStdString(), kVDBConvertParamPruneTolerance,
                                        tr("Voxels within this of the background are made inactive, then regions of "
                                           "values within it of each other collapse into tiles.")
                                            .toStdString(),
                                        defaults.cleanup.pruneTolerance, 0., 1.);
-    _signedFloodFill = geoAddBoolKnob(this, page, tr("Signed Flood Fill").toStdString(), kConvertVDBParamSignedFloodFill,
+    _signedFloodFill = geoAddBoolKnob(this, page, tr("Signed Flood Fill").toStdString(), kVDBConvertParamSignedFloodFill,
                                       tr("Give the inactive values of an SDF the sign of the side they are on, "
                                          "negative inside. Other grids are left as they are.")
                                           .toStdString(),
                                       defaults.cleanup.signedFloodFill);
     _activateInsideVoxels = geoAddBoolKnob(this, page, tr("Activate Inside Voxels").toStdString(),
-                                           kConvertVDBParamActivateInsideVoxels,
+                                           kVDBConvertParamActivateInsideVoxels,
                                            tr("Make every voxel inside an SDF active, not only the interior band, "
                                               "for operations that visit only active voxels. Needs Signed Flood "
                                               "Fill: without it nothing is activated.")
                                                .toStdString(),
                                            defaults.cleanup.activateInsideVoxels);
 
-    KnobDoublePtr adaptivity = geoAddDoubleKnob(this, page, tr("Adaptivity").toStdString(), kConvertVDBParamAdaptivity,
+    KnobDoublePtr adaptivity = geoAddDoubleKnob(this, page, tr("Adaptivity").toStdString(), kVDBConvertParamAdaptivity,
                                                 tr("0 makes every polygon about a voxel in size; towards 1, flatter "
                                                    "regions are merged into fewer, larger polygons.")
                                                     .toStdString(),
@@ -319,14 +319,14 @@ ConvertVDB::initializeKnobs()
     adaptivity->setMaximum(1.);
     _adaptivity = adaptivity;
     _computeVertexNormals = geoAddBoolKnob(this, page, tr("Compute Vertex Normals").toStdString(),
-                                           kConvertVDBParamComputeVertexNormals,
+                                           kVDBConvertParamComputeVertexNormals,
                                            tr("Give the polygons vertex normals N, smoothed between polygons that "
                                               "meet within 60 degrees. With a reference, the polygons on its surface "
                                               "and those inside it do not share normals, so their seams stay sharp.")
                                                .toStdString(),
                                            defaults.mesh.computeVertexNormals);
     KnobDoublePtr internalAdaptivity = geoAddDoubleKnob(this, page, tr("Internal Adaptivity").toStdString(),
-                                                        kConvertVDBParamInternalAdaptivity,
+                                                        kVDBConvertParamInternalAdaptivity,
                                                         tr("With a reference, the adaptivity of the regions inside its "
                                                            "surface, such as the faces of a fracture.")
                                                             .toStdString(),
@@ -334,7 +334,7 @@ ConvertVDB::initializeKnobs()
     internalAdaptivity->setMaximum(1.);
     _internalAdaptivity = internalAdaptivity;
     _transferSurfaceAttributes = geoAddBoolKnob(this, page, tr("Transfer Surface Attributes").toStdString(),
-                                                kConvertVDBParamTransferSurfaceAttributes,
+                                                kVDBConvertParamTransferSurfaceAttributes,
                                                 tr("With a reference, every point takes the point attributes of the "
                                                    "closest reference point, and the polygons on the reference "
                                                    "surface its primitive and vertex attributes, overriding computed "
@@ -342,18 +342,18 @@ ConvertVDB::initializeKnobs()
                                                     .toStdString(),
                                                 defaults.mesh.transferSurfaceAttributes);
     _referenceAttributes = geoAddStringKnob(this, page, tr("Reference Attributes").toStdString(),
-                                            kConvertVDBParamReferenceAttributes,
+                                            kVDBConvertParamReferenceAttributes,
                                             tr("The reference attributes transferred: space-separated globs, ^ in "
                                                "front of one to leave out what it matches.")
                                                 .toStdString(),
                                             defaults.mesh.referenceAttributes);
-    _sharpenFeatures = geoAddBoolKnob(this, page, tr("Sharpen Features").toStdString(), kConvertVDBParamSharpenFeatures,
+    _sharpenFeatures = geoAddBoolKnob(this, page, tr("Sharpen Features").toStdString(), kVDBConvertParamSharpenFeatures,
                                       tr("With a reference, move the points of the surface polygons near its sharp "
                                          "edges and corners onto them, as far as each point's voxel allows. Edge "
                                          "Tolerance sets which edges count as sharp.")
                                           .toStdString(),
                                       defaults.mesh.sharpenFeatures);
-    KnobDoublePtr edgeTolerance = geoAddDoubleKnob(this, page, tr("Edge Tolerance").toStdString(), kConvertVDBParamEdgeTolerance,
+    KnobDoublePtr edgeTolerance = geoAddDoubleKnob(this, page, tr("Edge Tolerance").toStdString(), kVDBConvertParamEdgeTolerance,
                                                    tr("With a reference, voxels near where its surface turns sharper "
                                                       "than this, as a dot product of normals, keep full resolution "
                                                       "whatever the adaptivity, and are where Sharpen Features "
@@ -362,73 +362,73 @@ ConvertVDB::initializeKnobs()
                                                    defaults.mesh.edgeTolerance, 0., 1.);
     edgeTolerance->setMaximum(1.);
     _edgeTolerance = edgeTolerance;
-    _surfaceGroup = geoAddStringKnob(this, page, tr("Surface Group").toStdString(), kConvertVDBParamSurfaceGroup,
+    _surfaceGroup = geoAddStringKnob(this, page, tr("Surface Group").toStdString(), kVDBConvertParamSurfaceGroup,
                                      tr("With a reference, the primitive group of the polygons on its surface. Empty "
                                         "for none.")
                                          .toStdString(),
                                      defaults.mesh.surfaceGroup);
-    _interiorGroup = geoAddStringKnob(this, page, tr("Interior Group").toStdString(), kConvertVDBParamInteriorGroup,
+    _interiorGroup = geoAddStringKnob(this, page, tr("Interior Group").toStdString(), kVDBConvertParamInteriorGroup,
                                       tr("With a reference, the primitive group of the polygons inside its surface. "
                                          "Empty for none.")
                                           .toStdString(),
                                       defaults.mesh.interiorGroup);
-    _seamLineGroup = geoAddStringKnob(this, page, tr("Seam Line Group").toStdString(), kConvertVDBParamSeamLineGroup,
+    _seamLineGroup = geoAddStringKnob(this, page, tr("Seam Line Group").toStdString(), kVDBConvertParamSeamLineGroup,
                                       tr("With a reference, the primitive group of the polygons along the seams "
                                          "between its surface and the inside. Empty for none.")
                                           .toStdString(),
                                       defaults.mesh.seamLineGroup);
-    _seamPoints = geoAddStringKnob(this, page, tr("Seam Points").toStdString(), kConvertVDBParamSeamPoints,
+    _seamPoints = geoAddStringKnob(this, page, tr("Seam Points").toStdString(), kVDBConvertParamSeamPoints,
                                    tr("With a reference, the point group of the seams' points. Empty for none.")
                                        .toStdString(),
                                    defaults.mesh.seamPoints);
 
-    _useSurfaceMask = geoAddBoolKnob(this, page, tr("Use Surface Mask").toStdString(), kConvertVDBParamUseSurfaceMask,
+    _useSurfaceMask = geoAddBoolKnob(this, page, tr("Use Surface Mask").toStdString(), kVDBConvertParamUseSurfaceMask,
                                      tr("Make polygons only inside a VDB of the Mask input.").toStdString(),
                                      defaults.useSurfaceMask);
-    _surfaceMask = geoAddStringKnob(this, page, tr("Surface Mask").toStdString(), kConvertVDBParamSurfaceMask,
+    _surfaceMask = geoAddStringKnob(this, page, tr("Surface Mask").toStdString(), kVDBConvertParamSurfaceMask,
                                     tr("The mask VDB, by name pattern; the first that matches is used. Its inside is "
                                        "below Mask Offset for an SDF, above it for any other float grid, and its "
                                        "active voxels for other types.")
                                         .toStdString(),
                                     defaults.surfaceMask);
-    _maskOffset = geoAddDoubleKnob(this, page, tr("Mask Offset").toStdString(), kConvertVDBParamMaskOffset,
+    _maskOffset = geoAddDoubleKnob(this, page, tr("Mask Offset").toStdString(), kVDBConvertParamMaskOffset,
                                    tr("The level that bounds the mask's inside.").toStdString(), defaults.mesh.maskOffset,
                                    -1., 1.);
     _maskOffset.lock()->setMinimum(-std::numeric_limits<double>::max());
-    _invertSurfaceMask = geoAddBoolKnob(this, page, tr("Invert Surface Mask").toStdString(), kConvertVDBParamInvertSurfaceMask,
+    _invertSurfaceMask = geoAddBoolKnob(this, page, tr("Invert Surface Mask").toStdString(), kVDBConvertParamInvertSurfaceMask,
                                         tr("Make polygons only outside the mask instead.").toStdString(),
                                         defaults.mesh.invertSurfaceMask);
     _useAdaptivityField = geoAddBoolKnob(this, page, tr("Use Adaptivity Field").toStdString(),
-                                         kConvertVDBParamUseAdaptivityField,
+                                         kVDBConvertParamUseAdaptivityField,
                                          tr("Scale the adaptivity by a VDB of the Mask input.").toStdString(),
                                          defaults.useAdaptivityField);
-    _adaptivityField = geoAddStringKnob(this, page, tr("Adaptivity Field").toStdString(), kConvertVDBParamAdaptivityField,
+    _adaptivityField = geoAddStringKnob(this, page, tr("Adaptivity Field").toStdString(), kVDBConvertParamAdaptivityField,
                                         tr("The float or double VDB, by name pattern, whose values multiply Adaptivity "
                                            "where they are sampled; the first that matches is used.")
                                             .toStdString(),
                                         defaults.adaptivityField);
 
     updateVisibility();
-} // ConvertVDB::initializeKnobs
+} // VDBConvert::initializeKnobs
 
 void
-ConvertVDB::updateVisibility()
+VDBConvert::updateVisibility()
 {
     const KnobChoicePtr convertTo = _convertTo.lock();
-    const bool polygons = !convertTo || (convertTo->getValue() == int(eConvertVDBTargetPolygons));
+    const bool polygons = !convertTo || (convertTo->getValue() == int(eVDBConvertTargetPolygons));
     const KnobChoicePtr vdbClass = _vdbClass.lock();
-    const int cls = vdbClass ? vdbClass->getValue() : int(eConvertVDBClassNoChange);
+    const int cls = vdbClass ? vdbClass->getValue() : int(eVDBConvertClassNoChange);
     geoSetKnobVisible(_vdbClass, !polygons);
     geoSetKnobVisible(_vdbType, !polygons);
     geoSetKnobVisible(_vdbPrecision, !polygons);
     if (const KnobChoicePtr type = _vdbType.lock()) {
-        type->setAllDimensionsEnabled(cls == int(eConvertVDBClassNoChange));
+        type->setAllDimensionsEnabled(cls == int(eVDBConvertClassNoChange));
     }
     if (const KnobChoicePtr precision = _vdbPrecision.lock()) {
-        precision->setAllDimensionsEnabled(cls == int(eConvertVDBClassNoChange));
+        precision->setAllDimensionsEnabled(cls == int(eVDBConvertClassNoChange));
     }
     geoSetKnobVisible(_isovalue, polygons);
-    geoSetKnobVisible(_fogIsovalue, polygons || (cls == int(eConvertVDBClassFogToSDF)));
+    geoSetKnobVisible(_fogIsovalue, polygons || (cls == int(eVDBConvertClassFogToSDF)));
     geoSetKnobVisible(_pruneTolerance, !polygons);
     geoSetKnobVisible(_signedFloodFill, !polygons);
     geoSetKnobVisible(_activateInsideVoxels, !polygons);
@@ -452,16 +452,16 @@ ConvertVDB::updateVisibility()
     geoSetKnobVisible(_useAdaptivityField, polygons);
     const KnobBoolPtr useAdaptivityField = _useAdaptivityField.lock();
     geoSetKnobVisible(_adaptivityField, polygons && useAdaptivityField && useAdaptivityField->getValue());
-} // ConvertVDB::updateVisibility
+} // VDBConvert::updateVisibility
 
 void
-ConvertVDB::onKnobsLoaded()
+VDBConvert::onKnobsLoaded()
 {
     updateVisibility();
 }
 
 bool
-ConvertVDB::knobChanged(KnobI* k,
+VDBConvert::knobChanged(KnobI* k,
                         ValueChangedReasonEnum /*reason*/,
                         ViewSpec /*view*/,
                         double /*time*/,
@@ -484,19 +484,19 @@ ConvertVDB::knobChanged(KnobI* k,
     return false;
 }
 
-ConvertVDBParams
-ConvertVDB::readParams(double time,
+VDBConvertParams
+VDBConvert::readParams(double time,
                        ViewSpec view) const
 {
-    ConvertVDBParams p;
+    VDBConvertParams p;
     p.group = geoKnobValueAt<std::string>(_group, p.group, time, view);
     const int target = geoKnobValueAt<int>(_convertTo, int(p.target), time, view);
-    if ((target >= eConvertVDBTargetPolygons) && (target <= eConvertVDBTargetVDB)) {
-        p.target = ConvertVDBTargetEnum(target);
+    if ((target >= eVDBConvertTargetPolygons) && (target <= eVDBConvertTargetVDB)) {
+        p.target = VDBConvertTargetEnum(target);
     }
     const int cls = geoKnobValueAt<int>(_vdbClass, int(p.vdbClass), time, view);
-    if ((cls >= eConvertVDBClassNoChange) && (cls <= eConvertVDBClassSDFToFog)) {
-        p.vdbClass = ConvertVDBClassEnum(cls);
+    if ((cls >= eVDBConvertClassNoChange) && (cls <= eVDBConvertClassSDFToFog)) {
+        p.vdbClass = VDBConvertClassEnum(cls);
     }
     const int type = geoKnobValueAt<int>(_vdbType, int(p.vdbType), time, view);
     if ((type >= eGeoVDBValueTypeSame) && (type <= eGeoVDBValueTypeBool)) {
@@ -531,14 +531,14 @@ ConvertVDB::readParams(double time,
     p.adaptivityField = geoKnobValueAt<std::string>(_adaptivityField, p.adaptivityField, time, view);
 
     return p;
-} // ConvertVDB::readParams
+} // VDBConvert::readParams
 
 StatusEnum
-ConvertVDB::renderGeometry(const GeoRenderActionArgs& args,
+VDBConvert::renderGeometry(const GeoRenderActionArgs& args,
                            GeoDetailConstPtr* outputDetail,
                            std::string* errorMessage)
 {
-    const ConvertVDBParams params = readParams(args.time, args.view);
+    const VDBConvertParams params = readParams(args.time, args.view);
     const GeoDetailConstPtr reference = args.getInputDetail(1);
     const GeoDetailConstPtr mask = args.getInputDetail(2);
     std::vector<std::string> warnings;

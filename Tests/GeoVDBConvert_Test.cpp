@@ -810,16 +810,16 @@ TEST(GeoVDBConvertTest, ValuesConvertToAnotherTypeKeepingTheTopology)
 {
     const openvdb::FloatGrid::Ptr source = sphereSdf();
     std::string error;
-    const GeoVDBGridBaseConstPtr same = geoConvertVDBValues(source, eGeoVDBValueTypeSame, eGeoVDBPrecisionSame, &error);
+    const GeoVDBGridBaseConstPtr same = geoVDBConvertValues(source, eGeoVDBValueTypeSame, eGeoVDBPrecisionSame, &error);
     EXPECT_EQ(same.get(), source.get());
 
-    const GeoVDBGridBaseConstPtr wide = geoConvertVDBValues(source, eGeoVDBValueTypeSame, eGeoVDBPrecision64, &error);
+    const GeoVDBGridBaseConstPtr wide = geoVDBConvertValues(source, eGeoVDBValueTypeSame, eGeoVDBPrecision64, &error);
     const openvdb::DoubleGrid::ConstPtr doubles = openvdb::gridConstPtrCast<openvdb::DoubleGrid>(wide);
     ASSERT_NE(doubles, nullptr) << error;
     EXPECT_EQ(doubles->getGridClass(), openvdb::GRID_LEVEL_SET);
     EXPECT_EQ(doubles->activeVoxelCount(), source->activeVoxelCount());
 
-    const GeoVDBGridBaseConstPtr vectors = geoConvertVDBValues(source, eGeoVDBValueTypeVector, eGeoVDBPrecisionSame, &error);
+    const GeoVDBGridBaseConstPtr vectors = geoVDBConvertValues(source, eGeoVDBValueTypeVector, eGeoVDBPrecisionSame, &error);
     const openvdb::Vec3SGrid::ConstPtr vec = openvdb::gridConstPtrCast<openvdb::Vec3SGrid>(vectors);
     ASSERT_NE(vec, nullptr) << error;
     EXPECT_EQ(vec->activeVoxelCount(), source->activeVoxelCount());

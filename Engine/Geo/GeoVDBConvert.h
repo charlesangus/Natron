@@ -308,7 +308,7 @@ enum GeoVDBPrecisionEnum {
  * a bool is 1 or 0. Only float grids keep their SDF or fog class. @p grid itself when nothing
  * changes. Null with @p error set for a value type it cannot read.
  **/
-GeoVDBGridBaseConstPtr geoConvertVDBValues(const GeoVDBGridBaseConstPtr& grid,
+GeoVDBGridBaseConstPtr geoVDBConvertValues(const GeoVDBGridBaseConstPtr& grid,
                                            GeoVDBValueTypeEnum type,
                                            GeoVDBPrecisionEnum precision,
                                            std::string* error);

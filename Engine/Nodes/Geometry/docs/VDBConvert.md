@@ -1,8 +1,8 @@
-# ConvertVDB
+# VDBConvert
 
 Tolerance: none recorded.
 
-ConvertVDB converts the VDB primitives on its Source input. It can turn them into polygons along a surface, or into other VDBs: between signed distance fields (SDFs) and fog volumes, or to another value type and precision, pruned and flood filled. Other geometry passes through unchanged, and so do VDB primitives the group leaves out.
+VDBConvert converts the VDB primitives on its Source input. It can turn them into polygons along a surface, or into other VDBs: between signed distance fields (SDFs) and fog volumes, or to another value type and precision, pruned and flood filled. Other geometry passes through unchanged, and so do VDB primitives the group leaves out.
 
 ## Inputs
 

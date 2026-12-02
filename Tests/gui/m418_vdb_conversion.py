@@ -1,12 +1,12 @@
 """Surfaces and points turned into VDB volumes and back into polygons reach the 3D viewer.
 
 Graph: a GeoPrimitive sphere into VDBFromPolygons, and a GeoPrimitive sphere's points into
-VDBFromParticles, each into a ConvertVDB set to Polygons; one of the two feeds a GeoToUSD, merged
+VDBFromParticles, each into a VDBConvert set to Polygons; one of the two feeds a GeoToUSD, merged
 with a USDCamera looking at the origin, into Viewer1. The script checks:
   - both VDB nodes report their grids' active voxels and memory in their info;
   - mesh to SDF to polygons: the centre of the framed view differs from its corner, and a click there
     selects a prim that draws no volume guide (the volume became polygons);
-  - with ConvertVDB's group excluding every grid, the VDB passes through: a click at the centre selects
+  - with VDBConvert's group excluding every grid, the VDB passes through: a click at the centre selects
     it and draws its volume guide;
   - particles to SDF to polygons: the same polygon checks on the particle branch.
 The viewer draws a volume's guide only while the volume is selected, so each check selects first.
@@ -56,8 +56,8 @@ try:
     from_polygons = make("VDBFromPolygons", 0, 120)
     require(from_polygons.connectInput(0, mesh), "connect the sphere into VDBFromPolygons")
     param(from_polygons, "voxelSize").set(0.05)
-    mesh_convert = make("ConvertVDB", 0, 240)
-    require(mesh_convert.connectInput(0, from_polygons), "connect VDBFromPolygons into ConvertVDB")
+    mesh_convert = make("VDBConvert", 0, 240)
+    require(mesh_convert.connectInput(0, from_polygons), "connect VDBFromPolygons into VDBConvert")
 
     points = make("GeoPrimitive", 300, 0)
     param(points, "type").set(SPHERE)
@@ -67,8 +67,8 @@ try:
     require(from_particles.connectInput(0, points), "connect the sphere's points into VDBFromParticles")
     param(from_particles, "voxelSize").set(0.05)
     param(from_particles, "radiusScale").set(0.3)
-    particles_convert = make("ConvertVDB", 300, 240)
-    require(particles_convert.connectInput(0, from_particles), "connect VDBFromParticles into ConvertVDB")
+    particles_convert = make("VDBConvert", 300, 240)
+    require(particles_convert.connectInput(0, from_particles), "connect VDBFromParticles into VDBConvert")
 
     to_usd = make("GeoToUSD", 150, 360)
     cam = make("USDCamera", 300, 360)

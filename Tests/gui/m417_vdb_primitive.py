@@ -1,6 +1,6 @@
 """A VDB volume read into native geometry reaches the 3D viewer and a Storm render as a UsdVolVolume.
 
-Graph: GeoVDBRead(m417-fog-sphere.vdb) into GeoToUSD, merged with a USDCamera (VolumeCam) looking
+Graph: VDBRead(m417-fog-sphere.vdb) into GeoToUSD, merged with a USDCamera (VolumeCam) looking
 at the origin, into USDRender. The fixture is a fog volume sphere of radius 1 at the origin, one
 float grid named "density"; $NATRON_M417_VDB overrides its path. The script checks:
   - with Viewer1 on the merge, the scene view draws the stage with no "volume" guide while nothing is
@@ -84,12 +84,12 @@ try:
         node.setPosition(x, y)
         return node
 
-    read = make("GeoVDBRead", 0, 0)
+    read = make("VDBRead", 0, 0)
     require(read.getParam("file") is not None and read.getParam("grids") is not None,
-            "GeoVDBRead has file and grids parameters")
+            "VDBRead has file and grids parameters")
     read.getParam("file").setValue(vdb_path)
     to_usd = make("GeoToUSD", 0, 120)
-    require(to_usd.connectInput(0, read), "connect the GeoVDBRead into the GeoToUSD")
+    require(to_usd.connectInput(0, read), "connect the VDBRead into the GeoToUSD")
     cam = make("USDCamera", 150, 120)
     cam.setScriptName("VolumeCam")
     cam.getParam("translate").set(0.0, 0.0, 6.0)

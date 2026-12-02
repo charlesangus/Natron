@@ -35,4 +35,4 @@ Select one of these by a path pattern over the parent prim when the group may ch
 
 The 3D view shows an SDF as its surface: the polygons where the distance is zero, lit and shaded like other geometry. Picking them picks the VDB primitive. A volume that also holds a fog volume is still drawn as a volume. The surface is built in the background, and the volume's bounding box shows until it is ready. The viewer's **SDF Adaptivity** sets how far flat parts of the surface are simplified, 0.1 by default; grids of more than ten million active voxels are shown at 0.3 or coarser.
 
-Renders do not change: USDRender gets the volume, whatever renderer it uses. To render an SDF as a surface, turn it into polygons with ConvertVDB before GeoToUSD.
+Renders do not change: USDRender gets the volume, whatever renderer it uses. To render an SDF as a surface, turn it into polygons with VDBConvert before GeoToUSD.

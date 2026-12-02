@@ -1,11 +1,11 @@
-"""GeoVDBRead reads a sequence of .vdb files, one per frame, written by VDBWrite.
+"""VDBRead reads a sequence of .vdb files, one per frame, written by VDBWrite.
 
 Graph: GeoPrimitive (sphere) -> GeoTransform -> VDBFromPolygons -> VDBWrite renders frame 1, then,
 with the GeoTransform moved MOVE_X along X, frame 2, to f22-vdb-sequence/smoke.####.vdb under
-$NATRON_GUI_TEST_OUT. A GeoVDBRead on that pattern feeds a ConvertVDB (Polygons) shown in Viewer1.
+$NATRON_GUI_TEST_OUT. A VDBRead on that pattern feeds a VDBConvert (Polygons) shown in Viewer1.
 The script checks:
   - VDBWrite wrote both files;
-  - the GeoVDBRead's First Frame and Last Frame, and its original frame range, are 1 and 2;
+  - the VDBRead's First Frame and Last Frame, and its original frame range, are 1 and 2;
   - the 3D view's geometry bounds (natronGeoBounds) at frame 2 are those of frame 1 moved MOVE_X
     along X.
 Screenshots: f22_vdb_sequence_frame1.png and f22_vdb_sequence_frame2.png.
@@ -137,21 +137,21 @@ try:
         yield from write_frame(2)
 
         section("frame range")
-        read = make("GeoVDBRead", 300, 240)
+        read = make("VDBRead", 300, 240)
         param(read, "file").setValue(pattern)
         ok = yield ("until", lambda: (read.getParam("firstFrame").getValue(), read.getParam("lastFrame").getValue()) == (1, 2),
                     POLL_TIMEOUT_S)
-        check(ok, "GeoVDBRead's First Frame and Last Frame are 1 and 2 (got %r, %r)"
+        check(ok, "VDBRead's First Frame and Last Frame are 1 and 2 (got %r, %r)"
               % (read.getParam("firstFrame").getValue(), read.getParam("lastFrame").getValue()))
         original = param(read, "originalFrameRange")
         check((original.getValue(0), original.getValue(1)) == (1, 2),
-              "GeoVDBRead's original frame range is 1 to 2 (got %r, %r)" % (original.getValue(0), original.getValue(1)))
+              "VDBRead's original frame range is 1 to 2 (got %r, %r)" % (original.getValue(0), original.getValue(1)))
 
         section("frames differ in the viewer")
-        convert = make("ConvertVDB", 300, 360)
-        require(convert.connectInput(0, read), "connect GeoVDBRead into ConvertVDB")
+        convert = make("VDBConvert", 300, 360)
+        require(convert.connectInput(0, read), "connect VDBRead into VDBConvert")
         param(convert, "convertTo").setValue(0)
-        require(viewer.connectInput(0, convert), "connect the Viewer to the ConvertVDB")
+        require(viewer.connectInput(0, convert), "connect the Viewer to the VDBConvert")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
         ok = yield ("until", lambda: view() is not None, POLL_TIMEOUT_S)

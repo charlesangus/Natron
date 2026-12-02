@@ -207,7 +207,7 @@ vdbFilterSdfs(GeoDetailBuilder& builder,
                 || found->isType<openvdb::Int64Grid>() || found->isType<openvdb::BoolGrid>());
         if (scalar) {
             std::string why;
-            const GeoVDBGridBaseConstPtr asFloat = found->isType<openvdb::FloatGrid>() ? found : geoConvertVDBValues(found, eGeoVDBValueTypeFloat, eGeoVDBPrecision32, &why);
+            const GeoVDBGridBaseConstPtr asFloat = found->isType<openvdb::FloatGrid>() ? found : geoVDBConvertValues(found, eGeoVDBValueTypeFloat, eGeoVDBPrecision32, &why);
             mask = asFloat ? openvdb::gridConstPtrCast<openvdb::FloatGrid>(asFloat) : openvdb::FloatGrid::ConstPtr();
         }
         if (found && !scalar) {

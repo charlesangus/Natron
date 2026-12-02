@@ -144,7 +144,7 @@ GeoDisplayBar::GeoDisplayBar(QWidget* parent)
     const QString adaptivityTip = tr("How far the isosurface an SDF is shown as merges polygons where the surface is flat, "
                                      "from 0, every voxel's polygons, to 1, the fewest. Grids of more than ten million active "
                                      "voxels are shown at least at 0.3. Only the view shows SDFs as surfaces: a render shows "
-                                     "the volume, so use ConvertVDB to polygons to render the surface.");
+                                     "the volume, so use VDBConvert to polygons to render the surface.");
     QLabel* adaptivityLabel = new QLabel(tr("SDF Adaptivity"), this);
     adaptivityLabel->setToolTip(adaptivityTip);
     layout->addWidget(adaptivityLabel);

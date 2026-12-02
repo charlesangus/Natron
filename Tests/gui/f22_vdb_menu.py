@@ -38,7 +38,7 @@ PROP_GROUPING = "natronGrouping"
 PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 
 VDB_IDS = [
-    "GeoVDBRead", "VDBFromPolygons", "VDBFromParticles", "ConvertVDB", "VDBResample",
+    "VDBRead", "VDBFromPolygons", "VDBFromParticles", "VDBConvert", "VDBResample",
     "VDBSmoothSDF", "VDBReshapeSDF", "VDBCombine", "VDBAnalysis", "VolumeWrangle", "VDBWrite",
 ]
 

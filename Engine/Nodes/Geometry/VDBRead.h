@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Geometry_GeoVDBRead_h
-#define Engine_Nodes_Geometry_GeoVDBRead_h
+#ifndef Engine_Nodes_Geometry_VDBRead_h
+#define Engine_Nodes_Geometry_VDBRead_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -38,11 +38,11 @@
 #include "Engine/Nodes/IO/ReadTimeDomainKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
-#define PLUGINID_NATRON_GEOVDBREAD "GeoVDBRead"
+#define PLUGINID_NATRON_VDBREAD "VDBRead"
 
-#define kGeoVDBReadParamFile "file"
-#define kGeoVDBReadParamReload "reload"
-#define kGeoVDBReadParamGrids "grids"
+#define kVDBReadParamFile "file"
+#define kVDBReadParamReload "reload"
+#define kVDBReadParamGrids "grids"
 
 NATRON_NAMESPACE_ENTER
 
@@ -52,12 +52,12 @@ NATRON_NAMESPACE_ENTER
  * file stamping are GeoFile's (GeoFile::readFrameAt()), black frames being empty geometry. A file
  * that exists but cannot be read is a node error; an empty file name gives empty geometry.
  **/
-class GeoVDBRead
+class VDBRead
     : public NativeEffectBase {
 public:
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_GEOVDBREAD,
-        .label = "GeoVDBRead",
+        .id = PLUGINID_NATRON_VDBREAD,
+        .label = "VDBRead",
         .description = "Read volumes from an OpenVDB (.vdb) file, or a sequence with the frame number in "
                        "the name as ####, %04d or $F4: each selected grid becomes one VDB primitive on one "
                        "point at the grid's origin, its name in the primitive attribute name.",
@@ -70,11 +70,11 @@ public:
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new GeoVDBRead(node);
+        return new VDBRead(node);
     }
 
-    explicit GeoVDBRead(NodePtr node);
-    virtual ~GeoVDBRead();
+    explicit VDBRead(NodePtr node);
+    virtual ~VDBRead();
 
     /**
      * @brief Appends the grids of @p path whose names match @p grids (space-separated globs, ^ to
@@ -121,4 +121,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Geometry_GeoVDBRead_h
+#endif // Engine_Nodes_Geometry_VDBRead_h

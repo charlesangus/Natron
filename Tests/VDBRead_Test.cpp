@@ -48,13 +48,13 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
-#include "Engine/Nodes/Geometry/GeoVDBRead.h"
+#include "Engine/Nodes/Geometry/VDBRead.h"
 #include "Engine/Nodes/IO/ReadTimeDomain.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
-static_assert(GeoVDBRead::kNodeSpec.outputKind == eDataKindGeometry, "GeoVDBRead produces geometry");
+static_assert(VDBRead::kNodeSpec.outputKind == eDataKindGeometry, "VDBRead produces geometry");
 
 namespace {
 
@@ -117,7 +117,7 @@ sorted(std::vector<std::string> names)
 
 } // namespace
 
-TEST(GeoVDBRead, ListsTheGridsOfAFile)
+TEST(VDBRead, ListsTheGridsOfAFile)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -129,7 +129,7 @@ TEST(GeoVDBRead, ListsTheGridsOfAFile)
     EXPECT_EQ(sorted(names), (std::vector<std::string> { "density", "surface", "vel" }));
 }
 
-TEST(GeoVDBRead, ReadsEveryGridAsAPrimitive)
+TEST(VDBRead, ReadsEveryGridAsAPrimitive)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -137,7 +137,7 @@ TEST(GeoVDBRead, ReadsEveryGridAsAPrimitive)
 
     GeoDetailBuilder b;
     std::string err;
-    ASSERT_TRUE(GeoVDBRead::readFile(path, "*", b, &err)) << err;
+    ASSERT_TRUE(VDBRead::readFile(path, "*", b, &err)) << err;
     const GeoDetail d = b.finish();
     ASSERT_EQ(d.primitiveCount(), GeoIndex(3));
     EXPECT_EQ(d.pointCount(), GeoIndex(3));
@@ -150,7 +150,7 @@ TEST(GeoVDBRead, ReadsEveryGridAsAPrimitive)
     EXPECT_EQ(geoVDBFieldInfo(*geoVDBGrid(d, primIndexByName(d, "vel"))).dataType, "float3");
 }
 
-TEST(GeoVDBRead, GridPatternSelectsByName)
+TEST(VDBRead, GridPatternSelectsByName)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -158,15 +158,15 @@ TEST(GeoVDBRead, GridPatternSelectsByName)
 
     GeoDetailBuilder b;
     std::string err;
-    ASSERT_TRUE(GeoVDBRead::readFile(path, "* ^vel", b, &err)) << err;
+    ASSERT_TRUE(VDBRead::readFile(path, "* ^vel", b, &err)) << err;
     EXPECT_EQ(sorted(primNames(b.finish())), (std::vector<std::string> { "density", "surface" }));
 
     GeoDetailBuilder one;
-    ASSERT_TRUE(GeoVDBRead::readFile(path, "dens*", one, &err)) << err;
+    ASSERT_TRUE(VDBRead::readFile(path, "dens*", one, &err)) << err;
     EXPECT_EQ(primNames(one.finish()), (std::vector<std::string> { "density" }));
 }
 
-TEST(GeoVDBRead, ReadsTheSameContentHashTwice)
+TEST(VDBRead, ReadsTheSameContentHashTwice)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -175,26 +175,26 @@ TEST(GeoVDBRead, ReadsTheSameContentHashTwice)
     GeoDetailBuilder first;
     GeoDetailBuilder second;
     std::string err;
-    ASSERT_TRUE(GeoVDBRead::readFile(path, "*", first, &err)) << err;
-    ASSERT_TRUE(GeoVDBRead::readFile(path, "*", second, &err)) << err;
+    ASSERT_TRUE(VDBRead::readFile(path, "*", first, &err)) << err;
+    ASSERT_TRUE(VDBRead::readFile(path, "*", second, &err)) << err;
     EXPECT_EQ(first.finish().contentHash(), second.finish().contentHash());
 }
 
-TEST(GeoVDBRead, MissingFileFails)
+TEST(VDBRead, MissingFileFails)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     GeoDetailBuilder b;
     std::string err;
-    EXPECT_FALSE(GeoVDBRead::readFile(dir.filePath(QString::fromUtf8("none.vdb")).toStdString(), "*", b, &err));
+    EXPECT_FALSE(VDBRead::readFile(dir.filePath(QString::fromUtf8("none.vdb")).toStdString(), "*", b, &err));
     EXPECT_FALSE(err.empty());
 
     GeoDetailBuilder empty;
-    EXPECT_TRUE(GeoVDBRead::readFile(std::string(), "*", empty, &err));
+    EXPECT_TRUE(VDBRead::readFile(std::string(), "*", empty, &err));
     EXPECT_EQ(empty.finish().primitiveCount(), GeoIndex(0));
 }
 
-TEST(GeoVDBRead, ReadsTheCommittedFogSphereFixture)
+TEST(VDBRead, ReadsTheCommittedFogSphereFixture)
 {
     const std::string path = NATRON_TESTS_FIXTURES_DIR "/m417-fog-sphere.vdb";
     std::vector<std::string> names;
@@ -203,7 +203,7 @@ TEST(GeoVDBRead, ReadsTheCommittedFogSphereFixture)
     EXPECT_EQ(names, (std::vector<std::string> { "density" }));
 
     GeoDetailBuilder b;
-    ASSERT_TRUE(GeoVDBRead::readFile(path, "*", b, &err)) << err;
+    ASSERT_TRUE(VDBRead::readFile(path, "*", b, &err)) << err;
     const GeoDetail d = b.finish();
     ASSERT_EQ(d.primitiveCount(), GeoIndex(1));
     EXPECT_EQ(geoVDBName(d, 0), "density");
@@ -221,7 +221,7 @@ TEST(GeoVDBRead, ReadsTheCommittedFogSphereFixture)
     EXPECT_NEAR(density->getConstAccessor().getValue(openvdb::Coord(0, 0, 0)), 1.f, 1e-3f);
 }
 
-TEST(GeoVDBRead, AGridReallyNamedWithABracketedNumberKeepsItsName)
+TEST(VDBRead, AGridReallyNamedWithABracketedNumberKeepsItsName)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -265,14 +265,14 @@ writeGrids(const std::string& path,
 
 } // namespace
 
-class GeoVDBReadNodeTest
+class VDBReadNodeTest
     : public BaseTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
         BaseTest::SetUp();
         ASSERT_TRUE(_tmp.isValid());
-        _read = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOVDBREAD));
+        _read = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBREAD));
         ASSERT_TRUE(_read != NULL);
     }
 
@@ -331,7 +331,7 @@ protected:
 
     KnobFilePtr fileKnob() const
     {
-        return std::dynamic_pointer_cast<KnobFile>(_read->getKnobByName(kGeoVDBReadParamFile));
+        return std::dynamic_pointer_cast<KnobFile>(_read->getKnobByName(kVDBReadParamFile));
     }
 
     void setChoice(const char* name,
@@ -369,11 +369,11 @@ protected:
     NodePtr _read;
 };
 
-TEST_F(GeoVDBReadNodeTest, ASequenceReadsEachFramesFile)
+TEST_F(VDBReadNodeTest, ASequenceReadsEachFramesFile)
 {
     writeGrids(_tmp.filePath(QString::fromUtf8("smoke.0001.vdb")).toStdString(), { "density" });
     writeGrids(_tmp.filePath(QString::fromUtf8("smoke.0002.vdb")).toStdString(), { "density", "temperature" });
-    const KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(_read->getKnobByName(kGeoVDBReadParamFile));
+    const KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(_read->getKnobByName(kVDBReadParamFile));
     ASSERT_TRUE(file != NULL);
 
     file->setValue(_tmp.filePath(QString::fromUtf8("smoke.####.vdb")).toStdString());
@@ -383,15 +383,15 @@ TEST_F(GeoVDBReadNodeTest, ASequenceReadsEachFramesFile)
     EXPECT_EQ(gridsAt(1.), (std::vector<std::string> { "density" }));
 }
 
-TEST_F(GeoVDBReadNodeTest, TheFileParameterOpensSequences)
+TEST_F(VDBReadNodeTest, TheFileParameterOpensSequences)
 {
     const KnobFilePtr file = fileKnob();
     ASSERT_TRUE(file != NULL);
     EXPECT_TRUE(file->opensSequences());
-    EXPECT_TRUE(_read->getKnobByName(kGeoVDBReadParamReload) != NULL);
+    EXPECT_TRUE(_read->getKnobByName(kVDBReadParamReload) != NULL);
 }
 
-TEST_F(GeoVDBReadNodeTest, EveryFrameTokenReadsTheSequence)
+TEST_F(VDBReadNodeTest, EveryFrameTokenReadsTheSequence)
 {
     writeFrame("smoke", 1);
     writeFrame("smoke", 2);
@@ -406,7 +406,7 @@ TEST_F(GeoVDBReadNodeTest, EveryFrameTokenReadsTheSequence)
     }
 }
 
-TEST_F(GeoVDBReadNodeTest, TheFrameRangeFollowsTheFilesOnDisk)
+TEST_F(VDBReadNodeTest, TheFrameRangeFollowsTheFilesOnDisk)
 {
     writeFrame("smoke", 2);
     writeFrame("smoke", 5);
@@ -425,7 +425,7 @@ TEST_F(GeoVDBReadNodeTest, TheFrameRangeFollowsTheFilesOnDisk)
     EXPECT_EQ(5., last);
 }
 
-TEST_F(GeoVDBReadNodeTest, TheFrameOffsetShiftsTheSequence)
+TEST_F(VDBReadNodeTest, TheFrameOffsetShiftsTheSequence)
 {
     writeFrame("smoke", 1);
     writeFrame("smoke", 2);
@@ -449,7 +449,7 @@ TEST_F(GeoVDBReadNodeTest, TheFrameOffsetShiftsTheSequence)
     EXPECT_EQ(gridsAt(1.), frameGrids(2));
 }
 
-TEST_F(GeoVDBReadNodeTest, BeforeAndAfterTheRangeHoldLoopOrAreEmpty)
+TEST_F(VDBReadNodeTest, BeforeAndAfterTheRangeHoldLoopOrAreEmpty)
 {
     for (int frame = 1; frame <= 3; ++frame) {
         writeFrame("smoke", frame);
@@ -475,7 +475,7 @@ TEST_F(GeoVDBReadNodeTest, BeforeAndAfterTheRangeHoldLoopOrAreEmpty)
     EXPECT_FALSE(error.empty());
 }
 
-TEST_F(GeoVDBReadNodeTest, AMissingFrameIsAnErrorNamingTheFileOrLoadsTheNearest)
+TEST_F(VDBReadNodeTest, AMissingFrameIsAnErrorNamingTheFileOrLoadsTheNearest)
 {
     writeFrame("smoke", 1);
     writeFrame("smoke", 4);

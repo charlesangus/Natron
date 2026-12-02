@@ -1774,7 +1774,7 @@ geoFogToSdf(const openvdb::GridBase& grid,
 }
 
 GeoVDBGridBaseConstPtr
-geoConvertVDBValues(const GeoVDBGridBaseConstPtr& grid,
+geoVDBConvertValues(const GeoVDBGridBaseConstPtr& grid,
                     GeoVDBValueTypeEnum type,
                     GeoVDBPrecisionEnum precision,
                     std::string* error)

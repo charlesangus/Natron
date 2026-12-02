@@ -7,7 +7,7 @@ into the Viewer. The script checks:
     background by more than CENTRE_DIFFERENCE levels in some channel (screenshot sdf_viewer);
   - a click at the centre selects the level set's prim and draws no volume guide for it, as the prim is
     shown as a mesh;
-  - a ConvertVDB turning the SDF to fog after VDBFromPolygons leaves the volume a volume: no mesh, nothing
+  - a VDBConvert turning the SDF to fog after VDBFromPolygons leaves the volume a volume: no mesh, nothing
     pending, and a click at the centre selects it and draws its volume guide (screenshot sdf_viewer_fog).
 The viewer draws a volume's guide only while the volume is selected, so each check selects first.
 
@@ -53,8 +53,8 @@ try:
     sphere.getParam("sphereRadius").setValue(1.0)
     to_vdb = make("VDBFromPolygons", 0, 120)
     require(to_vdb.connectInput(0, sphere), "connect the sphere into VDBFromPolygons")
-    to_fog = make("ConvertVDB", 0, 240)
-    require(to_fog.connectInput(0, to_vdb), "connect VDBFromPolygons into ConvertVDB")
+    to_fog = make("VDBConvert", 0, 240)
+    require(to_fog.connectInput(0, to_vdb), "connect VDBFromPolygons into VDBConvert")
     to_fog.getParam("convertTo").setValue(CONVERT_TO_VDB)
     to_fog.getParam("vdbClass").setValue(SDF_TO_FOG)
     viewer = app.getNode("Viewer1")
@@ -202,7 +202,7 @@ try:
               % (selection(), volume_guides()))
 
         section("fog volume stays a volume")
-        yield from show(to_fog, "ConvertVDB")
+        yield from show(to_fog, "VDBConvert")
         ok = yield ("until", fog_shown, POLL_TIMEOUT_S)
         report("NOTE meshes %r, pending %r" % (prop("natronGeoSdfMeshes"), prop("natronGeoSdfPending")))
         check(ok, "the fog volume is not meshed: no mesh and nothing pending")

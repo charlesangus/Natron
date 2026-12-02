@@ -98,10 +98,10 @@ set(Tests_SOURCES
     GeoUVProject_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
+    VDBConvert_Test.cpp
     VDBFrom_Test.cpp
-    ConvertVDB_Test.cpp
+    VDBRead_Test.cpp
     VDBSdfOps_Test.cpp
-    GeoVDBRead_Test.cpp
     VDBWrite_Test.cpp
     GeoVDBDisplayMesh_Test.cpp
     GeoWrangleParams_Test.cpp

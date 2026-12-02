@@ -1225,7 +1225,7 @@ ViewerInstance::initializeKnobs()
                                                                   "polygons where the surface is flat, from 0, every voxel's polygons, "
                                                                   "to 1, the fewest. Grids of more than ten million active voxels are "
                                                                   "shown at least at 0.3. Only the view shows SDFs as surfaces: a render "
-                                                                  "shows the volume, so use ConvertVDB to polygons to render the surface."));
+                                                                  "shows the volume, so use VDBConvert to polygons to render the surface."));
     sdfAdaptivity->setDefaultValue(kGeoVDBDisplayAdaptivity);
     sdfAdaptivity->setMinimum(0.);
     sdfAdaptivity->setMaximum(1.);

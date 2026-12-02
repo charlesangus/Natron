@@ -39,8 +39,8 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/GeoVDBConvert.h"
 #include "Engine/GeoDetail.h"
-#include "Engine/Nodes/Geometry/ConvertVDB.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/VDBConvert.h"
 #include "Engine/Nodes/Geometry/VDBResample.h"
 
 NATRON_NAMESPACE_USING
@@ -138,11 +138,11 @@ GeoDetail
 meshed(const GeoDetail& source,
        double adaptivity)
 {
-    ConvertVDBParams params;
+    VDBConvertParams params;
     params.mesh.adaptivity = adaptivity;
     GeoDetailBuilder b(source);
     std::string error;
-    EXPECT_TRUE(ConvertVDB::apply(b, params, nullptr, nullptr, nullptr, &error)) << error;
+    EXPECT_TRUE(VDBConvert::apply(b, params, nullptr, nullptr, nullptr, &error)) << error;
 
     return b.finish();
 }
@@ -180,13 +180,13 @@ maskSphere()
 }
 
 GeoDetail
-maskedMesh(const ConvertVDBParams& params,
+maskedMesh(const VDBConvertParams& params,
            const GeoDetail* mask,
            std::vector<std::string>* notes = nullptr)
 {
     GeoDetailBuilder b(sphereVolume(false));
     std::string error;
-    EXPECT_TRUE(ConvertVDB::apply(b, params, nullptr, mask, notes, &error)) << error;
+    EXPECT_TRUE(VDBConvert::apply(b, params, nullptr, mask, notes, &error)) << error;
 
     return b.finish();
 }
@@ -199,7 +199,7 @@ activeDim(const openvdb::GridBase& grid)
 
 } // namespace
 
-TEST(ConvertVDBTest, AdaptivityMakesFewerPolygonsWithTheSameBounds)
+TEST(VDBConvertTest, AdaptivityMakesFewerPolygonsWithTheSameBounds)
 {
     const GeoDetail source = cubeVolumeAndCard();
     ASSERT_EQ(countPrimitives(source, eGeoPrimitiveVDB), GeoIndex(1));
@@ -221,7 +221,7 @@ TEST(ConvertVDBTest, AdaptivityMakesFewerPolygonsWithTheSameBounds)
     }
 }
 
-TEST(ConvertVDBTest, FogVolumesMeshAtTheFogIsovalue)
+TEST(VDBConvertTest, FogVolumesMeshAtTheFogIsovalue)
 {
     const GeoDetail mesh = meshed(sphereVolume(true), 0.);
     ASSERT_GT(mesh.primitiveCount(), GeoIndex(100));
@@ -232,54 +232,54 @@ TEST(ConvertVDBTest, FogVolumesMeshAtTheFogIsovalue)
     }
 }
 
-TEST(ConvertVDBTest, SdfAndFogSwapAndKeepTheName)
+TEST(VDBConvertTest, SdfAndFogSwapAndKeepTheName)
 {
-    ConvertVDBParams toFog;
-    toFog.target = eConvertVDBTargetVDB;
-    toFog.vdbClass = eConvertVDBClassSDFToFog;
+    VDBConvertParams toFog;
+    toFog.target = eVDBConvertTargetVDB;
+    toFog.vdbClass = eVDBConvertClassSDFToFog;
     GeoDetailBuilder b(sphereVolume(false));
     std::string error;
-    ASSERT_TRUE(ConvertVDB::apply(b, toFog, nullptr, nullptr, nullptr, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(b, toFog, nullptr, nullptr, nullptr, &error)) << error;
     const GeoDetail fog = b.finish();
     const GeoVDBGridBaseConstPtr fogGrid = firstVDB(fog, "sphere");
     ASSERT_NE(fogGrid, nullptr);
     EXPECT_EQ(fogGrid->getGridClass(), openvdb::GRID_FOG_VOLUME);
 
-    ConvertVDBParams toSdf;
-    toSdf.target = eConvertVDBTargetVDB;
-    toSdf.vdbClass = eConvertVDBClassFogToSDF;
+    VDBConvertParams toSdf;
+    toSdf.target = eVDBConvertTargetVDB;
+    toSdf.vdbClass = eVDBConvertClassFogToSDF;
     GeoDetailBuilder c(fog);
-    ASSERT_TRUE(ConvertVDB::apply(c, toSdf, nullptr, nullptr, nullptr, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(c, toSdf, nullptr, nullptr, nullptr, &error)) << error;
     const GeoVDBGridBaseConstPtr sdfGrid = firstVDB(c.finish(), "sphere");
     ASSERT_NE(sdfGrid, nullptr);
     EXPECT_EQ(sdfGrid->getGridClass(), openvdb::GRID_LEVEL_SET);
 }
 
-TEST(ConvertVDBTest, TheGroupLeavesOtherVolumesAlone)
+TEST(VDBConvertTest, TheGroupLeavesOtherVolumesAlone)
 {
-    ConvertVDBParams params;
+    VDBConvertParams params;
     params.group = "^sphere";
     GeoDetailBuilder b(sphereVolume(false));
     std::string error;
-    ASSERT_TRUE(ConvertVDB::apply(b, params, nullptr, nullptr, nullptr, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(b, params, nullptr, nullptr, nullptr, &error)) << error;
     const GeoDetail out = b.finish();
     EXPECT_EQ(countPrimitives(out, eGeoPrimitiveVDB), GeoIndex(1));
     EXPECT_EQ(countPrimitives(out, eGeoPrimitivePolygon), GeoIndex(0));
 }
 
-TEST(ConvertVDBTest, VectorGridsAreLeftWithANote)
+TEST(VDBConvertTest, VectorGridsAreLeftWithANote)
 {
     geoInitializeOpenVDB();
     GeoDetailBuilder b;
     geoAppendVDB(b, openvdb::Vec3SGrid::create(), "vel");
     std::vector<std::string> notes;
     std::string error;
-    ASSERT_TRUE(ConvertVDB::apply(b, ConvertVDBParams(), nullptr, nullptr, &notes, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(b, VDBConvertParams(), nullptr, nullptr, &notes, &error)) << error;
     EXPECT_EQ(countPrimitives(b.finish(), eGeoPrimitiveVDB), GeoIndex(1));
     EXPECT_EQ(notes.size(), 1u);
 }
 
-TEST(ConvertVDBTest, GridsBesideTheSdfAreMeshedOnlyWhenNamed)
+TEST(VDBConvertTest, GridsBesideTheSdfAreMeshedOnlyWhenNamed)
 {
     const GeoDetail sdfOnly = sphereVolume(false);
     const GeoIndex alone = countPrimitives(meshed(sdfOnly, 0.), eGeoPrimitivePolygon);
@@ -291,11 +291,11 @@ TEST(ConvertVDBTest, GridsBesideTheSdfAreMeshedOnlyWhenNamed)
     geoAppendVDB(withAttribute, attribute, "temperature");
     const GeoDetail source = withAttribute.finish();
 
-    ConvertVDBParams params;
+    VDBConvertParams params;
     GeoDetailBuilder b(source);
     std::vector<std::string> notes;
     std::string error;
-    ASSERT_TRUE(ConvertVDB::apply(b, params, nullptr, nullptr, &notes, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(b, params, nullptr, nullptr, &notes, &error)) << error;
     const GeoDetail out = b.finish();
     EXPECT_EQ(countPrimitives(out, eGeoPrimitivePolygon), alone);
     ASSERT_NE(firstVDB(out, "temperature"), nullptr);
@@ -303,23 +303,23 @@ TEST(ConvertVDBTest, GridsBesideTheSdfAreMeshedOnlyWhenNamed)
 
     params.group = "sphere temperature";
     GeoDetailBuilder c(source);
-    ASSERT_TRUE(ConvertVDB::apply(c, params, nullptr, nullptr, nullptr, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(c, params, nullptr, nullptr, nullptr, &error)) << error;
     EXPECT_EQ(countPrimitives(c.finish(), eGeoPrimitivePolygon), 2 * alone);
 }
 
-TEST(ConvertVDBTest, OnlySdfsBecomeFog)
+TEST(VDBConvertTest, OnlySdfsBecomeFog)
 {
     geoInitializeOpenVDB();
     GeoDetailBuilder b;
     openvdb::FloatGrid::Ptr attribute = openvdb::FloatGrid::create(0.f);
     attribute->tree().setValue(openvdb::Coord(0), -1.f);
     geoAppendVDB(b, attribute, "temperature");
-    ConvertVDBParams params;
-    params.target = eConvertVDBTargetVDB;
-    params.vdbClass = eConvertVDBClassSDFToFog;
+    VDBConvertParams params;
+    params.target = eVDBConvertTargetVDB;
+    params.vdbClass = eVDBConvertClassSDFToFog;
     std::vector<std::string> notes;
     std::string error;
-    ASSERT_TRUE(ConvertVDB::apply(b, params, nullptr, nullptr, &notes, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(b, params, nullptr, nullptr, &notes, &error)) << error;
     const openvdb::FloatGrid::ConstPtr out = openvdb::gridConstPtrCast<openvdb::FloatGrid>(firstVDB(b.finish(), "temperature"));
     ASSERT_NE(out, nullptr);
     EXPECT_EQ(out->getGridClass(), openvdb::GRID_UNKNOWN);
@@ -327,22 +327,22 @@ TEST(ConvertVDBTest, OnlySdfsBecomeFog)
     EXPECT_EQ(notes.size(), 1u);
 }
 
-TEST(ConvertVDBTest, TheValueTypeChangesOnlyWithoutAClassConversion)
+TEST(VDBConvertTest, TheValueTypeChangesOnlyWithoutAClassConversion)
 {
-    ConvertVDBParams params;
-    params.target = eConvertVDBTargetVDB;
+    VDBConvertParams params;
+    params.target = eVDBConvertTargetVDB;
     params.vdbPrecision = eGeoVDBPrecision64;
     GeoDetailBuilder b(sphereVolume(false));
     std::string error;
-    ASSERT_TRUE(ConvertVDB::apply(b, params, nullptr, nullptr, nullptr, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(b, params, nullptr, nullptr, nullptr, &error)) << error;
     const GeoVDBGridBaseConstPtr wide = firstVDB(b.finish(), "sphere");
     ASSERT_NE(wide, nullptr);
     EXPECT_TRUE(wide->isType<openvdb::DoubleGrid>());
     EXPECT_EQ(wide->getGridClass(), openvdb::GRID_LEVEL_SET);
 
-    params.vdbClass = eConvertVDBClassSDFToFog;
+    params.vdbClass = eVDBConvertClassSDFToFog;
     GeoDetailBuilder c(sphereVolume(false));
-    ASSERT_TRUE(ConvertVDB::apply(c, params, nullptr, nullptr, nullptr, &error)) << error;
+    ASSERT_TRUE(VDBConvert::apply(c, params, nullptr, nullptr, nullptr, &error)) << error;
     const GeoVDBGridBaseConstPtr fog = firstVDB(c.finish(), "sphere");
     ASSERT_NE(fog, nullptr);
     EXPECT_TRUE(fog->isType<openvdb::FloatGrid>());
@@ -454,7 +454,7 @@ TEST(VDBResampleTest, ExplicitModeTranslatesInVoxels)
     EXPECT_FALSE(VDBResample::apply(c, params, nullptr, nullptr, &error));
 }
 
-TEST(ConvertVDBTest, GlobbedSkipsAreInfoAndExactNamesWarn)
+TEST(VDBConvertTest, GlobbedSkipsAreInfoAndExactNamesWarn)
 {
     geoInitializeOpenVDB();
     GeoDetailBuilder b;
@@ -464,16 +464,16 @@ TEST(ConvertVDBTest, GlobbedSkipsAreInfoAndExactNamesWarn)
     std::vector<std::string> info;
     std::string error;
     GeoDetailBuilder globbed(vectors);
-    ASSERT_TRUE(ConvertVDB::apply(globbed, ConvertVDBParams(), nullptr, nullptr, &notes, &error, &info)) << error;
+    ASSERT_TRUE(VDBConvert::apply(globbed, VDBConvertParams(), nullptr, nullptr, &notes, &error, &info)) << error;
     EXPECT_EQ(notes.size(), 0u);
     EXPECT_EQ(info.size(), 1u);
 
-    ConvertVDBParams named;
+    VDBConvertParams named;
     named.group = "vel";
     notes.clear();
     info.clear();
     GeoDetailBuilder exact(vectors);
-    ASSERT_TRUE(ConvertVDB::apply(exact, named, nullptr, nullptr, &notes, &error, &info)) << error;
+    ASSERT_TRUE(VDBConvert::apply(exact, named, nullptr, nullptr, &notes, &error, &info)) << error;
     EXPECT_EQ(notes.size(), 1u);
     EXPECT_EQ(info.size(), 0u);
 
@@ -485,25 +485,25 @@ TEST(ConvertVDBTest, GlobbedSkipsAreInfoAndExactNamesWarn)
     notes.clear();
     info.clear();
     GeoDetailBuilder meshedBeside(source);
-    ASSERT_TRUE(ConvertVDB::apply(meshedBeside, ConvertVDBParams(), nullptr, nullptr, &notes, &error, &info)) << error;
+    ASSERT_TRUE(VDBConvert::apply(meshedBeside, VDBConvertParams(), nullptr, nullptr, &notes, &error, &info)) << error;
     EXPECT_EQ(notes.size(), 0u);
     EXPECT_EQ(info.size(), 1u);
 
-    ConvertVDBParams toFog;
-    toFog.target = eConvertVDBTargetVDB;
-    toFog.vdbClass = eConvertVDBClassSDFToFog;
+    VDBConvertParams toFog;
+    toFog.target = eVDBConvertTargetVDB;
+    toFog.vdbClass = eVDBConvertClassSDFToFog;
     notes.clear();
     info.clear();
     GeoDetailBuilder fogged(source);
-    ASSERT_TRUE(ConvertVDB::apply(fogged, toFog, nullptr, nullptr, &notes, &error, &info)) << error;
+    ASSERT_TRUE(VDBConvert::apply(fogged, toFog, nullptr, nullptr, &notes, &error, &info)) << error;
     EXPECT_EQ(notes.size(), 0u);
     EXPECT_EQ(info.size(), 1u);
 }
 
-TEST(ConvertVDBTest, TheSurfaceMaskLimitsThePolygons)
+TEST(VDBConvertTest, TheSurfaceMaskLimitsThePolygons)
 {
     const GeoDetail mask = maskSphere();
-    ConvertVDBParams params;
+    VDBConvertParams params;
     params.useSurfaceMask = true;
     params.surfaceMask = "mask";
     std::vector<std::string> notes;
@@ -524,16 +524,16 @@ TEST(ConvertVDBTest, TheSurfaceMaskLimitsThePolygons)
     EXPECT_NEAR(outside.min[0], -1., kVoxel);
 }
 
-TEST(ConvertVDBTest, AMissingMaskVDBWarnsAndMeshesEverything)
+TEST(VDBConvertTest, AMissingMaskVDBWarnsAndMeshesEverything)
 {
-    ConvertVDBParams params;
+    VDBConvertParams params;
     params.useSurfaceMask = true;
     params.surfaceMask = "mask";
     std::vector<std::string> notes;
     std::vector<std::string> info;
     GeoDetailBuilder b(sphereVolume(false));
     std::string error;
-    ASSERT_TRUE(ConvertVDB::apply(b, params, nullptr, nullptr, &notes, &error, &info)) << error;
+    ASSERT_TRUE(VDBConvert::apply(b, params, nullptr, nullptr, &notes, &error, &info)) << error;
     ASSERT_EQ(notes.size(), 1u);
     EXPECT_NE(notes[0].find("Surface Mask"), std::string::npos);
     const Box all = polygonPointBounds(b.finish());
@@ -541,7 +541,7 @@ TEST(ConvertVDBTest, AMissingMaskVDBWarnsAndMeshesEverything)
     EXPECT_NEAR(all.max[0], 1., kVoxel);
 }
 
-TEST(ConvertVDBTest, TheAdaptivityFieldScalesTheAdaptivity)
+TEST(VDBConvertTest, TheAdaptivityFieldScalesTheAdaptivity)
 {
     geoInitializeOpenVDB();
     GeoDetailBuilder m;
@@ -549,14 +549,14 @@ TEST(ConvertVDBTest, TheAdaptivityFieldScalesTheAdaptivity)
     const GeoDetail mask = m.finish();
     const GeoDetail source = cubeVolumeAndCard();
     const auto polygons = [&](double adaptivity, bool useField) {
-        ConvertVDBParams params;
+        VDBConvertParams params;
         params.mesh.adaptivity = adaptivity;
         params.useAdaptivityField = useField;
         params.adaptivityField = "adapt";
         GeoDetailBuilder b(source);
         std::vector<std::string> notes;
         std::string error;
-        EXPECT_TRUE(ConvertVDB::apply(b, params, nullptr, &mask, &notes, &error)) << error;
+        EXPECT_TRUE(VDBConvert::apply(b, params, nullptr, &mask, &notes, &error)) << error;
         EXPECT_TRUE(notes.empty());
 
         return countPrimitives(b.finish(), eGeoPrimitivePolygon);

@@ -317,7 +317,7 @@ combinePair(GeoVDBGridBaseConstPtr a,
 
     if (b && (b->type() != a->type())) {
         std::string why;
-        b = geoConvertVDBValues(b, type, precision, &why);
+        b = geoVDBConvertValues(b, type, precision, &why);
         if (!b) {
             return skip(why);
         }

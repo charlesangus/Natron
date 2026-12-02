@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "GeoVDBRead.h"
+#include "VDBRead.h"
 
 #include <exception>
 #include <memory>
@@ -42,11 +42,11 @@
 NATRON_NAMESPACE_ENTER
 
 bool
-GeoVDBRead::readFile(const std::string& path,
-                     std::string_view grids,
-                     GeoDetailBuilder& builder,
-                     std::string* error,
-                     const GeoVDBAbortFunc& aborted)
+VDBRead::readFile(const std::string& path,
+                  std::string_view grids,
+                  GeoDetailBuilder& builder,
+                  std::string* error,
+                  const GeoVDBAbortFunc& aborted)
 {
     if (path.empty()) {
         return true;
@@ -62,28 +62,28 @@ GeoVDBRead::readFile(const std::string& path,
     return true;
 }
 
-GeoVDBRead::GeoVDBRead(NodePtr node)
+VDBRead::VDBRead(NodePtr node)
     : NativeEffectBase(node)
 {
 }
 
-GeoVDBRead::~GeoVDBRead()
+VDBRead::~VDBRead()
 {
 }
 
 const NodeSpec*
-GeoVDBRead::nodeSpec() const
+VDBRead::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 void
-GeoVDBRead::initializeKnobs()
+VDBRead::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     KnobFilePtr file = createKnob<KnobFile>(tr("File").toStdString());
-    file->setName(kGeoVDBReadParamFile);
+    file->setName(kVDBReadParamFile);
     file->setHintToolTip(tr("The OpenVDB file to read. For a sequence, write the frame number as #### (one # per "
                             "digit), %04d, $F (unpadded) or $F4 (padded to 4 digits). A file that exists but cannot "
                             "be read is an error; an empty name gives empty geometry.")
@@ -94,7 +94,7 @@ GeoVDBRead::initializeKnobs()
     page->addKnob(file);
     _file = file;
 
-    KnobButtonPtr reload = file->createReloadButton(kGeoVDBReadParamReload,
+    KnobButtonPtr reload = file->createReloadButton(kVDBReadParamReload,
                                                     tr("Reads the files again, so volumes changed on disk are what the node outputs."));
     page->addKnob(reload);
     _reload = reload;
@@ -103,7 +103,7 @@ GeoVDBRead::initializeKnobs()
     _originalFrameRange = getKnobByNameAndType<KnobInt>(kReaderParamNameOriginalFrameRange);
 
     KnobStringPtr grids = createKnob<KnobString>(tr("Grids").toStdString());
-    grids->setName(kGeoVDBReadParamGrids);
+    grids->setName(kVDBReadParamGrids);
     grids->setHintToolTip(tr("The grids to read, by name: space-separated globs, ^ in front of one to leave "
                              "out what it matches. * reads every grid.")
                               .toStdString());
@@ -114,53 +114,53 @@ GeoVDBRead::initializeKnobs()
 }
 
 std::string
-GeoVDBRead::currentPattern() const
+VDBRead::currentPattern() const
 {
     const KnobFilePtr file = _file.lock();
 
     // getValue() is not const; it only reads the stored value.
-    return file ? GeoFile::expandPattern(const_cast<GeoVDBRead*>(this), file->getValue()) : std::string();
+    return file ? GeoFile::expandPattern(const_cast<VDBRead*>(this), file->getValue()) : std::string();
 }
 
 void
-GeoVDBRead::refreshOriginalFrameRange()
+VDBRead::refreshOriginalFrameRange()
 {
     GeoFile::refreshOriginalFrameRange(_originalFrameRange.lock(), currentPattern());
 }
 
 void
-GeoVDBRead::onEffectCreated(bool /*mayCreateFileDialog*/,
-                            const CreateNodeArgs& /*args*/)
+VDBRead::onEffectCreated(bool /*mayCreateFileDialog*/,
+                         const CreateNodeArgs& /*args*/)
 {
     _timeDomain.refreshKnobState();
 }
 
 void
-GeoVDBRead::onKnobsLoaded()
+VDBRead::onKnobsLoaded()
 {
     _timeDomain.refreshKnobState();
     refreshOriginalFrameRange();
 }
 
 void
-GeoVDBRead::onFilesReloaded()
+VDBRead::onFilesReloaded()
 {
     refreshOriginalFrameRange();
 }
 
 void
-GeoVDBRead::getFrameRange(double* first,
-                          double* last)
+VDBRead::getFrameRange(double* first,
+                       double* last)
 {
     GeoFile::frameRange(currentPattern(), _timeDomain.settingsAt(0.), first, last);
 }
 
 bool
-GeoVDBRead::knobChanged(KnobI* k,
-                        ValueChangedReasonEnum reason,
-                        ViewSpec /*view*/,
-                        double /*time*/,
-                        bool /*originatedFromMainThread*/)
+VDBRead::knobChanged(KnobI* k,
+                     ValueChangedReasonEnum reason,
+                     ViewSpec /*view*/,
+                     double /*time*/,
+                     bool /*originatedFromMainThread*/)
 {
     const KnobFilePtr fileKnob = _file.lock();
     if (fileKnob && (k == fileKnob.get())) {
@@ -184,13 +184,13 @@ GeoVDBRead::knobChanged(KnobI* k,
 }
 
 void
-GeoVDBRead::appendNodeContentHash(ContentHasher& h) const
+VDBRead::appendNodeContentHash(ContentHasher& h) const
 {
     h.appendU64(GeoFile::patternStamp(currentPattern()));
 }
 
 bool
-GeoVDBRead::refreshFileDependencies(const std::vector<std::string>& paths)
+VDBRead::refreshFileDependencies(const std::vector<std::string>& paths)
 {
     if (!GeoFile::invalidatePatternIfCovered(currentPattern(), paths)) {
         return false;
@@ -204,9 +204,9 @@ GeoVDBRead::refreshFileDependencies(const std::vector<std::string>& paths)
 }
 
 StatusEnum
-GeoVDBRead::getPreferredMetadataAt(double time,
-                                   ViewIdx /*view*/,
-                                   NodeMetadata& metadata)
+VDBRead::getPreferredMetadataAt(double time,
+                                ViewIdx /*view*/,
+                                NodeMetadata& metadata)
 {
     metadata.setIsFrameVarying(GeoFile::isFrameVarying(currentPattern(), _timeDomain.settingsAt(time)));
 
@@ -214,9 +214,9 @@ GeoVDBRead::getPreferredMetadataAt(double time,
 }
 
 StatusEnum
-GeoVDBRead::renderGeometry(const GeoRenderActionArgs& args,
-                           GeoDetailConstPtr* outputDetail,
-                           std::string* errorMessage)
+VDBRead::renderGeometry(const GeoRenderActionArgs& args,
+                        GeoDetailConstPtr* outputDetail,
+                        std::string* errorMessage)
 {
     std::string grids = "*";
     if (const KnobStringPtr knob = _grids.lock()) {

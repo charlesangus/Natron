@@ -1,1 +1,0 @@
-NATRON_NATIVE_NODE(GeoVDBRead, "GeoVDBRead.h")

@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Geometry_ConvertVDB_h
-#define Engine_Nodes_Geometry_ConvertVDB_h
+#ifndef Engine_Nodes_Geometry_VDBConvert_h
+#define Engine_Nodes_Geometry_VDBConvert_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -36,62 +36,62 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
-#define PLUGINID_NATRON_CONVERTVDB "ConvertVDB"
+#define PLUGINID_NATRON_VDBCONVERT "VDBConvert"
 
-#define kConvertVDBParamGroup "group"
-#define kConvertVDBParamConvertTo "convertTo"
-#define kConvertVDBParamVDBClass "vdbClass"
-#define kConvertVDBParamVDBType "vdbType"
-#define kConvertVDBParamVDBPrecision "vdbPrecision"
-#define kConvertVDBParamIsovalue "isovalue"
-#define kConvertVDBParamFogIsovalue "fogIsovalue"
-#define kConvertVDBParamPruneTolerance "pruneTolerance"
-#define kConvertVDBParamSignedFloodFill "signedFloodFill"
-#define kConvertVDBParamActivateInsideVoxels "activateInsideVoxels"
-#define kConvertVDBParamAdaptivity "adaptivity"
-#define kConvertVDBParamComputeVertexNormals "computeVertexNormals"
-#define kConvertVDBParamInternalAdaptivity "internalAdaptivity"
-#define kConvertVDBParamTransferSurfaceAttributes "transferSurfaceAttributes"
-#define kConvertVDBParamReferenceAttributes "referenceAttributes"
-#define kConvertVDBParamSharpenFeatures "sharpenFeatures"
-#define kConvertVDBParamEdgeTolerance "edgeTolerance"
-#define kConvertVDBParamSurfaceGroup "surfaceGroup"
-#define kConvertVDBParamInteriorGroup "interiorGroup"
-#define kConvertVDBParamSeamLineGroup "seamLineGroup"
-#define kConvertVDBParamSeamPoints "seamPoints"
-#define kConvertVDBParamUseSurfaceMask "useSurfaceMask"
-#define kConvertVDBParamSurfaceMask "surfaceMask"
-#define kConvertVDBParamMaskOffset "maskOffset"
-#define kConvertVDBParamInvertSurfaceMask "invertSurfaceMask"
-#define kConvertVDBParamUseAdaptivityField "useAdaptivityField"
-#define kConvertVDBParamAdaptivityField "adaptivityField"
+#define kVDBConvertParamGroup "group"
+#define kVDBConvertParamConvertTo "convertTo"
+#define kVDBConvertParamVDBClass "vdbClass"
+#define kVDBConvertParamVDBType "vdbType"
+#define kVDBConvertParamVDBPrecision "vdbPrecision"
+#define kVDBConvertParamIsovalue "isovalue"
+#define kVDBConvertParamFogIsovalue "fogIsovalue"
+#define kVDBConvertParamPruneTolerance "pruneTolerance"
+#define kVDBConvertParamSignedFloodFill "signedFloodFill"
+#define kVDBConvertParamActivateInsideVoxels "activateInsideVoxels"
+#define kVDBConvertParamAdaptivity "adaptivity"
+#define kVDBConvertParamComputeVertexNormals "computeVertexNormals"
+#define kVDBConvertParamInternalAdaptivity "internalAdaptivity"
+#define kVDBConvertParamTransferSurfaceAttributes "transferSurfaceAttributes"
+#define kVDBConvertParamReferenceAttributes "referenceAttributes"
+#define kVDBConvertParamSharpenFeatures "sharpenFeatures"
+#define kVDBConvertParamEdgeTolerance "edgeTolerance"
+#define kVDBConvertParamSurfaceGroup "surfaceGroup"
+#define kVDBConvertParamInteriorGroup "interiorGroup"
+#define kVDBConvertParamSeamLineGroup "seamLineGroup"
+#define kVDBConvertParamSeamPoints "seamPoints"
+#define kVDBConvertParamUseSurfaceMask "useSurfaceMask"
+#define kVDBConvertParamSurfaceMask "surfaceMask"
+#define kVDBConvertParamMaskOffset "maskOffset"
+#define kVDBConvertParamInvertSurfaceMask "invertSurfaceMask"
+#define kVDBConvertParamUseAdaptivityField "useAdaptivityField"
+#define kVDBConvertParamAdaptivityField "adaptivityField"
 
 NATRON_NAMESPACE_ENTER
 
-inline constexpr InputSpec kConvertVDBInputs[] = {
+inline constexpr InputSpec kVDBConvertInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source },
     InputSpec { .label = "Reference", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
     InputSpec { .label = "Mask", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
 };
 
-enum ConvertVDBTargetEnum {
-    eConvertVDBTargetPolygons = 0,
-    eConvertVDBTargetVDB,
+enum VDBConvertTargetEnum {
+    eVDBConvertTargetPolygons = 0,
+    eVDBConvertTargetVDB,
 };
 
-enum ConvertVDBClassEnum {
-    eConvertVDBClassNoChange = 0,
-    eConvertVDBClassFogToSDF,
-    eConvertVDBClassSDFToFog,
+enum VDBConvertClassEnum {
+    eVDBConvertClassNoChange = 0,
+    eVDBConvertClassFogToSDF,
+    eVDBConvertClassSDFToFog,
 };
 
-struct ConvertVDBParams {
+struct VDBConvertParams {
     // Globs over VDB primitive names, ^ excluding.
     std::string group = "*";
-    ConvertVDBTargetEnum target = eConvertVDBTargetPolygons;
+    VDBConvertTargetEnum target = eVDBConvertTargetPolygons;
 
     // VDB target: the class conversion, then, without one, the value type and precision.
-    ConvertVDBClassEnum vdbClass = eConvertVDBClassNoChange;
+    VDBConvertClassEnum vdbClass = eVDBConvertClassNoChange;
     GeoVDBValueTypeEnum vdbType = eGeoVDBValueTypeSame;
     GeoVDBPrecisionEnum vdbPrecision = eGeoVDBPrecisionSame;
     GeoVDBCleanupParams cleanup;
@@ -109,12 +109,12 @@ struct ConvertVDBParams {
     std::string adaptivityField;
 };
 
-class ConvertVDB
+class VDBConvert
     : public NativeEffectBase {
 public:
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_CONVERTVDB,
-        .label = "ConvertVDB",
+        .id = PLUGINID_NATRON_VDBCONVERT,
+        .label = "VDBConvert",
         .description = "Convert the VDB primitives of the input: into polygons along an isosurface, or into "
                        "other VDBs, between signed distance fields and fog volumes or to another value type and "
                        "precision, pruned and flood filled. Other geometry, and VDB primitives the group leaves "
@@ -126,17 +126,17 @@ public:
         .minorVersion = 0,
         .isWriter = false,
         .outputKind = eDataKindGeometry,
-        .inputs = kConvertVDBInputs,
+        .inputs = kVDBConvertInputs,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new ConvertVDB(node);
+        return new VDBConvert(node);
     }
 
-    explicit ConvertVDB(NodePtr node);
+    explicit VDBConvert(NodePtr node);
 
-    virtual ~ConvertVDB();
+    virtual ~VDBConvert();
 
     /**
      * @brief Converts the VDB primitives of @p builder that match params.group. Polygons replace
@@ -148,7 +148,7 @@ public:
      * @p reference and @p mask may be null. False with @p error set when OpenVDB fails.
      **/
     static bool apply(GeoDetailBuilder& builder,
-                      const ConvertVDBParams& params,
+                      const VDBConvertParams& params,
                       const GeoDetail* reference,
                       const GeoDetail* mask,
                       std::vector<std::string>* notes,
@@ -170,7 +170,7 @@ private:
 
     void updateVisibility();
 
-    ConvertVDBParams readParams(double time,
+    VDBConvertParams readParams(double time,
                                 ViewSpec view) const;
 
     KnobStringWPtr _group;
@@ -204,4 +204,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Geometry_ConvertVDB_h
+#endif // Engine_Nodes_Geometry_VDBConvert_h

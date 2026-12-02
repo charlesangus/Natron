@@ -1,12 +1,12 @@
 """SDF operations and the VolumeWrangle cook in the graph and reach the 3D viewer and a Storm render.
 
 Graph, SDF chain: two GeoPrimitive spheres, the second moved along X, each into a VDBFromPolygons,
-into a VDBCombine (SDF Union), VDBSmoothSDF, VDBReshapeSDF (Dilate) and ConvertVDB to polygons, then
+into a VDBCombine (SDF Union), VDBSmoothSDF, VDBReshapeSDF (Dilate) and VDBConvert to polygons, then
 a GeoToUSD merged with a USDCamera and a distant USDLight into Viewer1. The viewer's default
 Scene Lights lighting draws every lit surface black on a stage without a light.
 Graph, wrangle: a third sphere into a VDBFromPolygons that builds a fog grid, into a VolumeWrangle
 that multiplies the density by noise; a GeoToUSD of the wrangled volume goes through the merge into a
-USDRender (Storm). Two ConvertVDB nodes turn the fog before and after the wrangle into polygons.
+USDRender (Storm). Two VDBConvert nodes turn the fog before and after the wrangle into polygons.
 The script checks:
   - every node of both graphs cooks without an error message and the scene view draws without error;
   - the light shades the SDF chain's mesh: next to no pixel of the scene view is black;
@@ -123,11 +123,11 @@ try:
     reshape = make("VDBReshapeSDF", 0, 520)
     choose(reshape, "operation", "dilate")
     param(reshape, "voxelOffset").set(DILATE_VOXELS)
-    sdf_mesh = make("ConvertVDB", 0, 620)
+    sdf_mesh = make("VDBConvert", 0, 620)
     choose(sdf_mesh, "convertTo", "polygons")
     chain([union, smooth, reshape, sdf_mesh])
     sdf_usd = make("GeoToUSD", 0, 720)
-    require(sdf_usd.connectInput(0, sdf_mesh), "connect the ConvertVDB into the GeoToUSD")
+    require(sdf_usd.connectInput(0, sdf_mesh), "connect the VDBConvert into the GeoToUSD")
 
     sphere_c = make("GeoPrimitive", 600, 0)
     param(sphere_c, "type").set(SPHERE)
@@ -140,12 +140,12 @@ try:
     wrangle = make("VolumeWrangle", 600, 320)
     param(wrangle, "snippet").setValue(WRANGLE_SNIPPET)
     require(wrangle.connectInput(0, fog), "connect the fog into the VolumeWrangle")
-    raw_mesh = make("ConvertVDB", 800, 320)
+    raw_mesh = make("VDBConvert", 800, 320)
     param(raw_mesh, "fogIsovalue").set(FOG_ISOVALUE)
-    require(raw_mesh.connectInput(0, fog), "connect the fog into its ConvertVDB")
-    wrangled_mesh = make("ConvertVDB", 600, 420)
+    require(raw_mesh.connectInput(0, fog), "connect the fog into its VDBConvert")
+    wrangled_mesh = make("VDBConvert", 600, 420)
     param(wrangled_mesh, "fogIsovalue").set(FOG_ISOVALUE)
-    require(wrangled_mesh.connectInput(0, wrangle), "connect the VolumeWrangle into its ConvertVDB")
+    require(wrangled_mesh.connectInput(0, wrangle), "connect the VolumeWrangle into its VDBConvert")
     raw_usd = make("GeoToUSD", 800, 420)
     require(raw_usd.connectInput(0, raw_mesh), "connect the unwrangled mesh into a GeoToUSD")
     wrangled_usd = make("GeoToUSD", 600, 520)

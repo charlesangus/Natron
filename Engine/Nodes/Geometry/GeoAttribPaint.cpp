@@ -2118,7 +2118,12 @@ GeoAttribPaint::cook(const GeoRenderActionArgs& args,
                     target = &builder.addAttribute(eGeoAttribClassPoint, descOf(attribute));
                     if (attribute.type == eGeoPaintAttribColor) {
                         const float white[3] = { 1.f, 1.f, 1.f };
-                        target->setDefault<float>(std::span<const float>(white, 3));
+                        const std::span<const float> whiteSpan(white, 3);
+                        if (target->size() == 0) {
+                            target->setDefault<float>(whiteSpan);
+                        } else {
+                            target->fill<float>(0, target->size(), whiteSpan);
+                        }
                     }
                 }
                 const int tuple = tupleSizeOf(attribute.type);

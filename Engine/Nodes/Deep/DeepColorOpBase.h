@@ -86,12 +86,44 @@ public:
 
     /**
      * @brief The operation on one channel's value at one sample. colorIndex is the channel's
-     * index within its layer, 0 to 2.
+     * index within its layer, 0 to 2. Not called when mapsSampleColor() is true.
      **/
     virtual double perChannel(double value,
                               int colorIndex,
                               double perSampleData) const
         = 0;
+
+    /**
+     * @brief Whether the operation maps a sample's whole colour at once through
+     * mapSampleColor(), each channel's result depending on every channel of its layer, instead
+     * of going through perSample() and perChannel().
+     **/
+    virtual bool mapsSampleColor() const
+    {
+        return false;
+    }
+
+    /**
+     * @brief The operation on the colour of one sample of a processed layer: color as
+     * perSample() receives it, out the result for each of the layer's first three channels.
+     * Only the selected channels of out are written.
+     **/
+    virtual void mapSampleColor(const double color[3],
+                                double out[3]) const
+    {
+        for (int i = 0; i < 3; ++i) {
+            out[i] = color[i];
+        }
+    }
+
+    /**
+     * @brief Whether the operation leaves every sample unchanged, so that the render can pass
+     * the Source through untouched.
+     **/
+    virtual bool passesThrough() const
+    {
+        return false;
+    }
 };
 
 typedef std::unique_ptr<const DeepColorOp> DeepColorOpPtr;

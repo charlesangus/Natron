@@ -59,8 +59,19 @@
 #define kUSDToGeoParamImportMaterialPath "importMaterialPath"
 #define kUSDToGeoParamWriteSourcePath "writeSourcePath"
 #define kUSDToGeoParamReadInstanceProxies "readInstanceProxies"
+#define kUSDToGeoParamPromoteConstants "promoteConstants"
 
 NATRON_NAMESPACE_ENTER
+
+/** @brief Where the constant primvars and attributes of the prims read go. */
+enum USDToGeoPromoteConstantsEnum {
+    // The detail when every prim read holds the same value, else each prim's primitives.
+    eUSDToGeoPromoteConstantsPrimitiveIfDifferent = 0,
+    eUSDToGeoPromoteConstantsPrimitive,
+    eUSDToGeoPromoteConstantsPoint,
+    eUSDToGeoPromoteConstantsVertex,
+    eUSDToGeoPromoteConstantsDetail,
+};
 
 /** @brief Which prims at or below each matched prim become geometry. */
 enum USDToGeoTraversalEnum {
@@ -168,6 +179,7 @@ private:
     KnobBoolWPtr _importMaterialPath;
     KnobBoolWPtr _writeSourcePath;
     KnobBoolWPtr _readInstanceProxies;
+    KnobChoiceWPtr _promoteConstants;
 
     // Whether the geometry read at the node hash _varyingHash may differ between frames, learnt
     // by a render: metadata cannot compose the input scene to ask.

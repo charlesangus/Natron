@@ -29,6 +29,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -76,6 +77,9 @@
 #define kUtilityStatProgressive "utilityProgressive"
 // A bool: whether a frame is drawing on the delegate's thread now.
 #define kUtilityStatFrameRunning "utilityFrameRunning"
+// A double: the milliseconds from the last stop to the return of the frame it ended, as the delegate's threads saw
+// them, so that no wait of the stopping thread's counts; -1 when no frame ended after it.
+#define kUtilityStatStopLatencyMs "utilityStopLatencyMs"
 // Why some motion does not blur, naming the prims, as a std::string; empty when all of it does.
 #define kUtilityStatMotionWarning "utilityMotionWarning"
 
@@ -252,6 +256,8 @@ public:
     void stop(bool blocking);
     // Waits for a frame that a non-blocking stop is ending. MT-safe.
     void restart();
+    // What kUtilityStatStopLatencyMs reports. MT-safe.
+    double stopLatencyMs() const;
 
     /**
      * @brief Has a prim whose sync a stop cut short synced again, with dirtyBits, by the next render
@@ -306,6 +312,9 @@ private:
     std::atomic<bool> _stop { false };
     std::atomic<bool> _cancel { false };
     std::atomic<bool> _frameRunning { false };
+    // steady_clock times of the last stop() and of the return of the last frame to end while stopped.
+    std::atomic<std::chrono::steady_clock::rep> _stopRequestedAt { 0 };
+    std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
     // Serializes starting and waiting for frames, and is held only for as long as a cancelled frame takes to return.

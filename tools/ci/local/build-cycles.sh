@@ -20,6 +20,11 @@
 # Required environment: NATRON_CYCLES_REPO (the GitHub repository's https URL, no trailing slash),
 # NATRON_CYCLES_COMMIT (a full commit SHA), NATRON_CYCLES_SHA256 (of the GitHub commit archive).
 # Optional: NATRON_CYCLES_OIDN (ON/OFF, default ON) for the OpenImageDenoise denoiser.
+#
+# NanoVDB is header-only and the image's OpenVDB install leaves its headers out, so they come from
+# the OpenVDB release the image's libopenvdb.so.13.0 was built from (Apache-2.0, like OpenVDB) and
+# are used for this build only. Cycles converts every volume grid to NanoVDB before it builds the
+# volume's bounding mesh, so without them a volume never renders.
 
 set -euo pipefail
 
@@ -115,6 +120,8 @@ tar -xzf "${work}/openvdb.tar.gz" -C "${nanovdb_root}/include" --strip-component
     "openvdb-${nanovdb_version}/nanovdb/nanovdb"
 test -f "${nanovdb_root}/include/nanovdb/NanoVDB.h" ||
     fail "the OpenVDB ${nanovdb_version} archive has no nanovdb/nanovdb/NanoVDB.h"
+test -f "${nanovdb_root}/include/nanovdb/tools/CreateNanoGrid.h" ||
+    fail "the OpenVDB ${nanovdb_version} archive has no nanovdb/nanovdb/tools/CreateNanoGrid.h"
 # Sources whose FindUSDPixar.cmake no longer forces NanoVDB off build unpatched; any other mention
 # of the override means the source changed shape and the patch needs adapting.
 find_usd="${src}/src/cmake/Modules/FindUSDPixar.cmake"
@@ -224,12 +231,16 @@ cmake --build "$build" --target hdCycles -j "$jobs"
 # device reads nothing from it.
 delegate="${plugin_dir}/hdCycles.so"
 install -m 0755 "${build}/src/hydra/hdCycles.so" "$delegate"
+nm -C "$delegate" | grep -c 'openvdb_to_nanovdb' >/dev/null || fail "${delegate} was built without NanoVDB"
 install -d "${plugin_dir}/hdCycles/resources"
 install -m 0644 "${build}/src/hydra/resources/plugInfo.json" "${plugin_dir}/hdCycles/resources/plugInfo.json"
 install -m 0644 "${src}/LICENSE" "${plugin_dir}/hdCycles/LICENSE"
 cat >"${plugin_dir}/hdCycles/SOURCE" <<EOF
 hdCycles is built from ${repo}, commit ${commit}
 (${url}, SHA-256 ${sha256}), with the build-time patches in Natron's tools/ci/local/build-cycles.sh.
+It compiles in the NanoVDB headers of OpenVDB ${nanovdb_version}
+(https://github.com/AcademySoftwareFoundation/openvdb/archive/refs/tags/v${nanovdb_version}.tar.gz,
+SHA-256 ${nanovdb_sha256}), licensed under the Apache License 2.0.
 Cycles is licensed under the Apache License 2.0 (LICENSE). src/session/IMB_deep_sample.hh and
 src/session/IMB_deep_sample_merge.hh are Blender code under the GNU GPL version 2 or later.
 EOF

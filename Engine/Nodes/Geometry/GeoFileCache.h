@@ -89,7 +89,7 @@ public:
         .description = "Cache geometry in native geometry files (.ngeo), one per frame. Save To Disk passes the "
                        "input through and writes the frame range when the node is rendered; Load From Disk reads "
                        "the files back exactly instead of evaluating the input; Pass Through does neither.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = true,

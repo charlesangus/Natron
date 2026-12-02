@@ -30,6 +30,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -199,6 +200,16 @@ public:
      * neither running nor waiting (a deferred one included), or has stopped. False on timeout.
      **/
     bool waitIdle(int timeoutMs) const;
+
+    // waitIdle() for every worker started, of any node or app. False on timeout. For tests.
+    static bool waitAllIdle(int timeoutMs);
+
+    /**
+     * @brief How many jobs every worker has ended, run or dropped, since the process started. A
+     * job's results reach the main thread as queued events that may post further jobs, so tests
+     * take the graph to be at rest once a round of event passes and waitAllIdle() ends none. For tests.
+     **/
+    static std::uint64_t jobsEnded();
 
     /**
      * @brief Drops the waiting job and, when blocking, waits like waitIdle() for the running one.

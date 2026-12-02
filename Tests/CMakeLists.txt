@@ -101,6 +101,7 @@ set(Tests_SOURCES
     VDBConvert_Test.cpp
     VDBFrom_Test.cpp
     VDBRead_Test.cpp
+    VDBRename_Test.cpp
     VDBSdfOps_Test.cpp
     VDBWrite_Test.cpp
     GeoVDBDisplayMesh_Test.cpp

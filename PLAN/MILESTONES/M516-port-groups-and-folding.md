@@ -40,7 +40,7 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
   - verify: an Xvfb script creates `DwaBaseMaterial` (connected only by default) and a small Cycles node (all promoted), cycles a fold state, saves and reloads, and asserts the states and that every connection is still drawn; screenshots go to the user, one file each.
   - size: M
 
-- [ ] M516.P2.T2 — Hide and show single ports
+- [x] M516.P2.T2 — Hide and show single ports
   - files: `Gui/PortNodeGui.cpp`, `Engine/Nodes/Network/NetworkNode.{h,cpp}`, `Tests/gui/port_graph_hide.py`
   - approach: a port's context menu hides it, and the node's context menu lists hidden ports to show again. The hidden set saves with the node. Hiding a connected port is refused with a status-bar message.
   - verify: an Xvfb script hides an unconnected port, saves, reloads, asserts it is hidden, shows it again; trying to hide a connected port leaves it shown and sets the status-bar message.
@@ -54,13 +54,13 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
 
 ## Phase 516.3: Search To Connect
 
-- [ ] M516.P3.T1 — Drop list of compatible attributes
+- [x] M516.P3.T1 — Drop list of compatible attributes
   - files: `Gui/PortAttributeList.{h,cpp}`, `Gui/PortNodeGui.cpp`, `Tests/gui/port_graph_drop_list.py`
   - approach: on dropping a pipe on a node's body, open a popup grouped by page, with a filter field, listing only compatible bindable attributes, including unpromoted and hidden ones. Picking promotes (M350.P2.T4) and connects as one undo step.
   - verify: an Xvfb script drops on `DwaBaseMaterial`, filters to one attribute, picks it, asserts the port and connection, then undoes once and asserts both are gone; a drop on a node with no compatible attribute connects nothing; a screenshot goes to the user.
   - size: M
 
-- [ ] M516.P3.T2 — Filtered node menu on an empty drop
+- [x] M516.P3.T2 — Filtered node menu on an empty drop
   - files: `Gui/TabMenuBridge.cpp`, `Gui/NodeGraph10.cpp`, `Gui/NodeGraph25.cpp`, `Tests/gui/port_graph_empty_drop.py`
   - approach: dropping a pipe on empty space inside a builder opens the Tab menu filtered to nodes that share a target with the pipe's node and have a type-compatible port, using the manifest's descriptors without creating nodes. Picking one creates it at the drop point and wires the first compatible port, as one undo step.
   - verify: an Xvfb script drags a Cycles closure output to empty space, asserts the menu lists only Cycles nodes with a closure input, picks one, and asserts the wiring; undo removes node and connection; a screenshot goes to the user.
@@ -75,3 +75,4 @@ Make large port nodes manageable inside a builder's graph: collapsible port grou
 - 2026-12-01 (PM) — P3.T2 is covered by M351's Shift-drop (user decision 2026-11-22: a plain empty drop disconnects, Shift-drop opens the target- and type-filtered Tab menu); `port_graph_empty_drop.py` tests it as a Shift-drop. P3.T1: a body drop that is closed without picking keeps a lifted connection.
 - 2026-12-01 (PM) — Hidden ports (M351 Show/Hide Port set) are not revealed while dragging; the body-drop list (P3.T1) lists them. The knob panel's Show/Hide Port button refuses to hide a connected port, the same as the graph menu.
 - 2026-12-01 (user) — Group header look: the raised header band (lighter band, highlight/shadow lines, bold text) combined with indented ports inside expanded groups, with no guide line. Chosen from indent / raised / sunken screenshots; the comparison selector is removed.
+- 2026-12-01 (user) — final look approved: raised header band + indented ports, no line.

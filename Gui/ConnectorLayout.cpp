@@ -54,25 +54,26 @@ bool
 ConnectorLayout::hitEdge(const Edge* edge,
                          const QPointF& scenePos,
                          double grabRadius,
-                         double unconnectedInputGrabRadius,
+                         double danglingGrabRadius,
                          double* dist2) const
 {
-    return hitEdgeLine(edge, scenePos, grabRadius, unconnectedInputGrabRadius, dist2);
+    return hitEdgeLine(edge, scenePos, grabRadius, danglingGrabRadius, dist2);
 }
 
 bool
 ConnectorLayout::hitEdgeLine(const Edge* edge,
                              const QPointF& scenePos,
                              double grabRadius,
-                             double unconnectedInputGrabRadius,
+                             double danglingGrabRadius,
                              double* dist2)
 {
     EdgeNearbyCandidate candidate;
 
     candidate.line = QLineF(edge->mapToScene(edge->line().p1()), edge->mapToScene(edge->line().p2()));
-    candidate.isUnconnectedInput = !edge->isOutputEdge() && !edge->hasSource();
+    candidate.isDangling = edge->isDangling();
+    candidate.onArrowhead = edge->isScenePointOnArrowhead(scenePos);
 
-    return isEdgeCandidateWithinReach(scenePos, candidate, grabRadius, unconnectedInputGrabRadius, dist2);
+    return isEdgeCandidateWithinReach(scenePos, candidate, grabRadius, danglingGrabRadius, dist2);
 }
 
 void

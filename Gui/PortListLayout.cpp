@@ -266,7 +266,7 @@ sceneDist2(const QPointF& a,
 ConnectorHit
 PortListLayout::hitTest(const QPointF& scenePos,
                         double grabRadius,
-                        double unconnectedInputGrabRadius) const
+                        double danglingGrabRadius) const
 {
     ConnectorHit hit;
     const PortNodeGui* portNode = dynamic_cast<const PortNodeGui*>(_node);
@@ -277,7 +277,7 @@ PortListLayout::hitTest(const QPointF& scenePos,
             continue;
         }
         const bool connected = inputEdges[i] && inputEdges[i]->hasSource();
-        const double radius = std::max(connected ? grabRadius : unconnectedInputGrabRadius, portRadius());
+        const double radius = std::max(connected ? grabRadius : danglingGrabRadius, portRadius());
         const double d2 = sceneDist2(_node->mapToScene(inputPortPosition((int)i)), scenePos);
         if ((d2 > radius * radius) || ((hit.kind != eConnectorKindNone) && (d2 >= hit.dist2))) {
             continue;
@@ -320,11 +320,11 @@ bool
 PortListLayout::hitEdge(const Edge* edge,
                         const QPointF& scenePos,
                         double grabRadius,
-                        double unconnectedInputGrabRadius,
+                        double danglingGrabRadius,
                         double* dist2) const
 {
     if (!edge->isPipe()) {
-        return hitEdgeLine(edge, scenePos, grabRadius, unconnectedInputGrabRadius, dist2);
+        return hitEdgeLine(edge, scenePos, grabRadius, danglingGrabRadius, dist2);
     }
     *dist2 = Edge::dist2ToPath(edge->mapToScene(edge->getPipePath()), scenePos);
 

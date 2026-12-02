@@ -121,6 +121,7 @@ SceneLayerEmitter::emitLayer(const EffectInstance& effect,
     };
 
     _memo.setOwner(effect.getNode());
+    _memo.setLineage(reads.lineage);
 
     return _memo.produce(key, upstream, effect.getScriptName_mt_safe(), author, output, errorMessage, keyStillValid);
 }

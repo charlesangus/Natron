@@ -67,7 +67,7 @@ public:
 
     virtual ConnectorHit hitTest(const QPointF& scenePos,
                                  double grabRadius,
-                                 double unconnectedInputGrabRadius) const OVERRIDE FINAL;
+                                 double danglingGrabRadius) const OVERRIDE FINAL;
 
     /**
      * @brief Counter-clockwise from the positive x axis, in radians; 0 for an input never placed.

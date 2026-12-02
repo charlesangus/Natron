@@ -59,6 +59,7 @@
 
 #include <QTemporaryDir>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -171,7 +172,11 @@ public:
 
         parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
         parameters.gpuEnabled = false;
-        _engine.reset(new UsdImagingGLEngine(parameters));
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
         EXPECT_EQ(TfToken(kRenderDelegateUtilityId), _engine->GetCurrentRendererId());
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color, HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->instanceId }));
@@ -266,7 +271,7 @@ private:
 
     SdfLayerRefPtr _layer;
     UsdStageRefPtr _stage;
-    std::unique_ptr<UsdImagingGLEngine> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
 
 void
@@ -540,6 +545,7 @@ TEST(NatronUtilityLights, ADistantLightAtNormalIncidenceGivesIrradianceOverPi)
 {
     LitRender render(ground() + distantLight(2., 0.));
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     for (int y = 0; y < kRenderSize; ++y) {
@@ -735,6 +741,7 @@ TEST(NatronUtilityLights, ACubeShadowsTheGroundAndTheLitGroundMatchesTheCosine)
 {
     LitRender render(cubeOnGround());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     expectCubeShadow(render);
@@ -1036,6 +1043,7 @@ TEST(NatronUtilityLights, ACutoutCardShowsTheCardBehindItThroughItsHole)
 {
     LitRender render(cutoutOverRed());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     expectCutoutShowsRed(render);
@@ -1045,6 +1053,7 @@ TEST(NatronUtilityLights, MaxCutoutsBelowTheStackMakesTheRayAMissAndRaisingItRev
 {
     LitRender render(cutoutStackOverRed());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.setMaxCutouts(2);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
@@ -1063,6 +1072,7 @@ TEST(NatronUtilityLights, ACutoutCardsShadowIsLitUnderItsHole)
 {
     LitRender render(cutoutOverhead());
 
+    render.setDevice(kUtilityDeviceCpu);
     render.render();
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
     expectCutoutShadow(render);

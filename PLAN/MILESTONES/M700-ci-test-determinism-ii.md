@@ -18,10 +18,11 @@ Two test-only flakes keep failing PR CI on unrelated lanes and cost a re-run eac
 
 ## Phase 700.1: Fix
 
-- [ ] M700.P1.T1 — Settle every USDRender counting test and split the NatronUtilityRaster ctest entry
+- [x] M700.P1.T1 — Settle every USDRender counting test and split the NatronUtilityRaster ctest entry
   - files: `Tests/Scene/USDRender_Test.cpp` (the M697 settle on the camera-only test ~1037 is the model), `Tests/Scene/NatronUtilityRaster_Test.cpp`, the ctest registration for `NatronUtilityRaster*` (`grep -rn NatronUtilityRaster Tests/CMakeLists.txt Tests/*.cmake Tests/Scene`)
   - approach: In `USDRender_Test.cpp`, find every test that compares an evaluation or settings-summary count and add the same settle before the baseline and before the check. For the raster suite, split the single `NatronUtilityRaster` ctest entry into several entries by gtest filter (about 6–8 tests each, the untraced-vs-traced tests spread across them), registered the same way as `NatronUtilityRasterPasses`/`Support`/`Fallback`, so every test still runs exactly once.
   - verify: `ctest -R 'USDRenderNodeTest' --repeat until-fail:20 -j4` passes; `ctest -N -R NatronUtilityRaster` lists the new entries and the union of their filters covers all 26 tests (compare `--gtest_list_tests`); each new entry runs well under 300 s in the gate's ctest log.
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM) — Merged as PR #479 (c05b14ff95) after two green PR CI attempts on run 46859167773.

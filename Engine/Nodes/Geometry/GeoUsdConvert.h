@@ -207,6 +207,16 @@ struct GeoUsdInputPrim {
     // Material it resolves to when it has a binding of its own.
     bool isMaterial = false;
     PXR_NS::SdfPath boundMaterial;
+    // For the gprims the detail names: the Material bound to the prim, and each materialBind
+    // GeomSubset whose faces resolve to a Material, so that per-face bindings read back from this
+    // prim are recognised when they are written again.
+    struct MaterialSubset {
+        PXR_NS::TfToken name;
+        PXR_NS::SdfPath material;
+        std::vector<int> indices;
+    };
+    PXR_NS::SdfPath primMaterial;
+    std::vector<MaterialSubset> materialSubsets;
     U64 hash = 0;
 };
 

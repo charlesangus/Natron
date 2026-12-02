@@ -44,6 +44,7 @@
 #define kUSDGeoModifyParamImportAttributes "importAttributes"
 #define kUSDGeoModifyParamPromoteConstants "promoteConstants"
 #define kUSDGeoModifyParamTimeSample "timeSample"
+#define kUSDGeoModifyParamImportFrame "importFrame"
 #define kUSDGeoModifyParamApplyInverseUsdTransform "applyInverseUsdTransform"
 #define kUSDGeoModifyParamTopologyAttributes "topologyAttributes"
 #define kUSDGeoModifyParamDeactivateRemovedPrimitives "deactivateRemovedPrimitives"
@@ -156,6 +157,7 @@ private:
     KnobStringWPtr _importAttributes;
     KnobChoiceWPtr _promoteConstants;
     KnobChoiceWPtr _timeSample;
+    KnobDoubleWPtr _importFrame;
     KnobBoolWPtr _applyInverseUsdTransform;
     KnobChoiceWPtr _topologyAttributes;
     KnobBoolWPtr _deactivateRemovedPrimitives;

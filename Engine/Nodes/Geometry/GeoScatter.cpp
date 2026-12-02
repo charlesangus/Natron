@@ -438,21 +438,15 @@ scatterGeometry(const GeoDetail& input,
             computeNormals = true;
         }
     }
-    // A string names what the surface belongs to, such as the prim it came from, so the points on
-    // it keep belonging there. The prim-authoring strings are left behind: on points they would
-    // turn each pathed point into a prim of its own (a type) or move it into an instancer.
-    static const char* const primAuthoring[] = { kGeoUsdPurposeAttr, kGeoUsdKindAttr, kGeoUsdInheritsAttr, kGeoUsdSpecializesAttr, kGeoUsdPrimTypeAttr, kGeoUsdApiSchemasAttr, kGeoUsdInstancerPathAttr, kGeoUsdPrototypesPathAttr };
-    for (std::size_t i = 0; i < input.attributeCount(eGeoAttribClassPrimitive); ++i) {
-        const GeoAttribute& a = input.attribute(eGeoAttribClassPrimitive, i);
-        const bool transferred = std::any_of(transfers.begin(), transfers.end(), [&](const Transfer& t) { return t.source->name() == a.name(); });
-        const bool authoring = std::any_of(std::begin(primAuthoring), std::end(primAuthoring), [&](const char* name) { return a.name() == name; });
-        if ((a.storage() != eGeoStorageString) || a.isArray() || (a.tupleSize() != 1) || transferred || authoring) {
-            continue;
-        }
+    // The points are new geometry, so they never take the surface's path or name, which would make
+    // them redefine its prim. Only the record of the prim the surface was read from goes with
+    // them, which places them beside that prim when a USD edit is written back in place.
+    const GeoAttribute* sourcePath = input.findAttribute(eGeoAttribClassPrimitive, kGeoUsdSourcePathAttr);
+    if (sourcePath && (sourcePath->storage() == eGeoStorageString) && !sourcePath->isArray() && (sourcePath->tupleSize() == 1)) {
         Transfer transfer;
-        transfer.source = &a;
+        transfer.source = sourcePath;
         transfer.from = eTransferPrimitive;
-        transfer.destination = &output.addAttribute(eGeoAttribClassPoint, a.desc());
+        transfer.destination = &output.addAttribute(eGeoAttribClassPoint, sourcePath->desc());
         transfers.push_back(transfer);
     }
     GeoAttribute* normals = nullptr;

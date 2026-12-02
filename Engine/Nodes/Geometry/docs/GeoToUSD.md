@@ -83,7 +83,7 @@ An attribute that does not fit its typed list (a boolean attribute with several 
   - `usdmaterialpath`: the prim path of the material to bind. When every primitive of a mesh names the same one, the mesh is bound. When they differ, each material gets a GeomSubset of the faces that name it (family `materialBind`, named after the material) and the subset is bound; primitives with no value are left to whatever the mesh itself composes. Curves and points cannot bind per element, so they take the first material and the node warns. A path to a prim that is not a Material takes that prim's own binding instead. A path to a prim the Scene input does not hold is bound anyway, and the node warns.
   - `usdmaterialreffile` and `usdmaterialrefprim`: where `usdmaterialpath` is empty, a Material that references that file (and prim, or the file's default prim when the prim is empty) is authored beneath the geometry's prim, named `material_0`, `material_1` and so on (skipping names its other children already use), and bound.
 
-Prims that name no material keep the binding the Scene input gives them. Primitive groups on a mesh that match **Subset Groups** (default `*`, space-separated names with globs) are written as GeomSubsets named after the group, so a binding authored further down the chain can target them.
+Prims that name no material keep the binding the Scene input gives them, as do prims whose materials already match the input's bindings face for face (see Editing a scene's geometry in place). Primitive groups on a mesh that match **Subset Groups** (default `*`, space-separated names with globs) are written as GeomSubsets named after the group, so a binding authored further down the chain can target them.
 
 ## Special attributes
 
@@ -133,3 +133,7 @@ To change geometry and put it back where it came from:
 5. **USDMerge** the GeoToUSD output over the scene, or use the GeoToUSD output directly. It already holds the Scene input.
 
 With Define instead of Overlay, the edited prims redefine the originals. That also works, but the type and every property GeoToUSD writes replace the input's.
+
+On a prim the Scene input holds with the same type, GeoToUSD writes only what differs from it. A primvar, normal or width that is constant on the input prim is written as constant again while its value is still the same across the prim's elements, so **Promote Constants** on USDToGeo does not change its interpolation. Per-face materials that resolve to the same materials as the input's bindings, face for face, write no binding. When they differ, a material the input already binds through a `materialBind` GeomSubset reuses that subset's name, and the input's other `materialBind` subsets are emptied, so no face is in two of them. With no edits, the output is the input scene.
+
+Geometry made from the edited prims, such as GeoScatter's points, has no `path` and goes under **Path Prefix**. USDGeoModify does all of this in one node and places such geometry beside its source prim instead.

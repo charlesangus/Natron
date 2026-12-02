@@ -509,12 +509,17 @@ TEST_F(USDGeoModifyTest, TheFixedGraphIsBuiltAndTheControlsAreLinkedToIt)
     EXPECT_TRUE(knob<KnobBool>(output, kGeoToUSDParamAdjustTransformsForInputHierarchy)->getValue());
     EXPECT_TRUE(knob<KnobBool>(output, kGeoToUSDParamEditInPlace)->getValue());
     EXPECT_TRUE(knob<KnobBool>(input, kUSDToGeoParamApplyInverseUsdTransform)->getValue());
+    EXPECT_FALSE(output->getKnobByName(kGeoToUSDParamOtherPrimitives)->isEnabled(0));
+    EXPECT_FALSE(output->getKnobByName(kGeoToUSDParamAdjustTransformsForInputHierarchy)->isEnabled(0));
+    EXPECT_FALSE(output->getKnobByName(kGeoToUSDParamLoadAsReference)->isEnabled(0));
 
     knob<KnobBool>(_modify, kUSDGeoModifyParamDeactivateRemovedPrimitives)->setValue(false);
     EXPECT_FALSE(knob<KnobBool>(output, kGeoToUSDParamDeactivateRemovedPrimitives)->getValue());
     EXPECT_EQ((int)eUSDToGeoPromoteConstantsPrimitiveIfDifferent, knob<KnobChoice>(_modify, kUSDGeoModifyParamPromoteConstants)->getValue());
     knob<KnobChoice>(_modify, kUSDGeoModifyParamPromoteConstants)->setValue((int)eUSDToGeoPromoteConstantsPoint);
     EXPECT_EQ((int)eUSDToGeoPromoteConstantsPoint, knob<KnobChoice>(input, kUSDToGeoParamPromoteConstants)->getValue());
+    knob<KnobDouble>(_modify, kUSDGeoModifyParamImportFrame)->setValue(7.);
+    EXPECT_EQ(7., knob<KnobDouble>(input, kUSDToGeoParamImportFrame)->getValue());
     EXPECT_EQ("/" + _modify->getScriptName_mt_safe(), knob<KnobString>(output, kGeoToUSDParamPathPrefix)->getValue());
 }
 
@@ -618,7 +623,7 @@ TEST_F(USDGeoModifyTest, ScatteredPointsLandBesideTheirSourcePrim)
 
     const PXR_NS::UsdStageRefPtr output = stageOf(_modify);
     ASSERT_TRUE(output);
-    const PXR_NS::UsdPrim points = output->GetPrimAtPath(PXR_NS::SdfPath("/World/a_0"));
+    const PXR_NS::UsdPrim points = output->GetPrimAtPath(PXR_NS::SdfPath("/World/points_0"));
     ASSERT_TRUE(points.IsValid());
     EXPECT_EQ(PXR_NS::TfToken("Points"), points.GetTypeName());
     EXPECT_EQ(PXR_NS::SdfPath("/World"), points.GetParent().GetPath());

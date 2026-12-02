@@ -27,10 +27,12 @@
 
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/primvarsAPI.h>
+#include <pxr/usd/usdGeom/subset.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -49,6 +51,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoScatter.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
@@ -158,6 +161,37 @@ const char* const kNamedScene = "#usda 1.0\n"
                                 "    }\n"
                                 "}\n";
 
+// Two quads whose constant displayColor differs, so that USDToGeo promotes it to a primitive
+// attribute by default.
+const char* const kTwoColourScene = "#usda 1.0\n"
+                                    "(\n"
+                                    "    metersPerUnit = 0.01\n"
+                                    "    upAxis = \"Y\"\n"
+                                    ")\n"
+                                    "\n"
+                                    "def Xform \"World\"\n"
+                                    "{\n"
+                                    "    def Mesh \"a\"\n"
+                                    "    {\n"
+                                    "        int[] faceVertexCounts = [4]\n"
+                                    "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                    "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                    "        color3f[] primvars:displayColor = [(1, 0, 0)] (\n"
+                                    "            interpolation = \"constant\"\n"
+                                    "        )\n"
+                                    "    }\n"
+                                    "\n"
+                                    "    def Mesh \"b\"\n"
+                                    "    {\n"
+                                    "        int[] faceVertexCounts = [4]\n"
+                                    "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                    "        point3f[] points = [(2, 0, 0), (3, 0, 0), (3, 1, 0), (2, 1, 0)]\n"
+                                    "        color3f[] primvars:displayColor = [(0, 0, 1)] (\n"
+                                    "            interpolation = \"constant\"\n"
+                                    "        )\n"
+                                    "    }\n"
+                                    "}\n";
+
 const char* const kBody = "/World/Group/Body";
 const char* const kSubset = "/World/Group/Body/second";
 
@@ -197,15 +231,44 @@ boundMaterial(const PXR_NS::UsdStageRefPtr& stage,
 // The primvar's flattened value with its interpolation, as text so that any value type compares.
 std::string
 primvarOf(const PXR_NS::UsdStageRefPtr& stage,
-          const char* name)
+          const char* name,
+          const char* path = kBody)
 {
-    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath(kBody))).GetPrimvar(PXR_NS::TfToken(name));
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).GetPrimvar(PXR_NS::TfToken(name));
     PXR_NS::VtValue value;
     if (!primvar || !primvar.ComputeFlattened(&value, PXR_NS::UsdTimeCode::Default())) {
         return std::string("missing");
     }
 
     return primvar.GetInterpolation().GetString() + " " + primvar.GetTypeName().GetAsToken().GetString() + " " + PXR_NS::TfStringify(value);
+}
+
+void
+expectSamePoints(const std::vector<PXR_NS::GfVec3d>& expected,
+                 const std::vector<PXR_NS::GfVec3d>& actual)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_TRUE(PXR_NS::GfIsClose(expected[i], actual[i], 1e-5)) << i << ": expected " << expected[i] << ", actual " << actual[i];
+    }
+}
+
+// Each GeomSubset of the prim as its name, family and indices, in name order.
+std::vector<std::string>
+subsetsOf(const PXR_NS::UsdStageRefPtr& stage,
+          const char* path)
+{
+    std::vector<std::string> out;
+    for (const PXR_NS::UsdGeomSubset& subset : PXR_NS::UsdGeomSubset::GetAllGeomSubsets(PXR_NS::UsdGeomImageable(stage->GetPrimAtPath(PXR_NS::SdfPath(path))))) {
+        PXR_NS::TfToken family;
+        subset.GetFamilyNameAttr().Get(&family);
+        PXR_NS::VtIntArray indices;
+        subset.GetIndicesAttr().Get(&indices);
+        out.push_back(subset.GetPrim().GetName().GetString() + " " + family.GetString() + " " + PXR_NS::TfStringify(indices));
+    }
+    std::sort(out.begin(), out.end());
+
+    return out;
 }
 
 void
@@ -319,6 +382,13 @@ protected:
         k->setValue(value);
     }
 
+    void setOtherPrimitives(const char* id)
+    {
+        KnobChoice* other = dynamic_cast<KnobChoice*>(_toUSD->getKnobByName(kGeoToUSDParamOtherPrimitives).get());
+        ASSERT_TRUE(other != NULL);
+        other->setValueFromID(id, 0);
+    }
+
     void setString(const char* name,
                    const std::string& value)
     {
@@ -365,6 +435,7 @@ protected:
         }
         EXPECT_EQ(boundMaterial(after, kBody), "/mtl/a");
         EXPECT_EQ(boundMaterial(after, kSubset), "/mtl/b");
+        EXPECT_EQ(subsetsOf(before, kBody), subsetsOf(after, kBody));
         // What the reader records about where the geometry came from stays out of the scene.
         const PXR_NS::UsdGeomPrimvarsAPI primvars(after->GetPrimAtPath(PXR_NS::SdfPath(kBody)));
         for (const char* recorded : { kGeoUsdXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdSourceAttr }) {
@@ -422,6 +493,91 @@ TEST_F(GeoRoundTripTest, PrimsReadByNameAloneArePlacedByThatNameAndCarryNoReader
         const PXR_NS::UsdGeomPrimvarsAPI primvars(prim);
         for (const char* recorded : { "name", kGeoUsdActiveAttr }) {
             EXPECT_FALSE(primvars.HasPrimvar(PXR_NS::TfToken(recorded))) << prim.GetPath() << " " << recorded;
+        }
+    }
+}
+
+TEST_F(GeoRoundTripTest, AnOverlaidRoundTripKeepsTheSameAndAddsNoMaterialSubsets)
+{
+    build();
+    setOtherPrimitives("overlay");
+    expectRoundTripIsTheIdentity();
+}
+
+TEST_F(GeoRoundTripTest, ScatteredPointsGoUnderThePrefixAndLeaveTheirSourceMeshAsItWas)
+{
+    build();
+    // The source record is what would place the points over their mesh, so it is on here.
+    setBool(kUSDToGeoParamWriteSourcePath, true);
+    const NodePtr scatter = make(PLUGINID_NATRON_GEOSCATTER);
+    ASSERT_TRUE(scatter != nullptr);
+    KnobInt* count = dynamic_cast<KnobInt*>(scatter->getKnobByName(kGeoScatterParamCount).get());
+    ASSERT_TRUE(count != NULL);
+    count->setValue(50);
+    disconnectNodes(_toGeo, _toUSD, true);
+    connectNodes(_toGeo, scatter, 0, true);
+    connectNodes(scatter, _toUSD, kGeoToUSDInputGeometry, true);
+
+    for (const char* mode : { "define", "overlay" }) {
+        SCOPED_TRACE(mode);
+        setOtherPrimitives(mode);
+        const ScenePayload source = evaluate(_reader);
+        const ScenePayload result = evaluate(_toUSD);
+        SceneQueryPool::Lease sourceLease;
+        SceneQueryPool::Lease resultLease;
+        const PXR_NS::UsdStageRefPtr before = stageOf(source, &sourceLease);
+        const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+        ASSERT_TRUE(before && after);
+
+        const PXR_NS::UsdPrim body = after->GetPrimAtPath(PXR_NS::SdfPath(kBody));
+        ASSERT_TRUE(body.IsValid());
+        EXPECT_EQ(PXR_NS::TfToken("Mesh"), body.GetTypeName());
+        expectSamePoints(worldPoints(before, kBody), worldPoints(after, kBody));
+        EXPECT_EQ(subsetsOf(before, kBody), subsetsOf(after, kBody));
+        EXPECT_EQ(boundMaterial(after, kBody), "/mtl/a");
+
+        KnobString* rootPath = dynamic_cast<KnobString*>(_toUSD->getKnobByName(kGeoToUSDParamPathPrefix).get());
+        ASSERT_TRUE(rootPath != NULL);
+        const PXR_NS::SdfPath prefix(rootPath->getValue());
+        int pointsPrims = 0;
+        for (const PXR_NS::UsdPrim& prim : after->Traverse()) {
+            if (prim.IsA<PXR_NS::UsdGeomPoints>()) {
+                ++pointsPrims;
+                EXPECT_TRUE(prim.GetPath().HasPrefix(prefix)) << prim.GetPath();
+            }
+        }
+        // Overlay has no input prim for new geometry to change, so it draws nothing there.
+        if (std::string(mode) == "define") {
+            EXPECT_EQ(1, pointsPrims);
+        }
+    }
+}
+
+TEST_F(GeoRoundTripTest, ConstantsThatDifferBetweenPrimsComeBackConstant)
+{
+    build(kTwoColourScene);
+    KnobChoice* promote = dynamic_cast<KnobChoice*>(_toGeo->getKnobByName(kUSDToGeoParamPromoteConstants).get());
+    ASSERT_TRUE(promote != NULL);
+    EXPECT_EQ((int)eUSDToGeoPromoteConstantsPrimitiveIfDifferent, promote->getValue());
+    const GeoDetailConstPtr detail = geometry();
+    ASSERT_TRUE(detail != nullptr);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "Cd") != nullptr);
+
+    for (const char* mode : { "define", "overlay" }) {
+        SCOPED_TRACE(mode);
+        setOtherPrimitives(mode);
+        const ScenePayload source = evaluate(_reader);
+        const ScenePayload result = evaluate(_toUSD);
+        SceneQueryPool::Lease sourceLease;
+        SceneQueryPool::Lease resultLease;
+        const PXR_NS::UsdStageRefPtr before = stageOf(source, &sourceLease);
+        const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+        ASSERT_TRUE(before && after);
+        for (const char* path : { "/World/a", "/World/b" }) {
+            SCOPED_TRACE(path);
+            expectSamePoints(worldPoints(before, path), worldPoints(after, path));
+            EXPECT_EQ(primvarOf(before, "displayColor", path), primvarOf(after, "displayColor", path));
+            EXPECT_EQ(std::string("constant"), primvarOf(after, "displayColor", path).substr(0, 8));
         }
     }
 }

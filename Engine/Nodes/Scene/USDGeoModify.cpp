@@ -157,7 +157,7 @@ USDGeoModify::initializeKnobs()
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("animated", tr("Animated").toStdString(), tr("Read at the frame being rendered.").toStdString()));
         options.push_back(ChoiceOption("static", tr("Static").toStdString(),
-                                       tr("Read at the Input node's Import Frame whatever the frame; the geometry is "
+                                       tr("Read at Import Frame whatever the frame; the geometry is "
                                           "the same at every frame.")
                                            .toStdString()));
         timeSample->populateChoices(options);
@@ -166,6 +166,14 @@ USDGeoModify::initializeKnobs()
     timeSample->setAnimationEnabled(false);
     page->addKnob(timeSample);
     _timeSample = timeSample;
+
+    KnobDoublePtr importFrame = AppManager::createKnob<KnobDouble>(this, tr("Import Frame"));
+    importFrame->setName(kUSDGeoModifyParamImportFrame);
+    importFrame->setHintToolTip(tr("With Time Sample set to Static, the frame the prims are read at.").toStdString());
+    importFrame->setDefaultValue(1.);
+    importFrame->setAnimationEnabled(false);
+    page->addKnob(importFrame);
+    _importFrame = importFrame;
 
     KnobBoolPtr applyInverse = AppManager::createKnob<KnobBool>(this, tr("Apply Inverse USD Transform"));
     applyInverse->setName(kUSDGeoModifyParamApplyInverseUsdTransform);
@@ -379,6 +387,12 @@ USDGeoModify::createFixedSubGraph()
     if (editInPlace) {
         editInPlace->setValue(true);
     }
+    // The edit overrides these whatever they hold, so they are shown but cannot be changed.
+    for (const char* fixed : { kGeoToUSDParamOtherPrimitives, kGeoToUSDParamAdjustTransformsForInputHierarchy, kGeoToUSDParamLoadAsReference }) {
+        if (const KnobIPtr knob = output->getKnobByName(fixed)) {
+            knob->setAllDimensionsEnabled(false);
+        }
+    }
 
     aliasInnerKnob(_primitives.getKnob(), input, kUSDToGeoParamPrimPattern);
     aliasInnerKnob(_unpackToPolygons.lock(), input, kUSDToGeoParamUnpack);
@@ -386,6 +400,7 @@ USDGeoModify::createFixedSubGraph()
     aliasInnerKnob(_importAttributes.lock(), input, kUSDToGeoParamImportAttributes);
     aliasInnerKnob(_promoteConstants.lock(), input, kUSDToGeoParamPromoteConstants);
     aliasInnerKnob(_timeSample.lock(), input, kUSDToGeoParamTimeSample);
+    aliasInnerKnob(_importFrame.lock(), input, kUSDToGeoParamImportFrame);
     aliasInnerKnob(_applyInverseUsdTransform.lock(), input, kUSDToGeoParamApplyInverseUsdTransform);
     aliasInnerKnob(_topologyAttributes.lock(), output, kGeoToUSDParamTopologyAttributes);
     aliasInnerKnob(_deactivateRemovedPrimitives.lock(), output, kGeoToUSDParamDeactivateRemovedPrimitives);

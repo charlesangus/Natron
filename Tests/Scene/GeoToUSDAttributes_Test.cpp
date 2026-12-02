@@ -737,6 +737,101 @@ TEST(GeoToUSDAttributes, NonMaterialTargetCopiesItsBinding)
     EXPECT_EQ(SdfPath("/mats/wood"), bindingTarget(layer, kMesh));
 }
 
+namespace {
+
+// /geo/mesh_0 as two faces bound to /mats/wood, the second face through the materialBind subset
+// "second" bound to /mats/metal, converted from two quads carrying the given materials.
+SdfLayerRefPtr
+authoredOverBoundSubset(const char* first,
+                        const char* second)
+{
+    SdfLayerRefPtr input = SdfLayer::CreateAnonymous("input.usda");
+    EXPECT_TRUE(input->ImportFromString("#usda 1.0\n"
+                                        "def Scope \"mats\"\n"
+                                        "{\n"
+                                        "    def Material \"wood\"\n"
+                                        "    {\n"
+                                        "    }\n"
+                                        "    def Material \"metal\"\n"
+                                        "    {\n"
+                                        "    }\n"
+                                        "}\n"
+                                        "def Xform \"geo\"\n"
+                                        "{\n"
+                                        "    def Mesh \"mesh_0\" (\n"
+                                        "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                        "    )\n"
+                                        "    {\n"
+                                        "        int[] faceVertexCounts = [4, 4]\n"
+                                        "        int[] faceVertexIndices = [0, 1, 2, 3, 4, 5, 6, 7]\n"
+                                        "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 0, 0), (3, 0, 0), (3, 1, 0), (2, 1, 0)]\n"
+                                        "        rel material:binding = </mats/wood>\n"
+                                        "\n"
+                                        "        def GeomSubset \"second\" (\n"
+                                        "            prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                        "        )\n"
+                                        "        {\n"
+                                        "            uniform token elementType = \"face\"\n"
+                                        "            uniform token familyName = \"materialBind\"\n"
+                                        "            int[] indices = [1]\n"
+                                        "            rel material:binding = </mats/metal>\n"
+                                        "        }\n"
+                                        "    }\n"
+                                        "}\n"));
+    const UsdStageRefPtr stage = UsdStage::Open(input);
+
+    GeoUsdConvertOptions options;
+    options.pathAttributes = { "path" };
+    options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath> { kMesh }, std::vector<SdfPath>(), std::vector<SdfPath> { SdfPath("/mats/wood"), SdfPath("/mats/metal") });
+    const GeoUsdConvert convert(twoQuadsWithMaterials(first, second), options);
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("rebound.usda");
+    std::string err;
+    EXPECT_TRUE(convert.author(layer, UsdTimeCode::Default(), &err)) << err;
+
+    return layer;
+}
+
+VtIntArray
+subsetIndices(const SdfLayerRefPtr& layer,
+              const SdfPath& subset)
+{
+    VtValue indices;
+    EXPECT_TRUE(layer->HasField(subset.AppendProperty(UsdGeomTokens->indices), SdfFieldKeys->Default, &indices)) << subset;
+
+    return indices.GetWithDefault<VtIntArray>();
+}
+
+} // anonymous namespace
+
+TEST(GeoToUSDAttributes, MaterialsMatchingTheInputsBindingsWriteNoBinding)
+{
+    const SdfLayerRefPtr layer = authoredOverBoundSubset("/mats/wood", "/mats/metal");
+    EXPECT_FALSE(layer->HasSpec(meshProperty("material:binding")));
+    for (const char* name : { "second", "wood", "metal" }) {
+        EXPECT_FALSE(layer->HasSpec(kMesh.AppendChild(TfToken(name)))) << name;
+    }
+}
+
+TEST(GeoToUSDAttributes, ChangedMaterialsReuseTheInputsSubsetForTheSameMaterial)
+{
+    const SdfLayerRefPtr layer = authoredOverBoundSubset("/mats/metal", "/mats/wood");
+    const SdfPath second = kMesh.AppendChild(TfToken("second"));
+    const SdfPath wood = kMesh.AppendChild(TfToken("wood"));
+    EXPECT_FALSE(layer->HasSpec(kMesh.AppendChild(TfToken("metal"))));
+    EXPECT_EQ(SdfPath("/mats/metal"), bindingTarget(layer, second));
+    EXPECT_EQ(VtIntArray({ 0 }), subsetIndices(layer, second));
+    EXPECT_EQ(SdfPath("/mats/wood"), bindingTarget(layer, wood));
+    EXPECT_EQ(VtIntArray({ 1 }), subsetIndices(layer, wood));
+}
+
+TEST(GeoToUSDAttributes, OneMaterialForTheWholeMeshEmptiesTheInputsSubsets)
+{
+    const SdfLayerRefPtr layer = authoredOverBoundSubset("/mats/wood", "/mats/wood");
+    EXPECT_EQ(SdfPath("/mats/wood"), bindingTarget(layer, kMesh));
+    EXPECT_TRUE(subsetIndices(layer, kMesh.AppendChild(TfToken("second"))).empty());
+    EXPECT_FALSE(layer->HasSpec(kMesh.AppendChild(TfToken("wood"))));
+}
+
 TEST(GeoToUSDAttributes, MaterialReferenceFileAuthorsABoundMaterial)
 {
     const SdfLayerRefPtr layer = authoredWith(GeoUsdConvertOptions(), twoQuadsWithMaterials("", "", "looks/wood.usda"));

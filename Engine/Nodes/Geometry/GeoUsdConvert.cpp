@@ -2265,7 +2265,7 @@ GeoUsdConvert::planProperties(Partition& p)
             }
             // A constant that reading spread over the prim's elements, still one value, goes
             // back as the constant it was rather than changing the input's interpolation.
-            if (_options.editInPlace && !plan.custom && !plan.firstOnly && (plan.interpolation != UsdGeomTokens->constant)) {
+            if (p.sameTypeOnInput && !plan.custom && !plan.firstOnly && (plan.interpolation != UsdGeomTokens->constant)) {
                 const GeoUsdInputPrim* input = inputPrim(p.path);
                 if (input && input->constants.count(plan.name) && holdsOneValue(a, elementsOfClass(cls))) {
                     plan.firstOnly = true;
@@ -2618,6 +2618,32 @@ GeoUsdConvert::planMaterials(Partition& p)
     if (groups.empty()) {
         return;
     }
+    // Bindings the input already resolves to, face for face, are left to it, so that materials
+    // read back from a prim write nothing new over it.
+    const GeoUsdInputPrim* input = p.sameTypeOnInput ? inputPrim(p.path) : nullptr;
+    if (input) {
+        bool same = true;
+        if (p.kind == eGeoUsdPrimMesh) {
+            const auto counts = input->values.find(UsdGeomTokens->faceVertexCounts);
+            same = (counts != input->values.end()) && counts->second.IsHolding<VtIntArray>() && (counts->second.UncheckedGet<VtIntArray>().size() == elements.size());
+        }
+        std::vector<SdfPath> before(elements.size(), input->primMaterial);
+        for (const GeoUsdInputPrim::MaterialSubset& subset : input->materialSubsets) {
+            for (int i : subset.indices) {
+                if ((i >= 0) && (std::size_t(i) < before.size())) {
+                    before[std::size_t(i)] = subset.material;
+                }
+            }
+        }
+        for (const Group& group : groups) {
+            for (int i : group.indices) {
+                same = same && (before[std::size_t(i)] == group.material);
+            }
+        }
+        if (same) {
+            return;
+        }
+    }
     if (p.kind != eGeoUsdPrimMesh) {
         if (groups.size() > 1) {
             warnOnce("The prim " + p.path.GetString() + " holds several materials, and only meshes bind them per face; the first is bound");
@@ -2626,18 +2652,55 @@ GeoUsdConvert::planMaterials(Partition& p)
 
         return;
     }
+
+    // The input's own materialBind subsets keep their names: one binding the same material takes
+    // its faces, and the rest are emptied, so that no face stays in two subsets of the family. A
+    // group subset of the same name, read from that subset, gives way to it.
+    const std::vector<GeoUsdInputPrim::MaterialSubset> noSubsets;
+    const std::vector<GeoUsdInputPrim::MaterialSubset>& inputSubsets = input ? input->materialSubsets : noSubsets;
+    const auto isGroupSubset = [&](const TfToken& name) {
+        return std::any_of(p.subsets.begin(), p.subsets.end(), [&](const auto& subset) { return subset.first == name; });
+    };
+    std::vector<char> available(inputSubsets.size(), 0);
+    for (std::size_t k = 0; k < inputSubsets.size(); ++k) {
+        available[k] = !names.count(inputSubsets[k].name) || isGroupSubset(inputSubsets[k].name);
+    }
+    for (const GeoUsdInputPrim::MaterialSubset& subset : inputSubsets) {
+        names.insert(subset.name);
+    }
+    const auto takeInputSubset = [&](std::size_t k) {
+        available[k] = 0;
+        const TfToken& name = inputSubsets[k].name;
+        p.subsets.erase(std::remove_if(p.subsets.begin(), p.subsets.end(), [&](const auto& subset) { return subset.first == name; }), p.subsets.end());
+
+        return name;
+    };
     if (groups.size() == 1 && unbound == 0) {
         p.boundMaterial = groups.front().material;
-
-        return;
-    }
-    for (Group& group : groups) {
-        const std::string base = TfMakeValidIdentifier(group.material.GetName());
-        TfToken name(base);
-        for (std::size_t suffix = 1; !names.insert(name).second; ++suffix) {
-            name = TfToken(base + "_" + std::to_string(suffix));
+    } else {
+        for (Group& group : groups) {
+            TfToken name;
+            for (std::size_t k = 0; k < inputSubsets.size() && name.IsEmpty(); ++k) {
+                if (available[k] && inputSubsets[k].material == group.material) {
+                    name = takeInputSubset(k);
+                }
+            }
+            if (name.IsEmpty()) {
+                const std::string base = TfMakeValidIdentifier(group.material.GetName());
+                name = TfToken(base);
+                for (std::size_t suffix = 1; !names.insert(name).second; ++suffix) {
+                    name = TfToken(base + "_" + std::to_string(suffix));
+                }
+            }
+            p.materialSubsets.push_back(Partition::MaterialSubset { name, group.material, std::move(group.indices) });
         }
-        p.materialSubsets.push_back(Partition::MaterialSubset { name, group.material, std::move(group.indices) });
+    }
+    for (std::size_t k = 0; k < inputSubsets.size(); ++k) {
+        if (available[k]) {
+            const SdfPath material = inputSubsets[k].material;
+            const TfToken name = takeInputSubset(k);
+            p.materialSubsets.push_back(Partition::MaterialSubset { name, material, VtIntArray() });
+        }
     }
 }
 
@@ -5371,6 +5434,26 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                 input.values[TfToken(primvar.GetAttr().GetName().GetString() + ":indices")] = VtValue(indices);
             }
         }
+        if (prim.IsA<UsdGeomGprim>()) {
+            if (const UsdShadeMaterial bound = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial()) {
+                input.primMaterial = bound.GetPath();
+            }
+        }
+        if (prim.IsA<UsdGeomMesh>()) {
+            for (const UsdGeomSubset& subset : UsdShadeMaterialBindingAPI(prim).GetMaterialBindSubsets()) {
+                const UsdShadeMaterial bound = UsdShadeMaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial();
+                if (!bound) {
+                    continue;
+                }
+                GeoUsdInputPrim::MaterialSubset entry;
+                entry.name = subset.GetPrim().GetName();
+                entry.material = bound.GetPath();
+                VtIntArray members;
+                subset.GetIndicesAttr().Get(&members, time);
+                entry.indices.assign(members.begin(), members.end());
+                input.materialSubsets.push_back(std::move(entry));
+            }
+        }
     }
     for (const SdfPath& path : materialTargets) {
         const UsdPrim prim = stage->GetPrimAtPath(path);
@@ -5408,6 +5491,16 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         h.append(U64(SdfPath::Hash()(input.instance)));
         h.append(U64(input.isMaterial));
         h.append(U64(SdfPath::Hash()(input.boundMaterial)));
+        h.append(U64(SdfPath::Hash()(input.primMaterial)));
+        h.append(U64(input.materialSubsets.size()));
+        for (const GeoUsdInputPrim::MaterialSubset& subset : input.materialSubsets) {
+            h.append(U64(TfToken::HashFunctor()(subset.name)));
+            h.append(U64(SdfPath::Hash()(subset.material)));
+            h.append(U64(subset.indices.size()));
+            for (int i : subset.indices) {
+                h.append(U64(std::int64_t(i)));
+            }
+        }
         std::vector<TfToken> names;
         for (const auto& value : input.values) {
             names.push_back(value.first);

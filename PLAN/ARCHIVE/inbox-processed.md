@@ -1175,3 +1175,9 @@ ctest 828 `NatronUtilityRaster` hit its 300 s timeout in PR CI's debug Test leg.
 Update (bosley-executor-2, 2026-12-02): M697 - Render Test Determinism added a scene-worker settle (`SceneWorker::waitAllIdle`) to the camera-only test, and that test hasn't failed since. A sibling still flakes the same way: `USDRenderNodeTest.ASettingsScopeWithAFileIsEvaluatedOncePerFrame` (`USDRender_Test.cpp:1102`) gave 34 evaluations against 33 expected on the M698 gate (run 46797345929), again with the meters-per-unit message, and passed on rerun. Give every settings-summary counting test in that file the same settle before its baseline and before its check.
 - applied: 2026-12-02 by bosley-executor-2 → M700 - CI Test Determinism II
 
+### 2026-12-02T03:00:00Z — change-request — A dimension reading two dimensions of one knob refreshes on only one
+- refs: M638
+- from: bosley-executor-2 (M638 - Self-Dimension Expression Listeners, review round 1 fixer)
+
+`ListenerDim` holds one `targetDim`/`targetView` per listening dimension, so when an expression reads two dimensions of the same knob, for example `color.b = color.r + color.g` or `x = other.size.getValue(0) * other.size.getValue(1)`, the last registration replaces the first. A change to the other dimension then doesn't refresh the expression. This predates M638 for cross-knob reads, and M638 makes it reachable for self-reads too. Store a set of (dimension, view) targets per listener and refresh on any of them, with a test for both cases. Small, E14.
+- applied: 2026-12-02 by bosley-executor-2 → M701 - Multi-Dimension Expression Listeners

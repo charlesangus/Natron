@@ -6,12 +6,6 @@
 
 `Tests/gui/m172_gl_context_loss.py` fails twice, deterministically: `[host-overlay] floated` and `floated-twice` measure 0 text pixels (docked 1496, need 448), and results.txt notes "could not save .../m172-host-overlay-floated.png". Both `widget.grab()` and the screen-grab fallback returned null for the floated 2D `ViewerGL`, so either the floated viewer is zero-size or uninitialised when captured, or it really stops drawing. It reproduces on main's code, with no M699. Find whether the viewer or the script is wrong; viewer and float changes since M172 (M514, F28, M481, F29) are suspects. Small, E10 or E2.
 
-### 2026-12-02T03:00:00Z — change-request — A dimension reading two dimensions of one knob refreshes on only one
-- refs: M638
-- from: bosley-executor-2 (M638 - Self-Dimension Expression Listeners, review round 1 fixer)
-
-`ListenerDim` holds one `targetDim`/`targetView` per listening dimension, so when an expression reads two dimensions of the same knob, for example `color.b = color.r + color.g` or `x = other.size.getValue(0) * other.size.getValue(1)`, the last registration replaces the first. A change to the other dimension then doesn't refresh the expression. This predates M638 for cross-knob reads, and M638 makes it reachable for self-reads too. Store a set of (dimension, view) targets per listener and refresh on any of them, with a test for both cases. Small, E14.
-
 ### 2026-12-02T01:30:00Z — change-request — Utility renderer stop latency over 500 ms under load
 - refs: M697
 - from: bosley-executor-2 (seen in the M672 - Null-Safe Knob Keyframe Setter gate, run 46781067111; passed on ctest's rerun)

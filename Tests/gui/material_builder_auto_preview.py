@@ -28,6 +28,7 @@ Screenshots and results.txt go to $NATRON_GUI_TEST_OUT (default build/gui-test-o
 import math
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -139,10 +140,14 @@ try:
         else:
             param.setValue(value)
 
-    def build_look(name, look, plate, x):
-        """A builder whose only network is the look's surface reading the plate through its texture."""
+    def build_look(name, look, plate, x, dive):
+        """A builder whose only network is the look's surface reading the plate through its texture;
+        with dive, its graph's tab is opened as soon as the builder is made."""
         builder = sg.create(app, BUILDER, x, 150)
         builder.getParam("primPath").setValue(look["prim"])
+        if dive:
+            require(sg.show_root_graph(app) is not None, "the main graph is shown")
+            require(sg.open_graph(app, builder), "dive into the %s builder" % name)
         output = output_of(builder)
         require(output is not None, "the %s builder's Output is found" % name)
         ox, oy = output.getPosition()[0:2]
@@ -167,6 +172,15 @@ try:
         v = scene_view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
+
+    def drawn_since(ms):
+        """scene_drawn(), with a sync made at or after ms (epoch milliseconds) and painted."""
+        v = scene_view()
+        if v is None or not scene_drawn():
+            return False
+        synced = int(v.property("natronSceneSyncedAtMs") or 0)
+        painted = int(v.property("natronSceneLastPaintMs") or 0)
+        return synced >= ms and painted >= synced
 
     def frame_scene():
         """Presses the scene view's Frame All key (A)."""
@@ -314,7 +328,7 @@ try:
         for index, name in enumerate(("cycles", "moonray")):
             look = LOOKS[name]
             x = index * 300
-            builders[name], surfaces[name] = build_look(name, look, plate, x)
+            builders[name], surfaces[name] = build_look(name, look, plate, x, name == "cycles")
             card = sg.create(app, "USDCard", x + 150, 150)
             card.getParam("primPath").setValue(look["card"])
             card.getParam("translate").set(look["x"], 0.0, 0.0)
@@ -373,6 +387,7 @@ try:
             means[name] = mean_rgb(before, cards[name])
 
         gt.section("edit")
+        edited_ms = int(time.time() * 1000)
         for name in ("cycles", "moonray"):
             for param, value in LOOKS[name]["edits"]:
                 set_value(surfaces[name], param, value)
@@ -382,9 +397,8 @@ try:
             got = emissive(stage, LOOKS[name])
             check(got == LOOKS[name]["emissive"], "the %s preview's emissiveColor follows the edit (got %r)" % (name, got))
         stage = None
-        yield ("sleep", SETTLE_MS)
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
-        check(ok, "the edited scene view is drawn")
+        ok = yield ("until", lambda: drawn_since(edited_ms), POLL_TIMEOUT_S)
+        check(ok, "the scene view syncs and draws the edit")
         yield ("sleep", SETTLE_MS)
         after = grab_view("material_builder_auto_preview_after.png")
         require(after is not None, "the scene view is grabbed after the edit")
@@ -397,7 +411,7 @@ try:
 
         gt.section("inner graph")
         gt.close_all_panels()
-        require(sg.open_graph(app, builders["cycles"]), "dive into the Cycles builder")
+        require(sg.open_graph(app, builders["cycles"]), "show the Cycles builder's graph")
         inner = sg.graph_of(builders["cycles"])
         if inner is not None:
             app.clearSelection()

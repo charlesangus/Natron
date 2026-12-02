@@ -363,7 +363,8 @@ public:
                   std::vector<std::string>* warnings)
         : _map(map)
         , _stage(stage)
-        , _scopePath(materialPath.AppendChild(PXR_NS::TfToken(kPreviewScope)))
+        // Validation passes no stage and an empty path, which AppendChild() warns about.
+        , _scopePath(materialPath.IsEmpty() ? PXR_NS::SdfPath() : materialPath.AppendChild(PXR_NS::TfToken(kPreviewScope)))
         , _edit(edit)
         , _textures(textures)
         , _warnings(warnings)

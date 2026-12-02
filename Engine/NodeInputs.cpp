@@ -305,11 +305,23 @@ Node::appendOutputsWithGroupRedirection(std::vector<NodePtr>* outputs) const
     const EffectInstance* effect = _imp->effect.get();
     const bool mayRedirect = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
     if (!mayRedirect) {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs->push_back(std::move(output));
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs->push_back(std::move(output));
+                }
+            }
+        }
+        // A builder makes its result from its result node, which has no output leading to it, so
+        // an edit inside reaches the builder's viewers through this.
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(effect);
+        if (network && network->layout().builderResult) {
+            const NodeGroupPtr builder = std::dynamic_pointer_cast<NodeGroup>(getGroup());
+            NodePtr builderNode = builder ? builder->getNode() : NodePtr();
+            if (builderNode) {
+                outputs->push_back(std::move(builderNode));
             }
         }
 

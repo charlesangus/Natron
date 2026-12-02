@@ -31,6 +31,7 @@
 #include <thread>
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 
@@ -135,7 +136,11 @@ public:
         std::string instanceId;
         {
             const NATRON_NAMESPACE::SceneDrawFilter::EngineScope scope;
-            const std::function<void()> make = [&]() { _engine.reset(new PXR_NS::UsdImagingGLEngine(parameters)); };
+            const std::function<void()> make = [&]() {
+                const NATRON_NAMESPACE::EngineLifecycle::Section section;
+
+                _engine.reset(new PXR_NS::UsdImagingGLEngine(parameters));
+            };
             if (kind == eKindCycles) {
                 NATRON_NAMESPACE::CyclesAovs::withThreadBudget(2, make);
             } else {
@@ -343,7 +348,7 @@ private:
 
     KindEnum _kind;
     PXR_NS::UsdStageRefPtr _stage;
-    std::unique_ptr<PXR_NS::UsdImagingGLEngine> _engine;
+    std::unique_ptr<PXR_NS::UsdImagingGLEngine, NATRON_NAMESPACE::EngineLifecycle::Deleter<PXR_NS::UsdImagingGLEngine>> _engine;
     NATRON_NAMESPACE::SceneDrawFilter::WeakPtr _filter;
     PXR_NS::TfTokenVector _aovs;
     bool _aovsAccepted = false;

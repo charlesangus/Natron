@@ -711,6 +711,9 @@ future core work has solid ground to build on.
 | M701 | Multi-Dimension Expression Listeners | doing | M638 | bosley-executor-2 | E14 | | | [M701-multi-dimension-expression-listeners.md](PLAN/MILESTONES/M701-multi-dimension-expression-listeners.md) |
 | M702 | Utility Renderer Stop Latency | doing | M697 | bosley-executor-2 | E14 | | | [M702-utility-renderer-stop-latency.md](PLAN/MILESTONES/M702-utility-renderer-stop-latency.md) |
 | M703 | Writer Cancel Before Start | doing | M698 | bosley-executor-2 | E14 | | | [M703-writer-cancel-before-start.md](PLAN/MILESTONES/M703-writer-cancel-before-start.md) |
+| M704 | Stale Python Node Handles | doing | - | bosley-executor-2 | E14 | | | [M704-python-stale-node-handles.md](PLAN/MILESTONES/M704-python-stale-node-handles.md) |
+| M705 | Packed-Detail Reference Validation | doing | - | bosley-executor-2 | E22 | | | [M705-packed-detail-reference-validation.md](PLAN/MILESTONES/M705-packed-detail-reference-validation.md) |
+| M706 | Volume Motion Blur Test Determinism | doing | - | bosley-executor-2 | E14 | | | [M706-volume-motion-blur-test-determinism.md](PLAN/MILESTONES/M706-volume-motion-blur-test-determinism.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
 | M642 | Pause At Loop Wrap | todo | - |  | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |

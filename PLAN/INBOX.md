@@ -44,30 +44,12 @@ Measure quality against 32-sample ground truth, and cost, before committing to a
 
 New milestone in F2 - Native Shader Networks, E9: "Shader Parameter Node". A typed Parameter node (float, int, bool, vector, colour, string) for shader networks, authored as a `UsdShadeMaterial` interface input (`inputs:<name>`). Each wired shader input, in any renderer's network, connects to that input. The value is animatable as time samples. A "Show on builder panel" toggle exposes it on the USDMaterialBuilder, sharing M352.P2.T2's promotion path. It declares every shader target and authors nothing renderer-specific. It stays a separate registration from M482 - Geometry VOP Node's kernel Parameter. Start with a Hydra spike confirming that Storm, hdCycles and hdMoonRay resolve interface-input connections. Depends on M352.
 
-### 2026-12-01T03:30:00Z — change-request — Python Effect methods crash on a deleted node
-- refs: M516
-- from: bosley-executor (found in M516 - Port Groups And Folding's GUI tests)
-
-`Effect::getScriptName()` (`Engine/PyNode.cpp`) dereferences `getInternalNode()` without a null check. The handle keeps only a weak pointer (`NodeWPtr _node`), so calling it on a node deleted by `app.resetProject()` or a project load segfaults Natron (null read at 0x28) instead of raising a Python error. Other `Effect` and `Param` methods likely share the pattern. Every Python binding that resolves the internal node should raise a clear Python exception when the node is gone (see the Shiboken ownership note: return through typesystem inject-code so the error isn't swallowed). Add a test that resets the project and calls methods on a stale handle. Small; any E1 or Python-API milestone, or its own.
-
-### 2026-12-01T05:00:00Z — change-request — Geometry file reader doesn't validate packed-detail references
-- refs: M634
-- from: bosley-executor (M634 - VDB Grids In Geometry Cache review)
-
-The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-detail references (`kGeoPackedDetailAttr`) are still unchecked. They predate M634. A corrupt file with an out-of-range or wrong-typed packed-detail index can load into a detail that later fails or misbehaves. Validate them on read the way `checkGridRefs` does: missing, wrong type, or out of range raises GeoFileError naming the record. Add corruption tests. Small; any geometry-format milestone.
-
 ### 2026-12-01T06:00:00Z — change-request — Viewer renders after the UI context is gone
 - refs: M514
 - from: bosley-executor (found fixing SchedulerAbortLatency on M514)
 
 1. `ViewerInstance.cpp` has about 25 unguarded `_imp->uiContext->` uses that assume the UI context outlives renders. A render still preparing a frame when the context is cleared, for example at teardown, dereferences null and segfaults. Guard these, or stop renders before the context goes.
 (Item 2, the scheduler start window, moved to M697.P1.T4.)
-
-### 2026-12-01T10:30:00Z — change-request — Flaky VolumeRenderCycles.TheStageRateScalesTheVelocity
-- refs: M652, F1
-- from: bosley-executor (seen in M348 - Volume Viewer Support's release gate, run 46615902695; passed on ctest's rerun)
-
-`Tests/Scene/VolumeRender_Test.cpp:685` (from M652 - Cycles Shutter Dirtying Without Emulation, on F1): `darkened48Same` came out 4.7e-05 against an expected ~0.081, so the "same seconds at 48 fps blur" render didn't blur at all once. Probably a stale or undirtied Cycles render, or a race in velocity or shutter dirtying. Make it deterministic before F1 ships: find out why one render occasionally comes back unblurred. Don't just loosen the check.
 
 ### 2026-12-01T11:54:32Z — change-request
 - refs: M561

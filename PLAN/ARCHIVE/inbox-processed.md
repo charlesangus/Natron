@@ -1195,3 +1195,24 @@ Update (bosley-executor-2, 2026-12-02): M697 - Render Test Determinism added a s
 
 A writer cancel (progress panel, node abort) that lands after `GenericSchedulerThread::startTask` queues a render but before the scheduler thread takes it doesn't abort that render: `abortThreadedTaskIfWorking` sees the thread idle, and the render then runs in full. Abort the head task not yet taken, so it never starts. Renders queued behind it by the writer's own queue must still run, because they advance through `notifyRenderFinished`. The M697/M698 stop-window hooks make it testable. Small, E14.
 - applied: 2026-12-02 by bosley-executor-2 → M703 - Writer Cancel Before Start
+
+### 2026-12-01T03:30:00Z — change-request — Python Effect methods crash on a deleted node
+- refs: M516
+- from: bosley-executor (found in M516 - Port Groups And Folding's GUI tests)
+
+`Effect::getScriptName()` (`Engine/PyNode.cpp`) dereferences `getInternalNode()` without a null check. The handle keeps only a weak pointer (`NodeWPtr _node`), so calling it on a node deleted by `app.resetProject()` or a project load segfaults Natron (null read at 0x28) instead of raising a Python error. Other `Effect` and `Param` methods likely share the pattern. Every Python binding that resolves the internal node should raise a clear Python exception when the node is gone (see the Shiboken ownership note: return through typesystem inject-code so the error isn't swallowed). Add a test that resets the project and calls methods on a stale handle. Small; any E1 or Python-API milestone, or its own.
+- applied: 2026-12-02 by bosley-executor-2 → M704
+
+### 2026-12-01T05:00:00Z — change-request — Geometry file reader doesn't validate packed-detail references
+- refs: M634
+- from: bosley-executor (M634 - VDB Grids In Geometry Cache review)
+
+The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-detail references (`kGeoPackedDetailAttr`) are still unchecked. They predate M634. A corrupt file with an out-of-range or wrong-typed packed-detail index can load into a detail that later fails or misbehaves. Validate them on read the way `checkGridRefs` does: missing, wrong type, or out of range raises GeoFileError naming the record. Add corruption tests. Small; any geometry-format milestone.
+- applied: 2026-12-02 by bosley-executor-2 → M705
+
+### 2026-12-01T10:30:00Z — change-request — Flaky VolumeRenderCycles.TheStageRateScalesTheVelocity
+- refs: M652, F1
+- from: bosley-executor (seen in M348 - Volume Viewer Support's release gate, run 46615902695; passed on ctest's rerun)
+
+`Tests/Scene/VolumeRender_Test.cpp:685` (from M652 - Cycles Shutter Dirtying Without Emulation, on F1): `darkened48Same` came out 4.7e-05 against an expected ~0.081, so the "same seconds at 48 fps blur" render didn't blur at all once. Probably a stale or undirtied Cycles render, or a race in velocity or shutter dirtying. Make it deterministic before F1 ships: find out why one render occasionally comes back unblurred. Don't just loosen the check.
+- applied: 2026-12-02 by bosley-executor-2 → M706

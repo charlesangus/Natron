@@ -3,7 +3,7 @@
 Graph: GeoPrimitive -> GeoScatter -> Viewer1. With the Corner Dot style and no delay, a slow
 scatter makes the cue show twice:
   - wide view: the cue sits at the view's top right, beside the HUD;
-  - narrow view (about 200 px wide): the cue's rect does not intersect the HUD's text rect, and
+  - narrow view (the viewer's pane split off and narrowed to about 200 px, the view filling it): the cue's rect does not intersect the HUD's text rect, and
     is still right-aligned, below the HUD block.
 
 The HUD rect is the view's natronSceneHudRect property. The measured rects are in the check text.
@@ -26,15 +26,18 @@ SLOW_COUNTS = (2000000, 2100000)
 STYLE_CORNER_DOT = 2
 NARROW_WIDTH = 200
 EDGE_SLACK = 24
+WIDTH_SLACK = 30
+VIEWER_TAB = "Viewer1"
 # The cue widget pads its drawn area by SceneStaleCueOverlay::kCornerPad on every side;
 # placement is of the drawn area.
 CUE_PAD = 2
 
 try:
     import NatronEngine
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtCore import QMetaObject, Qt
+    from PySide6.QtWidgets import QApplication, QSplitter, QWidget
 
-    from guitest import check, finish, plugin_problem, report, require, run, shot, viewer_up
+    from guitest import check, class_name, finish, plugin_problem, report, require, run, shot, viewer_up
 
     sphere = app.createNode("GeoPrimitive")
     require(sphere is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
@@ -111,6 +114,76 @@ try:
         ok = yield ("until", cue_up, POLL_TIMEOUT_S)
         return ok
 
+    def ancestor_of_class(widget, name):
+        w = widget
+        while w is not None:
+            if class_name(w) == name:
+                return w
+            w = w.parentWidget()
+        return None
+
+    def pane_widths():
+        """(the 3D view's width, its ViewerTab's width, its pane's width), or None when absent."""
+        try:
+            v = view()
+            if v is None:
+                return None
+            tab = ancestor_of_class(v, "ViewerTab")
+            pane = ancestor_of_class(v, "TabWidget")
+            if tab is None or pane is None:
+                return None
+            return (v.width(), tab.width(), pane.width())
+        except RuntimeError:
+            return None
+
+    def narrow_ok():
+        widths = pane_widths()
+        return widths is not None and abs(widths[0] - NARROW_WIDTH) <= WIDTH_SLACK
+
+    def pane_splitter():
+        """(the splitter holding the view's pane, the pane's index in it, its sizes), or None."""
+        try:
+            v = view()
+            pane = ancestor_of_class(v, "TabWidget") if v is not None else None
+            if pane is None:
+                return None
+            child = pane
+            w = pane.parentWidget()
+            while w is not None:
+                if isinstance(w, QSplitter) and w.orientation() == Qt.Orientation.Horizontal:
+                    return (w, w.indexOf(child), w.sizes())
+                child = w
+                w = w.parentWidget()
+        except RuntimeError:
+            pass
+        return None
+
+    def narrow_pane():
+        found = pane_splitter()
+        if found is None:
+            return False
+        splitter, index, sizes = found
+        total = sum(sizes)
+        others = [j for j in range(len(sizes)) if j != index]
+        if not others or total <= NARROW_WIDTH:
+            return False
+        rest = total - NARROW_WIDTH
+        new_sizes = list(sizes)
+        new_sizes[index] = NARROW_WIDTH
+        for j in others:
+            new_sizes[j] = rest // len(others)
+        splitter.setSizes(new_sizes)
+        return True
+
+    def close_pane(name):
+        for w in QApplication.allWidgets():
+            try:
+                if class_name(w) == "TabWidget" and w.objectName() == name:
+                    QMetaObject.invokeMethod(w, "closePane")
+                    return
+            except RuntimeError:
+                continue
+
     def steps():
         require(viewer.connectInput(0, scatter), "connect the Viewer to the GeoScatter")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
@@ -126,6 +199,8 @@ try:
         saved = (style.getValue(), delay.getValue())
         style.setValue(STYLE_CORNER_DOT)
         delay.setValue(0)
+        moved = False
+        saved_splitter = None
         try:
             snap = []
             ok = yield from slow_scatter(SLOW_COUNTS[0], snap)
@@ -144,9 +219,30 @@ try:
 
             v = view()
             require(v is not None, "the 3D view is still there")
-            v.setFixedWidth(NARROW_WIDTH)
-            ok = yield ("until", lambda: view() is not None and view().width() == NARROW_WIDTH, POLL_TIMEOUT_S)
-            check(ok, "the 3D view is narrowed to %d px (%s)" % (NARROW_WIDTH, describe()))
+            home_pane = ancestor_of_class(v, "TabWidget")
+            require(home_pane is not None, "the 3D view is in a pane")
+            home = home_pane.objectName()
+            home_pane = None
+            v = None
+            before = pane_splitter()
+            if before is not None:
+                saved_splitter = (before[0], list(before[2]))
+            split = app.getTabWidget(home).splitHorizontally()
+            require(split is not None, "split the viewer's pane")
+            split_name = split.getScriptName()
+            require(app.moveTab(VIEWER_TAB, split), "move %s into a pane of its own" % VIEWER_TAB)
+            split = None
+            moved = True
+            yield ("sleep", SETTLE_MS)
+            require(narrow_pane(), "narrow the viewer's pane to %d px" % NARROW_WIDTH)
+            ok = yield ("until", narrow_ok, POLL_TIMEOUT_S)
+            widths = pane_widths()
+            check(ok, "the 3D view fills a pane narrowed to %d px: view %s px, ViewerTab %s px, pane %s px (%s)"
+                  % (NARROW_WIDTH, widths[0] if widths else None, widths[1] if widths else None,
+                     widths[2] if widths else None, describe()))
+            check(widths is not None and abs(widths[0] - widths[1]) <= WIDTH_SLACK,
+                  "the 3D view's width equals its pane's content width: view %s px, ViewerTab %s px"
+                  % (widths[0] if widths else None, widths[1] if widths else None))
             snap = []
             ok = yield from slow_scatter(SLOW_COUNTS[1], snap)
             if ok:
@@ -164,10 +260,16 @@ try:
             ok = yield ("until", lambda: scene_drawn() and cue_state()[1] is None, POLL_TIMEOUT_S)
             check(ok, "narrow: the cue goes once the view has caught up")
         finally:
-            v = view()
-            if v is not None:
-                v.setMinimumWidth(0)
-                v.setMaximumWidth(16777215)
+            if moved:
+                app.moveTab(VIEWER_TAB, app.getTabWidget(home))
+                yield ("sleep", SETTLE_MS)
+                close_pane(split_name)
+                yield ("sleep", SETTLE_MS)
+                if saved_splitter is not None:
+                    try:
+                        saved_splitter[0].setSizes(saved_splitter[1])
+                    except RuntimeError:
+                        pass
             style.setValue(saved[0])
             delay.setValue(saved[1])
             count.setValue(SCATTER_COUNT)

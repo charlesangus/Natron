@@ -1424,10 +1424,6 @@ KnobHelper::moveValueAtTimeInternal(bool useGuiCurve,
     }
     assert(curve);
 
-    KeyFrame localKey;
-    if (!newKey) {
-        newKey = &localKey;
-    }
     if ( !curve->moveKeyFrameValueAndTime(time, dt, dv, newKey) ) {
         return false;
     }

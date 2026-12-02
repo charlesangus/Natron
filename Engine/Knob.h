@@ -2749,7 +2749,7 @@ private:
 public:
     /**
      * @brief Set the value of the knob at the given time and for the given dimension with the given reason.
-     * @param newKey[out] Optional. The keyframe that was added if the return value is true. May be NULL.
+     * @param newKey[out] If not NULL, receives the keyframe that was added.
      * @returns True if a keyframe was successfully added, false otherwise.
      **/
     ValueChangedReturnCodeEnum setValueAtTime(double time,

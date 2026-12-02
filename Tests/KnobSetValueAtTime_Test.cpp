@@ -120,3 +120,28 @@ TEST_F(BaseTest, SetValueAtTimeFillsKeyWhenGiven)
     EXPECT_EQ(12., key.getTime());
     EXPECT_EQ(3.5, key.getValue());
 }
+
+TEST_F(BaseTest, KeyframeEditsAcceptNullKey)
+{
+    NodePtr node = createNode(_generatorPluginID);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr knob = makeKnob<KnobDouble>(node, "nullKeyEdits");
+    ASSERT_TRUE(bool(knob));
+
+    knob->setValueAtTime(10, 2.5, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    knob->setValueAtTime(30, 4., ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    ASSERT_EQ(2, knob->getKeyFramesCount(ViewSpec::all(), 0));
+
+    EXPECT_TRUE(knob->moveValueAtTime(eCurveChangeReasonInternal, 10, ViewSpec::all(), 0, 5., 1., NULL));
+    EXPECT_EQ(3.5, knob->getValueAtTime(15, 0));
+    EXPECT_EQ(2, knob->getKeyFramesCount(ViewSpec::all(), 0));
+
+    EXPECT_TRUE(knob->transformValueAtTime(eCurveChangeReasonInternal, 15, ViewSpec::all(), 0, Transform::Matrix3x3(), NULL));
+    EXPECT_EQ(3.5, knob->getValueAtTime(15, 0));
+    EXPECT_EQ(2, knob->getKeyFramesCount(ViewSpec::all(), 0));
+
+    EXPECT_TRUE(knob->setInterpolationAtTime(eCurveChangeReasonInternal, ViewSpec::all(), 0, 15, eKeyframeTypeConstant, NULL));
+    KeyFrame key;
+    ASSERT_TRUE(knob->getCurve(ViewSpec::all(), 0)->getKeyFrameWithTime(15, &key));
+    EXPECT_EQ(eKeyframeTypeConstant, key.getInterpolation());
+}

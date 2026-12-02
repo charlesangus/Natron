@@ -35,6 +35,7 @@
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobColorWarpPins.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
@@ -49,8 +50,10 @@
 #include "Gui/KnobGuiColor.h"
 #include "Gui/KnobGuiColorWarpPins.h"
 #include "Gui/KnobGuiColorWheelGrid.h"
+#include "Gui/KnobGuiExportPreview.h"
 #include "Gui/KnobGuiFile.h"
 #include "Gui/KnobGuiGroup.h"
+#include "Gui/KnobGuiLayerCustomData.h"
 #include "Gui/KnobGuiLayerSelect.h"
 #include "Gui/KnobGuiParametric.h"
 #include "Gui/KnobGuiSeparator.h"
@@ -122,6 +125,8 @@ KnobGuiFactory::loadBultinKnobs()
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobLayerSelect, KnobGuiLayerSelect>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobChannelSelect, KnobGuiChannelSelect>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobShuffleMap, KnobGuiShuffleMap>());
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobLayerCustomData, KnobGuiLayerCustomData>());
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobExportPreview, KnobGuiExportPreview>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobColorWarpPins, KnobGuiColorWarpPins>());
 }
 

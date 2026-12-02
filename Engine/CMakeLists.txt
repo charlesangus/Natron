@@ -280,6 +280,9 @@ target_link_libraries(NatronEngine
         ZLIB::ZLIB
         ${CMAKE_DL_LIBS}
         ${NATRON_USD_ENGINE_LIBRARIES}
+        usdVol
+        # Nodes/Scene/VolumeFields reads VDB grid metadata; the same library USD's hioOpenVDB loads.
+        OpenVDB::openvdb
         OpenSubdiv::osdCPU
         zstd::libzstd_shared
 )
@@ -311,6 +314,10 @@ install(FILES ${NatronEngine_LIVE_TEXTURE_PLUGINFO} DESTINATION Resources/usd/na
 set(NatronEngine_PROJECT3D_GLSLFX ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/shaders/natronProject3D.glslfx)
 configure_file(${NatronEngine_PROJECT3D_GLSLFX} ${CMAKE_BINARY_DIR}/Resources/usd/natronLiveTexture/natronProject3D.glslfx COPYONLY)
 install(FILES ${NatronEngine_PROJECT3D_GLSLFX} DESTINATION Resources/usd/natronLiveTexture)
+# USDVolumeMaterial's Storm volume shader, found the same way (USDVolumeMaterial::getShaderPath).
+set(NatronEngine_VOLUME_GLSLFX ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/shaders/natronVolume.glslfx)
+configure_file(${NatronEngine_VOLUME_GLSLFX} ${CMAKE_BINARY_DIR}/Resources/usd/natronLiveTexture/natronVolume.glslfx COPYONLY)
+install(FILES ${NatronEngine_VOLUME_GLSLFX} DESTINATION Resources/usd/natronLiveTexture)
 # The natrongeo: layer resolver and file format, registered at startup by GeoLayers::registerPlugin.
 set(NatronEngine_GEO_LAYER_PLUGINFO ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/plugInfo.json)
 configure_file(${NatronEngine_GEO_LAYER_PLUGINFO} ${CMAKE_BINARY_DIR}/Resources/usd/natronGeo/plugInfo.json COPYONLY)

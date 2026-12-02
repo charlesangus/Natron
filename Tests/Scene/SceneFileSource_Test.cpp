@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -140,4 +141,63 @@ TEST(SceneFileSourceTest, AWalkTakesTheDigestOfItsClosure)
     EXPECT_EQ(source.getDigest(), walkedDigest(a));
     // Nothing was reloaded: the second walk has nothing to do.
     EXPECT_EQ(source.walk(a), SceneFileSource::eWalkUnchanged);
+}
+
+TEST(SceneFileSourceTest, TheUnwalkedDigestIsTheSameForTheSameFileInAnotherSource)
+{
+    const TwoFiles files;
+    const std::string a = files.path("a");
+    SceneFileSource first;
+    SceneFileSource second;
+
+    first.load(a);
+    second.load(a);
+    EXPECT_NE(first.getDigest(), U64(0));
+    EXPECT_EQ(first.getDigest(), second.getDigest());
+    EXPECT_NE(first.getDigest(), walkedDigest(a));
+}
+
+TEST(SceneFileSourceTest, TheUnwalkedDigestDiffersBetweenFiles)
+{
+    const TwoFiles files;
+    SceneFileSource first;
+    SceneFileSource second;
+
+    first.load(files.path("a"));
+    second.load(files.path("b"));
+    EXPECT_NE(first.getDigest(), second.getDigest());
+}
+
+TEST(SceneFileSourceTest, TheUnwalkedDigestFollowsTheFileOnDisk)
+{
+    const TwoFiles files;
+    const std::string a = files.path("a");
+    SceneFileSource before;
+    before.load(a);
+
+    std::error_code error;
+    const std::filesystem::path path(a);
+    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path, error) + std::chrono::seconds(5), error);
+    ASSERT_FALSE(error);
+    SceneFileSource touched;
+    touched.load(a);
+    EXPECT_NE(before.getDigest(), touched.getDigest());
+
+    std::ofstream(a, std::ios::app) << "# more\n";
+    SceneFileSource grown;
+    grown.load(a);
+    EXPECT_NE(touched.getDigest(), grown.getDigest());
+}
+
+TEST(SceneFileSourceTest, TheUnwalkedDigestOfAFileThatIsNotOnDiskIsPerSource)
+{
+    const TwoFiles files;
+    const std::string missing = files.path("missing");
+    SceneFileSource first;
+    SceneFileSource second;
+
+    first.load(missing);
+    second.load(missing);
+    EXPECT_NE(first.getDigest(), U64(0));
+    EXPECT_NE(first.getDigest(), second.getDigest());
 }

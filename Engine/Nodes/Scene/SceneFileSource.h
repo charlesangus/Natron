@@ -128,9 +128,10 @@ public:
     PXR_NS::UsdStageRefPtr getLastStage() const;
 
     /**
-     * @brief Names the file the node reads, none when empty. Reads nothing, opens nothing and
-     * walks nothing, so it is safe on the main thread: the next walk() does that work. Until then
-     * the digest matches no earlier session's, since the files the node brings in are unknown.
+     * @brief Names the file the node reads, none when empty. Opens no layer and
+     * walks nothing, only stats the file, so it is safe on the main thread: the next walk() does that work. Until then
+     * the digest is made of the root layer's resolved path, size and mtime, the same in every
+     * session while the file is unchanged, since the files the node brings in are unknown.
      * Naming the file already named keeps the walk and the digest.
      **/
     void load(const std::string& path);
@@ -189,7 +190,7 @@ private:
 
     void setClosure(const PXR_NS::SdfLayerRefPtr& layer);
 
-    // Stamps of the walked closure when there is one, else a new digest for an unwalked file.
+    // Stamps of the walked closure when there is one, else the root file's path, size and mtime for an unwalked file.
     void takeDigest();
 
     // Hashes the registry's stamps of _closurePaths: those recorded when each file was first

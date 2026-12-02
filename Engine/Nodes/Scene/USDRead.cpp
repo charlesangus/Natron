@@ -742,10 +742,20 @@ USDRead::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
 
+    const U64 digestBefore = _imp->source.getDigest();
     const SceneFileSource::WalkResultEnum walked = _imp->source.walk(path);
     if (walked == SceneFileSource::eWalkDeferred) {
+        // The hash taken before this evaluation holds the file's stable digest, which the empty
+        // scene given now must not be stored under.
+        if (_imp->source.getDigest() != digestBefore) {
+            NodePtr node = getNode();
+            if (node) {
+                node->markHashDirty();
+            }
+        }
+
         // Nothing memoizes an empty scene under this hash: the layer memo is not reached, and
-        // the digest stays an unwalked one, which the re-key replaces.
+        // the digest is per-process until the re-key replaces it.
         setPersistentMessage(eMessageTypeWarning, tr("Waiting for the previous scene to close.").toStdString());
         _imp->source.rekeyWhenTeardownIdle(weak_from_this(), [this]() { rekeyAfterTeardown(); });
 

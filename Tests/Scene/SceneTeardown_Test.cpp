@@ -384,6 +384,7 @@ TEST_F(SceneTeardownProjectTest, ChangedFileWaitsForTheClosedSceneThenReadsItAne
 
     NodePtr reader = createReader(path);
     ASSERT_TRUE(bool(reader));
+    const U64 hashBeforeWalk = reader->getHashValue();
     ScenePayload payload;
     std::string error;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
@@ -392,6 +393,7 @@ TEST_F(SceneTeardownProjectTest, ChangedFileWaitsForTheClosedSceneThenReadsItAne
     EXPECT_TRUE(payload.isEmpty()) << "the reader gave the closed scene's stale layer";
     EXPECT_TRUE(reader->hasPersistentMessage());
     const U64 deferredHash = reader->getHashValue();
+    EXPECT_NE(deferredHash, hashBeforeWalk) << "the empty scene may be stored under the hash taken before the walk";
 
     deferred.gate.open();
     ASSERT_TRUE(SceneTeardown::waitIdle(60000));

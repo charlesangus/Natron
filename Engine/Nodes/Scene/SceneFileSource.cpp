@@ -28,8 +28,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
 #include <random>
 #include <tuple>
+
+#include <sys/stat.h>
 
 #include <QFileInfo>
 #include <QString>
@@ -69,11 +72,8 @@ upAxisName(SceneMetadata::UpAxisEnum upAxis)
     return (upAxis == SceneMetadata::eUpAxisZ) ? QString::fromUtf8("Z") : QString::fromUtf8("Y");
 }
 
-// Random across sessions and never repeated within one. Until the walk knows which files the node
-// reads, a digest must not name anything a persisted cache holds: those files may have changed
-// since it was stored.
 U64
-makeUnwalkedDigest()
+makePerProcessDigest()
 {
     static std::atomic<U64> next([]() {
         std::random_device random;
@@ -82,6 +82,30 @@ makeUnwalkedDigest()
     }());
     ContentHasher h;
     h.appendU64(next.fetch_add(1));
+
+    return h.finalize();
+}
+
+// Until the walk knows which files the node reads, the digest names only the root layer, as
+// cheaply as a stat can: resolved path, size and mtime. The same file gives the same digest in
+// every session, so a cache keyed on a hash taken before the walk is found again, and a file
+// edited on disk gives another one, so a stale entry is never found. A path that is no file on
+// disk, such as an anonymous layer, gets a value no other node or session shares.
+U64
+makeUnwalkedDigest(const std::string& path)
+{
+    std::error_code error;
+    const std::filesystem::path resolved = std::filesystem::canonical(std::filesystem::path(path), error);
+    struct stat info;
+    if (error || (::stat(resolved.c_str(), &info) != 0) || !S_ISREG(info.st_mode)) {
+        return makePerProcessDigest();
+    }
+    ContentHasher h;
+    h.appendString(std::string("USDReadUnwalked"));
+    h.appendString(resolved.string());
+    h.appendU64(U64(info.st_size));
+    h.appendU64(U64(info.st_mtim.tv_sec));
+    h.appendU64(U64(info.st_mtim.tv_nsec));
 
     return h.finalize();
 }
@@ -243,7 +267,7 @@ SceneFileSource::load(const std::string& path)
     _closurePaths.clear();
     _links = SceneLinkIndex();
     _walked = false;
-    _digest = path.empty() ? 0 : makeUnwalkedDigest();
+    _digest = path.empty() ? 0 : makeUnwalkedDigest(path);
 }
 
 SceneFileSource::WalkResultEnum
@@ -312,6 +336,9 @@ SceneFileSource::walk(const std::string& path)
             std::lock_guard<std::mutex> lock(_mutex);
             if (_loadCount == loadCount) {
                 _stale.insert(_stale.end(), stale.begin(), stale.end());
+                // What is computed while the closed scene is awaited is of no file: its digest
+                // names none, so that nothing stored under it is found by another session.
+                _digest = makePerProcessDigest();
             }
 
             return eWalkDeferred;
@@ -497,15 +524,17 @@ SceneFileSource::takeDigest()
 {
     bool walked;
     bool named;
+    std::string path;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         walked = _walked;
         named = !_path.empty();
+        path = _path;
     }
     if (walked) {
         _digest = stampClosurePaths();
     } else if (named) {
-        _digest = makeUnwalkedDigest();
+        _digest = makeUnwalkedDigest(path);
     }
 }
 

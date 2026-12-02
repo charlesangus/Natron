@@ -132,6 +132,16 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamMaxSamples,
     kViewerParamRenderEverything,
     kViewerParamRefinementPaused,
+    kViewerParamApplyCameraExposure,
+    kViewerParamPolygonBudget,
+    kViewerParamPolygonLimit,
+    kViewerParamLoadBudget,
+    kViewerParamLoadLimit,
+    kViewerParamCountWholeScene,
+    kViewerParamCullDistance,
+    kViewerParamFractionDistance,
+    kViewerParamFractionPercent,
+    kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
 };
 
@@ -825,6 +835,31 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect( _imp->gainSlider, SIGNAL(editingFinished(bool)), this, SLOT(onGainSliderEditingFinished(bool)) );
     _imp->gainSlider->setToolTip(gainTt);
     _imp->secondRowLayout->addWidget(_imp->gainSlider);
+
+    _imp->applyCameraExposureButton = new Button(tr("Cam Exp"), _imp->secondSettingsRow);
+    _imp->applyCameraExposureButton->setObjectName(QString::fromUtf8(kViewerParamApplyCameraExposure));
+    _imp->applyCameraExposureButton->setCheckable(true);
+    _imp->applyCameraExposureButton->setChecked(true);
+    _imp->applyCameraExposureButton->setDown(true);
+    _imp->applyCameraExposureButton->setFocusPolicy(Qt::NoFocus);
+    _imp->applyCameraExposureButton->setFixedHeight(buttonSize.height());
+    _imp->applyCameraExposureButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Apply Camera Exposure: while the 3D view looks through a scene camera, "
+                                                                                          "multiplies what is rendered by the camera's exposure, together with Gain. "
+                                                                                          "Only what the viewer shows changes."),
+                                                                                       NATRON_NAMESPACE::WhiteSpaceNormal));
+    _imp->applyCameraExposureButton->setEnabled(false);
+    _imp->secondRowLayout->addWidget(_imp->applyCameraExposureButton);
+    QObject::connect(_imp->applyCameraExposureButton, SIGNAL(clicked(bool)), this, SLOT(onApplyCameraExposureButtonClicked(bool)));
+
+    _imp->cameraExposureLabel = new Label(QString(), _imp->secondSettingsRow);
+    _imp->cameraExposureLabel->setObjectName(QString::fromUtf8("cameraExposure"));
+    _imp->cameraExposureLabel->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("The exposure, in stops, of the camera the 3D view looks through. "
+                                                                                    "Empty when it looks through no camera or the camera has no exposure."),
+                                                                                 NATRON_NAMESPACE::WhiteSpaceNormal));
+    _imp->cameraExposureLabel->setFixedWidth(_imp->cameraExposureLabel->fontMetrics().horizontalAdvance(QString::fromUtf8("-100.0")) + TO_DPIX(4));
+    _imp->cameraExposureLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    _imp->cameraExposureLabel->setEnabled(false);
+    _imp->secondRowLayout->addWidget(_imp->cameraExposureLabel);
 
     QIcon gammaIc;
     appPTR->getIcon(NATRON_PIXMAP_VIEWER_GAMMA_ENABLED, pixmapIconSize, &gammaIc);
@@ -1611,6 +1646,13 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
+    const auto budgetNode = [this]() -> NodePtr {
+        return _imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr();
+    };
+    const auto budgetEdit = [this](const QString& text, const std::function<void()>& apply) {
+        editViewerKnobs(text, apply);
+    };
+    _imp->sceneViewport->setPolygonBudgetKnobs(budgetNode, budgetEdit);
     refreshSceneDisplayTransform();
     {
         SceneViewport::SelectionActions actions;
@@ -1691,6 +1733,7 @@ ViewerTab::createSceneViewport()
     }
     QObject::connect(_imp->sceneViewport, &SceneViewport::rendererChanged, this, &ViewerTab::refreshSceneRenderRow);
     QObject::connect(_imp->sceneViewport, &SceneViewport::refineStateChanged, this, &ViewerTab::refreshRefineSamplesLabel);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::cameraExposureChanged, this, &ViewerTab::refreshCameraExposureControls);
     QObject::connect(_imp->sceneViewport, &SceneViewport::geoPickModeChanged, _imp->sceneToolBar, [this](int mode) {
         _imp->sceneToolBar->setPickMode(mode);
     });
@@ -1761,6 +1804,7 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->viewer->show();
     }
     refreshSceneRenderRow();
+    refreshCameraExposureControls();
     applyStaleCueInput();
     Q_EMIT sceneViewChanged();
 } // onActiveInputDataKindChanged
@@ -1789,17 +1833,51 @@ ViewerTab::refreshSceneDisplayTransform()
     ProjectPtr project = (getGui() && getGui()->getApp()) ? getGui()->getApp()->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
     if (colorManagement) {
-        getDisplayTransform(&transform.display, &transform.view, nullptr);
         transform.config = colorManagement->getConfig();
         transform.colorSpace = project->getWorkingColorSpace();
     }
     if (_imp->viewerNode) {
-        // As the 2D viewer takes it: a look the config does not list is none.
-        _imp->viewerNode->getResolvedDisplayTransform(nullptr, nullptr, &transform.look);
+        // Resolved as the 2D viewer does: a knob on the project default takes the project's display and view, and a look the config does not list is none.
+        _imp->viewerNode->getResolvedDisplayTransform(&transform.display, &transform.view, &transform.look);
         transform.gain = _imp->viewerNode->getGain();
         transform.gamma = _imp->viewerNode->getGamma();
     }
+    transform.applyCameraExposure = _imp->viewerValue<bool>(kViewerParamApplyCameraExposure, true);
     _imp->sceneViewport->setDisplayTransform(transform);
+}
+
+void
+ViewerTab::refreshCameraExposureControls()
+{
+    if (!_imp->applyCameraExposureButton || !_imp->cameraExposureLabel) {
+        return;
+    }
+    const bool apply = _imp->viewerValue<bool>(kViewerParamApplyCameraExposure, true);
+    SceneViewportRenderer::CameraExposure exposure;
+    if (_imp->sceneViewport && isShowingScene()) {
+        exposure = _imp->sceneViewport->getRenderer().getCameraExposure();
+    }
+    {
+        QSignalBlocker blocker(_imp->applyCameraExposureButton);
+        _imp->applyCameraExposureButton->setChecked(apply);
+        _imp->applyCameraExposureButton->setDown(apply);
+    }
+    _imp->applyCameraExposureButton->setEnabled(exposure.authored);
+    _imp->cameraExposureLabel->setEnabled(exposure.authored);
+    const QString text = exposure.authored ? QString::number(exposure.stops, 'f', 1) : QString();
+    if (_imp->cameraExposureLabel->text() != text) {
+        _imp->cameraExposureLabel->setText(text);
+    }
+}
+
+void
+ViewerTab::onApplyCameraExposureButtonClicked(bool apply)
+{
+    editViewerKnobs(tr("Apply Camera Exposure"), [this, apply]() {
+        _imp->setViewerValue<bool>(kViewerParamApplyCameraExposure, apply);
+    });
+    refreshCameraExposureControls();
+    refreshSceneDisplayTransform();
 }
 
 void
@@ -1953,6 +2031,13 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         abortViewersAndRefresh();
     } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)) {
         refreshSceneRenderFromKnobs();
+    } else if (name == kViewerParamApplyCameraExposure) {
+        refreshCameraExposureControls();
+        refreshSceneDisplayTransform();
+    } else if ((name == kViewerParamPolygonBudget) || (name == kViewerParamPolygonLimit) || (name == kViewerParamLoadBudget) || (name == kViewerParamLoadLimit) || (name == kViewerParamCountWholeScene) || (name == kViewerParamCullDistance) || (name == kViewerParamFractionDistance) || (name == kViewerParamFractionPercent) || (name == kViewerParamBudgetBoxes)) {
+        if (_imp->sceneViewport) {
+            _imp->sceneViewport->refreshPolygonBudget();
+        }
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
     }
@@ -1972,6 +2057,10 @@ ViewerTab::refreshAllFromViewerKnobs()
     refreshFpsFromKnobs();
     refreshFrameRangeFromKnobs();
     refreshSceneRenderFromKnobs();
+    refreshCameraExposureControls();
+    if (_imp->sceneViewport) {
+        _imp->sceneViewport->refreshPolygonBudget();
+    }
     refreshMapSiblingOverlaysFromKnob();
 }
 

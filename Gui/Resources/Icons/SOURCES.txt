@@ -9,6 +9,7 @@ lucide/bold.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934
 lucide/box.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/brush-cleaning.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/brush.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+lucide/camera.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/chevron-down.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
 lucide/chevron-right.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
 lucide/chevrons-down-up.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
@@ -61,6 +62,7 @@ lucide/minus.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe9
 lucide/monitor.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
 lucide/mouse-pointer-2.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/move.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
+lucide/package-open.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/package.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/paint-bucket.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/palette.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
@@ -122,6 +124,7 @@ natron/deep.svg | Natron custom ("Deep v3", D in a rounded square, Lucide-grid) 
 natron/draw-shaded.svg | Natron custom ("draw-shaded", oblique cube with three faces filled at different opacities) | GPL-2.0-or-later
 natron/draw-unshaded.svg | Natron custom ("draw-unshaded", oblique cube silhouette filled flat) | GPL-2.0-or-later
 natron/draw-wireframe.svg | Natron custom ("draw-wireframe", oblique cube drawn as its twelve edges) | GPL-2.0-or-later
+natron/usd.svg | Natron custom (isometric cube on two stacked layers, Lucide-grid) | GPL-2.0-or-later
 natron/ellipse-handles.svg | Natron custom ("ellipse-handles", circle with four corner handles) | GPL-2.0-or-later
 natron/filter.svg | Natron custom ("Filter v2", droplet with fins, after Phosphor drop-half) | GPL-2.0-or-later
 natron/gamma.svg | Natron custom ("gamma", Greek letter gamma as a single open stroke) | GPL-2.0-or-later

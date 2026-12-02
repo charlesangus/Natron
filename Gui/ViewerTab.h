@@ -571,6 +571,10 @@ private Q_SLOTS:
 
     // Records the bar flags of the current view kind from the toggle actions and saves them.
     void onViewerBarToggled();
+    void onApplyCameraExposureButtonClicked(bool apply);
+
+    // Shows the camera exposure the 3D view read last, and whether there is one to apply.
+    void refreshCameraExposureControls();
 
 private:
     // Takes the bar flags the viewer node was loaded with.

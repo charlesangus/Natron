@@ -58,8 +58,10 @@
 #include "Engine/Nodes/NonTrappingMath.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Project.h"
 #include "Engine/ViewerInstance.h"
@@ -386,9 +388,67 @@ struct SceneWorker::Implementation {
     bool pending = false;
     Task pendingRun;
     Task pendingDropped;
+    AppInstanceWPtr pendingApp;
+    // Set while a job runs, for retireApp().
+    AppInstanceWPtr runningApp;
+    bool running = false;
+    bool defers = false;
+    // When the waiting job was posted, replacements aside, for kMaxDeferralMs.
+    std::chrono::steady_clock::time_point pendingSince;
 
     void loop();
 };
+
+namespace {
+std::atomic<int> gInteractiveRenders(0);
+std::atomic<std::chrono::steady_clock::rep> gLastInteractiveRenderEnd(0);
+
+// How long a deferring worker still holds a job posted at since, zero once it may start.
+std::chrono::steady_clock::duration
+deferralLeft(std::chrono::steady_clock::time_point since)
+{
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point now = Clock::now();
+    const Clock::time_point cap = since + std::chrono::milliseconds(SceneWorker::kMaxDeferralMs);
+    if (now >= cap) {
+        return Clock::duration::zero();
+    }
+    Clock::time_point until;
+    if (gInteractiveRenders.load() > 0) {
+        // The end of a render does not wake the worker, so it looks again a little later.
+        until = now + std::chrono::milliseconds(SceneWorker::kInteractiveQuietMs / 4);
+    } else {
+        const Clock::rep last = gLastInteractiveRenderEnd.load();
+        if (last == 0) {
+            return Clock::duration::zero();
+        }
+        until = Clock::time_point(Clock::duration(last)) + std::chrono::milliseconds(SceneWorker::kInteractiveQuietMs);
+        if (now >= until) {
+            return Clock::duration::zero();
+        }
+    }
+
+    return std::min(until, cap) - now;
+}
+} // anonymous namespace
+
+SceneWorker::InteractiveRender::InteractiveRender()
+{
+    ++gInteractiveRenders;
+}
+
+SceneWorker::InteractiveRender::~InteractiveRender()
+{
+    gLastInteractiveRenderEnd = std::chrono::steady_clock::now().time_since_epoch().count();
+    --gInteractiveRenders;
+}
+
+void
+SceneWorker::setDefersWhileRendering(bool defers)
+{
+    std::lock_guard<std::mutex> l(_imp->lock);
+    _imp->defers = defers;
+}
 
 namespace {
 // The threads of every worker, for joinAll(). Never destroyed: a thread joinAll() gave up on may
@@ -407,6 +467,68 @@ sceneWorkerThreads()
     static SceneWorkerThreads* threads = new SceneWorkerThreads;
 
     return *threads;
+}
+
+// Signalled whenever a worker's running job ends. Never destroyed, like SceneWorkerThreads.
+struct SceneJobsSettled {
+    std::mutex lock;
+    std::condition_variable settled;
+    std::uint64_t ended = 0;
+};
+
+// Apart from SceneWorkerThreads: a worker reads it under its own lock, which retireApp() takes
+// under the threads' lock.
+struct RetiredApps {
+    std::mutex lock;
+    std::vector<AppInstanceWPtr> retired;
+    // Kept for the rest of the process: a job of theirs outlived retireApp().
+    std::vector<AppInstancePtr> abandoned;
+};
+
+RetiredApps&
+retiredApps()
+{
+    static RetiredApps* apps = new RetiredApps;
+
+    return *apps;
+}
+
+bool
+isSameApp(const AppInstanceWPtr& a,
+          const AppInstanceWPtr& b)
+{
+    return !a.owner_before(b) && !b.owner_before(a);
+}
+
+bool
+isRetired(const AppInstanceWPtr& app)
+{
+    RetiredApps& apps = retiredApps();
+    std::lock_guard<std::mutex> l(apps.lock);
+
+    return std::any_of(apps.retired.begin(), apps.retired.end(), [&app](const AppInstanceWPtr& retired) { return isSameApp(retired, app); });
+}
+
+SceneJobsSettled&
+sceneJobsSettled()
+{
+    static SceneJobsSettled* settled = new SceneJobsSettled;
+
+    return *settled;
+}
+
+// Called with imp->lock not held: retireApp() takes it under the settled lock.
+void
+notifySettled(bool jobEnded)
+{
+    SceneJobsSettled& settled = sceneJobsSettled();
+    {
+        std::lock_guard<std::mutex> l(settled.lock);
+        if (jobEnded) {
+            ++settled.ended;
+        }
+    }
+    settled.settled.notify_all();
 }
 
 // Releases the Python GIL while the calling thread waits, if it holds it: a job may need the GIL
@@ -458,6 +580,7 @@ stopWorker(SceneWorker::Implementation* imp)
         if (imp->pending) {
             dropped.swap(imp->pendingDropped);
             imp->pendingRun = SceneWorker::Task();
+            imp->pendingApp.reset();
             imp->pending = false;
         }
     }
@@ -472,20 +595,60 @@ SceneWorker::Implementation::loop()
 {
     for (;;) {
         Task run;
+        Task refused;
+        AppInstancePtr app;
         {
             std::unique_lock<std::mutex> l(lock);
             wake.wait(l, [this]() { return stopping || pending; });
+            while (defers && pending && !stopping) {
+                const std::chrono::steady_clock::duration left = deferralLeft(pendingSince);
+                if (left <= std::chrono::steady_clock::duration::zero()) {
+                    break;
+                }
+                wake.wait_for(l, left);
+            }
             if (stopping) {
                 break;
             }
+            // retireApp() dropped the job while it was held.
+            if (!pending) {
+                continue;
+            }
             run.swap(pendingRun);
-            pendingDropped = Task();
+            refused.swap(pendingDropped);
             pending = false;
+            // Decided under lock, so retireApp() either finds this job running or has retired its app first.
+            if (!isRetired(pendingApp)) {
+                app = pendingApp.lock();
+            }
+            if (app) {
+                runningApp = pendingApp;
+                running = true;
+                refused = Task();
+            } else {
+                run = Task();
+            }
+            pendingApp.reset();
+        }
+        if (!app) {
+            callDropped(refused);
+            notifySettled(true);
+            continue;
         }
         try {
             run();
         } catch (...) {
         }
+        // Released before retireApp() sees the job end, while its caller still holds the app: this
+        // is never the app's last reference.
+        run = Task();
+        app.reset();
+        {
+            std::lock_guard<std::mutex> l(lock);
+            runningApp.reset();
+            running = false;
+        }
+        notifySettled(true);
     }
     SceneWorkerThreads& threads = sceneWorkerThreads();
     {
@@ -506,21 +669,25 @@ SceneWorker::~SceneWorker()
 }
 
 void
-SceneWorker::post(const Task& run,
+SceneWorker::post(const AppInstancePtr& app,
+                  const Task& run,
                   const Task& dropped)
 {
     Task replaced;
     bool start = false;
     {
         std::lock_guard<std::mutex> l(_imp->lock);
-        if (_imp->stopping) {
+        if (_imp->stopping || !app) {
             replaced = dropped;
         } else {
             if (_imp->pending) {
                 replaced.swap(_imp->pendingDropped);
+            } else {
+                _imp->pendingSince = std::chrono::steady_clock::now();
             }
             _imp->pendingRun = run;
             _imp->pendingDropped = dropped;
+            _imp->pendingApp = app;
             _imp->pending = true;
             start = !_imp->started;
             _imp->started = true;
@@ -547,6 +714,83 @@ SceneWorker::post(const Task& run,
     }
     _imp->wake.notify_one();
     callDropped(replaced);
+}
+
+bool
+SceneWorker::waitIdle(int timeoutMs) const
+{
+    const std::shared_ptr<Implementation> imp = _imp;
+    const auto idle = [&imp]() {
+        std::lock_guard<std::mutex> w(imp->lock);
+
+        return imp->stopping || (!imp->pending && !imp->running);
+    };
+    PythonUnlockedWhileJoining unlocked;
+    SceneJobsSettled& settled = sceneJobsSettled();
+    std::unique_lock<std::mutex> l(settled.lock);
+
+    return settled.settled.wait_for(l, std::chrono::milliseconds(timeoutMs), idle);
+}
+
+bool
+SceneWorker::waitAllIdle(int timeoutMs)
+{
+    std::vector<std::shared_ptr<Implementation>> workers;
+    {
+        SceneWorkerThreads& threads = sceneWorkerThreads();
+        std::lock_guard<std::mutex> l(threads.lock);
+        for (const std::weak_ptr<Implementation>& weak : threads.workers) {
+            if (std::shared_ptr<Implementation> imp = weak.lock()) {
+                workers.push_back(imp);
+            }
+        }
+    }
+    const auto idle = [&workers]() {
+        for (const std::shared_ptr<Implementation>& imp : workers) {
+            std::lock_guard<std::mutex> w(imp->lock);
+            if (!imp->stopping && (imp->pending || imp->running)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    PythonUnlockedWhileJoining unlocked;
+    SceneJobsSettled& settled = sceneJobsSettled();
+    std::unique_lock<std::mutex> l(settled.lock);
+
+    return settled.settled.wait_for(l, std::chrono::milliseconds(timeoutMs), idle);
+}
+
+std::uint64_t
+SceneWorker::jobsEnded()
+{
+    SceneJobsSettled& settled = sceneJobsSettled();
+    std::lock_guard<std::mutex> l(settled.lock);
+
+    return settled.ended;
+}
+
+bool
+SceneWorker::drain(bool blocking,
+                   int timeoutMs)
+{
+    Task dropped;
+    {
+        std::lock_guard<std::mutex> l(_imp->lock);
+        if (_imp->pending) {
+            dropped.swap(_imp->pendingDropped);
+            _imp->pendingRun = Task();
+            _imp->pendingApp.reset();
+            _imp->pending = false;
+        }
+    }
+    _imp->wake.notify_one();
+    const bool droppedOne = bool(dropped);
+    callDropped(dropped);
+    notifySettled(droppedOne);
+
+    return !blocking || waitIdle(timeoutMs);
 }
 
 void
@@ -578,6 +822,72 @@ SceneWorker::joinAll(int timeoutMs)
     std::unique_lock<std::mutex> l(threads.lock);
 
     return threads.ended.wait_for(l, std::chrono::milliseconds(timeoutMs), [&threads]() { return threads.running == 0; });
+}
+
+bool
+SceneWorker::retireApp(const AppInstancePtr& app,
+                       int timeoutMs)
+{
+    if (!app) {
+        return true;
+    }
+    const AppInstanceWPtr weakApp = app;
+    RetiredApps& apps = retiredApps();
+    {
+        std::lock_guard<std::mutex> l(apps.lock);
+        apps.retired.erase(std::remove_if(apps.retired.begin(), apps.retired.end(), [](const AppInstanceWPtr& retired) { return retired.expired(); }), apps.retired.end());
+        apps.retired.push_back(weakApp);
+    }
+    std::vector<std::shared_ptr<Implementation>> running;
+    std::vector<Task> dropped;
+    {
+        SceneWorkerThreads& threads = sceneWorkerThreads();
+        std::lock_guard<std::mutex> l(threads.lock);
+        for (const std::weak_ptr<Implementation>& weak : threads.workers) {
+            if (const std::shared_ptr<Implementation> worker = weak.lock()) {
+                std::lock_guard<std::mutex> w(worker->lock);
+                if (worker->pending && isSameApp(worker->pendingApp, weakApp)) {
+                    dropped.push_back(Task());
+                    dropped.back().swap(worker->pendingDropped);
+                    worker->pendingRun = Task();
+                    worker->pendingApp.reset();
+                    worker->pending = false;
+                }
+                if (isSameApp(worker->runningApp, weakApp)) {
+                    running.push_back(worker);
+                }
+            }
+        }
+    }
+    for (const Task& task : dropped) {
+        callDropped(task);
+    }
+    if (running.empty()) {
+        return true;
+    }
+    const auto ended = [&running, &weakApp]() {
+        for (const std::shared_ptr<Implementation>& worker : running) {
+            std::lock_guard<std::mutex> w(worker->lock);
+            if (isSameApp(worker->runningApp, weakApp)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    bool allEnded = false;
+    {
+        PythonUnlockedWhileJoining unlocked;
+        SceneJobsSettled& settled = sceneJobsSettled();
+        std::unique_lock<std::mutex> l(settled.lock);
+        allEnded = settled.settled.wait_for(l, std::chrono::milliseconds(timeoutMs), ended);
+    }
+    if (!allEnded) {
+        std::lock_guard<std::mutex> l(apps.lock);
+        apps.abandoned.push_back(app);
+    }
+
+    return allEnded;
 }
 
 struct SceneMenuRefresh::State {
@@ -635,6 +945,8 @@ loadChangeReachesSearch(const SceneMenuRefresh::State& state,
 SceneMenuRefresh::SceneMenuRefresh()
     : _state(std::make_shared<State>())
 {
+    // A menu keeps its entries until the refresh ends, so the refresh waits out an edit stream.
+    _state->worker.setDefersWhileRendering(true);
     std::lock_guard<std::mutex> l(menuRefreshRegistryLock);
 
     menuRefreshRegistry.erase(std::remove_if(menuRefreshRegistry.begin(), menuRefreshRegistry.end(), [](const std::weak_ptr<State>& state) { return state.expired(); }), menuRefreshRegistry.end());
@@ -684,6 +996,18 @@ SceneMenuRefresh::getMappedContextId() const
     return _state->mappedId;
 }
 
+void
+SceneMenuRefresh::quit(bool blocking)
+{
+    {
+        std::lock_guard<std::mutex> l(_state->lock);
+        if (_state->current) {
+            _state->current->cancel();
+        }
+    }
+    _state->worker.drain(blocking);
+}
+
 std::shared_ptr<SceneMenuJob>
 SceneMenuRefresh::start(EffectInstance* effect,
                         const SceneEvaluationContext& context,
@@ -710,7 +1034,7 @@ SceneMenuRefresh::start(EffectInstance* effect,
     }
     std::weak_ptr<State> weakState = _state;
     std::weak_ptr<EffectInstance> weakEffect = effect ? effect->weak_from_this() : std::weak_ptr<EffectInstance>();
-    _state->worker.post([job, work, apply, weakState, weakEffect]() {
+    _state->worker.post(effect ? effect->getApp() : AppInstancePtr(), [job, work, apply, weakState, weakEffect]() {
         SceneMenuJob::Result result;
         if (!job->isCancelled()) {
             try {
@@ -828,6 +1152,8 @@ struct PrimPatternCache::State {
     struct Entry {
         U64 context = 0;
         ScenePayload upstream;
+        // SceneOps::getStructureDigest() of upstream when the caller keyed on it, else 0.
+        U64 structureDigest = 0;
         std::string pattern;
         U64 filterKey = 0;
         SceneLoadSetPtr loadSet;
@@ -894,11 +1220,6 @@ borrowFor(const ScenePayload& upstream,
     return true;
 }
 
-bool
-isUnloadedPayload(const PXR_NS::UsdPrim& prim)
-{
-    return prim.HasAuthoredPayloads() && !prim.IsLoaded();
-}
 } // anonymous namespace
 
 namespace SceneNodeAuthoring {
@@ -912,7 +1233,8 @@ matchPattern(PrimPatternCache* cache,
              SceneQueryPool::Lease* lease,
              PatternMatches* matches,
              std::string* errorMessage,
-             bool traverseInstanceProxies)
+             bool traverseInstanceProxies,
+             U64 structureDigest)
 {
     *matches = PatternMatches();
     if (traverseInstanceProxies) {
@@ -933,8 +1255,11 @@ matchPattern(PrimPatternCache* cache,
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         for (std::list<PrimPatternCache::State::Entry>::iterator it = state.entries.begin(); it != state.entries.end(); ++it) {
-            if ((it->pattern != pattern) || (it->filterKey != filterKey) || !it->upstream.isSameStack(upstream)
-                || (it->upstream.getStackHash() != upstream.getStackHash())) {
+            if ((it->pattern != pattern) || (it->filterKey != filterKey)) {
+                continue;
+            }
+            const bool sameStack = it->upstream.isSameStack(upstream) && (it->upstream.getStackHash() == upstream.getStackHash());
+            if (!sameStack && (!structureDigest || (it->structureDigest != structureDigest))) {
                 continue;
             }
             const bool sameLoadSet = it->loadSet ? (context.loadSet && (*it->loadSet == *context.loadSet)) : !context.loadSet;
@@ -949,6 +1274,7 @@ matchPattern(PrimPatternCache* cache,
             PrimPatternCache::State::Entry entry = *it;
             entry.context = context.id;
             entry.upstream = upstream;
+            entry.structureDigest = structureDigest;
             entry.loadSet = context.loadSet;
             state.entries.erase(it);
             for (std::list<PrimPatternCache::State::Entry>::iterator own = state.entries.begin(); own != state.entries.end(); ++own) {
@@ -1029,6 +1355,7 @@ matchPattern(PrimPatternCache* cache,
     PrimPatternCache::State::Entry entry;
     entry.context = context.id;
     entry.upstream = upstream;
+    entry.structureDigest = structureDigest;
     entry.pattern = pattern;
     entry.filterKey = filterKey;
     entry.loadSet = context.loadSet;
@@ -1287,6 +1614,18 @@ authorTransform(const SceneTransformKnobs& knobs,
 } // authorTransform
 
 namespace {
+    void
+    appendGraftFacts(SceneMaterialGraft* graft)
+    {
+        ContentHasher facts;
+        appendUpstreamMetadata(graft->payload, &facts);
+        facts.appendString(graft->materialPath);
+        facts.appendString(graft->projection.framePrimvar);
+        facts.appendBool(graft->projection.held);
+        facts.appendDouble(graft->projection.holdFrame);
+        graft->factsDigest = facts.finalize();
+    }
+
     bool
     graftMaterial(const ScenePayload& material,
                   const SceneReparentArgs& args,
@@ -1310,6 +1649,24 @@ namespace {
                     rootPaths.push_back(root.sourcePath);
                 }
                 materialContext.reach->add(rootPaths);
+            }
+            ContentHasher graftsHasher;
+            graftsHasher.appendU64(grafts.size());
+            for (const SceneRootGraft& root : grafts) {
+                graftsHasher.appendString(root.sourcePath);
+                graftsHasher.appendString(root.graftedPath);
+            }
+            const U64 graftsKey = graftsHasher.finalize();
+            SceneGraftMemo::FoundMaterial found;
+            if (memo->findMaterial(material, materialContext.loadSet, graftsKey, &found)) {
+                graft->materialPath = found.materialPath;
+                graft->projection.framePrimvar = found.framePrimvar;
+                graft->projection.referencePrimvar = found.referencePrimvar;
+                graft->projection.held = found.held;
+                graft->projection.holdFrame = found.holdFrame;
+                appendGraftFacts(graft);
+
+                return true;
             }
             SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(material, materialContext.loadSet, errorMessage);
             const PXR_NS::UsdStageRefPtr stage = lease.getStage();
@@ -1336,15 +1693,14 @@ namespace {
                     break;
                 }
             }
+            found.materialPath = graft->materialPath;
+            found.framePrimvar = graft->projection.framePrimvar;
+            found.referencePrimvar = graft->projection.referencePrimvar;
+            found.held = graft->projection.held;
+            found.holdFrame = graft->projection.holdFrame;
+            memo->rememberMaterial(material, materialContext.loadSet, graftsKey, found);
         }
-
-        ContentHasher facts;
-        appendUpstreamMetadata(graft->payload, &facts);
-        facts.appendString(graft->materialPath);
-        facts.appendString(graft->projection.framePrimvar);
-        facts.appendBool(graft->projection.held);
-        facts.appendDouble(graft->projection.holdFrame);
-        graft->factsDigest = facts.finalize();
+        appendGraftFacts(graft);
 
         return true;
     }
@@ -1603,9 +1959,12 @@ releaseOnMainThread(std::shared_ptr<const EffectInstance>* effect)
 
         return;
     }
-    // A copy left on this thread would drop the last reference here, off the main thread.
-    auto release = [held = std::move(*effect)]() mutable { held.reset(); };
-    QMetaObject::invokeMethod(app, std::move(release), Qt::QueuedConnection);
+    // Not a posted functor owning the effect: one still queued when the QApplication goes is
+    // deleted under its posted-event lock, and the effect's QObject destructor takes that lock again.
+    // SceneTeardown::shutdown() destroys what the event loop did not reach.
+    std::shared_ptr<EffectInstance> held = std::const_pointer_cast<EffectInstance>(std::move(*effect));
+    effect->reset();
+    SceneTeardown::releaseOnMainThread(std::move(held));
 }
 
 std::size_t

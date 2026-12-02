@@ -199,6 +199,14 @@ ScenePayload appendLayer(const ScenePayload& base,
 SceneLinkIndex findLayerLinks(const PXR_NS::SdfLayerRefPtr& layer);
 
 /**
+ * @brief Whether a and b hold the same specs with the same fields and values: what a stage
+ * composing one would compose from the other. Reads every spec of both, nothing they sublayer
+ * or reference; false when either is null.
+ **/
+bool sameLayerContent(const PXR_NS::SdfLayerHandle& a,
+                      const PXR_NS::SdfLayerHandle& b);
+
+/**
  * @brief findLayerLinks() over layer's layer stack: layer and every layer it sublayers,
  * recursively, each once.
  **/
@@ -340,6 +348,18 @@ PXR_NS::SdfLayerRefPtr createStackLayer(const ScenePayload& input,
 std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 
 /**
+ * @brief A digest of what in the payload decides which prims its stage composes and what a prim
+ * pattern or a binding walk reads of them: prim paths and order, specifiers, types, applied
+ * schemas, kinds, activation, instancing, variant selections and material binding properties,
+ * and the stage metadata. Attribute values, transforms included, are left out: two stacks that
+ * differ only in those digest equal. A layer that composes anything from outside itself
+ * (references, payloads, sublayers, inherits, specializes, variant sets), authors a field the
+ * digest does not know or is too large to walk counts by its hash instead. Each layer's part is
+ * remembered by layer and hash. 0 only for the empty payload.
+ **/
+U64 getStructureDigest(const ScenePayload& payload);
+
+/**
  * @brief Every live texture the payload's layers record, those of the stacks they compose from
  * (a grafted material's) included, each layer's once.
  **/
@@ -475,9 +495,9 @@ double frameToTimeCode(const ScenePayload& payload,
 /**
  * @brief Parses text as the USD path expression a prim selector holds (SdfPathExpression): paths
  * whose names may hold glob wildcards (/World/*, /World/B?x), // for any depth (/World//*,
- * //*Light*), predicates in braces ({isa:Mesh}), and the set operators: whitespace or + for union,
- * & for intersection, - for difference, ~ for complement, with parentheses. Blank text is the empty
- * expression, which selects nothing. Returns false with *errorMessage naming the failure when
+ * //*Light*), predicates in braces ({isa:Mesh}, {purpose:proxy}: ScenePredicates::library()),
+ * and the set operators: whitespace or + for union, & for intersection, - for difference, ~ for
+ * complement, with parentheses. Blank text is the empty expression, which selects nothing. Returns false with *errorMessage naming the failure when
  * text does not parse, holds a relative path, or references a collection (%name), which a node's
  * selector has nothing to resolve against.
  **/
@@ -489,8 +509,8 @@ bool parsePrimExpression(const std::string& text,
  * @brief The prims of stage that expression (parsePrimExpression()) selects, in depth-first stage
  * order. Only active, loaded, defined, non-abstract prims are visited, so a prim under an inactive one
  * never matches. Returns false with *errorMessage set, and *paths empty, when expression does not
- * parse; blank text selects nothing. With traverseInstanceProxies, prims inside native instances
- * are visited and can match too.
+ * parse or names a predicate ScenePredicates::library() lacks; blank text selects nothing. With
+ * traverseInstanceProxies, prims inside native instances are visited and can match too.
  **/
 bool selectPrims(const PXR_NS::UsdStageRefPtr& stage,
                  const std::string& expression,
@@ -690,6 +710,10 @@ std::size_t authorMetricsCorrection(const PXR_NS::SdfLayerRefPtr& layer,
 void setLayerOwner(const ScenePayload& payload,
                    const NodePtr& owner,
                    bool topOnly);
+
+// Records owner as layer's author, for a layer holding content one of owner's layers authored.
+void setLayerOwner(const PXR_NS::SdfLayerHandle& layer,
+                   const NodePtr& owner);
 
 // The node recorded as layer's author, or null.
 NodePtr getLayerOwner(const PXR_NS::SdfLayerHandle& layer);

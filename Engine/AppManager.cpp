@@ -151,6 +151,7 @@
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
 #include "Engine/Project.h"
 #include "Engine/RenderScheduler.h"
+#include "Engine/RotoLatencyProbe.h"
 #include "Engine/RotoPaint.h"
 #include "Engine/RotoSmear.h"
 #include "Engine/StandardPaths.h"
@@ -167,6 +168,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -736,6 +738,9 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
+    // when first used.
+    EngineLifecycle::registerAllSceneIndices();
 
     try {
         initPython(); // calls Py_InitializeEx(), which calls setlocale()
@@ -1515,6 +1520,8 @@ openNodeCacheDiskTier(const Settings& settings)
 bool
 AppManager::loadInternalAfterInitGui(const CLArgs& cl)
 {
+    // Never stopped: render threads may still hold it at exit, and each line is flushed as written.
+    RotoRenderProfile::startFromEnvironment();
     try {
         size_t maxCacheRAM = _imp->_settings->getRamMaximumPercent() * getSystemTotalRAM();
         U64 viewerCacheSize = _imp->_settings->getMaximumViewerDiskCacheSize();
@@ -3914,10 +3921,21 @@ AppManager::tearDownPython()
 #endif
 
     Py_DECREF(_imp->mainModule);
+    // The stream catchers only feed the script editor, so an error raised while Python finalizes
+    // (an atexit callback, a thread left running) would be lost in them.
+    const char* const streams[][2] = { { "stdout", "__stdout__" }, { "stderr", "__stderr__" } };
+    for (const auto& stream : streams) {
+        PyObject* original = PySys_GetObject(stream[1]);
+        if (original && (original != Py_None)) {
+            PySys_SetObject(stream[0], original);
+        }
+    }
 #if !defined(NDEBUG)
     qDebug() << "Finalizing Python";
 #endif
-    Py_Finalize();
+    if (Py_FinalizeEx() < 0) {
+        qWarning() << "Natron: Python could not flush its buffered output while finalizing";
+    }
 }
 
 PyObject*

@@ -635,6 +635,12 @@ USDProject3D::~USDProject3D()
 {
 }
 
+void
+USDProject3D::quitBackgroundWork(bool blocking)
+{
+    _cameraMenuRefresh.quit(blocking);
+}
+
 const NodeSpec*
 USDProject3D::nodeSpec() const
 {

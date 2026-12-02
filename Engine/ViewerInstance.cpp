@@ -61,6 +61,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Cache.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/FrameRenderContext.h"
 #include "Engine/GenericSchedulerThread.h"
 #include "Engine/GpuContext.h"
@@ -82,6 +83,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -468,6 +470,98 @@ ViewerInstance::getRawDisplayLabel(int textureIndex) const
     return ((textureIndex == 0) || (textureIndex == 1)) ? _rawDisplayLabel[textureIndex] : std::string();
 }
 
+std::vector<ChoiceOption>
+ViewerInstance::getBudgetBoxesChoices()
+{
+    std::vector<ChoiceOption> entries;
+
+    entries.push_back(ChoiceOption("boxWire", tr("Box Wire").toStdString(), tr("The outline of its bounding box.").toStdString()));
+    entries.push_back(ChoiceOption("boxShaded", tr("Box Shaded").toStdString(), tr("Its bounding box, shaded.").toStdString()));
+    entries.push_back(ChoiceOption("marker", tr("Marker").toStdString(), tr("A cross at the centre of its bounding box.").toStdString()));
+    entries.push_back(ChoiceOption("off", tr("Off").toStdString(), tr("Nothing.").toStdString()));
+
+    return entries;
+}
+
+std::string
+ViewerInstance::getPolygonBudgetHint(const std::string& name)
+{
+    QString hint;
+
+    if (name == kViewerParamPolygonBudget) {
+        hint = tr("Keeps what the 3D view draws with Storm under Polygon Limit: once the camera rests, the farthest "
+                  "prims and instances draw as budget boxes until the rest fits. Off draws everything.");
+    } else if (name == kViewerParamPolygonLimit) {
+        hint = tr("The faces the 3D view draws at most: mesh faces, curve segments and points, counted after "
+                  "Cull Distance and Fraction Distance.");
+    } else if (name == kViewerParamLoadBudget) {
+        hint = tr("Stops Load and Load All once the loaded payloads reach Load Limit faces; what is loaded stays "
+                  "loaded. Loading the same prims again goes past the limit. Off loads everything asked for. "
+                  "Loading stops anyway while the system runs low on memory.");
+    } else if (name == kViewerParamLoadLimit) {
+        hint = tr("The faces the loaded payloads reach at most while Load Budget is on: mesh faces, curve segments "
+                  "and points of everything loaded, drawn or not.");
+    } else if (name == kViewerParamCountWholeScene) {
+        hint = tr("Counts every prim against Polygon Limit, nearest first wherever the camera looks. Off spends "
+                  "the limit on the prims in the camera's view first; those out of view draw as budget boxes, "
+                  "unless faces are left over, until the camera rests on them.");
+    } else if (name == kViewerParamCullDistance) {
+        hint = tr("Prims and instances farther from the camera than this, in scene units, draw nothing, not even a "
+                  "budget box. 0 culls nothing.");
+    } else if (name == kViewerParamFractionDistance) {
+        hint = tr("Beyond this distance from the camera, in scene units, only Fraction Percent of each instancer's "
+                  "instances and of each mesh's faces draws; the same ones from any camera. 0 turns it off.");
+    } else if (name == kViewerParamFractionPercent) {
+        hint = tr("The share of instances and mesh faces kept beyond Fraction Distance.");
+    } else if (name == kViewerParamBudgetBoxes) {
+        hint = tr("What a prim or instance the budget demotes draws as, in the budget's tint: its bounding box as "
+                  "lines or shaded, a marker at its centre, or nothing. A prim with no bounds draws as a marker.");
+    }
+
+    return hint.toStdString();
+}
+
+void
+ViewerInstance::onEffectCreated(bool /*mayCreateFileDialog*/,
+                                const CreateNodeArgs& args)
+{
+    if (args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization)) {
+        return;
+    }
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    if (!settings) {
+        return;
+    }
+    const ViewerInstancePrivate::Knobs& k = _imp->knobs;
+    if (KnobBoolPtr knob = k.polygonBudget.lock()) {
+        knob->setValue(settings->getViewer3DPolygonBudget());
+    }
+    if (KnobDoublePtr knob = k.polygonLimit.lock()) {
+        knob->setValue(settings->getViewer3DPolygonLimit());
+    }
+    if (KnobBoolPtr knob = k.loadBudget.lock()) {
+        knob->setValue(settings->getViewer3DLoadBudget());
+    }
+    if (KnobDoublePtr knob = k.loadLimit.lock()) {
+        knob->setValue(settings->getViewer3DLoadLimit());
+    }
+    if (KnobBoolPtr knob = k.countWholeScene.lock()) {
+        knob->setValue(settings->getViewer3DCountWholeScene());
+    }
+    if (KnobDoublePtr knob = k.cullDistance.lock()) {
+        knob->setValue(settings->getViewer3DCullDistance());
+    }
+    if (KnobDoublePtr knob = k.fractionDistance.lock()) {
+        knob->setValue(settings->getViewer3DFractionDistance());
+    }
+    if (KnobDoublePtr knob = k.fractionPercent.lock()) {
+        knob->setValue(settings->getViewer3DFractionPercent());
+    }
+    if (KnobChoicePtr knob = k.budgetBoxes.lock()) {
+        knob->setValue(settings->getViewer3DBudgetBoxes());
+    }
+}
+
 void
 ViewerInstance::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization)
 {
@@ -610,7 +704,8 @@ createViewerKnob(KnobHolder* holder,
                  const QString& label,
                  const char* name,
                  const QString& hint,
-                 int dimension = 1)
+                 int dimension = 1,
+                 const KnobGroupPtr& group = KnobGroupPtr())
 {
     std::shared_ptr<K> knob = AppManager::createKnob<K>(holder, label, dimension);
 
@@ -621,7 +716,11 @@ createViewerKnob(KnobHolder* holder,
     // The viewer's own hash is the tree version of every FrameKey it caches, so a hashed viewer
     // knob would drop the cached viewer textures on each edit. Upstream hashes never include it.
     knob->setHashExempt(true);
-    page->addKnob(knob);
+    if (group) {
+        group->addKnob(knob);
+    } else {
+        page->addKnob(knob);
+    }
 
     return knob;
 }
@@ -1180,7 +1279,8 @@ ViewerInstance::initializeKnobs()
 
     KnobIntPtr maxSamples = createViewerKnob<KnobInt>(this, page, tr("Max Samples"), kViewerParamMaxSamples,
                                                       tr("The samples per pixel a progressive renderer refines the 3D view to; "
-                                                         "0 uses the renderer's default. A change restarts the render."));
+                                                         "0 uses the renderer's default. MoonRay renders a square number "
+                                                         "of samples, the next one up when this is not one. A change restarts the render."));
     maxSamples->setMinimum(0);
     maxSamples->setDisplayMinimum(0);
     maxSamples->setDisplayMaximum(4096);
@@ -1195,6 +1295,81 @@ ViewerInstance::initializeKnobs()
                                                               tr("Holds a progressive renderer's refinement of the 3D view at its "
                                                                  "current samples; off continues from them. Edits wait until it is off."));
     k.refinementPaused = refinementPaused;
+
+    KnobBoolPtr applyCameraExposure = createViewerKnob<KnobBool>(this, page, tr("Apply Camera Exposure"), kViewerParamApplyCameraExposure,
+                                                                 tr("While the 3D view looks through a scene camera, multiplies what is rendered by "
+                                                                    "the camera's exposure, pow(2, exposure) with its exposure time, ISO, f-stop "
+                                                                    "and responsivity terms, together with Gain. It changes only what the viewer "
+                                                                    "shows, not what is rendered or written."));
+    applyCameraExposure->setDefaultValue(true);
+    k.applyCameraExposure = applyCameraExposure;
+
+    KnobGroupPtr budgetGroup = AppManager::createKnob<KnobGroup>(this, tr("Polygon Budget"));
+    budgetGroup->setName(kViewerParamPolygonBudgetGroup);
+    page->addKnob(budgetGroup);
+
+    const auto hint = [](const char* name) { return QString::fromStdString(getPolygonBudgetHint(name)); };
+    KnobBoolPtr polygonBudget = createViewerKnob<KnobBool>(this, page, tr("Polygon Budget"), kViewerParamPolygonBudget,
+                                                           hint(kViewerParamPolygonBudget), 1, budgetGroup);
+    polygonBudget->setDefaultValue(true);
+    k.polygonBudget = polygonBudget;
+
+    KnobDoublePtr polygonLimit = createViewerKnob<KnobDouble>(this, page, tr("Polygon Limit"), kViewerParamPolygonLimit,
+                                                              hint(kViewerParamPolygonLimit), 1, budgetGroup);
+    polygonLimit->setMinimum(0);
+    polygonLimit->setDecimals(0);
+    polygonLimit->setIncrement(1.);
+    polygonLimit->setDisplayMinimum(0);
+    polygonLimit->setDisplayMaximum(100000000);
+    polygonLimit->setDefaultValue(20000000);
+    k.polygonLimit = polygonLimit;
+
+    KnobBoolPtr loadBudget = createViewerKnob<KnobBool>(this, page, tr("Load Budget"), kViewerParamLoadBudget,
+                                                        hint(kViewerParamLoadBudget), 1, budgetGroup);
+    k.loadBudget = loadBudget;
+
+    KnobDoublePtr loadLimit = createViewerKnob<KnobDouble>(this, page, tr("Load Limit"), kViewerParamLoadLimit,
+                                                           hint(kViewerParamLoadLimit), 1, budgetGroup);
+    loadLimit->setMinimum(0);
+    loadLimit->setDecimals(0);
+    loadLimit->setIncrement(1.);
+    loadLimit->setDisplayMinimum(0);
+    loadLimit->setDisplayMaximum(1000000000);
+    loadLimit->setDefaultValue(200000000);
+    k.loadLimit = loadLimit;
+
+    KnobBoolPtr countWholeScene = createViewerKnob<KnobBool>(this, page, tr("Count Whole Scene"), kViewerParamCountWholeScene,
+                                                             hint(kViewerParamCountWholeScene), 1, budgetGroup);
+    k.countWholeScene = countWholeScene;
+
+    KnobDoublePtr cullDistance = createViewerKnob<KnobDouble>(this, page, tr("Cull Distance"), kViewerParamCullDistance,
+                                                              hint(kViewerParamCullDistance), 1, budgetGroup);
+    cullDistance->setMinimum(0.);
+    cullDistance->setDisplayMinimum(0.);
+    cullDistance->setDisplayMaximum(10000.);
+    k.cullDistance = cullDistance;
+
+    KnobDoublePtr fractionDistance = createViewerKnob<KnobDouble>(this, page, tr("Fraction Distance"), kViewerParamFractionDistance,
+                                                                  hint(kViewerParamFractionDistance), 1, budgetGroup);
+    fractionDistance->setMinimum(0.);
+    fractionDistance->setDisplayMinimum(0.);
+    fractionDistance->setDisplayMaximum(10000.);
+    k.fractionDistance = fractionDistance;
+
+    KnobDoublePtr fractionPercent = createViewerKnob<KnobDouble>(this, page, tr("Fraction Percent"), kViewerParamFractionPercent,
+                                                                 hint(kViewerParamFractionPercent), 1, budgetGroup);
+    fractionPercent->setMinimum(0.);
+    fractionPercent->setMaximum(100.);
+    fractionPercent->setDisplayMinimum(0.);
+    fractionPercent->setDisplayMaximum(100.);
+    fractionPercent->setDefaultValue(25.);
+    k.fractionPercent = fractionPercent;
+
+    KnobChoicePtr budgetBoxes = createViewerKnob<KnobChoice>(this, page, tr("Budget Boxes"), kViewerParamBudgetBoxes,
+                                                             hint(kViewerParamBudgetBoxes), 1, budgetGroup);
+    budgetBoxes->populateChoices(getBudgetBoxesChoices());
+    budgetBoxes->setDefaultValue((int)eBudgetBoxesBoxWire);
+    k.budgetBoxes = budgetBoxes;
 
     KnobBoolPtr mapSiblingOverlays = createViewerKnob<KnobBool>(this, page, tr("Map Sibling Overlays"), kViewerParamMapSiblingOverlays,
                                                                 tr("Draws the overlay of a node on another branch of a shared input "
@@ -1796,19 +1971,26 @@ viewerTakesCpuFramesOnly(OpenGLViewerI* uiContext)
 #ifdef NATRON_HAVE_GPU
 // The GPU viewer process does not read a matte from a second plane, and a
 // root rendered for only part of the texture would drop the tiles found in the cache.
-bool
-viewerFrameCanTakeDeviceRoot(const ViewerArgs& inArgs,
-                             const std::list<ImageLayerDesc>& components,
-                             bool cpuFramesOnly)
+// Empty when the viewer can take the frame's root on the device, else why it cannot.
+std::string
+whyViewerFrameTakesNoDeviceRoot(const ViewerArgs& inArgs,
+                                const std::list<ImageLayerDesc>& components,
+                                bool cpuFramesOnly)
 {
     if (cpuFramesOnly) {
-        return false;
+        return "the viewer takes CPU frames only";
     }
     if ((inArgs.channels == eDisplayChannelsMatte) && (components.size() > 1)) {
-        return false;
+        return "the matte is read from a second plane";
+    }
+    if (inArgs.isDoingPartialUpdates) {
+        return "the frame is a partial update";
+    }
+    if (inArgs.params->nbCachedTile != 0) {
+        return "part of the frame was found in the cache";
     }
 
-    return !inArgs.isDoingPartialUpdates && (inArgs.params->nbCachedTile == 0);
+    return std::string();
 }
 
 /**
@@ -1910,6 +2092,49 @@ private:
     std::list<std::weak_ptr<Entry>> _waiting;
 };
 
+// Logs each reason the first time a viewer frame renders its root off the device for it.
+void
+noteRootOffDevice(const std::string& reason)
+{
+    static std::mutex mutex;
+    static std::set<std::string> logged;
+    {
+        std::lock_guard<std::mutex> k(mutex);
+        if (!logged.insert(reason).second) {
+            return;
+        }
+    }
+    qInfo().noquote() << QString::fromLatin1("Viewer frame root not on the device: %1").arg(QString::fromStdString(reason));
+}
+
+const char*
+placementReasonText(FrameGraph::PlacementReason reason)
+{
+    switch (reason) {
+    case FrameGraph::PlacementReason::None:
+        // Also what a task keeps when placement did not run, GPU placement being unavailable.
+        return "not placed";
+    case FrameGraph::PlacementReason::InvalidGraph:
+        return "graph has a cycle";
+    case FrameGraph::PlacementReason::NoGpuPath:
+        return "no GPU path";
+    case FrameGraph::PlacementReason::DownscaleUnsupported:
+        return "no downscale";
+    case FrameGraph::PlacementReason::Cached:
+        return "cached";
+    case FrameGraph::PlacementReason::Identity:
+        return "identity";
+    case FrameGraph::PlacementReason::RawRunAllOrNothing:
+        return "raw run on the CPU";
+    case FrameGraph::PlacementReason::WouldFormCycle:
+        return "would form a cycle";
+    case FrameGraph::PlacementReason::CostModel:
+        return "cost model";
+    }
+
+    return "unknown";
+}
+
 // Counts a frame the hand-off refused, logging each reason the first time it is given in the session.
 void
 noteHandoffRefusal(const RenderStatsPtr& stats,
@@ -1959,7 +2184,11 @@ buildViewerFrameGraph(const FrameRenderContextPtr& context,
                       bool cpuFramesOnly)
 {
 #ifdef NATRON_HAVE_GPU
-    context->setWantsRootOnDevice(viewerFrameCanTakeDeviceRoot(inArgs, components, cpuFramesOnly));
+    const std::string noDeviceRoot = whyViewerFrameTakesNoDeviceRoot(inArgs, components, cpuFramesOnly);
+    context->setWantsRootOnDevice(noDeviceRoot.empty());
+    if (!noDeviceRoot.empty() && !cpuFramesOnly) {
+        noteRootOffDevice(noDeviceRoot);
+    }
 #else
     Q_UNUSED(cpuFramesOnly);
 #endif
@@ -2096,6 +2325,16 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
             } else {
                 placeRenderGraph(graph, context);
             }
+#ifdef NATRON_HAVE_GPU
+            const FrameGraph::Task& root = graph.tasks.front();
+            if (context->wantsRootOnDevice() && (root.device != FrameGraph::Device::Gpu) && root.key.node) {
+                std::string why = root.key.node->getPluginID() + " renders on the CPU (" + placementReasonText(root.placementReason);
+                if (!root.placementDetail.empty()) {
+                    why += ": " + root.placementDetail;
+                }
+                noteRootOffDevice(why + ")");
+            }
+#endif
             if (contextOut) {
                 *contextOut = context;
             }
@@ -2106,6 +2345,11 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
     if (reason && stats && countFallback) {
         stats->incLegacyFallbacks(std::string("viewer: ") + reason);
     }
+#ifdef NATRON_HAVE_GPU
+    if (reason && countFallback && !viewerTakesCpuFramesOnly(uiContext)) {
+        noteRootOffDevice(std::string("not scheduled, rendered by renderRoI: ") + reason);
+    }
+#endif
 
     return FrameFuturePtr();
 }
@@ -4319,6 +4563,7 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
                                       GpuPlacementSnapshotBuilder* placementBuilder,
                                       ViewerArgs& inArgs)
 {
+    const SceneWorker::InteractiveRender interactive;
     PendingViewerRender pending;
     const ViewerRenderRetCode prepared = prepareViewerRender(view, singleThreaded, isSequentialRender, viewerHash, rotoPaintNode, useTLS, request, stats, placementBuilder, inArgs, &pending);
 
@@ -4342,6 +4587,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
                                     ViewerArgs& inArgs,
                                     PendingViewerRender* pending)
 {
+    const utilityProfile::Span timed("viewer_prepare");
     assert(inArgs.activeInputToRender);
 
     pending->needsCompletion = false;
@@ -4385,6 +4631,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     ViewerParallelRenderArgsSetterPtr& frameArgs = pending->frameArgs;
 
     if (useTLS) {
+        const utilityProfile::Span argsTimed("viewer_frame_args");
         frameArgs = std::make_shared<ViewerParallelRenderArgsSetter>(inArgs.params->time,
                                                                      inArgs.params->view,
                                                                      !isSequentialRender,
@@ -4406,7 +4653,11 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         // Since we will most likely need to compute the RoD now, we MUST setup the thread local
         // storage otherwise functions like EffectInstance::aborted() would not work.
 
-        ViewerRenderRetCode retcode = getRoDAndLookupCache(false, viewerHash, rotoPaintNode, stats, &inArgs);
+        ViewerRenderRetCode retcode;
+        {
+            const utilityProfile::Span lookup("rod_lookup");
+            retcode = getRoDAndLookupCache(false, viewerHash, rotoPaintNode, stats, &inArgs);
+        }
         if (retcode != eViewerRenderRetCodeRender) {
             return retcode;
         }
@@ -4481,11 +4732,16 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
         const RectD canonicalRoi = roi.toCanonical(inArgs.params->mipmapLevel, inArgs.params->pixelAspectRatio, inArgs.params->rod);
 
         requestPassData = std::make_shared<FrameRequestMap>();
-        StatusEnum stat = EffectInstance::computeRequestPass(inArgs.params->time, view, inArgs.params->mipmapLevel, canonicalRoi, getNode(), *requestPassData);
+        StatusEnum stat;
+        {
+            const utilityProfile::Span pass("request_pass");
+            stat = EffectInstance::computeRequestPass(inArgs.params->time, view, inArgs.params->mipmapLevel, canonicalRoi, getNode(), *requestPassData);
+        }
         if (stat == eStatusFailed) {
             return eViewerRenderRetCodeFail;
         }
 
+        const utilityProfile::Span updateTimed("viewer_update_requests");
         frameArgs->updateNodesRequest(*requestPassData);
     }
 
@@ -4572,6 +4828,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     pending->splitRoi = splitRoi;
 
     if (!inArgs.deepUpstream) {
+        const utilityProfile::Span submitTimed("viewer_submit");
         pending->firstRectSubmitted = true;
         pending->future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[0], requestedComponents, imageDepth, stats, _imp->uiContext, placementBuilder, !pending->driven, &pending->frameContext);
         if (!pending->future && pending->driven) {
@@ -4588,6 +4845,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 {
+    const utilityProfile::Span timed("viewer_complete");
     ViewerArgs& inArgs = *pending.inArgs;
     const ViewIdx view = pending.view;
     const bool singleThreaded = pending.singleThreaded;
@@ -4682,7 +4940,11 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 if (future) {
                     // A playback frame is completed on a pool thread, where wait() is forbidden, once its futures
                     // finished; the fallback worker completes one whose other input it renders itself, and waits.
-                    retCode = future->isFinished() ? future->result() : future->wait();
+                    {
+                        const utilityProfile::Span waitTimed("viewer_frame_wait");
+                        retCode = future->isFinished() ? future->result() : future->wait();
+                    }
+                    const utilityProfile::Span collectTimed("viewer_frame_collect");
                     if (placementBuilder) {
                         const std::unordered_set<const Node*> renderedNodes = frameContext ? frameContext->renderedNodes() : std::unordered_set<const Node*>();
                         placementBuilder->finishGraph(retCode, future->getRegionFallbacks(), frameContext ? &renderedNodes : nullptr);
@@ -4703,6 +4965,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                             if ((found != devicePlanes.end()) && found->second) {
                                 const ViewerHandoffFormat format = (inArgs.params->depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
                                 // Compiled here so that the main thread drawing the root never has to.
+                                const utilityProfile::Span handoffTimed("viewer_handoff_prepare");
                                 const ViewerHandoffResult prepared = _imp->uiContext->prepareHandoff(inArgs.params->displayProcessor, format);
                                 if (prepared) {
                                     deviceColor = found->second;
@@ -4772,6 +5035,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 assert(colorImage);
                 inArgs.params->colorImage = colorImage;
             }
+            inArgs.params->refining = inArgs.params->abortInfo && inArgs.params->abortInfo->isRefining();
             if (!colorImage && !hasDeviceColor) {
                 if (retCode == EffectInstance::eRenderRoIRetCodeFailed) {
                     return eViewerRenderRetCodeFail;
@@ -4842,7 +5106,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
             updateParams->deviceStats = stats;
             updateParams->deviceCacheTiles.clear();
             // The tiles would be keyed by a viewer hash the upstream render may not have seen.
-            if (useTextureCache && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
+            if (useTextureCache && !updateParams->refining && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
                 const std::string inputToRenderName = inArgs.activeInputToRender->getNode()->getScriptName_mt_safe();
                 for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = updateParams->tiles.begin(); it != updateParams->tiles.end(); ++it) {
                     UpdateViewerParams::DeviceCacheTile cacheTile;
@@ -5163,9 +5427,9 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
         } // if (singleThreaded)
 
         // The tiles created above were cached under viewerHash before the render: an edit or a
-        // mark that came meanwhile means they may show another state, so they leave the cache,
-        // still displayed by this update.
-        if (useTextureCache && !(inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash))) {
+        // mark that came meanwhile means they may show another state, and a refining frame is not
+        // yet the state, so they leave the cache, still displayed by this update.
+        if (useTextureCache && (inArgs.params->refining || !(inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)))) {
             for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = unCachedTiles.begin(); it != unCachedTiles.end(); ++it) {
                 if (it->cachedData) {
                     appPTR->removeFromViewerCache(it->cachedData);
@@ -6417,6 +6681,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
+    const utilityProfile::Span timed("viewer_update");
     uiContext->makeOpenGLcontextCurrent();
 #ifdef NATRON_HAVE_GPU
     pollCacheReadbacks();
@@ -6463,6 +6728,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     if (params->deviceColor) {
         assert(!params->isPartialRect);
         deviceFrame = true;
+        const utilityProfile::Span presentTimed("viewer_present_device_frame");
         presentDeviceFrame(params, &texture, &deviceDownload);
     }
 #endif
@@ -6538,6 +6804,36 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     if (!isDrawing) {
         uiContext->updateColorPicker(params->textureIndex);
     }
+    if (utilityProfile::enabled() && !params->isPartialRect) {
+#ifdef NATRON_HAVE_GPU
+        const std::string rung = toString(uiContext->handoffRung());
+#else
+        const std::string rung = "Cpu";
+#endif
+        utilityProfile::writeViewerFrame(instance->getScriptName_mt_safe(), params->time, deviceFrame, deviceFrame && deviceDownload, rung, params->refining);
+    }
+    requestRefinement(params);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParamsPtr& params)
+{
+    if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
+        return;
+    }
+    if (!refinement.note(params->textureIndex, params->abortInfo)) {
+        return;
+    }
+    // Forcing the render would bypass the scheduler the device frame comes through: the pass shown is in no cache,
+    // so a plain request renders it again.
+    QTimer::singleShot(0, this, [this]() {
+        const bool wanted = refinement.take();
+        ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
+        if (!wanted || viewer->isDoingSequentialRender()) {
+            return;
+        }
+        viewer->renderCurrentFrame(true);
+    });
 }
 
 bool

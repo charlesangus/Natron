@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "Engine/BufferableObject.h"
+#include "Engine/ChoiceOption.h"
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/OutputEffectInstance.h"
@@ -88,6 +89,17 @@
 #define kViewerParamMaxSamples "maxSamples"
 #define kViewerParamRenderEverything "renderEverything"
 #define kViewerParamRefinementPaused "refinementPaused"
+#define kViewerParamPolygonBudgetGroup "polygonBudgetGroup"
+#define kViewerParamPolygonBudget "polygonBudget"
+#define kViewerParamPolygonLimit "polygonLimit"
+#define kViewerParamLoadBudget "loadBudget"
+#define kViewerParamLoadLimit "loadLimit"
+#define kViewerParamCountWholeScene "countWholeScene"
+#define kViewerParamCullDistance "cullDistance"
+#define kViewerParamFractionDistance "fractionDistance"
+#define kViewerParamFractionPercent "fractionPercent"
+#define kViewerParamBudgetBoxes "budgetBoxes"
+#define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
 
 NATRON_NAMESPACE_ENTER
@@ -305,6 +317,22 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
     static EffectInstance* BuildEffect(NodePtr n) WARN_UNUSED_RETURN;
+
+    // The order of the budgetBoxes knob's entries.
+    enum BudgetBoxesEnum {
+        eBudgetBoxesBoxWire,
+        eBudgetBoxesBoxShaded,
+        eBudgetBoxesMarker,
+        eBudgetBoxesOff
+    };
+
+    static std::vector<ChoiceOption> getBudgetBoxesChoices();
+
+    /**
+     * @brief The tooltip of a polygon budget knob, by its script name here; the Preferences knob of
+     * the same setting shares it.
+     **/
+    static std::string getPolygonBudgetHint(const std::string& name);
 
     ViewerInstance(NodePtr node);
 
@@ -1148,6 +1176,8 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
+    // A new Viewer, not one loaded or pasted, starts from the Preferences' polygon budget.
+    virtual void onEffectCreated(bool mayCreateFileDialog, const CreateNodeArgs& args) OVERRIDE FINAL;
 
     // Re-resolves the layer and alpha knobs against what the A input carries; a value that
     // resolves to nothing keeps the previous description. Returns whether a description changed.

@@ -53,6 +53,7 @@
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HeadlessGLContext.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -173,7 +174,11 @@ public:
     {
         StormGLSection section;
         if (!_engine) {
-            _engine.reset(new PXR_NS::UsdImagingGLEngine(PXR_NS::UsdImagingGLEngine::Parameters()));
+            {
+                const EngineLifecycle::Section section;
+
+                _engine.reset(new PXR_NS::UsdImagingGLEngine(PXR_NS::UsdImagingGLEngine::Parameters()));
+            }
         }
         section.collectWith(_engine->GetHgi());
         if (!StormGLSection::isHeldOnThisThread()) {
@@ -236,7 +241,7 @@ private:
     PXR_NS::UsdStageRefPtr _stage;
     PXR_NS::GfFrustum _frustum;
     std::unique_ptr<HeadlessGLContext> _context;
-    std::unique_ptr<PXR_NS::UsdImagingGLEngine> _engine;
+    std::unique_ptr<PXR_NS::UsdImagingGLEngine, EngineLifecycle::Deleter<PXR_NS::UsdImagingGLEngine>> _engine;
     GLuint _framebuffer = 0;
     GLuint _renderbuffers[2] = { 0, 0 };
 };

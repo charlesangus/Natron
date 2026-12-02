@@ -61,6 +61,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Cache.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/FrameRenderContext.h"
 #include "Engine/GenericSchedulerThread.h"
@@ -4212,11 +4213,15 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
             outArgs->displaySceneConnected = bool(sceneInput);
             outArgs->activeInputToRender = sceneInput ? sceneInput : displaySource;
             outArgs->sceneUpstream = true;
-            outArgs->geometryUpstream = false;
+            outArgs->geometryUpstream = sceneInput && (displaySource->getInputDataKind(declared.sceneInput) == eDataKindGeometry);
             outArgs->deepUpstream = false;
             outArgs->rawUpstream = false;
             outArgs->rawNormalisation.reset();
         }
+    }
+    outArgs->geometryPreview.reset();
+    if ((textureIndex == 0) && outArgs->geometryUpstream && !outArgs->displaySource) {
+        outArgs->geometryPreview = findGeometryPreviewFor(outArgs->activeInputToRender, time, view);
     }
 
     // Before rendering we check that all mandatory inputs in the graph are connected else we fail.
@@ -4283,7 +4288,7 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
         error = inArgs.displaySource->getScriptName_mt_safe() + ": " + inArgs.displaySource->getInputLabel(inArgs.displaySceneInput) + " input is not connected";
     } else if (inArgs.geometryUpstream) {
         bool aborted = false;
-        ok = evaluateGeometryInput(inArgs, &scene, &error, &aborted, publish, &superseded);
+        ok = evaluateGeometryInput(inArgs, context, &scene, &error, &aborted, publish, &superseded, &displayCamera, &displayMessages);
         if (aborted) {
             renderEndedWithoutImage(textureIndex, inArgs.params->abortInfo->getRenderAge());
 
@@ -4353,11 +4358,14 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
 
 bool
 ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
+                                      const SceneEvaluationContext& context,
                                       ScenePayload* scene,
                                       std::string* error,
                                       bool* aborted,
                                       std::unique_lock<std::mutex>& publish,
-                                      bool* superseded)
+                                      bool* superseded,
+                                      std::string* cameraPath,
+                                      std::vector<std::string>* messages)
 {
     const int textureIndex = inArgs.params->textureIndex;
     // Read before evaluating, so an edit made during the evaluation leaves the detail outdated.
@@ -4397,8 +4405,101 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
+    if (!layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash)) {
+        return false;
+    }
+    const EffectInstancePtr binder = inArgs.displaySource ? inArgs.displaySource : inArgs.geometryPreview;
+    if (binder) {
+        const UpdateViewerParamsPtr params = inArgs.params;
+        if (!completeDisplaySourceScene(binder, textureIndex, params->time, params->view, context, [params]() { return params->abortInfo->isAborted(); }, scene, inArgs.displaySource ? cameraPath : NULL, messages, detail)) {
+            *aborted = true;
+
+            return false;
+        }
+    }
+
+    return true;
 } // ViewerInstance::evaluateGeometryInput
+
+EffectInstancePtr
+ViewerInstance::findGeometryPreviewFor(const EffectInstancePtr& viewed,
+                                       double time,
+                                       ViewIdx view) const
+{
+    const NodePtr node = getGeometryPaintPreview();
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!viewed || !effect || !node->isActivated()) {
+        return EffectInstancePtr();
+    }
+    SceneDisplaySource declared;
+    if (!effect->getSceneDisplaySource(time, view, &declared) || !declared.bindOutput || !declared.bindOutput->primitiveGroup) {
+        return EffectInstancePtr();
+    }
+    if ((declared.sceneInput < 0) || (declared.sceneInput >= effect->getNInputs()) || (effect->getInputDataKind(declared.sceneInput) != eDataKindGeometry)) {
+        return EffectInstancePtr();
+    }
+    const EffectInstancePtr fed = effect->getInput(declared.sceneInput);
+    if (!fed) {
+        return EffectInstancePtr();
+    }
+    std::vector<EffectInstancePtr> pending(1, viewed);
+    std::unordered_set<const EffectInstance*> visited;
+    while (!pending.empty()) {
+        const EffectInstancePtr current = pending.back();
+        pending.pop_back();
+        if (current == fed) {
+            return effect;
+        }
+        if (!visited.insert(current.get()).second) {
+            continue;
+        }
+        for (int i = 0; i < current->getNInputs(); ++i) {
+            if (const EffectInstancePtr input = current->getInput(i)) {
+                pending.push_back(input);
+            }
+        }
+    }
+
+    return EffectInstancePtr();
+}
+
+void
+ViewerInstance::setGeometryPaintPreview(const NodePtr& node)
+{
+    {
+        std::lock_guard<std::mutex> k(_imp->geometryPaintPreviewMutex);
+        if (_imp->geometryPaintPreview.lock() == node) {
+            return;
+        }
+        _imp->geometryPaintPreview = node;
+    }
+    if (const NodePtr self = getNode()) {
+        self->markHashDirty();
+    }
+}
+
+NodePtr
+ViewerInstance::getGeometryPaintPreview() const
+{
+    std::lock_guard<std::mutex> k(_imp->geometryPaintPreviewMutex);
+
+    return _imp->geometryPaintPreview.lock();
+}
+
+void
+ViewerInstance::appendNodeContentHash(ContentHasher& h) const
+{
+    const NodePtr preview = getGeometryPaintPreview();
+    h.appendU64(preview ? preview->getStoredContentHash() : 0);
+}
+
+void
+ViewerInstance::appendExtraHashSources(std::vector<NodePtr>* sources) const
+{
+    if (const NodePtr preview = getGeometryPaintPreview()) {
+        sources->push_back(preview);
+    }
+}
 
 bool
 ViewerInstance::claimScenePublish(const ViewerArgs& inArgs,
@@ -7411,12 +7512,17 @@ ViewerInstance::resolveActiveInputDisplay(double time,
     if (!effect->getSceneDisplaySource(time, view, &declared)) {
         return eActiveDisplayImage;
     }
-    if ((declared.sceneInput < 0) || (declared.sceneInput >= effect->getNInputs()) || (effect->getInputDataKind(declared.sceneInput) != eDataKindScene)) {
+    if ((declared.sceneInput < 0) || (declared.sceneInput >= effect->getNInputs())) {
         return eActiveDisplayImage;
     }
-    // A Geometry source is not shown through a Scene input: that route is the geometry layer's.
+    const DataKindEnum inputKind = effect->getInputDataKind(declared.sceneInput);
+    if ((inputKind != eDataKindScene) && ((inputKind != eDataKindGeometry) || !declared.bindOutput || !declared.bindOutput->primitiveGroup)) {
+        return eActiveDisplayImage;
+    }
+    // Each input is shown the way the viewer shows its kind: a Geometry source through a Scene
+    // input is the geometry layer's route, not the display source's.
     const EffectInstancePtr input = effect->getInput(declared.sceneInput);
-    if (input && !input->producesSceneData()) {
+    if (input && ((inputKind == eDataKindScene) ? !input->producesSceneData() : !input->producesGeometryData())) {
         return eActiveDisplayImage;
     }
     if (sourceEffect) {
@@ -7495,7 +7601,8 @@ ViewerInstance::completeDisplaySourceScene(const EffectInstancePtr& sourceEffect
                                            const std::function<bool()>& aborted,
                                            ScenePayload* scene,
                                            std::string* cameraPath,
-                                           std::vector<std::string>* messages) const
+                                           std::vector<std::string>* messages,
+                                           const GeoDetailConstPtr& geometryDetail) const
 {
     if (cameraPath) {
         cameraPath->clear();
@@ -7515,7 +7622,7 @@ ViewerInstance::completeDisplaySourceScene(const EffectInstancePtr& sourceEffect
     // The viewer is the consumer of the source's textures: it answers the project's frame range
     // and current time the textures are read over, as a node reading its own input would.
     ScenePayload bound;
-    const SceneDisplayBinding::ResultEnum result = _imp->displayBinding[textureIndex].apply(*scene, *sourceEffect, *this, *declared.bindOutput, context, time, aborted, &bound, messages);
+    const SceneDisplayBinding::ResultEnum result = _imp->displayBinding[textureIndex].apply(*scene, *sourceEffect, *this, *declared.bindOutput, context, time, aborted, &bound, messages, geometryDetail);
     if (result == SceneDisplayBinding::eResultAborted) {
         return false;
     }
@@ -7659,6 +7766,9 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
                 *error = displaySource->getScriptName_mt_safe() + ": " + displaySource->getInputLabel(declared.sceneInput) + " input is not connected";
             }
 
+            return false;
+        }
+        if (!input->producesSceneData()) {
             return false;
         }
     } else {

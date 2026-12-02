@@ -718,6 +718,8 @@ public:
     std::vector<std::string> lastSceneMessages[2];
     // One per texture, so each keeps its own memoized binding layers.
     mutable SceneDisplayBinding displayBinding[2];
+    mutable std::mutex geometryPaintPreviewMutex; // protects geometryPaintPreview
+    NodeWPtr geometryPaintPreview;
 
     // Keeps the nodes' memoized layers for this viewer's evaluations apart from other evaluators'.
     const U64 sceneContextId = SceneEvaluationContext::makeId();

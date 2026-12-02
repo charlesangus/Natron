@@ -118,6 +118,10 @@ public:
 
     virtual std::string getPrimPatternExpression() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual bool getSceneDisplaySource(double time,
+                                       ViewIdx view,
+                                       SceneDisplaySource* source) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual std::vector<KnobIPtr> getSourceKnobs() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:

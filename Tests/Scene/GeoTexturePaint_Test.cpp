@@ -88,6 +88,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPoint.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/SceneDisplaySource.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewIdx.h"
 
@@ -1045,6 +1046,36 @@ TEST_F(GeoTexturePaintTest, GroupRestrictsPainting)
     for (double s : { 0.55, 0.75, 0.8 }) {
         expectColor(texelAt(left, s, 0.5), 0.f, 0.f, 0.f, 0.f, "the right quad, outside the group");
     }
+}
+
+TEST_F(GeoTexturePaintTest, DisplaySourceBindsTheGroupOnTheGeometryInput)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTEXTUREPAINT));
+    ASSERT_TRUE(getPaint(paint) != nullptr);
+    getKnob<KnobString>(paint, kGeoTexturePaintParamGroup)->setValue(std::string("left"));
+
+    SceneDisplaySource declared;
+    ASSERT_TRUE(paint->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &declared));
+    EXPECT_EQ(kGeoTexturePaintInputGeometry, declared.sceneInput);
+    EXPECT_FALSE(bool(declared.camera));
+    ASSERT_TRUE(declared.bindOutput.has_value());
+    ASSERT_TRUE(declared.bindOutput->primitiveGroup.has_value());
+    EXPECT_EQ(std::string("left"), *declared.bindOutput->primitiveGroup);
+    bool diffuse = false;
+    for (const OutputBinding::Texture& texture : declared.bindOutput->textures) {
+        if (texture.surfaceInput == kTexturePaintPurposeDiffuseColor) {
+            diffuse = true;
+            EXPECT_EQ(std::string("rgba"), texture.imageLayer);
+        }
+    }
+    EXPECT_TRUE(diffuse);
+
+    // A blank group still binds through a primitive group, selecting every polygon.
+    getKnob<KnobString>(paint, kGeoTexturePaintParamGroup)->setValue(std::string());
+    ASSERT_TRUE(paint->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &declared));
+    ASSERT_TRUE(declared.bindOutput.has_value());
+    ASSERT_TRUE(declared.bindOutput->primitiveGroup.has_value());
+    EXPECT_TRUE(declared.bindOutput->primitiveGroup->empty());
 }
 
 TEST_F(GeoTexturePaintTest, NonPolygonSelectionIsError)

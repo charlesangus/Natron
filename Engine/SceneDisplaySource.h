@@ -48,6 +48,12 @@ struct OutputBinding {
     // The USD path pattern expression of the meshes the output is bound to.
     std::string primPattern;
     std::string uvPrimvar;
+    /**
+     * When set, the output is bound to the polygons with `uv` this primitive group pattern selects
+     * in the viewer geometry layers of the scene shown, through st, and primPattern and uvPrimvar
+     * are ignored. Blank selects every polygon.
+     **/
+    std::optional<std::string> primitiveGroup;
     std::vector<Texture> textures;
 };
 
@@ -55,7 +61,8 @@ struct OutputBinding {
  * @brief The 3D source an image node offers the viewer in place of its image.
  **/
 struct SceneDisplaySource {
-    // The input to show. It must be of Scene kind: Geometry kind is reserved and treated as no source.
+    // The input to show, of Scene or Geometry kind. A Geometry input is shown as the viewer shows
+    // geometry, so its binding must set primitiveGroup.
     int sceneInput = 0;
     /**
      * The camera the node renders through on the scene its scene input gives, composed with the

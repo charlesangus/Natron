@@ -30,6 +30,7 @@
 
 #include <map>
 #include <set>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -85,6 +86,10 @@ struct ViewerTabPrivate
     NodeWPtr sceneLoadsNode;
     // The node the scene view last showed, for sceneViewedNodeChanged().
     NodeWPtr sceneViewedNode;
+    // The GeoTexturePaint given to the viewer as its geometry paint preview, and the connections
+    // to the knobs of it whose changes the preview shows.
+    NodeWPtr geometryPaintPreview;
+    std::vector<QMetaObject::Connection> geometryPaintPreviewConnections;
     QVBoxLayout* mainLayout;
 
     /*Viewer Settings*/

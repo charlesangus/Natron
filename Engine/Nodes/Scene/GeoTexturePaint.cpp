@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <set>
 #include <system_error>
 #include <thread>
@@ -193,6 +194,26 @@ GeoTexturePaint::getGroup() const
     const KnobStringPtr group = _group.lock();
 
     return group ? group->getValue() : std::string();
+}
+
+bool
+GeoTexturePaint::getSceneDisplaySource(double time,
+                                       ViewIdx view,
+                                       SceneDisplaySource* source) const
+{
+    source->sceneInput = meshInput();
+    source->camera = nullptr;
+    OutputBinding binding;
+    binding.primitiveGroup = getGroup();
+    static const char* const kBound[] = { kTexturePaintPurposeDiffuseColor, "roughness", "metallic", "normal", "emissiveColor" };
+    for (const std::pair<std::string, std::string>& purpose : getPlanePurposes(time, view)) {
+        if (std::find(std::begin(kBound), std::end(kBound), purpose.second) != std::end(kBound)) {
+            binding.textures.push_back(OutputBinding::Texture { purpose.first, purpose.second });
+        }
+    }
+    source->bindOutput = binding;
+
+    return true;
 }
 
 std::string

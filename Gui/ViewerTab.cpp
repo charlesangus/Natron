@@ -47,6 +47,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
@@ -1648,7 +1649,7 @@ ViewerTab::onActiveInputDataKindChanged()
         };
         _imp->sceneViewport->setTransformNodeProvider(openEditNode);
         // The texture paint node whose settings panel was opened last, unless a GeoAttribPaint panel was opened after it.
-        _imp->sceneViewport->setPaintNodeProvider([this]() -> NodePtr {
+        const std::function<NodePtr()> paintNode = [this]() -> NodePtr {
             Gui* gui = getGui();
             if (!gui) {
                 return NodePtr();
@@ -1667,7 +1668,8 @@ ViewerTab::onActiveInputDataKindChanged()
             }
 
             return NodePtr();
-        });
+        };
+        _imp->sceneViewport->setPaintNodeProvider(paintNode);
         // The GeoAttribPaint whose settings panel was opened last, unless a texture paint panel was opened after it.
         _imp->sceneViewport->setAttribPaintNodeProvider([this]() -> NodePtr {
             Gui* gui = getGui();
@@ -1692,6 +1694,46 @@ ViewerTab::onActiveInputDataKindChanged()
         if (Gui* gui = getGui()) {
             if (GuiAppInstancePtr guiApp = gui->getApp()) {
                 QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
+                // The viewer shows a GeoTexturePaint's binding on the geometry feeding it while its
+                // panel is open, and again after each bake or Group edit.
+                const auto renderPreview = [this]() {
+                    if (_imp->viewerNode && (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry)) {
+                        if (const NodePtr viewerNode = _imp->viewerNode->getNode()) {
+                            viewerNode->markHashDirty();
+                        }
+                        _imp->viewerNode->renderCurrentFrame(true);
+                    }
+                };
+                const auto refreshPreview = [this, paintNode, renderPreview]() {
+                    if (!_imp->viewerNode) {
+                        return;
+                    }
+                    NodePtr previewNode = paintNode();
+                    if (previewNode && !dynamic_cast<GeoTexturePaint*>(previewNode->getEffectInstance().get())) {
+                        previewNode.reset();
+                    }
+                    if (previewNode == _imp->geometryPaintPreview.lock()) {
+                        return;
+                    }
+                    for (const QMetaObject::Connection& connection : _imp->geometryPaintPreviewConnections) {
+                        QObject::disconnect(connection);
+                    }
+                    _imp->geometryPaintPreviewConnections.clear();
+                    _imp->geometryPaintPreview = previewNode;
+                    _imp->viewerNode->setGeometryPaintPreview(previewNode);
+                    if (previewNode) {
+                        for (const char* name : { kTexturePaintParamBakeGeneration, kGeoTexturePaintParamGroup }) {
+                            const KnobIPtr knob = previewNode->getKnobByName(name);
+                            const std::shared_ptr<KnobSignalSlotHandler> handler = knob ? knob->getSignalSlotHandler() : std::shared_ptr<KnobSignalSlotHandler>();
+                            if (handler) {
+                                _imp->geometryPaintPreviewConnections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, this, renderPreview));
+                            }
+                        }
+                    }
+                    renderPreview();
+                };
+                QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, this, refreshPreview);
+                refreshPreview();
             }
         }
         _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {

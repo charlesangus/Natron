@@ -1012,6 +1012,22 @@ TEST_F(LiveSessionDerivedStateTest, ARemoteChoiceDerivesTheSameStateWithoutARelo
     }
 }
 
+namespace {
+// How many dimensions the node saves for a knob; 0 when the knob is not saved at all.
+std::size_t
+savedDimensionCount(const Serialization::NodeSerialization& node,
+                    const std::string& knobName)
+{
+    for (const Serialization::KnobSerialization& knob : node.knobs) {
+        if (knob.name == knobName) {
+            return knob.dimensions.size();
+        }
+    }
+
+    return 0;
+}
+} // namespace
+
 // A knob's dimension fold state is saved but never sent, so it stays out of the checksum.
 TEST_F(LiveSessionDerivedStateTest, FoldingAKnobOnOneSideLeavesTheChecksumsEqual)
 {
@@ -1025,6 +1041,15 @@ TEST_F(LiveSessionDerivedStateTest, FoldingAKnobOnOneSideLeavesTheChecksumsEqual
     ASSERT_NE(constant, nullptr);
     KnobIPtr size = constant->getKnobByName(kNativeGeneratorParamSize);
     ASSERT_NE(size, nullptr);
+    // A folded knob saves one dimension only when every dimension holds the same value, so the
+    // fold state shows in the serialization only for equal width and height.
+    KnobDoublePtr sizeValues = std::dynamic_pointer_cast<KnobDouble>(size);
+    ASSERT_NE(sizeValues, nullptr);
+    sizeValues->setValue(100., ViewSpec::all(), 0);
+    sizeValues->setValue(100., ViewSpec::all(), 1);
+    _host->flushLocalEdits();
+    ASSERT_TRUE(quiesce());
+    expectConverged();
     std::vector<int> loadsBefore;
     for (const std::unique_ptr<Peer>& peer : _peers) {
         loadsBefore.push_back(peer->state().loads);
@@ -1036,7 +1061,7 @@ TEST_F(LiveSessionDerivedStateTest, FoldingAKnobOnOneSideLeavesTheChecksumsEqual
     size->setDimensionsUnfoldedInGui(true);
     Serialization::NodeSerialization unfolded;
     constant->toSerialization(&unfolded);
-    ASSERT_NE(unfolded.knobs.size(), folded.knobs.size()) << "the fold state is not saved, so this tests nothing";
+    ASSERT_NE(savedDimensionCount(unfolded, kNativeGeneratorParamSize), savedDimensionCount(folded, kNativeGeneratorParamSize)) << "the fold state is not saved, so this tests nothing";
     EXPECT_EQ(LiveSession::projectChecksum(_hostApp->getProject()), checksum);
 
     expectChecksumsMatch();

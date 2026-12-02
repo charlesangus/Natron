@@ -557,7 +557,10 @@ try:
                 result = yield from client_command(line)
             except Exception:
                 result = "error: " + traceback.format_exc().replace("\n", " | ")
-            check(result in ("ok", "yes", "no", "bye"), "client: %s -> %s" % (line, result))
+            if line.split()[0] in ("colour", "reloads"):
+                check(not result.startswith("error:"), "client: %s -> %s" % (line, result))
+            else:
+                check(result in ("ok", "yes", "no", "bye"), "client: %s -> %s" % (line, result))
             write_file(os.path.join(SYNC, "ack-%03d" % n), result)
             if line == "quit":
                 return

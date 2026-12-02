@@ -41,8 +41,21 @@ NATRON_NAMESPACE_ENTER
 struct LiveTextureSource;
 struct NetworkAttribute;
 struct SceneLayerEdit;
+class NetworkNode;
 
 namespace ShaderAuthoring {
+// node past any Dots, without following an Input of the builder out.
+NodePtr skipDots(NodePtr node);
+
+// What feeds input inputNb of node past any Dots, without following an Input of the builder out;
+// null for a negative inputNb.
+NodePtr realSource(const NodePtr& node, int inputNb);
+
+const NetworkAttribute* findAttribute(const NetworkNode& network, const std::string& name);
+
+// The input of node a port named port is, -1 for no such port.
+int portInput(const NetworkNode& node, const std::string& port);
+
 // The live texture of the image each Input of a builder brings in, keyed by that Input node.
 typedef std::map<const Node*, LiveTextureSource> InputTextures;
 

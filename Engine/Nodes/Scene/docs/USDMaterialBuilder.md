@@ -24,7 +24,7 @@ UsdPreviewSurface network under `/Wood/preview`.
 
 Connect the Preview Surface terminal to build that network by hand, from the
 USD Preview shaders (Usd Preview Surface, Usd UV Texture and Usd Primvar Reader
-Float2, in the Tab menu's USD Preview target). The material then has exactly
+Float 2, in the Tab menu's USD Preview target). The material then has exactly
 that network as its preview.
 
 With the Preview Surface terminal empty, the builder translates one of its own

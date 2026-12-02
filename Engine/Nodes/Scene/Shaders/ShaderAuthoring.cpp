@@ -47,9 +47,7 @@
 
 NATRON_NAMESPACE_ENTER
 
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
-// node past any Dots, without following an Input of the builder out.
+namespace ShaderAuthoring {
 NodePtr
 skipDots(NodePtr node)
 {
@@ -60,18 +58,11 @@ skipDots(NodePtr node)
     return node;
 }
 
-// What feeds input inputNb of node past any Dots, without following an Input of the builder out.
 NodePtr
 realSource(const NodePtr& node,
            int inputNb)
 {
-    NodePtr source = node ? node->getRealInput(inputNb) : NodePtr();
-
-    while (source && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
-        source = source->getRealInput(0);
-    }
-
-    return source;
+    return (node && (inputNb >= 0)) ? skipDots(node->getRealInput(inputNb)) : NodePtr();
 }
 
 const NetworkAttribute*
@@ -86,6 +77,24 @@ findAttribute(const NetworkNode& network,
 
     return nullptr;
 }
+
+int
+portInput(const NetworkNode& node,
+          const std::string& port)
+{
+    const std::vector<std::string> ports = node.getPorts();
+    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
+
+    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
+}
+} // namespace ShaderAuthoring
+
+using ShaderAuthoring::findAttribute;
+using ShaderAuthoring::portInput;
+using ShaderAuthoring::realSource;
+using ShaderAuthoring::skipDots;
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 // The value of an image setting: text names a choice, or is a string or a number.
 PXR_NS::VtValue
@@ -108,17 +117,6 @@ settingValue(const NetworkAttribute& attribute,
     }
 
     return PXR_NS::VtValue();
-}
-
-// The input of node a port named port is, -1 for no such port.
-int
-portInput(const NetworkNode& node,
-          const std::string& port)
-{
-    const std::vector<std::string> ports = node.getPorts();
-    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
-
-    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
 }
 
 std::vector<double>

@@ -26,6 +26,8 @@
 #include "PreviewTranslation.h"
 
 #include <algorithm>
+#include <set>
+#include <string>
 #include <utility>
 
 #include <QDebug>
@@ -44,6 +46,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 
@@ -52,6 +55,9 @@ NATRON_NAMESPACE_ENTER
 using PreviewTranslation::InputRule;
 using PreviewTranslation::RendererMap;
 using PreviewTranslation::TextureRule;
+using ShaderAuthoring::findAttribute;
+using ShaderAuthoring::portInput;
+using ShaderAuthoring::realSource;
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
@@ -59,6 +65,9 @@ const int kPreviewMapSchema = 1;
 const char* const kPreviewScope = "preview";
 const char* const kSurfaceName = "PreviewSurface";
 const char* const kReaderName = "TexCoordReader";
+// The texture prims are named after their nodes, so they live apart from the fixed prims above.
+const char* const kTextureScope = "Textures";
+const char* const kTransformScope = "TextureTransforms";
 // A chain of layered shaders longer than this is taken for a loop.
 const int kMaxLayers = 64;
 
@@ -239,30 +248,10 @@ readRenderer(const std::string& target,
     return true;
 } // readRenderer
 
-NodePtr
-skipDots(NodePtr node)
-{
-    while (node && (node->getPluginID() == PLUGINID_NATRON_DOT)) {
-        node = node->getRealInput(0);
-    }
-
-    return node;
-}
-
 const NetworkNode*
 networkOf(const NodePtr& node)
 {
     return node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
-}
-
-int
-portInput(const NetworkNode& node,
-          const std::string& port)
-{
-    const std::vector<std::string> ports = node.getPorts();
-    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
-
-    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
 }
 
 // What feeds port of node past any Dots, null when the port is not shown or nothing feeds it.
@@ -271,9 +260,7 @@ portSource(const NodePtr& node,
            const NetworkNode& network,
            const std::string& port)
 {
-    const int input = portInput(network, port);
-
-    return (input >= 0) ? skipDots(node->getRealInput(input)) : NodePtr();
+    return realSource(node, portInput(network, port));
 }
 
 NodePtr
@@ -292,19 +279,6 @@ surfaceSource(const NodePtr& result,
     }
 
     return NodePtr();
-}
-
-const NetworkAttribute*
-findAttribute(const NetworkNode& network,
-              const std::string& name)
-{
-    for (const NetworkAttribute& attribute : network.layout().attributes) {
-        if (attribute.name == name) {
-            return &attribute;
-        }
-    }
-
-    return nullptr;
 }
 
 // The knob a shader attribute reads its value from: the builder parameter it is promoted to, if any.
@@ -600,6 +574,29 @@ private:
         return connected;
     } // authorTexture
 
+    // A prim name under the texture scope that no other texture has, after base.
+    std::string uniqueTextureName(const std::string& base)
+    {
+        const std::string valid = PXR_NS::TfMakeValidIdentifier(base);
+        std::string name = valid;
+        for (int suffix = 1; !_textureNames.insert(name).second; ++suffix) {
+            name = valid + "_" + std::to_string(suffix);
+        }
+
+        return name;
+    }
+
+    PXR_NS::SdfPath scopeChild(const char* scope,
+                               const std::string& name)
+    {
+        const PXR_NS::SdfPath scopePath = _scopePath.AppendChild(PXR_NS::TfToken(scope));
+        if (!_stage->GetPrimAtPath(scopePath)) {
+            _stage->DefinePrim(scopePath, PXR_NS::TfToken("Scope"));
+        }
+
+        return scopePath.AppendChild(PXR_NS::TfToken(name));
+    }
+
     /**
      * @brief One UsdUVTexture per texture node, and one more for each input that scales it, since
      * the scale is the texture's own input.
@@ -612,18 +609,19 @@ private:
                        const std::string& path,
                        PXR_NS::UsdShadeShader* shader)
     {
-        const std::string name = texture->getScriptName_mt_safe() + (scale ? "_" + rule.input : std::string());
-        const std::map<std::string, PXR_NS::UsdShadeShader>::const_iterator found = _textureShaders.find(name);
+        const std::pair<const Node*, std::string> key(texture.get(), scale ? rule.input : std::string());
+        const std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader>::const_iterator found = _textureShaders.find(key);
         if (found != _textureShaders.end()) {
             *shader = found->second;
 
             return true;
         }
-        *shader = PXR_NS::UsdShadeShader::Define(_stage, _scopePath.AppendChild(PXR_NS::TfToken(name)));
+        const std::string name = uniqueTextureName(texture->getScriptName_mt_safe() + (scale ? "_" + rule.input : std::string()));
+        *shader = PXR_NS::UsdShadeShader::Define(_stage, scopeChild(kTextureScope, name));
         if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdUVTexture")))) {
             return false;
         }
-        _textureShaders[name] = *shader;
+        _textureShaders[key] = *shader;
         const PXR_NS::UsdShadeInput file = shader->CreateInput(PXR_NS::TfToken("file"), PXR_NS::SdfValueTypeNames->Asset);
         const PXR_NS::UsdShadeInput st = shader->CreateInput(PXR_NS::TfToken("st"), PXR_NS::SdfValueTypeNames->Float2);
         const PXR_NS::UsdShadeInput colorSpace = shader->CreateInput(PXR_NS::TfToken("sourceColorSpace"), PXR_NS::SdfValueTypeNames->Token);
@@ -633,10 +631,11 @@ private:
         }
         if (scale) {
             const PXR_NS::UsdShadeInput factor = shader->CreateInput(PXR_NS::TfToken("scale"), PXR_NS::SdfValueTypeNames->Float4);
+            // This shader is the scaled input's alone, which reads either its rgb or its alpha.
             if (!factor || !SceneNodeAuthoring::authorValue(factor.GetAttr(), *_edit, isAnimated(scale), [scale](double frame) {
                     const float s = (float)knobComponent(scale, frame, 0);
 
-                    return PXR_NS::GfVec4f(s, s, s, 1.f);
+                    return PXR_NS::GfVec4f(s, s, s, s);
                 })) {
                 return false;
             }
@@ -653,7 +652,7 @@ private:
 
         return SceneNodeAuthoring::authorValue(file.GetAttr(), *_edit, source.varying, [&source](double frame) { return PXR_NS::SdfAssetPath(source.getUri(frame)); })
             && colorSpace.Set(PXR_NS::TfToken("raw"))
-            && SceneNodeAuthoring::connectLiveTextureCoordinates(_stage, *_edit, _scopePath.AppendChild(PXR_NS::TfToken(name + "Transform")), source, coordinates, st);
+            && SceneNodeAuthoring::connectLiveTextureCoordinates(_stage, *_edit, scopeChild(kTransformScope, name), source, coordinates, st);
     } // defineTexture
 
     PXR_NS::UsdShadeOutput readerOutput()
@@ -677,7 +676,9 @@ private:
     std::vector<std::string>* const _warnings;
     PXR_NS::UsdShadeShader _surface;
     PXR_NS::UsdShadeShader _reader;
-    std::map<std::string, PXR_NS::UsdShadeShader> _textureShaders;
+    // By texture node and, for a scaled texture, the input scaling it.
+    std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader> _textureShaders;
+    std::set<std::string> _textureNames;
     ShaderAuthoring::InputTextures _ownRecorded;
     // The textures recorded in _edit, by the Input bringing each in.
     ShaderAuthoring::InputTextures& _recorded;

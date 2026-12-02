@@ -105,6 +105,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -10705,6 +10706,8 @@ struct SceneViewport::Implementation {
     // URI that does not change, so after the store was emptied it draws nothing until this sync.
     U64 paintHeldUntilSerial = 0;
     QString requestedError;
+    QStringList hudMessages;
+    QString renderCameraPath;
     ScenePayload requestedPayload;
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
@@ -13728,9 +13731,25 @@ SceneViewport::setError(const QString& message)
 }
 
 void
+SceneViewport::setHudMessages(const QStringList& messages)
+{
+    if (_imp->hudMessages != messages) {
+        _imp->hudMessages = messages;
+        update();
+    }
+}
+
+void
+SceneViewport::setRenderCameraPath(const QString& path)
+{
+    _imp->renderCameraPath = path;
+}
+
+void
 SceneViewport::clearScene()
 {
     _imp->error.clear();
+    _imp->hudMessages.clear();
     // A viewer showing images hides this, and a hidden view is not painted to let its refinement
     // engine go.
     _imp->renderer.releaseRefinement();
@@ -14284,6 +14303,17 @@ SceneViewport::pickMustWait()
     return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
 }
 
+namespace {
+// The viewer's display binding authors its preview materials under this root; they are no part of the scene.
+bool
+isUnderPreviewRoot(const std::string& path)
+{
+    const std::string root = kSceneDisplayBindingRootPath;
+
+    return (path.compare(0, root.size(), root) == 0) && ((path.size() == root.size()) || (path[root.size()] == '/'));
+}
+} // namespace
+
 QString
 SceneViewport::pickPrimAt(const QPoint& pos,
                           bool* busy)
@@ -14304,6 +14334,9 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
+    }
+    if (isUnderPreviewRoot(path)) {
+        return QString();
     }
 
     return QString::fromStdString(path);
@@ -14333,6 +14366,8 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
+
+    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return isUnderPreviewRoot(path); }), paths.end());
 
     return toStringList(paths);
 }
@@ -16325,6 +16360,13 @@ SceneViewport::paintGL()
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, heldHud);
         }
+        if (!heldHud.isEmpty()) {
+            ++hudLines;
+        }
+        if (!_imp->hudMessages.isEmpty()) {
+            painter.setPen(QColor(200, 200, 200));
+            painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, _imp->hudMessages.join(QLatin1Char('\n')));
+        }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignBottom, _imp->lockMessage);
@@ -18099,9 +18141,25 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     QMenu* lookThrough = menu.addMenu(tr("Look Through"));
     QActionGroup* cameras = new QActionGroup(lookThrough);
     std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    std::string renderCamera;
+    if (!_imp->renderCameraPath.isEmpty()) {
+        const std::string candidate = _imp->renderCameraPath.toStdString();
+        if (std::find(paths.begin(), paths.end(), candidate) != paths.end()) {
+            renderCamera = candidate;
+            paths.erase(std::find(paths.begin(), paths.end(), candidate));
+        }
+    }
+    const bool hasRenderCamera = !renderCamera.empty();
     paths.insert(paths.begin(), std::string());
+    if (hasRenderCamera) {
+        paths.insert(paths.begin(), renderCamera);
+    }
     for (const std::string& path : paths) {
-        QAction* action = lookThrough->addAction(path.empty() ? tr("Free Camera") : QString::fromStdString(path));
+        QString label = path.empty() ? tr("Free Camera") : QString::fromStdString(path);
+        if (hasRenderCamera && (path == renderCamera)) {
+            label = tr("Render Camera (%1)").arg(label);
+        }
+        QAction* action = lookThrough->addAction(label);
         action->setCheckable(true);
         action->setChecked(_imp->renderer.getLookThroughCamera() == path);
         action->setActionGroup(cameras);
@@ -18114,11 +18172,14 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     if (paths.size() > 1) {
         lookThrough->addSeparator();
     }
-    for (std::size_t i = 1; i < paths.size(); ++i) {
-        const QString qpath = QString::fromStdString(paths[i]);
+    for (const std::string& path : paths) {
+        if (path.empty()) {
+            continue;
+        }
+        const QString qpath = QString::fromStdString(path);
         QAction* action = lookThrough->addAction(tr("Lock to %1").arg(qpath));
         action->setCheckable(true);
-        action->setChecked(navigatesLockedCamera() && (_imp->renderer.getLookThroughCamera() == paths[i]));
+        action->setChecked(navigatesLockedCamera() && (_imp->renderer.getLookThroughCamera() == path));
         QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
             lockViewToCamera(qpath);
         });

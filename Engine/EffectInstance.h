@@ -48,6 +48,7 @@
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/RenderStats.h"
+#include "Engine/SceneDisplaySource.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -1101,6 +1102,13 @@ public:
      * asked of it.
      **/
     bool producesSceneData() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether this image node has a 3D source for the viewer to show instead of its
+     * image; fills *source if so. Cheap, callable from any thread, and never evaluates an input.
+     * False by default, leaving *source untouched.
+     **/
+    virtual bool getSceneDisplaySource(double time, ViewIdx view, SceneDisplaySource* source) const WARN_UNUSED_RETURN;
 
     struct EvaluateSceneArgs {
         // Only decides identities, such as a node disabled at some frames: the payload itself

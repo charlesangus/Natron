@@ -23,8 +23,11 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
 #include "Global/Macros.h"
 
+#include <future>
 #include <list>
 #include <map>
 #include <memory>
@@ -34,7 +37,9 @@
 
 #include <gtest/gtest.h>
 
+#include <QFile>
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -45,13 +50,20 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDRender.h"
+#include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/SceneDisplaySource.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -365,4 +377,262 @@ TEST_F(ViewerSceneTest, APausedViewerRendersNoLiveStroke)
     EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, ret);
     EXPECT_FALSE(argsA && argsA->params);
     EXPECT_FALSE(argsB && argsB->params);
+}
+
+namespace {
+KnobBoolPtr
+view3DKnob(const NodePtr& viewerNode)
+{
+    return std::dynamic_pointer_cast<KnobBool>(viewerNode->getKnobByName(kViewerParamView3D));
+}
+} // namespace
+
+TEST_F(ViewerSceneTest, View3DShowsTheSceneOfAnImageNodeWithADisplaySource)
+{
+    NodePtr reader = createUsdRead(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad.usda");
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(reader && render && constant && dot);
+    connectNodes(reader, render, 0, true);
+    connectNodes(render, _viewerNode, 0, true);
+    KnobBoolPtr view3D = view3DKnob(_viewerNode);
+    ASSERT_TRUE(bool(view3D));
+
+    EXPECT_FALSE(view3D->getValue());
+    EXPECT_EQ(eDataKindImage, _viewer->getActiveInputDataKind());
+    EXPECT_EQ(ViewerInstance::eActiveDisplayImage, _viewer->getActiveInputDisplay());
+    EXPECT_TRUE(_viewer->canSwitchTo3D());
+    EXPECT_FALSE(_viewer->isWipeDisabledByDataKind());
+
+    int kindChanges = 0;
+    const QMetaObject::Connection counter = QObject::connect(_viewer, &ViewerInstance::activeInputDataKindChanged, [&kindChanges]() {
+        ++kindChanges;
+    });
+    view3D->setValue(true);
+    QObject::disconnect(counter);
+    EXPECT_EQ(ViewerInstance::eActiveDisplayImageScene, _viewer->getActiveInputDisplay());
+    EXPECT_TRUE(_viewer->canSwitchTo3D());
+    EXPECT_TRUE(_viewer->isWipeDisabledByDataKind());
+    EXPECT_EQ(1, kindChanges);
+
+    // A Dot between the viewer and the node passes the node's source through.
+    _viewerNode->disconnectInput(0);
+    connectNodes(render, dot, 0, true);
+    connectNodes(dot, _viewerNode, 0, true);
+    EXPECT_EQ(ViewerInstance::eActiveDisplayImageScene, _viewer->getActiveInputDisplay());
+    EXPECT_TRUE(_viewer->canSwitchTo3D());
+
+    // A node without a source shows its image and keeps View 3D for the next one with a source.
+    _viewerNode->disconnectInput(0);
+    connectNodes(constant, _viewerNode, 0, true);
+    EXPECT_EQ(ViewerInstance::eActiveDisplayImage, _viewer->getActiveInputDisplay());
+    EXPECT_FALSE(_viewer->canSwitchTo3D());
+    EXPECT_FALSE(_viewer->isWipeDisabledByDataKind());
+    EXPECT_TRUE(view3D->getValue());
+
+    // A scene kind is always shown in 3D, without a switch.
+    _viewerNode->disconnectInput(0);
+    connectNodes(reader, _viewerNode, 0, true);
+    EXPECT_EQ(ViewerInstance::eActiveDisplayScene, _viewer->getActiveInputDisplay());
+    EXPECT_FALSE(_viewer->canSwitchTo3D());
+}
+
+TEST_F(ViewerSceneTest, View3DSurvivesSaveAndLoad)
+{
+    ProjectPtr project = getApp()->getProject();
+    const std::string name = _viewerNode->getScriptName();
+    KnobBoolPtr view3D = view3DKnob(_viewerNode);
+    ASSERT_TRUE(bool(view3D));
+    view3D->setValue(true);
+    view3D.reset();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("viewer-view3d.ntp");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    ASSERT_TRUE(QFile::exists(savedFilePath));
+
+    _viewer->invalidateUiContext();
+    _viewer = 0;
+    _viewerNode.reset();
+    project->reset(false, true);
+
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    KnobBoolPtr loadedView3D = view3DKnob(loaded);
+    ASSERT_TRUE(bool(loadedView3D));
+    EXPECT_TRUE(loadedView3D->getValue());
+}
+
+TEST_F(ViewerSceneTest, View3DEvaluatesTheSourcesSceneInputAndPublishesItsCamera)
+{
+    // The fixture is a centimetre scene: a project in the same units reads it without a warning.
+    KnobDouble* metersPerUnit = dynamic_cast<KnobDouble*>(getApp()->getProject()->getKnobByName("metersPerUnit").get());
+    ASSERT_TRUE(metersPerUnit != NULL);
+    metersPerUnit->setValue(0.01);
+    NodePtr reader = createUsdRead(NATRON_TESTS_FIXTURES_DIR "/scene-reference.usda");
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && render);
+    connectNodes(reader, render, 0, true);
+
+    // The reader's own payload, as the viewer evaluates it with the reader on A.
+    connectNodes(reader, _viewerNode, 0, true);
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload readerScene;
+    std::string error;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &readerScene, &error)) << error;
+    EXPECT_FALSE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, NULL));
+
+    _viewerNode->disconnectInput(0);
+    connectNodes(render, _viewerNode, 0, true);
+    KnobBoolPtr view3D = view3DKnob(_viewerNode);
+    ASSERT_TRUE(bool(view3D));
+    view3D->setValue(true);
+    ASSERT_EQ(ViewerInstance::eActiveDisplayImageScene, _viewer->getActiveInputDisplay());
+
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload scene;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &scene, &error)) << error;
+    EXPECT_FALSE(scene.isEmpty());
+    EXPECT_EQ(readerScene.getStackHash(), scene.getStackHash());
+    std::string cameraPath;
+    NodePtr sourceNode;
+    EXPECT_TRUE(_viewer->getLastEvaluatedSceneDisplay(0, &cameraPath, &sourceNode));
+    // Found on the viewer's own evaluation: the render has never run.
+    EXPECT_EQ(std::string("/World/Cam"), cameraPath);
+    EXPECT_TRUE(sourceNode == render);
+    NodePtr sceneNode;
+    EXPECT_TRUE(_viewer->getActiveDisplaySceneNode(&sceneNode));
+    EXPECT_TRUE(sceneNode == reader);
+
+    // A pending load evaluates the same source's input.
+    ViewerInstance* viewer = _viewer;
+    const SceneLoadSetPtr loadSet = _viewer->getSceneLoadSet();
+    std::string loadError;
+    ScenePayload loadScene;
+    const bool loaded = std::async(std::launch::async, [viewer, loadSet, &loadScene, &loadError]() {
+        SceneLoadReachPtr reach;
+
+        return viewer->evaluateSceneForLoadSet(loadSet, &loadScene, &reach, &loadError); }).get();
+    EXPECT_TRUE(loaded) << loadError;
+    EXPECT_EQ(scene.getStackHash(), loadScene.getStackHash());
+
+    view3D->setValue(false);
+    EXPECT_EQ(ViewerInstance::eActiveDisplayImage, _viewer->getActiveInputDisplay());
+    ScenePayload cleared;
+    EXPECT_FALSE(_viewer->getLastEvaluatedScene(0, &cleared, NULL));
+    EXPECT_TRUE(cleared.isEmpty());
+    EXPECT_FALSE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, NULL));
+    EXPECT_FALSE(_viewer->getActiveDisplaySceneNode(&sceneNode));
+    EXPECT_FALSE(bool(sceneNode));
+}
+
+TEST_F(ViewerSceneTest, View3DOfATexturePaintBindsItsOutputAndFollowsItsKnobs)
+{
+    NodePtr reader = createUsdRead(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad.usda");
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(reader && paint);
+    connectNodes(reader, paint, 0, true);
+
+    // What USDRead alone shows, for the stack the binding layer is added to.
+    connectNodes(reader, _viewerNode, 0, true);
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload readerScene;
+    std::string error;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &readerScene, &error)) << error;
+
+    _viewerNode->disconnectInput(0);
+    connectNodes(paint, _viewerNode, 0, true);
+    KnobBoolPtr view3D = view3DKnob(_viewerNode);
+    ASSERT_TRUE(bool(view3D));
+    view3D->setValue(true);
+    ASSERT_EQ(ViewerInstance::eActiveDisplayImageScene, _viewer->getActiveInputDisplay());
+
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload scene;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &scene, &error)) << error;
+    EXPECT_EQ(readerScene.getNumLayers() + 1, scene.getNumLayers());
+    EXPECT_TRUE(_viewer->getLastEvaluatedSceneMessages(0).empty());
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterialBindingAPI binding(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Quad")));
+    EXPECT_NE(std::string::npos, binding.ComputeBoundMaterial().GetPath().GetString().find(kSceneDisplayBindingRootPath));
+
+    // A bake lands: the output's content hash moves, and the texture's URI version with it.
+    const LiveTextureSourceList before = SceneOps::getLiveTextures(scene);
+    ASSERT_FALSE(before.empty());
+    const std::string uriBefore = before.front().getUri(1.);
+    KnobIntPtr generation = std::dynamic_pointer_cast<KnobInt>(paint->getKnobByName(kUSDTexturePaintParamBakeGeneration));
+    ASSERT_TRUE(bool(generation));
+    generation->setValue(generation->getValue() + 1);
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload rebaked;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &rebaked, &error)) << error;
+    const LiveTextureSourceList after = SceneOps::getLiveTextures(rebaked);
+    ASSERT_FALSE(after.empty());
+    EXPECT_NE(uriBefore, after.front().getUri(1.));
+
+    // A pattern matching nothing leaves the scene as USDRead shows it, and says why.
+    KnobStringPtr pattern = std::dynamic_pointer_cast<KnobString>(paint->getKnobByName(kUSDTexturePaintParamPrimPattern));
+    ASSERT_TRUE(bool(pattern));
+    pattern->setValue("/World/Nothing*");
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload unbound;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &unbound, &error)) << error;
+    EXPECT_EQ(readerScene.getNumLayers(), unbound.getNumLayers());
+    const std::vector<std::string> messages = _viewer->getLastEvaluatedSceneMessages(0);
+    ASSERT_FALSE(messages.empty());
+    EXPECT_NE(std::string::npos, messages.front().find("/World/Nothing*"));
+}
+
+TEST_F(ViewerSceneTest, View3DOfAnUnconnectedSceneInputReportsIt)
+{
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(bool(render));
+    connectNodes(render, _viewerNode, 0, true);
+    KnobBoolPtr view3D = view3DKnob(_viewerNode);
+    ASSERT_TRUE(bool(view3D));
+    view3D->setValue(true);
+    ASSERT_EQ(ViewerInstance::eActiveDisplayImageScene, _viewer->getActiveInputDisplay());
+
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    std::string error;
+    EXPECT_FALSE(_viewer->getLastEvaluatedScene(0, NULL, &error));
+    EXPECT_EQ(render->getScriptName() + ": Scene input is not connected", error);
+    NodePtr sceneNode = render;
+    EXPECT_TRUE(_viewer->getActiveDisplaySceneNode(&sceneNode));
+    EXPECT_FALSE(bool(sceneNode));
+
+    ViewerInstance* viewer = _viewer;
+    const SceneLoadSetPtr loadSet = _viewer->getSceneLoadSet();
+    std::string loadError;
+    const bool loaded = std::async(std::launch::async, [viewer, loadSet, &loadError]() {
+        ScenePayload scene;
+
+        return viewer->evaluateSceneForLoadSet(loadSet, &scene, NULL, &loadError); }).get();
+    EXPECT_FALSE(loaded);
+    EXPECT_EQ(error, loadError);
+}
+
+class SceneDisplaySourceTest
+    : public BaseTest {
+};
+
+TEST_F(SceneDisplaySourceTest, PlainImageNodeHasNone)
+{
+    NodePtr blur = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR));
+    ASSERT_TRUE(bool(blur));
+    SceneDisplaySource source;
+    source.sceneInput = 7;
+    source.camera = [](const ScenePayload&, const SceneLoadSetPtr&) { return std::string("/World/Cam"); };
+    EXPECT_FALSE(blur->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &source));
+    EXPECT_EQ(7, source.sceneInput);
+    ASSERT_TRUE(bool(source.camera));
+    EXPECT_EQ(std::string("/World/Cam"), source.camera(ScenePayload(), SceneLoadSetPtr()));
+    EXPECT_FALSE(source.bindOutput.has_value());
 }

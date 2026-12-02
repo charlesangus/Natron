@@ -116,6 +116,7 @@
 #include "Engine/RotoPoint.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/RotoUndoCommand.h"
+#include "Engine/SceneDisplaySource.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewIdx.h"
 
@@ -1146,6 +1147,30 @@ TEST_F(USDTexturePaintTest, PlanePurposesReachMetadataDownstream)
     EXPECT_EQ(std::string(kUSDTexturePaintPurposeDiffuseColor), *purpose);
 }
 
+TEST_F(USDTexturePaintTest, DeclaresItsOutputAsTheBindingOfItsSceneInput)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    getKnob<KnobString>(paint, kUSDTexturePaintParamPrimPattern)->setValue(std::string("/World/Red"));
+    getKnob<KnobString>(paint, kUSDTexturePaintParamUvPrimvar)->setValue(std::string("uv"));
+
+    SceneDisplaySource source;
+    source.sceneInput = 5;
+    source.camera = [](const ScenePayload&, const SceneLoadSetPtr&) { return std::string("/World/Cam"); };
+    ASSERT_TRUE(paint->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &source));
+    EXPECT_EQ(0, source.sceneInput);
+    EXPECT_FALSE(bool(source.camera));
+    ASSERT_TRUE(source.bindOutput.has_value());
+    EXPECT_EQ(std::string("/World/Red"), source.bindOutput->primPattern);
+    EXPECT_EQ(std::string("uv"), source.bindOutput->uvPrimvar);
+    ASSERT_EQ(1u, source.bindOutput->textures.size());
+    EXPECT_EQ(std::string("rgba"), source.bindOutput->textures[0].imageLayer);
+    EXPECT_EQ(std::string(kUSDTexturePaintPurposeDiffuseColor), source.bindOutput->textures[0].surfaceInput);
+}
+
 TEST_F(USDTexturePaintTest, OverlappingUvLayoutsWarnNamingBothMeshes)
 {
     QTemporaryDir dir;
@@ -1256,6 +1281,14 @@ TEST_F(USDTexturePaintTest, EveryCoveredTileIsDeclaredAndServedThroughUdimTile)
         ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerMaterialInputPaint, "rgba", &source, &udimError));
         EXPECT_TRUE(udimError.empty()) << udimError;
         EXPECT_EQ(std::vector<int>({ 1001, 1002 }), source.tiles);
+
+        LiveTextureSource own;
+        std::string ownError;
+        ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *material->getEffectInstance(), "rgba", &own, &ownError));
+        EXPECT_TRUE(ownError.empty()) << ownError;
+        EXPECT_EQ(std::vector<int>({ 1001, 1002 }), own.tiles);
+        EXPECT_TRUE(own.isUdim());
+        EXPECT_NE(std::string::npos, own.getUri(1.).find("<UDIM>"));
     }
 }
 

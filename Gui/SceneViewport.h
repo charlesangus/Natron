@@ -283,6 +283,35 @@ public:
     bool hasEngine() const;
 
     /**
+     * @brief Whether the last render or pick that needed the engine went without one because
+     * another thread was building or destroying an engine of its own: those return at once rather
+     * than wait for it, leaving the target with the last frame. renderIfIdle() then returns
+     * eRenderStatusBusy, render() and renderBackgroundFrame() false, and a pick no hit, busy set.
+     * Try again later.
+     **/
+    bool isEngineDeferred() const;
+
+    // How many builds of the engine in a row were deferred so; 0 once one is built or none is owed.
+    U64 getEngineDeferrals() const;
+
+    /**
+     * @brief Whether the last paint or pick went without the process's StormGLSection, another
+     * thread holding it: renderIfIdle() returned eRenderStatusBusy, a pick no hit with busy set,
+     * renderRefinementIfIdle() left the draw changes for the next paint. Try again later.
+     **/
+    bool isStormSectionBusy() const;
+
+    // Whether an engine let go of waits to be destroyed: see tryDestroyRetiredEngines().
+    bool hasRetiredEngines() const;
+
+    /**
+     * @brief Destroys the engines let go of while another thread was building or destroying one,
+     * unless the viewer lock, the StormGLSection or the engine lifecycle section is held: true
+     * if none is left. Needs the context of render() current.
+     **/
+    bool tryDestroyRetiredEngines();
+
+    /**
      * @brief Whether the shown stage, or a setting that decides Storm's shaders (draw mode, lighting,
      * purposes, display transform), changed since the engine last rendered, or there is no engine:
      * the render that follows does the Hydra work, however long that takes, rather than only
@@ -1029,12 +1058,18 @@ public:
      **/
     void releaseDeviceUpload();
 
-    // releaseGL() but for the overlays' GL objects, which releaseOverlayGL() frees in the context
-    // they are drawn in. Needs the context of render() current.
-    void releaseEngineGL();
+    /**
+     * @brief releaseGL() but for the overlays' GL objects, which releaseOverlayGL() frees in the
+     * context they are drawn in. Needs the context of render() current. Unless contextGoes, an
+     * engine whose destruction would wait for another thread's engine build or destruction is kept
+     * until a later render, release or tryDestroyRetiredEngines() can destroy it without waiting.
+     * With contextGoes it waits for that, and must not be called inside a StormGLSection.
+     **/
+    void releaseEngineGL(bool contextGoes);
 
-    // releaseGL(), unless the viewer lock is held: false then, doing nothing. Whoever holds it
-    // lets the viewport know when it lets go, as for followSceneRenderer().
+    // releaseGL(), unless the viewer lock or the StormGLSection is held: false then, doing nothing.
+    // Whoever holds the viewer lock lets the viewport know when it lets go, as for
+    // followSceneRenderer(). The engine goes as for releaseEngineGL(false).
     bool tryReleaseGL();
 
     /**
@@ -1045,11 +1080,11 @@ public:
      **/
     std::shared_ptr<void> releaseGLKeepingEngine();
 
-    // Destroys the Storm engine alone, leaving what draws another delegate's frames. Needs the
-    // context of render() current.
+    // Destroys the Storm engine alone, leaving what draws another delegate's frames, as
+    // releaseEngineGL(false) does. Needs the context of render() current.
     void releaseStormEngine();
 
-    // releaseStormEngine(), unless the viewer lock is held, as tryReleaseGL().
+    // releaseStormEngine(), unless the viewer lock or the StormGLSection is held, as tryReleaseGL().
     bool tryReleaseStormEngine();
 
     /**
@@ -1272,9 +1307,10 @@ public:
     std::string getHandoffError() const;
 
 private:
-    RenderStatusEnum renderLocked(unsigned int fbo, int width, int height, bool followScene);
+    // Unless waitForSections, a StormGLSection another thread holds makes it return eRenderStatusBusy.
+    RenderStatusEnum renderLocked(unsigned int fbo, int width, int height, bool followScene, bool waitForSections);
 
-    RenderStatusEnum renderProgressive(unsigned int fbo, int width, int height);
+    RenderStatusEnum renderProgressive(unsigned int fbo, int width, int height, bool waitForSections);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
@@ -2021,6 +2057,9 @@ private:
 
     // Main thread: something that held the stage has let go; carries out the input that found it held.
     void serviceDeferredInput();
+    // Main thread: a queued pick waits for the stage to be drawn; asks for the frame or retry that
+    // brings it.
+    void awaitFill();
 
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);

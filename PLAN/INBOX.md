@@ -6,12 +6,6 @@
 
 In `GenericSchedulerThread::run()`, an abort can land after the thread has decided to go idle but before it writes the idle state. A task queued in that window goes into `queuedTaskWhileProcessingAbort`, and the next reset only moves that queue back when the state is Aborted, so the task is stranded until a later abort moves it (a writer render that never starts). Pre-existing; make the idle transition and the abort-queue hand-back atomic, with a stop-window test. Small, E14.
 
-### 2026-12-02T14:00:00Z — change-request — Non-blocking viewer close in unthreaded render mode
-- refs: M699
-- from: bosley-executor-2 (user decision 2026-12-02 on M699 - Non-Blocking Viewport Engine Build)
-
-In unthreaded render mode, closing a 3D viewer or losing its GL context still waits on the GUI thread while the Storm engine is torn down (`EngineLifecycle` section taken on the GUI thread in SceneViewport's close/context-loss paths). Threaded mode never blocks since M699. Make close and context loss non-blocking in unthreaded mode too: retire the engine and destroy it later (the next idle tick or a worker that can bind the shared context), with a GUI script that closes a viewer mid-build and checks the event loop stays responsive. Small/medium, E14.
-
 ### 2026-11-30T00:00:00Z — change-request — Kernel language dict attributes
 - refs: none
 - from: bosley-executor-2 (M362 - Geometry Operators II, user decision 2026-11-30: `d@` stays out of M362)

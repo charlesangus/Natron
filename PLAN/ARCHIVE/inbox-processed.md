@@ -1231,3 +1231,10 @@ The GeoFileFormat reader now validates `vdbGrid` references (M634), but packed-d
 1. `ViewerInstance.cpp` has about 25 unguarded `_imp->uiContext->` uses that assume the UI context outlives renders. A render still preparing a frame when the context is cleared, for example at teardown, dereferences null and segfaults. Guard these, or stop renders before the context goes.
 (Item 2, the scheduler start window, moved to M697.P1.T4.)
 - applied: 2026-12-02 by bosley-executor-2 → M708
+
+### 2026-12-02T14:00:00Z — change-request — Non-blocking viewer close in unthreaded render mode
+- refs: M699
+- from: bosley-executor-2 (user decision 2026-12-02 on M699 - Non-Blocking Viewport Engine Build)
+
+In unthreaded render mode, closing a 3D viewer or losing its GL context still waits on the GUI thread while the Storm engine is torn down (`EngineLifecycle` section taken on the GUI thread in SceneViewport's close/context-loss paths). Threaded mode never blocks since M699. Make close and context loss non-blocking in unthreaded mode too: retire the engine and destroy it later (the next idle tick or a worker that can bind the shared context), with a GUI script that closes a viewer mid-build and checks the event loop stays responsive. Small/medium, E14.
+- applied: 2026-12-02 by bosley-executor-2 → M709

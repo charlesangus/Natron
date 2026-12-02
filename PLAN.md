@@ -716,6 +716,7 @@ future core work has solid ground to build on.
 | M706 | Volume Motion Blur Test Determinism | done | - | bosley-executor-2 | E14 | | | [M706-volume-motion-blur-test-determinism.md](PLAN/MILESTONES/M706-volume-motion-blur-test-determinism.md) |
 | M707 | Floated Viewer Overlay Capture | doing | - | bosley-executor-2 | E10 | | | [M707-floated-viewer-overlay-capture.md](PLAN/MILESTONES/M707-floated-viewer-overlay-capture.md) |
 | M708 | Viewer Renders Without UI Context | doing | - | bosley-executor-2 | E14 | | | [M708-viewer-renders-without-ui-context.md](PLAN/MILESTONES/M708-viewer-renders-without-ui-context.md) |
+| M709 | Non-Blocking Unthreaded Viewer Close | doing | M699 | bosley-executor-2 | E14 | | | [M709-non-blocking-unthreaded-viewer-close.md](PLAN/MILESTONES/M709-non-blocking-unthreaded-viewer-close.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
 | M642 | Pause At Loop Wrap | todo | - |  | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |

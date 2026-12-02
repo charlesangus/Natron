@@ -685,7 +685,7 @@ future core work has solid ground to build on.
 | M605 | GeoEdit Component Transforms | done | M603 |  | E28 | F40 | | [M605-geoedit-component-transforms.md](PLAN/MILESTONES/M605-geoedit-component-transforms.md) |
 | M606 | Viewer Snapping | done | M603 |  | E28 | F40 | | [M606-viewer-snapping.md](PLAN/MILESTONES/M606-viewer-snapping.md) |
 | M607 | Geometry Marker Controls | done | M602 |  | E28 | F40 | | [M607-geometry-marker-controls.md](PLAN/MILESTONES/M607-geometry-marker-controls.md) |
-| M608 | Geometry Group Picker | doing | M602, M359 | bosley-executor | E28 | F40 | | [M608-geometry-group-picker.md](PLAN/MILESTONES/M608-geometry-group-picker.md) |
+| M608 | Geometry Group Picker | done | M602, M359 |  | E28 | F40 | | [M608-geometry-group-picker.md](PLAN/MILESTONES/M608-geometry-group-picker.md) |
 | M609 | GeoToUSD Path And Placement | done | M358 | bosley-executor | E9 | F42 | | [M609-geotousd-path-and-placement.md](PLAN/MILESTONES/M609-geotousd-path-and-placement.md) |
 | M610 | GeoToUSD Attribute And Material Controls | done | M609 | natron-executor-4 | E9 | F42 | | [M610-geotousd-attribute-and-material-controls.md](PLAN/MILESTONES/M610-geotousd-attribute-and-material-controls.md) |
 | M611 | USDToGeo Source Controls | done | M358 | bosley-executor | E9 | F42 | | [M611-usdtogeo-source-controls.md](PLAN/MILESTONES/M611-usdtogeo-source-controls.md) |

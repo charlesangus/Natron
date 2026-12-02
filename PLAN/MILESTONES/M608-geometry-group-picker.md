@@ -37,17 +37,17 @@ Member of F40 - 3D Viewer Tools.
 
 ## Phase 608.1: Field helpers
 
-- [ ] M608.P1.T1 — Group hint on group knobs and a cached group summary
+- [x] M608.P1.T1 — Group hint on group knobs and a cached group summary
   - files: `Engine/KnobTypes.{h,cpp}` (`KnobString`), `Engine/Nodes/NodeSpec.h`, the node-spec registration that creates `geoGroupKnob`s, new `Engine/Geo/GeoGroupSummary.{h,cpp}`, `Tests/Geometry/GeoGroupSummary_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: Add a geo-group hint to `KnobString` naming its group-type knob and input index, and set it wherever `geoGroupKnob` is wired. `GeoGroupSummary` holds group names and counts per class, plus up to N distinct `name`/`path` values per class. It is computed with the detail when it is cooked and stored beside the cached detail, so the GUI reads it without cooking.
   - verify: gtest: the summary of a detail with two point groups, one primitive group and a `name` attribute lists them with correct counts; the hint is set on GeoTransform's `group`.
   - size: M
-- [ ] M608.P1.T2 — Groups dropdown on the knob GUI
+- [x] M608.P1.T2 — Groups dropdown on the knob GUI
   - files: `Gui/KnobGuiString.{h,cpp}` (~:545-600), `Gui/Resources/Images/`
   - approach: With the geo-group hint set, add a ▾ button that opens a menu from the input's `GeoGroupSummary`, filtered by the group-type knob's value. Sections are Groups and @name/@path. Click replaces the text and Ctrl-click appends a space-separated token, as one undo step. Quote values with spaces. Show "Input not cooked yet" when there is no summary.
   - verify: `Tests/gui/m608_group_picker.py` under Xvfb: on GeoGroup → GeoTransform, the dropdown lists the group and picking it sets `group`; Ctrl-pick appends.
   - size: M
-- [ ] M608.P1.T3 — Select in Viewer and the reselect key
+- [x] M608.P1.T3 — Select in Viewer and the reselect key
   - files: `Gui/KnobGuiString.cpp`, `Gui/SceneSelectionActions.cpp` (~:824-940), `Gui/SceneViewport.cpp`, `Engine/Geo/GeoOpUtils.{h,cpp}` (pattern writer), `Gui/ActionShortcuts.{h,cpp}`
   - approach: A button that enters pick mode for the field's group type. On Enter, write the selection as the shortest index-range pattern (add `geoWritePattern` beside `geoSelectElements`, tested to round-trip). It reuses the existing code that writes component selections into group knobs. Backtick repeats it for the last field used.
   - verify: gtest: `geoWritePattern` of {0,1,2,5,7,8,9} gives `0-2 5 7-9`, and it parses back to the same set; the GUI script picks three points and finds `group` set.
@@ -55,12 +55,12 @@ Member of F40 - 3D Viewer Tools.
 
 ## Phase 608.2: Viewer group tools
 
-- [ ] M608.P2.T1 — Group List overlay with colouring
+- [x] M608.P2.T1 — Group List overlay with colouring
   - files: new `Gui/GeoGroupList.{h,cpp}`, `Gui/SceneDisplayBar.cpp`, `Gui/GeoDisplay.{h,cpp}`, `Engine/ViewerInstance.{h,cpp}` (replace `highlightGroup`)
   - approach: A display-bar toggle shows a list widget over the viewport's top-left, built from the viewed detail's `GeoGroupSummary`. Click/Shift/Ctrl edit the component selection through the selection actions. A colour toggle per group adds a guide-layer highlight in a distinct colour. Remove the `highlightGroup` knob and its popup field (no backward compat).
   - verify: the GUI script clicks a group in the list and checks the component selection equals its members; colouring two groups authors two highlight guides.
   - size: M
-- [ ] M608.P2.T2 — Shift+P pattern selection
+- [x] M608.P2.T2 — Shift+P pattern selection
   - files: `Gui/SceneViewport.cpp`, `Gui/SceneSelectionActions.cpp`, `Gui/ActionShortcuts.{h,cpp}`
   - approach: Shift+P opens a small line edit over the viewport. Enter selects the components matching the pattern (`geoSelectElements` on the viewed detail, current pick type), and Esc closes it.
   - verify: the GUI script types `@P.y>0` and checks the selection is the upper half of a sphere's points.

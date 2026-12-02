@@ -271,7 +271,7 @@ DeepSlice::initializeKnobs()
 
     KnobDoublePtr farKnob = createKnob<KnobDouble>(tr("Far"));
     farKnob->setName("far");
-    farKnob->setDefaultValue((double)kOpenFar);
+    farKnob->setDefaultValue(1e30);
     farKnob->setDisplayMinimum(0.);
     farKnob->setDisplayMaximum(100.);
     farKnob->setHintToolTip(tr("The depth the slice ends at. A point sample exactly at Far is outside the slice. "

@@ -283,6 +283,39 @@ public:
         Q_EMIT mustRedrawViewer();
     }
 
+    // Main thread only. Releases the GIL while it waits for uiContextMutex: a call made under it can read a knob,
+    // which can need the GIL.
+    void writeUiContext(OpenGLViewerI* viewer);
+
+    // Calls fn with the UI context and returns true, or returns false without calling it once the context is cleared.
+    // Off the main thread fn runs under uiContextMutex and must not take it again. The main thread, the only writer,
+    // never takes it here: it would wait for a render thread holding it, and deadlock if that thread waits for the GIL
+    // the main thread holds.
+    template <typename Fn>
+    bool withUiContext(Fn&& fn) const
+    {
+        std::unique_lock<std::mutex> k(uiContextMutex, std::defer_lock);
+        if (!qApp || (QThread::currentThread() != qApp->thread())) {
+            k.lock();
+        }
+        OpenGLViewerI* const viewer = uiContext.load();
+        if (!viewer) {
+            return false;
+        }
+        fn(viewer);
+
+        return true;
+    }
+
+    // False, leaving op as it was, once the context is cleared.
+    bool readCompositingOperator(ViewerCompositingOperatorEnum* op) const;
+
+    // True once the context is cleared.
+    bool takesCpuFramesOnly() const;
+
+    // Unlike ViewerInstance::markAllOnGoingRendersAsAborted(), keeps the oldest render only when told to.
+    void abortOngoingRenders(bool keepOldest);
+
     // Which state of the overlay and of the graph a plan was started against.
     struct GpuPlacementStamp {
         U64 overlayGeneration = 0;
@@ -543,7 +576,9 @@ Q_SIGNALS:
 
 public:
     const ViewerInstance* const instance;
-    OpenGLViewerI* uiContext; // written in the main thread before render thread creation, accessed from render thread
+    // Written on the main thread only, under uiContextMutex. The main thread reads it without the lock, directly or
+    // through withUiContext(); any other thread reads it through withUiContext(), or only tests it for null.
+    std::atomic<OpenGLViewerI*> uiContext;
     mutable QMutex forceRenderMutex;
     bool forceRender[2]; /*!< true when we want to by-pass the cache*/
     // Only accessed from MT
@@ -582,9 +617,10 @@ public:
     std::atomic<U64> gpuPlacementGraphEdits { 0 };
     std::shared_ptr<GpuPlacementPlanner> gpuPlacementPlanner;
 
-    // Held by the planner while it reads uiContext and by the main thread while it writes it, so that closing the
-    // viewer waits only for such a read rather than for a whole dry run.
-    mutable std::mutex gpuPlacementUiContextMutex;
+    // Held by a thread other than the main thread while it calls the UI context, and by the main thread while it
+    // writes it: the context is destroyed right after it is cleared, so a call must finish before the clear returns.
+    // Only short calls are made under it, so clearing waits for one of them rather than for a render.
+    mutable std::mutex uiContextMutex;
 
     // Main thread only. Non-zero while a ViewerInstance setter writes knobs: the setter applies the
     // change itself, so knobChanged() must not apply it a second time.

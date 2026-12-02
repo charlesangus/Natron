@@ -69,6 +69,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
@@ -623,7 +624,11 @@ public:
 
         parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
         parameters.gpuEnabled = false;
-        _engine.reset(new UsdImagingGLEngine(parameters));
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
         setting(kUtilitySettingDevice, VtValue(TfToken(kUtilityDeviceCpu)));
@@ -731,7 +736,7 @@ public:
 
 private:
     SdfLayerRefPtr _layer;
-    std::unique_ptr<UsdImagingGLEngine> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
 
 void

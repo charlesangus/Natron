@@ -51,6 +51,12 @@
 #define kNetworkNodeParamPorts "ports"
 // The output each input reads, as label=output entries; an input without one reads the first.
 #define kNetworkNodeParamInputOutputs "inputOutputs"
+// How the node's port rows are folded, a NetworkPortFold.
+#define kNetworkNodeParamPortFold "portFold"
+// The pages whose port group is collapsed on the node, one per line.
+#define kNetworkNodeParamCollapsedGroups "collapsedGroups"
+// A node starting with more ports than this starts folded to its connected ports.
+#define kNetworkNodeFoldPortCount 20
 
 NATRON_NAMESPACE_ENTER
 
@@ -68,6 +74,18 @@ enum class NetworkKnobKind {
     Parametric,
     // A list of rows, one per line, the values of a row space separated.
     Table,
+};
+
+/**
+ * @brief Which port rows a network node draws.
+ **/
+enum class NetworkPortFold {
+    // Every shown port.
+    All = 0,
+    // The connected inputs and every output.
+    Connected = 1,
+    // No rows: the pipes land on the header's sides.
+    Header = 2,
 };
 
 struct NetworkCurvePoint {
@@ -284,6 +302,26 @@ public:
      **/
     KnobIPtr getAttributeKnob(const std::string& attribute) const;
 
+    /**
+     * @brief The fold a new node of layout starts in: Connected when it starts with more than
+     * kNetworkNodeFoldPortCount ports, All otherwise. Saved nodes keep their fold whatever their
+     * port count becomes.
+     **/
+    static NetworkPortFold defaultPortFold(const NetworkNodeLayout& layout);
+
+    NetworkPortFold getPortFold() const;
+
+    // Main thread.
+    void setPortFold(NetworkPortFold fold);
+
+    // The pages whose port group is collapsed.
+    std::vector<std::string> getCollapsedGroups() const;
+
+    bool isGroupCollapsed(const std::string& page) const;
+
+    // Main thread.
+    void setCollapsedGroups(const std::vector<std::string>& pages);
+
     static bool canShowPort(const NetworkAttribute& attribute)
     {
         return attribute.linkable;
@@ -436,6 +474,8 @@ private:
     std::set<KnobI*> _disabledKnobs;
     KnobStringWPtr _portsKnob;
     KnobStringWPtr _inputOutputsKnob;
+    KnobIntWPtr _portFoldKnob;
+    KnobStringWPtr _collapsedGroupsKnob;
 };
 
 /**
@@ -486,6 +526,49 @@ bool showNetworkPort(const NodePtr& node,
  **/
 bool hideNetworkPort(const NodePtr& node,
                      const std::string& attribute);
+
+/**
+ * @brief Sets the fold and the collapsed port groups of a network node, undoably.
+ **/
+class NetworkPresentationCommand
+    : public UndoCommand {
+public:
+    NetworkPresentationCommand(const NodePtr& node,
+                               NetworkPortFold fold,
+                               const std::vector<std::string>& collapsedGroups,
+                               const std::string& text);
+
+    virtual void redo() OVERRIDE FINAL;
+
+    virtual void undo() OVERRIDE FINAL;
+
+private:
+    void apply(NetworkPortFold fold,
+               const std::vector<std::string>& collapsedGroups);
+
+    NodeWPtr _node;
+    NetworkPortFold _beforeFold;
+    NetworkPortFold _afterFold;
+    std::vector<std::string> _beforeGroups;
+    std::vector<std::string> _afterGroups;
+};
+
+/**
+ * @brief Folds node, a network node, to fold through a NetworkPresentationCommand pushed on
+ * node. False, pushing nothing, when node is not a network node; true without pushing when it
+ * already is folded so. Main thread.
+ **/
+bool setNetworkPortFold(const NodePtr& node,
+                        NetworkPortFold fold);
+
+/**
+ * @brief Collapses (or expands) the port group of page on node, a network node, through a
+ * NetworkPresentationCommand pushed on node. False, pushing nothing, when node is not a network
+ * node; true without pushing when the group already is so. Main thread.
+ **/
+bool setNetworkGroupCollapsed(const NodePtr& node,
+                              const std::string& page,
+                              bool collapsed);
 
 std::string networkJoinPorts(const std::vector<std::string>& ports);
 

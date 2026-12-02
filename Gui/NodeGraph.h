@@ -149,6 +149,10 @@ public:
     // Test hook for GUI scripts: pins the named node's input edges in the rendering colour, or releases them.
     // Returns false when no active node has that script name.
     Q_INVOKABLE bool setNodeRenderingIndicatorForced(const QString& scriptName, bool forced);
+
+    // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
+    // node's port attribute ends; empty when no such pipe is drawn.
+    Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);
@@ -568,14 +572,45 @@ private:
      **/
     bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName);
 
+    // The topmost port node whose body holds scenePos, grown by margin on every side; null for none.
+    PortNodeGui* portNodeAt(const QPointF& scenePos, double margin = 0.) const;
+
+    // A plain left click on a port node's fold button or group row; true when it handled it.
+    bool handlePortNodeClick(QMouseEvent* e);
+
+    /**
+     * @brief While a pipe is dragged, has the folded port node under the cursor list the ports
+     * that can take the pipe, and the node it last revealed, if another, restore its look.
+     **/
+    void updatePortReveal();
+
+    void endPortReveal();
+
     bool beginPortPipe(QMouseEvent* e);
 
     void releasePortPipe(QMouseEvent* e, bool dragged);
 
     bool handlePortPipePress(QMouseEvent* e);
 
-    // A shift-drop away from any port or node opens the tab menu instead; see launchShiftDropMenu().
+    /**
+     * @brief A shift-drop away from any port or node opens the tab menu instead; see
+     * launchShiftDropMenu(). A pipe held by its output end and dropped on another port node's body,
+     * not on a port, opens that node's attribute list; see openPortAttributeList().
+     **/
     void dropPortPipe(const QPoint& viewportPos, bool shiftDrop);
+
+    /**
+     * @brief Opens the list of target's attributes that output of source can feed. The one
+     * picked is shown as a port if it is not one and connected, in one undo step that also
+     * disconnects liftedInput of lifted, the input the pipe was picked up from, if any. Closing
+     * the list without a pick changes nothing.
+     **/
+    void openPortAttributeList(const NodeGuiPtr& target,
+                               const NodeGuiPtr& source,
+                               const std::string& output,
+                               const NodeGuiPtr& lifted,
+                               int liftedInput,
+                               const QPoint& viewportPos);
 
     /**
      * @brief Ends the pipe and opens the tab menu listing the node types with a target in common

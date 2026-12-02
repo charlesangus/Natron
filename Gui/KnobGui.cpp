@@ -32,6 +32,7 @@
 #include <stdexcept>
 
 #include <QCoreApplication>
+#include <QStatusBar>
 #include <QUndoCommand>
 
 #include "Engine/AppManager.h"
@@ -59,6 +60,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+// How long the status bar keeps the message of a refused hide, as in the node graph.
+static const int kHidePortRefusedTimeoutMs = 5000;
 
 /////////////// KnobGui
 KnobGui::KnobGui(const KnobIPtr& /*knob*/,
@@ -414,16 +417,14 @@ KnobGui::toggleNetworkPort()
         showNetworkPort(node, _imp->networkPortAttribute);
     } else {
         if (node->getInput(index)) {
-            const StandardButtonEnum reply = Dialogs::questionDialog(tr("Hide Port: %1").arg(QString::fromUtf8(knob->getLabel().c_str())).toStdString(),
-                                                                     tr("%1 is connected. Hiding it removes the connection.").arg(QString::fromUtf8(knob->getLabel().c_str())).toStdString(),
-                                                                     false,
-                                                                     StandardButtons(eStandardButtonYes | eStandardButtonNo),
-                                                                     eStandardButtonNo);
-            if (reply != eStandardButtonYes) {
-                refreshNetworkPortButton();
-
-                return;
+            Gui* gui = getGui();
+            if (gui) {
+                gui->statusBar()->showMessage(tr("Cannot hide %1: it is connected. Disconnect it first.").arg(QString::fromUtf8(_imp->networkPortAttribute.c_str())),
+                                              kHidePortRefusedTimeoutMs);
             }
+            refreshNetworkPortButton();
+
+            return;
         }
         hideNetworkPort(node, _imp->networkPortAttribute);
     }

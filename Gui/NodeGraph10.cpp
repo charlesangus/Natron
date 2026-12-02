@@ -60,6 +60,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortListLayout.h"
+#include "Gui/PortNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -721,11 +722,10 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     _imp->_dragClock.start();
     _imp->_deltaSinceMousePress = QPointF(0, 0);
     _imp->_dragPickupPositions.clear();
+    // A click confirms the port the created node is wired by and still does its own work, so a
+    // press on a port right after picking from the Shift-drop menu picks up that pipe.
     if (_imp->_portCycle) {
         endPortCycle(true);
-        e->accept();
-
-        return;
     }
     if ( buttonDownIsMiddle(e) ) {
         _imp->_evtState = eEventStateMovingArea;
@@ -789,6 +789,13 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
             getGui()->getApp()->triggerAutoSave();
             update();
         }
+    }
+
+    if (groupEdited && handlePortNodeClick(e)) {
+        _imp->_evtState = eEventStateNone;
+        e->accept();
+
+        return;
     }
 
     if (groupEdited && buttonDownIsLeft(e) && !modCASIsControl(e) && isPortGraph() && beginPortPipe(e)) {

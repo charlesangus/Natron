@@ -198,12 +198,28 @@ try:
         return text
 
     def first_port_top(graph, node_name):
-        """The top of the first input port as drawn; a port item's bounds also hold its halo."""
+        """The top of a port in the first row as drawn, which a group row may hold; a port item's
+        bounds also hold its halo."""
         ys = input_port_ys(graph, node_name)
         return ys[0] - DIAMOND_REACH if ys else None
 
     def input_port_ys(graph, node_name):
-        return sorted(item.scenePos().y() for item in items_of(graph, "input", node_name) if item.isVisible())
+        """The centres of the left-hand rows, ports and group rows alike, top to bottom."""
+        return sorted(item.scenePos().y() for side in ("input", "group")
+                      for item in items_of(graph, side, node_name) if item.isVisible())
+
+    def layout_pages(plugin_id, manifest):
+        """{attribute name: index of its knob page}; an attribute no page lists sorts last."""
+        path = os.path.join(MANIFESTS, manifest.replace(".json", "_layout.json"))
+        if not os.path.exists(path):
+            return {}
+        with open(path) as f:
+            entry = json.load(f)["nodes"].get(plugin_id, {})
+        found = {}
+        for index, group in enumerate(entry.get("groups", [])):
+            for name in group.get("attributes", []):
+                found.setdefault(name, index)
+        return found
 
     def visible_labels(graph, node_name):
         return [item for item in items_of(graph, "label", node_name) if item.isVisible()]
@@ -397,16 +413,19 @@ try:
         schema = manifest_attributes(bsdf_id, bsdf_manifest)
         gt.require(schema is not None, "%s is in %s" % (bsdf_id, bsdf_manifest))
 
+        pages = layout_pages(bsdf_id, bsdf_manifest)
+
+        # Ports are grouped by knob page, pages in their order, attributes in theirs within one.
         def in_schema_order(order):
-            return order == sorted(order, key=schema.index)
+            return order == sorted(order, key=lambda name: (pages.get(name, len(pages)), schema.index(name)))
 
         first = drawn_input_order(graph, bsdf_name)
-        check(in_schema_order(first), "the default ports are drawn in attribute order (%r)" % first)
+        check(in_schema_order(first), "the default ports are drawn in page, then attribute order (%r)" % first)
         gt.require(SHOWN_PORT not in list(bsdf.getPorts()), "%s starts hidden" % SHOWN_PORT)
         gt.require(bsdf.showPort(SHOWN_PORT), "show %s" % SHOWN_PORT)
         QApplication.processEvents()
         shown = drawn_input_order(graph, bsdf_name)
-        check(in_schema_order(shown), "after showing %s the ports are drawn in attribute order (%r)" % (SHOWN_PORT, shown))
+        check(in_schema_order(shown), "after showing %s the ports are drawn in page, then attribute order (%r)" % (SHOWN_PORT, shown))
         gt.require(bsdf.hidePort(SHOWN_PORT), "hide %s" % SHOWN_PORT)
         QApplication.processEvents()
         check(drawn_input_order(graph, bsdf_name) == first, "hiding %s restores the first order" % SHOWN_PORT)

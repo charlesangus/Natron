@@ -223,6 +223,39 @@ private:
 };
 
 /*
+ * @brief Connects attribute of a network node to output newOutput of newSrc, first showing the
+ * attribute as a port when it is not one. Undo disconnects it, and hides it again when it was
+ * hidden.
+ */
+class PortPromoteConnectCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(PortPromoteConnectCommand)
+
+public:
+    PortPromoteConnectCommand(NodeGraph* graph,
+                              const NodeGuiPtr& dst,
+                              const std::string& attribute,
+                              const NodeGuiPtr& newSrc,
+                              const std::string& newOutput,
+                              QUndoCommand* parent = 0);
+
+    virtual ~PortPromoteConnectCommand() OVERRIDE;
+
+    virtual void undo() OVERRIDE;
+    virtual void redo() OVERRIDE;
+
+private:
+    NodeGraph* _graph;
+    NodeGuiWPtr _dst;
+    std::string _attribute;
+    NodeGuiWPtr _newSrc;
+    std::string _newOutput;
+    // Null when the attribute already is a port.
+    UndoCommandPtr _show;
+    std::unique_ptr<PortConnectCommand> _connect;
+};
+
+/*
  * @brief Connects a fixed end, an output or an input of one node, to a port of another node, the
  * other side of the connection, through PortConnectCommand. setPort() moves the connection to
  * another port of that node in place, so that the command still undoes to the state from before

@@ -114,7 +114,8 @@ TEST_F(PyStaleHandlesTest, StaleEffectRaises)
         "assert raisesNoLongerExists(lambda: n.getInput(0)), 'getInput'\n"
         "assert raisesNoLongerExists(lambda: n.getPosition()), 'getPosition'\n"
         "assert raisesNoLongerExists(lambda: n.getPluginID()), 'getPluginID'\n"
-        "assert raisesNoLongerExists(lambda: n.createIntParam('stale', 'Stale')), 'createIntParam'\n");
+        "assert raisesNoLongerExists(lambda: n.createIntParam('stale', 'Stale')), 'createIntParam'\n"
+        "assert raisesNoLongerExists(lambda: n.destroy()), 'destroy'\n");
 }
 
 TEST_F(PyStaleHandlesTest, StaleParamRaises)
@@ -125,4 +126,44 @@ TEST_F(PyStaleHandlesTest, StaleParamRaises)
         "assert raisesNoLongerExists(lambda: p.getScriptName()), 'Param.getScriptName'\n"
         "assert raisesNoLongerExists(lambda: p.getParent()), 'getParent'\n"
         "assert raisesNoLongerExists(lambda: p.getKeyTime(0, 0)), 'getKeyTime'\n");
+}
+
+TEST_F(PyStaleHandlesTest, StaleParamArgumentRaises)
+{
+    makeStaleHandles();
+    NodePtr blur = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR));
+    ASSERT_TRUE(blur != nullptr);
+    run("live = " + py(blur) + "\n"
+                               "liveSize = live.getParam('size')\n"
+                               "assert raisesNoLongerExists(lambda: liveSize.copy(p)), 'copy'\n"
+                               "assert not liveSize.copy(None), 'copy(None)'\n"
+                               "assert raisesNoLongerExists(lambda: live.removeParam(p)), 'removeParam'\n"
+                               "assert raisesNoLongerExists(lambda: live.changeParamType(p, 'Int')), 'changeParamType'\n"
+                               "assert raisesNoLongerExists(lambda: live.addRFVKnob(p)), 'addRFVKnob'\n"
+                               "assert live.getParam('size') is not None\n");
+}
+
+TEST_F(PyStaleHandlesTest, StaleGroupRaises)
+{
+    NodeWPtr weakGroup;
+    {
+        NodePtr group = createNode(QString::fromUtf8(PLUGINID_NATRON_GROUP));
+        ASSERT_TRUE(group != nullptr);
+        weakGroup = group;
+        run("g = " + py(group) + "\n"
+                                 "assert g.getChildren() is not None\n");
+    }
+    makeStaleHandles();
+    EXPECT_TRUE(weakGroup.expired());
+    const std::string app = getApp()->getAppIDString();
+    run("assert raisesNoLongerExists(lambda: g.getChildren()), 'getChildren'\n"
+        "assert raisesNoLongerExists(lambda: g.getNode('Blur1')), 'getNode'\n"
+        "assert raisesNoLongerExists(lambda: "
+        + app + ".createNode('" PLUGINID_NATRON_BLUR "', -1, g)), 'createNode'\n"
+                "assert raisesNoLongerExists(lambda: "
+        + app + ".createReader('stale.exr', g)), 'createReader'\n"
+                "assert raisesNoLongerExists(lambda: "
+        + app + ".createWriter('stale.exr', g)), 'createWriter'\n"
+                "assert "
+        + app + ".createNode('" PLUGINID_NATRON_BLUR "') is not None\n");
 }

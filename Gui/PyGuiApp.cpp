@@ -325,7 +325,11 @@ GuiApp::getSelectedNodes(Group* group) const
     if (group) {
         Effect* isEffect = dynamic_cast<Effect*>(group);
         if (isEffect) {
-            NodeGroup* nodeGrp = isEffect->getInternalNode()->isEffectGroup();
+            NodePtr liveNode = isEffect->getLiveNode();
+            if (!liveNode) {
+                return ret;
+            }
+            NodeGroup* nodeGrp = liveNode->isEffectGroup();
             if (nodeGrp) {
                 NodeGraphI* graph_i  = nodeGrp->getNodeGraph();
                 if (graph_i) {
@@ -365,12 +369,16 @@ GuiApp::selectNode(Effect* effect,
     if ( !effect || appPTR->isBackground() ) {
         return;
     }
-    NodeCollectionPtr collection = effect->getInternalNode()->getGroup();
+    NodePtr liveNode = effect->getLiveNode();
+    if (!liveNode) {
+        return;
+    }
+    NodeCollectionPtr collection = liveNode->getGroup();
     if (!collection) {
         return;
     }
 
-    NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>( effect->getInternalNode()->getNodeGui() );
+    NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>(liveNode->getNodeGui());
     if (!nodeUi) {
         return;
     }
@@ -398,14 +406,18 @@ GuiApp::setSelection(const std::list<Effect*>& nodes)
     NodeCollectionPtr collection;
     bool printWarn = false;
     for (std::list<Effect*>::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>( (*it)->getInternalNode()->getNodeGui() );
+        NodePtr liveNode = (*it)->getLiveNode();
+        if (!liveNode) {
+            return;
+        }
+        NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>(liveNode->getNodeGui());
         if (!nodeUi) {
             continue;
         }
         if (!collection) {
-            collection = (*it)->getInternalNode()->getGroup();
+            collection = liveNode->getGroup();
         } else {
-            if ( (*it)->getInternalNode()->getGroup() != collection ) {
+            if (liveNode->getGroup() != collection) {
                 ///Group mismatch
                 printWarn = true;
                 continue;
@@ -529,12 +541,16 @@ GuiApp::deselectNode(Effect* effect)
         return;
     }
 
-    NodeCollectionPtr collection = effect->getInternalNode()->getGroup();
+    NodePtr liveNode = effect->getLiveNode();
+    if (!liveNode) {
+        return;
+    }
+    NodeCollectionPtr collection = liveNode->getGroup();
     if (!collection) {
         return;
     }
 
-    NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>( effect->getInternalNode()->getNodeGui() );
+    NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>(liveNode->getNodeGui());
     if (!nodeUi) {
         return;
     }

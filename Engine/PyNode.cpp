@@ -1395,14 +1395,12 @@ UserParamHolder::removeParam(Param* param)
     if (!param) {
         return false;
     }
-    if ( !param->getInternalKnob() ) {
-        return false;
-    }
-    if ( !param->getInternalKnob()->isUserKnob() ) {
+    KnobIPtr knob = param->getLiveKnob();
+    if (!knob || !knob->isUserKnob()) {
         return false;
     }
 
-    _holder->deleteKnob(param->getInternalKnob().get(), true);
+    _holder->deleteKnob(knob.get(), true);
 
     return true;
 }
@@ -1415,10 +1413,11 @@ UserParamHolder::changeParamType(Param* param,
     if (!checkIsEditable()) {
         return 0;
     }
-    KnobIPtr knob = param ? param->getInternalKnob() : KnobIPtr();
+    if (!param) {
+        return 0;
+    }
+    KnobIPtr knob = param->getLiveKnob();
     if (!knob) {
-        PyErr_SetString(PyExc_ValueError, "The parameter no longer exists.");
-
         return 0;
     }
     const std::string name = typeName.toStdString();
@@ -1491,7 +1490,13 @@ UserParamHolder::addRFVKnob(Param* param)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = param ? param->getInternalKnob() : KnobIPtr();
+    KnobIPtr knob;
+    if (param) {
+        knob = param->getLiveKnob();
+        if (!knob) {
+            return;
+        }
+    }
     std::string error;
     if (!RFV::canAddAsVariable(_holder, knob, &error)) {
         PyErr_SetString(PyExc_ValueError, error.c_str());

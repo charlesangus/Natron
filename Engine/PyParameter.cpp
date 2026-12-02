@@ -479,15 +479,20 @@ bool
 Param::copy(Param* other,
             int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!other || !checkIsEditable()) {
+        return false;
+    }
+    KnobIPtr otherKnob = lockOrRaise(other->_knob, "parameter");
+    if (!otherKnob) {
         return false;
     }
     if (!recordEdit(getInternalKnob())) {
         return false;
     }
     KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
-    KnobIPtr otherKnob = lockOrRaise(other->_knob, "parameter");
-
+    if (!thisKnob) {
+        return false;
+    }
     if ( !thisKnob->isTypeCompatible(otherKnob) ) {
         return false;
     }

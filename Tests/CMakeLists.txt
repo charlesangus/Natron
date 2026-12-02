@@ -70,6 +70,7 @@ set(Tests_SOURCES
     DeepPixelOps_Test.cpp
     DeepReadWrite_Test.cpp
     DeepRenderPipeline_Test.cpp
+    DeepSample_Test.cpp
     DeepTransform_Test.cpp
     DeepWorldSampleTools_Test.cpp
     DefaultChannelSet_Test.cpp

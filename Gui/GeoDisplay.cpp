@@ -2648,7 +2648,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
             _imp->guideAnchors.clear();
             _imp->summary.clear();
             _imp->widthsValid = false;
-            _imp->guideLayer.reset();
+            _imp->guideLayer.Reset();
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
             _imp->selectedPoints.clear();
@@ -2680,7 +2680,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload,
     _imp->layerStaged = !geometryLayer.isEmpty();
     _imp->staged = true;
     if (index) {
-        _imp->guideLayer.reset();
+        _imp->guideLayer.Reset();
 
         return base.withDrawRules(payload.getDrawRules());
     }

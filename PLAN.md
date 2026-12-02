@@ -705,7 +705,7 @@ future core work has solid ground to build on.
 | M639 | Ctest Load Flakes | done | - | | E2 |  | | [M639-ctest-load-flakes.md](PLAN/MILESTONES/M639-ctest-load-flakes.md) |
 | M696 | Cycles Engine Construction Race | done | - | bosley-executor-2 | E14 | | | [M696-cycles-engine-construction-race.md](PLAN/MILESTONES/M696-cycles-engine-construction-race.md) |
 | M697 | Render Test Determinism | done | - | bosley-executor-2 | E2 | | | [M697-render-test-determinism.md](PLAN/MILESTONES/M697-render-test-determinism.md) |
-| M698 | Writer Abort Atomicity | doing | M697 | bosley-executor-2 | E14 | | | [M698-writer-abort-atomicity.md](PLAN/MILESTONES/M698-writer-abort-atomicity.md) |
+| M698 | Writer Abort Atomicity | done | M697 | bosley-executor-2 | E14 | | | [M698-writer-abort-atomicity.md](PLAN/MILESTONES/M698-writer-abort-atomicity.md) |
 | M699 | Non-Blocking Viewport Engine Build | doing | M696 | bosley-executor-2 | E14 | | | [M699-non-blocking-viewport-engine-build.md](PLAN/MILESTONES/M699-non-blocking-viewport-engine-build.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |

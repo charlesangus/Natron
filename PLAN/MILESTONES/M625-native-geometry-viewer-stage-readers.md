@@ -6,8 +6,7 @@ Member of F41 - Native Geometry Scene Index. Several viewer features find native
 
 **In:**
 - Framing (F, frame selection) and stand-in boxes from native bounds.
-- The display highlight of selected points and faces.
-- Prim-level transform handles and their drag preview on native prims, as an xform override in GeoSceneIndex.
+- No USD prim handles on native geometry (GeoTransform handles move it).
 - The GeoDisplay guides (markers, normals, packed bounds, group highlight) served from an `HdRetainedSceneIndex` and rebuilt only when their inputs change.
 
 **Out:**
@@ -20,29 +19,30 @@ Member of F41 - Native Geometry Scene Index. Several viewer features find native
 
 ## Phase 625.1: Native readers
 
-- [ ] M625.P1.T1 — Framing and stand-in boxes from native bounds
-  - files: `Gui/SceneViewport.cpp` (framing ~5437-5488), `Gui/SceneDrawBoxes.cpp` (~115-158, 642-687), `Engine/Nodes/Geometry/GeoPacked.*` / `geoDetailBounds`
-  - approach: when the view shows native geometry (`getShownGeometry`), take bounds from the detail and its packed bounds, and union them with the stage's `UsdGeomBBoxCache` result for any USD in the view. Stand-in boxes use the same native bounds per partition. Padding points by width comes from M627 - Native Geometry Viewer Cook Fixes.
-  - verify: a GUI script under Xvfb frames a GeoScatter (F) and a Box, and checks the camera fits their bounds. A forced over-budget frame shows native stand-in boxes.
+- [x] M625.P1.T1 — Framing from native bounds
+  - files: `Gui/SceneViewport.cpp` (`computeFrameBounds`), `Engine/Nodes/Geometry/GeoViewerLayer.{h,cpp}` (`primBounds`), `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}` (`partitionPoints`), `Tests/Scene/GeoViewerLayer_Test.cpp`, `Tests/gui/m625_geo_framing.py`
+  - approach: frame-all and frame-selection read native bounds from the scene index's convert (`GeoViewerLayer::primBounds`) and union them with the stage bounds for USD.
+  - verify: `GeoViewerLayer.PrimBoundsCoverThePartitionsAtAndBelowAPrim`; `Tests/gui/m625_geo_framing.py` under Xvfb (A on a cube and a scatter, F on a selected cube).
   - size: M
-- [ ] M625.P1.T2 — Display highlight from the detail
-  - files: `Gui/SceneViewport.cpp` (~3393-3480), `Gui/GeoDisplay.cpp` / `Engine/Nodes/Geometry/GeoViewerLayer.cpp` (component highlights)
-  - approach: resolve selected points and faces to world positions from the GeoDetail and GeoUsdConvert's element numbering, instead of `UsdGeomPointBased` and `UsdGeomXformCache`.
-  - verify: the m559 point-select GUI script and a face-select check draw the highlight at the selected elements.
+- [ ] M625.P1.T2 — Native partitions count toward the polygon budget and box when over it
+  - files: `Gui/SceneDrawBoxes.cpp` (`countUnits` ~1876, `loadedBoxes` ~1300-1321, `syncStage` ~1648, `buildBudgetBoxes`), `Gui/SceneViewport.cpp` (budget ~16135-16165: hand the drawer GeoSceneIndex's convert and prefix), a GUI script
+  - approach: before M624 the natrongeo partitions were Storm gprims and M481's budget counted and boxed them; restore that. Add one unit per GeoUsdConvert partition prim under `GeoSceneIndex::prefix()`, bounds from `GeoViewerLayer::primBounds`, face count from the partition's primitives. Rules reach those prims because `SceneDrawFilter` merges GeoSceneIndex ahead of the filter.
+  - verify: a GUI script under Xvfb on Storm forces a tiny budget over a heavy native mesh (GeoScatter or subdivided Box) and checks the partition is drawn as a stand-in box (published property), and draws in full with the budget off.
   - size: M
-- [ ] M625.P1.T3 — Prim handles and drag preview through a scene-index xform override
-  - files: `Engine/Nodes/Geometry/GeoSceneIndex.h/.cpp`, `Engine/Nodes/Scene/SceneStage.cpp` (`setPreviewTransforms` ~428-518), `Gui/SceneTransformWidget.cpp`, `Gui/SceneGizmo.cpp` (~266-297), `Gui/SceneViewport.cpp` (~2961-3020, 5860-5899)
-  - approach: add `GeoSceneIndex::setPreviewTransform(path, matrix)`, which overrides `xform` and dirties only that locator. Handles take a native prim's frame from the detail. `setPreviewTransforms` keeps authoring on the root layer for USD prims and calls the override for native ones.
-  - verify: a GeoSceneIndex_Test case checks that the override dirties only `xform`. A GUI script drags a prim handle on a native prim and checks the preview moves and the committed value lands.
-  - size: M
+- [ ] M625.P1.T3 — No USD prim handles on native geometry
+  - files: `Gui/SceneViewport.cpp` (`computeSelectionFrame` ~3744-3771, `setGeometryContext` ~15310), a GUI script
+  - approach: in the geometry context `computeSelectionFrame` returns false, so an object-mode pick on a native prim under a non-Storm delegate (where natrongeo is still staged) never gets a USD prim handle whose commit would insert a USDEditTransform behind a geometry node. Pass the geometry-context flag from `setGeometryContext` to the renderer. GeoTransform handles (M604 - GeoTransform Viewer Handles) stay the way to move native objects.
+  - verify: a GUI script under a non-Storm delegate: geometry context, Transform tool, object-mode pick on a native prim; `hasSelectionHandles` is false and no node is created.
+  - size: S
 - [ ] M625.P1.T4 — GeoDisplay guides from a retained scene index
-  - files: `Gui/GeoDisplay.cpp` (guide build ~160-505, 631-655, 862-900), `Gui/SceneSelectionTasks.cpp` (merge pattern ~336-346)
-  - approach: build markers, normals, packed bounds and group highlights as `HdRetainedSceneIndex` prims with guide purpose, merged like `SceneSelectionTasks::append`. Rebuild a guide only when its inputs (its attribute or the display options) change, not on every new detail. Drop the anonymous guide Sdf layer and its TfNotice resync counter.
-  - verify: the existing GeoDisplay GUI checks pass. A test shows that a pscale-only change rebuilds no guide whose input was not pscale.
+  - files: `Gui/GeoDisplay.{h,cpp}` (keys and names ~1469-1600, refresh ~1855-2310, staging ~1789-1811, `ResyncCounter` ~1626-1653 and ~1930-1937), `Gui/SceneSelectionTasks.cpp` (merge pattern ~336-346), `Gui/SceneViewport.cpp` (`natronGeoRefreshResyncs` in paintGL), `Tests/GeoDisplayMarkers_Test.cpp`, `Tests/gui/` m559 script
+  - approach: under Storm, build markers, normals, packed bounds and group highlights as `HdRetainedSceneIndex` prims with guide purpose, merged like `SceneSelectionTasks::append`, keeping the Displayed/Selected split prims (`guideName`) and width-only edits that don't bump `GeoGuideSummary::version`. Replace the blanket `detailsChanged` dirtying with a per-guide input check comparing the guide's source attribute slots between details (slots are copy-on-write, `GeoDetail.h` ~223, 249), so only guides whose inputs changed rebuild. Drop the anonymous guide Sdf layer and its TfNotice resync counter under Storm; non-Storm delegates, which still stage natrongeo, keep the guide layer. Replace `natronGeoRefreshResyncs` with a property the m559 script can read.
+  - verify: the existing GeoDisplay GUI checks pass; a GeoDisplayMarkers_Test case using `getGuideSummary().version` shows that a pscale-only change rebuilds no guide whose input was not pscale.
   - size: L
 
-**Verification gate:** ctest and the framing, highlight, handle and GeoDisplay GUI scripts pass under Xvfb on Storm. PR CI is green against the F41 - Native Geometry Scene Index branch.
+**Verification gate:** ctest and the framing, budget, handle-guard and GeoDisplay GUI scripts pass under Xvfb on Storm. PR CI is green against the F41 - Native Geometry Scene Index branch.
 
 ## Decisions
 
 - 2026-12-02 — Built speculatively on M608 - Geometry Group Picker (user): M608 is done but F40 - 3D Viewer Tools has not landed, so the milestone branch is F41 with M608 merged in. Its PR into F41 waits until F40 lands on main and main is merged into F41, which drops the M608 diff.
+- 2026-12-02 — Rescoped after F40 (consultant): the scene-context display highlight never fed native geometry (the geometry context returns early in `setSceneComponentHighlight`, before and after M624), and the geometry context already highlights picked points/edges/faces natively, so that task is dropped. Prim handles on native prims could never commit (USDEditTransform can't follow a geometry node) and F40's GeoTransform handles move native objects, so the scene-index xform override is dropped for a guard. The polygon budget did box native partitions before M624, so restoring that replaces the stand-in-box half of the old T1.

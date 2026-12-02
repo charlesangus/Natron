@@ -7,7 +7,7 @@ Graph: GeoPrimitive (sphere) -> GeoGroup (point group "picked", points 0-40) -> 
 Checks:
   - the viewer switches to the 3D view for geometry and draws it, with no error;
   - the geometry display row shows while geometry is viewed, its controls follow the viewer knobs;
-  - Point Markers, Normals and Highlight Group each change what the view draws;
+  - Point Markers and Normals each change what the view draws;
   - Point Numbers and Primitive Numbers paint labels (natronGeoLabels), within the per-frame cap;
   - scrubbing frames refreshes the viewer's geometry in place each frame (natronGeoRefreshes
     rises) and resyncs no prim (natronGeoRefreshResyncs stays 0);
@@ -127,7 +127,6 @@ try:
     def all_off():
         for name in TOGGLES:
             set_knob(name, False)
-        set_knob("highlightGroup", "")
 
     def steps():
         require(viewer.connectInput(0, transform), "connect the Viewer to the GeoTransform")
@@ -141,7 +140,7 @@ try:
 
         r = row()
         check(r is not None and r.isVisible(), "the display bar shows while geometry is viewed")
-        for name in TOGGLES + ("normalScale", "highlightGroup"):
+        for name in TOGGLES + ("normalScale",):
             check(viewer.getParam(name) is not None, "the Viewer has a %s parameter" % name)
             check(control(name) is not None, "the display bar has a %s control" % name)
 
@@ -150,20 +149,16 @@ try:
         plain = framebuffer()
 
         section_toggles = [("pointMarkers", True, "m376-point-markers.png"),
-                           ("normals", True, "m376-normals.png"),
-                           ("highlightGroup", "picked", "m376-highlight-group.png")]
+                           ("normals", True, "m376-normals.png")]
         for name, value, picture in section_toggles:
             set_knob(name, value)
             box = control(name)
-            if name == "highlightGroup":
-                check(box is not None and box.text() == "picked", "the Highlight Group field follows its knob")
-            else:
-                check(box is not None and box.isChecked(), "the %s toggle follows its knob" % name)
+            check(box is not None and box.isChecked(), "the %s toggle follows its knob" % name)
             yield settle()
             ok = yield ("until", lambda: differs(plain, framebuffer()), POLL_TIMEOUT_S)
             check(ok, "turning %s on changes what the view draws" % name)
             shot(picture)
-            set_knob(name, "" if name == "highlightGroup" else False)
+            set_knob(name, False)
             yield settle()
 
         set_knob("normals", True)

@@ -89,7 +89,6 @@
 #define kViewerParamRenderEverything "renderEverything"
 #define kViewerParamRefinementPaused "refinementPaused"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
-#define kViewerParamHighlightGroup "highlightGroup"
 
 NATRON_NAMESPACE_ENTER
 

@@ -152,6 +152,15 @@ TEST(GeoOpUtilsTest, RunsAndStridesCoalesce)
     EXPECT_EQ("0-2 4-8:2", geoEncodePattern(d, eGeoAttribClassPoint, maskOfNumbers(d, eGeoAttribClassPoint, { 0, 1, 2, 4, 6, 8 })));
 }
 
+TEST(GeoOpUtilsTest, PickedNumbersWriteTheShortestRangesAndReadBack)
+{
+    const GeoDetail d = detailWithPoints(30);
+    const GeoElementMask picked = maskOfNumbers(d, eGeoAttribClassPoint, { 0, 1, 2, 5, 7, 8, 9 });
+    const std::string pattern = geoEncodePattern(d, eGeoAttribClassPoint, picked);
+    EXPECT_EQ("0-2 5 7-9", pattern);
+    EXPECT_EQ(picked, decode(d, eGeoAttribClassPoint, pattern));
+}
+
 TEST(GeoOpUtilsTest, FullSelectionIsStar)
 {
     const GeoDetail d = detailWithPoints(30);

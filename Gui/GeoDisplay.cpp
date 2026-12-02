@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -450,10 +451,14 @@ struct GuideBuffer {
 
 typedef std::array<std::array<GuideBuffer, kBucketCount>, eGuideCount> MarkerGuides;
 
-// The guides of the highlighted group, packed primitives and picked components.
+struct HighlightGuides {
+    VtVec3fArray points;
+    VtVec3fArray edges;
+};
+
+// The guides of the highlighted groups, packed primitives and picked components.
 struct ExtraGuides {
-    VtVec3fArray highlightPoints;
-    VtVec3fArray highlightEdges;
+    std::vector<HighlightGuides> highlights;
     VtVec3fArray packedBounds;
     VtVec3fArray selectedPoints;
     VtVec3fArray selectedPrimitives;
@@ -1031,32 +1036,50 @@ collectExtraGuides(const GeoDetail& detail,
 {
     const GeoIndexMap& points = detail.pointMap();
     const GeoIndexMap& primitives = detail.primitiveMap();
-    if (highlight && !options.highlightGroup.empty()) {
-        if (const GeoElementGroup* group = detail.findGroup(eGeoAttribClassPoint, options.highlightGroup)) {
-            points.forEachLive([&](GeoIndex, GeoOffset offset) {
-                if (group->contains(offset)) {
-                    guides->highlightPoints.push_back(toVec(detail.pointPosition(offset)));
+    if (highlight) {
+        guides->highlights.resize(options.highlightGroups.size());
+        for (std::size_t g = 0; g < options.highlightGroups.size(); ++g) {
+            const GeoHighlightGroup& highlighted = options.highlightGroups[g];
+            HighlightGuides& out = guides->highlights[g];
+            switch (highlighted.type) {
+            case eGeoComponentPoints:
+                if (const GeoElementGroup* group = detail.findGroup(eGeoAttribClassPoint, highlighted.name)) {
+                    group->forEachLiveMember(points, [&](GeoIndex, GeoOffset offset) {
+                        out.points.push_back(toVec(detail.pointPosition(offset)));
+                    });
                 }
-            });
-        } else if (const GeoElementGroup* group = detail.findGroup(eGeoAttribClassPrimitive, options.highlightGroup)) {
-            primitives.forEachLive([&](GeoIndex, GeoOffset primitive) {
-                if (!group->contains(primitive)) {
-                    return;
+                break;
+            case eGeoComponentEdges:
+                if (const GeoEdgeGroup* group = detail.findEdgeGroup(highlighted.name)) {
+                    for (const GeoEdge& edge : group->edges()) {
+                        if (points.isLive(edge.p0) && points.isLive(edge.p1)) {
+                            addSegment(&out.edges, toVec(detail.pointPosition(edge.p0)), toVec(detail.pointPosition(edge.p1)));
+                        }
+                    }
                 }
-                const GeoPrimitiveTypeEnum type = detail.primitiveType(primitive);
-                if (geoPrimitiveIsPacked(type)) {
-                    addBox(&guides->highlightEdges, geoPackedWorldBounds(detail, primitive));
+                break;
+            case eGeoComponentPrimitives:
+                if (const GeoElementGroup* group = detail.findGroup(eGeoAttribClassPrimitive, highlighted.name)) {
+                    group->forEachLiveMember(primitives, [&](GeoIndex, GeoOffset primitive) {
+                        const GeoPrimitiveTypeEnum type = detail.primitiveType(primitive);
+                        if (geoPrimitiveIsPacked(type)) {
+                            addBox(&out.edges, geoPackedWorldBounds(detail, primitive));
 
-                    return;
+                            return;
+                        }
+                        const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+                        const GeoOffset edges = (type == eGeoPrimitivePolygon) ? vertices.count : vertices.count - 1;
+                        for (GeoOffset i = 0; i < edges; ++i) {
+                            const GeoOffset a = detail.vertexPoint(vertices.start + i);
+                            const GeoOffset b = detail.vertexPoint(vertices.start + ((i + 1) % vertices.count));
+                            addSegment(&out.edges, toVec(detail.pointPosition(a)), toVec(detail.pointPosition(b)));
+                        }
+                    });
                 }
-                const GeoVertexRange vertices = detail.primitiveVertices(primitive);
-                const GeoOffset edges = (type == eGeoPrimitivePolygon) ? vertices.count : vertices.count - 1;
-                for (GeoOffset i = 0; i < edges; ++i) {
-                    const GeoOffset a = detail.vertexPoint(vertices.start + i);
-                    const GeoOffset b = detail.vertexPoint(vertices.start + ((i + 1) % vertices.count));
-                    addSegment(&guides->highlightEdges, toVec(detail.pointPosition(a)), toVec(detail.pointPosition(b)));
-                }
-            });
+                break;
+            case eGeoComponentObjects:
+                break;
+            }
         }
     }
     // A packed USD primitive's source is not in the viewer's stage, so its bounds stand in for it.
@@ -1932,7 +1955,7 @@ GeoDisplay::editStage(SceneStage& stage,
         labelOwed[k] = detailsChanged || (labelKeys[k] != _imp->authoredLabelKeys[k]);
         anyLabelOwed = anyLabelOwed || labelOwed[k];
     }
-    const bool highlightOwed = detailsChanged || (options.highlightGroup != _imp->authoredOptions.highlightGroup);
+    const bool highlightOwed = detailsChanged || (options.highlightGroups != _imp->authoredOptions.highlightGroups);
     const bool selectionOwed = detailsChanged || (componentVersion != _imp->authoredComponentVersion);
     const bool falloffOwed = (detailsChanged && !falloff.empty()) || (falloffVersion != _imp->authoredFalloffVersion);
     const bool optionsChanged = !(options == _imp->authoredOptions);
@@ -1957,7 +1980,7 @@ GeoDisplay::editStage(SceneStage& stage,
         _imp->guideAnchors.clear();
     }
     // The bounds only size guides: playing a frame with none draws no pass over its points.
-    const bool anyGuide = anyGuideShown || !options.highlightGroup.empty() || packed || !componentSelection.empty() || !falloffPoints.empty();
+    const bool anyGuide = anyGuideShown || !options.highlightGroups.empty() || packed || !componentSelection.empty() || !falloffPoints.empty();
     if (!_imp->widthsValid && anyGuide) {
         GeoBounds bounds;
         bool hasBounds = false;
@@ -2096,18 +2119,47 @@ GeoDisplay::editStage(SceneStage& stage,
             const float highlightPoint = viewerMarkerPointWidth(displayed, markerWidth, true);
             const float highlightLine = viewerMarkerLineWidth(displayed, lineWidth, true);
             if (highlightOwed) {
-                if (!options.highlightGroup.empty()) {
-                    authorGuide(layer, root, kHighlightPointsName, false, extras.highlightPoints, highlightPoint, GfVec3f(1.f, 0.4f, 0.1f));
-                    authorGuide(layer, root, kHighlightEdgesName, true, extras.highlightEdges, highlightLine, GfVec3f(1.f, 0.4f, 0.1f));
-                    authored(kHighlightPointsName, int(extras.highlightPoints.size()), highlightPoint);
-                    authored(kHighlightEdgesName, int(extras.highlightEdges.size() / 2), highlightLine);
-                } else {
-                    removed(root, kHighlightPointsName);
-                    removed(root, kHighlightEdgesName);
+                // A shorter list leaves the guides numbered past its end behind.
+                std::vector<std::string> stale;
+                for (const auto& entry : summary) {
+                    for (const char* prefix : { kHighlightPointsName, kHighlightEdgesName }) {
+                        const std::string p(prefix);
+                        if ((entry.first.compare(0, p.size(), p) == 0) && (entry.first.size() > p.size())) {
+                            const std::size_t index = std::size_t(std::strtoul(entry.first.c_str() + p.size(), nullptr, 10));
+                            if (index >= options.highlightGroups.size()) {
+                                stale.push_back(entry.first);
+                            }
+                        }
+                    }
+                }
+                for (const std::string& name : stale) {
+                    removed(root, name);
+                }
+                for (std::size_t g = 0; g < options.highlightGroups.size(); ++g) {
+                    const std::array<float, 3>& c = options.highlightGroups[g].colour;
+                    const GfVec3f colour(c[0], c[1], c[2]);
+                    const std::string pointsName = kHighlightPointsName + std::to_string(g);
+                    const std::string edgesName = kHighlightEdgesName + std::to_string(g);
+                    const HighlightGuides empty;
+                    const HighlightGuides& built = (g < extras.highlights.size()) ? extras.highlights[g] : empty;
+                    if (!built.points.empty()) {
+                        authorGuide(layer, root, pointsName.c_str(), false, built.points, highlightPoint, colour);
+                        authored(pointsName, int(built.points.size()), highlightPoint);
+                    } else {
+                        removed(root, pointsName);
+                    }
+                    if (!built.edges.empty()) {
+                        authorGuide(layer, root, edgesName.c_str(), true, built.edges, highlightLine, colour);
+                        authored(edgesName, int(built.edges.size() / 2), highlightLine);
+                    } else {
+                        removed(root, edgesName);
+                    }
                 }
             } else {
-                resized(root, kHighlightPointsName, highlightPoint);
-                resized(root, kHighlightEdgesName, highlightLine);
+                for (std::size_t g = 0; g < options.highlightGroups.size(); ++g) {
+                    resized(root, kHighlightPointsName + std::to_string(g), highlightPoint);
+                    resized(root, kHighlightEdgesName + std::to_string(g), highlightLine);
+                }
             }
             const float packedLine = viewerMarkerLineWidth(displayed, lineWidth, false);
             if (detailsChanged) {

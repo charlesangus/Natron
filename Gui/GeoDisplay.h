@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -44,10 +45,18 @@ class QPainter;
 
 NATRON_NAMESPACE_ENTER
 
+// A group of the shown detail drawn in its own colour: points as markers, edges and primitives as lines.
+struct GeoHighlightGroup {
+    GeoComponentEnum type = eGeoComponentPoints;
+    std::string name;
+    std::array<float, 3> colour = { 1.f, 0.4f, 0.1f };
+
+    bool operator==(const GeoHighlightGroup&) const = default;
+};
+
 struct GeoDisplayOptions {
     ViewerMarkerOptions markers;
-    // A point group, else a primitive group, of that name is highlighted. Empty for none.
-    std::string highlightGroup;
+    std::vector<GeoHighlightGroup> highlightGroups;
 
     bool operator==(const GeoDisplayOptions&) const = default;
 };

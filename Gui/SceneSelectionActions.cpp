@@ -50,6 +50,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStatusBar>
+#include <QThread>
 #include <QTimer>
 #include <QUndoCommand>
 #include <QWidget>
@@ -874,6 +875,14 @@ setGroupFromComponents(Gui* gui,
     history->push(new SetGeoGroupCommand(group, pattern, typeKnob, typeIndex, label), UndoScope(UndoScope::holderForNode(node)));
 }
 
+NodeWPtr&
+lastGroupFieldNode()
+{
+    static NodeWPtr node;
+
+    return node;
+}
+
 struct ReselectTarget {
     NodePtr node;
     const NodeSpec* spec = nullptr;
@@ -882,7 +891,10 @@ struct ReselectTarget {
     NodePtr input;
 };
 
+bool resolveReselectTarget(const NodePtr& node, ReselectTarget* target, QString* problem);
+
 // The node of the graph the viewer is in that Reselect applies to, or why it doesn't apply.
+// With nothing selected it falls back on the node whose group field Select in Viewer last ran for.
 bool
 findReselectTarget(const NodePtr& viewerNode,
                    ReselectTarget* target,
@@ -897,6 +909,11 @@ findReselectTarget(const NodePtr& viewerNode,
     }
     const std::list<NodeGuiPtr>& selected = graph->getSelectedNodes();
     if (selected.empty()) {
+        if (NodePtr last = lastGroupFieldNode().lock()) {
+            if (last->isActivated() && (last->getGroup() == collection)) {
+                return resolveReselectTarget(last, target, problem);
+            }
+        }
         *problem = tr("Reselect: select a node with a group first.");
 
         return false;
@@ -906,7 +923,22 @@ findReselectTarget(const NodePtr& viewerNode,
 
         return false;
     }
-    target->node = selected.front()->getNode();
+
+    return resolveReselectTarget(selected.front()->getNode(), target, problem);
+}
+
+// What Reselect needs of node, or why it doesn't apply to it.
+bool
+resolveReselectTarget(const NodePtr& node,
+                      ReselectTarget* target,
+                      QString* problem)
+{
+    if (!node || !node->isActivated()) {
+        *problem = tr("Reselect: the node is gone.");
+
+        return false;
+    }
+    target->node = node;
     const QString name = QString::fromStdString(target->node->getLabel());
     const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(target->node->getEffectInstance().get());
     target->spec = native ? native->nodeSpec() : nullptr;
@@ -916,7 +948,7 @@ findReselectTarget(const NodePtr& viewerNode,
         return false;
     }
     target->group = std::dynamic_pointer_cast<KnobString>(target->node->getKnobByName(std::string(target->spec->geoGroupKnob)));
-    if (!target->group) {
+    if (!target->group || !target->group->hasGeoGroupHint()) {
         *problem = tr("Reselect: %1 has no group to reselect.").arg(name);
 
         return false;
@@ -924,8 +956,8 @@ findReselectTarget(const NodePtr& viewerNode,
     if (!target->spec->geoGroupTypeKnob.empty()) {
         target->type = std::dynamic_pointer_cast<KnobChoice>(target->node->getKnobByName(std::string(target->spec->geoGroupTypeKnob)));
     }
-    const int input = firstInputTaking(target->node, eDataKindGeometry);
-    target->input = (input >= 0) ? target->node->getInput(input) : NodePtr();
+    // The input the group field's dropdown reads, which Node::declareGeoGroupHint() decided.
+    target->input = target->node->getInput(target->group->getGeoGroupInput());
     if (!target->input) {
         *problem = tr("Reselect: %1 has no geometry connected to its input.").arg(name);
 
@@ -2023,6 +2055,7 @@ struct ReselectSession::Implementation {
         GeoComponentSelection selection;
         if (!input || !resolveReselectType(target, *input, &type, &error)
             || !SceneViewport::componentSelectionFromPattern(*input, type, target.group->getValue(0), &selection, &error)) {
+            view->setReselectLoading(false);
             showHint(gui, tr("Reselect: the group of %1 can't be read: %2").arg(QString::fromStdString(target.node->getLabel()), QString::fromStdString(error)));
             if (restoreViewer) {
                 restoreViewer();
@@ -2034,7 +2067,74 @@ struct ReselectSession::Implementation {
         node = target.node;
         detail = input;
         view->beginReselect(selection);
+        if (!view->applyQueuedPattern(*input, &error)) {
+            showHint(gui, tr("Reselect: the pattern can't be applied: %1").arg(QString::fromStdString(error)));
+        }
         showHint(gui, tr("Reselecting %1: Enter applies the selection, Escape cancels.").arg(QString::fromStdString(target.node->getLabel())));
+    }
+
+    void start(const ReselectTarget& target)
+    {
+        const bool shown = tab->getSceneViewedNode() == target.input;
+        if (!showInput(target.input)) {
+            showHint(gui, tr("Reselect: the viewer can't show the input of %1.").arg(QString::fromStdString(target.node->getLabel())));
+
+            return;
+        }
+        if (shown) {
+            if (GeoDetailConstPtr detail = view->shownDetail()) {
+                load(target, detail);
+
+                return;
+            }
+        }
+        pending = true;
+        // Entering the mode now routes Escape to cancel() while the input evaluates.
+        view->beginReselect(GeoComponentSelection());
+        view->setReselectLoading(true);
+        const U64 started = generation;
+        const EffectInstancePtr effect = target.input->getEffectInstance();
+        const double frame = tab->getTimeLine()->currentFrame();
+        auto* watcher = new QFutureWatcher<ReselectEvaluation>(view);
+        QObject::connect(watcher, &QFutureWatcher<ReselectEvaluation>::finished, view, [this, watcher, target, started]() {
+            const ReselectEvaluation result = watcher->result();
+            watcher->deleteLater();
+            if (started != generation) {
+                return;
+            }
+            if (!target.node->isActivated()) {
+                finish();
+
+                return;
+            }
+            if (!result.detail) {
+                if (view) {
+                    view->endReselect();
+                }
+                pending = false;
+                showHint(gui, tr("Reselect: the geometry of the input can't be computed: %1").arg(QString::fromStdString(result.error)));
+                if (restoreViewer) {
+                    restoreViewer();
+                    restoreViewer = nullptr;
+                }
+
+                return;
+            }
+            load(target, result.detail);
+        });
+        // Lets a GUI test type a pattern while the evaluation is surely still under way.
+        const int testDelayMs = qEnvironmentVariableIntValue("NATRON_TEST_RESELECT_DELAY_MS");
+        watcher->setFuture(QtConcurrent::run([effect, frame, testDelayMs]() {
+            if (testDelayMs > 0) {
+                QThread::msleep(testDelayMs);
+            }
+            ReselectEvaluation result;
+            if (effect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(frame, ViewIdx(0)), &result.detail, &result.error) != EffectInstance::eRenderRoIRetCodeOk) {
+                result.detail.reset();
+            }
+
+            return result;
+        }));
     }
 };
 
@@ -2063,62 +2163,27 @@ ReselectSession::begin()
 
         return;
     }
-    const bool shown = _imp->tab->getSceneViewedNode() == target.input;
-    if (!_imp->showInput(target.input)) {
-        showHint(_imp->gui, tr("Reselect: the viewer can't show the input of %1.").arg(QString::fromStdString(target.node->getLabel())));
+    _imp->start(target);
+}
+
+void
+ReselectSession::beginFor(const NodePtr& node)
+{
+    if (!_imp->view) {
+        return;
+    }
+    if (_imp->pending || _imp->view->isReselecting()) {
+        cancel();
+    }
+    ReselectTarget target;
+    QString problem;
+    if (!resolveReselectTarget(node, &target, &problem)) {
+        showHint(_imp->gui, problem);
 
         return;
     }
-    if (shown) {
-        if (GeoDetailConstPtr detail = _imp->view->shownDetail()) {
-            _imp->load(target, detail);
-
-            return;
-        }
-    }
-    _imp->pending = true;
-    // Entering the mode now routes Escape to cancel() while the input evaluates.
-    _imp->view->beginReselect(GeoComponentSelection());
-    const U64 generation = _imp->generation;
-    const EffectInstancePtr effect = target.input->getEffectInstance();
-    const double frame = _imp->tab->getTimeLine()->currentFrame();
-    auto* watcher = new QFutureWatcher<ReselectEvaluation>(_imp->view);
-    QObject::connect(watcher, &QFutureWatcher<ReselectEvaluation>::finished, _imp->view, [this, watcher, target, generation]() {
-        const ReselectEvaluation result = watcher->result();
-        watcher->deleteLater();
-        if (generation != _imp->generation) {
-            return;
-        }
-        ReselectTarget current;
-        QString ignored;
-        if (!findReselectTarget(_imp->viewerNode(), &current, &ignored) || (current.node != target.node)) {
-            _imp->finish();
-
-            return;
-        }
-        if (!result.detail) {
-            if (_imp->view) {
-                _imp->view->endReselect();
-            }
-            _imp->pending = false;
-            showHint(_imp->gui, tr("Reselect: the geometry of the input can't be computed: %1").arg(QString::fromStdString(result.error)));
-            if (_imp->restoreViewer) {
-                _imp->restoreViewer();
-                _imp->restoreViewer = nullptr;
-            }
-
-            return;
-        }
-        _imp->load(target, result.detail);
-    });
-    watcher->setFuture(QtConcurrent::run([effect, frame]() {
-        ReselectEvaluation result;
-        if (effect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(frame, ViewIdx(0)), &result.detail, &result.error) != EffectInstance::eRenderRoIRetCodeOk) {
-            result.detail.reset();
-        }
-
-        return result;
-    }));
+    lastGroupFieldNode() = node;
+    _imp->start(target);
 }
 
 void
@@ -2149,6 +2214,14 @@ void
 ReselectSession::cancel()
 {
     _imp->finish();
+}
+
+void
+rememberGroupField(const NodePtr& node)
+{
+    if (node) {
+        lastGroupFieldNode() = node;
+    }
 }
 
 void

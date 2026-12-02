@@ -42,7 +42,6 @@ class QAction;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
-class QLineEdit;
 class QMenu;
 class QSpinBox;
 class QToolButton;
@@ -80,6 +79,10 @@ public:
     // Called with every option and the category edited after the user changes one.
     void setEditCallback(const std::function<void(const GeoDisplayOptions&, ViewerMarkerCategoryEnum)>& callback);
 
+    // Called when the user shows or hides the group list.
+    void setGroupListCallback(const std::function<void(bool)>& callback);
+    void setGroupListShown(bool shown);
+
     // The checkable marker toggles, in ViewerMarkerEnum order.
     const QList<QAction*>& getGeometryToggleActions() const;
 
@@ -105,7 +108,8 @@ private:
     std::array<QDoubleSpinBox*, eViewerMarkerSizeLabel> _sizes;
     QSpinBox* _labelSize;
     std::array<QComboBox*, eViewerMarkerCount> _visibilities;
-    QLineEdit* _highlightGroup;
+    QToolButton* _groupList;
+    std::function<void(bool)> _groupListCallback;
     GeoDisplayOptions _options;
     ViewerMarkerCategoryEnum _editedCategory;
     std::function<void(const GeoDisplayOptions&, ViewerMarkerCategoryEnum)> _callback;

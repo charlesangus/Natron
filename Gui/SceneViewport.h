@@ -1430,8 +1430,36 @@ public:
     // Ends reselecting, putting back the pick mode and selection beginReselect() replaced.
     void endReselect();
 
+    /**
+     * @brief Sets whether the geometry reselecting selects in is still being evaluated. While it is,
+     * selectByPattern() keeps the pattern for applyQueuedPattern() instead of selecting.
+     **/
+    void setReselectLoading(bool loading);
+
+    /**
+     * @brief Ends the loading setReselectLoading() started and selects the pattern kept meanwhile, if any,
+     * in @p detail in place of the selection just loaded. False with @p error set when the pattern doesn't match.
+     **/
+    bool applyQueuedPattern(const GeoDetail& detail, std::string* error);
+
     // Combines @p picked with the component selection as select() combines prims.
     void selectComponents(const GeoComponentSelection& picked, SelectionModeEnum mode);
+
+    /**
+     * @brief Shows the pattern field over the view. Enter selects the components the pattern
+     * typed there matches, as selectByPattern() does, and closes it; Escape closes it.
+     **/
+    void openPatternSelect();
+
+    /**
+     * @brief Replaces the component selection with what the group @p pattern selects in the
+     * geometry shown, in the pick mode's type, or points while prims are picked. False with
+     * @p error set for a malformed pattern or when no geometry is shown.
+     **/
+    bool selectByPattern(const std::string& pattern, std::string* error);
+
+    // Selects what pattern matches in detail, as selectByPattern() does.
+    bool applyPattern(const GeoDetail& detail, const std::string& pattern, std::string* error);
 
     // The component of the pick mode nearest pos (widget coordinates); busy as for pickPrimAt().
     GeoComponentSelection pickComponentsAt(const QPoint& pos, bool* busy = nullptr);

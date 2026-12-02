@@ -716,7 +716,7 @@ future core work has solid ground to build on.
 | M706 | Volume Motion Blur Test Determinism | done | - | bosley-executor-2 | E14 | | | [M706-volume-motion-blur-test-determinism.md](PLAN/MILESTONES/M706-volume-motion-blur-test-determinism.md) |
 | M707 | Floated Viewer Overlay Capture | done | - | bosley-executor-2 | E10 | | | [M707-floated-viewer-overlay-capture.md](PLAN/MILESTONES/M707-floated-viewer-overlay-capture.md) |
 | M708 | Viewer Renders Without UI Context | doing | - | bosley-executor-2 | E14 | | | [M708-viewer-renders-without-ui-context.md](PLAN/MILESTONES/M708-viewer-renders-without-ui-context.md) |
-| M709 | Non-Blocking Unthreaded Viewer Close | doing | M699 | bosley-executor-2 | E14 | | | [M709-non-blocking-unthreaded-viewer-close.md](PLAN/MILESTONES/M709-non-blocking-unthreaded-viewer-close.md) |
+| M709 | Non-Blocking Unthreaded Viewer Close | done | M699 | bosley-executor-2 | E14 | | | [M709-non-blocking-unthreaded-viewer-close.md](PLAN/MILESTONES/M709-non-blocking-unthreaded-viewer-close.md) |
 | M710 | Stale Cue Clears The HUD | doing | - | bosley-executor-2 | E10 | | | [M710-stale-cue-clears-the-hud.md](PLAN/MILESTONES/M710-stale-cue-clears-the-hud.md) |
 | M711 | MoonRay Progressive Test Timing | doing | - | bosley-executor-2 | E14 | | | [M711-moonray-progressive-test-timing.md](PLAN/MILESTONES/M711-moonray-progressive-test-timing.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |

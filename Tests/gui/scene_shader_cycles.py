@@ -79,11 +79,11 @@ try:
     require(output.connectInput(ports.index("cycles_surface"), bsdf), "connect the BSDF to the Cycles Surface terminal")
     base_color = bsdf.getParam("base_color")
     require(base_color is not None, "the BSDF has a base_color parameter")
-    base_color.set(0.8, 0.0, 0.0)
+    base_color.set(0.8, 0.0, 0.0, 1.0)
     for name in ("color1", "color2"):
         param = checker.getParam(name)
         require(param is not None, "the checker has a %s parameter" % name)
-        param.set(0.0, 0.8, 0.0)
+        param.set(0.0, 0.8, 0.0, 1.0)
 
     # A child widget's wrapper dies with its parent's, and a menu's with the event that made it.
     _held = []
@@ -240,7 +240,7 @@ try:
         yield ("sleep", SETTLE_MS)
         save_shots("scene_shader_cycles_red")
 
-        yield from edit_shows("setting the BSDF's Base Color to blue", lambda: base_color.set(0.0, 0.0, 0.8), 2,
+        yield from edit_shows("setting the BSDF's Base Color to blue", lambda: base_color.set(0.0, 0.0, 0.8, 1.0), 2,
                               "scene_shader_cycles_blue")
         yield from edit_shows("connecting the checker to the BSDF's Base Color",
                               lambda: sg.connect(checker, "color", bsdf, "base_color"), 1, "scene_shader_cycles_green")

@@ -330,11 +330,15 @@ warningText(const UsdStageRefPtr& stage,
     contexts.push_back(UsdShadeTokens->universalRenderContext);
     for (const SdfPath& path : materials) {
         const UsdShadeMaterial material(stage->GetPrimAtPath(path));
-        const UsdShadeShader surface = material.ComputeSurfaceSource(contexts);
-        if (!surface) {
-            // One with no surface at all is not authored for another renderer.
-            if (!material.GetSurfaceOutputs().empty()) {
-                appendName(&noSurface, path.GetString());
+        const UsdShadeShader terminals[] = { material.ComputeSurfaceSource(contexts), material.ComputeDisplacementSource(contexts), material.ComputeVolumeSource(contexts) };
+        if (!terminals[0] && !terminals[1] && !terminals[2]) {
+            // One with no surface at all is not authored for another renderer. The schema gives
+            // every material an unauthored outputs:surface, so only an authored one counts.
+            for (const UsdShadeOutput& output : material.GetSurfaceOutputs()) {
+                if (output.GetAttr().IsAuthored()) {
+                    appendName(&noSurface, path.GetString());
+                    break;
+                }
             }
             continue;
         }
@@ -343,7 +347,9 @@ warningText(const UsdStageRefPtr& stage,
         }
         std::set<SdfPath> visited;
         std::vector<UsdShadeShader> shaders;
-        collectShaders(surface, &visited, &shaders);
+        for (const UsdShadeShader& terminal : terminals) {
+            collectShaders(terminal, &visited, &shaders);
+        }
         for (const UsdShadeShader& shader : shaders) {
             TfToken id;
             if (shader.GetShaderId(&id) && !id.IsEmpty() && !support.takesShader(id)) {

@@ -594,12 +594,14 @@ private:
             return true;
         }
         const bool animated = SceneNodeAuthoring::isAnimated(knob);
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
         // A curve is authored even at its default: the default identity curve is no empty array,
-        // which a renderer may read as no curve at all.
-        if (!animated && !knob->hasModifications() && (attribute.knob != NetworkKnobKind::Parametric)) {
+        // which a renderer may read as no curve at all. A ramp, which cannot be authored, is left
+        // to the renderer's default without a warning.
+        const bool authoredAtDefault = (attribute.knob == NetworkKnobKind::Parametric) && type;
+        if (!animated && !knob->hasModifications() && !authoredAtDefault) {
             return true;
         }
-        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
         if (!type) {
             warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: ramps are not supported yet.");
 

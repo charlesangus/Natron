@@ -67,7 +67,7 @@ protected:
 
 // The Cycles Displacement terminal moves the shading of the plane by the checker, and taking the
 // shader off it gives back the plane without it.
-TEST_F(USDRenderCyclesTerminalsTest, TheDisplacementTerminalChangesTheRenderUntilItIsRemoved)
+TEST_F(USDRenderCyclesTerminalsTest, GoldenDisplacementTerminalChangesTheRenderUntilItIsRemoved)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -95,7 +95,7 @@ TEST_F(USDRenderCyclesTerminalsTest, TheDisplacementTerminalChangesTheRenderUnti
 
 // A scatter volume on the Cycles Volume terminal fills the box, whose surface is transparent, and
 // taking it off leaves nothing to see.
-TEST_F(USDRenderCyclesTerminalsTest, TheVolumeTerminalFillsTheBoxUntilItIsRemoved)
+TEST_F(USDRenderCyclesTerminalsTest, GoldenVolumeTerminalFillsTheBoxUntilItIsRemoved)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;

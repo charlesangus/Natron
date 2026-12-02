@@ -162,7 +162,7 @@ TEST_F(USDRenderCyclesSettingsTest, ASettingIsAuthoredOnTheMaterialOnceChanged)
 
 // Bump only shades the plane as if it were displaced; True moves its surface, which shows in its
 // outline and in the shadows the raised squares cast, so the two render differently.
-TEST_F(USDRenderCyclesSettingsTest, SwitchingBumpToTrueDisplacementChangesTheRender)
+TEST_F(USDRenderCyclesSettingsTest, GoldenSwitchingBumpToTrueDisplacementChangesTheRender)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;

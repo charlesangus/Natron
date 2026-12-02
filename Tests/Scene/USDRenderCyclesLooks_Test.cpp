@@ -65,7 +65,7 @@ protected:
 
 // A Principled BSDF whose base colour and roughness are plates: a checkerboard fed to the builder
 // reaches its image textures as natron:// textures.
-TEST_F(USDRenderCyclesLooksTest, PrincipledWithPlates)
+TEST_F(USDRenderCyclesLooksTest, GoldenPrincipledWithPlates)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -90,7 +90,7 @@ TEST_F(USDRenderCyclesLooksTest, PrincipledWithPlates)
 
 // Layering with Mix Shader: a red diffuse under a sharp glossy coat, mixed by the facing ratio, so
 // the coat shows at grazing angles.
-TEST_F(USDRenderCyclesLooksTest, MixShaderLayering)
+TEST_F(USDRenderCyclesLooksTest, GoldenMixShaderLayering)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -112,7 +112,7 @@ TEST_F(USDRenderCyclesLooksTest, MixShaderLayering)
 }
 
 // A rough-free glass box, which refracts the light through it.
-TEST_F(USDRenderCyclesLooksTest, Glass)
+TEST_F(USDRenderCyclesLooksTest, GoldenGlass)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -129,7 +129,7 @@ TEST_F(USDRenderCyclesLooksTest, Glass)
 
 // Procedurals through their named outputs: noise's colour, a wave's factor through a colour ramp,
 // and Voronoi's distance as the mix between them.
-TEST_F(USDRenderCyclesLooksTest, ProceduralsWithNamedOutputs)
+TEST_F(USDRenderCyclesLooksTest, GoldenProceduralsWithNamedOutputs)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -155,7 +155,7 @@ TEST_F(USDRenderCyclesLooksTest, ProceduralsWithNamedOutputs)
 }
 
 // A tangent-space normal map read as data, not colour, bends the shading of a grey Principled BSDF.
-TEST_F(USDRenderCyclesLooksTest, NormalMap)
+TEST_F(USDRenderCyclesLooksTest, GoldenNormalMap)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;

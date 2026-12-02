@@ -770,6 +770,18 @@ future core work has solid ground to build on.
 | M688 | Keyword And Metadata Editor | todo | M685 |  | E29 | F45 | | [M688-keyword-and-metadata-editor.md](PLAN/MILESTONES/M688-keyword-and-metadata-editor.md) |
 | M689 | Photo Batch Export Presets | todo | M683, M684, M685 |  | E29 | F45 | | [M689-photo-batch-export-presets.md](PLAN/MILESTONES/M689-photo-batch-export-presets.md) |
 | M690 | Paste Develop Graph | todo | M684, M685, M686 |  | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
+| M712 | Scheduler Idle Abort Hand-Back | todo | - |  | E14 |  | | [M712-scheduler-idle-abort-hand-back.md](PLAN/MILESTONES/M712-scheduler-idle-abort-hand-back.md) |
+| M713 | Kernel Dict Attributes | todo | M362 |  | E9 |  | | [M713-kernel-dict-attributes.md](PLAN/MILESTONES/M713-kernel-dict-attributes.md) |
+| M714 | Packed Bezier USD Export | todo | M413 |  | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |
+| M715 | Utility Raster Motion Blur | todo | M514 |  | E19 |  | | [M715-utility-raster-motion-blur.md](PLAN/MILESTONES/M715-utility-raster-motion-blur.md) |
+| M716 | Shader Parameter Node | todo | M621, M352 |  | E9 | F2 | | [M716-shader-parameter-node.md](PLAN/MILESTONES/M716-shader-parameter-node.md) |
+| M717 | Personal Viewer Placement Collision | todo | M561 |  | E11 |  | | [M717-personal-viewer-placement-collision.md](PLAN/MILESTONES/M717-personal-viewer-placement-collision.md) |
+| M718 | Paint Catch-Up Reliability | todo | M314 |  | E9 | F11 | | [M718-paint-catch-up-reliability.md](PLAN/MILESTONES/M718-paint-catch-up-reliability.md) |
+| M719 | GeoModify Handle GUI Script | todo | M604, M612 |  | E9 |  | | [M719-geomodify-handle-gui-script.md](PLAN/MILESTONES/M719-geomodify-handle-gui-script.md) |
+| M720 | Level-Set Isosurface Display | todo | M417, M634 |  | E9 |  | | [M720-level-set-isosurface-display.md](PLAN/MILESTONES/M720-level-set-isosurface-display.md) |
+| M721 | Remote Build Attach And Timeout | todo | - |  | E2 |  | | [M721-remote-build-attach-and-timeout.md](PLAN/MILESTONES/M721-remote-build-attach-and-timeout.md) |
+| M722 | Edges Draw Over Selection Halo | todo | - |  | E10 |  | | [M722-edges-draw-over-selection-halo.md](PLAN/MILESTONES/M722-edges-draw-over-selection-halo.md) |
+| M723 | Viewer Pipe Insert Allowed | todo | M277 |  | E10 |  | | [M723-viewer-pipe-insert-allowed.md](PLAN/MILESTONES/M723-viewer-pipe-insert-allowed.md) |
 
 # Epics
 

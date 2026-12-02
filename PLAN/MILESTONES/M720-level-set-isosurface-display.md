@@ -1,0 +1,28 @@
+# M720 - Level-Set Isosurface Display
+
+Level-set fields read by USDVolume (and any `UsdVolVolume` whose OpenVDBAsset `fieldClass` is `levelSet`) display in the viewer as an isosurface mesh, using the same mesher, cache and async path F22 - Native VDB adds for native VDB prims. Needs a viewer-side loader for the field's grid (from `filePath` + `fieldName`, honouring time-sampled paths for sequences). Viewer-only; renders unchanged. User decision 2026-12-01: isosurface mesh. The members it builds on are in F22 - Native VDB, so it waits for F22's landing.
+
+## Scope
+
+**In:**
+- Viewer display of level-set volumes as an isosurface mesh, including sequences.
+
+**Out:**
+- Render delegate output, which is unchanged.
+- Fog and other non-level-set fields.
+
+## Phase 720.1: Loader and display
+
+- [ ] M720.P1.T1 — Load a level-set field grid for viewer display
+  - files: Engine/Nodes/Scene USD volume loader (grep for the existing OpenVDB asset handling used by F1 - VDB Volumes), Tests/Scene
+  - approach: Resolve `filePath` and `fieldName` (time-sampled paths per frame) and read the grid for the viewer, only when `fieldClass` is `levelSet`.
+  - verify: gtest: a level-set asset resolves to its grid; a fog asset is skipped; a sequence resolves a different file per frame.
+  - size: M
+
+- [ ] M720.P1.T2 — Mesh and display the level set through the F22 mesher, cache and async path
+  - files: the F22 native-VDB display code (grep for the isosurface mesher from M417/M634), viewer scene index code, Tests/Scene
+  - approach: Feed the loaded grid to the existing mesher and cache, on the same async path, so it never blocks the UI.
+  - verify: gtest: a level-set USDVolume produces a mesh in the viewer scene; a second request hits the cache.
+  - size: L
+
+**Verification gate:** a GUI check under Xvfb shows a level-set USDVolume as a surface; the new gtests pass; PR CI green.

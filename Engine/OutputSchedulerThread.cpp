@@ -3095,7 +3095,9 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
     }
 
     if (_imp->scheduler) {
-        ret |= _imp->scheduler->abortThreadedTaskIfWorking(keepOldestRender);
+        // A viewer's queued playback is either dropped by abortRenderingNoRestart() first, or meant to restart.
+        const bool isViewer = dynamic_cast<ViewerInstance*>(_imp->output.lock().get()) != NULL;
+        ret |= _imp->scheduler->abortThreadedTaskIfWorking(keepOldestRender, !isViewer);
     }
 
     return ret;

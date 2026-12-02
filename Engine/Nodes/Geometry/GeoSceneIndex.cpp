@@ -1197,6 +1197,7 @@ GeoSceneIndex::New(const SdfPath& prefix)
 
 GeoSceneIndex::GeoSceneIndex(const SdfPath& prefix)
     : _prefix(prefix.IsEmpty() ? SdfPath::AbsoluteRootPath() : prefix)
+    , _overlay(HdRetainedSceneIndex::New())
 {
     auto empty = std::make_shared<Snapshot>();
     empty->prims.emplace(SdfPath::AbsoluteRootPath(), std::make_unique<Prim>());

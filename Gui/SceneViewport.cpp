@@ -1730,6 +1730,7 @@ struct SceneViewportRenderer::Implementation {
     // The transform handles, if any, and the drag of one under way.
     bool hasHandles = false;
     TransformHandles handles;
+    bool geometryContext = false;
     SceneTransform::ToolEnum transformTool = SceneTransform::eToolSelect;
     SceneTransform::SpaceEnum transformSpace = SceneTransform::eSpaceWorld;
     SceneTransform::PivotEnum transformPivot = SceneTransform::ePivotSelectionCentre;
@@ -3951,7 +3952,7 @@ struct SceneViewportRenderer::Implementation {
      **/
     bool computeSelectionFrame(SceneGizmo::Frame* frame) const
     {
-        if ((transformTool == SceneTransform::eToolSelect) || (transformTool == SceneTransform::eToolNodeHandle) || !currentStage()) {
+        if (geometryContext || (transformTool == SceneTransform::eToolSelect) || (transformTool == SceneTransform::eToolNodeHandle) || !currentStage()) {
             return false;
         }
         const std::vector<UsdPrim> prims = transformablePrims();
@@ -6320,7 +6321,15 @@ SceneViewportRenderer::SceneViewportRenderer()
             listener();
         }
     };
-    _imp->boxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished));
+    // Native geometry under Storm is drawn from the scene index, not the stage, but the budget
+    // weighs and boxes it the same.
+    _imp->boxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished, SceneDrawBoxes::RowLister(), [imp]() {
+        SceneDrawBoxes::NativeGeometry native;
+        native.convert = imp->geoSceneIndex->convert();
+        native.prefix = imp->geoSceneIndex->prefix();
+
+        return native;
+    }));
     _imp->standInBoxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished, [imp](const UsdStageRefPtr& stage, const SceneDrawFilter::Rules& rules) {
         return SceneDrawBoxes::standInRows(stage, rules, imp->standInByModel);
     }));
@@ -6951,6 +6960,7 @@ SceneViewportRenderer::getBudgetStats() const
     stats.countMs = units ? units->countMs : 0.;
     stats.countReadMs = units ? units->countReadMs : 0.;
     stats.unitsComputed = computed;
+    stats.nativeUnits = units ? units->nativeCount : 0;
     stats.solvesDiscarded = solvesDiscarded;
     stats.solveMs = solved ? solved->solveMs : 0.;
     stats.boxesMs = solved ? solved->boxesMs : 0.;
@@ -8445,6 +8455,12 @@ bool
 SceneViewportRenderer::isComponentTransformDrag() const
 {
     return (_imp->dragHandle != SceneGizmo::kNoHandle) && _imp->dragComponents;
+}
+
+void
+SceneViewportRenderer::setGeometryContext(bool geometry)
+{
+    _imp->geometryContext = geometry;
 }
 
 void
@@ -16635,8 +16651,11 @@ SceneViewport::setGeometryContext(bool geometry)
         return;
     }
     _imp->geometryContext = geometry;
+    _imp->renderer.setGeometryContext(geometry);
     clearSceneComponentHighlight();
     refreshComponentState();
+    publishState();
+    update();
 }
 
 bool
@@ -17605,6 +17624,7 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("countMs")] = stats.countMs;
     published[QString::fromUtf8("countReadMs")] = stats.countReadMs;
     published[QString::fromUtf8("unitsComputed")] = QVariant::fromValue<qulonglong>(stats.unitsComputed);
+    published[QString::fromUtf8("nativeUnits")] = QVariant::fromValue<qulonglong>(stats.nativeUnits);
     published[QString::fromUtf8("solveMs")] = stats.solveMs;
     published[QString::fromUtf8("boxesMs")] = stats.boxesMs;
     published[QString::fromUtf8("solvesDiscarded")] = QVariant::fromValue<qulonglong>(stats.solvesDiscarded);
@@ -18947,7 +18967,7 @@ SceneViewport::paintGL()
     painter.setRenderHint(QPainter::TextAntialiasing);
     {
         // For scripts: the numbers painted, the in-place refreshes of the viewed geometry with the
-        // resyncs they caused, whether it is staged as a layer, the points it shows, the prims its
+        // prims they rebuilt, whether it is staged as a layer, the points it shows, the prims its
         // scene index removed and added, and the frame it was evaluated at.
         GeoLabelPaint labelPaint;
         labelPaint.keepLabels = property("natronGeoPublishLabels").toBool();
@@ -18966,7 +18986,7 @@ SceneViewport::paintGL()
         setProperty("natronGeoLabels", labelPaint.painted);
         publishGeoMarkers(labelPaint);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
-        setProperty("natronGeoRefreshResyncs", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshResyncCount()));
+        setProperty("natronGeoRefreshRebuilds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshRebuildCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
         U64 indexRemoved = 0;

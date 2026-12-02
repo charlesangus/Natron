@@ -918,6 +918,12 @@ public:
     bool isGeoTransformDrag() const;
 
     /**
+     * @brief Whether the view shows geometry, where the selection gets no transform widget: its
+     * prims are a display of the geometry, which only the geometry's own handles edit.
+     **/
+    void setGeometryContext(bool geometry);
+
+    /**
      * @brief The transform widget's tool, frame and origin (SceneTransform::ToolEnum, SpaceEnum
      * and PivotEnum): the handles of the tool on the selected prims.
      **/
@@ -1396,6 +1402,8 @@ public:
         double countMs = 0.;
         double countReadMs = 0.;
         unsigned long long unitsComputed = 0;
+        // Of the latest units, those for the native geometry's partitions.
+        unsigned long long nativeUnits = 0;
         // Of the latest budget the worker solved: its solve, and the building of its boxes.
         double solveMs = 0.;
         double boxesMs = 0.;

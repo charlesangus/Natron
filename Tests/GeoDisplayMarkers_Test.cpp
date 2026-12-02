@@ -36,11 +36,17 @@
 #include <QPainter>
 
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/ViewerMarkers.h"
 #include "Gui/GeoDisplay.h"
+
+#include <pxr/imaging/hd/retainedSceneIndex.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/sdf/path.h>
 
 NATRON_NAMESPACE_USING
 
@@ -169,6 +175,75 @@ protected:
     ScenePayload _payload;
     SceneStage _stage;
     GeoDisplay _display;
+};
+
+// @p source with a point scale added, which no guide is drawn from.
+GeoDetailConstPtr
+withPscale(const GeoDetailConstPtr& source)
+{
+    GeoDetailBuilder b { GeoDetail(*source) };
+    GeoAttributeDesc desc;
+    desc.name = "pscale";
+    GeoAttribute& pscale = b.addAttribute(eGeoAttribClassPoint, desc);
+    for (GeoIndex i = 0; i < source->pointCount(); ++i) {
+        pscale.set<float>(std::size_t(source->pointMap().offsetFromIndex(i)), 0.5f);
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// @p source with its first point moved.
+GeoDetailConstPtr
+withFirstPointMoved(const GeoDetailConstPtr& source)
+{
+    GeoDetailBuilder b { GeoDetail(*source) };
+    b.setPointPosition(0, 0.5, -0.5, 0.);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// Shows every guide drawn from the geometry alone.
+GeoDisplayOptions
+allGeometryGuides()
+{
+    GeoDisplayOptions options;
+    ViewerMarkerSettings& displayed = options.markers.categories[eViewerMarkerCategoryDisplayed];
+    for (ViewerMarkerEnum marker : { eViewerMarkerPointMarkers, eViewerMarkerVertexMarkers, eViewerMarkerPrimitiveNormals, eViewerMarkerHulls,
+                                     eViewerMarkerTintBackfaces }) {
+        displayed.shown[marker] = true;
+    }
+
+    return options;
+}
+
+class NoticeCounter
+    : public PXR_NS::HdSceneIndexObserver {
+public:
+    void PrimsAdded(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& entries) override
+    {
+        notices += int(entries.size());
+    }
+
+    void PrimsRemoved(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& entries) override
+    {
+        notices += int(entries.size());
+    }
+
+    void PrimsDirtied(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& entries) override
+    {
+        notices += int(entries.size());
+    }
+
+    void PrimsRenamed(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                      const RenamedPrimEntries& entries) override
+    {
+        notices += int(entries.size());
+    }
+
+    int notices = 0;
 };
 
 GeoComponentSelection
@@ -365,4 +440,71 @@ TEST_F(GeoDisplayMarkersTest, NearPointerLabelsOnDenseGeometryReachEveryNearbyPo
     ASSERT_LT(expected, 1000);
     EXPECT_EQ(painted, expected);
     EXPECT_EQ(labels.kinds["pointNumbers"], expected);
+}
+
+TEST_F(GeoDisplayMarkersTest, PscaleOnlyChangeRebuildsNoGuide)
+{
+    const GeoDetailConstPtr quad = makeQuad();
+    serve(quad);
+    _display.setOptions(allGeometryGuides());
+    _display.setComponentState(eGeoComponentPoints, pointsSelection({ 2 }));
+    sync();
+    const std::map<std::string, GeoGuideSummary> before = _display.getGuideSummary();
+    ASSERT_EQ(guide("PointMarkers").count, 4);
+    ASSERT_EQ(guide("VertexMarkers").count, 4);
+    ASSERT_EQ(guide("PrimitiveNormals").count, 1);
+    ASSERT_EQ(guide("Hulls").count, 1);
+    ASSERT_TRUE(hasGuide("SelectedPoints"));
+
+    const GeoDetailConstPtr scaled = withPscale(quad);
+    serve(scaled);
+    sync();
+    const std::map<std::string, GeoGuideSummary> after = _display.getGuideSummary();
+    ASSERT_EQ(after.size(), before.size());
+    for (const auto& entry : before) {
+        EXPECT_EQ(after.at(entry.first).version, entry.second.version) << entry.first;
+    }
+
+    // A moved point is an input of the guides drawn from positions.
+    serve(withFirstPointMoved(scaled));
+    sync();
+    EXPECT_GT(guide("PointMarkers").version, before.at("PointMarkers").version);
+    EXPECT_GT(guide("Hulls").version, before.at("Hulls").version);
+}
+
+TEST_F(GeoDisplayMarkersTest, StormGuidesAreOverlayPrimsEditedInPlace)
+{
+    const PXR_NS::SdfPath markers("/NatronGeometryDisplay/PointMarkers");
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    NoticeCounter counter;
+    index->overlay()->AddObserver(PXR_NS::HdSceneIndexObserverPtr(&counter));
+
+    // An empty detail draws no guide and tells the overlay nothing.
+    GeoDetailBuilder empty;
+    serve(std::make_shared<const GeoDetail>(empty.finish()));
+    _display.setOptions(allGeometryGuides());
+    sync();
+    EXPECT_EQ(counter.notices, 0);
+    EXPECT_FALSE(index->overlay()->GetPrim(markers).dataSource);
+
+    const GeoDetailConstPtr quad = makeQuad();
+    serve(quad);
+    sync();
+    const PXR_NS::HdSceneIndexPrim prim = index->overlay()->GetPrim(markers);
+    EXPECT_TRUE(bool(prim.dataSource));
+    EXPECT_EQ(prim.primType, PXR_NS::HdPrimTypeTokens->points);
+    EXPECT_FALSE(_display.stagesGeometryLayer());
+    const U64 version = guide("PointMarkers").version;
+
+    counter.notices = 0;
+    serve(withPscale(quad));
+    sync();
+    EXPECT_EQ(counter.notices, 0);
+    EXPECT_EQ(guide("PointMarkers").version, version);
+
+    // Taken off the index, the guides leave its overlay.
+    index->overlay()->RemoveObserver(PXR_NS::HdSceneIndexObserverPtr(&counter));
+    _display.setGeometrySceneIndex(nullptr);
+    EXPECT_FALSE(index->overlay()->GetPrim(markers).dataSource);
 }

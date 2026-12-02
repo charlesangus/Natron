@@ -40,6 +40,7 @@
 #undef emit
 #endif
 #include <pxr/base/tf/refPtr.h>
+#include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/usd/sdf/path.h>
 #ifdef NATRON_GEOSCENEINDEX_RESTORE_EMIT
@@ -133,6 +134,16 @@ public:
         return _prefix;
     }
 
+    /**
+     * @brief Prims drawn over the served geometry, such as display guides, which a render index
+     * built while this scene index is armed merges in at the root beside it. Edited by whoever owns
+     * the prims, with the stage lock held exclusively.
+     **/
+    const PXR_NS::HdRetainedSceneIndexRefPtr& overlay() const
+    {
+        return _overlay;
+    }
+
     /** @brief The convert served now, null when none is. */
     std::shared_ptr<const GeoUsdConvert> convert() const;
 
@@ -181,6 +192,7 @@ private:
     std::shared_ptr<const Snapshot> snapshot() const;
 
     PXR_NS::SdfPath _prefix;
+    PXR_NS::HdRetainedSceneIndexRefPtr _overlay;
     mutable std::mutex _mutex;
     std::shared_ptr<const Snapshot> _snapshot;
     std::atomic<std::size_t> _removedNotices { 0 };

@@ -85,6 +85,8 @@ target_link_libraries(NatronGui
     PRIVATE
         qhttpserver
         ${NATRON_USD_GUI_LIBRARIES}
+        # Volume bounds guides and picking, and the prim inspector's grid details.
+        usdVol
 )
 target_include_directories(NatronGui
     PRIVATE

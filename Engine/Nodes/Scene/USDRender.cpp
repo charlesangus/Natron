@@ -2482,6 +2482,9 @@ USDRender::readRenderSetup(double time,
     }
     setup->domes = RenderSettingsPrim::domeLights(stage);
     RenderSettingsPrim::addDomeLightCameraVisibility(stage, setup->domes, active.time, &setup->request.settings);
+    setup->request.camera = cameraPath;
+    setup->request.fit = fit;
+    setup->request.pixelAspect = par;
 
     return readSetupCamera(&active, setup, error);
 } // USDRender::readRenderSetup

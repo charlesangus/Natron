@@ -167,6 +167,7 @@
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/xformCache.h>
+#include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_SCENEVIEWPORT_RESTORE_EMIT
@@ -1388,6 +1389,9 @@ struct SceneViewportRenderer::Implementation {
     // to be given them. Touched only by whichever thread holds the engine.
     SdfPathVector selectedPaths;
     bool selectedPathsChanged = true;
+    // Whether the engine renders through a scene camera rather than a free one. Touched only by
+    // whichever thread holds the engine.
+    bool engineThroughCamera = false;
     // The componentHighlight applySelection() last gave the engine. Touched only by whichever
     // thread holds the engine.
     bool componentHighlightApplied = false;
@@ -1467,6 +1471,9 @@ struct SceneViewportRenderer::Implementation {
     // Why the refinement's delegate is not rendering now, from its status: unlike rendererError it
     // does not stop the refinement, which tries the delegate again at the next edit.
     std::string refineError;
+    // Why the camera looked through is not the one rendered from; written by the render path and
+    // read by paintGL under rendererErrorMutex.
+    mutable std::string cameraWarning;
     // Why the last render threw, until a paint takes it.
     std::string renderError;
     // Whether the last render that kept its renderer found Scene Default naming another.
@@ -1492,7 +1499,7 @@ struct SceneViewportRenderer::Implementation {
     struct BackgroundFrame {
         int width = 0;
         int height = 0;
-        GfFrustum frustum;
+        HydraRender::EngineCamera camera;
         UsdImagingGLRenderParams params;
         LightingModeEnum lightingMode = eLightingModeAuto;
         OCIO_NAMESPACE::ConstProcessorRcPtr displayProcessor;
@@ -1589,6 +1596,7 @@ struct SceneViewportRenderer::Implementation {
     U64 guidesRulesVersion = 0;
     double guidesTimeCode = 0.;
     double guidesLength = 0.;
+    std::uint64_t guidesVolumeGeneration = 0;
     std::atomic<double> guideSize { 1. };
     std::vector<DrawnGuide> drawnGuides;
     bool recordDrawnGuides = false;
@@ -1600,7 +1608,7 @@ struct SceneViewportRenderer::Implementation {
     SceneGizmo::Frame overlayHandleFrame;
     bool overlayHandleSelection = false;
     // Indices into guides, unselected cameras, unselected lights and selected ones, without the
-    // look-through camera's.
+    // look-through camera's or unselected volumes'.
     std::vector<int> guideBatches[3];
     // Cleared by the main thread when the selection changes, whichever thread holds the engine.
     std::atomic<bool> guideBatchesValid { false };
@@ -1914,6 +1922,10 @@ struct SceneViewportRenderer::Implementation {
             summary->scan = SceneGuides::scanGuidesUnder(stage->GetPseudoRoot());
             finishStageSummary(stage, nullptr, summary.get());
         }
+        // A volume's field files may now be other ones, or the same names in a new layer's context.
+        if (volumeFiles) {
+            volumeFiles->invalidate();
+        }
         std::lock_guard<std::mutex> lock(summaryMutex);
         stageSummary = summary;
 
@@ -1967,6 +1979,10 @@ struct SceneViewportRenderer::Implementation {
             // come: at worst a frame is drawn with that chunk's guides missing.
             summary->editCount = summary->stageEditCount + sceneStage->getLoadEditCount();
             finishStageSummary(stage, current.get(), summary.get());
+            // A loaded payload can bring in a volume's fields, or name its files in a new layer's context.
+            if (volumeFiles) {
+                volumeFiles->invalidate();
+            }
             std::lock_guard<std::mutex> summaryLock(summaryMutex);
             if (stageSummary == current) {
                 stageSummary = summary;
@@ -2019,7 +2035,9 @@ struct SceneViewportRenderer::Implementation {
         const double length = guideLength();
         std::unique_lock<std::mutex> rulesLock(rulesMutex);
         const U64 rulesVersion = drawRulesVersion;
-        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion)) {
+        // Before the build, so that a box landing during it builds them again.
+        const std::uint64_t volumeGeneration = volumeFiles ? volumeFiles->generation() : 0;
+        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion) || (guidesVolumeGeneration != volumeGeneration)) {
             const UsdStageRefPtr stage = currentStage();
             guides.clear();
             if (stage && summary) {
@@ -2032,9 +2050,10 @@ struct SceneViewportRenderer::Implementation {
                     }
                 }
                 rulesLock.unlock();
-                guides = SceneGuides::buildGuides(stage, shown, UsdTimeCode(time), length);
+                guides = SceneGuides::buildGuides(stage, shown, UsdTimeCode(time), length, volumeFiles.get());
             }
             guidesRulesVersion = rulesVersion;
+            guidesVolumeGeneration = volumeGeneration;
             guidesSummary = summary;
             guidesTimeCode = time;
             guidesLength = length;
@@ -2062,8 +2081,12 @@ struct SceneViewportRenderer::Implementation {
                 if (guide.path == lookThrough) {
                     continue;
                 }
+                const bool selectedGuide = isSelected(guide.path);
+                if ((guide.kind == SceneGuides::eGuideKindVolume) && !selectedGuide) {
+                    continue;
+                }
                 const bool isCamera = (guide.kind == SceneGuides::eGuideKindCamera);
-                guideBatches[isSelected(guide.path) ? 2 : (isCamera ? 0 : 1)].push_back(i);
+                guideBatches[selectedGuide ? 2 : (isCamera ? 0 : 1)].push_back(i);
             }
             guideBatchesValid = true;
         }
@@ -2288,6 +2311,43 @@ struct SceneViewportRenderer::Implementation {
         return !lookThrough.empty() && (lookThroughOverridePath == lookThrough);
     }
 
+    // The camera a delegate renders through: the one looked through, unless it is drawn from an
+    // override, a transform its prim does not have, or renderableCamera() rejects it. Empty for
+    // the free camera, with cameraWarning saying why when the camera was rejected. Needs stageMutex.
+    SdfPath renderCameraPath() const
+    {
+        const UsdGeomCamera camera = lookThroughCamera();
+        if (hasLookThroughOverride() || !camera) {
+            setCameraWarningCopy(std::string());
+
+            return SdfPath();
+        }
+        std::string error;
+        if (!HydraRender::renderableCamera(camera.GetPrim().GetStage(), camera.GetPath(), &error)) {
+            setCameraWarningCopy("Looking through " + camera.GetPath().GetString() + " failed: " + error + " Showing the free camera.");
+
+            return SdfPath();
+        }
+        setCameraWarningCopy(std::string());
+
+        return camera.GetPath();
+    }
+
+    // What a delegate renders through at width x height, as computeFrustum() frames it. Needs
+    // stageMutex.
+    HydraRender::EngineCamera engineCamera(int width,
+                                           int height) const
+    {
+        HydraRender::EngineCamera camera;
+        camera.camera = renderCameraPath();
+        camera.fit = HydraRender::eFitModeVertical;
+        camera.frustum = computeFrustum(width, height);
+        camera.width = width;
+        camera.height = height;
+
+        return camera;
+    }
+
     // The camera looked through at the shown time, drawn from the override when there is one.
     // Needs stageMutex.
     GfCamera lookThroughGfCamera(const UsdGeomCamera& camera) const
@@ -2309,7 +2369,8 @@ struct SceneViewportRenderer::Implementation {
 
         if (UsdGeomCamera camera = lookThroughCamera()) {
             GfCamera gfCamera = lookThroughGfCamera(camera);
-            // Keeps the camera's vertical aperture, as usdview does without a camera mask.
+            // Keeps the camera's vertical aperture, as usdview does without a camera mask; the
+            // fit engineCamera() gives is the same.
             CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
 
             return gfCamera.GetFrustum();
@@ -2534,6 +2595,7 @@ struct SceneViewportRenderer::Implementation {
 
                     return new SelectionEngine(parameters);
                 }));
+                engineThroughCamera = false;
                 filterInstanceId = scope.getInstanceId();
                 applySelection();
                 ++engineCount;
@@ -2594,6 +2656,15 @@ struct SceneViewportRenderer::Implementation {
         std::lock_guard<std::mutex> lock(rendererErrorMutex);
 
         rendererError = error;
+    }
+
+    void setCameraWarningCopy(const std::string& warning) const
+    {
+        std::lock_guard<std::mutex> lock(rendererErrorMutex);
+
+        if (cameraWarning != warning) {
+            cameraWarning = warning;
+        }
     }
 
     void setRefineErrorCopy(const std::string& error)
@@ -3008,8 +3079,8 @@ struct SceneViewportRenderer::Implementation {
         frame.imageKept = false;
 
         return kept && sceneStage && (frame.fbo == fbo) && (frame.width == width) && (frame.height == height)
-            && (frame.frustum.ComputeViewMatrix() == frustum.ComputeViewMatrix())
-            && (frame.frustum.ComputeProjectionMatrix() == frustum.ComputeProjectionMatrix())
+            && (frame.camera.frustum.ComputeViewMatrix() == frustum.ComputeViewMatrix())
+            && (frame.camera.frustum.ComputeProjectionMatrix() == frustum.ComputeProjectionMatrix())
             && (frame.params == params)
             && std::equal(frame.background, frame.background + 3, backgroundShown)
             && (frame.displayProcessor == displayProcessor) && (frame.gain == gradeGain()) && (frame.gamma == displayTransform.gamma)
@@ -3579,18 +3650,14 @@ struct SceneViewportRenderer::Implementation {
         engine->SetLightingState(lit ? GlfSimpleLightVector() : GlfSimpleLightVector(1, light), material, GfVec4f(ambient, ambient, ambient, 1.f));
     }
 
-    void setCamera(const GfFrustum& frustum,
-                   int width,
-                   int height,
+    void setCamera(const HydraRender::EngineCamera& camera,
                    bool lit)
     {
         // Buffers of another size are new ones, whatever a render then draws into them.
-        if ((width != aovFrame.width) || (height != aovFrame.height)) {
+        if ((camera.width != aovFrame.width) || (camera.height != aovFrame.height)) {
             aovFrame.valid = false;
         }
-        engine->SetRenderBufferSize(GfVec2i(width, height));
-        engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), width, height)));
-        engine->SetCameraState(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix());
+        HydraRender::setEngineCamera(engine.get(), camera, &engineThroughCamera);
         setLights(lit);
     }
 
@@ -3963,8 +4030,8 @@ struct SceneViewportRenderer::Implementation {
         }
     }
 
-    // The camera and light guides, but the camera looked through's, as one batch of lines per
-    // colour, depth-tested against Storm's presented depth; selected ones in the selection colour.
+    // The camera and light guides, but the camera looked through's, and the selected volumes' boxes,
+    // as one batch of lines per colour, depth-tested against Storm's presented depth; selected ones in the selection colour.
     // Builds them again for a changed stage only if stageReadable, which needs stageMutex.
     void drawGuides(const GfFrustum& frustum,
                     int width,
@@ -5402,9 +5469,30 @@ struct SceneViewportRenderer::Implementation {
         return path;
     }
 
+    // The visible volume whose box the ray through pixel (x, y) enters first, with the world points
+    // where it enters and leaves the box. Picks volumes for every renderer by their boxes, as a
+    // pick pass may draw no volume. Needs stageMutex.
+    std::string pickVolume(const GfFrustum& frustum,
+                           int width,
+                           int height,
+                           int x,
+                           int y,
+                           GfVec3d* enter,
+                           GfVec3d* exit)
+    {
+        // From the near plane, so a box the near plane cuts is entered where it is drawn.
+        const GfRay ray = frustum.ComputePickRay(GfVec2d(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height));
+        const std::vector<SceneGuides::Guide>& all = currentGuides();
+        const int hit = SceneGuides::hitVolume(ray, all, enter, exit);
+
+        return (hit < 0) ? std::string() : all[hit].path;
+    }
+
     // Last, so that they go first: their workers read the members above.
     std::unique_ptr<SceneDrawBoxes> boxes;
     std::unique_ptr<SceneDrawBoxes> standInBoxes;
+    // The boxes of volumes with no authored extent, read from their files at the shown time.
+    std::unique_ptr<SceneGuides::VolumeFileBounds> volumeFiles;
 };
 
 SceneViewportRenderer::SceneViewportRenderer()
@@ -5478,6 +5566,10 @@ SceneViewportRenderer::SceneViewportRenderer()
     _imp->standInBoxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished, [imp](const UsdStageRefPtr& stage, const SceneDrawFilter::Rules& rules) {
         return SceneDrawBoxes::standInRows(stage, rules, imp->standInByModel);
     }));
+    const SceneGuides::VolumeFileBounds::StageReader volumeReader = [boxReader](const SceneGuides::VolumeFileBounds::StageRead& read) {
+        boxReader([&read](const UsdStageRefPtr& stage, U64, U64) { read(stage); });
+    };
+    _imp->volumeFiles.reset(new SceneGuides::VolumeFileBounds(volumeReader, boxPublished));
 }
 
 SceneViewportRenderer::~SceneViewportRenderer()
@@ -5485,6 +5577,7 @@ SceneViewportRenderer::~SceneViewportRenderer()
     // Ahead of the rest: until it returns its worker may call the snapshot, which reads
     // stageMutex and the stage. It does not wait for the delegate to stop.
     _imp->progressive.reset();
+    _imp->volumeFiles.reset();
     _imp->standInBoxes.reset();
     _imp->boxes.reset();
     SceneWriteBarrier::unregisterParticipant(_imp->participant);
@@ -6125,7 +6218,8 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     view.valid = true;
     view.width = width;
     view.height = height;
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
+    const GfFrustum& frustum = camera.frustum;
     view.viewMatrix = frustum.ComputeViewMatrix();
     view.projection = frustum.ComputeProjectionMatrix();
     view.params = _imp->currentRenderParams();
@@ -6144,7 +6238,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
     frame.width = width;
     frame.height = height;
-    frame.frustum = frustum;
+    frame.camera = camera;
     frame.params = view.params;
     frame.lightingMode = _imp->lightingMode;
     frame.displayProcessor = _imp->displayProcessor;
@@ -6219,19 +6313,19 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     // The frame was prepared before ensureEngine() gave the engine the selection posted since.
     frame.params.highlight = _imp->componentHighlightApplied;
     section.collectWith(_imp->engine->GetHgi());
-    _imp->noteFrameCamera(frame.frustum);
+    _imp->noteFrameCamera(frame.camera.frustum);
     if (frame.tintOnly) {
         frame.params.enableSceneLights = _imp->usesSceneLights(frame.lightingMode);
         // Checked again, as the frame may have been prepared before a change the lock kept out. A
         // full frame then: one refused here would be prepared again for the same view.
-        frame.tintOnly = _imp->aovsHold(frame.width, frame.height, frame.frustum, frame.params);
+        frame.tintOnly = _imp->aovsHold(frame.width, frame.height, frame.camera.frustum, frame.params);
     }
     if (frame.tintOnly) {
         // The draw filter is not serviced: a change it took in now would need a render.
         std::string what;
         bool failed = false;
         try {
-            _imp->setCamera(frame.frustum, frame.width, frame.height, frame.params.enableSceneLights);
+            _imp->setCamera(frame.camera, frame.params.enableSceneLights);
         } catch (const std::exception& e) {
             failed = true;
             what = e.what();
@@ -6265,7 +6359,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
 
         return true;
     }
-    _imp->noteFillView(frame.frustum, frame.width, frame.height);
+    _imp->noteFillView(frame.camera.frustum, frame.width, frame.height);
     _imp->serviceDrawFilter(true);
     // A batch of the fill is shown by its first pass, so the next batch follows that image.
     const bool fillStep = _imp->drawFillStep;
@@ -6281,7 +6375,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     bool failed = false;
     try {
         _imp->applyStormSettings();
-        _imp->setCamera(frame.frustum, frame.width, frame.height, frame.params.enableSceneLights);
+        _imp->setCamera(frame.camera, frame.params.enableSceneLights);
         for (; (passes < (fillStep ? 1 : kMaxRenderPasses)) && !converged && !ended(passes); ++passes) {
             RenderDelegates::runRenderFaultHook();
             if (passes == 0) {
@@ -6322,7 +6416,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     }
     _imp->noteBudgetFrameRendered();
     converged = converged && !_imp->drawFilling;
-    _imp->noteAovs(converged, frame.width, frame.height, frame.frustum, frame.params);
+    _imp->noteAovs(converged, frame.width, frame.height, frame.camera.frustum, frame.params);
     _imp->sceneLit = frame.params.enableSceneLights;
     if (timed) {
         // Only the render thread waits here, and the image could not be shown before the GPU is
@@ -7192,7 +7286,13 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
             if (!prim) {
                 continue;
             }
-            const GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            if (bound.IsEmpty() && prim.IsA<UsdVolVolume>()) {
+                // With no authored extent, the box the volume's guide draws, from its files.
+                bound = GfBBox3d(SceneGuides::computeVolumeLocalBounds(prim, time, _imp->volumeFiles.get()),
+                                 xforms.GetLocalToWorldTransform(prim))
+                            .ComputeAlignedRange();
+            }
             if (bound.IsEmpty()) {
                 // A camera, light or empty transform has no extent: frame where it is.
                 range.UnionWith(xforms.GetLocalToWorldTransform(prim).Transform(GfVec3d(0.)));
@@ -7874,7 +7974,8 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     }
 
     const UsdStageRefPtr stage = _imp->currentStage();
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
+    const GfFrustum& frustum = camera.frustum;
     _imp->noteFrameCamera(frustum);
     _imp->sceneLit = _imp->usesSceneLights();
     UsdImagingGLRenderParams params = _imp->renderParams();
@@ -7891,7 +7992,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         std::string what;
         bool failed = false;
         try {
-            _imp->setCamera(frustum, width, height, _imp->sceneLit);
+            _imp->setCamera(camera, _imp->sceneLit);
         } catch (const std::exception& e) {
             failed = true;
             what = e.what();
@@ -7913,7 +8014,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         }
     } else if (!kept) {
         Implementation::clearFrameTarget(_imp->backgroundShown);
-        _imp->setCamera(frustum, width, height, _imp->sceneLit);
+        _imp->setCamera(camera, _imp->sceneLit);
         SceneDrawTiming* timing = _imp->drawTiming.get();
         const bool timed = timing && timing->frameStarting(std::chrono::steady_clock::now());
         int passes = 0;
@@ -8124,7 +8225,8 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
 #ifdef NATRON_HAVE_GPU
     _imp->maintainDeviceColor(progressive);
 #endif
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
+    const GfFrustum& frustum = camera.frustum;
     const bool held = _imp->stageHeld;
     HydraRender::ProgressiveRender::Status status;
     if (!held) {
@@ -8137,6 +8239,9 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         }
         HydraRender::ProgressiveRender::View view;
         view.frustum = frustum;
+        view.camera = camera.camera;
+        view.fit = camera.fit;
+        view.pixelAspect = camera.pixelAspect;
         view.width = width;
         view.height = height;
         view.time = UsdTimeCode(_imp->timeCode());
@@ -8285,6 +8390,17 @@ SceneViewportRenderer::pick(int x,
         const GfFrustum frustum = _imp->computeFrustum(width, height);
         const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
         const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
+        GfVec3d volumeEnter, volumeExit;
+        const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+        if (!volumePath.empty()) {
+            const GfMatrix4d viewProjection = viewMatrix * projection;
+            const auto windowDepth = [&viewProjection](const GfVec3d& point) { return (viewProjection.Transform(point)[2] + 1.) * 0.5; };
+            // A prim drawn in front of the volume's box, or inside it, wins.
+            if (path.empty() || (nearest > windowDepth(volumeExit))) {
+                path = volumePath;
+                nearest = windowDepth(volumeEnter);
+            }
+        }
         // A box wins a tie with a prim, and a guide a tie with either.
         GfVec3d boxPoint;
         const SdfPath boxPath = _imp->pickBox(frustum, width, height, x, y, &boxPoint);
@@ -8344,6 +8460,14 @@ SceneViewportRenderer::pick(int x,
         path = results.front().hitPrimPath.GetString();
         nearestPoint = results.front().hitPoint;
         nearest = viewMatrix.Transform(nearestPoint)[2];
+    }
+    GfVec3d volumeEnter, volumeExit;
+    const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+    // A prim drawn in front of the volume's box, or inside it, wins.
+    if (!volumePath.empty() && (path.empty() || (nearest < viewMatrix.Transform(volumeExit)[2]))) {
+        path = volumePath;
+        nearestPoint = volumeEnter;
+        nearest = viewMatrix.Transform(volumeEnter)[2];
     }
     GfVec3d boxPoint;
     const SdfPath boxPath = _imp->pickBox(frustum, width, height, x, y, &boxPoint);
@@ -8432,10 +8556,14 @@ SceneViewportRenderer::pickRect(int x0,
             paths.push_back(path);
         }
     }
-    if (_imp->showGuides) {
+    {
         const SceneGizmo::View view(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
         const std::vector<SceneGuides::Guide>& guides = _imp->currentGuides();
         for (int index : SceneGuides::guidesInRect(view, guides, GfVec2d(left, top), GfVec2d(right + 1., bottom + 1.), _imp->lookThrough)) {
+            // Volumes are picked by their boxes whether guides show or not.
+            if (!_imp->showGuides && (guides[index].kind != SceneGuides::eGuideKindVolume)) {
+                continue;
+            }
             if (std::find(paths.begin(), paths.end(), guides[index].path) == paths.end()) {
                 paths.push_back(guides[index].path);
             }
@@ -8713,6 +8841,14 @@ SceneViewportRenderer::takeRenderError()
     error.swap(_imp->renderError);
 
     return error;
+}
+
+std::string
+SceneViewportRenderer::getCameraWarning() const
+{
+    std::lock_guard<std::mutex> lock(_imp->rendererErrorMutex);
+
+    return _imp->cameraWarning;
 }
 
 std::string
@@ -15870,6 +16006,8 @@ SceneViewport::paintGL()
     }
     const QString rendererError = QString::fromStdString(_imp->renderer.getRendererError());
     setProperty("natronSceneRendererError", rendererError);
+    const QString cameraWarning = QString::fromStdString(_imp->renderer.getCameraWarning());
+    setProperty("natronSceneCameraWarning", cameraWarning);
     if (_imp->announcedRenderer != _imp->renderer.getActiveRendererId()) {
         // The render row shown or hidden resizes this widget, which inside its paint frees the
         // texture Qt then composes the window from.
@@ -15994,6 +16132,11 @@ SceneViewport::paintGL()
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignBottom, _imp->lockMessage);
+        }
+        if (!cameraWarning.isEmpty()) {
+            painter.setPen(QColor(230, 160, 80));
+            const int above = _imp->lockMessage.isEmpty() ? 6 : 24;
+            painter.drawText(rect().adjusted(8, 6, -8, -above), Qt::AlignLeft | Qt::AlignBottom | Qt::TextWordWrap, cameraWarning);
         }
     }
     if (!_imp->armedPick.isEmpty()) {

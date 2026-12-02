@@ -1668,7 +1668,7 @@ ViewerTab::onActiveInputDataKindChanged()
 
             return NodePtr();
         });
-        // The GeoAttribPaint whose settings panel was opened last, unless a USDTexturePaint panel was opened after it.
+        // The GeoAttribPaint whose settings panel was opened last, unless a texture paint panel was opened after it.
         _imp->sceneViewport->setAttribPaintNodeProvider([this]() -> NodePtr {
             Gui* gui = getGui();
             if (!gui) {
@@ -1679,7 +1679,7 @@ ViewerTab::onActiveInputDataKindChanged()
                 NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
                 NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
                 NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
-                if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_USDTEXTUREPAINT)) {
+                if (panelNode && panelNode->isActivated() && dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
                     return NodePtr();
                 }
                 if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT)) {

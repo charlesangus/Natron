@@ -701,7 +701,7 @@ future core work has solid ground to build on.
 | M635 | Layered Flatten Clipping And Groups | todo | M79 |  | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
 | M636 | For-Each Loop Thread Scaling | todo | - |  | E22 |  | | [M636-for-each-loop-thread-scaling.md](PLAN/MILESTONES/M636-for-each-loop-thread-scaling.md) |
 | M637 | User Knob Property Persistence | todo | - |  | E10 |  | | [M637-user-knob-property-persistence.md](PLAN/MILESTONES/M637-user-knob-property-persistence.md) |
-| M638 | Self-Dimension Expression Listeners | doing | - | bosley-executor-2 | E14 |  | | [M638-self-dimension-expression-listeners.md](PLAN/MILESTONES/M638-self-dimension-expression-listeners.md) |
+| M638 | Self-Dimension Expression Listeners | done | - | bosley-executor-2 | E14 |  | | [M638-self-dimension-expression-listeners.md](PLAN/MILESTONES/M638-self-dimension-expression-listeners.md) |
 | M639 | Ctest Load Flakes | done | - | | E2 |  | | [M639-ctest-load-flakes.md](PLAN/MILESTONES/M639-ctest-load-flakes.md) |
 | M696 | Cycles Engine Construction Race | done | - | bosley-executor-2 | E14 | | | [M696-cycles-engine-construction-race.md](PLAN/MILESTONES/M696-cycles-engine-construction-race.md) |
 | M697 | Render Test Determinism | done | - | bosley-executor-2 | E2 | | | [M697-render-test-determinism.md](PLAN/MILESTONES/M697-render-test-determinism.md) |

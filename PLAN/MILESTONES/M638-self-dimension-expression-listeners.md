@@ -17,7 +17,7 @@ An expression that reads another dimension of its own knob never updates: `size.
 
 ## Phase 638.1: Register self-reads
 
-- [ ] M638.P1.T1 — Register cross-dimension self-reads as listeners and refresh dependents on change
+- [x] M638.P1.T1 — Register cross-dimension self-reads as listeners and refresh dependents on change
   - files: `Engine/PyParameter.cpp` (`_addAsDependencyOf` ~:1024), `Engine/Knob.cpp` (`registerExpressionReads` ~:3310, `refreshListenersAfterValueChange`, ~:6149); expression tests (`Tests/RFVExpression_Test.cpp` or the knob expression test file; find the one covering `getValue` dependencies)
   - approach: let a self-read register when the read dimension/view differs from the expression's own, storing it per dimension. In `refreshListenersAfterValueChange`, when a dimension of a knob changes, re-evaluate the knob's other dimensions that read it, guarded against re-entry. Keep the early return for a same-dimension read and report it as a cycle.
   - verify: new tests: h follows w through three changes; w=w+1 is refused; w↔h is refused; existing expression tests green
@@ -28,3 +28,4 @@ An expression that reads another dimension of its own knob never updates: `size.
 ## Decisions
 
 - 2026-12-01 (PM): there is no value-cycle refusal in the code. The only cycle message is for metadata reads (`Engine/Knob.cpp` ~4487, ~6506), and two-knob value cycles evaluate silently and terminate (`getValueFromExpression` re-entry guard, `Engine/KnobImpl.h` ~500). Self-reads now match that behaviour, with no new refusal; the edge cases above are updated to say so.
+- 2026-12-02 (PM) — Merged to main as e8911a2f90 (PR #473) after two consecutive green PR CI runs (46815787445 attempts 1 and 2).

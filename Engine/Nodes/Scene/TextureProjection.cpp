@@ -334,7 +334,7 @@ projectSource(const PaintMeshSource* source,
         return false;
     }
 
-    const Resampler::SourceImage source(image.rgba, RectI(0, 0, image.width, image.height), 4);
+    const Resampler::SourceImage sourceImage(image.rgba, RectI(0, 0, image.width, image.height), 4);
     const int width = args.width;
     const int height = args.height;
     result->width = width;
@@ -357,7 +357,7 @@ projectSource(const PaintMeshSource* source,
             if (!bake.coverage[i] || !viewer.sees(bake.worldPosition[i], bake.worldNormal[i], &fx, &fy)) {
                 continue;
             }
-            Resampler::interpolate(Resampler::eFilterBilinear, false, fx, fy, source, EdgeMode::Stretch, &result->rgba[i * 4]);
+            Resampler::interpolate(Resampler::eFilterBilinear, false, fx, fy, sourceImage, EdgeMode::Stretch, &result->rgba[i * 4]);
             result->coverage[i] = 1;
         }
     });

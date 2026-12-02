@@ -97,6 +97,8 @@ namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles.usda";
 // /World/Glow, a 2-unit emissive card facing the camera ten units away, over nothing.
 const char* const kEmissionFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles-emission.usda";
+// /World/Box under a material with parts Cycles cannot take, seen from /World/Cam.
+const char* const kRejectedFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles-rejected.usda";
 const char* const kCamera = "/World/Cam";
 const int kSize = 32;
 const int kSamples = 256;
@@ -898,6 +900,7 @@ TEST_F(ProgressiveRenderTest, RefinesToTheCapAndStops)
     std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
     ASSERT_TRUE(collectUntilDone(0, &frames));
     ASSERT_FALSE(frames.empty());
+    EXPECT_TRUE(_render->getStatus().warning.empty()) << _render->getStatus().warning;
 
     EXPECT_EQ(kSamples, _render->getMaxSamples());
     std::cout << "[   NOTE   ] samples per frame:";
@@ -969,6 +972,24 @@ TEST_F(ProgressiveRenderTest, FramesAreSceneLinearWithTheirAlpha)
     EXPECT_NEAR(0.f, corner[3], 1e-3f);
     for (int c = 0; c < 3; ++c) {
         EXPECT_NEAR(0.f, corner[c], 1e-3f) << "channel " << c;
+    }
+}
+
+// What Cycles cannot take of the scene reaches the status the view shows, naming the material and
+// its parts, while the rest renders.
+TEST_F(ProgressiveRenderTest, WhatCyclesRejectsReachesTheStatus)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kRenderDelegateCyclesId, kRejectedFixture));
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+    ASSERT_TRUE(collectUntilDone(0, &frames));
+    ASSERT_FALSE(frames.empty());
+    const std::string warning = _render->getStatus().warning;
+    for (const char* part : { "/World/Looks/Bad", "not_a_socket", "cycles_no_such_node" }) {
+        EXPECT_NE(std::string::npos, warning.find(part)) << "the status does not name " << part << ":\n"
+                                                         << warning;
     }
 }
 

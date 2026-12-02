@@ -7354,6 +7354,7 @@ SceneViewportRenderer::getRefineStatus() const
     result.drawnSamples = _imp->drawnSamples;
     result.headlightAsked = status.headlightAsked;
     result.headlight = status.headlight;
+    result.warning = result.active ? QString::fromStdString(status.warning) : QString();
 
     return result;
 }
@@ -12023,6 +12024,7 @@ SceneViewport::publishRefineState()
     setProperty("natronSceneRefining", status.active && !status.stopped && !status.converged);
     setProperty("natronSceneRefinementStopped", status.stopped);
     setProperty("natronSceneRefineConverged", status.converged);
+    setProperty("natronSceneRendererWarning", status.warning);
     setProperty("natronSceneSamples", status.active ? status.samples : -1);
     setProperty("natronSceneDrawnSamples", status.active ? status.drawnSamples : -1);
     setProperty("natronSceneMaxSamples", _imp->renderer.getMaxSamples());
@@ -14041,6 +14043,10 @@ SceneViewport::paintGL()
         }
         painter.setPen(QColor(200, 200, 200));
         painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignTop, hud);
+        if (refine.active && !refine.warning.isEmpty()) {
+            painter.setPen(QColor(230, 160, 80));
+            painter.drawText(rect().adjusted(8, 6 + painter.fontMetrics().lineSpacing(), -8, -6), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, refine.warning);
+        }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignBottom, _imp->lockMessage);

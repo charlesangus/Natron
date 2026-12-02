@@ -32,7 +32,6 @@
 #include <map>
 #include <mutex>
 #include <numeric>
-#include <set>
 #include <vector>
 
 #include <pxr/base/gf/vec3f.h>
@@ -53,7 +52,6 @@
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdsi/implicitSurfaceSceneIndex.h>
-#include <pxr/usd/sdr/registry.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
@@ -77,27 +75,6 @@ namespace {
         static const TfTokenVector types = { HdPrimTypeTokens->cube, HdPrimTypeTokens->sphere, HdPrimTypeTokens->cone, HdPrimTypeTokens->cylinder, HdPrimTypeTokens->capsule, HdPrimTypeTokens->plane };
 
         return types;
-    }
-
-    // hdCycles builds a node of an id that names a Cycles node, bare or after "cycles_" or "cycles:",
-    // and maps these of UsdPreviewSurface's set; of the rest, an id Sdr knows is another renderer's or
-    // another part of that set, and one it does not cannot be told from a bare Cycles node name.
-    // UsdTransform2d reaches Cycles as a mapping node, through LiveTextureSceneIndex's filter.
-    bool
-    takesShader(const TfToken& id)
-    {
-        static const std::set<TfToken> mapped = { TfToken("UsdPreviewSurface"), TfToken("UsdUVTexture"), TfToken("UsdTransform2d"), TfToken("UsdPrimvarReader_float"), TfToken("UsdPrimvarReader_float2"), TfToken("UsdPrimvarReader_float3"), TfToken("UsdPrimvarReader_float4"), TfToken("UsdPrimvarReader_int") };
-        static const std::set<TfToken> known = [] {
-            const SdrIdentifierVec ids = SdrRegistry::GetInstance().GetShaderNodeIdentifiers();
-
-            return std::set<TfToken>(ids.begin(), ids.end());
-        }();
-
-        if ((id.GetString().rfind("cycles", 0) == 0) || mapped.count(id)) {
-            return true;
-        }
-
-        return !known.count(id);
     }
 
     enum ShadingEnum {
@@ -687,7 +664,6 @@ support()
     static const DelegateSupport::Support cycles = [] {
         DelegateSupport::Support probed = DelegateSupport::probe(kRenderDelegateCyclesId);
         probed.tessellated = tessellatedTypes();
-        probed.takesShader = takesShader;
 
         return probed;
     }();

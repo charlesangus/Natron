@@ -43,7 +43,15 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/stage.h>
+
 #include "Scene/CyclesShaderTestUtils.h"
+
+#include "Engine/EffectInstance.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
 using namespace CyclesShaderTestUtils;
@@ -263,6 +271,69 @@ TEST_F(USDRenderCyclesShadersTest, AnImageTexturesAlphaOutputDrivesAMix)
     EXPECT_NEAR(1.f, right[3], 1e-3f);
 }
 
+// A texture mapping attribute, whose name holds a dot, is authored as a namespaced input that
+// Cycles reads back into its socket: scaling the mapping changes the checker without a rejection.
+TEST_F(USDRenderCyclesShadersTest, ADottedAttributeReachesItsCyclesSocket)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr checker = shader("cycles_checker_texture");
+    NodePtr emission = shader("cycles_emission");
+    ASSERT_TRUE(checker && emission);
+    ASSERT_TRUE(set(checker, "color1", { 0., 0., 0. }));
+    ASSERT_TRUE(set(checker, "color2", { 1., 1., 1. }));
+    ASSERT_TRUE(set(emission, "strength", { 1. }));
+    ASSERT_TRUE(connect(checker, "color", emission, "color"));
+    ASSERT_TRUE(connectTerminal(emission, "emission", "cycles_surface"));
+    CyclesRender unscaled;
+    ASSERT_TRUE(render(&unscaled));
+    EXPECT_TRUE(unscaled.warning.empty()) << unscaled.warning;
+
+    ASSERT_TRUE(set(checker, "tex_mapping.scale", { 3., 3., 3. }));
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, _builder->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(std::string(kMaterialPath) + "/cycles/" + checker->getScriptName_mt_safe()));
+    ASSERT_TRUE(bool(prim)) << "the builder authored no checker";
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:tex_mapping:scale")).HasAuthoredValue());
+
+    CyclesRender scaled;
+    ASSERT_TRUE(render(&scaled));
+    EXPECT_TRUE(scaled.warning.empty()) << scaled.warning;
+    EXPECT_GT(meanDifference(unscaled, scaled), 0.05);
+}
+
+// An untouched Color Ramp is opaque: its Alpha output is 1 wherever the ramp is read, as Cycles
+// makes a ramp whose alpha was never edited.
+TEST_F(USDRenderCyclesShadersTest, AnUntouchedColorRampsAlphaIsOne)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr ramp = shader("cycles_rgb_ramp");
+    NodePtr emission = shader("cycles_emission");
+    ASSERT_TRUE(ramp && emission);
+    ASSERT_TRUE(set(emission, "color", { 1., 1., 1. }));
+    ASSERT_TRUE(connect(ramp, "alpha", emission, "strength"));
+    ASSERT_TRUE(connectTerminal(emission, "emission", "cycles_surface"));
+
+    for (double fac : { 0., 0.5 }) {
+        ASSERT_TRUE(set(ramp, "fac", { fac }));
+        CyclesRender rendered;
+        ASSERT_TRUE(render(&rendered));
+        EXPECT_TRUE(rendered.warning.empty()) << rendered.warning;
+        const float* centre = pixelAt(rendered, kSize / 2, kSize / 2);
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(1.f, centre[c], 0.05f) << "channel " << c << " at fac " << fac;
+        }
+    }
+}
+
 // What Cycles cannot take of a material reaches the render node's warning, naming the material and
 // each part: a parameter the node lacks, a menu value it lacks, a node type Cycles does not have
 // and settings it rejects. The rest of the material still renders.
@@ -291,5 +362,8 @@ TEST_F(USDRenderCyclesShadersTest, WhatTheDelegateRejectsIsNamedInTheNodeWarning
         EXPECT_NE(std::string::npos, warning.find(part)) << "the warning does not name " << part << ":\n"
                                                          << warning;
     }
+    // Only the delegate names a node type Cycles does not have.
+    const std::size_t first = warning.find("cycles_no_such_node");
+    EXPECT_EQ(std::string::npos, warning.find("cycles_no_such_node", first + 1)) << warning;
     EXPECT_NEAR(1.f, pixelAt(rendered, kSize / 2, kSize / 2)[3], 1e-3f);
 }

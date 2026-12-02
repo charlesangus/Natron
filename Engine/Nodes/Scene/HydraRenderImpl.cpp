@@ -4678,6 +4678,7 @@ struct ProgressiveRender::Implementation {
             failedRenderer = id;
             failedEdits = edits;
             status.error = error;
+            status.warning.clear();
             status.active = false;
         }
         lock.unlock();
@@ -5287,6 +5288,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             continue;
         }
+        status.warning = CyclesAovs::isCycles(engineRenderer) ? CyclesAovs::rejectionText(stats) : std::string();
         if (readsRestart) {
             firstPass = false;
             restartWatch.before(before, cap);

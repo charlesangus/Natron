@@ -125,6 +125,9 @@ struct NetworkAttribute {
     std::vector<NetworkChoice> choices;
     int defaultChoice = 0;
     std::vector<std::string> dimensionNames;
+    // A Double or Int knob's values below it read as it.
+    bool hasMinimum = false;
+    double minimum = 0.;
     bool hasDisplayMinimum = false;
     double displayMinimum = 0.;
     bool hasDisplayMaximum = false;

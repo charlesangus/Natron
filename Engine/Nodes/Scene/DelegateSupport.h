@@ -28,7 +28,6 @@
 
 #include "Global/Macros.h"
 
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -53,8 +52,6 @@ struct Support {
     PXR_NS::TfToken materialBindingPurpose;
     // Types a scene index registered for the delegate makes meshes of before it sees them.
     PXR_NS::TfTokenVector tessellated;
-    // Whether the delegate builds a node of a shader id; every id when unset.
-    std::function<bool(const PXR_NS::TfToken&)> takesShader;
     // The delegate's aovNames render stat; empty when it publishes none.
     std::vector<std::string> publishedAovs;
 };
@@ -79,9 +76,9 @@ void setAvailableAovsForTests(const std::string& rendererId,
 
 /**
  * @brief The node's warning about what rendererName cannot render of stage, one line per kind:
- * per Hydra prim type it does not make, per shader id it does not build, and for materials with
- * no surface in its render contexts, each line naming the kind and its prims. Empty when it
- * renders everything.
+ * per Hydra prim type it does not make, and for materials with a surface for another renderer but
+ * none in its render contexts, each line naming the kind and its prims. Empty when it renders
+ * everything.
  **/
 std::string warningText(const PXR_NS::UsdStageRefPtr& stage,
                         const Support& support,

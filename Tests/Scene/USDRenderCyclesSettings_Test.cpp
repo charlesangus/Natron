@@ -33,12 +33,17 @@
 
 #include <gtest/gtest.h>
 
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+
 #include <pxr/usd/usd/attribute.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
 
 #include "Scene/CyclesShaderTestUtils.h"
 #include "Scene/ProjectionTestUtils.h"
+#include "Scene/ShaderManifestTestUtils.h"
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -52,8 +57,40 @@ using namespace CyclesShaderTestUtils;
 namespace {
 const double kChangedMean = 0.01;
 
-const char* const kCyclesSettings[] = { "displacement_method", "emission_sampling_method", "use_transparent_shadow", "use_bump_map_correction",
-                                        "volume_sampling_method", "volume_interpolation_method", "volume_step_rate", "pass_id" };
+// The material settings of the Cycles manifest, generated from Cycles' Shader node.
+std::vector<QJsonObject>
+manifestSettings()
+{
+    std::vector<QJsonObject> ret;
+    for (const QJsonValue& setting : shaderManifest(kShaderTargetCycles).value(QLatin1String("settings")).toArray()) {
+        ret.push_back(setting.toObject());
+    }
+
+    return ret;
+}
+
+std::string
+nameOf(const QJsonObject& setting)
+{
+    return setting.value(QLatin1String("name")).toString().toStdString();
+}
+
+std::string
+typeOf(const QJsonObject& setting)
+{
+    return setting.value(QLatin1String("type")).toString().toStdString();
+}
+
+std::vector<std::string>
+enumNames(const QJsonObject& setting)
+{
+    std::vector<std::string> ret;
+    for (const QJsonValue& entry : setting.value(QLatin1String("enum")).toArray()) {
+        ret.push_back(entry.toObject().value(QLatin1String("name")).toString().toStdString());
+    }
+
+    return ret;
+}
 } // anon namespace
 
 class USDRenderCyclesSettingsTest
@@ -96,6 +133,35 @@ protected:
         ASSERT_TRUE(connectTerminal(diffuse, "BSDF", "cycles_surface"));
         ASSERT_TRUE(connectTerminal(displacement, "displacement", "cycles_displacement"));
     }
+
+    // Sets the Output knob of setting to a value other than its default; false when it cannot.
+    bool setAwayFromDefault(const QJsonObject& setting)
+    {
+        const std::string attribute = std::string(kShaderTargetCycles) + "_" + nameOf(setting);
+        const std::string type = typeOf(setting);
+        const QJsonValue value = setting.value(QLatin1String("default"));
+        if (type == "enum") {
+            for (const std::string& name : enumNames(setting)) {
+                if (name != value.toString().toStdString()) {
+                    return setText(_output, attribute, name);
+                }
+            }
+
+            return false;
+        }
+        if (type == "boolean") {
+            return set(_output, attribute, { value.toBool() ? 0. : 1. });
+        }
+        if (type == "float") {
+            return set(_output, attribute, { (value.toDouble() == 0.) ? 0.5 : value.toDouble() * 0.5 });
+        }
+        if (type == "int") {
+            return set(_output, attribute, { value.toDouble() + 3. });
+        }
+        ADD_FAILURE() << "no test value for a " << type << " setting";
+
+        return false;
+    }
 };
 
 // Every setting of Cycles' Shader node is a knob of the Output node, labelled after its script name,
@@ -118,10 +184,47 @@ TEST_F(USDRenderCyclesSettingsTest, EveryCyclesMaterialSettingIsAnOutputKnob)
         EXPECT_EQ(shaderLabelFromScriptName(knob->getName()), knob->getLabel());
         EXPECT_TRUE(std::find(ports.begin(), ports.end(), setting.attribute) == ports.end()) << setting.attribute << " is a port";
     }
-    for (const char* name : kCyclesSettings) {
-        EXPECT_TRUE(std::find(keys.begin(), keys.end(), std::string("cycles:") + name) != keys.end()) << "no Output knob sets " << name;
+
+    const std::vector<QJsonObject> settings = manifestSettings();
+    ASSERT_FALSE(settings.empty()) << "the Cycles manifest has no material settings";
+    EXPECT_EQ(settings.size(), keys.size());
+    for (const QJsonObject& setting : settings) {
+        const std::string name = nameOf(setting);
+        const std::string type = typeOf(setting);
+        const QJsonValue value = setting.value(QLatin1String("default"));
+        EXPECT_TRUE(std::find(keys.begin(), keys.end(), std::string(kShaderTargetCycles) + ":" + name) != keys.end()) << "no Output knob sets " << name;
+        const KnobIPtr knob = shaderEffect(_output)->getAttributeKnob(std::string(kShaderTargetCycles) + "_" + name);
+        if (!knob) {
+            ADD_FAILURE() << "no Output knob for " << name;
+            continue;
+        }
+        if (type == "enum") {
+            KnobChoice* choice = dynamic_cast<KnobChoice*>(knob.get());
+            ASSERT_TRUE(choice != nullptr) << name;
+            std::vector<std::string> ids;
+            for (const ChoiceOption& entry : choice->getEntries_mt_safe()) {
+                ids.push_back(entry.id);
+            }
+            EXPECT_EQ(enumNames(setting), ids) << name;
+            const int defaultIndex = choice->getDefaultValue(0);
+            ASSERT_TRUE(defaultIndex >= 0 && defaultIndex < (int)ids.size()) << name;
+            EXPECT_EQ(value.toString().toStdString(), ids[defaultIndex]) << name;
+        } else if (type == "boolean") {
+            KnobBool* toggle = dynamic_cast<KnobBool*>(knob.get());
+            ASSERT_TRUE(toggle != nullptr) << name;
+            EXPECT_EQ(value.toBool(), toggle->getDefaultValue(0)) << name;
+        } else if (type == "float") {
+            KnobDouble* number = dynamic_cast<KnobDouble*>(knob.get());
+            ASSERT_TRUE(number != nullptr) << name;
+            EXPECT_DOUBLE_EQ(value.toDouble(), number->getDefaultValue(0)) << name;
+        } else if (type == "int") {
+            KnobInt* number = dynamic_cast<KnobInt*>(knob.get());
+            ASSERT_TRUE(number != nullptr) << name;
+            EXPECT_EQ(value.toInt(), number->getDefaultValue(0)) << name;
+        } else {
+            ADD_FAILURE() << name << " is a " << type << ", which no Output knob holds";
+        }
     }
-    EXPECT_EQ(sizeof(kCyclesSettings) / sizeof(kCyclesSettings[0]), keys.size());
 }
 
 // A setting is authored on the material only once it leaves its default, so a material whose
@@ -158,6 +261,59 @@ TEST_F(USDRenderCyclesSettingsTest, ASettingIsAuthoredOnTheMaterialOnceChanged)
     const PXR_NS::VtValue pass = authored("cycles:pass_id");
     ASSERT_TRUE(pass.IsHolding<int>());
     EXPECT_EQ(3, pass.UncheckedGet<int>());
+
+    // Cycles does not clamp the step rate, so the knob reads as no less than 0.01.
+    ASSERT_TRUE(set(_output, "cycles_volume_step_rate", { 0. }));
+    const PXR_NS::VtValue zeroRate = authored("cycles:volume_step_rate");
+    ASSERT_TRUE(zeroRate.IsHolding<float>());
+    EXPECT_FLOAT_EQ(0.01f, zeroRate.UncheckedGet<float>());
+
+    for (const char* attribute : { "cycles_displacement_method", "cycles_use_transparent_shadow", "cycles_volume_step_rate", "cycles_pass_id" }) {
+        const KnobIPtr knob = shaderEffect(_output)->getAttributeKnob(attribute);
+        ASSERT_TRUE(knob != nullptr) << attribute;
+        knob->resetToDefaultValue(0);
+    }
+    EXPECT_TRUE(authored("cycles:displacement_method").IsEmpty());
+    EXPECT_TRUE(authored("cycles:use_transparent_shadow").IsEmpty());
+    EXPECT_TRUE(authored("cycles:volume_step_rate").IsEmpty());
+    EXPECT_TRUE(authored("cycles:pass_id").IsEmpty());
+}
+
+// Cycles takes every setting at a value other than its default without a rejection, and a setting
+// reset to its default is no longer authored, so the material renders as it did before.
+TEST_F(USDRenderCyclesSettingsTest, EverySettingRendersAndResetsToItsDefault)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    displacedPlane();
+    if (HasFatalFailure()) {
+        return;
+    }
+    CyclesRender untouched;
+    ASSERT_TRUE(render(&untouched));
+    EXPECT_TRUE(untouched.warning.empty()) << untouched.warning;
+
+    const std::vector<QJsonObject> settings = manifestSettings();
+    ASSERT_FALSE(settings.empty());
+    for (const QJsonObject& setting : settings) {
+        ASSERT_TRUE(setAwayFromDefault(setting)) << nameOf(setting);
+        EXPECT_FALSE(authored(std::string(kShaderTargetCycles) + ":" + nameOf(setting)).IsEmpty()) << nameOf(setting);
+    }
+    CyclesRender changed;
+    ASSERT_TRUE(render(&changed));
+    EXPECT_TRUE(changed.warning.empty()) << changed.warning;
+
+    for (const QJsonObject& setting : settings) {
+        const KnobIPtr knob = shaderEffect(_output)->getAttributeKnob(std::string(kShaderTargetCycles) + "_" + nameOf(setting));
+        ASSERT_TRUE(knob != nullptr) << nameOf(setting);
+        knob->resetToDefaultValue(0);
+        EXPECT_TRUE(authored(std::string(kShaderTargetCycles) + ":" + nameOf(setting)).IsEmpty()) << nameOf(setting);
+    }
+    CyclesRender reset;
+    ASSERT_TRUE(render(&reset));
+    EXPECT_TRUE(reset.warning.empty()) << reset.warning;
+    EXPECT_LT(meanDifference(untouched, reset), 1e-3);
 }
 
 // Bump only shades the plane as if it were displaced; True moves its surface, which shows in its

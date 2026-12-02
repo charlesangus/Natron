@@ -123,6 +123,9 @@ createAttributeKnob(EffectInstance* holder,
             if (d < (int)attribute.defaults.size()) {
                 k->setDefaultValue(attribute.defaults[d], d);
             }
+            if (attribute.hasMinimum) {
+                k->setMinimum(attribute.minimum, d);
+            }
             if (attribute.hasDisplayMinimum) {
                 k->setDisplayMinimum(attribute.displayMinimum, d);
             }
@@ -138,6 +141,9 @@ createAttributeKnob(EffectInstance* holder,
         for (int d = 0; d < dims; ++d) {
             if (d < (int)attribute.defaults.size()) {
                 k->setDefaultValue((int)attribute.defaults[d], d);
+            }
+            if (attribute.hasMinimum) {
+                k->setMinimum((int)attribute.minimum, d);
             }
             if (attribute.hasDisplayMinimum) {
                 k->setDisplayMinimum((int)attribute.displayMinimum, d);

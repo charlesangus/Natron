@@ -150,6 +150,9 @@ cyclesSettings()
                                               "Scales the distance between the steps Cycles takes through a volume whose "
                                               "density varies. Lower is more accurate and slower.");
     stepRate.defaults = { 1. };
+    // Cycles divides the volume into steps of this times the voxel size and does not clamp it.
+    stepRate.hasMinimum = true;
+    stepRate.minimum = 0.01;
     stepRate.hasDisplayMinimum = true;
     stepRate.displayMinimum = 0.01;
     stepRate.hasDisplayMaximum = true;

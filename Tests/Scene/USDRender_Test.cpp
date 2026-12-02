@@ -51,6 +51,10 @@
 
 #include <gtest/gtest.h>
 
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usd/stage.h>
+
 #include <QCoreApplication>
 #include <QFile>
 #include <QString>
@@ -362,6 +366,73 @@ TEST(USDRenderPrimId, HashesAreCryptomattesAndAlwaysFiniteNormalFloats)
         std::memcpy(&bits, &value, sizeof(bits));
         EXPECT_EQ(hash, bits);
     }
+}
+
+// A material that has a surface for another renderer but none for this one renders with no
+// surface, even when it has this renderer's displacement or volume. One with no surface for any
+// renderer, such as a volume alone, is no warning.
+TEST(DelegateSupport, AMaterialWithNoSurfaceForTheRendererIsNamed)
+{
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    ASSERT_TRUE(stage->GetRootLayer()->ImportFromString(R"usda(#usda 1.0
+def Mesh "OtherSurface" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    rel material:binding = </Looks/OtherSurface>
+}
+def Mesh "OwnSurface" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    rel material:binding = </Looks/OwnSurface>
+}
+def Mesh "VolumeAlone" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    rel material:binding = </Looks/VolumeAlone>
+}
+def Scope "Looks"
+{
+    def Material "OtherSurface"
+    {
+        token outputs:cycles:volume.connect = </Looks/OtherSurface/Volume.outputs:volume>
+        token outputs:moonray:surface.connect = </Looks/OtherSurface/Surface.outputs:out>
+        def Shader "Volume"
+        {
+            uniform token info:id = "cycles_principled_volume"
+            token outputs:volume
+        }
+        def Shader "Surface"
+        {
+            uniform token info:id = "DwaBaseMaterial"
+            token outputs:out
+        }
+    }
+    def Material "OwnSurface"
+    {
+        token outputs:cycles:surface.connect = </Looks/OwnSurface/Diffuse.outputs:BSDF>
+        def Shader "Diffuse"
+        {
+            uniform token info:id = "cycles_diffuse_bsdf"
+            token outputs:BSDF
+        }
+    }
+    def Material "VolumeAlone"
+    {
+        token outputs:cycles:volume.connect = </Looks/VolumeAlone/Volume.outputs:volume>
+        def Shader "Volume"
+        {
+            uniform token info:id = "cycles_principled_volume"
+            token outputs:volume
+        }
+    }
+}
+)usda"));
+    DelegateSupport::Support support;
+    support.primTypes = { PXR_NS::HdPrimTypeTokens->mesh, PXR_NS::HdPrimTypeTokens->material };
+    support.materialRenderContexts = { PXR_NS::TfToken("cycles") };
+
+    const std::string warning = DelegateSupport::warningText(stage, support, "Cycles");
+    EXPECT_NE(std::string::npos, warning.find("finds no surface")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("/Looks/OtherSurface")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("/Looks/OwnSurface")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("/Looks/VolumeAlone")) << warning;
 }
 
 TEST(USDRenderCamera, AnUnknownCameraIsAnErrorNamingItsPath)

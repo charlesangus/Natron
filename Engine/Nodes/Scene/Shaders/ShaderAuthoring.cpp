@@ -596,8 +596,8 @@ private:
         }
         const bool animated = SceneNodeAuthoring::isAnimated(knob);
         const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
-        // A curve is authored even at its default: the default identity curve is no empty array,
-        // which a renderer may read as no curve at all. A ramp, which cannot be authored, is left
+        // A curve is authored even at its default, which is never an empty array: a renderer may
+        // read an empty one as no curve at all. A ramp, which cannot be authored, is left
         // to the renderer's default without a warning.
         const bool authoredAtDefault = (attribute.knob == NetworkKnobKind::Parametric) && type;
         if (!animated && !knob->hasModifications() && !authoredAtDefault) {

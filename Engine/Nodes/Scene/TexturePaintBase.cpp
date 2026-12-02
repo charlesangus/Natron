@@ -1376,17 +1376,17 @@ TexturePaintBase::configurePaintThroughPreview(const void* owner,
     view->setPlacement(through.getPlacement(time));
     view->endChanges();
     const NodePtr scene = getNode()->getInput(meshInput());
-    if (viewNode->getInput(kTexturePaintThroughViewInputScene) != scene) {
-        viewNode->disconnectInput(kTexturePaintThroughViewInputScene);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputScene) != scene) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputScene);
         if (scene) {
-            viewNode->connectInputBase(scene, kTexturePaintThroughViewInputScene);
+            viewNode->connectInputBase(scene, kUSDTexturePaintThroughViewInputScene);
         }
     }
     const NodePtr image = getNode()->getInput(inputNb);
-    if (viewNode->getInput(kTexturePaintThroughViewInputImage) != image) {
-        viewNode->disconnectInput(kTexturePaintThroughViewInputImage);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputImage) != image) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputImage);
         if (image) {
-            viewNode->connectInputBase(image, kTexturePaintThroughViewInputImage);
+            viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
         }
     }
 
@@ -1414,7 +1414,7 @@ TexturePaintBase::renderPaintThroughPreview(const void* owner,
             viewNode = found->second;
         }
     }
-    if (!viewNode || !viewNode->getInput(kTexturePaintThroughViewInputImage)) {
+    if (!viewNode || !viewNode->getInput(kUSDTexturePaintThroughViewInputImage)) {
         return false;
     }
 
@@ -5383,17 +5383,17 @@ TexturePaintBase::syncThroughView(const RotoLayerPtr& session,
     view->endChanges();
 
     const NodePtr scene = getNode()->getInput(meshInput());
-    if (viewNode->getInput(kTexturePaintThroughViewInputScene) != scene) {
-        viewNode->disconnectInput(kTexturePaintThroughViewInputScene);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputScene) != scene) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputScene);
         if (scene) {
-            viewNode->connectInputBase(scene, kTexturePaintThroughViewInputScene);
+            viewNode->connectInputBase(scene, kUSDTexturePaintThroughViewInputScene);
         }
     }
     const NodePtr image = getNode()->getInput(inputNb);
-    if (viewNode->getInput(kTexturePaintThroughViewInputImage) != image) {
-        viewNode->disconnectInput(kTexturePaintThroughViewInputImage);
+    if (viewNode->getInput(kUSDTexturePaintThroughViewInputImage) != image) {
+        viewNode->disconnectInput(kUSDTexturePaintThroughViewInputImage);
         if (image) {
-            viewNode->connectInputBase(image, kTexturePaintThroughViewInputImage);
+            viewNode->connectInputBase(image, kUSDTexturePaintThroughViewInputImage);
         }
     }
 }

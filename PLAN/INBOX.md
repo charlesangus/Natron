@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-02T06:30:00Z — change-request — NatronUtilityRaster suite times out on llvmpipe shader compiles
+- refs: M514, M697
+- from: bosley-executor-2 (M672 - Null-Safe Knob Keyframe Setter, PR CI run 46801361309)
+
+ctest 828 `NatronUtilityRaster` hit its 300 s timeout in PR CI's debug Test leg. The watchdog stack shows the main thread inside `lvp_CreateComputePipelines` → `nir_opt_loop_unroll` (called from `gpu::GpuKernel::createPipeline` via `WavefrontGpu` in `expectUntracedMatchesTraced`). The test was still progressing, not deadlocked: `AnUnlitCardAndCubeDrawUntracedAsTraced` passed after 42 s, and the next test after 21 s. With 26 tests in one ctest entry, a slow runner pushes the whole suite past 300 s. Fix options: split the suite into several ctest entries (as Passes/Support/Fallback already are), raise its TIMEOUT, or share a pipeline cache across the suite's WavefrontGpu instances so each kernel compiles once. Unrelated to M672's change.
+
 ### 2026-12-02T04:30:00Z — change-request — m172 GUI script: a floated 2D viewer's host overlay captures blank
 - refs: M172
 - from: bosley-executor-2 (seen on M699 - Non-Blocking Viewport Engine Build's gates, then reproduced without M699 on the F21 build, run 46806367451)

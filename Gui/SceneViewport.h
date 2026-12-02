@@ -1080,6 +1080,46 @@ public:
      **/
     std::shared_ptr<void> releaseGLKeepingEngine();
 
+    /**
+     * @brief Engines let go of with the context they were built in, destroyed later in another
+     * context of its share group. The renderer they came from must outlive them: its viewer lock
+     * keeps the edits of the stage they listen to out while they go. Whatever is left when this
+     * is destroyed is leaked, the context it needs being gone by then.
+     **/
+    class RetiredEngines {
+    public:
+        RetiredEngines();
+
+        ~RetiredEngines();
+
+        /**
+         * @brief Destroys them unless another thread holds the viewer lock, the StormGLSection or
+         * an engine lifecycle section: true if none is left. Needs a context of their share group
+         * current.
+         **/
+        bool tryDestroy();
+
+        // tryDestroy(), waiting for all three. Outside any StormGLSection.
+        void destroy();
+
+    private:
+        RetiredEngines(const RetiredEngines&) = delete;
+        RetiredEngines& operator=(const RetiredEngines&) = delete;
+
+        friend class SceneViewportRenderer;
+
+        struct Implementation;
+        std::unique_ptr<Implementation> _imp;
+    };
+
+    /**
+     * @brief releaseGL() for a context about to go, never waiting for another thread's Storm work
+     * or engine build or destruction: an engine whose destruction would is handed back instead,
+     * for its caller to destroy later in a context sharing with this one. Null if none was.
+     * Needs the context of render() current.
+     **/
+    std::unique_ptr<RetiredEngines> releaseGLRetiringEngines();
+
     // Destroys the Storm engine alone, leaving what draws another delegate's frames, as
     // releaseEngineGL(false) does. Needs the context of render() current.
     void releaseStormEngine();

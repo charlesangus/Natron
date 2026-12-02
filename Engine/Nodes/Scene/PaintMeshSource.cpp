@@ -33,6 +33,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/GeoPaintMeshSource.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -240,9 +241,24 @@ PaintMeshSource::open(const EffectInstancePtr& input,
         return true;
     }
     if (!input->producesSceneData() && input->producesGeometryData()) {
-        *error = QObject::tr("Painting on geometry is not supported yet: connect a USD scene.").toStdString();
+        GeoDetailConstPtr detail;
+        if (input->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, view), &detail, error) != EffectInstance::eRenderRoIRetCodeOk) {
+            if (error->empty()) {
+                *error = QObject::tr("The input geometry could not be evaluated.").toStdString();
+            }
 
-        return false;
+            return false;
+        }
+        if (!detail || (detail->primitiveCount() == 0)) {
+            return true;
+        }
+        std::shared_ptr<const GeoPaintMeshSource> geoSource;
+        if (!GeoPaintMeshSource::create(detail, pattern, ScenePayload(), time, fps, stName, &geoSource, error)) {
+            return false;
+        }
+        *source = geoSource;
+
+        return true;
     }
     std::shared_ptr<UsdPaintMeshSource::Scene> scene = std::make_shared<UsdPaintMeshSource::Scene>();
     if (input->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view), &scene->payload, error) != EffectInstance::eRenderRoIRetCodeOk) {

@@ -65,8 +65,9 @@ public:
      * meshes pattern matches that carry the primvar stName, and fps maps time onto the scene's.
      * True with *source null when there is no input or its scene is empty. With stName empty
      * nothing is matched and targets() is empty; the pattern is then only read by viewMeshes().
-     * False, with *error set, when the input cannot be evaluated or composed, the pattern is
-     * invalid, or the input's geometry cannot be painted on yet.
+     * False, with *error set, when the input cannot be evaluated or composed or the pattern is
+     * invalid. An input of geometry is read by GeoPaintMeshSource, pattern being its primitive
+     * group, with no camera scene; its errors.
      **/
     static bool open(const EffectInstancePtr& input,
                      double time,

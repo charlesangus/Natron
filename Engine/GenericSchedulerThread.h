@@ -213,7 +213,11 @@ public:
         // On a stopping thread, in quitThread() or dropPendingTasks(), before it drops the queued tasks.
         eStopWindowBeforeDroppingTasks,
         // On a stopping thread, once it has dropped them and before it aborts the task found running.
-        eStopWindowTasksDropped
+        eStopWindowTasksDropped,
+        // On a stopping thread, in abortThreadedTaskIfWorking(), before it reads whether a task runs.
+        eStopWindowBeforeReadingWork,
+        // On a stopping thread, once it has read that and flagged the abort, before onAbortRequested().
+        eStopWindowWorkRead
     };
 
     /**
@@ -280,6 +284,14 @@ public Q_SLOTS:
      * @returns true if the thread was running and actively working and we did not post any abort request before, false otherwise
      **/
     bool abortThreadedTask(bool keepOldestRender = true);
+
+    /**
+     * @brief Same as abortThreadedTask(), but requests nothing and returns false unless the thread is
+     * running a task. Whether it is is read in the section in which the thread takes its tasks, so a
+     * task taken during this call is either seen running and aborted, or still queued and left to run.
+     * Queued tasks are kept: an output's next render waits on the aborted one's stop.
+     **/
+    bool abortThreadedTaskIfWorking(bool keepOldestRender = true);
 
     void onWatcherTaskFinishedEmitted();
 

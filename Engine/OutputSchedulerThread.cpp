@@ -3088,9 +3088,8 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
         ret |= _imp->currentFrameScheduler->abortThreadedTask(keepOldestRender);
     }
 
-    if ( _imp->scheduler && _imp->scheduler->isWorking() ) {
-        //If any playback active, abort it
-        ret |= _imp->scheduler->abortThreadedTask(keepOldestRender);
+    if (_imp->scheduler) {
+        ret |= _imp->scheduler->abortThreadedTaskIfWorking(keepOldestRender);
     }
 
     return ret;

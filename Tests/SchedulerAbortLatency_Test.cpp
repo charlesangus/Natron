@@ -44,6 +44,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
@@ -1021,6 +1022,9 @@ private:
                 _cond.notify_all();
             }
             break;
+        case eStopWindowBeforeReadingWork:
+        case eStopWindowWorkRead:
+            break;
         }
     }
 
@@ -1115,4 +1119,198 @@ TEST(SchedulerAbortLatencyStopWindow, AQuitAsTheThreadTakesATaskAbortsIt)
     EXPECT_EQ(state, GenericSchedulerThread::eThreadStateStopped);
     EXPECT_TRUE(aborting);
     EXPECT_EQ(scheduler.abortsRequested(), 1);
+}
+
+namespace {
+
+// Meets a writer's abort with its scheduler thread taking the render: the thread is held before it looks for the task
+// until the abort is about to read whether a task runs, and the abort then waits for the task to be taken before it
+// reads that, while the thread waits for the read before it runs the task. Static, as the hook may still be returning
+// on the scheduler thread when a test ends.
+class WriterAbortWindow {
+public:
+    static WriterAbortWindow& instance()
+    {
+        static WriterAbortWindow window;
+
+        return window;
+    }
+
+    // The next task a writer's scheduler takes is met by the next abort of that scheduler.
+    void arm()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _window = eWindowArmed;
+            _target = nullptr;
+        }
+        GenericSchedulerThread::setStopWindowHookForTesting(&WriterAbortWindow::onStopWindowPoint);
+    }
+
+    // Lets a thread still held go on, whether or not the abort came through the window.
+    void disarm()
+    {
+        GenericSchedulerThread::setStopWindowHookForTesting(nullptr);
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _window = eWindowReleased;
+        }
+        _cond.notify_all();
+    }
+
+    void waitForThreadHeld()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this]() { return _window == eWindowThreadHeld; });
+    }
+
+    bool windowPassed() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _window == eWindowWorkRead;
+    }
+
+private:
+    enum WindowEnum {
+        eWindowOff,
+        eWindowArmed,
+        eWindowThreadHeld,
+        eWindowAborting,
+        eWindowTaskTaken,
+        eWindowWorkRead,
+        eWindowReleased
+    };
+
+    WriterAbortWindow() = default;
+
+    static void onStopWindowPoint(GenericSchedulerThread* thread,
+                                  GenericSchedulerThread::StopWindowPointEnum point)
+    {
+        instance().reachPoint(thread, point);
+    }
+
+    void moveOn(std::unique_lock<std::mutex>& l,
+                WindowEnum to,
+                WindowEnum until)
+    {
+        _window = to;
+        _cond.notify_all();
+        _cond.wait(l, [this, until]() { return (_window == until) || (_window == eWindowReleased); });
+    }
+
+    void reachPoint(GenericSchedulerThread* thread,
+                    GenericSchedulerThread::StopWindowPointEnum point)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+
+        switch (point) {
+        case GenericSchedulerThread::eStopWindowBeforeTakingTask:
+            // Other schedulers of the binary reach the points too; only a writer's has a DefaultScheduler.
+            if ((_window == eWindowArmed) && dynamic_cast<DefaultScheduler*>(thread)) {
+                _target = thread;
+                moveOn(l, eWindowThreadHeld, eWindowAborting);
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowBeforeReadingWork:
+            if ((_window == eWindowThreadHeld) && (thread == _target)) {
+                moveOn(l, eWindowAborting, eWindowTaskTaken);
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowTaskTaken:
+            if ((_window == eWindowAborting) && (thread == _target)) {
+                moveOn(l, eWindowTaskTaken, eWindowWorkRead);
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowWorkRead:
+            if ((_window == eWindowTaskTaken) && (thread == _target)) {
+                _window = eWindowWorkRead;
+                _cond.notify_all();
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowBeforeDroppingTasks:
+        case GenericSchedulerThread::eStopWindowTasksDropped:
+            break;
+        }
+    }
+
+    mutable std::mutex _mutex;
+    std::condition_variable _cond;
+    WindowEnum _window = eWindowOff;
+    GenericSchedulerThread* _target = nullptr;
+};
+
+// Shared with the connection, which a test that fails early leaves behind on the engine.
+struct FinishedRenders {
+    std::mutex mutex;
+    std::vector<int> retCodes;
+
+    std::size_t count()
+    {
+        std::lock_guard<std::mutex> l(mutex);
+
+        return retCodes.size();
+    }
+};
+
+} // namespace
+
+// An abort of a writer as its scheduler thread takes the render aborts that render, and the render queued on the
+// writer behind it still runs in full once it has stopped.
+TEST_F(SchedulerAbortLatency, AWriterAbortAsTheThreadTakesTheRenderAbortsItAndKeepsTheNextRender)
+{
+    NodePtr writer = createNativeWriter();
+    ASSERT_TRUE(bool(writer));
+    connectNodes(_slow, writer, 0, true);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    writer->setOutputFilesForWriter((tmp.path() + QString::fromUtf8("/window.####.exr")).toStdString());
+    OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get());
+    ASSERT_TRUE(writerEffect != NULL);
+    RenderEnginePtr engine = writerEffect->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+
+    std::shared_ptr<FinishedRenders> finished = std::make_shared<FinishedRenders>();
+    QMetaObject::Connection connection = QObject::connect(engine.get(), &RenderEngine::renderFinished, engine.get(), [finished](int retCode) {
+        std::lock_guard<std::mutex> l(finished->mutex);
+        finished->retCodes.push_back(retCode); }, Qt::DirectConnection);
+
+    // A first render leaves the scheduler thread idle: one started for the first time counts as working before it
+    // takes its task.
+    writerEffect->renderFullSequence(false, false, NULL, 1, 1, 1);
+    ASSERT_TRUE(pumpUntil([&]() { return (finished->count() >= 1) && !engine->isDoingSequentialRender(); }, kWatchdogMs));
+
+    WriterAbortWindow& window = WriterAbortWindow::instance();
+    window.arm();
+    writerEffect->renderFullSequence(false, false, NULL, 1, 10, 1);
+    writerEffect->renderFullSequence(false, false, NULL, 11, 12, 1);
+    bool abortRequested = false;
+    bool windowPassed = false;
+    {
+        Watchdog watchdog("a writer abort met as the thread takes the render");
+        window.waitForThreadHeld();
+        EXPECT_FALSE(engine->isDoingSequentialRender());
+        abortRequested = engine->abortRenderingNoRestart();
+        windowPassed = window.windowPassed();
+        window.disarm();
+    }
+    EXPECT_TRUE(windowPassed) << "the abort did not read whether the thread works as it took the render";
+    EXPECT_TRUE(abortRequested);
+
+    const bool bothEnded = pumpUntil([&]() { return finished->count() >= 3; }, kWatchdogMs);
+    QObject::disconnect(connection);
+    ASSERT_TRUE(bothEnded) << "the aborted render or the one queued behind it never ended";
+    std::vector<int> retCodes;
+    {
+        std::lock_guard<std::mutex> l(finished->mutex);
+        retCodes = finished->retCodes;
+    }
+    ASSERT_EQ(3u, retCodes.size());
+    EXPECT_EQ(1, retCodes[1]) << "the render taken as the abort came was not aborted";
+    EXPECT_EQ(0, retCodes[2]) << "the render queued behind the aborted one did not run in full";
+    EXPECT_TRUE(QFile::exists(tmp.path() + QString::fromUtf8("/window.0011.exr")));
+    EXPECT_TRUE(QFile::exists(tmp.path() + QString::fromUtf8("/window.0012.exr")));
+
+    ASSERT_TRUE(pumpUntil([&]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs));
+    EXPECT_FALSE(engine->abortRenderingNoRestart()) << "an abort of an idle writer with nothing queued requested one";
 }

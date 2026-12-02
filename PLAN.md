@@ -713,7 +713,7 @@ future core work has solid ground to build on.
 | M703 | Writer Cancel Before Start | doing | M698 | bosley-executor-2 | E14 | | | [M703-writer-cancel-before-start.md](PLAN/MILESTONES/M703-writer-cancel-before-start.md) |
 | M704 | Stale Python Node Handles | doing | - | bosley-executor-2 | E14 | | | [M704-python-stale-node-handles.md](PLAN/MILESTONES/M704-python-stale-node-handles.md) |
 | M705 | Packed-Detail Reference Validation | todo | F22 | | E22 | | | [M705-packed-detail-reference-validation.md](PLAN/MILESTONES/M705-packed-detail-reference-validation.md) |
-| M706 | Volume Motion Blur Test Determinism | doing | - | bosley-executor-2 | E14 | | | [M706-volume-motion-blur-test-determinism.md](PLAN/MILESTONES/M706-volume-motion-blur-test-determinism.md) |
+| M706 | Volume Motion Blur Test Determinism | done | - | bosley-executor-2 | E14 | | | [M706-volume-motion-blur-test-determinism.md](PLAN/MILESTONES/M706-volume-motion-blur-test-determinism.md) |
 | M707 | Floated Viewer Overlay Capture | doing | - | bosley-executor-2 | E10 | | | [M707-floated-viewer-overlay-capture.md](PLAN/MILESTONES/M707-floated-viewer-overlay-capture.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |

@@ -4,7 +4,7 @@
 - refs: M678
 - from: bosley-executor-2 (seen on M708 - Viewer Renders Without UI Context's gate 2, run 46926635545; passed on ctest's rerun)
 
-`Tests/Scene/ProgressiveRender_Test.cpp:2462`: `waitUntil(sameCount() >= kFrames, "three frames of one sample count")` timed out after 120 s (also a failure at :618). The MoonRay progressive render never published three frames at one sample count. Possibly the same MoonRay stall as M678 - MoonRay Hang And SceneWorker Threads; fold it in there or fix on its own. Don't loosen the wait.
+`Tests/Scene/ProgressiveRender_Test.cpp:2462`: `waitUntil(sameCount() >= kFrames, "three frames of one sample count")` timed out after 120 s (also a failure at :618). The MoonRay progressive render never published three frames at one sample count. Possibly the same MoonRay stall as M678 - MoonRay Hang And SceneWorker Threads; fold it in there or fix on its own. Don't loosen the wait. Diagnosis (2026-12-02, also seen in M708 PR CI run 46951160064): not a stall — the render ends `converged 1, samples 2 of 2, restarts 1, frames 3, error ''`. MoonRay publishes at most 12 frames/s (`MoonRaySettings.cpp:222`) and the 32x32, 2-thread render can converge before a third frame at one sample count (`moonRaySamplesOf` reads 1 until done). Fix in the test: make the render reliably outlast three frame intervals (larger image or a higher `maxFps` in the test settings), not a longer wait.
 
 ### 2026-12-02T18:00:00Z — change-request — Scheduler task stranded when an abort lands as the thread goes idle
 - refs: M703

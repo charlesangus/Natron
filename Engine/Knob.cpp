@@ -1424,6 +1424,10 @@ KnobHelper::moveValueAtTimeInternal(bool useGuiCurve,
     }
     assert(curve);
 
+    KeyFrame localKey;
+    if (!newKey) {
+        newKey = &localKey;
+    }
     if ( !curve->moveKeyFrameValueAndTime(time, dt, dv, newKey) ) {
         return false;
     }
@@ -1481,6 +1485,10 @@ KnobHelper::moveValueAtTime(CurveChangeReason reason,
      */
     bool useGuiCurve = _imp->shouldUseGuiCurve();
 
+    KeyFrame localKey;
+    if (!newKey) {
+        newKey = &localKey;
+    }
     if ( !moveValueAtTimeInternal(useGuiCurve, time, view, dimension, dt, dv, newKey) ) {
         return false;
     }
@@ -1594,7 +1602,10 @@ KnobHelper::transformValueAtTimeInternal(bool useGuiCurve,
 
 
     try {
-        *newKey = curve->setKeyFrameValueAndTime(p.x, p.y, keyindex, NULL);
+        const KeyFrame moved = curve->setKeyFrameValueAndTime(p.x, p.y, keyindex, NULL);
+        if (newKey) {
+            *newKey = moved;
+        }
     } catch (...) {
         return false;
     }
@@ -1732,7 +1743,10 @@ KnobHelper::setInterpolationAtTime(CurveChangeReason reason,
         return false;
     }
 
-    *newKey = curve->setKeyFrameInterpolation(interpolation, keyIndex);
+    const KeyFrame changed = curve->setKeyFrameInterpolation(interpolation, keyIndex);
+    if (newKey) {
+        *newKey = changed;
+    }
 
     if (!useGuiCurve && hasGui) {
         CurvePtr guiCurve = hasGui->getCurve(view, dimension);

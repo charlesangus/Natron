@@ -1630,7 +1630,10 @@ Knob<T>::setValueAtTime(double time,
     if ( (dimension < 0) || ( dimension >= (int)_values.size() ) ) {
         return eValueChangedReturnCodeNothingChanged;
     }
-    assert(newKey);
+    KeyFrame localKey;
+    if (!newKey) {
+        newKey = &localKey;
+    }
     if ((reason == eValueChangedReasonPluginEdited) && PluginEditsDeferral::refuse()) {
         return eValueChangedReturnCodeNothingChanged;
     }

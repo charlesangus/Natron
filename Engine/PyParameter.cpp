@@ -1624,7 +1624,7 @@ IntParam::addAsDependencyOf(int fromExprDimension,
 {
     _addAsDependencyOf(fromExprDimension, param, thisDimension);
 
-    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
+    KnobIntPtr knob = _intKnob.lock();
     if (!knob) {
         return 0;
     }
@@ -2061,7 +2061,7 @@ DoubleParam::addAsDependencyOf(int fromExprDimension,
 {
     _addAsDependencyOf(fromExprDimension, param, thisDimension);
 
-    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
+    KnobDoublePtr knob = _doubleKnob.lock();
     if (!knob) {
         return 0.;
     }
@@ -2365,7 +2365,7 @@ ColorParam::addAsDependencyOf(int fromExprDimension,
 {
     _addAsDependencyOf(fromExprDimension, param, thisDimension);
 
-    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
+    KnobColorPtr knob = _colorKnob.lock();
     if (!knob) {
         return 0.;
     }
@@ -2657,7 +2657,7 @@ ChoiceParam::addAsDependencyOf(int fromExprDimension,
 {
     _addAsDependencyOf(fromExprDimension, param, thisDimension);
 
-    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
+    KnobChoicePtr knob = _choiceKnob.lock();
     if (!knob) {
         return 0;
     }
@@ -2840,7 +2840,7 @@ BooleanParam::addAsDependencyOf(int fromExprDimension,
 {
     _addAsDependencyOf(fromExprDimension, param, thisDimension);
 
-    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
+    KnobBoolPtr knob = _boolKnob.lock();
     if (!knob) {
         return false;
     }
@@ -3024,7 +3024,7 @@ StringParamBase::addAsDependencyOf(int fromExprDimension,
 {
     _addAsDependencyOf(fromExprDimension, param, thisDimension);
 
-    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
+    KnobStringBasePtr knob = _stringKnob.lock();
     if (!knob) {
         return QString();
     }

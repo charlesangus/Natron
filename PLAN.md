@@ -741,7 +741,7 @@ future core work has solid ground to build on.
 | M668 | Cycles Empty Volume Race | todo | M652 |  | E9 |  | | [M668-cycles-empty-volume-race.md](PLAN/MILESTONES/M668-cycles-empty-volume-race.md) |
 | M669 | Layered Read Breakout | todo | M79 |  | E3 |  | | [M669-layered-read-breakout.md](PLAN/MILESTONES/M669-layered-read-breakout.md) |
 | M671 | MikkTSpace Normal Map Decoding | todo | M313 |  | E19 |  | | [M671-mikktspace-normal-map-decoding.md](PLAN/MILESTONES/M671-mikktspace-normal-map-decoding.md) |
-| M672 | Null-Safe Knob Keyframe Setter | doing | - | bosley-executor-2 | E14 |  | | [M672-null-safe-knob-keyframe-setter.md](PLAN/MILESTONES/M672-null-safe-knob-keyframe-setter.md) |
+| M672 | Null-Safe Knob Keyframe Setter | done | - | bosley-executor-2 | E14 |  | | [M672-null-safe-knob-keyframe-setter.md](PLAN/MILESTONES/M672-null-safe-knob-keyframe-setter.md) |
 | M670 | Content-Fit Render Bounds | todo | M572 |  | E9 |  | | [M670-content-fit-render-bounds.md](PLAN/MILESTONES/M670-content-fit-render-bounds.md) |
 | M673 | Connected IOR In Delegates | todo | M650 |  | E9 |  | | [M673-connected-ior-in-delegates.md](PLAN/MILESTONES/M673-connected-ior-in-delegates.md) |
 | M674 | ContentBasedFill Node | todo | M238 |  | E3 |  | | [M674-contentbasedfill-node.md](PLAN/MILESTONES/M674-contentbasedfill-node.md) |

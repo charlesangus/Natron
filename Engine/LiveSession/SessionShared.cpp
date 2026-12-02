@@ -26,6 +26,7 @@
 #include "SessionShared.h"
 
 #include <cctype>
+#include <list>
 #include <set>
 #include <type_traits>
 #include <variant>
@@ -34,6 +35,7 @@
 #include <QtCore/QString>
 
 #include "Engine/EffectInstance.h"
+#include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -41,6 +43,7 @@
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Serialization/NodeSerialization.h"
 #include "Serialization/ProjectSerialization.h"
 #include "Serialization/Yaml/ManifestYaml.h"
 
@@ -75,12 +78,25 @@ namespace {
     }
 
     void
+    clearSceneViews(const std::list<Serialization::NodeSerializationPtr>& nodes)
+    {
+        for (const Serialization::NodeSerializationPtr& node : nodes) {
+            node->sceneView = Serialization::SceneViewSerialization();
+            clearSceneViews(node->children);
+        }
+    }
+
+    void
     writerFor(const ProjectPtr& project,
               Serialization::ProjectBundleWriter* writer)
     {
         Serialization::ProjectSerialization serialization;
-        project->toSerialization(&serialization);
+        {
+            DefaultFoldStateSerializationScope defaultFoldState;
+            project->toSerialization(&serialization);
+        }
         serialization.timelineCurrentTime = 0;
+        clearSceneViews(serialization.nodes.nodes);
         writer->setProject(serialization);
     }
 

@@ -6,7 +6,7 @@ each side writes a bundle with app.saveTempProject() and every member but the ma
 Tests/gui/run-gui-test.sh, not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
-    NATRON_GUI_TEST_OUT=build/m98-live/out GUI_TEST_TIMEOUT=300 \
+    NATRON_GUI_TEST_OUT=build/m98-live/out GUI_TEST_TIMEOUT=360 \
         Tests/gui/run-gui-test.sh Tests/gui/m98_live_session.py <AppImage or build/release/App/Natron>
 
 The harness starts one Natron, the host. The host starts the client itself, with the Natron the
@@ -16,9 +16,10 @@ carries it out and answers in ack-<n>. The client's own checks are copied into t
 
 On the client: a drag of the Grade's mix slider, a Set Key from the Blur's size menu, a node drag
 in the graph, a node created with its panel open and connected, a paint stroke drawn in the viewer
-and a user parameter. On the host: a rename typed into the panel's name field and a node deleted
-with Backspace in the graph. Then the host stops hosting, and the client must keep an unsaved copy
-it can still edit. The connection and the user parameter are made with Python calls, as no
+and a user parameter. On the host: a rename typed into the panel's name field, a node deleted
+with Backspace in the graph, and Constant edits the client's viewer must render, with no project
+reload on the client. Then the host stops hosting, and the client must keep an unsaved copy it can
+still edit. The connection and the user parameter are made with Python calls, as no
 gesture-level helper exists for them.
 """
 import os
@@ -33,7 +34,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 ROLE = os.environ.get("M98_ROLE", "host")
 STARTUP_TIMEOUT_S = 90.0
-WATCHDOG_S = 280
+WATCHDOG_S = 340
 COMMAND_TIMEOUT_S = 60.0
 CONVERGE_S = 15.0
 SETTLE_MS = 300
@@ -342,7 +343,23 @@ try:
             return "the window title is %r, not the session's" % title
         if not action_enabled("actionLeaveLiveSession") or action_enabled("actionHostLiveSession"):
             return "the session actions are not enabled for a joined session"
+        bar = main_gui().statusBar()
+        _keep.append(bar)
+        bar.messageChanged.connect(count_reload)
         return "ok"
+
+    _reloads = {"n": 0}
+
+    def count_reload(message):
+        # The client says this each time a checksum differs and it loads the host's project again.
+        if "reloading it from the host" in message:
+            _reloads["n"] += 1
+
+    def client_colour():
+        activate()
+        yield ("sleep", SETTLE_MS)
+        colour = gt.viewer_centre_colour()
+        return "none" if colour is None else "%d %d %d" % colour
 
     def client_slider(name):
         ok = yield from open_panel(name)
@@ -513,6 +530,10 @@ try:
             return (yield from client_user_knob(words[1]))
         if verb == "ended":
             return (yield from client_ended())
+        if verb == "reloads":
+            return str(_reloads["n"])
+        if verb == "colour":
+            return (yield from client_colour())
         if verb == "dump":
             return "ok" if dump(words[1]) else "could not write " + words[1]
         if verb == "has":
@@ -720,6 +741,33 @@ try:
         yield from converged("delete")
         answer = yield from client_do("has Doomed")
         check(answer == "no", "the client lost the node the host deleted (%s)" % answer)
+
+        # ---- host knob edits: each must re-render the client's viewer, and none may make the
+        # client reload the project. The extent hides and shows other knobs, state the client has
+        # to derive itself, as it is saved but never sent.
+        gt.section("host-knob-edits")
+        src = app.getNode("Src")
+        before = yield from client_do("colour")
+        check(before != "none", "the client shows a viewer (%s)" % before)
+        src.getParam("color").set(1.0, 0.2, 0.1, 1.0)
+        after = before
+        deadline = time.time() + CONVERGE_S
+        while after == before and time.time() < deadline:
+            yield ("sleep", 250)
+            after = yield from client_do("colour")
+        check(after != before, "a host colour edit re-renders the client's viewer (%s, then %s)" % (before, after))
+        for label, edit in (("extent-size", lambda: src.getParam("extent").set(1)),
+                            ("colour-2", lambda: src.getParam("color").set(0.1, 0.8, 0.3, 1.0)),
+                            ("extent-format", lambda: src.getParam("extent").set(0)),
+                            ("colour-3", lambda: src.getParam("color").set(0.3, 0.3, 0.9, 1.0))):
+            edit()
+            yield from converged(label)
+        # The host sends its checksum every 5 s when it has new edits.
+        yield ("sleep", 7000)
+        yield from converged("after-checksum")
+        answer = yield from client_do("reloads")
+        check(answer == "0", "the client reloaded the project %s time(s) during the session" % answer)
+        activate()
 
         # ---- stop
         gt.section("stop")

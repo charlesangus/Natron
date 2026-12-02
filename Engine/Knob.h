@@ -3958,6 +3958,21 @@ Serialization::KnobSerialization completeKnobSerializationForKnob(const KnobI& l
 void restoreDefaultDimensionsFoldState(KnobI* knob);
 
 /**
+ * @brief While one is alive on a thread, KnobI::toSerialization() on that thread saves every knob
+ * as if its dimensions were in the fold state a knob nothing has folded or unfolded starts in.
+ **/
+class DefaultFoldStateSerializationScope {
+public:
+    DefaultFoldStateSerializationScope();
+    ~DefaultFoldStateSerializationScope();
+
+    DefaultFoldStateSerializationScope(const DefaultFoldStateSerializationScope&) = delete;
+    DefaultFoldStateSerializationScope& operator=(const DefaultFoldStateSerializationScope&) = delete;
+
+    static bool isActive();
+};
+
+/**
  * @brief expression with each reference to the knob oldKnobName of a holder renamed to
  * newKnobName: owner.oldKnobName and owner.getParam("oldKnobName") in code, owner being one of
  * ownerNames (such as the node's script name, or thisNode for an expression of the same node).

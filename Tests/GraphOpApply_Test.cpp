@@ -45,7 +45,10 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Project.h"
+#include "Engine/ViewerInstance.h"
 
 #include "Serialization/GraphOpTestHelpers.h"
 #include "Serialization/NodeSerialization.h"
@@ -457,4 +460,40 @@ TEST_F(GraphOpApplyTest, NodeUiClearsTheSize)
     ui.size.emplace();
     expectAllApplied(apply({ ui }));
     EXPECT_FALSE(blur->hasSize());
+}
+
+// A received value runs the same knob-changed handling as a local edit: the viewer asks for a
+// render, and the knobs the plug-in hides or shows from it follow.
+TEST_F(GraphOpApplyTest, SetKnobRendersAndDerivesLikeALocalEdit)
+{
+    NodePtr viewerNode = createIn(PLUGINID_NATRON_VIEWER, project());
+    ASSERT_NE(viewerNode, nullptr);
+    ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get());
+    ASSERT_TRUE(viewer != 0);
+    KnobBoolPtr userRoI = std::dynamic_pointer_cast<KnobBool>(viewerNode->getKnobByName(kViewerParamEnableUserRoI));
+    ASSERT_NE(userRoI, nullptr);
+    userRoI->setValue(true);
+    KnobSerialization roiOn;
+    userRoI->toSerialization(&roiOn);
+    userRoI->setValue(false);
+    const unsigned int renders = viewer->getKnobRenderRequestCount();
+    expectAllApplied(apply({ SetKnobOp { viewerNode->getNodeId(), kViewerParamEnableUserRoI, roiOn } }));
+    EXPECT_TRUE(userRoI->getValue());
+    EXPECT_EQ(viewer->getKnobRenderRequestCount(), renders + 1);
+
+    NodePtr constant = createIn(PLUGINID_NATRON_CONSTANT, project());
+    ASSERT_NE(constant, nullptr);
+    KnobChoicePtr extent = std::dynamic_pointer_cast<KnobChoice>(constant->getKnobByName(kNativeGeneratorParamExtent));
+    KnobIPtr size = constant->getKnobByName(kNativeGeneratorParamSize);
+    ASSERT_TRUE(extent && size);
+    extent->setValue((int)ExtentKnobs::eExtentSize);
+    ASSERT_FALSE(size->getIsSecret());
+    KnobSerialization bySize;
+    extent->toSerialization(&bySize);
+    extent->setValue((int)ExtentKnobs::eExtentFormat);
+    ASSERT_TRUE(size->getIsSecret());
+    expectAllApplied(apply({ SetKnobOp { constant->getNodeId(), kNativeGeneratorParamExtent, bySize } }));
+    EXPECT_EQ(extent->getValue(), (int)ExtentKnobs::eExtentSize);
+    EXPECT_FALSE(size->getIsSecret());
+    EXPECT_TRUE(size->isEnabled(0));
 }

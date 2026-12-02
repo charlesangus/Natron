@@ -374,7 +374,7 @@ areDimensionsFoldedByDefault(const KnobI* knob)
 bool
 areDimensionsFolded(const KnobI* knob)
 {
-    if (knob->hasDimensionsFoldState()) {
+    if (knob->hasDimensionsFoldState() && !DefaultFoldStateSerializationScope::isActive()) {
         return !knob->getDimensionsUnfoldedInGui();
     }
 
@@ -963,6 +963,26 @@ completeKnobSerializationForKnob(const KnobI& liveKnob,
     Serialization::completeKnobSerialization(&completed, liveKnob.typeName(), liveKnob.getDimension(), isChoice ? &entries : NULL);
 
     return completed;
+}
+
+namespace {
+thread_local int defaultFoldStateSerializationDepth = 0;
+} // anonymous namespace
+
+DefaultFoldStateSerializationScope::DefaultFoldStateSerializationScope()
+{
+    ++defaultFoldStateSerializationDepth;
+}
+
+DefaultFoldStateSerializationScope::~DefaultFoldStateSerializationScope()
+{
+    --defaultFoldStateSerializationDepth;
+}
+
+bool
+DefaultFoldStateSerializationScope::isActive()
+{
+    return defaultFoldStateSerializationDepth > 0;
 }
 
 void

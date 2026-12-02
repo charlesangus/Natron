@@ -291,6 +291,12 @@ private:
         }
         knob->storeLinksFromSerialization(*value);
         knob->restoreExpressionsFromSerialization(*value, kNoRenames);
+        // fromSerialization() only clones the value: without this no viewer re-renders, and the
+        // state the plug-in derives from the knob (other knobs' secret and enabled flags,
+        // metadata), which is saved but never recorded, stays stale here, so the next checksum
+        // differs. Not a user edit: what the editing peer derived only for one arrives as
+        // operations of its own.
+        knob->evaluateValueChange(-1, knob->getCurrentTime(), ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
         if (node) {
             _pendingLinks.push_back(node);
         } else {

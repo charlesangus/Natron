@@ -64,8 +64,11 @@
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
+
+#include "Serialization/NodeSerialization.h"
 
 NATRON_NAMESPACE_USING
 
@@ -244,7 +247,7 @@ peerCommand(const AppInstancePtr& app,
         std::ostringstream out;
         out << "state " << client.seq() << ' ' << int(client.hasPending()) << ' ' << int(client.isIdle()) << ' '
             << int(client.state() == SessionClient::State::eJoined) << ' ' << client.checksumMismatchCount() << ' '
-            << client.rejectCount();
+            << client.rejectCount() << ' ' << client.projectLoadCount();
 
         return out.str();
     }
@@ -373,6 +376,7 @@ struct PeerState {
     bool joined = false;
     int mismatches = 0;
     int rejects = 0;
+    int loads = 0;
 };
 
 // A client in a child Tests process. Replies are the child's "@ " lines.
@@ -459,7 +463,7 @@ public:
         int pending = 0;
         int idle = 0;
         int joined = 0;
-        in >> word >> state.seq >> pending >> idle >> joined >> state.mismatches >> state.rejects;
+        in >> word >> state.seq >> pending >> idle >> joined >> state.mismatches >> state.rejects >> state.loads;
         state.ok = (word == "state") && !in.fail();
         state.pending = pending != 0;
         state.idle = idle != 0;
@@ -968,4 +972,75 @@ TEST_F(LiveSessionMaskSwitchTest, AResyncKeepsTheSwitchOffUnderAMaskSourceTheCli
     EXPECT_FALSE(_hot->isMaskEnabled(_mask));
     expectConverged();
     expectChecksumsMatch();
+}
+
+// The extent choice hides and disables the size knobs, which is saved but never sent: each peer
+// has to derive it from the extent it receives, or the next checksum reloads the project.
+class LiveSessionDerivedStateTest
+    : public LiveSessionConvergenceTest {
+};
+
+TEST_F(LiveSessionDerivedStateTest, ARemoteChoiceDerivesTheSameStateWithoutAReload)
+{
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectConverged();
+    NodePtr constant = hostNode("Constant1");
+    ASSERT_NE(constant, nullptr);
+    KnobChoicePtr extent = std::dynamic_pointer_cast<KnobChoice>(constant->getKnobByName(kNativeGeneratorParamExtent));
+    KnobIPtr size = constant->getKnobByName(kNativeGeneratorParamSize);
+    ASSERT_TRUE(extent && size);
+    std::vector<int> loadsBefore;
+    for (const std::unique_ptr<Peer>& peer : _peers) {
+        loadsBefore.push_back(peer->state().loads);
+    }
+
+    const ExtentKnobs::ExtentEnum extents[] = { ExtentKnobs::eExtentSize, ExtentKnobs::eExtentFormat, ExtentKnobs::eExtentSize, ExtentKnobs::eExtentProject };
+    for (ExtentKnobs::ExtentEnum value : extents) {
+        extent->setValue((int)value);
+        _host->flushLocalEdits();
+        ASSERT_TRUE(quiesce());
+        EXPECT_EQ(size->getIsSecret(), value != ExtentKnobs::eExtentSize);
+        expectConverged();
+        expectChecksumsMatch();
+    }
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(_peers[i]->state().loads, loadsBefore[i]) << "client " << (i + 1);
+    }
+}
+
+// A knob's dimension fold state is saved but never sent, so it stays out of the checksum.
+TEST_F(LiveSessionDerivedStateTest, FoldingAKnobOnOneSideLeavesTheChecksumsEqual)
+{
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectConverged();
+    NodePtr constant = hostNode("Constant1");
+    ASSERT_NE(constant, nullptr);
+    KnobIPtr size = constant->getKnobByName(kNativeGeneratorParamSize);
+    ASSERT_NE(size, nullptr);
+    std::vector<int> loadsBefore;
+    for (const std::unique_ptr<Peer>& peer : _peers) {
+        loadsBefore.push_back(peer->state().loads);
+    }
+    const std::string checksum = LiveSession::projectChecksum(_hostApp->getProject());
+    Serialization::NodeSerialization folded;
+    constant->toSerialization(&folded);
+
+    size->setDimensionsUnfoldedInGui(true);
+    Serialization::NodeSerialization unfolded;
+    constant->toSerialization(&unfolded);
+    ASSERT_NE(unfolded.knobs.size(), folded.knobs.size()) << "the fold state is not saved, so this tests nothing";
+    EXPECT_EQ(LiveSession::projectChecksum(_hostApp->getProject()), checksum);
+
+    expectChecksumsMatch();
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(_peers[i]->state().loads, loadsBefore[i]) << "client " << (i + 1);
+    }
 }

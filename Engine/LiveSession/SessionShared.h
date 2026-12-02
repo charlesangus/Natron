@@ -58,8 +58,9 @@ std::optional<std::string> graphOpTargetNode(const Serialization::GraphOp& op);
 std::vector<std::string> graphOpNodeIds(const Serialization::GraphOp& op);
 
 /**
- * @brief project.yaml as the bundle writer writes it, with the timeline position left out: each
- * peer moves in time on its own.
+ * @brief project.yaml as the bundle writer writes it, less what each peer keeps for itself and no
+ * operation sends: the timeline position, the knobs' dimension fold state (saved as a knob nothing
+ * has folded or unfolded saves) and the viewers' 3D view states.
  **/
 std::string canonicalProjectYaml(const ProjectPtr& project);
 

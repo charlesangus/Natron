@@ -98,6 +98,7 @@
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
@@ -443,6 +444,26 @@ TEST_F(LiveTextureTest, AVaryingSourceHasOneUriPerHeldFrame)
     EXPECT_EQ(source.getUri(10.), source.getUri(25.));
     EXPECT_DOUBLE_EQ(2., source.getSourceFrame(2.5));
     EXPECT_EQ(0u, source.getUri(1.).find("natron://Read1/rgba?v="));
+}
+
+TEST_F(LiveTextureTest, ANodesOwnOutputIsASingleStaticTexture)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_INVERT));
+    ASSERT_TRUE(constant && consumer);
+
+    LiveTextureSource source;
+    std::string udimError;
+    ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*constant->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &source, &udimError));
+    EXPECT_TRUE(udimError.empty()) << udimError;
+    EXPECT_EQ(constant, source.node.lock());
+    EXPECT_EQ(consumer, source.consumer.lock());
+    EXPECT_EQ(constant->getFullyQualifiedName(), source.nodeName);
+    EXPECT_EQ(constant->getEffectInstance()->getHash(), source.contentHash);
+    EXPECT_FALSE(source.varying);
+    EXPECT_FALSE(source.isUdim());
+    EXPECT_TRUE(source.tiles.empty());
+    EXPECT_EQ(source.getUri(1.), source.getUri(5.));
 }
 
 namespace {

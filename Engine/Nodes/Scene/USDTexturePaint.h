@@ -275,6 +275,10 @@ public:
                                               ViewIdx view,
                                               NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual bool getSceneDisplaySource(double time,
+                                       ViewIdx view,
+                                       SceneDisplaySource* source) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual void onEffectCreated(bool mayCreateFileDialog, const CreateNodeArgs& args) OVERRIDE FINAL;
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
@@ -480,6 +484,13 @@ public:
      * knob's plane when it is not the colour plane and a session has strokes.
      **/
     std::list<ImageLayerDesc> getOutputPlanes(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The material input each output plane feeds, as (plane, input) pairs: what
+     * deriveOutputMetadata() publishes under kUSDTexturePaintMetadataPurposePrefix, with the colour
+     * plane named "rgba".
+     **/
+    std::vector<std::pair<std::string, std::string>> getPlanePurposes(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     /**
      * @brief Bake Inputs: bakes the look of the materials bound to the matched meshes at time

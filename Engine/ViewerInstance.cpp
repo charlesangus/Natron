@@ -760,6 +760,7 @@ knobRequestsRender(const std::string& name)
         kViewerParamFullFrame,
         kViewerParamEnableDownscale,
         kViewerParamDownscaleLevel,
+        kViewerParamView3D,
     };
 
     for (std::size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
@@ -1128,6 +1129,12 @@ ViewerInstance::initializeKnobs()
     applyCameraExposure->setDefaultValue(true);
     k.applyCameraExposure = applyCameraExposure;
 
+    KnobBoolPtr view3D = createViewerKnob<KnobBool>(this, page, tr("View 3D"), kViewerParamView3D,
+                                                    tr("Shows the scene the viewed node renders or paints in the 3D view instead of its "
+                                                       "image. Has no effect for a node without such a scene; a scene or geometry "
+                                                       "input is always shown in 3D."));
+    k.view3D = view3D;
+
     KnobGroupPtr budgetGroup = AppManager::createKnob<KnobGroup>(this, tr("Polygon Budget"));
     budgetGroup->setName(kViewerParamPolygonBudgetGroup);
     page->addKnob(budgetGroup);
@@ -1376,6 +1383,8 @@ ViewerInstance::knobChanged(KnobI* k,
     }
     if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshResolvedLayers();
+    } else if (name == kViewerParamView3D) {
+        refreshActiveInputDataKind();
     } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput)) {
         const int side = (name == kViewerParamAInput) ? 0 : 1;
         KnobIntPtr knob = _imp->knobs.inputs[side].lock();
@@ -3002,7 +3011,8 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
         return;
     }
     args.deepUpstream = args.activeInputToRender->producesDeepData();
-    if (args.deepUpstream || upstream->producesSceneData()) {
+    const bool showsDisplayScene = (textureIndex == 0) && (getActiveInputDisplay() == eActiveDisplayImageScene);
+    if (args.deepUpstream || upstream->producesSceneData() || showsDisplayScene) {
         builder->addUnplacedGraph();
 
         return;
@@ -4188,9 +4198,31 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     if (outArgs->sceneUpstream) {
         outArgs->activeInputToRender = upstreamInput;
     }
+    outArgs->displaySource.reset();
+    outArgs->displaySceneInput = -1;
+    outArgs->displaySceneConnected = false;
+    if ((textureIndex == 0) && !outArgs->sceneUpstream) {
+        const KnobBoolPtr view3D = _imp->knobs.view3D.lock();
+        EffectInstancePtr displaySource;
+        SceneDisplaySource declared;
+        if (view3D && view3D->getValue() && (resolveActiveInputDisplay(time, view, &displaySource, &declared) == eActiveDisplayImageScene)) {
+            const EffectInstancePtr sceneInput = displaySource->getInput(declared.sceneInput);
+            outArgs->displaySource = displaySource;
+            outArgs->displaySceneInput = declared.sceneInput;
+            outArgs->displaySceneConnected = bool(sceneInput);
+            outArgs->activeInputToRender = sceneInput ? sceneInput : displaySource;
+            outArgs->sceneUpstream = true;
+            outArgs->geometryUpstream = false;
+            outArgs->deepUpstream = false;
+            outArgs->rawUpstream = false;
+            outArgs->rawNormalisation.reset();
+        }
+    }
 
-    // Before rendering we check that all mandatory inputs in the graph are connected else we fail
-    if ( !outArgs->activeInputToRender || !checkTreeCanRender( outArgs->activeInputToRender->getNode().get() ) ) {
+    // Before rendering we check that all mandatory inputs in the graph are connected else we fail.
+    // An unconnected display scene is reported by the scene evaluation instead.
+    const bool missingDisplayScene = outArgs->displaySource && !outArgs->displaySceneConnected;
+    if (!outArgs->activeInputToRender || (!missingDisplayScene && !checkTreeCanRender(outArgs->activeInputToRender->getNode().get()))) {
         return eViewerRenderRetCodeFail;
     }
 
@@ -4201,7 +4233,8 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     // would render every such node twice.
     outArgs->staleOverlayImageEffects.clear();
     outArgs->overlayImagePassesPending.clear();
-    if (!isSequential && !rotoPaintNode) {
+    // The 3D view of a display source draws none of its image's overlays.
+    if (!isSequential && !rotoPaintNode && !outArgs->displaySource) {
         const int maxCoord = std::numeric_limits<int>::max() / 2;
         OverlayImageRequest& request = outArgs->overlayImageRequest;
         request.time = time;
@@ -4239,7 +4272,16 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     const SceneEvaluationContext context(_imp->sceneContextId, getSceneLoadSet(), std::make_shared<SceneLoadReach>());
     std::unique_lock<std::mutex> publish(_imp->scenePublishMutex, std::defer_lock);
     bool superseded = false;
-    if (inArgs.geometryUpstream) {
+    std::string displayCamera;
+    std::vector<std::string> displayMessages;
+    if (inArgs.displaySource && hasPersistentMessage()) {
+        // The live textures' render failures are reported by the 3D view's HUD; a warning they
+        // left on the viewer is cleared with each display evaluation.
+        clearPersistentMessage(false);
+    }
+    if (inArgs.displaySource && !inArgs.displaySceneConnected) {
+        error = inArgs.displaySource->getScriptName_mt_safe() + ": " + inArgs.displaySource->getInputLabel(inArgs.displaySceneInput) + " input is not connected";
+    } else if (inArgs.geometryUpstream) {
         bool aborted = false;
         ok = evaluateGeometryInput(inArgs, &scene, &error, &aborted, publish, &superseded);
         if (aborted) {
@@ -4268,6 +4310,15 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
             return eViewerRenderRetCodeRedraw;
         }
         ok = (code == EffectInstance::eRenderRoIRetCodeOk);
+        if (ok && inArgs.displaySource) {
+            const UpdateViewerParamsPtr params = inArgs.params;
+            const bool completed = completeDisplaySourceScene(inArgs.displaySource, textureIndex, params->time, params->view, context, [params]() { return params->abortInfo->isAborted(); }, &scene, &displayCamera, &displayMessages);
+            if (!completed) {
+                renderEndedWithoutImage(textureIndex, params->abortInfo->getRenderAge());
+
+                return eViewerRenderRetCodeRedraw;
+            }
+        }
     }
     if (!ok && error.empty()) {
         error = inArgs.activeInputToRender->getScriptName_mt_safe() + ": scene evaluation failed";
@@ -4287,6 +4338,9 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
             _imp->lastSceneOk[textureIndex] = ok;
             _imp->lastSceneLoadSet[textureIndex] = context.loadSet;
             _imp->lastSceneReach[textureIndex] = context.reach;
+            _imp->lastSceneDisplaySource[textureIndex] = inArgs.displaySource ? inArgs.displaySource->getNode() : NodePtr();
+            _imp->lastSceneDisplayCamera[textureIndex] = displayCamera;
+            _imp->lastSceneMessages[textureIndex] = displayMessages;
         }
         publish.unlock();
         Q_EMIT sceneEvaluated(textureIndex);
@@ -7301,14 +7355,179 @@ ViewerInstance::getActiveInputDataKind() const
 bool
 ViewerInstance::isWipeDisabledByDataKind() const
 {
-    for (int i = 0; i < 2; ++i) {
-        const DataKindEnum kind = getInputDataKindForTexture(i);
-        if ((kind == eDataKindScene) || (kind == eDataKindGeometry)) {
-            return true;
+    if (getActiveInputDisplay() != eActiveDisplayImage) {
+        return true;
+    }
+    const DataKindEnum kindB = getInputDataKindForTexture(1);
+
+    return (kindB == eDataKindScene) || (kindB == eDataKindGeometry);
+}
+
+// The node the viewer would render for the given input, past disabled nodes and Dots, which pass
+// their input through as identities do for an image.
+static EffectInstancePtr
+displaySourceCandidate(const ViewerInstance* viewer,
+                       int inputNb,
+                       double time)
+{
+    EffectInstancePtr effect = (inputNb >= 0) ? viewer->getInput(inputNb) : EffectInstancePtr();
+    // Bounded so that a cycle of Dots cannot hang the main thread.
+    for (int hops = 0; effect && (hops < 256); ++hops) {
+        effect = effect->getNearestNonDisabled(time);
+        if (!effect || !effect->getNode() || (effect->getPluginID() != PLUGINID_NATRON_DOT)) {
+            return effect;
         }
+        effect = effect->getInput(0);
     }
 
-    return false;
+    return EffectInstancePtr();
+}
+
+ViewerInstance::ActiveDisplayEnum
+ViewerInstance::resolveActiveInputDisplay(double time,
+                                          ViewIdx view,
+                                          EffectInstancePtr* sourceEffect,
+                                          SceneDisplaySource* source) const
+{
+    const DataKindEnum kind = getActiveInputDataKind();
+    if ((kind == eDataKindScene) || (kind == eDataKindGeometry)) {
+        return eActiveDisplayScene;
+    }
+    if (kind != eDataKindImage) {
+        return eActiveDisplayImage;
+    }
+    int a = -1, b = -1;
+    getActiveInputs(a, b);
+    const EffectInstancePtr effect = displaySourceCandidate(this, a, time);
+    if (!effect || effect->producesSceneData() || effect->producesGeometryData()) {
+        return eActiveDisplayImage;
+    }
+    SceneDisplaySource declared;
+    if (!effect->getSceneDisplaySource(time, view, &declared)) {
+        return eActiveDisplayImage;
+    }
+    if ((declared.sceneInput < 0) || (declared.sceneInput >= effect->getNInputs()) || (effect->getInputDataKind(declared.sceneInput) != eDataKindScene)) {
+        return eActiveDisplayImage;
+    }
+    // A Geometry source is not shown through a Scene input: that route is the geometry layer's.
+    const EffectInstancePtr input = effect->getInput(declared.sceneInput);
+    if (input && !input->producesSceneData()) {
+        return eActiveDisplayImage;
+    }
+    if (sourceEffect) {
+        *sourceEffect = effect;
+    }
+    if (source) {
+        *source = declared;
+    }
+
+    return eActiveDisplayImageScene;
+}
+
+ViewerInstance::ActiveDisplayEnum
+ViewerInstance::getActiveInputDisplay() const
+{
+    KnobBoolPtr view3D = _imp->knobs.view3D.lock();
+    if (!view3D || !view3D->getValue()) {
+        const DataKindEnum kind = getActiveInputDataKind();
+
+        return ((kind == eDataKindScene) || (kind == eDataKindGeometry)) ? eActiveDisplayScene : eActiveDisplayImage;
+    }
+
+    return resolveActiveInputDisplay(getCurrentTime(), ViewIdx(0), NULL, NULL);
+}
+
+bool
+ViewerInstance::canSwitchTo3D() const
+{
+    return resolveActiveInputDisplay(getCurrentTime(), ViewIdx(0), NULL, NULL) == eActiveDisplayImageScene;
+}
+
+bool
+ViewerInstance::getActiveDisplaySceneNode(NodePtr* sceneNode) const
+{
+    sceneNode->reset();
+    KnobBoolPtr view3D = _imp->knobs.view3D.lock();
+    EffectInstancePtr sourceEffect;
+    SceneDisplaySource declared;
+    if (!view3D || !view3D->getValue() || (resolveActiveInputDisplay(getCurrentTime(), ViewIdx(0), &sourceEffect, &declared) != eActiveDisplayImageScene)) {
+        return false;
+    }
+    const EffectInstancePtr input = sourceEffect->getInput(declared.sceneInput);
+    if (input) {
+        *sceneNode = input->getNode();
+    }
+
+    return true;
+}
+
+bool
+ViewerInstance::getLastEvaluatedSceneDisplay(int textureIndex,
+                                             std::string* cameraPath,
+                                             NodePtr* sourceNode) const
+{
+    if ((textureIndex != 0) && (textureIndex != 1)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
+    const NodePtr source = _imp->lastSceneDisplaySource[textureIndex].lock();
+    if (cameraPath) {
+        *cameraPath = source ? _imp->lastSceneDisplayCamera[textureIndex] : std::string();
+    }
+    if (sourceNode) {
+        *sourceNode = source;
+    }
+
+    return bool(source);
+}
+
+bool
+ViewerInstance::completeDisplaySourceScene(const EffectInstancePtr& sourceEffect,
+                                           int textureIndex,
+                                           double time,
+                                           ViewIdx view,
+                                           const SceneEvaluationContext& context,
+                                           const std::function<bool()>& aborted,
+                                           ScenePayload* scene,
+                                           std::string* cameraPath,
+                                           std::vector<std::string>* messages) const
+{
+    if (cameraPath) {
+        cameraPath->clear();
+    }
+    messages->clear();
+    SceneDisplaySource declared;
+    if (!sourceEffect || !sourceEffect->getSceneDisplaySource(time, view, &declared)) {
+        return true;
+    }
+    // On the scene as the source's input gives it, which is what the source renders.
+    if (cameraPath && declared.camera) {
+        *cameraPath = declared.camera(*scene, context.loadSet);
+    }
+    if (!declared.bindOutput || ((textureIndex != 0) && (textureIndex != 1))) {
+        return true;
+    }
+    // The viewer is the consumer of the source's textures: it answers the project's frame range
+    // and current time the textures are read over, as a node reading its own input would.
+    ScenePayload bound;
+    const SceneDisplayBinding::ResultEnum result = _imp->displayBinding[textureIndex].apply(*scene, *sourceEffect, *this, *declared.bindOutput, context, time, aborted, &bound, messages);
+    if (result == SceneDisplayBinding::eResultAborted) {
+        return false;
+    }
+    *scene = bound;
+
+    return true;
+}
+
+std::vector<std::string>
+ViewerInstance::getLastEvaluatedSceneMessages(int textureIndex) const
+{
+    if ((textureIndex != 0) && (textureIndex != 1)) {
+        return std::vector<std::string>();
+    }
+    std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
+
+    return _imp->lastSceneMessages[textureIndex];
 }
 
 bool
@@ -7421,18 +7640,35 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
 {
     assert(scene);
     *scene = ScenePayload();
-    int activeA, activeB;
-    getActiveInputs(activeA, activeB);
-    const EffectInstancePtr input = getInput(activeA);
-    if (!input || !input->producesSceneData()) {
-        return false;
+    const double time = getCurrentTime();
+    // The view only decides identities, and the viewer's widget is not read off the main thread.
+    const ViewIdx view(0);
+    EffectInstancePtr input;
+    EffectInstancePtr displaySource;
+    SceneDisplaySource declared;
+    const KnobBoolPtr view3D = _imp->knobs.view3D.lock();
+    if (view3D && view3D->getValue() && (resolveActiveInputDisplay(time, view, &displaySource, &declared) == eActiveDisplayImageScene)) {
+        input = displaySource->getInput(declared.sceneInput);
+        if (!input) {
+            if (error) {
+                *error = displaySource->getScriptName_mt_safe() + ": " + displaySource->getInputLabel(declared.sceneInput) + " input is not connected";
+            }
+
+            return false;
+        }
+    } else {
+        int activeA, activeB;
+        getActiveInputs(activeA, activeB);
+        input = getInput(activeA);
+        if (!input || !input->producesSceneData()) {
+            return false;
+        }
     }
     const SceneEvaluationContext context(_imp->sceneContextId, loadSet, std::make_shared<SceneLoadReach>());
     std::string evaluationError;
     EffectInstance::RenderRoIRetCode code;
     try {
-        // The view only decides identities, and the viewer's widget is not read off the main thread.
-        code = input->evaluateScene(EffectInstance::EvaluateSceneArgs(getCurrentTime(), ViewIdx(0), context), scene, &evaluationError);
+        code = input->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view, context), scene, &evaluationError);
     } catch (const std::exception& e) {
         code = EffectInstance::eRenderRoIRetCodeFailed;
         evaluationError = e.what();
@@ -7446,6 +7682,14 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
         }
 
         return false;
+    }
+    if (displaySource) {
+        std::vector<std::string> messages;
+        if (!completeDisplaySourceScene(displaySource, 0, time, view, context, std::function<bool()>(), scene, NULL, &messages)) {
+            *scene = ScenePayload();
+
+            return false;
+        }
     }
     if (reach) {
         *reach = context.reach;
@@ -7471,8 +7715,11 @@ ViewerInstance::refreshActiveInputDataKind()
     getActiveInputs(a, b);
     const EffectInstancePtr inputA = (a >= 0) ? getInput(a) : EffectInstancePtr();
     const bool hasInputA = inputA && inputA->getNode();
-    const bool shows3D[2] = { (kinds[0] == eDataKindScene) || (kinds[0] == eDataKindGeometry), (kinds[1] == eDataKindScene) || (kinds[1] == eDataKindGeometry) };
+    const bool canSwitch = canSwitchTo3D();
+    const ActiveDisplayEnum display = getActiveInputDisplay();
+    const bool shows3D[2] = { display != eActiveDisplayImage, (kinds[1] == eDataKindScene) || (kinds[1] == eDataKindGeometry) };
     const bool wipeDisabled = shows3D[0] || shows3D[1];
+    bool leftDisplaySource = false;
     {
         std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
         for (int i = 0; i < 2; ++i) {
@@ -7485,16 +7732,27 @@ ViewerInstance::refreshActiveInputDataKind()
                 _imp->lastSceneOk[i] = false;
                 _imp->lastSceneLoadSet[i].reset();
                 _imp->lastSceneReach[i].reset();
+                _imp->lastSceneMessages[i].clear();
+            }
+            if (!shows3D[i] || ((i == 0) && (display != eActiveDisplayImageScene))) {
+                leftDisplaySource = leftDisplaySource || bool(_imp->lastSceneDisplaySource[i].lock());
+                _imp->lastSceneDisplaySource[i].reset();
+                _imp->lastSceneDisplayCamera[i].clear();
             }
         }
     }
+    if (leftDisplaySource && hasPersistentMessage()) {
+        clearPersistentMessage(false);
+    }
 
-    if ((kinds[0] == _imp->notifiedInputDataKind) && (wipeDisabled == _imp->notifiedWipeDisabled) && (hasInputA == _imp->notifiedHasInputA)) {
+    if ((kinds[0] == _imp->notifiedInputDataKind) && (wipeDisabled == _imp->notifiedWipeDisabled) && (hasInputA == _imp->notifiedHasInputA) && (display == _imp->notifiedDisplay) && (canSwitch == _imp->notifiedCanSwitchTo3D)) {
         return;
     }
     _imp->notifiedInputDataKind = kinds[0];
     _imp->notifiedWipeDisabled = wipeDisabled;
     _imp->notifiedHasInputA = hasInputA;
+    _imp->notifiedDisplay = display;
+    _imp->notifiedCanSwitchTo3D = canSwitch;
     Q_EMIT activeInputDataKindChanged();
 }
 

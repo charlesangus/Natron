@@ -149,6 +149,7 @@ struct ViewerTabPrivate
     Button* checkerboardButton;
     Button* mapSiblingOverlaysButton;
     Button* pickerButton;
+    Button* view3DButton = NULL;
     ComboBox* viewsComboBox;
     /*Info*/
     InfoViewerWidget* infoWidget[2];

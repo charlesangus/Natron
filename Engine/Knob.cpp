@@ -9134,61 +9134,71 @@ void
 KnobHelper::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
                                                   std::set<NodePtr>* metadataSources) const
 {
-    std::set<KnobIPtr> deps;
-    {
-        QMutexLocker k(&_imp->expressionMutex);
-        for (int i = 0; i < _imp->dimension; ++i) {
-            for (std::list<std::pair<KnobIWPtr, int> >::const_iterator it = _imp->expressions[i].dependencies.begin();
-                 it != _imp->expressions[i].dependencies.end(); ++it) {
-                KnobIPtr knob = it->first.lock();
-                if (knob) {
-                    deps.insert(knob);
+    // A walk with a visited set: a dimension reading another dimension of its own knob makes the
+    // knob its own dependency, and knobs reading each other form a cycle.
+    std::set<const KnobHelper*> visited;
+    std::vector<const KnobHelper*> pending(1, this);
+    // Keeps the knobs reached through weak references alive while they are walked.
+    std::vector<KnobIPtr> held;
+
+    while (!pending.empty()) {
+        const KnobHelper* current = pending.back();
+        pending.pop_back();
+        if (!visited.insert(current).second) {
+            continue;
+        }
+        std::set<KnobIPtr> deps;
+        {
+            QMutexLocker k(&current->_imp->expressionMutex);
+            for (int i = 0; i < current->_imp->dimension; ++i) {
+                for (std::list<std::pair<KnobIWPtr, int>>::const_iterator it = current->_imp->expressions[i].dependencies.begin();
+                     it != current->_imp->expressions[i].dependencies.end(); ++it) {
+                    KnobIPtr knob = it->first.lock();
+                    if (knob) {
+                        deps.insert(knob);
+                    }
                 }
             }
         }
-    }
-    {
-        QReadLocker k(&_imp->mastersMutex);
-        for (int i = 0; i < _imp->dimension; ++i) {
-            KnobIPtr master = _imp->masters[i].second.lock();
-            if (master) {
-                if ( std::find(deps.begin(), deps.end(), master) == deps.end() ) {
+        {
+            QReadLocker k(&current->_imp->mastersMutex);
+            for (int i = 0; i < current->_imp->dimension; ++i) {
+                KnobIPtr master = current->_imp->masters[i].second.lock();
+                if (master) {
                     deps.insert(master);
                 }
             }
         }
-    }
-    std::list<KnobIPtr> knobsToInspectRecursive;
 
-    for (std::set<KnobIPtr>::iterator it = deps.begin(); it != deps.end(); ++it) {
-        KnobHolder* holder = (*it)->getHolder();
-        EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
-        if (effect) {
-            NodePtr node = effect->getNode();
-
+        for (std::set<KnobIPtr>::iterator it = deps.begin(); it != deps.end(); ++it) {
+            KnobHolder* holder = (*it)->getHolder();
+            EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+            NodePtr node;
+            if (effect) {
+                node = effect->getNode();
+            } else {
+                // A track's parameter: the track belongs to its tracker node.
+                TrackMarker* marker = dynamic_cast<TrackMarker*>(holder);
+                TrackerContextPtr tracker = marker ? marker->getContext() : TrackerContextPtr();
+                node = tracker ? tracker->getNode() : NodePtr();
+            }
+            if (!effect && !node) {
+                continue;
+            }
             nodes.insert(node);
-            knobsToInspectRecursive.push_back(*it);
-            continue;
+            const KnobHelper* depHelper = dynamic_cast<const KnobHelper*>(it->get());
+            if (depHelper && !visited.count(depHelper)) {
+                pending.push_back(depHelper);
+                held.push_back(*it);
+            }
         }
-        // A track's parameter: the track belongs to its tracker node.
-        TrackMarker* marker = dynamic_cast<TrackMarker*>(holder);
-        TrackerContextPtr tracker = marker ? marker->getContext() : TrackerContextPtr();
-        NodePtr trackerNode = tracker ? tracker->getNode() : NodePtr();
-        if (trackerNode) {
-            nodes.insert(trackerNode);
-            knobsToInspectRecursive.push_back(*it);
+
+        std::list<NodePtr> metadataNodes;
+        current->getMetadataDependencies(-1, &metadataNodes);
+        nodes.insert(metadataNodes.begin(), metadataNodes.end());
+        if (metadataSources) {
+            metadataSources->insert(metadataNodes.begin(), metadataNodes.end());
         }
-    }
-
-    std::list<NodePtr> metadataNodes;
-    getMetadataDependencies(-1, &metadataNodes);
-    nodes.insert(metadataNodes.begin(), metadataNodes.end());
-    if (metadataSources) {
-        metadataSources->insert(metadataNodes.begin(), metadataNodes.end());
-    }
-
-    for (std::list<KnobIPtr>::iterator it = knobsToInspectRecursive.begin(); it != knobsToInspectRecursive.end(); ++it) {
-        (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
     }
 }
 

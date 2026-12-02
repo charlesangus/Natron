@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <set>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -39,6 +40,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Bezier.h"
 #include "Engine/Curve.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -419,4 +421,28 @@ TEST_F(PySetExpressionEvaluatesTest, TwoDimensionsReadingEachOtherTerminate)
                                 "c.setValue(0.4, 2)\n");
     EXPECT_FALSE(color->getExpression(0).empty());
     EXPECT_FALSE(color->getExpression(1).empty());
+}
+
+TEST_F(PySetExpressionEvaluatesTest, AKnobReadingItsOwnDimensionWalksItsDependenciesOnce)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(constant != nullptr);
+    KnobIPtr color = constant->getKnobByName(kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+
+    run("c = " + py(constant) + ".getParam('" kConstantParamColor "')\n"
+                                "assert c.setExpression('thisNode." kConstantParamColor ".getValue(0) * 2', False, 1)\n"
+                                "c.getValue(1)\n");
+    ASSERT_EQ(1u, selfListeningDimensions(color).count(1));
+
+    std::set<NodePtr> fromKnob;
+    color->getAllExpressionDependenciesRecursive(fromKnob);
+    EXPECT_EQ(1u, fromKnob.size());
+    EXPECT_EQ(1u, fromKnob.count(constant));
+
+    EffectInstancePtr effect = constant->getEffectInstance();
+    ASSERT_TRUE(effect != nullptr);
+    std::set<NodePtr> fromNode;
+    effect->getAllExpressionDependenciesRecursive(fromNode);
+    EXPECT_EQ(1u, fromNode.count(constant));
 }

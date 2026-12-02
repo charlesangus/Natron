@@ -67,7 +67,7 @@ Part of the full DeepC parity split of M21 - Deep Tier-2 Nodes (user, 2026-12-01
 
 ## Phase 692.5: Deep sample picker
 
-- [ ] M692.P5.T1 — Deep pixel picker with Sample Area
+- [x] M692.P5.T1 — Deep pixel picker with Sample Area
   - files: `Engine/Nodes/Deep/DeepPositionMatte.{h,cpp}`, `Engine/Nodes/Deep/DeepIDMatte.{h,cpp}`, the viewer picking code the colour eyedropper uses (Gui/), `Tests/DeepMattesAndNoise_Test.cpp`
   - approach: add DeepC's Sample Area control (Closest / Furthest) to DeepPositionMatte and DeepIDMatte, and a deep pixel picker next to the colour eyedropper: picking a viewer pixel reads that deep pixel's samples from the node's input and takes the closest or furthest sample's position (or ID) into Center (or ID). Reuse the colour eyedropper's viewer interaction; the deep read goes through the node's deep input at the picked pixel.
   - verify: gtest — picking a pixel with two samples at different depths sets Center/ID from the closest sample with Closest and the furthest with Furthest; the colour eyedropper still works.
@@ -84,3 +84,4 @@ Part of the full DeepC parity split of M21 - Deep Tier-2 Nodes (user, 2026-12-01
 - 2026-12-01 — Sample Area (user): add a deep pixel picker so DeepC's Sample Area (Closest/Furthest) works alongside the colour eyedropper — M692.P5.T1.
 - 2026-12-01 — Noise core (user): DeepNoise uses the project's FastNoise2-based NoiseCore (Engine/Nodes/Generator/NoiseCore.h, shared with the native Noise node), not a second vendored noise library; libs/FastNoise (0.4.1) is removed. DeepC controls map onto NoiseCore; values are not bit-identical to DeepC's FastNoise 0.4.
 - 2026-12-01 — DeepNoise on NoiseCore (0023584354): DeepC types map to NoiseCore (Simplex→SuperSimplex, Perlin, Cubic, Value, Cellular; FBM/Billow/Ridged; Natural/Euclidean/Manhattan; cell value, F1, ranked Distance 2/Add/Sub/Mul/Div with index 0/1). Added to NoiseCore (CPU only): 4D cubic, ranked cellular with the Natural metric — the native Noise node and GeoDisplace can't reach them, so the GPU twin needs no change. Character differences from DeepC's FastNoise 0.4 (accepted): smoother simplex, normalised ridged, true (not squared) Euclidean distances, cellular distances scaled to 0..1, Hermite value blend.
+- 2026-12-01 — Deep pixel picker (180259330e): Sample Area (Closest/Furthest) plus a Deep Pick position-picker knob (Ctrl+click in the viewer, like the colour eyedropper); the pick renders one pixel of the Source's deep input on the main thread and takes the closest/furthest sample (ZBack breaks ties). Values are alpha-divided when the node's Unpremult is on, matching how the matte reads them (DeepC writes raw values). Typing into Deep Pick also picks.

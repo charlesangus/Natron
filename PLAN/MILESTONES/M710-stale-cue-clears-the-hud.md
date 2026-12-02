@@ -20,3 +20,4 @@ In a narrow 3D viewer pane (~200 px), the top-right "Updating scene" stale cue (
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM, review round 1) — The HUD block is measured from the last drawn lines with the widget's current font and width (`sceneHudRect`), so resize/move place the cue without waiting for a paint; overlap is tested on the cue's visible rect. When the cue would not fit below the HUD inside the view, it is hidden until there is room rather than drawn over the HUD text. The view exposes `natronSceneHudRect` for the GUI script.

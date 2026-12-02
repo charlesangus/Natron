@@ -11516,6 +11516,10 @@ SceneViewport::SceneViewport(QWidget* parent)
     setObjectName(QString::fromUtf8("SceneViewport"));
     // The selected prims, the current one last, for scripts.
     setProperty("natronSceneSelection", QStringList());
+    // The clicks and marquees released before the stage could say what they hit, still queued,
+    // and how the last one taken off the queue went: "picked", "missed", "handle" or "view moved".
+    setProperty("natronSceneDeferredClicks", 0);
+    setProperty("natronSceneDeferredClickOutcome", QString());
     setProperty("natronSceneArmedPick", QString());
     // Per selected prim of viewed geometry: its path and the primitive numbers it is made of.
     setProperty("natronGeoPick", QVariantList());
@@ -12534,6 +12538,12 @@ SceneViewport::serviceDeferredInput()
     }
     const Implementation::PressView view = _imp->currentView(this);
     const qreal dpr = devicePixelRatio();
+    const auto publishDeferred = [this](const char* outcome) {
+        setProperty("natronSceneDeferredClicks", int(_imp->deferredSelections.size()));
+        if (outcome) {
+            setProperty("natronSceneDeferredClickOutcome", QString::fromUtf8(outcome));
+        }
+    };
     while (!_imp->deferredSelections.empty()) {
         const Implementation::DeferredSelection deferred = _imp->deferredSelections.front();
         bool busy = false;
@@ -12542,10 +12552,12 @@ SceneViewport::serviceDeferredInput()
                 const GfVec2d pixel = Implementation::toPixel(this, deferred.pos);
                 if (_imp->renderer.hitTestTransformHandles(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &busy) != SceneGizmo::kNoHandle) {
                     _imp->deferredSelections.pop_front();
+                    publishDeferred("handle");
                     continue;
                 }
                 if (busy) {
                     _imp->retryIfEngineHeldUp();
+                    publishDeferred(nullptr);
 
                     return;
                 }
@@ -12554,10 +12566,12 @@ SceneViewport::serviceDeferredInput()
                 const GeoComponentSelection picked = deferred.marquee ? pickComponentsIn(deferred.rect, &busy) : pickComponentsAt(deferred.pos, &busy);
                 if (busy) {
                     _imp->retryIfEngineHeldUp();
+                    publishDeferred(nullptr);
 
                     return;
                 }
                 _imp->deferredSelections.pop_front();
+                publishDeferred(picked.empty() ? "missed" : "picked");
                 if (!picked.empty() || deferred.emptySelects) {
                     selectComponents(picked, deferred.mode);
                 }
@@ -12574,10 +12588,12 @@ SceneViewport::serviceDeferredInput()
             }
             if (busy) {
                 _imp->retryIfEngineHeldUp();
+                publishDeferred(nullptr);
 
                 return;
             }
             _imp->deferredSelections.pop_front();
+            publishDeferred(paths.isEmpty() ? "missed" : "picked");
             if (!paths.isEmpty() || deferred.emptySelects) {
                 select(paths, deferred.mode);
             }
@@ -12585,7 +12601,9 @@ SceneViewport::serviceDeferredInput()
         }
         // The view moved on: selecting what is there now is not what was clicked.
         _imp->deferredSelections.pop_front();
+        publishDeferred("view moved");
     }
+    publishDeferred(nullptr);
     if (_imp->button == Qt::NoButton) {
         return;
     }

@@ -9,10 +9,11 @@ view's engine go and owes a new one. While the section is held:
     the "Updating scene" cue (natronSceneStaleCueText) is up;
   - each synchronous repaint of the view and each turn of the main thread's event loop stays
     within the frame budget;
-  - a click on the cube selects nothing yet.
+  - a click on the cube selects nothing yet and waits in natronSceneDeferredClicks.
 Then the section is let go: the view builds its engine and draws the cube again, the deferral
 count goes back to 0, the engines Free GPU Memory could not destroy are gone, and the click made
-while the section was held selects the cube.
+while the section was held leaves the queue (natronSceneDeferredClickOutcome "picked") and selects
+the cube.
 
 With NATRON_MAIN_HEARTBEAT=1 the main thread's longest gap over the held stretch is checked too.
 
@@ -75,6 +76,12 @@ try:
 
     def deferrals():
         return int(prop("natronSceneEngineDeferrals") or 0)
+
+    def queued_clicks():
+        return int(prop("natronSceneDeferredClicks") or 0)
+
+    def click_outcome():
+        return str(prop("natronSceneDeferredClickOutcome") or "")
 
     def heartbeat():
         """Natron's main-thread heartbeat, there when NATRON_MAIN_HEARTBEAT=1."""
@@ -168,14 +175,18 @@ try:
         check(deferrals() > 0, "natronSceneEngineDeferrals counts the deferred builds (%d)" % deferrals())
         check(bool(prop("natronSceneStaleCueText")), "the Updating scene cue stays up (%r)" % (prop("natronSceneStaleCueText"),))
         check(not selection(), "the click selects nothing while the section is held (%r)" % (selection(),))
+        check(queued_clicks() == 1, "the click waits in the queue while the section is held (%d queued, last outcome %r)"
+              % (queued_clicks(), click_outcome()))
         shot("m699-held.png")
 
         section("lifecycle let go")
         hold_lifecycle(0)
         ok = yield ("until", lambda: not deferred() and scene_drawn(), POLL_TIMEOUT_S)
         check(ok, "the view builds its engine and draws once the section is let go")
-        ok = yield ("until", lambda: bool(selection()), POLL_TIMEOUT_S)
-        check(ok, "the click made while the section was held selects the cube (%r)" % (selection(),))
+        ok = yield ("until", lambda: queued_clicks() == 0, POLL_TIMEOUT_S)
+        check(ok, "the click made while the section was held is taken off the queue (%d queued)" % queued_clicks())
+        check(click_outcome() == "picked" and bool(selection()),
+              "the click made while the section was held selects the cube (%r, outcome %r)" % (selection(), click_outcome()))
         check(deferrals() == 0, "natronSceneEngineDeferrals is back to 0 (%d)" % deferrals())
         ok = yield ("until", lambda: not prop("natronSceneEnginesRetired"), POLL_TIMEOUT_S)
         check(ok, "the engines Free GPU Memory could not destroy are gone")

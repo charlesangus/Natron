@@ -642,6 +642,44 @@ pathAttributes(const GeoDetail& d,
     return found;
 }
 
+// Whether every element at @p offsets of the scalar attribute @p a holds one value.
+bool
+holdsOneValue(const GeoAttribute& a,
+              const std::vector<std::size_t>& offsets)
+{
+    if (offsets.empty() || a.isArray()) {
+        return false;
+    }
+    const std::size_t first = offsets.front();
+    for (std::size_t off : offsets) {
+        for (int c = 0; c < a.tupleSize(); ++c) {
+            bool same = true;
+            switch (a.storage()) {
+            case eGeoStorageInt32:
+                same = a.get<std::int32_t>(off, c) == a.get<std::int32_t>(first, c);
+                break;
+            case eGeoStorageInt64:
+                same = a.get<std::int64_t>(off, c) == a.get<std::int64_t>(first, c);
+                break;
+            case eGeoStorageFloat32:
+                same = a.get<float>(off, c) == a.get<float>(first, c);
+                break;
+            case eGeoStorageFloat64:
+                same = a.get<double>(off, c) == a.get<double>(first, c);
+                break;
+            case eGeoStorageString:
+                same = a.getString(off, c) == a.getString(first, c);
+                break;
+            }
+            if (!same) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 bool
 isPathAttributeName(const std::vector<std::string>& names,
                     const std::string& name)
@@ -650,26 +688,47 @@ isPathAttributeName(const std::vector<std::string>& names,
 }
 
 // Resolves an element's path from the first of a list of path attributes with a non-empty value,
-// each distinct string resolved once.
+// each distinct string (or, beside a source prim, each pair of strings) resolved once.
 class PathResolver {
 public:
+    struct Resolved {
+        SdfPath path;
+        // With no path, the prim the element goes under, named for its kind, when that is not the
+        // root: the parent of its source prim.
+        SdfPath parent;
+        // Whether path was resolved beside the source prim rather than as written.
+        bool beside = false;
+    };
+
+    // With sourcePath, a relative value resolves against the parent of the prim it names for the
+    // element, when it names one, and an element with no path value goes under that parent.
     PathResolver(std::vector<const GeoAttribute*> attributes,
                  const SdfPath& root,
-                 bool prefixAbsolute)
+                 bool prefixAbsolute,
+                 const GeoAttribute* sourcePath = nullptr)
         : _attributes(std::move(attributes))
         , _root(root)
         , _prefixAbsolute(prefixAbsolute)
+        , _sourcePath(sourcePath)
         , _cache(_attributes.size())
     {
     }
 
+    // Whether no element can get a path or a parent of its own.
     bool empty() const
     {
-        return _attributes.empty();
+        return _attributes.empty() && !_sourcePath;
     }
 
     SdfPath operator()(GeoOffset off)
     {
+        return resolve(off).path;
+    }
+
+    Resolved resolve(GeoOffset off)
+    {
+        Resolved out;
+        const Source* source = _sourcePath ? &sourceOf(off) : nullptr;
         for (std::size_t i = 0; i < _attributes.size(); ++i) {
             const GeoAttribute& a = *_attributes[i];
             const std::int32_t s = a.get<std::int32_t>(std::size_t(off));
@@ -677,6 +736,23 @@ public:
                 continue;
             }
             Cache& c = _cache[i];
+            if (source && !source->parent.IsEmpty()) {
+                const std::string_view value = a.getString(std::size_t(off));
+                if (!value.empty() && (value.front() != '/')) {
+                    const std::uint64_t key = (std::uint64_t(std::uint32_t(s)) << 32) | std::uint32_t(source->index);
+                    auto it = c.beside.find(key);
+                    if (it == c.beside.end()) {
+                        it = c.beside.emplace(key, resolvePathValue(value, source->parent, _prefixAbsolute)).first;
+                    }
+                    if (!it->second.IsEmpty()) {
+                        out.path = it->second;
+                        out.beside = true;
+
+                        return out;
+                    }
+                    continue;
+                }
+            }
             if (std::size_t(s) >= c.paths.size()) {
                 c.paths.resize(std::size_t(s) + 1);
                 c.known.resize(std::size_t(s) + 1, 0);
@@ -686,24 +762,88 @@ public:
                 c.known[std::size_t(s)] = 1;
             }
             if (!c.paths[std::size_t(s)].IsEmpty()) {
-                return c.paths[std::size_t(s)];
+                out.path = c.paths[std::size_t(s)];
+
+                return out;
             }
         }
+        if (source) {
+            out.parent = source->parent;
+        }
 
-        return SdfPath();
+        return out;
+    }
+
+    // The source prims of the elements resolved so far.
+    const std::set<SdfPath>& sources() const
+    {
+        return _sources;
     }
 
 private:
     struct Cache {
         std::vector<SdfPath> paths;
         std::vector<char> known;
+        std::unordered_map<std::uint64_t, SdfPath> beside;
     };
+
+    struct Source {
+        std::int32_t index = -1;
+        SdfPath parent;
+    };
+
+    const Source& sourceOf(GeoOffset off)
+    {
+        static const Source none;
+        const std::int32_t s = _sourcePath->get<std::int32_t>(std::size_t(off));
+        if (s < 0) {
+            return none;
+        }
+        if (std::size_t(s) >= _sourceEntries.size()) {
+            _sourceEntries.resize(std::size_t(s) + 1);
+            _sourceKnown.resize(std::size_t(s) + 1, 0);
+        }
+        Source& source = _sourceEntries[std::size_t(s)];
+        if (!_sourceKnown[std::size_t(s)]) {
+            source.index = s;
+            const std::string text(_sourcePath->getString(std::size_t(off)));
+            if (SdfPath::IsValidPathString(text)) {
+                const SdfPath path(text);
+                if (path.IsAbsolutePath() && path.IsPrimPath()) {
+                    source.parent = path.GetParentPath();
+                    _sources.insert(path);
+                }
+            }
+            _sourceKnown[std::size_t(s)] = 1;
+        }
+
+        return source;
+    }
 
     std::vector<const GeoAttribute*> _attributes;
     SdfPath _root;
     bool _prefixAbsolute;
+    const GeoAttribute* _sourcePath;
     std::vector<Cache> _cache;
+    std::vector<Source> _sourceEntries;
+    std::vector<char> _sourceKnown;
+    std::set<SdfPath> _sources;
 };
+
+// The element's source prim path attribute, which places relative paths in an editInPlace
+// conversion only.
+const GeoAttribute*
+sourcePathAttribute(const GeoDetail& d,
+                    GeoAttribClassEnum cls,
+                    const GeoUsdConvertOptions& options)
+{
+    if (!options.editInPlace) {
+        return nullptr;
+    }
+    const GeoAttribute* a = d.findAttribute(cls, kGeoUsdSourcePathAttr);
+
+    return (a && (a->storage() == eGeoStorageString) && (a->tupleSize() == 1) && !a->isArray()) ? a : nullptr;
+}
 
 void
 hashMatrix(Hash64& h,
@@ -988,6 +1128,9 @@ struct GeoUsdConvert::Partition {
     GeoUsdPrimKindEnum kind = eGeoUsdPrimMesh;
     // The path value before per-type children were split off, for the warning.
     SdfPath requestedPath;
+    // With no requestedPath, the prim it goes under when that is not the root path: the parent of
+    // its elements' source prim.
+    SdfPath unpathedParent;
     std::vector<std::size_t> primitives;
     std::vector<std::size_t> points;
     std::vector<PropertyPlan> properties;
@@ -1048,6 +1191,10 @@ struct GeoUsdConvert::Partition {
     // An over rather than a def, and one carrying the transform only.
     bool overlay = false;
     bool transformOnly = false;
+    // For the packed primitive of an instance proxy, the proxy, while path is its instance; the
+    // transform written is instanceFromProxy times the primitive's.
+    SdfPath instanceProxy;
+    GfMatrix4d instanceFromProxy { 1. };
 
     mutable std::mutex mutex;
     mutable std::shared_ptr<const GeoUsdValueMap> values;
@@ -1063,9 +1210,11 @@ GeoUsdConvert::GeoUsdConvert(GeoDetailConstPtr detail,
 
 GeoUsdConvert::GeoUsdConvert(GeoDetailConstPtr detail,
                              GeoUsdConvertOptions options,
-                             bool nested)
+                             bool nested,
+                             bool pathsOnly)
     : _detail(std::move(detail))
     , _options(std::move(options))
+    , _pathsOnly(pathsOnly)
 {
     if (!_detail) {
         _detail = std::make_shared<const GeoDetail>();
@@ -1084,6 +1233,20 @@ GeoUsdConvert::GeoUsdConvert(GeoDetailConstPtr detail,
 
 GeoUsdConvert::~GeoUsdConvert()
 {
+}
+
+std::vector<SdfPath>
+GeoUsdConvert::partitionPaths(GeoDetailConstPtr detail,
+                              GeoUsdConvertOptions options)
+{
+    const GeoUsdConvert convert(std::move(detail), std::move(options), false, true);
+    std::vector<SdfPath> paths;
+    paths.reserve(convert._partitions.size());
+    for (const std::unique_ptr<Partition>& p : convert._partitions) {
+        paths.push_back(p->path);
+    }
+
+    return paths;
 }
 
 void
@@ -1118,12 +1281,15 @@ GeoUsdConvert::build(bool nested)
     }
 
     const std::vector<const GeoAttribute*> primitivePathAttributes = pathAttributes(d, eGeoAttribClassPrimitive, _options.pathAttributes, &_warnings);
-    PathResolver primitivePath(primitivePathAttributes, _options.rootPath, _options.prefixAbsolutePaths);
+    PathResolver primitivePath(primitivePathAttributes, _options.rootPath, _options.prefixAbsolutePaths, sourcePathAttribute(d, eGeoAttribClassPrimitive, _options));
 
     // Partitions keyed by (path, kind) in first-use order; an empty path means unpathed.
     std::map<std::pair<SdfPath, int>, std::size_t> byKey;
     std::set<SdfPath> overridePaths;
     std::set<SdfPath> fromUsd;
+    // The paths a relative value resolved to beside a source prim, and those source prims.
+    std::set<SdfPath> besidePaths;
+    std::set<SdfPath> sourcePrims;
     bool warnedBadUSDPath = false;
     const GeoAttribute* primitiveSource = usdSourceAttribute(d, eGeoAttribClassPrimitive);
     const GeoAttribute* instancerPathAttribute = d.findAttribute(eGeoAttribClassPrimitive, kGeoUsdInstancerPathAttr);
@@ -1131,24 +1297,28 @@ GeoUsdConvert::build(bool nested)
         instancerPathAttribute = nullptr;
     }
 
-    auto newPartition = [&](const SdfPath& path, GeoUsdPrimKindEnum kind) -> Partition& {
+    auto newPartition = [&](const SdfPath& path, GeoUsdPrimKindEnum kind, const SdfPath& unpathedParent = SdfPath()) -> Partition& {
         auto p = std::make_unique<Partition>();
         p->kind = kind;
         p->requestedPath = path;
+        p->unpathedParent = path.IsEmpty() ? unpathedParent : SdfPath();
         _partitions.push_back(std::move(p));
 
         return *_partitions.back();
     };
     // Subdivision meshes are keyed apart from polygon meshes, so a path holding both splits.
     const int subdivisionKey = 0x100;
-    auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind, bool subdivision = false) -> Partition& {
-        const auto key = std::make_pair(path, int(kind) | (subdivision ? subdivisionKey : 0));
+    // Unpathed partitions beside a source prim are keyed by that prim's parent.
+    const int unpathedKey = 0x200;
+    auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind, bool subdivision = false, const SdfPath& unpathedParent = SdfPath()) -> Partition& {
+        const bool beside = path.IsEmpty() && !unpathedParent.IsEmpty();
+        const auto key = std::make_pair(beside ? unpathedParent : path, int(kind) | (subdivision ? subdivisionKey : 0) | (beside ? unpathedKey : 0));
         const auto it = byKey.find(key);
         if (it != byKey.end()) {
             return *_partitions[it->second];
         }
         byKey.emplace(key, _partitions.size());
-        Partition& created = newPartition(path, kind);
+        Partition& created = newPartition(path, kind, unpathedParent);
         created.subdivision = subdivision;
 
         return created;
@@ -1219,18 +1389,23 @@ GeoUsdConvert::build(bool nested)
                 break;
             }
         }
-        SdfPath path = primitivePath.empty() ? SdfPath() : primitivePath(off);
+        PathResolver::Resolved resolved = primitivePath.empty() ? PathResolver::Resolved() : primitivePath.resolve(off);
         if (type == eGeoPrimitivePackedGeometry && instancerPathAttribute) {
             const SdfPath routed = resolvePathValue(instancerPathAttribute->getString(std::size_t(off)), _options.rootPath, _options.prefixAbsolutePaths);
             if (!routed.IsEmpty()) {
-                path = routed;
+                resolved = PathResolver::Resolved();
+                resolved.path = routed;
             }
+        }
+        const SdfPath& path = resolved.path;
+        if (resolved.beside) {
+            besidePaths.insert(path);
         }
         if (!path.IsEmpty() && readFromUsd(primitiveSource, off)) {
             fromUsd.insert(path);
         }
         // Each packed primitive is an Xform of its own, carrying its transform.
-        Partition& p = (kind == eGeoUsdPrimXform) ? newPartition(path, kind) : partitionFor(path, kind, kind == eGeoUsdPrimMesh && subdivides(off));
+        Partition& p = (kind == eGeoUsdPrimXform) ? newPartition(path, kind, resolved.parent) : partitionFor(path, kind, kind == eGeoUsdPrimMesh && subdivides(off), resolved.parent);
         p.primitives.push_back(std::size_t(off));
     });
 
@@ -1242,7 +1417,7 @@ GeoUsdConvert::build(bool nested)
                 used[std::size_t(p)] = 1;
             }
         });
-        PathResolver pointPath(pathAttributes(d, eGeoAttribClassPoint, _options.pathAttributes, nullptr), _options.rootPath, _options.prefixAbsolutePaths);
+        PathResolver pointPath(pathAttributes(d, eGeoAttribClassPoint, _options.pathAttributes, nullptr), _options.rootPath, _options.prefixAbsolutePaths, sourcePathAttribute(d, eGeoAttribClassPoint, _options));
         const GeoAttribute* pointSource = usdSourceAttribute(d, eGeoAttribClassPoint);
         const GeoAttribute* pointType = d.findAttribute(eGeoAttribClassPoint, kGeoUsdPrimTypeAttr);
         if (pointType && (pointType->storage() != eGeoStorageString || pointType->tupleSize() != 1 || pointType->isArray())) {
@@ -1252,7 +1427,11 @@ GeoUsdConvert::build(bool nested)
             if (used[std::size_t(p)]) {
                 return;
             }
-            const SdfPath path = pointPath.empty() ? SdfPath() : pointPath(p);
+            const PathResolver::Resolved resolved = pointPath.empty() ? PathResolver::Resolved() : pointPath.resolve(p);
+            const SdfPath& path = resolved.path;
+            if (resolved.beside) {
+                besidePaths.insert(path);
+            }
             if (!path.IsEmpty() && readFromUsd(pointSource, p)) {
                 fromUsd.insert(path);
             }
@@ -1266,9 +1445,11 @@ GeoUsdConvert::build(bool nested)
                     return;
                 }
             }
-            partitionFor(path, eGeoUsdPrimPoints).points.push_back(std::size_t(p));
+            partitionFor(path, eGeoUsdPrimPoints, false, resolved.parent).points.push_back(std::size_t(p));
         });
+        sourcePrims.insert(pointPath.sources().begin(), pointPath.sources().end());
     }
+    sourcePrims.insert(primitivePath.sources().begin(), primitivePath.sources().end());
 
     const auto isGprim = [](GeoUsdPrimKindEnum kind) {
         return kind == eGeoUsdPrimMesh || kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimPoints;
@@ -1276,13 +1457,21 @@ GeoUsdConvert::build(bool nested)
     const auto overlaid = [&](GeoUsdPrimKindEnum kind) {
         return kind == eGeoUsdPrimOverride || (isGprim(kind) && _options.otherPrimitives != eGeoUsdOtherDefine);
     };
+    const auto inputTypeOf = [&](const SdfPath& path) -> const TfToken* {
+        const GeoUsdInputPrim* input = path.IsEmpty() ? nullptr : inputPrim(path);
+
+        return input ? &input->typeName : nullptr;
+    };
+    const auto typeNameOf = [&](const Partition& p) {
+        return p.kind == eGeoUsdPrimTyped ? p.primType : kindTypeName(p.kind);
+    };
     for (const auto& p : _partitions) {
         if ((p->kind == eGeoUsdPrimOverride) || p->requestedPath.IsEmpty()) {
             continue;
         }
         p->readFromUsd = fromUsd.count(p->requestedPath) != 0;
         // An over brings back nothing by itself, so overlaid geometry stays on its path.
-        if (overlaid(p->kind)) {
+        if (overlaid(p->kind) && (!_options.editInPlace || inputTypeOf(p->requestedPath))) {
             continue;
         }
         GeoUsdPlacementEnum placement = eGeoUsdPlacedAsRequested;
@@ -1299,6 +1488,25 @@ GeoUsdConvert::build(bool nested)
             perPath[p->requestedPath] += 1;
         }
     }
+    // Editing in place, a gprim never replaces an input prim of another type: it goes beside it.
+    // Nor does new geometry whose relative path names an input prim that no geometry came from.
+    std::set<const Partition*> besideInput;
+    if (_options.editInPlace) {
+        for (const auto& p : _partitions) {
+            const TfToken* inputType = (p->kind != eGeoUsdPrimOverride) ? inputTypeOf(p->requestedPath) : nullptr;
+            if (!inputType) {
+                continue;
+            }
+            const bool otherType = isGprim(p->kind) && (*inputType != typeNameOf(*p));
+            const bool newSibling = besidePaths.count(p->requestedPath) && !sourcePrims.count(p->requestedPath);
+            if (otherType || newSibling) {
+                besideInput.insert(p.get());
+            }
+        }
+    }
+    const auto ownsRequestedPath = [&](const Partition& p) {
+        return (p.kind == eGeoUsdPrimOverride) || (!p.requestedPath.IsEmpty() && perPath[p.requestedPath] == 1 && !besideInput.count(&p));
+    };
     // Shear is checked before naming, so an unpathed sheared partition is named for its new kind.
     std::vector<const Partition*> sheared;
     for (const auto& p : _partitions) {
@@ -1306,9 +1514,9 @@ GeoUsdConvert::build(bool nested)
             continue;
         }
         // An unpathed or suffixed prim is never on the input, so it shares the frame of its parent.
-        SdfPath framePath = _options.rootPath;
+        SdfPath framePath = p->unpathedParent.IsEmpty() ? _options.rootPath : p->unpathedParent;
         if (!p->requestedPath.IsEmpty()) {
-            framePath = perPath[p->requestedPath] > 1 ? p->requestedPath.GetParentPath() : p->requestedPath;
+            framePath = ownsRequestedPath(*p) ? p->requestedPath : p->requestedPath.GetParentPath();
         }
         const GfMatrix4d frame = adjustedFrame(framePath);
         for (std::size_t off : p->primitives) {
@@ -1320,12 +1528,12 @@ GeoUsdConvert::build(bool nested)
         }
     }
 
-    // Final prim paths: unpathed partitions get <root>/<kind>_0; a path several partitions ask
+    // Final prim paths: unpathed partitions get <root>/<kind>_0, or <source parent>/<kind>_0; a path several partitions ask
     // for (incompatible types, several Xforms, or a packed USD override) gives each partition but
     // the override a sibling <name>_0, <name>_1 in first-use order.
     std::set<SdfPath> taken;
     for (const auto& p : _partitions) {
-        if ((p->kind == eGeoUsdPrimOverride) || (!p->requestedPath.IsEmpty() && perPath[p->requestedPath] == 1)) {
+        if (ownsRequestedPath(*p)) {
             taken.insert(p->requestedPath);
         }
     }
@@ -1352,9 +1560,9 @@ GeoUsdConvert::build(bool nested)
         return "Several prims of incompatible types share the path ";
     };
     std::map<SdfPath, int> nextSuffix;
-    std::map<int, int> nextUnpathed;
+    std::map<std::pair<SdfPath, int>, int> nextUnpathed;
     for (const auto& p : _partitions) {
-        if ((p->kind == eGeoUsdPrimOverride) || (!p->requestedPath.IsEmpty() && perPath[p->requestedPath] == 1)) {
+        if (ownsRequestedPath(*p)) {
             p->path = p->requestedPath;
             continue;
         }
@@ -1362,21 +1570,22 @@ GeoUsdConvert::build(bool nested)
         std::string stem;
         int* next = nullptr;
         if (p->requestedPath.IsEmpty()) {
-            parent = _options.rootPath;
+            parent = p->unpathedParent.IsEmpty() ? _options.rootPath : p->unpathedParent;
             stem = kindName(p->kind);
-            next = &nextUnpathed[int(p->kind)];
+            next = &nextUnpathed[std::make_pair(parent, int(p->kind))];
         } else {
             parent = p->requestedPath.GetParentPath();
             stem = p->requestedPath.GetName();
             const auto inserted = nextSuffix.emplace(p->requestedPath, 0);
-            if (inserted.second) {
+            if (inserted.second && (perPath[p->requestedPath] > 1)) {
                 _warnings.push_back(sharedPathWarning(kindsPerPath[p->requestedPath]) + p->requestedPath.GetString() + "; each becomes a sibling suffixed _0, _1, and so on");
             }
             next = &inserted.first->second;
         }
         for (;; ++*next) {
             const SdfPath candidate = parent.AppendChild(TfToken(stem + "_" + std::to_string(*next)));
-            if (!perPath.count(candidate) && taken.insert(candidate).second) {
+            const bool onStage = _options.editInPlace && _options.inputScene && _options.inputScene->holds(candidate);
+            if (!perPath.count(candidate) && !onStage && taken.insert(candidate).second) {
                 p->path = candidate;
                 ++*next;
                 break;
@@ -1384,9 +1593,91 @@ GeoUsdConvert::build(bool nested)
         }
     }
 
+    // The prims beneath an instance come from its prototype, where no over composes: a packed
+    // primitive's transform is put on the instance instead, and every other edit is dropped.
+    std::set<const Partition*> dropped;
+    if (_options.editInPlace) {
+        const auto insideInstance = [&](const SdfPath& path) {
+            for (SdfPath at = path; !at.IsEmpty() && at != SdfPath::AbsoluteRootPath(); at = at.GetParentPath()) {
+                if (const GeoUsdInputPrim* input = inputPrim(at)) {
+                    return !input->instance.IsEmpty() && (input->instance != path);
+                }
+            }
+
+            return false;
+        };
+        std::set<SdfPath> ownInstances;
+        for (const auto& p : _partitions) {
+            if (!insideInstance(p->path)) {
+                ownInstances.insert(p->path);
+            }
+        }
+        // The proxies of one instance are taken together: the instance moves only when they all
+        // put it in one place, so neither the outcome nor the warning depends on their order.
+        std::map<SdfPath, std::vector<std::pair<Partition*, GfMatrix4d>>> byInstance;
+        for (const auto& p : _partitions) {
+            if (!insideInstance(p->path)) {
+                continue;
+            }
+            const GeoUsdInputPrim* proxy = inputPrim(p->path);
+            const GeoUsdInputPrim* instance = proxy ? inputPrim(proxy->instance) : nullptr;
+            if ((p->kind != eGeoUsdPrimOverride) || !instance) {
+                _untouchedInstanceProxies.push_back(p->path);
+                dropped.insert(p.get());
+                continue;
+            }
+            const SdfPath instancePath = proxy->instance;
+            if (ownInstances.count(instancePath)) {
+                // The instance's own packed primitive says where it goes.
+                _instanceProxyEdits.emplace_back(p->path, instancePath);
+                dropped.insert(p.get());
+                continue;
+            }
+            byInstance[instancePath].emplace_back(p.get(), instance->world * proxy->world.GetInverse());
+        }
+        for (auto& entry : byInstance) {
+            const SdfPath& instancePath = entry.first;
+            std::vector<std::pair<Partition*, GfMatrix4d>>& proxies = entry.second;
+            std::sort(proxies.begin(), proxies.end(), [](const auto& a, const auto& b) { return a.first->path < b.first->path; });
+            const auto instanceWorld = [&](const std::pair<Partition*, GfMatrix4d>& proxy) {
+                return proxy.second * geoUsdMatrix(geoPackedTransform(d, GeoOffset(proxy.first->primitives.front())));
+            };
+            const GfMatrix4d world = instanceWorld(proxies.front());
+            bool agree = true;
+            for (const auto& proxy : proxies) {
+                agree = agree && GfIsClose(instanceWorld(proxy), world, 1e-6);
+            }
+            for (std::size_t k = 0; k < proxies.size(); ++k) {
+                Partition* p = proxies[k].first;
+                if (agree) {
+                    _instanceProxyEdits.emplace_back(p->path, instancePath);
+                } else {
+                    _untouchedInstanceProxies.push_back(p->path);
+                }
+                if (!agree || (k > 0)) {
+                    dropped.insert(p);
+                }
+            }
+            if (agree) {
+                Partition* lead = proxies.front().first;
+                lead->instanceProxy = lead->path;
+                lead->instanceFromProxy = proxies.front().second;
+                lead->path = instancePath;
+            }
+        }
+        std::sort(_instanceProxyEdits.begin(), _instanceProxyEdits.end());
+        std::sort(_untouchedInstanceProxies.begin(), _untouchedInstanceProxies.end());
+    }
     for (const Partition* p : sheared) {
+        if (dropped.count(p)) {
+            continue;
+        }
         _shearedInstances.push_back(p->path);
         _warnings.push_back("Packed geometry at " + p->path.GetString() + " is sheared, which a point instancer cannot hold; it is written as native instances");
+    }
+    if (!dropped.empty()) {
+        _partitions.erase(std::remove_if(_partitions.begin(), _partitions.end(), [&](const std::unique_ptr<Partition>& p) { return dropped.count(p.get()) > 0; }),
+                          _partitions.end());
     }
     for (const auto& p : _partitions) {
         const GeoUsdInputPrim* input = inputPrim(p->path);
@@ -1395,12 +1686,15 @@ GeoUsdConvert::build(bool nested)
             p->overlay = true;
             continue;
         }
-        p->sameTypeOnInput = input && input->typeName == (p->kind == eGeoUsdPrimTyped ? p->primType : kindTypeName(p->kind));
-        p->overlay = overlaid(p->kind);
+        p->sameTypeOnInput = input && input->typeName == typeNameOf(*p);
+        p->overlay = overlaid(p->kind) && (!_options.editInPlace || p->sameTypeOnInput);
         p->transformOnly = p->overlay && (_options.otherPrimitives == eGeoUsdOtherOverlayTransforms);
         if (p->overlay && !p->onInput) {
             _overlaysWithoutPrim.push_back(p->path);
         }
+    }
+    if (_pathsOnly) {
+        return;
     }
 
     {
@@ -1819,7 +2113,8 @@ GeoUsdConvert::planProperties(Partition& p)
         return;
     case eGeoUsdPrimOverride:
         transformPlans();
-        if (_options.packedUsdPrimitives != eGeoUsdPackedUsdOverlayTransformsAndAttributes) {
+        // An instance takes only the transform of the proxy it stands in for.
+        if ((_options.packedUsdPrimitives != eGeoUsdPackedUsdOverlayTransformsAndAttributes) || !p.instanceProxy.IsEmpty()) {
             return;
         }
         // A packed USD primitive is one element; its point is the one its vertex uses.
@@ -1865,7 +2160,7 @@ GeoUsdConvert::planProperties(Partition& p)
             if (cls == eGeoAttribClassPrimitive && (isPathAttributeName(_options.pathAttributes, name) || isPackedIntrinsic(name))) {
                 continue;
             }
-            if ((cls == eGeoAttribClassPoint && isPathAttributeName(_options.pathAttributes, name)) || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && name == kGeoUsdSourceAttr)) {
+            if ((cls == eGeoAttribClassPoint && isPathAttributeName(_options.pathAttributes, name)) || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && (name == kGeoUsdSourceAttr || name == kGeoUsdSourcePathAttr))) {
                 continue;
             }
             // Records of where geometry was read from and of the prim's state, which a primvar
@@ -1966,6 +2261,15 @@ GeoUsdConvert::planProperties(Partition& p)
                     plan.firstOnly = true;
                     plan.interpolation = UsdGeomTokens->constant;
                     plan.typeName = plan.typeName.GetScalarType();
+                }
+            }
+            // A constant that reading spread over the prim's elements, still one value, goes
+            // back as the constant it was rather than changing the input's interpolation.
+            if (_options.editInPlace && !plan.custom && !plan.firstOnly && (plan.interpolation != UsdGeomTokens->constant)) {
+                const GeoUsdInputPrim* input = inputPrim(p.path);
+                if (input && input->constants.count(plan.name) && holdsOneValue(a, elementsOfClass(cls))) {
+                    plan.firstOnly = true;
+                    plan.interpolation = UsdGeomTokens->constant;
                 }
             }
             plan.defaultOnly = geoNameMatchesPattern(_options.setDefaultValueAttributes, name);
@@ -2697,7 +3001,7 @@ GeoUsdConvert::ownTransform(const Partition& p) const
         return transformOnlyValue(p);
     }
 
-    return relativeTo(geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front()))), overrideParent(p));
+    return relativeTo(p.instanceFromProxy * geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front()))), overrideParent(p));
 }
 
 GfMatrix4d
@@ -3060,6 +3364,8 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     }
     if (p.kind == eGeoUsdPrimOverride) {
         hashMatrix(h, overrideParent(p));
+        h.append(U64(SdfPath::Hash()(p.instanceProxy)));
+        hashMatrix(h, p.instanceFromProxy);
     } else if (p.kind == eGeoUsdPrimXform || p.kind == eGeoUsdPrimTyped) {
         hashMatrix(h, localParent(p));
     } else if (p.transformOnly) {
@@ -3200,7 +3506,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     GfMatrix4d toPrim(1.);
     if (p.kind == eGeoUsdPrimOverride) {
         setTransformValues(values, p.path, ownTransform(p), p.commonTransform);
-        if (_options.packedUsdPrimitives != eGeoUsdPackedUsdOverlayTransformsAndAttributes) {
+        if ((_options.packedUsdPrimitives != eGeoUsdPackedUsdOverlayTransformsAndAttributes) || !p.instanceProxy.IsEmpty()) {
             return;
         }
         const GeoVertexRange r = d.primitiveVertices(GeoOffset(p.primitives.front()));
@@ -4601,6 +4907,9 @@ geoUsdReadPrim(const UsdPrim& prim,
     const std::vector<std::size_t>& ownerOffsets = isPoints ? pointOffsets : primOffsets;
     writeString(target, ownerClass, options.pathAttribute, ownerOffsets, prim.GetPath().GetString());
     writeString(target, ownerClass, options.nameAttribute, ownerOffsets, prim.GetName().GetString());
+    if (options.writeSourcePath) {
+        writeString(target, ownerClass, kGeoUsdSourcePathAttr, ownerOffsets, prim.GetPath().GetString());
+    }
     if (!ownerOffsets.empty()) {
         GeoAttributeDesc sourceDesc;
         sourceDesc.name = kGeoUsdSourceAttr;
@@ -4870,10 +5179,26 @@ geoUsdDetailPaths(const GeoDetail& d,
     };
     const SdfPath root = (options.rootPath.IsAbsolutePath() && options.rootPath.IsPrimPath()) ? options.rootPath : SdfPath("/geo");
     add(root, false, false);
+    std::set<SdfPath> siblingParents;
+    const auto addResolved = [&](const PathResolver::Resolved& resolved, bool fromUsd) {
+        add(resolved.path, false, fromUsd);
+        add(resolved.parent, false, false);
+        if (options.editInPlace) {
+            if (!resolved.path.IsEmpty()) {
+                siblingParents.insert(resolved.path.GetParentPath());
+            }
+            if (!resolved.parent.IsEmpty()) {
+                siblingParents.insert(resolved.parent);
+            }
+        }
+    };
+    if (options.editInPlace) {
+        siblingParents.insert(root);
+    }
 
     {
         const GeoAttribute* primitiveSource = usdSourceAttribute(d, eGeoAttribClassPrimitive);
-        PathResolver primitivePath(pathAttributes(d, eGeoAttribClassPrimitive, options.pathAttributes, nullptr), root, options.prefixAbsolutePaths);
+        PathResolver primitivePath(pathAttributes(d, eGeoAttribClassPrimitive, options.pathAttributes, nullptr), root, options.prefixAbsolutePaths, sourcePathAttribute(d, eGeoAttribClassPrimitive, options));
         forEachLive(d.primitiveMap(), [&](GeoOffset off) {
             if (d.primitiveType(off) == eGeoPrimitivePackedUSD) {
                 if (options.packedUsdPrimitives == eGeoUsdPackedUsdIgnore) {
@@ -4887,16 +5212,16 @@ geoUsdDetailPaths(const GeoDetail& d,
                 return;
             }
             if (!primitivePath.empty()) {
-                add(primitivePath(off), false, readFromUsd(primitiveSource, off));
+                addResolved(primitivePath.resolve(off), readFromUsd(primitiveSource, off));
             }
         });
     }
 
-    PathResolver pointPath(pathAttributes(d, eGeoAttribClassPoint, options.pathAttributes, nullptr), root, options.prefixAbsolutePaths);
+    PathResolver pointPath(pathAttributes(d, eGeoAttribClassPoint, options.pathAttributes, nullptr), root, options.prefixAbsolutePaths, sourcePathAttribute(d, eGeoAttribClassPoint, options));
     if (!pointPath.empty()) {
         const GeoAttribute* pointSource = usdSourceAttribute(d, eGeoAttribClassPoint);
         forEachLive(d.pointMap(), [&](GeoOffset off) {
-            add(pointPath(off), false, readFromUsd(pointSource, off));
+            addResolved(pointPath.resolve(off), readFromUsd(pointSource, off));
         });
     }
 
@@ -4920,6 +5245,8 @@ geoUsdDetailPaths(const GeoDetail& d,
         addTargets(eGeoAttribClassPrimitive, d.primitiveMap());
         addTargets(eGeoAttribClassPoint, d.pointMap());
     }
+    siblingParents.erase(SdfPath());
+    out.siblingParents.assign(siblingParents.begin(), siblingParents.end());
 
     return out;
 }
@@ -4950,7 +5277,8 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                         UsdTimeCode time,
                         const std::vector<SdfPath>& paths,
                         const std::vector<SdfPath>& transformOnly,
-                        const std::vector<SdfPath>& materialTargets)
+                        const std::vector<SdfPath>& materialTargets,
+                        const std::vector<SdfPath>& siblingParents)
 {
     auto scene = std::make_shared<GeoUsdInputScene>();
     if (!stage) {
@@ -4969,6 +5297,15 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         input.resetsXformStack = resets;
         input.parentWorld = resets ? GfMatrix4d(1.) : xforms.GetParentToWorldTransform(prim);
         input.world = local * input.parentWorld;
+        // An instance inside a prototype is an instance proxy too, where no over composes.
+        if (prim.IsInstance() || prim.IsInstanceProxy()) {
+            for (UsdPrim at = prim; at && !at.IsPseudoRoot(); at = at.GetParent()) {
+                if (at.IsInstance() && !at.IsInstanceProxy()) {
+                    input.instance = at.GetPath();
+                    break;
+                }
+            }
+        }
 
         return scene->prims.emplace(prim.GetPath(), std::move(input)).first->second;
     };
@@ -5005,10 +5342,29 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                 input.values[name] = value;
             }
         }
+        if (const UsdGeomPointBased pointBased = UsdGeomPointBased(prim)) {
+            if (input.values.count(UsdGeomTokens->normals) && (pointBased.GetNormalsInterpolation() == UsdGeomTokens->constant)) {
+                input.constants.insert(UsdGeomTokens->normals);
+            }
+        }
+        if (input.values.count(UsdGeomTokens->widths)) {
+            TfToken widths;
+            if (const UsdGeomCurves curves = UsdGeomCurves(prim)) {
+                widths = curves.GetWidthsInterpolation();
+            } else if (const UsdGeomPoints points = UsdGeomPoints(prim)) {
+                widths = points.GetWidthsInterpolation();
+            }
+            if (widths == UsdGeomTokens->constant) {
+                input.constants.insert(UsdGeomTokens->widths);
+            }
+        }
         for (const UsdGeomPrimvar& primvar : UsdGeomPrimvarsAPI(prim).GetPrimvarsWithValues()) {
             VtValue value;
             if (primvar.ComputeFlattened(&value, time)) {
                 input.values[primvar.GetAttr().GetName()] = value;
+                if (primvar.GetInterpolation() == UsdGeomTokens->constant) {
+                    input.constants.insert(primvar.GetAttr().GetName());
+                }
             }
             VtIntArray indices;
             if (primvar.IsIndexed() && primvar.GetIndices(&indices, time)) {
@@ -5031,6 +5387,15 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         }
     }
 
+    for (const SdfPath& path : siblingParents) {
+        const UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim) {
+            continue;
+        }
+        const TfTokenVector names = prim.GetAllChildrenNames();
+        scene->children[path].insert(names.begin(), names.end());
+    }
+
     std::vector<const std::pair<const SdfPath, GeoUsdInputPrim>*> ordered;
     ordered.reserve(scene->prims.size());
     for (auto& entry : scene->prims) {
@@ -5040,6 +5405,7 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         hashMatrix(h, input.world);
         hashMatrix(h, input.parentWorld);
         h.append(U64(input.resetsXformStack));
+        h.append(U64(SdfPath::Hash()(input.instance)));
         h.append(U64(input.isMaterial));
         h.append(U64(SdfPath::Hash()(input.boundMaterial)));
         std::vector<TfToken> names;
@@ -5050,6 +5416,7 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         for (const TfToken& name : names) {
             h.append(U64(TfToken::HashFunctor()(name)));
             h.append(U64(input.values.at(name).GetHash()));
+            h.append(U64(input.constants.count(name)));
         }
         h.computeHash();
         input.hash = h.value();
@@ -5060,6 +5427,22 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
     for (const auto* entry : ordered) {
         h.append(U64(SdfPath::Hash()(entry->first)));
         h.append(entry->second.hash);
+    }
+    std::vector<SdfPath> parents;
+    parents.reserve(scene->children.size());
+    for (const auto& entry : scene->children) {
+        parents.push_back(entry.first);
+    }
+    std::sort(parents.begin(), parents.end());
+    for (const SdfPath& parent : parents) {
+        const auto& names = scene->children.at(parent);
+        std::vector<TfToken> sorted(names.begin(), names.end());
+        std::sort(sorted.begin(), sorted.end());
+        h.append(U64(SdfPath::Hash()(parent)));
+        h.append(U64(sorted.size()));
+        for (const TfToken& name : sorted) {
+            h.append(U64(TfToken::HashFunctor()(name)));
+        }
     }
     h.computeHash();
     scene->hash = h.value();

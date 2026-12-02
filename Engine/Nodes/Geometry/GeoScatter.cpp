@@ -42,6 +42,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -436,6 +437,23 @@ scatterGeometry(const GeoDetail& input,
         } else if (std::string(name) == "N") {
             computeNormals = true;
         }
+    }
+    // A string names what the surface belongs to, such as the prim it came from, so the points on
+    // it keep belonging there. The prim-authoring strings are left behind: on points they would
+    // turn each pathed point into a prim of its own (a type) or move it into an instancer.
+    static const char* const primAuthoring[] = { kGeoUsdPurposeAttr, kGeoUsdKindAttr, kGeoUsdInheritsAttr, kGeoUsdSpecializesAttr, kGeoUsdPrimTypeAttr, kGeoUsdApiSchemasAttr, kGeoUsdInstancerPathAttr, kGeoUsdPrototypesPathAttr };
+    for (std::size_t i = 0; i < input.attributeCount(eGeoAttribClassPrimitive); ++i) {
+        const GeoAttribute& a = input.attribute(eGeoAttribClassPrimitive, i);
+        const bool transferred = std::any_of(transfers.begin(), transfers.end(), [&](const Transfer& t) { return t.source->name() == a.name(); });
+        const bool authoring = std::any_of(std::begin(primAuthoring), std::end(primAuthoring), [&](const char* name) { return a.name() == name; });
+        if ((a.storage() != eGeoStorageString) || a.isArray() || (a.tupleSize() != 1) || transferred || authoring) {
+            continue;
+        }
+        Transfer transfer;
+        transfer.source = &a;
+        transfer.from = eTransferPrimitive;
+        transfer.destination = &output.addAttribute(eGeoAttribClassPoint, a.desc());
+        transfers.push_back(transfer);
     }
     GeoAttribute* normals = nullptr;
     if (computeNormals) {

@@ -1702,7 +1702,12 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 setGroupLabelIDAndVersion(node, modulePath, moduleName);
             }
             onGroupCreationFinished(node, serialization, autoConnect);
-        } else if ( createInitialNodes && !serialization  && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+        } else if (createInitialNodes && !_imp->_creatingGroup && isGrp->hasFixedSubGraph()) {
+            // Unlike the default Input and Output, the fixed graph is what the node computes, so it
+            // is built without a GUI too.
+            isGrp->createFixedSubGraph();
+            onGroupCreationFinished(node, serialization, autoConnect);
+        } else if (createInitialNodes && !serialization && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP)) {
             //if the node is a group and we're not loading the project, create one input and one output
             NodePtr input, output;
 

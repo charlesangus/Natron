@@ -211,7 +211,8 @@ DockablePanel::DockablePanel(Gui* gui,
             _imp->_headerLayout->addWidget(_imp->_centerNodeButton);
 
             NodeGroup* isGroup = dynamic_cast<NodeGroup*>(isEffect);
-            if ( isGroup && (isGroup->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+            // A fixed subgraph is what the node computes, and editing inside it is how it is used.
+            if (isGroup && ((isGroup->getPluginID() == PLUGINID_NATRON_GROUP) || isGroup->hasFixedSubGraph())) {
                 QIcon enterPix;
                 appPTR->getIcon(NATRON_PIXMAP_ENTER_GROUP, iconSize, &enterPix);
                 _imp->_enterInGroupButton = new Button(enterPix, QString(), _imp->_headerWidget);

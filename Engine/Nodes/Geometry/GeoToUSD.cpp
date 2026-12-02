@@ -31,15 +31,19 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QString>
+#include <QThread>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -52,6 +56,7 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoSdfData.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -160,6 +165,8 @@ struct Gathered {
     // geometry is converted without.
     GeoUsdInputSceneConstPtr referenceScene;
     std::vector<std::string> missing;
+    // Editing in place, the prims the edit source read, sorted.
+    std::vector<PXR_NS::SdfPath> matched;
 };
 
 struct NodeSettings {
@@ -175,7 +182,39 @@ struct NodeSettings {
     PXR_NS::SdfPath referencePrimitivePath;
     bool makeInstanceable = false;
     PXR_NS::TfToken parentPrimitiveKind;
+    bool deactivateRemoved = true;
+    // Set when editing in place inside a host: kept alive with the group so editHost stays valid.
+    NodeCollectionPtr editGroup;
+    GeoToUSDEditHost* editHost = nullptr;
+    EffectInstancePtr editSource;
 };
+
+// The paths a usdsourcepath attribute of @p cls names, added to @p paths.
+void
+collectSourcePaths(const GeoDetail& d,
+                   GeoAttribClassEnum cls,
+                   std::set<PXR_NS::SdfPath>* paths)
+{
+    const GeoAttribute* a = d.findAttribute(cls, kGeoUsdSourcePathAttr);
+    if (!a || (a->storage() != eGeoStorageString) || a->isArray() || (a->tupleSize() != 1)) {
+        return;
+    }
+    const GeoIndexMap& map = (cls == eGeoAttribClassPoint) ? d.pointMap() : d.primitiveMap();
+    std::set<std::int32_t> seen;
+    map.forEachLive([&](GeoIndex /*index*/, GeoOffset off) {
+        const std::int32_t index = a->get<std::int32_t>(std::size_t(off));
+        if ((index < 0) || !seen.insert(index).second) {
+            return;
+        }
+        const std::string text(a->getString(std::size_t(off)));
+        if (PXR_NS::SdfPath::IsValidPathString(text)) {
+            const PXR_NS::SdfPath path(text);
+            if (path.IsAbsolutePath() && path.IsPrimPath()) {
+                paths->insert(path);
+            }
+        }
+    });
+}
 
 U64
 inputSceneHash(const GeoUsdInputSceneConstPtr& scene)
@@ -259,7 +298,8 @@ struct GeoToUSD::Implementation {
      * when given, is the Scene input's payload, evaluated by a caller already reading scenes;
      * otherwise the input is evaluated here on inputContext, under a ReadScope released on
      * return. The capture loads inputContext's payloads and those on the way to the named
-     * prims. Any thread of the render cancel was built for.
+     * prims. With given, that detail is used whole instead of the Geometry input's.
+     * Any thread of the render cancel was built for.
      **/
     RenderRoIRetCode gather(GeoToUSD* node,
                             double frame,
@@ -269,7 +309,8 @@ struct GeoToUSD::Implementation {
                             const NodeSettings& settings,
                             RenderCancellation& cancel,
                             Gathered* out,
-                            std::string* errorMessage) const;
+                            std::string* errorMessage,
+                            const GeoDetailConstPtr* given = nullptr) const;
 
     // The natrongeo key: the node, its conversion options and whether it is referenced, the
     // frame when timeKeyed, and the view unless it is negative (layerView()).
@@ -850,6 +891,31 @@ GeoToUSD::initializeKnobs()
     page->addKnob(bindMaterials);
     _bindMaterials = bindMaterials;
 
+    KnobBoolPtr editInPlace = createKnob<KnobBool>(tr("Edit In Place"));
+    editInPlace->setName(kGeoToUSDParamEditInPlace);
+    editInPlace->setHintToolTip(tr("On, inside a node that edits prims as geometry, the geometry is written back over the "
+                                   "prims it was read from, Other Primitives being Overlay and Adjust Transforms For "
+                                   "Input Hierarchy on. A relative path goes beside the prim its geometry was read from, "
+                                   "and geometry of another type than the prim on its path goes beside it, suffixed "
+                                   "_0, _1.")
+                                    .toStdString());
+    editInPlace->setDefaultValue(false);
+    editInPlace->setAnimationEnabled(false);
+    editInPlace->setSecretByDefault(true);
+    page->addKnob(editInPlace);
+    _editInPlace = editInPlace;
+
+    KnobBoolPtr deactivateRemoved = createKnob<KnobBool>(tr("Deactivate Removed Primitives"));
+    deactivateRemoved->setName(kGeoToUSDParamDeactivateRemovedPrimitives);
+    deactivateRemoved->setHintToolTip(tr("With Edit In Place, deactivates the prims that were read whose geometry is no "
+                                         "longer written. Off, they are left as they are.")
+                                          .toStdString());
+    deactivateRemoved->setDefaultValue(true);
+    deactivateRemoved->setAnimationEnabled(false);
+    deactivateRemoved->setSecretByDefault(true);
+    page->addKnob(deactivateRemoved);
+    _deactivateRemovedPrimitives = deactivateRemoved;
+
     updateKnobsEnabled();
 }
 
@@ -896,11 +962,21 @@ GeoToUSD::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
 
 bool
 GeoToUSD::knobChanged(KnobI* k,
-                      ValueChangedReasonEnum /*reason*/,
+                      ValueChangedReasonEnum reason,
                       ViewSpec /*view*/,
                       double /*time*/,
-                      bool /*originatedFromMainThread*/)
+                      bool originatedFromMainThread)
 {
+    // Inside an edit host, a viewer looking at a node upstream of this one composes its stage from
+    // these settings, but that node's hash does not change with them.
+    if (k && (reason != eValueChangedReasonTimeChanged) && originatedFromMainThread && (QThread::currentThread() == qApp->thread())) {
+        const NodePtr self = getNode();
+        const NodeCollectionPtr group = self ? self->getGroup() : NodeCollectionPtr();
+        const AppInstancePtr app = getApp();
+        if (app && app->getProject() && !app->getProject()->isLoadingProject() && dynamic_cast<GeoToUSDEditHost*>(group.get())) {
+            app->renderAllViewers(true);
+        }
+    }
     const KnobI* watched[] = { _loadAsReference.lock().get(), _layerStyle.lock().get(), _referencePrimitive.lock().get(),
                                _setMissingWidths.lock().get(), _polygonsAsSubdivision.lock().get() };
     if (k && (std::find(std::begin(watched), std::end(watched), k) != std::end(watched))) {
@@ -1058,6 +1134,22 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     settings->reference = boolValue(node->_loadAsReference, false);
     // A referenced layer is converted on its own, so nothing above the prefix moves it.
     options.adjustTransformsForInputHierarchy = !settings->reference && boolValue(node->_adjustTransformsForInputHierarchy, true);
+    if (boolValue(node->_editInPlace, false)) {
+        const NodePtr self = node->getNode();
+        NodeCollectionPtr group = self ? self->getGroup() : NodeCollectionPtr();
+        GeoToUSDEditHost* host = dynamic_cast<GeoToUSDEditHost*>(group.get());
+        EffectInstancePtr source = host ? host->getEditSource(node) : EffectInstancePtr();
+        if (source) {
+            settings->editGroup = group;
+            settings->editHost = host;
+            settings->editSource = source;
+            settings->deactivateRemoved = boolValue(node->_deactivateRemovedPrimitives, true);
+            settings->reference = false;
+            options.editInPlace = true;
+            options.otherPrimitives = eGeoUsdOtherOverlay;
+            options.adjustTransformsForInputHierarchy = true;
+        }
+    }
     settings->copy = !settings->reference && (choiceValue(node->_layerStyle, (int)eLayerStyleSublayer) == (int)eLayerStyleCopyIntoNodeLayer);
     settings->authorTimeSamples = choiceValue(node->_authorTimeSamples, (int)eAuthorTimeSamplesIfTimeDependent);
     settings->timeSamples = settings->copy && (settings->authorTimeSamples == (int)eAuthorTimeSamplesIfNotExcluded);
@@ -1105,15 +1197,20 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
                                  const NodeSettings& settings,
                                  RenderCancellation& cancel,
                                  Gathered* out,
-                                 std::string* errorMessage) const
+                                 std::string* errorMessage,
+                                 const GeoDetailConstPtr* given) const
 {
     const GeoUsdConvertOptions& options = settings.options;
     out->frame = frame;
-    const EffectInstancePtr geometry = node->getInput(kGeoToUSDInputGeometry);
-    if (geometry && geometry->producesGeometryData()) {
-        const RenderRoIRetCode code = geometry->evaluateGeometry(EvaluateGeometryArgs(frame, view), &out->detail, errorMessage);
-        if (code != eRenderRoIRetCodeOk) {
-            return code;
+    if (given) {
+        out->detail = *given;
+    } else {
+        const EffectInstancePtr geometry = node->getInput(kGeoToUSDInputGeometry);
+        if (geometry && geometry->producesGeometryData()) {
+            const RenderRoIRetCode code = geometry->evaluateGeometry(EvaluateGeometryArgs(frame, view), &out->detail, errorMessage);
+            if (code != eRenderRoIRetCodeOk) {
+                return code;
+            }
         }
     }
     if (!out->detail) {
@@ -1122,8 +1219,21 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
     if (cancel.check()) {
         return eRenderRoIRetCodeAborted;
     }
-    if (!selectGeometry(out->detail, settings.group, settings.groupType, &out->detail, errorMessage)) {
+    if (!given && !selectGeometry(out->detail, settings.group, settings.groupType, &out->detail, errorMessage)) {
         return eRenderRoIRetCodeFailed;
+    }
+    if (settings.editSource) {
+        GeoDetailConstPtr read;
+        const RenderRoIRetCode code = settings.editSource->evaluateGeometry(EvaluateGeometryArgs(frame, view), &read, errorMessage);
+        if (code != eRenderRoIRetCodeOk) {
+            return code;
+        }
+        std::set<PXR_NS::SdfPath> matched;
+        if (read) {
+            collectSourcePaths(*read, eGeoAttribClassPrimitive, &matched);
+            collectSourcePaths(*read, eGeoAttribClassPoint, &matched);
+        }
+        out->matched.assign(matched.begin(), matched.end());
     }
     if (cancel.check()) {
         return eRenderRoIRetCodeAborted;
@@ -1132,8 +1242,19 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
     // A referenced layer is converted without the Scene input, which only tells what is on
     // the way to the prefix.
     const GeoUsdDetailPaths paths = settings.reference ? GeoUsdDetailPaths() : geoUsdDetailPaths(*out->detail, options);
+    // The matched prims are captured too, so that those beneath an instance, which no edit can
+    // deactivate, are known even once their geometry is gone.
+    std::vector<PXR_NS::SdfPath> transformOnly = paths.sourcePaths;
+    {
+        const std::set<PXR_NS::SdfPath> written(paths.paths.begin(), paths.paths.end());
+        for (const PXR_NS::SdfPath& path : out->matched) {
+            if (!written.count(path)) {
+                transformOnly.push_back(path);
+            }
+        }
+    }
     const EffectInstancePtr sceneInput = node->getInput(kGeoToUSDInputScene);
-    if ((!settings.reference && paths.paths.empty()) || !sceneInput || !sceneInput->producesSceneData()) {
+    if ((!settings.reference && paths.paths.empty() && out->matched.empty()) || !sceneInput || !sceneInput->producesSceneData()) {
         if (!settings.reference) {
             out->missing = missingSources(paths, options, out->inputScene);
         }
@@ -1153,11 +1274,11 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
     }
     if (!inputScene->isEmpty()) {
         std::vector<std::string> named;
-        named.reserve(paths.paths.size() + paths.sourcePaths.size());
+        named.reserve(paths.paths.size() + transformOnly.size());
         for (const PXR_NS::SdfPath& path : paths.paths) {
             named.push_back(path.GetString());
         }
-        for (const PXR_NS::SdfPath& path : paths.sourcePaths) {
+        for (const PXR_NS::SdfPath& path : transformOnly) {
             named.push_back(path.GetString());
         }
         for (const PXR_NS::SdfPath& path : paths.materialTargets) {
@@ -1175,13 +1296,16 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
 
             return eRenderRoIRetCodeFailed;
         }
+        if (cancel.check()) {
+            return eRenderRoIRetCodeAborted;
+        }
         const AppInstancePtr app = node->getApp();
         const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
         const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(*inputScene, frame, fps));
         if (settings.reference) {
             out->referenceScene = geoUsdCaptureInputScene(stage, time, std::vector<PXR_NS::SdfPath>(), std::vector<PXR_NS::SdfPath> { options.rootPath });
         } else {
-            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, paths.sourcePaths, paths.materialTargets);
+            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets, paths.siblingParents);
         }
     }
     if (!settings.reference) {
@@ -1235,6 +1359,7 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendString(options.subsetGroups);
     h.appendString(options.customAttributes);
     h.appendBool(options.translateUvToSt);
+    h.appendBool(options.editInPlace);
     h.appendBool(settings.reference);
     std::string key = instanceKey + "-" + hexKey(h.finalize());
     if (timeKeyed) {
@@ -1470,14 +1595,69 @@ GeoToUSD::setFrameGatheredHookForTests(const std::function<void(double frame)>& 
     frameGatheredHookStorage = hook;
 }
 
+EffectInstance::RenderRoIRetCode
+GeoToUSD::previewEdit(const GeoDetailConstPtr& detail,
+                      double time,
+                      ViewIdx view,
+                      const ScenePayload& inputScene,
+                      const SceneEvaluationContext& inputContext,
+                      RenderCancellation& cancel,
+                      GeoUsdConvertOptions* options,
+                      std::string* optionsKey,
+                      std::vector<std::string>* deactivated,
+                      std::string* errorMessage)
+{
+    NodeSettings settings;
+    if (!_imp->readSettings(this, &settings, errorMessage)) {
+        return eRenderRoIRetCodeFailed;
+    }
+    if (!settings.editHost) {
+        *errorMessage = tr("Only a node editing in place inside its group previews its edit.").toStdString();
+
+        return eRenderRoIRetCodeFailed;
+    }
+    Gathered gathered;
+    const GeoDetailConstPtr given = detail ? detail : std::make_shared<const GeoDetail>();
+    const RenderRoIRetCode code = _imp->gather(this, time, view, &inputScene, inputContext, settings, cancel, &gathered, errorMessage, &given);
+    if (code != eRenderRoIRetCodeOk) {
+        return code;
+    }
+    *options = settings.options;
+    options->inputScene = gathered.inputScene;
+    *optionsKey = _imp->layerKey(settings, false, 0., -1);
+    deactivated->clear();
+    if (settings.deactivateRemoved && !gathered.matched.empty()) {
+        std::set<PXR_NS::SdfPath> written;
+        if (!isEmptyDetail(gathered.detail)) {
+            const std::vector<PXR_NS::SdfPath> paths = GeoUsdConvert::partitionPaths(gathered.detail, *options);
+            written.insert(paths.begin(), paths.end());
+        }
+        for (const PXR_NS::SdfPath& path : gathered.matched) {
+            if ((written.find(path) == written.end()) && !(gathered.inputScene && gathered.inputScene->isInstanceProxy(path))) {
+                deactivated->push_back(path.GetString());
+            }
+        }
+    }
+
+    return cancel.check() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeOk;
+}
+
 StatusEnum
 GeoToUSD::renderScene(const SceneRenderActionArgs& args,
                       ScenePayload* outputScene,
                       std::string* errorMessage)
 {
     NodeSettings settings;
-    if (!_imp->readSettings(this, &settings, errorMessage)) {
+    // The enclosing node is what the user looks at; a failure shown only inside would leave its
+    // last success message standing.
+    const auto reportError = [&]() {
         setPersistentMessage(eMessageTypeError, *errorMessage);
+        if (settings.editHost) {
+            settings.editHost->setEditMessage(eMessageTypeError, *errorMessage);
+        }
+    };
+    if (!_imp->readSettings(this, &settings, errorMessage)) {
+        reportError();
 
         return eStatusFailed;
     }
@@ -1566,7 +1746,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
                 if (errorMessage->empty()) {
                     *errorMessage = tr("The geometry could not be evaluated.").toStdString();
                 }
-                setPersistentMessage(eMessageTypeError, *errorMessage);
+                reportError();
             }
 
             return eStatusFailed;
@@ -1579,6 +1759,17 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
             }
         }
     }
+    std::set<PXR_NS::SdfPath> matched;
+    for (const Gathered& g : gathered) {
+        matched.insert(g.matched.begin(), g.matched.end());
+    }
+    if (settings.editHost && matched.empty()) {
+        *outputScene = upstream;
+        clearPersistentMessage(false);
+        settings.editHost->setEditMessage(eMessageTypeWarning, tr("No prims matched Primitives, so the scene is left as it is.").toStdString());
+
+        return eStatusOK;
+    }
 
     // After the gather: rendering the geometry can tell its nodes that it does not vary after all.
     const bool timeKeyed = isFrameVaryingOrAnimated_Recursive();
@@ -1588,7 +1779,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     if (!copy && !isEmptyDetail(gathered.front().detail)) {
         bool current = false;
         if (!_imp->serve(_imp->layerKey(settings, timeKeyed, args.time, layerView(*this, args.view)), settings.options, timeKeyed, gathered.front(), false, &geoLayer, &current, errorMessage)) {
-            setPersistentMessage(eMessageTypeError, *errorMessage);
+            reportError();
 
             return eStatusFailed;
         }
@@ -1684,10 +1875,68 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     if (!reported && !converts.empty()) {
         reported = converts.front().get();
     }
+    // Instance proxies an over cannot reach, and those whose transform went on their instance.
+    std::set<PXR_NS::SdfPath> untouchedProxies;
+    std::set<PXR_NS::SdfPath> movedProxies;
+    const auto noteProxies = [&](const GeoUsdConvert& convert) {
+        untouchedProxies.insert(convert.untouchedInstanceProxies().begin(), convert.untouchedInstanceProxies().end());
+        for (const auto& edit : convert.instanceProxyEdits()) {
+            movedProxies.insert(edit.first);
+        }
+    };
+    if (served) {
+        noteProxies(*served);
+    }
+    for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
+        if (convert) {
+            noteProxies(*convert);
+        }
+    }
+    const auto insideInstance = [&](const PXR_NS::SdfPath& path) {
+        for (const Gathered& g : gathered) {
+            if (g.inputScene && g.inputScene->find(path)) {
+                return g.inputScene->isInstanceProxy(path);
+            }
+        }
+
+        return false;
+    };
+    // Prims whose geometry the edit no longer writes, which would otherwise show unchanged.
+    std::vector<PXR_NS::SdfPath> removed;
+    if (settings.editHost && settings.deactivateRemoved) {
+        std::set<PXR_NS::SdfPath> written;
+        const auto addWritten = [&](const GeoUsdConvert& convert) {
+            for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
+                written.insert(convert.partitionPath(i));
+            }
+            written.insert(convert.untouchedInstanceProxies().begin(), convert.untouchedInstanceProxies().end());
+            for (const auto& edit : convert.instanceProxyEdits()) {
+                written.insert(edit.first);
+            }
+        };
+        if (served) {
+            addWritten(*served);
+        }
+        for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
+            if (convert) {
+                addWritten(*convert);
+            }
+        }
+        for (const PXR_NS::SdfPath& path : matched) {
+            if (written.count(path)) {
+                continue;
+            }
+            if (insideInstance(path)) {
+                untouchedProxies.insert(path);
+            } else {
+                removed.push_back(path);
+            }
+        }
+    }
     if (referenceCopy && converts.front()) {
         geoLayer = PXR_NS::SdfLayer::CreateAnonymous("geotousd");
         if (!converts.front()->author(geoLayer, PXR_NS::UsdTimeCode::Default(), errorMessage)) {
-            setPersistentMessage(eMessageTypeError, *errorMessage);
+            reportError();
 
             return eStatusFailed;
         }
@@ -1718,6 +1967,10 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     facts.appendString(settings.options.customAttributes);
     facts.appendBool(settings.options.translateUvToSt);
     facts.appendString(identifier);
+    facts.appendI64((std::int64_t)removed.size());
+    for (const PXR_NS::SdfPath& path : removed) {
+        facts.appendString(path.GetString());
+    }
     facts.appendBool(settings.reference);
     if (settings.reference) {
         facts.appendI64((std::int64_t)settings.referenceType);
@@ -1824,7 +2077,20 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
         return true;
     };
-    const auto author = [&](const SceneLayerEdit& edit, std::string* error) {
+    const auto deactivateRemoved = [&](const SceneLayerEdit& edit, std::string* error) {
+        for (const PXR_NS::SdfPath& path : removed) {
+            const PXR_NS::SdfPrimSpecHandle prim = PXR_NS::SdfCreatePrimInLayer(edit.layer, path);
+            if (!prim) {
+                *error = tr("The prim %1 could not be deactivated.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+                return false;
+            }
+            prim->SetActive(false);
+        }
+
+        return true;
+    };
+    const auto authorGeometry = [&](const SceneLayerEdit& edit, std::string* error) {
         SceneNodeAuthoring::authorLayerMetadata(edit);
         if (settings.reference) {
             if (geoLayer && !authorReference(edit)) {
@@ -1859,8 +2125,11 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
         return true;
     };
+    const auto author = [&](const SceneLayerEdit& edit, std::string* error) {
+        return authorGeometry(edit, error) && deactivateRemoved(edit, error);
+    };
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
-        setPersistentMessage(eMessageTypeError, *errorMessage);
+        reportError();
 
         return eStatusFailed;
     }
@@ -1868,7 +2137,9 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     const std::vector<PXR_NS::SdfPath> noPaths;
     const std::vector<PXR_NS::SdfPath>& overlaysWithoutPrim = reported ? reported->overlaysWithoutPrim() : noPaths;
     const std::vector<PXR_NS::SdfPath>& droppedTopology = reported ? reported->droppedTopology() : noPaths;
-    const bool warn = !missing.empty() || !sheared.empty() || !matrixTransforms.empty() || !partialSubsets.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty();
+    // Packed primitives carry their attributes here, which an instance proxy cannot take.
+    const bool proxyAttributesDropped = !movedProxies.empty() && (settings.options.packedUsdPrimitives == eGeoUsdPackedUsdOverlayTransformsAndAttributes);
+    const bool warn = !missing.empty() || !sheared.empty() || !matrixTransforms.empty() || !partialSubsets.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty() || !untouchedProxies.empty() || proxyAttributesDropped;
     QString message;
     const auto section = [&](const QString& heading) {
         if (!message.isEmpty()) {
@@ -1939,6 +2210,29 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     }
     if (!referenceWarning.empty()) {
         section(QString::fromStdString(referenceWarning));
+    }
+    if (!untouchedProxies.empty()) {
+        section(tr("Instance proxies can't be overridden, so their instances are left as they are; only moving them "
+                   "packed moves an instance, when its proxies all put it in one place:"));
+        for (const PXR_NS::SdfPath& path : untouchedProxies) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
+        }
+    }
+    if (proxyAttributesDropped) {
+        section(tr("Instance proxies can't be overridden, so only their transforms are written, on their instances; "
+                   "their attributes are not:"));
+        for (const PXR_NS::SdfPath& path : movedProxies) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
+        }
+    }
+    if (!removed.empty()) {
+        section(tr("Deactivated, their geometry removed:"));
+        for (const PXR_NS::SdfPath& path : removed) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
+        }
+    }
+    if (settings.editHost) {
+        settings.editHost->setEditMessage(warn ? eMessageTypeWarning : eMessageTypeInfo, message.toStdString());
     }
     if (message.isEmpty()) {
         clearPersistentMessage(false);

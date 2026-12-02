@@ -908,6 +908,40 @@ TEST_F(USDRenderNodeTest, ARenderReusesItsSetupUntilAKnobOrTheTimeMoves)
     EXPECT_EQ(reuses + 2, USDRender::renderSetupReuseCount());
 }
 
+namespace {
+// Every scene worker, not the settings reader's alone: the menu refreshes upstream and on the render
+// fill their menus from the main thread when they end, which moves the hashes the summaries are kept
+// under, and a refresh that ends after a counter is read moves it. A round of event passes ends
+// with every worker idle, and the graph is at rest once a whole round ends no job.
+void
+settleSceneJobs()
+{
+    // One deadline for the whole settle, well inside the test's ctest timeout, so that a graph that never rests
+    // fails here with a message rather than being killed.
+    const std::chrono::seconds kSettleBound(30);
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + kSettleBound;
+    const auto remainingMs = [&deadline]() {
+        return static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count()));
+    };
+
+    for (;;) {
+        const std::uint64_t ended = SceneWorker::jobsEnded();
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
+        if (ended == SceneWorker::jobsEnded()) {
+            return;
+        }
+        if (remainingMs() == 0) {
+            ADD_FAILURE() << "the scene jobs still posted one another after " << kSettleBound.count() << " s";
+
+            return;
+        }
+    }
+}
+} // namespace
+
 // A transform of the camera alone moves no opinion the settings summary reads and none the render
 // setup reads but the camera's, so both are reused and only the camera is read again; an edit of
 // the settings prim reads both again.
@@ -948,6 +982,7 @@ TEST_F(USDRenderNodeTest, ACameraEditReusesTheSettingsWhileASettingsEditReadsThe
     ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
     ASSERT_TRUE(render()) << error;
     const std::vector<float> before = planes[0].pixels;
+    settleSceneJobs();
     std::uint64_t summaryReads = USDRender::settingsSummaryReadCount();
     const std::uint64_t summaryReuses = USDRender::settingsSummaryReuseCount();
     std::uint64_t setupReads = USDRender::renderSetupReadCount();
@@ -955,6 +990,7 @@ TEST_F(USDRenderNodeTest, ACameraEditReusesTheSettingsWhileASettingsEditReadsThe
 
     translate->setValue(0.5, ViewSpec::all(), 0);
     ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    settleSceneJobs();
     EXPECT_EQ(summaryReads, USDRender::settingsSummaryReadCount());
     EXPECT_LT(summaryReuses, USDRender::settingsSummaryReuseCount());
     ASSERT_TRUE(render()) << error;
@@ -969,60 +1005,32 @@ TEST_F(USDRenderNodeTest, ACameraEditReusesTheSettingsWhileASettingsEditReadsThe
     EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
     EXPECT_EQ(moved, planes[0].pixels);
 
+    settleSceneJobs();
     summaryReads = USDRender::settingsSummaryReadCount();
     setupReads = USDRender::renderSetupReadCount();
     cameraReads = USDRender::renderSetupCameraReadCount();
     disableMotionBlur->setValue(!disableMotionBlur->getValue());
     ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    settleSceneJobs();
     EXPECT_LT(summaryReads, USDRender::settingsSummaryReadCount());
     ASSERT_TRUE(render()) << error;
+    settleSceneJobs();
     EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
     EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
 
+    settleSceneJobs();
     summaryReads = USDRender::settingsSummaryReadCount();
     setupReads = USDRender::renderSetupReadCount();
     ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight + 2));
     ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+    settleSceneJobs();
     EXPECT_LT(summaryReads, USDRender::settingsSummaryReadCount());
     EXPECT_EQ((double)(kHeight + 2), rodOf(node).y2);
     ASSERT_TRUE(render()) << error;
+    settleSceneJobs();
     EXPECT_EQ(setupReads + 1, USDRender::renderSetupReadCount());
     EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
 }
-
-namespace {
-// Every scene worker, not the settings reader's alone: the menu refreshes upstream and on the render
-// fill their menus from the main thread when they end, which moves the hashes the summaries are kept
-// under, and a refresh that ends after a counter is read moves it. A round of event passes ends
-// with every worker idle, and the graph is at rest once a whole round ends no job.
-void
-settleSceneJobs()
-{
-    // One deadline for the whole settle, well inside the test's ctest timeout, so that a graph that never rests
-    // fails here with a message rather than being killed.
-    const std::chrono::seconds kSettleBound(30);
-    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + kSettleBound;
-    const auto remainingMs = [&deadline]() {
-        return static_cast<int>(std::max<std::chrono::milliseconds::rep>(0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count()));
-    };
-
-    for (;;) {
-        const std::uint64_t ended = SceneWorker::jobsEnded();
-        QCoreApplication::processEvents();
-        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
-        QCoreApplication::processEvents();
-        ASSERT_TRUE(SceneWorker::waitAllIdle(remainingMs())) << "the scene workers were still busy after " << kSettleBound.count() << " s";
-        if (ended == SceneWorker::jobsEnded()) {
-            return;
-        }
-        if (remainingMs() == 0) {
-            ADD_FAILURE() << "the scene jobs still posted one another after " << kSettleBound.count() << " s";
-
-            return;
-        }
-    }
-}
-} // namespace
 
 // No node between the settings and the render authors the settings scope, so the summary is
 // found without evaluating the scene.
@@ -1088,6 +1096,8 @@ TEST_F(USDRenderNodeTest, ASettingsScopeWithAFileIsEvaluatedOncePerFrame)
     ASSERT_TRUE(translate != nullptr);
     (void)rodAt(node, 1.);
     settleSceneJobs();
+    (void)rodAt(node, 1.);
+    settleSceneJobs();
 
     std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
@@ -1113,10 +1123,14 @@ TEST_F(USDRenderNodeTest, AStaticSettingsScopeIsEvaluatedOnceForEveryFrame)
     connectNodes(sphere, settings, 0, true);
     connectNodes(settings, node, 0, true);
     EXPECT_EQ((double)kHeight, rodAt(node, 1.).y2);
+    settleSceneJobs();
+    (void)rodAt(node, 1.);
+    settleSceneJobs();
 
     const std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
     EXPECT_EQ((double)kHeight, rodAt(node, 7.).y2);
+    settleSceneJobs();
     EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
 }
 

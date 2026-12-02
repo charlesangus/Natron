@@ -27,14 +27,10 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
-#include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <set>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -71,46 +67,7 @@ namespace {
 const int kSize = 64;
 // A render that never sees the abort ends on its own after this, so a missed abort fails the test rather than hanging it.
 const qint64 kSlowRenderMs = 15000;
-const int kWatchdogMs = 60000;
-
-// Aborts the whole test binary when a wait does not return in time: the main thread stuck in a blocking wait cannot fail
-// an EXPECT itself.
-class Watchdog {
-public:
-    explicit Watchdog(const char* what)
-        : _mutex()
-        , _cond()
-        , _done(false)
-        , _thread([this, what]() {
-            std::unique_lock<std::mutex> lock(_mutex);
-            if (!_cond.wait_for(lock, std::chrono::milliseconds(kWatchdogMs), [this]() { return _done; })) {
-                std::fprintf(stderr, "ViewerUiContextLoss: %s did not return within %d ms\n", what, kWatchdogMs);
-                std::fflush(stderr);
-                std::abort();
-            }
-        })
-    {
-    }
-
-    ~Watchdog()
-    {
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            _done = true;
-        }
-        _cond.notify_all();
-        _thread.join();
-    }
-
-    Watchdog(const Watchdog&) = delete;
-    Watchdog& operator=(const Watchdog&) = delete;
-
-private:
-    std::mutex _mutex;
-    std::condition_variable _cond;
-    bool _done;
-    std::thread _thread;
-};
+const int kWaitMs = 60000;
 
 // The viewer widget as the viewer sees it: the whole frame at 100%, in tiles of the size the viewer cache was set up for.
 // Once cleared is set, every call into it counts as a use of a context the viewer no longer has.
@@ -376,14 +333,13 @@ private:
     }
 };
 
-// Watches the current-frame scheduler of the viewer through the stop-window hook: whether it asked the main thread to
-// publish a frame, and whether it went back to idle after a task it took while armed.
+// Watches the current-frame scheduler of the viewer through the stop-window hook: whether it went back to idle after a
+// task it took while armed.
 class SchedulerWatch {
 public:
     SchedulerWatch()
         : _armed(false)
         , _taskTaken(false)
-        , _publishRequested(false)
         , _settled(false)
     {
     }
@@ -404,14 +360,6 @@ public:
         if (!_watched.insert(thread).second) {
             return;
         }
-        // Direct connections run on the scheduler thread, so the request is seen while the main thread is not
-        // processing events.
-        _connections.push_back(QObject::connect(thread, &GenericSchedulerThread::executionOnMainThreadRequested, thread, [this]() {
-            {
-                std::lock_guard<std::mutex> l(_mutex);
-                _publishRequested = true;
-            }
-            _cond.notify_all(); }, Qt::DirectConnection));
         _connections.push_back(QObject::connect(thread, &GenericSchedulerThread::stateChanged, thread, [this](int state) {
             if (state == (int)GenericSchedulerThread::eThreadStateActive) {
                 return;
@@ -420,15 +368,6 @@ public:
             if (_taskTaken) {
                 _settled = true;
             } }, Qt::DirectConnection));
-    }
-
-    // Blocks without processing the main thread's events, so a publish requested stays queued until they are next
-    // processed.
-    void waitForPublishRequested()
-    {
-        PythonUnlockedWhileWaiting unlocked;
-        std::unique_lock<std::mutex> k(_mutex);
-        _cond.wait(k, [this]() { return _publishRequested; });
     }
 
     bool settled() const
@@ -453,10 +392,8 @@ public:
 
 private:
     mutable std::mutex _mutex;
-    std::condition_variable _cond;
     bool _armed;
     bool _taskTaken;
-    bool _publishRequested;
     bool _settled;
     std::set<GenericSchedulerThread*> _watched;
     std::vector<QMetaObject::Connection> _connections;
@@ -474,6 +411,20 @@ onStopWindowPoint(GenericSchedulerThread* thread,
     SchedulerWatch* const watch = gWatch.load();
     if (watch && dynamic_cast<ViewerCurrentFrameRequestScheduler*>(thread)) {
         watch->onTaskTaken(thread);
+    }
+}
+
+// Main thread only, as the main-thread request hook runs there. Called once, for the next frame the viewer's
+// current-frame scheduler publishes.
+std::function<void()> gBeforeNextPublish;
+
+void
+onMainThreadRequest(GenericSchedulerThread* thread)
+{
+    if (gBeforeNextPublish && dynamic_cast<ViewerCurrentFrameRequestScheduler*>(thread)) {
+        std::function<void()> beforePublish;
+        beforePublish.swap(gBeforeNextPublish);
+        beforePublish();
     }
 }
 
@@ -504,6 +455,8 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         GenericSchedulerThread::setStopWindowHookForTesting(nullptr);
+        GenericSchedulerThread::setMainThreadRequestHookForTesting(nullptr);
+        gBeforeNextPublish = nullptr;
         gWatch.store(nullptr);
         _watch.disconnectAll();
         CountingTestRegistry::reset();
@@ -535,7 +488,7 @@ protected:
         _viewer->setUiContext(&_ui);
         connectNodes(_slow, _viewerNode, 0, true);
         RenderEnginePtr engine = _viewer->getRenderEngine();
-        if (!engine || !pumpUntil([&engine]() { return !engine->hasThreadsWorking(); }, kWatchdogMs)) {
+        if (!engine || !pumpUntil([&engine]() { return !engine->hasThreadsWorking(); }, kWaitMs)) {
             return false;
         }
         appPTR->clearAllCaches();
@@ -591,12 +544,12 @@ TEST_F(ViewerUiContextLoss, ClearingTheContextMidRenderAbortsTheRender)
 
     _viewer->forceFullComputationOnNextFrame();
     _viewer->renderCurrentFrame(true);
-    ASSERT_TRUE(pumpUntil([this]() { return _rendering.load(); }, kWatchdogMs)) << "the render never started";
+    ASSERT_TRUE(pumpUntil([this]() { return _rendering.load(); }, kWaitMs)) << "the render never started";
 
     _viewer->invalidateUiContext();
     _ui.cleared = true;
 
-    ASSERT_TRUE(pumpUntil([this]() { return _watch.settled(); }, kWatchdogMs)) << "the scheduler never went idle";
+    ASSERT_TRUE(pumpUntil([this]() { return _watch.settled(); }, kWaitMs)) << "the scheduler never went idle";
     EXPECT_TRUE(_renderSawAbort.load()) << "clearing the context did not abort the render in progress";
     EXPECT_EQ(0, _ui.usesAfterClear.load());
 }
@@ -606,17 +559,19 @@ TEST_F(ViewerUiContextLoss, ClearingTheContextMidRenderAbortsTheRender)
 TEST_F(ViewerUiContextLoss, ClearingTheContextBeforeAFramePublishesDropsTheFrame)
 {
     ASSERT_TRUE(createViewer());
+    // Cleared from inside the request, as the render is only started, and the frame only published, by events the
+    // main thread processes: waiting for the request without processing them never sees it, and processing them
+    // runs it before a wait could return.
+    gBeforeNextPublish = [this]() {
+        _viewer->invalidateUiContext();
+        _ui.cleared = true;
+    };
+    GenericSchedulerThread::setMainThreadRequestHookForTesting(&onMainThreadRequest);
 
     _viewer->forceFullComputationOnNextFrame();
     _viewer->renderCurrentFrame(true);
-    {
-        Watchdog watchdog("the wait for the frame to be published");
-        _watch.waitForPublishRequested();
-    }
+    ASSERT_TRUE(pumpUntil([this]() { return _ui.cleared.load(); }, kWaitMs)) << "no frame was about to be published";
 
-    _viewer->invalidateUiContext();
-    _ui.cleared = true;
-
-    ASSERT_TRUE(pumpUntil([this]() { return _watch.settled(); }, kWatchdogMs)) << "the scheduler never went idle";
+    ASSERT_TRUE(pumpUntil([this]() { return _watch.settled(); }, kWaitMs)) << "the scheduler never went idle";
     EXPECT_EQ(0, _ui.usesAfterClear.load());
 }

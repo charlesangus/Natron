@@ -227,6 +227,13 @@ public:
     static void setStopWindowHookForTesting(void (*hook)(GenericSchedulerThread*, StopWindowPointEnum));
 
     /**
+     * @brief Test-only: hook is called on the main thread once it has claimed a request made through
+     * requestExecutionOnMainThread() and before executeOnMainThread() runs it, with no lock of this class
+     * held, and with the thread that made the request. nullptr disables it.
+     **/
+    static void setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*));
+
+    /**
      * @brief Requests the thread to execute the given task. Inherit GenericThreadStartArgs to customize the action.
      * The task is what will be passed to threadLoopOnce().
      * @returns true if the task could be enqueued, false otherwise.

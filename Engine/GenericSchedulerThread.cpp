@@ -59,6 +59,7 @@ public:
 
 std::atomic<int> idleTransitionDelayMs(0);
 std::atomic<void (*)(GenericSchedulerThread*, GenericSchedulerThread::StopWindowPointEnum)> stopWindowHook(nullptr);
+std::atomic<void (*)(GenericSchedulerThread*)> mainThreadRequestHook(nullptr);
 
 void
 reachStopWindowPoint(GenericSchedulerThread* thread,
@@ -401,6 +402,12 @@ void
 GenericSchedulerThread::setStopWindowHookForTesting(void (*hook)(GenericSchedulerThread*, StopWindowPointEnum))
 {
     stopWindowHook.store(hook);
+}
+
+void
+GenericSchedulerThread::setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*))
+{
+    mainThreadRequestHook.store(hook);
 }
 
 bool
@@ -818,6 +825,9 @@ GenericSchedulerThreadPrivate::runPendingMainThreadRequest(std::uint64_t request
         args = mainThreadRequestArgs;
     }
 
+    if (void (*hook)(GenericSchedulerThread*) = mainThreadRequestHook.load()) {
+        hook(_p);
+    }
     _p->executeOnMainThread(args);
 
     QMutexLocker processLocker(&executingOnMainThreadMutex);

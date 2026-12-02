@@ -288,7 +288,7 @@ BENCH_BLUR_CHECK="a.png b.png" python3 -I tools/bench/utility_raster_bench.py
 ```
 
 The last line runs only the blur gate on existing PNGs. The gtest version of the bench, which times the executor
-without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRaster.Bench*'`.
+without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRasterShutter.Bench*'`.
 On llvmpipe the numbers say nothing about hardware; run it on the GPU host.
 
 ## Page-fault bench

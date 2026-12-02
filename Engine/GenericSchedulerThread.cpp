@@ -58,6 +58,16 @@ public:
 };
 
 std::atomic<int> idleTransitionDelayMs(0);
+std::atomic<void (*)(GenericSchedulerThread*, GenericSchedulerThread::StopWindowPointEnum)> stopWindowHook(nullptr);
+
+void
+reachStopWindowPoint(GenericSchedulerThread* thread,
+                     GenericSchedulerThread::StopWindowPointEnum point)
+{
+    if (void (*hook)(GenericSchedulerThread*, GenericSchedulerThread::StopWindowPointEnum) = stopWindowHook.load()) {
+        hook(thread, point);
+    }
+}
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 static GenericSchedulerThreadMetaTypesRegistration registration;
@@ -215,20 +225,26 @@ GenericSchedulerThread::quitThread(bool allowRestarts)
         _imp->lastQuitThreadAllowedRestart = allowRestarts;
     }
 
-    if (getThreadState() == eThreadStateActive) {
-        abortThreadedTask();
-    }
+    reachStopWindowPoint(this, eStopWindowBeforeDroppingTasks);
 
-
-    // Clear any task enqueued and push a fake request
+    // Clear any task enqueued and push a fake request. The thread takes a task and counts as active in one section
+    // of this lock, so the state read in this one is that of a task it took, or the task is dropped here: read
+    // apart, a task taken in between would run unaborted.
     std::list<GenericThreadStartArgsPtr> dropped;
+    bool working = false;
     {
         QMutexLocker k(&_imp->enqueuedTasksMutex);
         dropped.swap(_imp->enqueuedTasks);
         GenericThreadStartArgsPtr stubArgs = std::make_shared<GenericThreadStartArgs>(true);
         _imp->enqueuedTasks.push_back(stubArgs);
+        working = getThreadState() == eThreadStateActive;
     }
 
+    reachStopWindowPoint(this, eStopWindowTasksDropped);
+
+    if (working) {
+        abortThreadedTask();
+    }
 
     // Wake-up the thread with a fake request
     {
@@ -381,6 +397,12 @@ GenericSchedulerThread::setIdleTransitionDelayForTesting(int milliseconds)
     idleTransitionDelayMs.store(milliseconds);
 }
 
+void
+GenericSchedulerThread::setStopWindowHookForTesting(void (*hook)(GenericSchedulerThread*, StopWindowPointEnum))
+{
+    stopWindowHook.store(hook);
+}
+
 bool
 GenericSchedulerThread::abortThreadedTask(bool keepOldestRender)
 {
@@ -427,15 +449,23 @@ GenericSchedulerThread::isBeingAborted() const
 }
 
 bool
-GenericSchedulerThread::dropPendingTasks()
+GenericSchedulerThread::dropPendingTasks(bool* working)
 {
+    reachStopWindowPoint(this, eStopWindowBeforeDroppingTasks);
+
     std::list<GenericThreadStartArgsPtr> dropped;
     {
         QMutexLocker k1(&_imp->enqueuedTasksMutex);
         QMutexLocker k2(&_imp->abortRequestedMutex);
         dropped.swap(_imp->enqueuedTasks);
         dropped.splice(dropped.end(), _imp->queuedTaskWhileProcessingAbort);
+        if (working) {
+            *working = getThreadState() == eThreadStateActive;
+        }
     }
+
+    reachStopWindowPoint(this, eStopWindowTasksDropped);
+
     // The start requests of these tasks stay counted: the thread wakes for them, finds no task and goes idle.
     if (dropped.empty()) {
         return false;
@@ -558,6 +588,8 @@ GenericSchedulerThread::run()
         TaskQueueBehaviorEnum behavior = tasksQueueBehaviour();
         ThreadStateEnum state = eThreadStateActive;
         {
+            reachStopWindowPoint(this, eStopWindowBeforeTakingTask);
+
             GenericThreadStartArgsPtr args;
             {
                 QMutexLocker k(&_imp->enqueuedTasksMutex);
@@ -577,14 +609,18 @@ GenericSchedulerThread::run()
                         break;
                     }
                 }
-            }
-            {
+                // A stop that finds the thread idle takes it to have no task but those queued, which it drops: a
+                // task taken must count as active in the same section, or a stop in between misses it and it runs
+                // whole.
                 _imp->setThreadState(eThreadStateActive);
-                Q_EMIT stateChanged( (int)state );
             }
-            
-            
-            if ( args && !args->isNull() ) {
+            const bool taskTaken = args && !args->isNull();
+            if (taskTaken) {
+                reachStopWindowPoint(this, eStopWindowTaskTaken);
+            }
+            Q_EMIT stateChanged((int)state);
+
+            if (taskTaken) {
                 boost_adaptbx::floating_point::follow_software_renderer();
                 // Do the work!
                 state = threadLoopOnce(args);

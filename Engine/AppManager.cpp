@@ -168,6 +168,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -737,6 +738,9 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
+    // when first used.
+    EngineLifecycle::registerAllSceneIndices();
 
     try {
         initPython(); // calls Py_InitializeEx(), which calls setlocale()

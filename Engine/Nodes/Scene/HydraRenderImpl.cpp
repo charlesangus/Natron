@@ -101,6 +101,7 @@
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HeadlessGLContext.h"
 #include "Engine/Nodes/Scene/HydraGLContext.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
@@ -129,8 +130,6 @@
 #include "Engine/RectI.h"
 #endif
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
-#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
-#include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/TLSHolder.h"
@@ -940,9 +939,9 @@ struct EngineDeleter {
     void operator()(UsdImagingGLEngine* engine) const
     {
         if (stormIds) {
-            delete static_cast<StormIdEngine*>(engine);
+            EngineLifecycle::Deleter<StormIdEngine>()(static_cast<StormIdEngine*>(engine));
         } else {
-            delete engine;
+            EngineLifecycle::Deleter<UsdImagingGLEngine>()(engine);
         }
         if (cyclesSession) {
             CyclesThreads::instance().close();
@@ -972,15 +971,17 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
     EnginePtr engine(nullptr, EngineDeleter { cycles, stormIds });
     std::unique_ptr<SceneDrawFilter::EngineScope> scope;
     if (wantFilter) {
-        SceneDrawFilter::registerForAllRenderers();
         scope.reset(new SceneDrawFilter::EngineScope);
     }
     const std::function<void()> make = [&]() {
-        if (stormIds) {
-            engine.reset(new StormIdEngine(parameters));
-        } else {
-            engine.reset(new UsdImagingGLEngine(parameters));
-        }
+        engine.reset(EngineLifecycle::run([&]() -> UsdImagingGLEngine* {
+            EngineLifecycle::registerAllSceneIndices();
+            if (stormIds) {
+                return new StormIdEngine(parameters);
+            }
+
+            return new UsdImagingGLEngine(parameters);
+        }));
         if (scope && filterId) {
             *filterId = scope->getInstanceId();
         }
@@ -2141,13 +2142,6 @@ RenderThread::makeEngine(EngineEntry& entry,
         // touches GL.
         parameters.gpuEnabled = false;
     }
-    CyclesAovs::registerSceneIndices();
-    MoonRayAovs::registerSceneIndices();
-    StormPtexBindingFilter::registerForStorm();
-    StormTextureBudget::registerForStorm();
-    StormVolumeMaterialFilter::registerForStorm();
-    StormVolumeDefaultMaterial::registerForStorm();
-    LiveTextureSceneIndex::registerSceneIndices();
     int threads = 0;
     if (cycles && !openCyclesSession(cancel, &threads, error)) {
         return false;
@@ -4668,6 +4662,33 @@ getEngineBuildCount()
     return gEngineBuilds.load();
 }
 
+bool
+buildCpuEngineForTests(const std::string& renderer,
+                       std::string* error)
+{
+    const bool cycles = CyclesAovs::isCycles(renderer);
+    int threads = 0;
+    if (cycles && !CyclesThreads::instance().open(&threads)) {
+        *error = "a Cycles session lives under another thread count";
+
+        return false;
+    }
+    UsdImagingGLEngine::Parameters parameters;
+    parameters.rendererPluginId = TfToken(renderer);
+    parameters.gpuEnabled = false;
+    TfErrorMark mark;
+    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, false);
+    ++gEngineBuilds;
+    if (engine->GetCurrentRendererId() != TfToken(renderer)) {
+        *error = "the renderer " + renderer + " could not be started";
+        mark.Clear();
+
+        return false;
+    }
+
+    return true;
+}
+
 std::uint64_t
 getEngineRenderCount()
 {
@@ -5116,9 +5137,6 @@ struct ProgressiveRender::Implementation {
         UsdImagingGLEngine::Parameters parameters;
         parameters.rendererPluginId = TfToken(id);
         parameters.gpuEnabled = false;
-        CyclesAovs::registerSceneIndices();
-        MoonRayAovs::registerSceneIndices();
-        LiveTextureSceneIndex::registerSceneIndices();
         // The renderer's engine defaults, the prim's settings, then those set for tests, as a USDRender's engine takes them.
         RendererSettings settings = RenderSettingsKnobs::engineDefaults(id);
         for (const std::pair<const std::string, VtValue>& setting : primSettings) {

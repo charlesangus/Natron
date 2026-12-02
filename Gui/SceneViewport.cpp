@@ -95,6 +95,7 @@
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -112,8 +113,6 @@
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
-#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
-#include "Engine/Nodes/Scene/StormVolumeMaterialFilter.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -1400,8 +1399,7 @@ struct SceneViewportRenderer::Implementation {
     // highlight into its colour AOV, so unlike a prim selection a change of one leaves neither the
     // AOVs to grade again nor a kept image. Touched only by whichever thread holds the engine.
     U64 highlightApplied = 0;
-    // Held by its own type: UsdImagingGLEngine's destructor is not virtual.
-    std::unique_ptr<SelectionEngine> engine;
+    std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>> engine;
     std::atomic<bool> engineHeld { false };
     std::atomic<U64> engineCount { 0 };
     // What the engine has yet to be told is selected: the main thread sets it without waiting for
@@ -2589,17 +2587,14 @@ struct SceneViewportRenderer::Implementation {
         parameters.rendererPluginId = TfToken(rendererId);
         std::string filterInstanceId;
         try {
-            SceneDrawFilter::registerForAllRenderers();
-            CyclesAovs::registerSceneIndices();
-            StormPtexBindingFilter::registerForStorm();
-            StormTextureBudget::registerForStorm();
-            StormVolumeMaterialFilter::registerForStorm();
-            StormVolumeDefaultMaterial::registerForStorm();
-            LiveTextureSceneIndex::registerSceneIndices();
             {
                 TfErrorMark mark;
                 const SceneDrawFilter::EngineScope scope;
-                engine.reset(new SelectionEngine(parameters));
+                engine.reset(EngineLifecycle::run([&]() {
+                    EngineLifecycle::registerAllSceneIndices();
+
+                    return new SelectionEngine(parameters);
+                }));
                 engineThroughCamera = false;
                 filterInstanceId = scope.getInstanceId();
                 applySelection();
@@ -6929,6 +6924,12 @@ SceneViewportRenderer::getEngineConstructionCount()
 }
 
 void
+SceneViewportRenderer::addSceneIndexRegistration()
+{
+    EngineLifecycle::addSceneIndexRegistration(&SceneSelectionTasks::registerSceneIndex);
+}
+
+void
 SceneViewportRenderer::setDrawMode(DrawModeEnum mode)
 {
     _imp->drawMode = mode;
@@ -8584,7 +8585,7 @@ SceneViewportRenderer::releaseGLKeepingEngine()
         kept = std::shared_ptr<void>(engine, [](void* held) {
             StormGLSection section;
 
-            delete static_cast<SelectionEngine*>(held);
+            EngineLifecycle::Deleter<SelectionEngine>()(static_cast<SelectionEngine*>(held));
         });
     }
     _imp->releaseHeldGL();

@@ -275,6 +275,10 @@ public:
     // How many engines every renderer of the process has made.
     static U64 getEngineConstructionCount();
 
+    // Adds the selection pass's scene index to those EngineLifecycle::registerAllSceneIndices()
+    // registers.
+    static void addSceneIndexRegistration();
+
     // Whether the renderer holds an engine, which the next render() makes when it does not.
     bool hasEngine() const;
 

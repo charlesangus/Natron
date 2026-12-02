@@ -38,6 +38,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/StormAddedPrimDedupe.h"
@@ -1366,15 +1367,19 @@ TEST_F(SceneDrawFilterTest, RegisteringTwiceIsHarmless)
 }
 
 namespace {
-std::unique_ptr<UsdImagingGLEngine>
+std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>>
 makeCyclesEngine()
 {
     UsdImagingGLEngine::Parameters parameters;
     parameters.rendererPluginId = TfToken(kRenderDelegateCyclesId);
     parameters.gpuEnabled = false;
     CyclesAovs::registerSceneIndices();
-    std::unique_ptr<UsdImagingGLEngine> engine;
-    CyclesAovs::withThreadBudget(2, [&]() { engine.reset(new UsdImagingGLEngine(parameters)); });
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> engine;
+    CyclesAovs::withThreadBudget(2, [&]() {
+        const EngineLifecycle::Section section;
+
+        engine.reset(new UsdImagingGLEngine(parameters));
+    });
 
     return engine;
 }
@@ -1387,7 +1392,7 @@ TEST_F(SceneDrawFilterTest, ACyclesEngineBuiltUnderAScopeHasAFilterFindCanLocate
     }
     SceneDrawFilter::registerForAllRenderers();
     std::string id;
-    std::unique_ptr<UsdImagingGLEngine> engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> engine;
     {
         const SceneDrawFilter::EngineScope scope;
         engine = makeCyclesEngine();
@@ -1439,8 +1444,8 @@ TEST_F(SceneDrawFilterTest, ACyclesEngineBuiltOnAnotherThreadWhileAScopeLivesHas
     }
     SceneDrawFilter::registerForAllRenderers();
     const std::set<std::string> before = liveFilterIds();
-    std::unique_ptr<UsdImagingGLEngine> unscoped;
-    std::unique_ptr<UsdImagingGLEngine> scoped;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> unscoped;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> scoped;
     std::string id;
     {
         const SceneDrawFilter::EngineScope scope;

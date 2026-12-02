@@ -20,6 +20,7 @@ POLL_TIMEOUT_S = 20.0
 BUILDER = "USDMaterialBuilder"
 MANIFEST_DIR = os.path.join(gt.ROOT, "Engine", "Nodes", "Scene", "Shaders", "manifest")
 RENDERERS = ("cycles", "moonray")
+SHADER_MANIFESTS = RENDERERS + ("preview",)
 
 
 def manifest_nodes(renderer):
@@ -30,9 +31,9 @@ def manifest_nodes(renderer):
 def shader_targets():
     """{plugin ID: targets} of every shader node the manifests list."""
     found = {}
-    for renderer in RENDERERS:
-        for node in manifest_nodes(renderer):
-            found[node["id"]] = tuple(node.get("targets", ()))
+    for manifest in SHADER_MANIFESTS:
+        for node in manifest_nodes(manifest):
+            found[node.get("plugin_id") or node["id"]] = tuple(node.get("targets", ()))
     return found
 
 

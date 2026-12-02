@@ -14,16 +14,18 @@ to a card, the cards side by side through a USDMerge into Viewer1, drawn by Stor
 headlight.
 
 Checks: a probe USDWrite flattens the scene, and each material's universal surface is a
-UsdPreviewSurface whose diffuseColor reads a UsdUVTexture of the plate's natron:// URI. Each card
-shows the plate's colours rather than flat grey. Then a mapped knob of each surface is edited (the
-BSDF's emission to blue, the DwaBaseMaterial's emission to green), and the preview's emissiveColor
-and the drawn cards follow.
+UsdPreviewSurface whose diffuseColor reads a UsdUVTexture of the plate's natron:// URI. Each card,
+found by the plate's orange and teal on its side of the free camera's pivot, shows both colours
+rather than flat grey. Then a mapped knob of each surface is edited (the BSDF's emission to blue,
+the DwaBaseMaterial's emission to green), and the preview's emissiveColor and the drawn cards
+follow.
 
 Screenshots: material_builder_auto_preview_before.png and material_builder_auto_preview_after.png
 (the scene view alone), and material_builder_auto_preview_inner.png (the Cycles builder's graph).
 Screenshots and results.txt go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status
 0 only if every check passed.
 """
+import math
 import os
 import sys
 import traceback
@@ -42,9 +44,15 @@ ORANGE = (0.9, 0.35, 0.05, 1.0)
 TEAL = (0.05, 0.55, 0.6, 1.0)
 # The default card is the project format's aspect wide and one unit high.
 CARD_OFFSET = 1.1
-# A pixel is coloured when its channels spread by more than this, as grey's do not.
-SATURATION = 40
-MIN_COLOURED_FRACTION = 0.2
+# A shaded orange pixel has red well over blue and green between them; a teal one has green and
+# blue well over red. The red axis line has green near blue, the blue one green near red.
+ORANGE_SPREAD = 60
+ORANGE_GREEN = 15
+TEAL_SPREAD = 40
+SAMPLE_STEP = 2
+# Each card covers a few thousand pixels of the smallest scene view the layout gives.
+MIN_CARD_PIXELS = 100
+MIN_COLOUR_SHARE = 0.2
 MIN_CHANNEL_GAIN = 20
 
 LOOKS = {
@@ -81,7 +89,7 @@ LOOKS = {
 try:
     import NatronEngine
     from PySide6.QtCore import QMetaObject, Qt
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtGui import QGuiApplication, QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from pxr import Sdf, Usd, UsdShade
@@ -124,6 +132,9 @@ try:
         param = node.getParam(name)
         require(param is not None, "%s has a %s knob" % (node.getScriptName(), name))
         if isinstance(value, tuple):
+            # ColorParam.set always takes an alpha, which an RGB knob ignores.
+            if isinstance(param, NatronEngine.ColorParam) and len(value) == 3:
+                value = value + (1.0,)
             param.set(*value)
         else:
             param.setValue(value)
@@ -184,24 +195,65 @@ try:
             report("SHOT " + path)
         return image
 
-    def card_stats(image, look):
-        """(fraction of coloured pixels, mean (r, g, b)) over the middle of the look's half of the view."""
-        w, h = image.width(), image.height()
-        x0, x1 = (w * 15 // 100, w * 40 // 100) if look["x"] < 0 else (w * 60 // 100, w * 85 // 100)
-        y0, y1 = h * 40 // 100, h * 60 // 100
-        total = coloured = 0
+    def pixels(image):
+        """A pixel reader of image: (r, g, b) at (x, y)."""
+        image = image.convertToFormat(QImage.Format_RGB32)
+        data = bytes(image.constBits())[:image.sizeInBytes()]
+        stride = image.bytesPerLine()
+
+        def rgb(x, y):
+            at = y * stride + x * 4
+            return data[at + 2], data[at + 1], data[at]
+        return rgb
+
+    def plate_colour(r, g, b):
+        """'orange' or 'teal' for a shaded pixel of either plate colour, None otherwise: grey, the
+        grid, and the red and blue axis lines are neither."""
+        if r > g and r - b > ORANGE_SPREAD and g - b > ORANGE_GREEN:
+            return "orange"
+        if g - r > TEAL_SPREAD and b - r > TEAL_SPREAD:
+            return "teal"
+        return None
+
+    def screen_sides(view):
+        """{look name: -1 or 1}, the side of the view's vertical centre line each card is drawn on;
+        None without a free camera. The free camera looks at its pivot from its azimuth about the up
+        axis, so a point lies right of the centre line when (x - pivot x) * cos(azimuth) > 0, for
+        points in the cards' z = 0 plane with either up axis."""
+        camera = view.property("natronSceneFreeCamera") if view is not None else None
+        if not camera:
+            return None
+        camera = [float(value) for value in camera]
+        pivot_x, azimuth = camera[0], math.radians(camera[4])
+        sides = {}
+        for name, look in LOOKS.items():
+            towards = (look["x"] - pivot_x) * math.cos(azimuth)
+            sides[name] = 1 if towards > 0 else -1
+        return sides
+
+    def find_cards(image, sides):
+        """{look name: {'orange': [(x, y)], 'teal': [(x, y)]}}, the plate-coloured pixels of each
+        card, sampled every SAMPLE_STEP pixels on the card's side of the view."""
+        rgb = pixels(image)
+        middle = image.width() / 2.0
+        found = dict((name, {"orange": [], "teal": []}) for name in LOOKS)
+        side_of = dict((side, name) for name, side in sides.items())
+        for y in range(0, image.height(), SAMPLE_STEP):
+            for x in range(0, image.width(), SAMPLE_STEP):
+                kind = plate_colour(*rgb(x, y))
+                if kind is not None:
+                    found[side_of[1 if x > middle else -1]][kind].append((x, y))
+        return found
+
+    def mean_rgb(image, points):
+        """The mean (r, g, b) of image over points."""
+        rgb = pixels(image)
         sums = [0, 0, 0]
-        for y in range(y0, y1, 3):
-            for x in range(x0, x1, 3):
-                c = image.pixelColor(x, y)
-                rgb = (c.red(), c.green(), c.blue())
-                total += 1
-                if max(rgb) - min(rgb) > SATURATION:
-                    coloured += 1
-                for i in range(3):
-                    sums[i] += rgb[i]
-        total = max(total, 1)
-        return coloured / float(total), [s / float(total) for s in sums]
+        for x, y in points:
+            for i, value in enumerate(rgb(x, y)):
+                sums[i] += value
+        count = float(max(len(points), 1))
+        return [s / count for s in sums]
 
     def read_stage(source):
         """Flattens source through a probe writer to a fresh .usda, natron:// URIs kept, and opens it."""
@@ -305,12 +357,20 @@ try:
         yield ("sleep", SETTLE_MS)
         before = grab_view("material_builder_auto_preview_before.png")
         require(before is not None, "the scene view is grabbed before the edit")
+        sides = screen_sides(scene_view())
+        require(sides is not None and sides["cycles"] != sides["moonray"],
+                "the free camera's pivot lies between the cards (sides %r)" % (sides,))
+        cards = find_cards(before, sides)
         means = {}
         for name in ("cycles", "moonray"):
-            fraction, means[name] = card_stats(before, LOOKS[name])
-            check(fraction >= MIN_COLOURED_FRACTION,
-                  "the %s card shows the plate's colours, not grey, over %.0f%% of its middle (need %.0f%%)"
-                  % (name, fraction * 100, MIN_COLOURED_FRACTION * 100))
+            orange, teal = len(cards[name]["orange"]), len(cards[name]["teal"])
+            plate = orange + teal
+            check(plate >= MIN_CARD_PIXELS and min(orange, teal) >= MIN_COLOUR_SHARE * plate,
+                  "the %s card shows the plate's orange and teal, not grey (got %d orange and %d teal "
+                  "sampled pixels, need %d in all and %.0f%% of each)"
+                  % (name, orange, teal, MIN_CARD_PIXELS, MIN_COLOUR_SHARE * 100))
+            cards[name] = cards[name]["orange"] + cards[name]["teal"]
+            means[name] = mean_rgb(before, cards[name])
 
         gt.section("edit")
         for name in ("cycles", "moonray"):
@@ -330,7 +390,7 @@ try:
         require(after is not None, "the scene view is grabbed after the edit")
         for name in ("cycles", "moonray"):
             channel = LOOKS[name]["channel"]
-            gain = card_stats(after, LOOKS[name])[1][channel] - means[name][channel]
+            gain = mean_rgb(after, cards[name])[channel] - means[name][channel]
             check(gain >= MIN_CHANNEL_GAIN, "the %s card's %s rises by %.0f after the edit (need %d)"
                   % (name, "rgb"[channel], gain, MIN_CHANNEL_GAIN))
         lighting.setValue(original_lighting)

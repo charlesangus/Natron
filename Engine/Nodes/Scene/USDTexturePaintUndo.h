@@ -31,14 +31,14 @@
 #include <memory>
 
 #include "Engine/EngineFwd.h"
-#include "Engine/Nodes/Scene/USDTexturePaint.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The undo step of a USDTexturePaint Bake Output, which the bake has done already. Undoing it
+ * @brief The undo step of a texture paint node's Bake Output, which the bake has done already. Undoing it
  * puts back what the output files held before the bake, unfreezes the sessions it froze and sets
  * the bake record back, so those sessions render from their strokes again; a file the bake
  * created goes. Redoing puts the bake's files back and freezes the same sessions again, so a
@@ -51,8 +51,8 @@ class USDTexturePaintBakeOutputUndoCommand
     : public UndoCommand {
 public:
     USDTexturePaintBakeOutputUndoCommand(const NodePtr& node,
-                                         const USDTexturePaint::BakeOutputState& state,
-                                         const std::shared_ptr<USDTexturePaint::BakeOutputFiles>& files);
+                                         const TexturePaintBase::BakeOutputState& state,
+                                         const std::shared_ptr<TexturePaintBase::BakeOutputFiles>& files);
 
     virtual ~USDTexturePaintBakeOutputUndoCommand();
 
@@ -60,11 +60,11 @@ public:
     virtual void redo() OVERRIDE FINAL;
 
 private:
-    std::shared_ptr<USDTexturePaint> getPaint() const;
+    std::shared_ptr<TexturePaintBase> getPaint() const;
 
     NodeWPtr _node;
-    USDTexturePaint::BakeOutputState _state;
-    std::shared_ptr<USDTexturePaint::BakeOutputFiles> _files;
+    TexturePaintBase::BakeOutputState _state;
+    std::shared_ptr<TexturePaintBase::BakeOutputFiles> _files;
     // Whether the bake is applied, as the swaps landed so far left it.
     std::shared_ptr<bool> _applied;
     bool _firstRedo;

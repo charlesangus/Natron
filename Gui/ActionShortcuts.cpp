@@ -660,7 +660,7 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DSetSelectionOnNode, kShortcutDescActionViewer3DSetSelectionOnNode, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_E, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DCreateFromSelection, kShortcutDescActionViewer3DCreateFromSelection, Qt::NoModifier, Qt::Key_Tab, Qt::NoModifier, Qt::Key(0) },
         // B is the Viewer's Blue key, which the 3D view does not use; it takes it only while it
-        // paints a USDTexturePaint.
+        // paints a texture paint node.
         { kShortcutIDActionViewer3DBakePaint, kShortcutDescActionViewer3DBakePaint, Qt::NoModifier, Qt::Key_B, Qt::NoModifier, Qt::Key(0) },
         // Draw states of the picked box or the selection: down opens rows up, up boxes their parents.
         { kShortcutIDActionViewer3DDrawPassThrough, kShortcutDescActionViewer3DDrawPassThrough, Qt::NoModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },

@@ -307,7 +307,7 @@ composeTile(const TileArgs& args,
         if (isCancelled(args, error)) {
             return false;
         }
-        USDTexturePaint::SessionBuffer buffer;
+        TexturePaintBase::SessionBuffer buffer;
         if (!session.renderBuffer(&buffer, error)) {
             return false;
         }

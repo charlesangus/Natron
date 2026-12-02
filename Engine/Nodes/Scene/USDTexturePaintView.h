@@ -59,7 +59,7 @@ struct ExplicitCamera;
 }
 
 /**
- * @brief The image a USDTexturePaint session's strokes are painted over: the meshes of the scene on
+ * @brief The image a texture paint node's session's strokes are painted over: the meshes of the scene on
  * its input that Prim Pattern selects, unlit, as the session camera sees them. A mesh pixel holds
  * the texel of the base file of its UDIM tile under its st, sampled bilinearly, when Base Files
  * names one for the tile; otherwise the constant diffuseColor of the mesh's bound
@@ -72,7 +72,7 @@ struct ExplicitCamera;
  * is the paint space rendered at the mipmap level bufferMipmapLevel() gives, so neither the
  * strokes nor the buffer depend on the size of the Viewer they were painted in.
  *
- * Internal: USDTexturePaint creates one per session, outside the project, and keeps its knobs in step
+ * Internal: the texture paint node creates one per session, outside the project, and keeps its knobs in step
  * with the session and its own knobs.
  **/
 class USDTexturePaintView

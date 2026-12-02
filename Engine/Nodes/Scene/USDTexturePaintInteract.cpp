@@ -36,7 +36,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/PaintThrough.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
-#include "Engine/Nodes/Scene/USDTexturePaint.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPaintInteract.h"
@@ -87,7 +87,7 @@ strokeTransformBetween(const PaintThrough::Matrix3& identityPlaced,
 // How a Reveal or Clone stroke whose Source is a paint-through input reads it: the placement and,
 // in Static texture mode, the frame it is painted at, so that later edits do not move it.
 RotoPaintInteract::SourceOverride
-paintThroughSourceFor(const USDTexturePaint& node,
+paintThroughSourceFor(const TexturePaintBase& node,
                       const RotoPaintInteractPtr& paint,
                       double sessionAspect,
                       double time)
@@ -100,7 +100,7 @@ paintThroughSourceFor(const USDTexturePaint& node,
     const KnobChoicePtr source = paint->sourceTypeChoice.lock();
     // The Source menu is foreground, background, background2 ...: entry N reads input N - 1.
     const int input = source ? source->getValue() - 1 : -1;
-    if ((input < USDTexturePaint::kFirstPaintThroughInput) || (input >= USDTexturePaint::kFirstPaintThroughInput + USDTexturePaint::kPaintThroughInputCount)) {
+    if (!node.isPaintThroughInput(input)) {
         return over;
     }
 
@@ -129,7 +129,7 @@ paintThroughSourceFor(const USDTexturePaint& node,
         over.center[1] = (bounds.y1 + bounds.y2) / 2.;
     }
     over.timed = true;
-    if (node.getTextureMode() == USDTexturePaint::eTextureModeStatic) {
+    if (node.getTextureMode() == TexturePaintBase::eTextureModeStatic) {
         over.timeOffsetMode = 1;
         over.timeOffset = (int)std::floor(time + 0.5);
     }
@@ -182,7 +182,7 @@ sameCamera(const SceneRaster::ExplicitCamera& a,
 }
 } // anonymous namespace
 
-USDTexturePaintInteract::USDTexturePaintInteract(USDTexturePaint* node)
+USDTexturePaintInteract::USDTexturePaintInteract(TexturePaintBase* node)
     : _node(node)
     , _session()
     , _sessionTool((int)eRotoToolSolidBrush)
@@ -228,7 +228,7 @@ USDTexturePaintInteract::isPainting() const
 bool
 USDTexturePaintInteract::acceptsStrokes(const RotoLayerPtr& session) const
 {
-    if (!session || USDTexturePaint::isSessionFrozen(session)) {
+    if (!session || TexturePaintBase::isSessionFrozen(session)) {
         return false;
     }
     const std::list<RotoLayerPtr> sessions = _node->getSessions();
@@ -266,8 +266,8 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
     RotoLayerPtr session = _session.lock();
     if (session) {
         SceneRaster::ExplicitCamera sessionCamera;
-        const bool sameView = USDTexturePaint::getSessionCamera(session, &sessionCamera) && sameCamera(sessionCamera, camera);
-        const bool sameModel = USDTexturePaint::getSessionPaintModel(session) == _node->getPaintModel();
+        const bool sameView = TexturePaintBase::getSessionCamera(session, &sessionCamera) && sameCamera(sessionCamera, camera);
+        const bool sameModel = TexturePaintBase::getSessionPaintModel(session) == _node->getPaintModel();
         if (!sameView || !sameModel || ((int)paint->selectedTool != _sessionTool) || !acceptsStrokes(session)) {
             (void)closeSession(time);
             session.reset();
@@ -348,7 +348,7 @@ USDTexturePaintInteract::closeSession(double time)
         return false;
     }
     // Direct strokes are already in the texels, so closing leaves nothing to project.
-    if (USDTexturePaint::getSessionPaintModel(session) == USDTexturePaint::ePaintModelDirect) {
+    if (TexturePaintBase::getSessionPaintModel(session) == TexturePaintBase::ePaintModelDirect) {
         _node->releaseDirectPaintThrough(session, time, ViewIdx(0));
 
         return false;

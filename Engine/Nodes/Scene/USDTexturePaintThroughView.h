@@ -66,7 +66,7 @@ struct ExplicitCamera;
 }
 
 /**
- * @brief A paint-through input of a USDTexturePaint session, as its Reveal and Clone strokes read
+ * @brief A paint-through input of a texture paint node's session, as its Reveal and Clone strokes read
  * it: an image over the session's paint space (USDTexturePaintView::paintSpaceBounds of the
  * session camera's aspect).
  *
@@ -81,7 +81,7 @@ struct ExplicitCamera;
  * The Image input is read whole, over its region of definition, or over the project format when
  * that region is infinite.
  *
- * Internal: USDTexturePaint creates one per session and input, outside the project, and keeps its
+ * Internal: the texture paint node creates one per session and input, outside the project, and keeps its
  * knobs in step with the session and the input's knobs.
  **/
 class USDTexturePaintThroughView

@@ -38,7 +38,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/SceneRaster.h"
-#include "Engine/Nodes/Scene/USDTexturePaint.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/RectI.h"
 #include "Global/GlobalDefines.h"
@@ -46,7 +46,7 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief How USDTexturePaint turns its sessions into UDIM tiles, and the disk cache it keeps them in.
+ * @brief How a texture paint node turns its sessions into UDIM tiles, and the disk cache it keeps them in.
  *
  * A tile of one plane starts from the base: the file TileArgs::basePath names when set (the
  * material's look baked by MaterialBake), else, on the texels a matched mesh's UV layout covers,
@@ -102,7 +102,7 @@ struct TileArgs {
  **/
 struct PaintSession {
     SceneRaster::ExplicitCamera camera;
-    std::function<bool(USDTexturePaint::SessionBuffer* buffer, std::string* error)> renderBuffer;
+    std::function<bool(TexturePaintBase::SessionBuffer* buffer, std::string* error)> renderBuffer;
     std::function<bool(std::vector<float>* rgba, std::string* error)> layDirect;
 };
 

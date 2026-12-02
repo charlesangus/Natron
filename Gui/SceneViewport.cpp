@@ -119,9 +119,9 @@
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
-#include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
@@ -10167,7 +10167,7 @@ struct SceneViewport::Implementation {
     }
     // The request for the preview of effect's active paint-through input in a width x height view
     // seen as pose; false when no input is active.
-    bool makeThroughRequest(USDTexturePaint* effect,
+    bool makeThroughRequest(TexturePaintBase* effect,
                             const SceneViewportRenderer::CameraPose& pose,
                             int width,
                             int height,
@@ -10216,7 +10216,7 @@ struct SceneViewport::Implementation {
     // The Screen handle of effect's active input under pos in a width x height view, with what
     // dragging it needs; eHandleNone when the input is not placed on screen or its preview has not
     // told its aspect yet.
-    PaintThroughHandles::HandleEnum hitThroughHandle(USDTexturePaint* effect,
+    PaintThroughHandles::HandleEnum hitThroughHandle(TexturePaintBase* effect,
                                                      const QPointF& pos,
                                                      int width,
                                                      int height,
@@ -10409,14 +10409,14 @@ struct SceneViewport::Implementation {
         return dynamic_cast<USDEditTransform*>((*node)->getEffectInstance().get());
     }
 
-    USDTexturePaint* getPaintNode(NodePtr* node) const
+    TexturePaintBase* getPaintNode(NodePtr* node) const
     {
         *node = paintNodeProvider ? paintNodeProvider() : NodePtr();
         if (!*node) {
             return nullptr;
         }
 
-        return dynamic_cast<USDTexturePaint*>((*node)->getEffectInstance().get());
+        return dynamic_cast<TexturePaintBase*>((*node)->getEffectInstance().get());
     }
 
     /**
@@ -16408,7 +16408,7 @@ releaseOnMainThread(std::shared_ptr<void> held)
 }
 
 QImage
-overlayImage(const USDTexturePaint::SessionBuffer& buffer)
+overlayImage(const TexturePaintBase::SessionBuffer& buffer)
 {
     QImage image(buffer.width, buffer.height, QImage::Format_ARGB32_Premultiplied);
     const bool consistent = (buffer.width > 0) && (buffer.height > 0) && (buffer.rgba.size() == (std::size_t)buffer.width * buffer.height * 4) && (buffer.touched.size() == (std::size_t)buffer.width * buffer.height);
@@ -16481,11 +16481,11 @@ SceneViewport::Implementation::renderThroughPreview(const NodeWPtr& weakNode,
     {
         NodePtr paintNode = weakNode.lock();
         EffectInstancePtr effect = paintNode ? paintNode->getEffectInstance() : EffectInstancePtr();
-        USDTexturePaint* usdTexturePaint = dynamic_cast<USDTexturePaint*>(effect.get());
+        TexturePaintBase* texturePaint = dynamic_cast<TexturePaintBase*>(effect.get());
         NodePtr input = paintNode ? paintNode->getInput(request.input) : NodePtr();
-        if (usdTexturePaint && !abortInfo->isAborted() && !throughAbort->isAborted()) {
+        if (texturePaint && !abortInfo->isAborted() && !throughAbort->isAborted()) {
             aspect = PaintThrough::inputAspect(input ? input->getEffectInstance() : EffectInstancePtr(), request.time, ViewIdx(0));
-            ok = usdTexturePaint->renderPaintThroughPreview(job->throughOwner, request.input, request.camera, request.width, request.height, request.time, throughAbort, &rgba);
+            ok = texturePaint->renderPaintThroughPreview(job->throughOwner, request.input, request.camera, request.width, request.height, request.time, throughAbort, &rgba);
         }
         releaseOnMainThread(std::move(input));
         releaseOnMainThread(std::move(effect));
@@ -16503,7 +16503,7 @@ void
 SceneViewport::followPaintNode()
 {
     NodePtr node;
-    USDTexturePaint* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
     if (node == _imp->paintHostNode.lock()) {
         return;
     }
@@ -16533,8 +16533,9 @@ SceneViewport::followPaintNode()
     }
     // The preview follows the knobs it is rendered from; drawing finds what changed and asks for a refresh.
     std::vector<KnobIPtr> previewKnobs;
-    for (int i = 0; i < USDTexturePaint::kPaintThroughInputCount; ++i) {
-        const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(USDTexturePaint::kFirstPaintThroughInput + i);
+    const std::pair<int, int> throughInputs = effect->paintThroughInputs();
+    for (int i = 0; i < throughInputs.second; ++i) {
+        const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(throughInputs.first + i);
         previewKnobs.push_back(knobs.mode.lock());
         previewKnobs.push_back(knobs.camera.path.lock());
         previewKnobs.push_back(knobs.fitMode.lock());
@@ -16543,7 +16544,9 @@ SceneViewport::followPaintNode()
         previewKnobs.push_back(knobs.scale.lock());
     }
     previewKnobs.push_back(node->getKnobByName("previewOpacity"));
-    previewKnobs.push_back(node->getKnobByName(kUSDTexturePaintParamPrimPattern));
+    for (const KnobIPtr& knob : effect->getSourceKnobs()) {
+        previewKnobs.push_back(knob);
+    }
     if (const RotoPaintInteractPtr paint = effect->getPaintInteract()) {
         previewKnobs.push_back(paint->sourceTypeChoice.lock());
     }
@@ -16582,7 +16585,7 @@ SceneViewport::refreshPaintOverlays()
 {
     _imp->paintRefreshTimer->stop();
     NodePtr node;
-    USDTexturePaint* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
     if (!effect) {
         ++_imp->paintEpoch;
         _imp->abortPaintJob();
@@ -16605,12 +16608,12 @@ SceneViewport::refreshPaintOverlays()
     const RotoLayerPtr current = effect->getViewInteract()->getCurrentSession();
     std::vector<RotoLayerPtr> wanted;
     // A Direct session's strokes are in the texture once their pages are published: only what is not yet is overlaid.
-    const bool directShown = current && (USDTexturePaint::getSessionPaintModel(current) == USDTexturePaint::ePaintModelDirect) && effect->isDirectSessionPublished(current, time, view);
-    if (current && !USDTexturePaint::isSessionFrozen(current) && !directShown) {
+    const bool directShown = current && (TexturePaintBase::getSessionPaintModel(current) == TexturePaintBase::ePaintModelDirect) && effect->isDirectSessionPublished(current, time, view);
+    if (current && !TexturePaintBase::isSessionFrozen(current) && !directShown) {
         wanted.push_back(current);
     }
     for (const RotoLayerPtr& session : effect->getSessions()) {
-        if ((session != current) && !USDTexturePaint::isSessionFrozen(session) && effect->isSessionBakePending(session)) {
+        if ((session != current) && !TexturePaintBase::isSessionFrozen(session) && effect->isSessionBakePending(session)) {
             wanted.push_back(session);
         }
     }
@@ -16631,7 +16634,7 @@ SceneViewport::refreshPaintOverlays()
             job.sessions.push_back(std::move(entry));
             continue;
         }
-        if (!planes.empty() && USDTexturePaint::getSessionCamera(session, &entry.camera)) {
+        if (!planes.empty() && TexturePaintBase::getSessionCamera(session, &entry.camera)) {
             entry.viewNode = effect->getSessionView(session);
             entry.render = !entry.viewNode.expired();
         }
@@ -16680,7 +16683,7 @@ SceneViewport::refreshPaintOverlays()
             if (!entry.render || abortInfo->isAborted()) {
                 continue;
             }
-            USDTexturePaint::SessionBuffer buffer;
+            TexturePaintBase::SessionBuffer buffer;
             std::string error;
             bool ok = false;
             {
@@ -16690,8 +16693,8 @@ SceneViewport::refreshPaintOverlays()
                 NodePtr viewNode = entry.viewNode.lock();
                 RotoLayerPtr session = entry.session.lock();
                 EffectInstancePtr effect = paintNode ? paintNode->getEffectInstance() : EffectInstancePtr();
-                USDTexturePaint* usdTexturePaint = dynamic_cast<USDTexturePaint*>(effect.get());
-                ok = usdTexturePaint && viewNode && session && usdTexturePaint->renderSessionBufferFrom(viewNode, session, plane, time, view, &buffer, &error, abortInfo);
+                TexturePaintBase* texturePaint = dynamic_cast<TexturePaintBase*>(effect.get());
+                ok = texturePaint && viewNode && session && texturePaint->renderSessionBufferFrom(viewNode, session, plane, time, view, &buffer, &error, abortInfo);
                 releaseOnMainThread(std::move(session));
                 releaseOnMainThread(std::move(effect));
                 releaseOnMainThread(std::move(viewNode));
@@ -16716,7 +16719,7 @@ SceneViewport::drawPaintOverlays(QPainter& painter,
 {
     drawPaintThroughPreview(painter, poseKnown, pose);
     NodePtr node;
-    USDTexturePaint* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
     int quads = 0;
     // The buffers were painted through a camera; once the view moved away they are not drawn, and the bake landing shows the paint.
     if (effect && poseKnown) {
@@ -16800,7 +16803,7 @@ SceneViewport::drawPaintThroughPreview(QPainter& painter,
                                        const SceneViewportRenderer::CameraPose& pose)
 {
     NodePtr node;
-    USDTexturePaint* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
     Implementation::ThroughRequest wanted;
     const bool wants = effect && poseKnown && _imp->makeThroughRequest(effect, pose, width(), height(), &wanted);
     bool drawn = false;
@@ -16886,7 +16889,7 @@ bool
 SceneViewport::beginPaintThroughDrag(const QPointF& pos)
 {
     NodePtr node;
-    USDTexturePaint* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
     int input = -1;
     PaintThroughHandles::View view;
     PaintThrough::Placement placement;
@@ -16929,7 +16932,7 @@ SceneViewport::endPaintThroughDrag(bool commit)
     _imp->throughHandle = PaintThroughHandles::eHandleNone;
     const NodePtr node = _imp->throughNode.lock();
     _imp->throughNode.reset();
-    USDTexturePaint* effect = node ? dynamic_cast<USDTexturePaint*>(node->getEffectInstance().get()) : nullptr;
+    TexturePaintBase* effect = node ? dynamic_cast<TexturePaintBase*>(node->getEffectInstance().get()) : nullptr;
     if (commit && _imp->throughMoved && effect) {
         effect->setPaintThroughPlacement(_imp->throughInput, _imp->throughDragPlacement, _imp->throughTime);
     }
@@ -17268,7 +17271,7 @@ SceneViewport::beginPaint(const QPointF& pos,
                           double timestamp)
 {
     NodePtr node;
-    USDTexturePaint* effect = _imp->getPaintNode(&node);
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
     if (!effect) {
         return false;
     }
@@ -17304,7 +17307,7 @@ SceneViewport::continuePaint(const QPointF& pos,
                              double timestamp)
 {
     const NodePtr node = _imp->paintNode.lock();
-    USDTexturePaint* effect = node ? dynamic_cast<USDTexturePaint*>(node->getEffectInstance().get()) : nullptr;
+    TexturePaintBase* effect = node ? dynamic_cast<TexturePaintBase*>(node->getEffectInstance().get()) : nullptr;
     if (!_imp->painting || !effect) {
         return;
     }
@@ -17318,7 +17321,7 @@ void
 SceneViewport::endPaint()
 {
     const NodePtr node = _imp->paintNode.lock();
-    USDTexturePaint* effect = node ? dynamic_cast<USDTexturePaint*>(node->getEffectInstance().get()) : nullptr;
+    TexturePaintBase* effect = node ? dynamic_cast<TexturePaintBase*>(node->getEffectInstance().get()) : nullptr;
     const bool painting = _imp->painting;
 
     _imp->painting = false;
@@ -17335,7 +17338,7 @@ SceneViewport::closePaintSession()
 {
     endPaint();
     NodePtr node;
-    if (USDTexturePaint* effect = _imp->getPaintNode(&node)) {
+    if (TexturePaintBase* effect = _imp->getPaintNode(&node)) {
         const bool hadSession = (bool)effect->getViewInteract()->getCurrentSession();
         (void)effect->getViewInteract()->closeSession(_imp->frame);
         if (hadSession) {
@@ -17684,7 +17687,7 @@ SceneViewport::event(QEvent* e)
                 || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, Qt::LeftButton);
             // A pen on a paint-through handle is left to come back as a mouse press, which drags it.
             NodePtr paintNode;
-            USDTexturePaint* paintEffect = _imp->getPaintNode(&paintNode);
+            TexturePaintBase* paintEffect = _imp->getPaintNode(&paintNode);
             int throughInput = -1;
             PaintThroughHandles::View throughView;
             PaintThrough::Placement throughPlacement;

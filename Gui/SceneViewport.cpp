@@ -11319,6 +11319,8 @@ struct SceneViewport::Implementation {
     std::array<QPointer<SceneStaleCueOverlay>, 4> staleCueEdges;
     // The work the cue names: the latest seen, kept while the cue's hold keeps it up after the work ends.
     SceneViewport::StaleWorkEnum staleCueWork = SceneViewport::eStaleWorkNone;
+    // The text block the HUD last drew, from its top left at (8, 6); empty while no HUD shows.
+    QSize hudBlock;
     SceneViewport::StaleWorkEnum staleWorkPublished = SceneViewport::eStaleWorkNone;
     // While out of date: no event marks the end of every kind of work, so the state is read again.
     QTimer* outOfDatePoll = nullptr;
@@ -15463,7 +15465,13 @@ SceneViewport::placeStaleCue()
         const int width = textWidth + SceneStaleCueOverlay::kShadowOffset + SceneStaleCueOverlay::kTextGap + 2 * radius + 2 * SceneStaleCueOverlay::kCornerPad;
         const int right = area.right() + 1 - inset + SceneStaleCueOverlay::kCornerPad;
         const int centreY = area.top() + inset + radius;
-        const QRect corner(right - width, centreY - height / 2, width, height);
+        QRect corner(right - width, centreY - height / 2, width, height);
+        if (!imp.hudBlock.isEmpty()) {
+            const QRect hud = QRect(area.topLeft() + QPoint(8, 6), imp.hudBlock);
+            if (corner.intersects(hud)) {
+                corner.moveTop(hud.bottom() + 1 + SceneStaleCueOverlay::kCornerPad);
+            }
+        }
         place(imp.staleCueCorner, corner.intersected(area));
         imp.staleCueCorner->setCue(style, imp.staleCueVisible, text);
     }
@@ -16393,6 +16401,7 @@ SceneViewport::paintGL()
             publishGeoBounds();
         }
     }
+    QSize hudBlock;
     if (!_imp->error.isEmpty() || !rendererError.isEmpty()) {
         painter.setPen(QColor(230, 90, 80));
         painter.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap, _imp->error.isEmpty() ? rendererError : _imp->error);
@@ -16472,6 +16481,15 @@ SceneViewport::paintGL()
         if (!heldHud.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, heldHud);
+            ++hudLines;
+        }
+        {
+            const QFontMetrics hudMetrics = painter.fontMetrics();
+            const int available = std::max(0, width() - 16);
+            int widest = hudMetrics.horizontalAdvance(hud);
+            widest = std::max(widest, hudMetrics.horizontalAdvance(budgetHud));
+            widest = std::max(widest, hudMetrics.horizontalAdvance(heldHud));
+            hudBlock = QSize(std::min(widest, available), hudLines * hudMetrics.height());
         }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
@@ -16493,6 +16511,10 @@ SceneViewport::paintGL()
         painter.drawRect(QRect(_imp->pressPos, _imp->lastPos).normalized());
     }
     painter.end();
+    if (hudBlock != _imp->hudBlock) {
+        _imp->hudBlock = hudBlock;
+        placeStaleCue();
+    }
     publishOutOfDate();
     if (converged) {
         // When the last finished frame was drawn, for benchmarks and scripts.

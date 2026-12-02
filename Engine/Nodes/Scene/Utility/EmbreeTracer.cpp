@@ -50,12 +50,9 @@ const std::size_t kPacketSize = 16;
 const RTCSceneFlags kSceneFlags = static_cast<RTCSceneFlags>(RTC_SCENE_FLAG_DYNAMIC | RTC_SCENE_FLAG_ROBUST | RTC_SCENE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS);
 
 // Embree's progress callback, a build's only stop point, first fires once a subtree is down to about a
-// thousand primitives; above that, every level splits the whole mesh. A mesh goes to Embree in chunks of this
-// many triangles, each its own geometry, so a stop lands within one chunk's top levels: a few ms, where a
-// single multi-million-triangle mesh ran for hundreds of ms on a loaded machine before the first callback.
-// A mesh no larger than a chunk builds the same tree as before.
+// thousand primitives; on one large geometry every level above that splits the whole mesh. Splitting a mesh
+// into geometries of this many triangles keeps the time between stop checks to a chunk's top levels.
 const std::size_t kTrianglesPerChunk = std::size_t(1) << 16;
-// The points copied between stop checks.
 const std::size_t kPointsPerCopy = std::size_t(1) << 18;
 // Embree reads a float3 vertex with a 16-byte load, so the last one needs a float past it.
 const std::size_t kVertexPadding = 16;
@@ -340,7 +337,6 @@ private:
     std::vector<RTCGeometry> _chunks;
     RTCScene _scene = nullptr;
     std::vector<RTCBuffer> _vertexBuffers;
-    // The data of _vertexBuffers.
     std::vector<GfVec3f*> _vertices;
     // Embree reads the triangles from this array's storage, so it has to outlive the geometry.
     VtVec3iArray _triangles;

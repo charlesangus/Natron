@@ -18,14 +18,15 @@ connected to the material's volume output for that renderer's render context:
   `CyclesVolume`, its `Volume` output the material's volume. Its emission
   strength comes from a `cycles_math` multiply, `CyclesEmission`, of Emission
   Strength and a `cycles_attribute`, `CyclesEmissionGrid`, that reads the
-  emission grid.
+  emission grid. With Use Emission Ramp on, the same attribute also goes
+  through a `cycles_map_range`, `CyclesEmissionRange`, into a `cycles_rgb_ramp`,
+  `CyclesEmissionRamp`, whose `Color` is the emission colour.
 - MoonRay (`outputs:moonray:volume`): a `BaseVolume` shader named
   `MoonRayVolume`.
 - Storm (`outputs:glslfx:volume`): a shader named `StormVolume` sourced from
   `natronVolume.glslfx`, installed in `Resources/usd/natronLiveTexture`. Its
   density and emission grids are read through `HwFieldReader_float` shaders,
-  `StormDensityField` and `StormEmissionField`. A volume bound to no material
-  keeps Storm's own default look.
+  `StormDensityField` and `StormEmissionField`.
 
 Colours are in the project working space and are written unchanged. Animated
 knobs are written as time samples.
@@ -44,6 +45,9 @@ says what it is.
 | Anisotropy | 0 | `anisotropy` | `anisotropy` | Henyey-Greenstein phase |
 | Emission Strength | 0 | `emission_strength`, times the emission grid | `emission_intensity` | scales the emission |
 | Emission Color | white | `emission_color` | `emission_color` | emission colour |
+| Use Emission Ramp | off | colour from the ramp | ignored: Emission Color | colour from the ramp |
+| Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | ignored | 16 evenly spaced stops |
+| Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | ignored | maps the grid onto the stops |
 | Density Grid | `density` | `density_attribute` | always the field bound as `field:density` | the field read |
 | Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read |
 
@@ -69,6 +73,20 @@ path). Every renderer uses a Henyey-Greenstein phase.
 **Emission Strength** and **Emission Color** set the light the volume gives off,
 scaled per point by the emission grid's values.
 
+**Use Emission Ramp** colours the emission by the emission grid's value
+instead of with the flat Emission Color, as a fire's colour follows its
+temperature. Emission Range maps the grid's values onto the ramp: its first
+value takes the colour at the ramp's left end, its second the colour at the
+right end, and values past either end the colour at that end. Emission
+Strength still scales the grid's value, so a point gives off Emission
+Strength x grid x ramp colour. **Emission Color Ramp** has one curve per
+channel over 0 to 1, with the ramp's colours drawn behind them; its default
+runs from black through dark red, orange and yellow-orange to a yellowish
+white. Cycles is given the ramp as a table of 256 colours and Storm as 16, each
+interpolated linearly, so a ramp with sharper detail than that is smoothed.
+The ramp applies to Cycles and Storm only: MoonRay's maps cannot read a
+volume's own grids, so MoonRay keeps Emission Color whatever the ramp says.
+
 **Density Grid** and **Emission Grid** name fields by the name the volume binds
 them under, its `field:<name>` relationships, as USDVolume's Field Name. An
 empty Emission Grid uses the density grid, so the volume glows where it is
@@ -84,5 +102,12 @@ Color, so shadows through the volume stay grey and its in-scatter from lights is
 uncoloured. So that the viewer still shows the hue, Storm adds a soft fill glow
 of 0.25 x Density x the density grid x Color to the emission. The viewer's look
 is a preview, and Cycles and MoonRay are the reference for colour.
+
+A volume bound to no material is drawn by Storm with a light grey smoke look of
+Natron's own, which only the viewer has. When the volume also has a scalar
+field named `emission`, `flames`, `fire`, `heat` or `temperature` (first found
+in that order, ignoring case, never the field read as density nor a level set)
+it glows by that field at strength 1 through the default Emission Color Ramp,
+so a fire shows as fire.
 
 Tolerance: none recorded.

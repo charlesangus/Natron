@@ -454,15 +454,49 @@ public:
     {
         bool isExpr;
         bool isListening;
-        int targetDim;
-        // The view of targetDim read, -1 for any view.
-        int targetView;
+        // The (dimension, view) pairs of the listened-to knob that are read, -1 for any dimension
+        // or view. An expression may read several dimensions of one knob. Always non-empty while
+        // isListening. Refresh matches on dimension only (listensTo compares .first): the view is
+        // recorded but unused until change notifications carry a view.
+        std::vector<std::pair<int, int>> targets;
         ListenerDim()
             : isExpr(false)
             , isListening(false)
-            , targetDim(-1)
-            , targetView(-1)
+            , targets()
         {
+        }
+
+        void addTarget(int dimension,
+                       int view)
+        {
+            const std::pair<int, int> target(dimension, view);
+            for (std::size_t i = 0; i < targets.size(); ++i) {
+                if (targets[i] == target) {
+                    return;
+                }
+            }
+            targets.push_back(target);
+        }
+
+        // Whether a change of the listened-to dimensions in changed reaches this listener.
+        bool listensTo(const std::set<int>& changed) const
+        {
+            if (changed.count(-1)) {
+                return true;
+            }
+            for (std::size_t i = 0; i < targets.size(); ++i) {
+                if ((targets[i].first == -1) || changed.count(targets[i].first)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        void stopListening()
+        {
+            isListening = false;
+            targets.clear();
         }
     };
 

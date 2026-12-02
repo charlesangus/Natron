@@ -41,3 +41,4 @@ Found during M652 - Cycles Shutter Dirtying Without Emulation. Node renders set 
 ## Decisions
 
 - 2026-11-29 — Node renders give Cycles the full stable budget from preferences and the hardware, not the scheduler's momentary share; the viewer keeps its separate all-cores-minus-one count (user).
+- 2026-12-02 (PM) — T2's test observes engine reuse through `HydraRender::getEngineBuildCount()`/`getEngineRenderCount()`/`getCyclesThreads()` instead of a rising sample count: a node render doesn't expose its trace, and fixed sampling stops each render at the same count. The output-plane copy loop keeps the momentary pool count (`copyThreads`); only the Hydra request uses the stable count.

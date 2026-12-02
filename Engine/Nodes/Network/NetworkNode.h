@@ -151,6 +151,9 @@ struct NetworkAttribute {
  **/
 struct NetworkNodeLayout {
     std::string pluginId;
+    // The identifier the target knows the node by (a shader's info:id), when the plug-in ID cannot
+    // be it because another target's node already has that ID. Empty means the plug-in ID.
+    std::string shaderId;
     std::string label;
     std::string description;
     // A menu path whose levels are separated by '/'.
@@ -168,6 +171,11 @@ struct NetworkNodeLayout {
     // The node a builder reads its result from (see NetworkBuilder::getResultNode()): a builder
     // holds one, and users cannot delete it.
     bool builderResult = false;
+
+    const std::string& getShaderId() const
+    {
+        return shaderId.empty() ? pluginId : shaderId;
+    }
 };
 
 /**

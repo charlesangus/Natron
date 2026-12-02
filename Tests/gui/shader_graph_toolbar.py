@@ -81,9 +81,9 @@ try:
 
     def shader_kinds():
         found = {}
-        for renderer in sg.RENDERERS:
-            for node in sg.manifest_nodes(renderer):
-                found[node["id"]] = kind_label(node.get("kind", ""))
+        for manifest in sg.SHADER_MANIFESTS:
+            for node in sg.manifest_nodes(manifest):
+                found[node.get("plugin_id") or node["id"]] = kind_label(node.get("kind", ""))
         return found
 
     def target_menus():

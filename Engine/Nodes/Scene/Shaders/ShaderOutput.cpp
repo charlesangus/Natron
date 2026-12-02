@@ -45,6 +45,9 @@ terminalType(const ShaderTerminal& terminal)
 {
     const bool cycles = (terminal.target == kShaderTargetCycles);
 
+    if (terminal.target == kShaderTargetPreview) {
+        return TerminalType { "terminal", PortTypeClass::Closure };
+    }
     if (terminal.output == "displacement") {
         return cycles ? TerminalType { "vector", PortTypeClass::Vector3 } : TerminalType { "Displacement", PortTypeClass::Displacement };
     }
@@ -58,7 +61,8 @@ terminalType(const ShaderTerminal& terminal)
 std::string
 terminalLabel(const ShaderTerminal& terminal)
 {
-    const std::string renderer = (terminal.target == kShaderTargetCycles) ? "Cycles" : "MoonRay";
+    const std::string renderer = (terminal.target == kShaderTargetCycles) ? "Cycles" : (terminal.target == kShaderTargetPreview) ? "Preview"
+                                                                                                                                 : "MoonRay";
 
     return renderer + " " + shaderLabelFromScriptName(terminal.output);
 }
@@ -193,6 +197,7 @@ shaderOutputTerminals()
         { "moonray_surface", kShaderTargetMoonRay, "surface" },
         { "moonray_displacement", kShaderTargetMoonRay, "displacement" },
         { "moonray_volume", kShaderTargetMoonRay, "volume" },
+        { "preview_surface", kShaderTargetPreview, "surface" },
     };
 
     return terminals;
@@ -207,10 +212,13 @@ shaderOutputLayout()
     layout.label = "Output";
     layout.description = "The material a builder makes: each renderer reads its surface, displacement "
                          "and volume from the shader connected to that terminal. A terminal with "
-                         "nothing connected leaves that output off the material. The knobs are settings "
-                         "of the material as a whole, such as how its displacement is applied.";
+                         "nothing connected leaves that output off the material. The Preview Surface "
+                         "terminal takes a USD Preview Surface network, which the viewport and any "
+                         "renderer without a network of its own draw; left empty, the builder "
+                         "makes one from its Cycles or MoonRay surface. The knobs are settings of "
+                         "the material as a whole, such as how its displacement is applied.";
     layout.grouping = "Shader";
-    layout.targets = { kShaderTargetCycles, kShaderTargetMoonRay };
+    layout.targets = { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetPreview };
     layout.builderResult = true;
     for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
         const TerminalType type = terminalType(terminal);

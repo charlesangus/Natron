@@ -25,104 +25,141 @@
 
 #include "DeepNoise.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <vector>
-
-#include <FastNoise.h>
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Generator/NoiseCore.h"
 #include "Engine/Nodes/NonTrappingMath.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace DeepNoiseMath {
 namespace {
-    // FastNoise floors lattice coordinates to int, so coordinates must stay well inside its range.
-    constexpr double kLatticeLimit = 1.e9;
-
-    FastNoise::NoiseType
-    fastNoiseType(DeepNoiseTypeEnum type)
+    int
+    coreNoiseType(DeepNoiseTypeEnum type)
     {
         switch (type) {
         case eDeepNoiseTypeCellular:
-            return FastNoise::Cellular;
+            return NoiseCore::kNoiseTypeCellular;
         case eDeepNoiseTypeCubic:
-            return FastNoise::Cubic;
+            return NoiseCore::kNoiseTypeCubic;
         case eDeepNoiseTypePerlin:
-            return FastNoise::PerlinFractal;
+            return NoiseCore::kNoiseTypePerlin;
         case eDeepNoiseTypeValue:
-            return FastNoise::Value;
+            return NoiseCore::kNoiseTypeValue;
         case eDeepNoiseTypeSimplex:
         default:
-            return FastNoise::SimplexFractal;
+            return NoiseCore::kNoiseTypeSimplex;
         }
     }
 
-    FastNoise::FractalType
-    fastFractalType(DeepNoiseFractalTypeEnum type)
+    int
+    coreFractal(DeepNoiseFractalTypeEnum type)
     {
         switch (type) {
         case eDeepNoiseFractalTypeBillow:
-            return FastNoise::Billow;
+            return NoiseCore::kNoiseFractalBillow;
         case eDeepNoiseFractalTypeRigidMulti:
-            return FastNoise::RigidMulti;
+            return NoiseCore::kNoiseFractalRidged;
         case eDeepNoiseFractalTypeFBM:
         default:
-            return FastNoise::FBM;
+            return NoiseCore::kNoiseFractalFBm;
         }
     }
 
-    FastNoise::CellularDistanceFunction
-    fastDistanceFunction(DeepNoiseDistanceFunctionEnum function)
+    int
+    coreMetric(DeepNoiseDistanceFunctionEnum function)
     {
         switch (function) {
         case eDeepNoiseDistanceFunctionEuclidean:
-            return FastNoise::Euclidean;
+            return NoiseCore::kNoiseMetricEuclidean;
         case eDeepNoiseDistanceFunctionManhattan:
-            return FastNoise::Manhattan;
+            return NoiseCore::kNoiseMetricManhattan;
         case eDeepNoiseDistanceFunctionNatural:
         default:
-            return FastNoise::Natural;
+            return NoiseCore::kNoiseMetricNatural;
         }
     }
 
-    FastNoise::CellularReturnType
-    fastCellularType(DeepNoiseCellularTypeEnum type)
+    int
+    coreCellularOutput(DeepNoiseCellularTypeEnum type)
     {
         switch (type) {
         case eDeepNoiseCellularTypeDistance:
-            return FastNoise::Distance;
+            return NoiseCore::kNoiseCellularF1;
         case eDeepNoiseCellularTypeDistance2:
-            return FastNoise::Distance2;
+            return NoiseCore::kNoiseCellularRanked;
         case eDeepNoiseCellularTypeDistance2Add:
-            return FastNoise::Distance2Add;
+            return NoiseCore::kNoiseCellularRankedAdd;
         case eDeepNoiseCellularTypeDistance2Sub:
-            return FastNoise::Distance2Sub;
+            return NoiseCore::kNoiseCellularRankedSub;
         case eDeepNoiseCellularTypeDistance2Mul:
-            return FastNoise::Distance2Mul;
+            return NoiseCore::kNoiseCellularRankedMul;
         case eDeepNoiseCellularTypeDistance2Div:
-            return FastNoise::Distance2Div;
+            return NoiseCore::kNoiseCellularRankedDiv;
         case eDeepNoiseCellularTypeCellValue:
         default:
-            return FastNoise::CellValue;
+            return NoiseCore::kNoiseCellularCellValue;
         }
+    }
+
+    // v (fallback when not finite) clamped to [-limit, limit], as a float. Narrowing a double past
+    // the float range would overflow, which debug builds trap.
+    float
+    boundedFloat(double v,
+                 double fallback,
+                 double limit)
+    {
+        if (!std::isfinite(v)) {
+            v = fallback;
+        }
+
+        return (float)(std::max)(-limit, (std::min)(limit, v));
+    }
+
+    // v as a lattice cell, modulo 2^32 as the core wraps its cells, and a fraction in [0, 1).
+    // Splitting in double keeps the fraction exact far from the origin, where a float position
+    // would have none left. False when v is not finite.
+    bool
+    splitAxis(double v,
+              noise4d::NoiseAxis* axis)
+    {
+        if (!std::isfinite(v)) {
+            return false;
+        }
+        const double k = std::floor(v);
+        double cell = std::fmod(k, 4294967296.);
+        float f = (float)(v - k);
+        // A fraction just under 1 rounds up to it in float.
+        if (f >= 1.f) {
+            f = 0.f;
+            cell += 1.;
+        }
+        axis->c = (noise4d::uint)(std::int64_t)cell;
+        axis->f = f;
+
+        return true;
     }
 } // anonymous namespace
 
 struct Field::Implementation {
-    FastNoise noise;
+    NoiseCore::NoiseParams params;
+    NoiseCore::NoiseRanks ranks;
+    double frequency;
     double evolution;
-    // The largest factor a coordinate is multiplied by before the lattice is indexed.
-    double latticeScale;
 
     Implementation()
-        : noise()
+        : params(NoiseCore::defaultNoiseParams())
+        , ranks(NoiseCore::defaultNoiseRanks())
+        , frequency(1.)
         , evolution(0.)
-        , latticeScale(1.)
     {
     }
 };
@@ -130,27 +167,20 @@ struct Field::Implementation {
 Field::Field(const Settings& settings)
     : _imp(new Implementation)
 {
-    const int octaves = (settings.octaves < 1) ? 1 : settings.octaves;
-    FastNoise& noise = _imp->noise;
-
-    noise.SetNoiseType(fastNoiseType(settings.noiseType));
-    noise.SetFrequency((FN_DECIMAL)settings.frequency);
-    noise.SetFractalOctaves(octaves);
-    noise.SetFractalLacunarity((FN_DECIMAL)settings.lacunarity);
-    noise.SetFractalGain((FN_DECIMAL)settings.gain);
-    noise.SetFractalType(fastFractalType(settings.fractalType));
-    noise.SetCellularDistanceFunction(fastDistanceFunction(settings.distanceFunction));
-    noise.SetCellularReturnType(fastCellularType(settings.cellularType));
-    noise.SetCellularDistance2Indices(settings.cellularDistanceIndex0, settings.cellularDistanceIndex1);
-    _imp->evolution = settings.evolution;
-
-    double scale = std::fabs(settings.frequency);
-    const double lacunarity = std::fabs(settings.lacunarity);
+    NoiseCore::NoiseParams& prm = _imp->params;
     const bool fractal = (settings.noiseType == eDeepNoiseTypeSimplex) || (settings.noiseType == eDeepNoiseTypePerlin);
-    if (fractal && std::isgreater(lacunarity, 1.) && (octaves > 1)) {
-        scale = productOrInfinity(scale, powOrInfinity(lacunarity, (double)(octaves - 1)));
-    }
-    _imp->latticeScale = scale;
+
+    prm.type = coreNoiseType(settings.noiseType);
+    prm.fractal = fractal ? coreFractal(settings.fractalType) : NoiseCore::kNoiseFractalNone;
+    prm.octaves = (std::max)(1, (std::min)(NoiseCore::kNoiseMaxOctaves, settings.octaves));
+    prm.lacunarity = boundedFloat(settings.lacunarity, 2., NoiseCore::kNoiseMaxFrequency);
+    prm.gain = boundedFloat(settings.gain, 0.5, NoiseCore::kNoiseMaxAmplitude);
+    prm.cellularMetric = coreMetric(settings.distanceFunction);
+    prm.cellularOutput = coreCellularOutput(settings.cellularType);
+    _imp->ranks.index0 = settings.cellularDistanceIndex0;
+    _imp->ranks.index1 = settings.cellularDistanceIndex1;
+    _imp->frequency = settings.frequency;
+    _imp->evolution = settings.evolution;
 }
 
 Field::~Field()
@@ -160,17 +190,18 @@ Field::~Field()
 double
 Field::value(const double p[3]) const
 {
-    const double scale = _imp->latticeScale;
-    const double coordinates[4] = { p[0], p[1], p[2], _imp->evolution };
+    const double f = _imp->frequency;
+    const double coordinates[4] = { productOrInfinity(p[0], f), productOrInfinity(p[1], f), productOrInfinity(p[2], f), productOrInfinity(_imp->evolution, f) };
+    noise4d::NoiseAxis axes[4];
 
-    for (double c : coordinates) {
-        if (!std::isless(std::fabs(productOrInfinity(c, scale)), kLatticeLimit)) {
+    for (int i = 0; i < 4; ++i) {
+        if (!splitAxis(coordinates[i], &axes[i])) {
             return 0.5;
         }
     }
-    const double n = (double)_imp->noise.GetNoise((FN_DECIMAL)p[0], (FN_DECIMAL)p[1], (FN_DECIMAL)p[2], (FN_DECIMAL)_imp->evolution);
+    const float n = NoiseCore::noise4(_imp->params, _imp->ranks, noise4d::coordFromAxes(axes[0], axes[1], axes[2], axes[3]));
 
-    return sumOrInfinity(productOrInfinity(n, 0.5), 0.5);
+    return ((double)n * 0.5) + 0.5;
 }
 } // namespace DeepNoiseMath
 

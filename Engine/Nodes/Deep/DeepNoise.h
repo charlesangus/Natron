@@ -118,7 +118,7 @@ public:
 
     /**
      * @brief The noise at p, a position in the selection's own space, mapped from -1..1 to
-     * 0..1. A position too far out for the noise lattice to index reads as 0.5.
+     * 0..1. A position or evolution that is not finite once scaled by Frequency reads as 0.5.
      **/
     double value(const double p[3]) const;
 

@@ -21,3 +21,4 @@ The Utility renderer sometimes takes more than 500 ms to stop on the CPU backend
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM, from the implementer's trace) — The CPU frame fills its AOV host buffers (pixels, sample sums, weights) before its first tile, in parallel bands of 65,536 pixels (about 2.4 MB) with a stop check per band, so a stop is seen within a few ms of writes even when a freshly reallocated 4096² buffer is taking its page faults; the check costs one relaxed atomic load per band. Before, the first tile's `ensureHostLocked()` wrote ~800 MB on one thread under `_deviceMutex` with no stop check.

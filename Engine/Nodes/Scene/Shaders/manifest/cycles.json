@@ -4,7 +4,7 @@
   "source": {
     "library": "hdCycles.so (Cycles NodeType registry)",
     "repository": "https://github.com/charlesangus/cycles",
-    "commit": "3d9d10a5dc6c04950cfd7c0a69d7c2cef4781c88",
+    "commit": "30b6b684d43733d351baa59709ab18786622e509",
     "generator": "tools/shaders/dump_cycles_manifest.cpp"
   },
   "nodes": [
@@ -9578,6 +9578,116 @@
           "array": false
         }
       ]
+    }
+  ],
+  "settings": [
+    {
+      "name": "emission_sampling_method",
+      "ui_name": "Emission Sampling Method",
+      "type": "enum",
+      "default": "auto",
+      "enum": [
+        {
+          "name": "none",
+          "value": 0
+        },
+        {
+          "name": "auto",
+          "value": 1
+        },
+        {
+          "name": "front",
+          "value": 2
+        },
+        {
+          "name": "back",
+          "value": 3
+        },
+        {
+          "name": "front_back",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "name": "use_transparent_shadow",
+      "ui_name": "Use Transparent Shadow",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "name": "use_bump_map_correction",
+      "ui_name": "Bump Map Correction",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "name": "volume_sampling_method",
+      "ui_name": "Volume Sampling Method",
+      "type": "enum",
+      "default": "multiple_importance",
+      "enum": [
+        {
+          "name": "distance",
+          "value": 0
+        },
+        {
+          "name": "equiangular",
+          "value": 1
+        },
+        {
+          "name": "multiple_importance",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "name": "volume_interpolation_method",
+      "ui_name": "Volume Interpolation Method",
+      "type": "enum",
+      "default": "linear",
+      "enum": [
+        {
+          "name": "linear",
+          "value": 0
+        },
+        {
+          "name": "cubic",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "name": "volume_step_rate",
+      "ui_name": "Volume Step Rate",
+      "type": "float",
+      "default": 1.0
+    },
+    {
+      "name": "displacement_method",
+      "ui_name": "Displacement Method",
+      "type": "enum",
+      "default": "bump",
+      "enum": [
+        {
+          "name": "bump",
+          "value": 0
+        },
+        {
+          "name": "true",
+          "value": 1
+        },
+        {
+          "name": "both",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "name": "pass_id",
+      "ui_name": "Pass ID",
+      "type": "int",
+      "default": 0
     }
   ]
 }

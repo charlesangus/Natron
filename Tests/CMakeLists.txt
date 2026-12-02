@@ -321,6 +321,8 @@ target_link_libraries(Tests
         ${NATRON_USD_ENGINE_LIBRARIES}
         # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.
         OpenVDB::openvdb
+        # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
+        Imath::Imath
 )
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an

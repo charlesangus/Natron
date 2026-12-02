@@ -69,6 +69,9 @@ try:
         v = view()
         return v.property(name) if v is not None else None
 
+    def shown_points():
+        return int(prop("natronGeoShownPoints") or 0)
+
     def scene_drawn():
         v = view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
@@ -191,9 +194,14 @@ try:
         shot("m625-frame-selected-cube.png")
 
         section("A frames scattered points")
+        cube_points = shown_points()
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, scatter), "connect the Viewer to Scatter")
-        yield from wait_bounds(lambda b: b != moved, "the scattered points")
+        ok = yield ("until", lambda: scene_drawn() and bounds() is not None
+                    and (shown_points() == COUNT or shown_points() != cube_points), POLL_TIMEOUT_S)
+        require(ok, "the view shows the scattered points (%r shown, cube %r, %r)"
+                % (prop("natronGeoShownPoints"), cube_points, prop("natronSceneError")))
+        yield settle()
         yield from frame(Qt.Key_A, bounds(), "the scattered points")
         shot("m625-frame-all-scatter.png")
 

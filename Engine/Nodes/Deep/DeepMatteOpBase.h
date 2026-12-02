@@ -240,9 +240,10 @@ protected:
                                                         double time);
 
     /**
-     * @brief Whether a change of a picked-colour knob for reason comes from a pick, rather than
-     * from a project load, a time change or a reset, which restore the picked value without
-     * moving the knobs it drives.
+     * @brief Whether a change of a picked-colour knob for reason comes from a pick or a typed
+     * value, rather than from a project load, a time change, a reset or an undo or redo, which
+     * restore the picked value without moving the knobs it drives: an undo or redo restores
+     * those from its own record.
      **/
     bool isColourPickChange(ValueChangedReasonEnum reason) const;
 
@@ -254,8 +255,9 @@ protected:
                              const QString& pickHint);
 
     /**
-     * @brief Sets the node's knobs from a picked sample's input data, as one undo step. Only nodes
-     * that call createDeepPickKnobs() are ever asked to.
+     * @brief Sets the node's knobs from a picked sample's input data. It runs inside one undo
+     * step, so every knob it sets is to be recorded with recordKnobEdit() before it changes.
+     * Only nodes that call createDeepPickKnobs() are ever asked to.
      **/
     virtual void applyDeepPick(const std::array<double, 3>& data,
                                double time);

@@ -44,6 +44,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -455,8 +456,10 @@ DeepMatteOpBase::isColourPickChange(ValueChangedReasonEnum reason) const
 {
     AppInstancePtr app = getApp();
     const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
+    UndoRecorderPtr recorder = app ? app->getUndoRecorder() : UndoRecorderPtr();
+    const bool replaying = app && (app->isReplayingUndo() || (recorder && recorder->isReplaying()));
 
-    return !loading && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh) && (reason != eValueChangedReasonRestoreDefault);
+    return !loading && !replaying && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh) && (reason != eValueChangedReasonRestoreDefault);
 }
 
 void
@@ -576,6 +579,7 @@ DeepMatteOpBase::pickDeepSampleAt(double x,
     if (!pickedSampleData(channelNames, samples, dataNames, area, readBoolKnob(_unpremultData, time, true), &data)) {
         return false;
     }
+    UndoStepGuard step(getApp(), tr("Deep Pick").toStdString());
     applyDeepPick(data, time);
 
     return true;
@@ -593,7 +597,8 @@ DeepMatteOpBase::knobChanged(KnobI* k,
     if (!deepPick || (k != deepPick.get())) {
         return DeepColorOpBase::knobChanged(k, reason, view, time, originatedFromMainThread);
     }
-    // Only a pick or a typed position reads the samples: a restore or an undo must not move the knobs it sets.
+    // Only a pick or a typed position reads the samples. An undo or redo restores the knobs the pick
+    // set from its own record, so it must not pick again.
     const bool picked = (reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonUserEdited);
     if (originatedFromMainThread && picked && isColourPickChange(reason)) {
         pickDeepSampleAt(deepPick->getValueAtTime(time, 0), deepPick->getValueAtTime(time, 1), time, ViewIdx(0));

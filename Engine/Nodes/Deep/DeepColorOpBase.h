@@ -65,7 +65,9 @@ public:
     }
 
     /**
-     * @brief Whether perSample() is to be called for every sample.
+     * @brief Whether perSample() is to be called for every sample. On a node that names
+     * auxiliary channels (DeepColorOpBase::getAuxiliaryChannels()), perSampleAuxiliary() gives
+     * the per-sample value instead and perSample() is never called.
      **/
     virtual bool readsSampleColor() const
     {
@@ -197,7 +199,9 @@ protected:
 
     /**
      * @brief The Source channels the operation reads at every sample besides the processed ones,
-     * handed to DeepColorOp::perSampleAuxiliary(). False with *error set when they cannot be
+     * at most three, handed to DeepColorOp::perSampleAuxiliary(), which then replaces
+     * DeepColorOp::perSample(): naming any turns off the sample-colour reads perSample() needs.
+     * Names past the third are ignored. False with *error set when they cannot be
      * named, in which case the render passes the Source through and shows the error. A named
      * channel the Source lacks does the same.
      **/

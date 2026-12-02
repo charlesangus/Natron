@@ -29,6 +29,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
@@ -65,6 +66,8 @@
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/TimeLine.h"
+#include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -252,6 +255,96 @@ matteOf(const NodePtr& node)
 {
     return dynamic_cast<DeepMatteOpBase*>(node->getEffectInstance().get());
 }
+
+// Keeps every record with the serial of the outermost step it was made in.
+class StepRecorder
+    : public UndoRecorderI {
+public:
+    StepRecorder()
+        : UndoRecorderI()
+        , depth(0)
+        , serial(0)
+        , commands()
+        , serials()
+    {
+    }
+
+    virtual void openStep(const std::string& /*text*/) OVERRIDE FINAL
+    {
+        if (depth++ == 0) {
+            ++serial;
+        }
+    }
+
+    virtual void closeStep() OVERRIDE FINAL
+    {
+        if (depth > 0) {
+            --depth;
+        }
+    }
+
+    virtual bool isCapturing() const OVERRIDE FINAL
+    {
+        return depth > 0;
+    }
+
+    virtual std::uint64_t getCaptureSerial() const OVERRIDE FINAL
+    {
+        return serial;
+    }
+
+    virtual void record(const UndoCommandPtr& command,
+                        const UndoTouched& /*touched*/) OVERRIDE FINAL
+    {
+        commands.push_back(command);
+        serials.push_back(serial);
+    }
+
+    int depth;
+    std::uint64_t serial;
+    std::vector<UndoCommandPtr> commands;
+    std::vector<std::uint64_t> serials;
+};
+
+// Installs a StepRecorder on app for its lifetime, so that a failed assertion still removes it.
+class InstalledRecorder {
+public:
+    explicit InstalledRecorder(const AppInstancePtr& app)
+        : _app(app)
+        , recorder(std::make_shared<StepRecorder>())
+    {
+        _app->setUndoRecorder(recorder);
+    }
+
+    ~InstalledRecorder()
+    {
+        _app->setUndoRecorder(UndoRecorderPtr());
+    }
+
+    void undoAll()
+    {
+        UndoReplayGuard replaying(_app);
+
+        for (std::vector<UndoCommandPtr>::reverse_iterator it = recorder->commands.rbegin(); it != recorder->commands.rend(); ++it) {
+            (*it)->undo();
+        }
+    }
+
+    void redoAll()
+    {
+        UndoReplayGuard replaying(_app);
+
+        for (std::vector<UndoCommandPtr>::iterator it = recorder->commands.begin(); it != recorder->commands.end(); ++it) {
+            (*it)->redo();
+        }
+    }
+
+private:
+    AppInstancePtr _app;
+
+public:
+    std::shared_ptr<StepRecorder> recorder;
+};
 } // namespace
 
 class DeepMattesAndNoiseTest
@@ -514,6 +607,22 @@ TEST_F(DeepMattesAndNoiseTest, MatteOpWithoutInputDataPassesThroughWithAnError)
     ASSERT_TRUE(node != NULL);
     expectRender(node, [](int x, int y, int c) { return operationChannels(x, y).at(kColorNames[c]); }, 0.);
     EXPECT_TRUE(node->hasPersistentMessage());
+}
+
+TEST_F(DeepMattesAndNoiseTest, MatteOpErrorClearsOnceTheDataIsChosen)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A" }), &operationChannels);
+    NodePtr node = createNodeOn(kTestPluginIDDeepMatteOp, input);
+
+    ASSERT_TRUE(node != NULL);
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &output));
+    EXPECT_TRUE(node->hasPersistentMessage());
+
+    setChannel(node, kDeepMatteOpTestParamData, std::string(kNatronColorViewRGBA) + ".A");
+    output.reset();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &output));
+    EXPECT_FALSE(node->hasPersistentMessage());
 }
 
 TEST_F(DeepMattesAndNoiseTest, MatteWithAMissingDataLayerPassesThroughWithAnError)
@@ -935,4 +1044,133 @@ TEST_F(DeepMattesAndNoiseTest, ColourPickersStillSetTranslateAndID)
     ASSERT_TRUE(idPick != NULL);
     idPick->setValues(6., 0., 0., ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
     EXPECT_NEAR(6., knobValue(id, kDeepIDMatteParamId, 0), kTolerance);
+}
+
+TEST_F(DeepMattesAndNoiseTest, PositionDeepPickIsOneUndoStepForCenterAndTranslate)
+{
+    Channels near;
+    near["P.x"] = 1.f;
+    near["P.y"] = 2.f;
+    near["P.z"] = 3.f;
+    near["A"] = 1.f;
+    Channels far = near;
+    far["P.z"] = 9.f;
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, makeTwoSampleImage(names({ "A", "P.x", "P.y", "P.z" }), near, far));
+
+    ASSERT_TRUE(node != NULL);
+    setColor(node, kDeepPositionMatteParamCenter, -1., -2., -3.);
+    setVector(node, kDeepMatteOpParamTranslate, 7., 8., 9.);
+    DeepMatteOpBase* matte = matteOf(node);
+    ASSERT_TRUE(matte != NULL);
+    const double center[] = { -1., -2., -3. };
+    const double translate[] = { 7., 8., 9. };
+    const double picked[] = { 1., 2., 3. };
+
+    InstalledRecorder installed(getApp());
+    // No Position Data layer: the pick fails and records and changes nothing.
+    EXPECT_FALSE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    EXPECT_TRUE(installed.recorder->commands.empty());
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(center[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
+        EXPECT_NEAR(translate[d], knobValue(node, kDeepMatteOpParamTranslate, d), kTolerance) << d;
+    }
+
+    setLayer(node, kDeepPositionMatteParamPositionData, "P");
+    installed.recorder->commands.clear();
+    installed.recorder->serials.clear();
+    ASSERT_TRUE(matte->pickDeepSampleAt(2.5, 1.5, kTime, ViewIdx(0)));
+    ASSERT_EQ(2u, installed.recorder->commands.size());
+    EXPECT_EQ(installed.recorder->serials.front(), installed.recorder->serials.back());
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(picked[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
+        EXPECT_NEAR(picked[d], knobValue(node, kDeepMatteOpParamTranslate, d), kTolerance) << d;
+    }
+
+    // Center is restored after Translate: were its change to move Translate again, Translate
+    // would end at the restored Center.
+    installed.undoAll();
+    EXPECT_EQ(2u, installed.recorder->commands.size());
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(center[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
+        EXPECT_NEAR(translate[d], knobValue(node, kDeepMatteOpParamTranslate, d), kTolerance) << d;
+    }
+
+    installed.redoAll();
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(picked[d], knobValue(node, kDeepPositionMatteParamCenter, d), kTolerance) << d;
+        EXPECT_NEAR(picked[d], knobValue(node, kDeepMatteOpParamTranslate, d), kTolerance) << d;
+    }
+}
+
+TEST_F(DeepMattesAndNoiseTest, IDDeepPickIsOneUndoStep)
+{
+    Channels near;
+    near["object.id"] = 4.f;
+    near["A"] = 1.f;
+    Channels far = near;
+    far["object.id"] = 6.f;
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPIDMATTE, makeTwoSampleImage(names({ "A", "object.id" }), near, far));
+
+    ASSERT_TRUE(node != NULL);
+    setChannel(node, kDeepIDMatteParamIdChannel, "object.id");
+    setDouble(node, kDeepIDMatteParamId, 2.);
+    DeepMatteOpBase* matte = matteOf(node);
+    ASSERT_TRUE(matte != NULL);
+
+    InstalledRecorder installed(getApp());
+    EXPECT_FALSE(matte->pickDeepSampleAt(-5.5, -5.5, kTime, ViewIdx(0)));
+    EXPECT_TRUE(installed.recorder->commands.empty());
+    EXPECT_NEAR(2., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
+
+    ASSERT_TRUE(matte->pickDeepSampleAt(0.5, 0.5, kTime, ViewIdx(0)));
+    ASSERT_EQ(1u, installed.recorder->commands.size());
+    EXPECT_NEAR(4., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
+    installed.undoAll();
+    EXPECT_NEAR(2., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
+    installed.redoAll();
+    EXPECT_NEAR(4., knobValue(node, kDeepIDMatteParamId, 0), kTolerance);
+}
+
+TEST_F(DeepMattesAndNoiseTest, UndoReplayOfPickKnobsMovesNothing)
+{
+    Channels near;
+    near["P.x"] = 1.f;
+    near["P.y"] = 2.f;
+    near["P.z"] = 3.f;
+    near["object.id"] = 4.f;
+    near["A"] = 1.f;
+    Channels far = near;
+    far["P.z"] = 9.f;
+    const DeepImagePtr input = makeTwoSampleImage(names({ "A", "P.x", "P.y", "P.z", "object.id" }), near, far);
+    NodePtr position = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
+    NodePtr id = createNodeOn(PLUGINID_NATRON_DEEPIDMATTE, input);
+
+    ASSERT_TRUE(position != NULL);
+    ASSERT_TRUE(id != NULL);
+    setLayer(position, kDeepPositionMatteParamPositionData, "P");
+    setChannel(id, kDeepIDMatteParamIdChannel, "object.id");
+    setVector(position, kDeepMatteOpParamTranslate, 7., 8., 9.);
+    setDouble(id, kDeepIDMatteParamId, 2.);
+
+    KnobColor* center = dynamic_cast<KnobColor*>(position->getKnobByName(kDeepPositionMatteParamCenter).get());
+    KnobColor* idPick = dynamic_cast<KnobColor*>(id->getKnobByName(kDeepIDMatteParamIdPick).get());
+    KnobDouble* deepPick = dynamic_cast<KnobDouble*>(position->getKnobByName(kDeepMatteOpParamDeepPick).get());
+    ASSERT_TRUE(center != NULL);
+    ASSERT_TRUE(idPick != NULL);
+    ASSERT_TRUE(deepPick != NULL);
+    {
+        UndoReplayGuard replaying(getApp());
+        center->setValues(0.5, -1., 2., ViewSpec::all(), eValueChangedReasonUserEdited);
+        idPick->setValues(6., 0., 0., ViewSpec::all(), eValueChangedReasonUserEdited);
+        deepPick->setValues(2.5, 1.5, ViewSpec::all(), eValueChangedReasonUserEdited);
+    }
+    EXPECT_NEAR(7., knobValue(position, kDeepMatteOpParamTranslate, 0), kTolerance);
+    EXPECT_NEAR(8., knobValue(position, kDeepMatteOpParamTranslate, 1), kTolerance);
+    EXPECT_NEAR(9., knobValue(position, kDeepMatteOpParamTranslate, 2), kTolerance);
+    EXPECT_NEAR(0.5, knobValue(position, kDeepPositionMatteParamCenter, 0), kTolerance);
+    EXPECT_NEAR(2., knobValue(id, kDeepIDMatteParamId, 0), kTolerance);
+
+    deepPick->setValues(3.5, 1.5, ViewSpec::all(), eValueChangedReasonUserEdited);
+    EXPECT_NEAR(1., knobValue(position, kDeepPositionMatteParamCenter, 0), kTolerance);
+    EXPECT_NEAR(3., knobValue(position, kDeepMatteOpParamTranslate, 2), kTolerance);
 }

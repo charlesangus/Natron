@@ -53,6 +53,8 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+const int kMaxAuxiliaryChannels = 3;
+
 bool
 isDeepDepthOrAlpha(const std::string& name)
 {
@@ -401,6 +403,9 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
         std::vector<std::string> auxiliaryNames;
         QString error;
         bool found = getAuxiliaryChannels(args.time, args.view, present, &auxiliaryNames, &error);
+        if (auxiliaryNames.size() > (std::size_t)kMaxAuxiliaryChannels) {
+            auxiliaryNames.resize(kMaxAuxiliaryChannels);
+        }
         for (std::size_t i = 0; found && (i < auxiliaryNames.size()); ++i) {
             const int index = inIndexFor(auxiliaryNames[i]);
             if (index < 0) {
@@ -542,7 +547,7 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
             }
         }
         const float* const alphaData = ((in.alphaChannelIndex >= 0) && (unpremult || unpremultDeepMask || readsAuxiliary)) ? in.channels[in.alphaChannelIndex] : nullptr;
-        std::vector<double> auxiliary(auxiliaryIn.size());
+        double auxiliary[kMaxAuxiliaryChannels];
 
         for (int s = 0; s < in.numSamples; ++s) {
             const double alpha = alphaData ? (double)alphaData[s] : 1.;
@@ -567,7 +572,7 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
                 for (std::size_t i = 0; i < auxiliaryIn.size(); ++i) {
                     auxiliary[i] = in.channels[auxiliaryIn[i]][s];
                 }
-                auxiliaryData = colorOp->perSampleAuxiliary(auxiliary.data(), (int)auxiliary.size(), alpha);
+                auxiliaryData = colorOp->perSampleAuxiliary(auxiliary, (int)auxiliaryIn.size(), alpha);
             }
 
             for (std::size_t l = 0; l < processed.size(); ++l) {

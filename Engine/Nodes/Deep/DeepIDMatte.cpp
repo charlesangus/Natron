@@ -31,6 +31,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/PythonUndoCommands.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -155,6 +156,9 @@ DeepIDMatte::knobChanged(KnobI* k,
     }
     KnobDoublePtr id = _id.lock();
     if (id && isColourPickChange(reason)) {
+        // A typed ID Pick is already in an undo entry, which the step joins; a colour pick is not.
+        UndoStepGuard step(getApp(), tr("ID Pick").toStdString());
+        recordKnobEdit(id);
         id->setValue(idPick->getValueAtTime(time, 0));
     }
 
@@ -170,15 +174,8 @@ DeepIDMatte::applyDeepPick(const std::array<double, 3>& data,
     if (!id) {
         return;
     }
-    AppInstancePtr app = getApp();
-    const bool oneUndoStep = app && !app->isCreatingPythonGroup();
-    if (oneUndoStep) {
-        setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
-    }
+    recordKnobEdit(id);
     id->setValue(data[0]);
-    if (oneUndoStep) {
-        setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
-    }
 }
 
 NATRON_NAMESPACE_EXIT

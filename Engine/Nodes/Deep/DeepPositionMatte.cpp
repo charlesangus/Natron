@@ -35,6 +35,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/PythonUndoCommands.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -212,16 +213,11 @@ DeepPositionMatte::knobChanged(KnobI* k,
     if (!translate || !isColourPickChange(reason)) {
         return true;
     }
-    AppInstancePtr app = getApp();
-    const bool oneUndoStep = app && !app->isCreatingPythonGroup();
-    if (oneUndoStep) {
-        setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
-    }
+    // A typed Center is already in an undo entry, which the step joins; a colour pick is not.
+    UndoStepGuard step(getApp(), tr("Center").toStdString());
+    recordKnobEdit(translate);
     for (int d = 0; d < 3; ++d) {
         translate->setValue(center->getValueAtTime(time, d), ViewSpec::all(), d);
-    }
-    if (oneUndoStep) {
-        setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
     }
 
     return true;
@@ -232,10 +228,17 @@ DeepPositionMatte::applyDeepPick(const std::array<double, 3>& data,
                                  double /*time*/)
 {
     KnobColorPtr center = _center.lock();
+    KnobDoublePtr translate = _selection.translate.lock();
 
+    recordKnobEdit(center);
+    recordKnobEdit(translate);
     if (center) {
-        // The reason a colour pick gives, so Center moves Translate as one undo step as it does for one.
-        center->setValues(data[0], data[1], data[2], ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+        center->setValues(data[0], data[1], data[2], ViewSpec::all(), eValueChangedReasonPluginEdited);
+    }
+    if (translate) {
+        for (int d = 0; d < 3; ++d) {
+            translate->setValue(data[d], ViewSpec::all(), d);
+        }
     }
 }
 

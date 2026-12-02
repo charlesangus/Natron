@@ -5037,7 +5037,6 @@ Node::initializeKnobs(bool loadingSerialization)
         //Initialize plug-in knobs
         _imp->effect->initializeKnobsPublic();
     }
-    declareGeoGroupHint();
 
     InitializeKnobsFlag_RAII __isInitializingKnobsFlag__( _imp->effect.get() );
 
@@ -5052,6 +5051,7 @@ Node::initializeKnobs(bool loadingSerialization)
     _imp->effect->endChanges();
 
     _imp->knobsInitialized = true;
+    declareGeoGroupHint();
 
     Q_EMIT knobsInitialized();
 } // initializeKnobs

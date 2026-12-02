@@ -570,7 +570,7 @@ TEST_F(DeepHoldoutOutputsTest, HoldoutOutputShowsOnlyInHoldoutAndDefaultsToDeep)
     EXPECT_TRUE(holdoutOutput->getIsSecret());
 }
 
-TEST_F(DeepHoldoutOutputsTest, DeepOutputMatchesTheHoldoutBeforeOutputsWereAdded)
+TEST_F(DeepHoldoutOutputsTest, DeepOutputHoldsOutASamplesByB)
 {
     NodePtr merge = createHoldout(DeepMerge::eHoldoutOutputDeep);
     ASSERT_TRUE(merge != NULL);

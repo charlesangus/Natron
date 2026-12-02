@@ -44,6 +44,8 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
+constexpr float kOpenFar = 1e30f;
+
 struct SliceRange {
     float nearZ;
     float farZ;
@@ -52,7 +54,7 @@ struct SliceRange {
     bool keepOutside;
     // The depths at which the weight changes slope, sorted: a volumetric sample is cut at those
     // inside it, so each piece lies within one stretch of the weight.
-    float cuts[4];
+    float cuts[5];
     int numCuts;
 };
 
@@ -70,9 +72,12 @@ initSliceRange(float nearZ,
     range->farFade = farFade;
     range->keepOutside = keepOutside;
 
-    const float candidates[4] = { nearZ, nearZ + nearFade, farZ - farFade, farZ };
+    // Overlapping ramps make the weight peak where they cross, so that depth is a cut too.
+    const float fadeSum = nearFade + farFade;
+    const float crossover = (fadeSum > 0.f) ? (nearZ + nearFade * (farZ - nearZ) / fadeSum) : nearZ;
+    const float candidates[5] = { nearZ, nearZ + nearFade, farZ - farFade, farZ, crossover };
     range->numCuts = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         const float cut = std::min(std::max(candidates[i], nearZ), farZ);
         range->cuts[range->numCuts++] = cut;
     }
@@ -85,7 +90,9 @@ float
 insideWeight(const SliceRange& range,
              float z)
 {
-    if (!(z >= range.nearZ) || !(z < range.farZ)) {
+    // A Far at the knob default is open-ended, so it keeps infinite depths too.
+    const bool farOpen = range.farZ >= kOpenFar;
+    if (!(z >= range.nearZ) || (!farOpen && !(z < range.farZ))) {
         return 0.f;
     }
 
@@ -264,7 +271,7 @@ DeepSlice::initializeKnobs()
 
     KnobDoublePtr farKnob = createKnob<KnobDouble>(tr("Far"));
     farKnob->setName("far");
-    farKnob->setDefaultValue(1e30);
+    farKnob->setDefaultValue((double)kOpenFar);
     farKnob->setDisplayMinimum(0.);
     farKnob->setDisplayMaximum(100.);
     farKnob->setHintToolTip(tr("The depth the slice ends at. A point sample exactly at Far is outside the slice. "
@@ -350,7 +357,7 @@ DeepSlice::renderDeep(const DeepRenderActionArgs& args)
     KnobDoublePtr farFadeKnob = _farFade.lock();
     KnobChoicePtr keepKnob = _keep.lock();
     const float nearZ = nearKnob ? knobValueAsFloat(nearKnob->getValueAtTime(args.time)) : 0.f;
-    const float farZ = farKnob ? knobValueAsFloat(farKnob->getValueAtTime(args.time)) : std::numeric_limits<float>::max();
+    const float farZ = farKnob ? knobValueAsFloat(farKnob->getValueAtTime(args.time)) : kOpenFar;
     const float nearFade = nearFadeKnob ? std::max(0.f, knobValueAsFloat(nearFadeKnob->getValueAtTime(args.time))) : 0.f;
     const float farFade = farFadeKnob ? std::max(0.f, knobValueAsFloat(farFadeKnob->getValueAtTime(args.time))) : 0.f;
     const bool keepOutside = keepKnob && (keepKnob->getValue() == (int)eKeepOutside);

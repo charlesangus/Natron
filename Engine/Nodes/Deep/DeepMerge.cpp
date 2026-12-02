@@ -535,7 +535,7 @@ DeepMerge::renderDeep(const DeepRenderActionArgs& args)
     }
 
     if (getOperation() == eOperationHoldout) {
-        return renderHoldout(args, a, b);
+        return renderHoldout(args, a, b, false);
     }
 
     return renderCombine(args, a, b);
@@ -613,7 +613,7 @@ DeepMerge::render(const RenderActionArgs& args)
         deepArgs.inputDeepImages[1][args.time] = b;
     }
 
-    const StatusEnum heldOut = renderHoldout(deepArgs, a, b);
+    const StatusEnum heldOut = renderHoldout(deepArgs, a, b, output == eHoldoutOutputMatte);
     if (heldOut != eStatusOK) {
         return heldOut;
     }
@@ -726,7 +726,8 @@ DeepMerge::renderCombine(const DeepRenderActionArgs& args,
 StatusEnum
 DeepMerge::renderHoldout(const DeepRenderActionArgs& args,
                          const DeepImagePtr& a,
-                         const DeepImagePtr& b)
+                         const DeepImagePtr& b,
+                         bool alphaOnly)
 {
     std::vector<std::string> channelNames;
     int alphaChannelIndex = -1;
@@ -753,6 +754,12 @@ DeepMerge::renderHoldout(const DeepRenderActionArgs& args,
 
             return eStatusFailed;
         }
+    }
+
+    if (alphaOnly) {
+        // The matte output flattens alpha alone, so the other channels need no holdout work.
+        channelNames.assign(1, "A");
+        alphaChannelIndex = 0;
     }
 
     const DeepChannelBuffer* bAlphaBuffer = hasSamples(b) ? b->getChannel("A") : nullptr;

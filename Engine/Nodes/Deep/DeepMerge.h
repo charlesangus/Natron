@@ -201,7 +201,8 @@ private:
 
     StatusEnum renderHoldout(const DeepRenderActionArgs& args,
                              const DeepImagePtr& a,
-                             const DeepImagePtr& b) WARN_UNUSED_RETURN;
+                             const DeepImagePtr& b,
+                             bool alphaOnly) WARN_UNUSED_RETURN;
 
     KnobChoiceWPtr _operation;
     KnobChoiceWPtr _holdoutOutput;

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -85,6 +86,23 @@ public:
     }
 
     /**
+     * @brief The per-sample value of a node that reads auxiliary channels, computed once per
+     * sample and handed to every perChannel() call on it in place of perSample(). values holds
+     * the count channels getAuxiliaryChannels() named, in its order and as stored, premultiplied;
+     * alpha is the sample's alpha, 1 when the Source has none.
+     **/
+    virtual double perSampleAuxiliary(const double* values,
+                                      int count,
+                                      double alpha) const
+    {
+        Q_UNUSED(values);
+        Q_UNUSED(count);
+        Q_UNUSED(alpha);
+
+        return 0.;
+    }
+
+    /**
      * @brief The operation on one channel's value at one sample. colorIndex is the channel's
      * index within its layer, 0 to 2.
      **/
@@ -132,6 +150,30 @@ public:
                                              RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:
+    /**
+     * @brief Creates knobs on page above the channels knob.
+     **/
+    virtual void initializeLeadingKnobs(const KnobPagePtr& page);
+
+    /**
+     * @brief The script name, label and tooltip of the knob selecting the processed channels.
+     **/
+    virtual std::string channelsKnobName() const;
+    virtual QString channelsKnobLabel() const;
+    virtual QString channelsKnobHint() const;
+
+    /**
+     * @brief The Source channels the operation reads at every sample besides the processed ones,
+     * handed to DeepColorOp::perSampleAuxiliary(). False with *error set when they cannot be
+     * named, in which case the render passes the Source through and shows the error. A named
+     * channel the Source lacks does the same.
+     **/
+    virtual bool getAuxiliaryChannels(double time,
+                                      ViewIdx view,
+                                      const std::list<ImageLayerDesc>& present,
+                                      std::vector<std::string>* names,
+                                      QString* error) const;
+
     /**
      * @brief Creates the operation's own knobs on page, between Unpremult and the mask knobs.
      **/

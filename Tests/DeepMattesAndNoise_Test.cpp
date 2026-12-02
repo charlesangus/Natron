@@ -1,0 +1,736 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
+#include "DeepMatteOpTestEffect.h"
+#include "DeepRenderTestEffect.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/DeepFlatten.h"
+#include "Engine/DeepImage.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobLayerSelect.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Deep/DeepGrade.h"
+#include "Engine/Nodes/Deep/DeepIDMatte.h"
+#include "Engine/Nodes/Deep/DeepMatteOpBase.h"
+#include "Engine/Nodes/Deep/DeepNoise.h"
+#include "Engine/Nodes/Deep/DeepNormalMatte.h"
+#include "Engine/Nodes/Deep/DeepPositionMatte.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+const double kTime = 1.;
+const int kWidth = 8;
+const int kHeight = 4;
+const double kTolerance = 1e-6;
+const char* const kColorNames[] = { "R", "G", "B" };
+
+typedef std::map<std::string, float> Channels;
+
+// An image of kWidth x kHeight holding one sample per pixel at depth 1, with the channels named,
+// pixel (x, y) taking its values from channelsAt(x, y) and zero for a channel it leaves out.
+DeepImagePtr
+makeImage(const std::vector<std::string>& names,
+          const std::function<Channels(int, int)>& channelsAt)
+{
+    const RectI bounds(0, 0, kWidth, kHeight);
+    DeepImagePtr image = std::make_shared<DeepImage>(bounds, RenderScale::identity, ViewIdx(0));
+    SampleTable& table = image->getSampleTableForWriting();
+
+    for (int i = 0; i < kWidth * kHeight; ++i) {
+        table.setCount((std::size_t)i, 1);
+    }
+    table.recomputeOffsets();
+
+    std::vector<std::string> all(names);
+    all.push_back("Z");
+    all.push_back("ZBack");
+    for (std::size_t c = 0; c < all.size(); ++c) {
+        float* data = image->getChannelForWriting(all[c]).dataForWriting();
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const Channels values = channelsAt(x, y);
+                const Channels::const_iterator found = values.find(all[c]);
+                const bool depth = (all[c] == "Z") || (all[c] == "ZBack");
+                const U64 offset = table.getOffset((std::size_t)((y * kWidth) + x));
+                data[offset] = depth ? 1.f : ((found == values.end()) ? 0.f : found->second);
+            }
+        }
+    }
+    image->setTidy(true);
+
+    return image;
+}
+
+std::vector<std::string>
+names(std::initializer_list<const char*> list)
+{
+    std::vector<std::string> out;
+
+    for (const char* name : list) {
+        out.push_back(name);
+    }
+
+    return out;
+}
+
+// The value of channel at the single sample of (x, y), or NaN when there is no such sample.
+double
+valueAt(const DeepImage& image,
+        int x,
+        int y,
+        const std::string& channel)
+{
+    std::vector<std::string> channelNames;
+    std::vector<DeepSample> samples;
+
+    if (!DeepFlatten::getSamplesAtPixel(image, x, y, &channelNames, &samples) || (samples.size() != 1)) {
+        return std::nan("");
+    }
+    for (std::size_t c = 0; c < channelNames.size(); ++c) {
+        if (channelNames[c] == channel) {
+            return samples[0].channels[c];
+        }
+    }
+
+    return 0.;
+}
+
+// One pixel per entry of points along the image, row by row; the remaining pixels repeat the
+// last entry.
+Channels
+vectorChannels(const std::vector<std::array<double, 3>>& points,
+               const char* layer,
+               int x,
+               int y)
+{
+    const std::size_t i = std::min((std::size_t)((y * kWidth) + x), points.size() - 1);
+    const std::string prefix(layer);
+    Channels channels;
+
+    channels[prefix + ".x"] = (float)points[i][0];
+    channels[prefix + ".y"] = (float)points[i][1];
+    channels[prefix + ".z"] = (float)points[i][2];
+    channels["R"] = 0.25f;
+    channels["G"] = 0.5f;
+    channels["B"] = 0.75f;
+    channels["A"] = 1.f;
+
+    return channels;
+}
+
+double
+degrees(double d)
+{
+    return d * M_PI / 180.;
+}
+
+// A position away from every lattice point, varying across the image.
+std::array<double, 3>
+noisePosition(int x,
+              int y)
+{
+    return { 0.37 * x + 0.11, 0.53 * y - 0.23, 0.21 * x * y + 0.07 };
+}
+
+Channels
+noiseChannels(int x,
+              int y)
+{
+    const std::array<double, 3> p = noisePosition(x, y);
+    Channels channels;
+
+    channels["P.x"] = (float)p[0];
+    channels["P.y"] = (float)p[1];
+    channels["P.z"] = (float)p[2];
+    channels["R"] = 0.1f + (0.05f * x);
+    channels["G"] = 0.2f + (0.1f * y);
+    channels["B"] = 0.6f;
+    channels["A"] = 1.f;
+
+    return channels;
+}
+} // namespace
+
+class DeepMattesAndNoiseTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        deepSyntheticSourceImages().clear();
+        _nextSlot = 1;
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (std::vector<NodePtr>::reverse_iterator it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            (*it)->destroyNode(true, false);
+        }
+        _nodes.clear();
+        deepSyntheticSourceImages().clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr createTrackedNode(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    NodePtr createNodeOn(const char* pluginID,
+                         const DeepImagePtr& image)
+    {
+        const int slot = _nextSlot++;
+
+        deepSyntheticSourceImages()[slot] = image;
+        NodePtr source = createTrackedNode(kTestPluginIDDeepSyntheticSource);
+        if (!source) {
+            return NodePtr();
+        }
+        KnobInt* slotKnob = dynamic_cast<KnobInt*>(source->getKnobByName("slot").get());
+        if (!slotKnob) {
+            return NodePtr();
+        }
+        slotKnob->setValue(slot);
+        NodePtr node = createTrackedNode(pluginID);
+        if (!node) {
+            return NodePtr();
+        }
+        connectNodes(source, node, 0, true);
+
+        return node;
+    }
+
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        KnobBool* knob = dynamic_cast<KnobBool*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const char* name,
+                          double value)
+    {
+        KnobDouble* knob = dynamic_cast<KnobDouble*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setVector(const NodePtr& node,
+                          const char* name,
+                          double x,
+                          double y,
+                          double z)
+    {
+        KnobDouble* knob = dynamic_cast<KnobDouble*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(x, ViewSpec::all(), 0);
+        knob->setValue(y, ViewSpec::all(), 1);
+        knob->setValue(z, ViewSpec::all(), 2);
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const char* name,
+                          int value)
+    {
+        KnobChoice* knob = dynamic_cast<KnobChoice*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setColor(const NodePtr& node,
+                         const char* name,
+                         double r,
+                         double g,
+                         double b)
+    {
+        KnobColor* knob = dynamic_cast<KnobColor*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(r, ViewSpec::all(), 0);
+        knob->setValue(g, ViewSpec::all(), 1);
+        knob->setValue(b, ViewSpec::all(), 2);
+    }
+
+    static void setChannel(const NodePtr& node,
+                           const char* name,
+                           const std::string& channel)
+    {
+        KnobChannelSelect* knob = dynamic_cast<KnobChannelSelect*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->set(channel);
+    }
+
+    static void setLayer(const NodePtr& node,
+                         const char* name,
+                         const std::string& layer)
+    {
+        KnobLayerSelect* knob = dynamic_cast<KnobLayerSelect*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setLayer(layer);
+    }
+
+    EffectInstance::RenderRoIRetCode renderDeepFrame(const NodePtr& node,
+                                                     DeepImagePtr* outputDeepImage)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(kTime,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(kTime,
+                                               RenderScale::identity,
+                                               0 /*mipmapLevel*/,
+                                               ViewIdx(0),
+                                               false /*byPassCache*/,
+                                               RectI(0, 0, kWidth, kHeight),
+                                               RectD(),
+                                               0 /*caller*/,
+                                               kTime);
+
+        return node->getEffectInstance()->renderDeepRoI(args, outputDeepImage);
+    }
+
+    // Renders node and checks R, G and B of every pixel against expected(x, y, colourIndex).
+    void expectRender(const NodePtr& node,
+                      const std::function<double(int, int, int)>& expected,
+                      double tolerance)
+    {
+        DeepImagePtr output;
+
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &output));
+        ASSERT_TRUE(output != NULL);
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    EXPECT_NEAR(expected(x, y, c), valueAt(*output, x, y, kColorNames[c]), tolerance)
+                        << kColorNames[c] << " at " << x << "," << y;
+                }
+            }
+        }
+    }
+
+    std::vector<NodePtr> _nodes;
+    int _nextSlot;
+};
+
+namespace {
+// Colours below their alpha, which varies with x, so that every operation sees unpremultiplied
+// values on both sides of the test matte.
+Channels
+operationChannels(int x,
+                  int y)
+{
+    Channels channels;
+
+    channels["R"] = 0.05f * (x + 1);
+    channels["G"] = 0.1f * (y + 1);
+    channels["B"] = 0.45f;
+    channels["A"] = 0.5f + (0.0625f * x);
+
+    return channels;
+}
+
+double
+expectedOperation(DeepMatteOperationEnum operation,
+                  double v,
+                  double m)
+{
+    switch (operation) {
+    case eDeepMatteOperationReplace:
+        return m;
+    case eDeepMatteOperationUnion:
+        return v + m - (v * m);
+    case eDeepMatteOperationMask:
+        return v * m;
+    case eDeepMatteOperationStencil:
+        return v * (1. - m);
+    case eDeepMatteOperationOut:
+        return (1. - v) * m;
+    case eDeepMatteOperationMin:
+        return std::min(v, m);
+    case eDeepMatteOperationMax:
+        return std::max(v, m);
+    }
+
+    return std::nan("");
+}
+} // namespace
+
+TEST_F(DeepMattesAndNoiseTest, MatteOpAppliesEveryOperationToUnpremultipliedValues)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A" }), &operationChannels);
+    const double matte = 0.3;
+
+    for (int op = eDeepMatteOperationReplace; op <= eDeepMatteOperationMax; ++op) {
+        NodePtr node = createNodeOn(kTestPluginIDDeepMatteOp, input);
+        ASSERT_TRUE(node != NULL);
+        setChannel(node, kDeepMatteOpTestParamData, std::string(kNatronColorViewRGBA) + ".A");
+        setDouble(node, kDeepMatteOpTestParamMatte, matte);
+        setChoice(node, kDeepMatteOpParamOperation, op);
+        SCOPED_TRACE(op);
+        expectRender(node, [op, matte](int x, int y, int c) {
+            const Channels in = operationChannels(x, y);
+            const double alpha = in.at("A");
+            const double v = in.at(kColorNames[c]) / alpha;
+
+            return expectedOperation((DeepMatteOperationEnum)op, v, matte) * alpha; }, kTolerance);
+        EXPECT_FALSE(node->hasPersistentMessage());
+    }
+}
+
+TEST_F(DeepMattesAndNoiseTest, MatteOpWithoutInputDataPassesThroughWithAnError)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A" }), &operationChannels);
+    NodePtr node = createNodeOn(kTestPluginIDDeepMatteOp, input);
+
+    ASSERT_TRUE(node != NULL);
+    expectRender(node, [](int x, int y, int c) { return operationChannels(x, y).at(kColorNames[c]); }, 0.);
+    EXPECT_TRUE(node->hasPersistentMessage());
+}
+
+TEST_F(DeepMattesAndNoiseTest, MatteWithAMissingDataLayerPassesThroughWithAnError)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A" }), &operationChannels);
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
+
+    ASSERT_TRUE(node != NULL);
+    setLayer(node, kDeepPositionMatteParamPositionData, "P");
+    expectRender(node, [](int x, int y, int c) { return operationChannels(x, y).at(kColorNames[c]); }, 0.);
+    EXPECT_TRUE(node->hasPersistentMessage());
+}
+
+namespace {
+struct PositionCase {
+    std::array<double, 3> p;
+    double smooth;
+    double linear;
+};
+
+void
+positionCases(DeepPositionMatteShapeEnum shape,
+              std::vector<std::array<double, 3>>* points,
+              std::vector<PositionCase>* cases)
+{
+    if (shape == eDeepPositionMatteShapeSphere) {
+        *cases = {
+            { { 0., 0., 0. }, 1., 1. },
+            { { 0.5, 0., 0. }, 0.5, 0.5 },
+            { { 0., -0.75, 0. }, 0.15625, 0.25 },
+            { { 0., 0., 1. }, 0., 0. },
+            { { 2., 0., 0. }, 0., 0. },
+        };
+    } else {
+        *cases = {
+            { { 0., 0., 0. }, 1., 1. },
+            { { 0.5, -0.5, 0. }, 0.15625, 0.25 },
+            { { 0.75, 0.75, 0.75 }, 0.015625 * 0.015625 * (3. - 2. * 0.015625), 0.015625 },
+            { { 1., 0.2, 0. }, 0., 0. },
+            { { 0., 0., -3. }, 0., 0. },
+        };
+    }
+    points->clear();
+    for (std::size_t i = 0; i < cases->size(); ++i) {
+        points->push_back((*cases)[i].p);
+    }
+}
+} // namespace
+
+TEST_F(DeepMattesAndNoiseTest, PositionMatteInsideEdgeAndOutsideForBothShapesAndFalloffs)
+{
+    for (int shape = eDeepPositionMatteShapeSphere; shape <= eDeepPositionMatteShapeCube; ++shape) {
+        std::vector<std::array<double, 3>> points;
+        std::vector<PositionCase> cases;
+        positionCases((DeepPositionMatteShapeEnum)shape, &points, &cases);
+        const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "P.x", "P.y", "P.z" }), [points](int x, int y) {
+            return vectorChannels(points, "P", x, y);
+        });
+        for (int falloffType = eDeepPositionMatteFalloffTypeSmooth; falloffType <= eDeepPositionMatteFalloffTypeLinear; ++falloffType) {
+            NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
+            ASSERT_TRUE(node != NULL);
+            setLayer(node, kDeepPositionMatteParamPositionData, "P");
+            setChoice(node, kDeepPositionMatteParamShape, shape);
+            setChoice(node, kDeepPositionMatteParamFalloffType, falloffType);
+            SCOPED_TRACE(shape * 2 + falloffType);
+            expectRender(node, [cases, falloffType](int x, int y, int) {
+                const PositionCase& expected = cases[std::min((std::size_t)((y * kWidth) + x), cases.size() - 1)];
+
+                return (falloffType == eDeepPositionMatteFalloffTypeLinear) ? expected.linear : expected.smooth; }, 1e-5);
+            EXPECT_FALSE(node->hasPersistentMessage());
+        }
+    }
+}
+
+TEST_F(DeepMattesAndNoiseTest, PositionMatteFollowsTheSelectionTransform)
+{
+    const std::vector<std::array<double, 3>> points = {
+        { 2., 1., 0. },
+        { 3., 1., 0. },
+        { 2., 1., 1. },
+        { 0., 0., 0. },
+    };
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "P.x", "P.y", "P.z" }), [points](int x, int y) {
+        return vectorChannels(points, "P", x, y);
+    });
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
+
+    ASSERT_TRUE(node != NULL);
+    setLayer(node, kDeepPositionMatteParamPositionData, "P");
+    setChoice(node, kDeepPositionMatteParamFalloffType, eDeepPositionMatteFalloffTypeLinear);
+    setVector(node, kDeepMatteOpParamTranslate, 2., 1., 0.);
+    setDouble(node, kDeepMatteOpParamUniformScale, 2.);
+    const double expected[] = { 1., 0.5, 0.5, 0. };
+    expectRender(node, [&expected](int x, int y, int) { return expected[std::min((y * kWidth) + x, 3)]; }, 1e-5);
+}
+
+TEST_F(DeepMattesAndNoiseTest, IDMatteMatchesExactlyAndWithinToleranceOnly)
+{
+    const float ids[] = { 3.f, 3.2f, 2.75f, 3.6f, 2.4f, 5.f, 1.5f };
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "object.id" }), [&ids](int x, int y) {
+        const int i = std::min((y * kWidth) + x, 6);
+        Channels channels;
+        channels["object.id"] = ids[i];
+        channels["R"] = 0.25f;
+        channels["G"] = 0.25f;
+        channels["B"] = 0.25f;
+        channels["A"] = (i == 6) ? 0.5f : 1.f;
+
+        return channels;
+    });
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPIDMATTE, input);
+
+    ASSERT_TRUE(node != NULL);
+    setChannel(node, kDeepIDMatteParamIdChannel, "object.id");
+    setDouble(node, kDeepIDMatteParamId, 3.);
+    setDouble(node, kDeepIDMatteParamTolerance, 0.5);
+    // The last pixel's ID is 3 once divided by its alpha of 0.5, and the matte is premultiplied again.
+    const double expected[] = { 1., 1., 1., 0., 0., 0., 0.5 };
+    expectRender(node, [&expected](int x, int y, int) { return expected[std::min((y * kWidth) + x, 6)]; }, kTolerance);
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(DeepMattesAndNoiseTest, NormalMatteFromAlignedAtAngleAndOppositeNormals)
+{
+    const std::vector<std::array<double, 3>> points = {
+        { 0., 1., 0. },
+        { 0., 7., 0. },
+        { std::sin(degrees(20.)), std::cos(degrees(20.)), 0. },
+        { 0., std::cos(degrees(37.5)), std::sin(degrees(37.5)) },
+        { std::sin(degrees(50.)), std::cos(degrees(50.)), 0. },
+        { 1., 0., 0. },
+        { 0., -1., 0. },
+        { 0., 0., 0. },
+    };
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "N.x", "N.y", "N.z" }), [points](int x, int y) {
+        return vectorChannels(points, "N", x, y);
+    });
+    const double half = 0.5;
+    for (int pass = 0; pass < 2; ++pass) {
+        NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPNORMALMATTE, input);
+        ASSERT_TRUE(node != NULL);
+        setLayer(node, kDeepNormalMatteParamNormalData, "N");
+        const double gamma = (pass == 0) ? 1. : 2.;
+        setDouble(node, kDeepNormalMatteParamFalloffGamma, gamma);
+        const double ramp = std::pow(half, 1. / gamma);
+        const double expected[] = { 1., 1., 1., ramp, 0., 0., 0., 0. };
+        SCOPED_TRACE(pass);
+        expectRender(node, [&expected](int x, int y, int) { return expected[std::min((y * kWidth) + x, 7)]; }, 1e-5);
+    }
+}
+
+TEST_F(DeepMattesAndNoiseTest, NormalMatteFalloffWidthAndDirection)
+{
+    const std::vector<std::array<double, 3>> points = {
+        { 1., 0., 0. },
+        { std::cos(degrees(40.)), std::sin(degrees(40.)), 0. },
+        { std::cos(degrees(60.)), std::sin(degrees(60.)), 0. },
+        { 0., 1., 0. },
+    };
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "N.x", "N.y", "N.z" }), [points](int x, int y) {
+        return vectorChannels(points, "N", x, y);
+    });
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPNORMALMATTE, input);
+
+    ASSERT_TRUE(node != NULL);
+    setLayer(node, kDeepNormalMatteParamNormalData, "N");
+    setColor(node, kDeepNormalMatteParamDirection, 2., 0., 0.);
+    setDouble(node, kDeepNormalMatteParamAngle, 20.);
+    setDouble(node, kDeepNormalMatteParamFalloff, 40.);
+    const double expected[] = { 1., 0.5, 0., 0. };
+    expectRender(node, [&expected](int x, int y, int) { return expected[std::min((y * kWidth) + x, 3)]; }, 1e-5);
+}
+
+TEST_F(DeepMattesAndNoiseTest, NoiseIsDeterministicPerPositionAndFixedSeed)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "P.x", "P.y", "P.z" }), &noiseChannels);
+    const DeepNoiseMath::Settings settings;
+    const DeepNoiseMath::Field field(settings);
+    std::vector<double> first;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPNOISE, input);
+        ASSERT_TRUE(node != NULL);
+        setLayer(node, kDeepNoiseParamPositionData, "P");
+        DeepImagePtr output;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &output));
+        ASSERT_TRUE(output != NULL);
+        EXPECT_FALSE(node->hasPersistentMessage());
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const Channels in = noiseChannels(x, y);
+                const double p[3] = { in.at("P.x"), in.at("P.y"), in.at("P.z") };
+                const double r = valueAt(*output, x, y, "R");
+                EXPECT_NEAR(field.value(p), r, kTolerance) << "at " << x << "," << y;
+                EXPECT_EQ(r, valueAt(*output, x, y, "G")) << "at " << x << "," << y;
+                if (pass == 0) {
+                    first.push_back(r);
+                } else {
+                    EXPECT_EQ(first[(std::size_t)((y * kWidth) + x)], r) << "at " << x << "," << y;
+                }
+            }
+        }
+    }
+    ASSERT_EQ((std::size_t)(kWidth * kHeight), first.size());
+    const double low = *std::min_element(first.begin(), first.end());
+    const double high = *std::max_element(first.begin(), first.end());
+    EXPECT_GT(high - low, 0.05);
+}
+
+TEST_F(DeepMattesAndNoiseTest, NoiseEvolutionAndTypeChangeTheField)
+{
+    const double p[3] = { 0.41, -1.7, 2.3 };
+    DeepNoiseMath::Settings settings;
+    const double base = DeepNoiseMath::Field(settings).value(p);
+
+    EXPECT_EQ(base, DeepNoiseMath::Field(settings).value(p));
+    settings.evolution = 0.77;
+    EXPECT_NE(base, DeepNoiseMath::Field(settings).value(p));
+    settings.evolution = 0.;
+    for (int type = eDeepNoiseTypeCellular; type <= eDeepNoiseTypeValue; ++type) {
+        settings.noiseType = (DeepNoiseTypeEnum)type;
+        const double v = DeepNoiseMath::Field(settings).value(p);
+        EXPECT_FALSE(std::isnan(v)) << type;
+        EXPECT_EQ(v, DeepNoiseMath::Field(settings).value(p)) << type;
+    }
+    const double far[3] = { 1e300, 0., 0. };
+    settings.noiseType = eDeepNoiseTypeSimplex;
+    EXPECT_EQ(0.5, DeepNoiseMath::Field(settings).value(far));
+}
+
+TEST_F(DeepMattesAndNoiseTest, NoiseOfZeroAmplitudeIsIdentity)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "P.x", "P.y", "P.z" }), &noiseChannels);
+    NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPNOISE, input);
+
+    ASSERT_TRUE(node != NULL);
+    setLayer(node, kDeepNoiseParamPositionData, "P");
+    setChoice(node, kDeepMatteOpParamOperation, eDeepMatteOperationUnion);
+    setColor(node, kDeepGradeParamMultiply, 0., 0., 0.);
+    expectRender(node, [](int x, int y, int c) { return noiseChannels(x, y).at(kColorNames[c]); }, kTolerance);
+}
+
+TEST_F(DeepMattesAndNoiseTest, NoiseGradeMatchesDeepGrade)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A", "P.x", "P.y", "P.z" }), &noiseChannels);
+    NodePtr graded = createNodeOn(PLUGINID_NATRON_DEEPNOISE, input);
+    NodePtr plain = createNodeOn(PLUGINID_NATRON_DEEPNOISE, input);
+    NodePtr grade = createTrackedNode(PLUGINID_NATRON_DEEPGRADE);
+
+    ASSERT_TRUE(graded != NULL);
+    ASSERT_TRUE(plain != NULL);
+    ASSERT_TRUE(grade != NULL);
+    connectNodes(plain, grade, 0, true);
+    setLayer(graded, kDeepNoiseParamPositionData, "P");
+    setLayer(plain, kDeepNoiseParamPositionData, "P");
+    for (const NodePtr& node : { graded, grade }) {
+        setColor(node, kDeepGradeParamBlackPoint, 0.1, 0.05, 0.);
+        setColor(node, kDeepGradeParamWhitePoint, 0.9, 0.8, 1.1);
+        setColor(node, kDeepGradeParamLift, 0.05, 0., -0.1);
+        setColor(node, kDeepGradeParamGain, 1.2, 0.9, 1.);
+        setColor(node, kDeepGradeParamMultiply, 0.8, 1., 1.1);
+        setColor(node, kDeepGradeParamOffset, 0.02, 0., 0.03);
+        setColor(node, kDeepGradeParamGamma, 1.3, 0.7, 1.);
+        setBool(node, kDeepGradeParamBlackClamp, false);
+        setBool(node, kDeepGradeParamWhiteClamp, true);
+    }
+
+    DeepImagePtr expected;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(grade, &expected));
+    ASSERT_TRUE(expected != NULL);
+    expectRender(graded, [expected](int x, int y, int c) { return valueAt(*expected, x, y, kColorNames[c]); }, kTolerance);
+}

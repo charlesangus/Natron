@@ -1,0 +1,231 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Deep_DeepMatteOpBase_h
+#define Engine_Nodes_Deep_DeepMatteOpBase_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cmath>
+#include <list>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <QString>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoPacked.h"
+#include "Engine/Nodes/Deep/DeepColorOpBase.h"
+#include "Engine/Nodes/NonTrappingMath.h"
+
+#define kDeepMatteOpParamOutput "output"
+#define kDeepMatteOpParamOperation "operation"
+#define kDeepMatteOpParamSelection "selection"
+#define kDeepMatteOpParamTransformOrder "transformOrder"
+#define kDeepMatteOpParamRotateOrder "rotateOrder"
+#define kDeepMatteOpParamTranslate "translate"
+#define kDeepMatteOpParamRotate "rotate"
+#define kDeepMatteOpParamScale "scale"
+#define kDeepMatteOpParamUniformScale "uniformScale"
+#define kDeepMatteOpParamSkew "skew"
+#define kDeepMatteOpParamPivot "pivot"
+
+NATRON_NAMESPACE_ENTER
+
+enum DeepMatteOperationEnum {
+    eDeepMatteOperationReplace = 0,
+    eDeepMatteOperationUnion,
+    eDeepMatteOperationMask,
+    eDeepMatteOperationStencil,
+    eDeepMatteOperationOut,
+    eDeepMatteOperationMin,
+    eDeepMatteOperationMax,
+};
+
+namespace DeepMatteMath {
+/**
+ * @brief The output channel's unpremultiplied value input combined with matte by operation.
+ **/
+inline double
+combine(DeepMatteOperationEnum operation,
+        double input,
+        double matte)
+{
+    switch (operation) {
+    case eDeepMatteOperationUnion:
+        return sumOrInfinity(input, differenceOrInfinity(matte, productOrInfinity(input, matte)));
+    case eDeepMatteOperationMask:
+        return productOrInfinity(input, matte);
+    case eDeepMatteOperationStencil:
+        return productOrInfinity(input, differenceOrInfinity(1., matte));
+    case eDeepMatteOperationOut:
+        return productOrInfinity(differenceOrInfinity(1., input), matte);
+    case eDeepMatteOperationMin:
+        return std::isless(matte, input) ? matte : input;
+    case eDeepMatteOperationMax:
+        return std::isgreater(matte, input) ? matte : input;
+    case eDeepMatteOperationReplace:
+    default:
+        return matte;
+    }
+}
+} // namespace DeepMatteMath
+
+/**
+ * @brief The matte of a DeepMatteOpBase node over one render, its knobs read once before the
+ * render starts. It is called concurrently from several threads, so it must not change once built.
+ **/
+class DeepMatteSource {
+public:
+    virtual ~DeepMatteSource()
+    {
+    }
+
+    /**
+     * @brief The matte at a sample whose input data is data: the input data layer's first three
+     * channels, or the input data channel followed by two zeros, divided by the sample's alpha
+     * when the unpremult switch is on. A channel the layer lacks reads as zero.
+     **/
+    virtual double matte(const double data[3]) const = 0;
+
+    /**
+     * @brief The value an output channel combines with, colorIndex being its index within its
+     * layer, 0 to 2: the matte itself unless the node shapes it per channel.
+     **/
+    virtual double channelMatte(double matte,
+                                int colorIndex) const
+    {
+        Q_UNUSED(colorIndex);
+
+        return matte;
+    }
+};
+
+typedef std::unique_ptr<const DeepMatteSource> DeepMatteSourcePtr;
+
+/**
+ * @brief How a DeepMatteOpBase node names its input data knob and the unpremult switch below it.
+ * A single-channel node picks one channel; the others pick a layer and read its first three.
+ **/
+struct DeepMatteDataSpec {
+    std::string name;
+    QString label;
+    QString hint;
+    std::string unpremultName;
+    QString unpremultLabel;
+    QString unpremultHint;
+    bool singleChannel;
+};
+
+/**
+ * @brief The base of the deep matte nodes: a subclass computes a matte from each sample's input
+ * data, and the Output channels of the sample are replaced by it or combined with it by Operation.
+ * Unpremult, the masks and Mix then apply as in DeepColorOpBase.
+ *
+ * A missing input data layer or channel shows an error and passes the Source through.
+ **/
+class DeepMatteOpBase
+    : public DeepColorOpBase {
+public:
+    explicit DeepMatteOpBase(NodePtr node);
+
+    virtual ~DeepMatteOpBase();
+
+protected:
+    virtual DeepMatteDataSpec matteDataSpec() const = 0;
+
+    /**
+     * @brief Creates the matte's own knobs on page, below Operation.
+     **/
+    virtual void initializeMatteKnobs(const KnobPagePtr& page) = 0;
+
+    /**
+     * @brief The matte at time and view, its knobs read once.
+     **/
+    virtual DeepMatteSourcePtr makeMatteSource(double time, ViewIdx view) const = 0;
+
+    /**
+     * @brief The knobs of a selection: a 3D transform placing a unit shape or a noise field in
+     * the space of the input data.
+     **/
+    struct SelectionKnobs {
+        KnobChoiceWPtr transformOrder;
+        KnobChoiceWPtr rotateOrder;
+        KnobDoubleWPtr translate;
+        KnobDoubleWPtr rotate;
+        KnobDoubleWPtr scale;
+        KnobDoubleWPtr uniformScale;
+        KnobDoubleWPtr skew;
+        KnobDoubleWPtr pivot;
+    };
+
+    /**
+     * @brief Creates the Selection group on page, open, holding the selection's knobs.
+     **/
+    KnobGroupPtr createSelectionKnobs(const KnobPagePtr& page,
+                                      SelectionKnobs* knobs);
+
+    /**
+     * @brief The matrix taking input data positions into the selection's own space at time:
+     * the inverse of the selection's transform, nullopt when that is singular.
+     **/
+    static std::optional<GeoMatrix4> selectionInverseAt(const SelectionKnobs& knobs,
+                                                        double time);
+
+    /**
+     * @brief Whether a change of a picked-colour knob for reason comes from a pick, rather than
+     * from a project load, a time change or a reset, which restore the picked value without
+     * moving the knobs it drives.
+     **/
+    bool isColourPickChange(ValueChangedReasonEnum reason) const;
+
+private:
+    virtual void initializeLeadingKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
+
+    virtual std::string channelsKnobName() const OVERRIDE FINAL;
+    virtual QString channelsKnobLabel() const OVERRIDE FINAL;
+    virtual QString channelsKnobHint() const OVERRIDE FINAL;
+
+    virtual bool getAuxiliaryChannels(double time,
+                                      ViewIdx view,
+                                      const std::list<ImageLayerDesc>& present,
+                                      std::vector<std::string>* names,
+                                      QString* error) const OVERRIDE FINAL;
+
+    virtual void initializeColorOpKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
+
+    virtual DeepColorOpPtr makeColorOp(double time, ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    KnobLayerSelectWPtr _dataLayer;
+    KnobChannelSelectWPtr _dataChannel;
+    KnobBoolWPtr _unpremultData;
+    KnobChoiceWPtr _operation;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Deep_DeepMatteOpBase_h

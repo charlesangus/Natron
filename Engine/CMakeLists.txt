@@ -271,6 +271,7 @@ target_link_libraries(NatronEngine
         Python3::Module
         ${XDG_LIBS}
         ceres
+        FastNoise
         hoedown
         mv
         openMVG

@@ -26,9 +26,12 @@
 #include "EngineLifecycle.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -56,23 +59,46 @@ std::vector<void (*)()> gAddedRegistrations;
 std::size_t gAddedRegistered = 0;
 } // anon namespace
 
+namespace {
+void
+noteEntered()
+{
+    ++gSectionCount;
+    const int inside = ++gThreadsInside;
+    if (inside > gMaxThreadsInside.load()) {
+        gMaxThreadsInside = inside;
+    }
+}
+} // anon namespace
+
 namespace EngineLifecycle {
 Section::Section()
+    : _owns(true)
 {
     if (tDepth == 0) {
         gLifecycleMutex.lock();
-        ++gSectionCount;
-        const int inside = ++gThreadsInside;
-        if (inside > gMaxThreadsInside.load()) {
-            gMaxThreadsInside = inside;
+        noteEntered();
+    }
+    ++tDepth;
+}
+
+Section::Section(std::try_to_lock_t)
+    : _owns(true)
+{
+    if (tDepth == 0) {
+        if (!gLifecycleMutex.try_lock()) {
+            _owns = false;
+
+            return;
         }
+        noteEntered();
     }
     ++tDepth;
 }
 
 Section::~Section()
 {
-    if (--tDepth > 0) {
+    if (!_owns || (--tDepth > 0)) {
         return;
     }
     --gThreadsInside;
@@ -130,6 +156,39 @@ std::uint64_t
 getSectionCount()
 {
     return gSectionCount.load();
+}
+
+struct HoldForTesting::Implementation {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool inside = false;
+    bool released = false;
+    std::thread thread;
+};
+
+HoldForTesting::HoldForTesting(int limitMs)
+    : _imp(new Implementation)
+{
+    Implementation* imp = _imp.get();
+    imp->thread = std::thread([imp, limitMs]() {
+        const Section section;
+        std::unique_lock<std::mutex> lock(imp->mutex);
+        imp->inside = true;
+        imp->changed.notify_all();
+        (void)imp->changed.wait_for(lock, std::chrono::milliseconds(limitMs), [imp]() { return imp->released; });
+    });
+    std::unique_lock<std::mutex> lock(imp->mutex);
+    imp->changed.wait(lock, [imp]() { return imp->inside; });
+}
+
+HoldForTesting::~HoldForTesting()
+{
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        _imp->released = true;
+    }
+    _imp->changed.notify_all();
+    _imp->thread.join();
 }
 } // namespace EngineLifecycle
 

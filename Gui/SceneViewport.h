@@ -283,6 +283,14 @@ public:
     bool hasEngine() const;
 
     /**
+     * @brief Whether the last render or pick that needed the engine went without one because
+     * another thread was building or destroying an engine of its own: those return at once rather
+     * than wait for it, render() and renderIfIdle() with eRenderStatusBusy and the target left
+     * with the last frame, picks with no hit and busy set. Try again later.
+     **/
+    bool isEngineDeferred() const;
+
+    /**
      * @brief Whether the shown stage, or a setting that decides Storm's shaders (draw mode, lighting,
      * purposes, display transform), changed since the engine last rendered, or there is no engine:
      * the render that follows does the Hydra work, however long that takes, rather than only
@@ -1029,12 +1037,17 @@ public:
      **/
     void releaseDeviceUpload();
 
-    // releaseGL() but for the overlays' GL objects, which releaseOverlayGL() frees in the context
-    // they are drawn in. Needs the context of render() current.
-    void releaseEngineGL();
+    /**
+     * @brief releaseGL() but for the overlays' GL objects, which releaseOverlayGL() frees in the
+     * context they are drawn in. Needs the context of render() current. With keepContext, for a
+     * context that stays, an engine whose destruction would wait for another thread's engine
+     * build or destruction is kept until a later render or release can destroy it without waiting.
+     **/
+    void releaseEngineGL(bool keepContext = false);
 
     // releaseGL(), unless the viewer lock is held: false then, doing nothing. Whoever holds it
-    // lets the viewport know when it lets go, as for followSceneRenderer().
+    // lets the viewport know when it lets go, as for followSceneRenderer(). The engine goes as for
+    // releaseEngineGL(true).
     bool tryReleaseGL();
 
     /**
@@ -1045,8 +1058,8 @@ public:
      **/
     std::shared_ptr<void> releaseGLKeepingEngine();
 
-    // Destroys the Storm engine alone, leaving what draws another delegate's frames. Needs the
-    // context of render() current.
+    // Destroys the Storm engine alone, leaving what draws another delegate's frames, as
+    // releaseEngineGL(true) does. Needs the context of render() current.
     void releaseStormEngine();
 
     // releaseStormEngine(), unless the viewer lock is held, as tryReleaseGL().

@@ -237,6 +237,9 @@ const std::chrono::milliseconds kFenceWatchInterval(1);
 // The longest a frame waits after the paint that asked for it for the window's composition, which
 // a window not shown on screen never does.
 const int kFrameStartFallbackMs = 50;
+// How long a frame or pick that found another thread building or destroying an engine waits
+// before trying again; trying at once would keep a render-thread job posted, holding paints.
+const int kEngineRetryMs = 40;
 
 // The payloads a Load All brings in at a time: each chunk is one lock hold, a chance to draw what
 // came in and a point where the budget or low memory can stop the loading.
@@ -1395,7 +1398,15 @@ struct SceneViewportRenderer::Implementation {
     // highlight into its colour AOV, so unlike a prim selection a change of one leaves neither the
     // AOVs to grade again nor a kept image. Touched only by whichever thread holds the engine.
     U64 highlightApplied = 0;
-    std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>> engine;
+    using EnginePtr = std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>>;
+    EnginePtr engine;
+    // Engines let go of while another thread was inside an engine lifecycle section: deleting one
+    // would wait for that thread, which may be ending a delegate's session, and a paint may wait
+    // for this one. Each goes once a section can be entered without waiting, or when the context
+    // they were built in goes. Under stageMutex, in the engine's GL context.
+    std::vector<EnginePtr> retiredEngines;
+    // Set while the engine is owed but was not built, another thread being inside a section.
+    std::atomic<bool> engineDeferred { false };
     std::atomic<bool> engineHeld { false };
     std::atomic<U64> engineCount { 0 };
     // What the engine has yet to be told is selected: the main thread sets it without waiting for
@@ -1852,6 +1863,7 @@ struct SceneViewportRenderer::Implementation {
         }
         setRendererErrorCopy(std::string());
         setRefineErrorCopy(std::string());
+        engineDeferred = false;
         uploadedFrame.reset();
         // A return to Storm renders afresh rather than showing the image from before the switch.
         backgroundFrame.imageKept = false;
@@ -2442,7 +2454,7 @@ struct SceneViewportRenderer::Implementation {
     // makes another.
     void discardFailedEngine(const std::string& what)
     {
-        engine.reset();
+        retireEngine();
         forgetEngineInstance();
         engineHeld = false;
         backgroundFrame.imageKept = false;
@@ -2491,7 +2503,7 @@ struct SceneViewportRenderer::Implementation {
     // Nothing above a paint catches what a delegate throws.
     void engineFailedToStart(const std::string& what)
     {
-        engine.reset();
+        retireEngine();
         aovFrame.valid = false;
         forgetEngineInstance();
         engineHeld = false;
@@ -2504,6 +2516,8 @@ struct SceneViewportRenderer::Implementation {
     bool ensureEngine()
     {
         if (!currentStage()) {
+            engineDeferred = false;
+
             return false;
         }
         if (engine) {
@@ -2514,10 +2528,14 @@ struct SceneViewportRenderer::Implementation {
             return true;
         }
         if (!getRendererErrorCopy().empty()) {
+            engineDeferred = false;
+
             return false;
         }
         setRendererErrorCopy(RenderDelegates::unavailableMessage(rendererId));
         if (!getRendererErrorCopy().empty()) {
+            engineDeferred = false;
+
             return false;
         }
         // Named even for Storm: with no id the engine takes the first delegate by priority that
@@ -2529,11 +2547,22 @@ struct SceneViewportRenderer::Implementation {
             {
                 TfErrorMark mark;
                 const SceneDrawFilter::EngineScope scope;
-                engine.reset(EngineLifecycle::run([&]() {
+                // Retired engines go first, in the same section; they need a StormGLSection to.
+                const StormGLSection stormSection;
+                SelectionEngine* built = nullptr;
+                const bool entered = EngineLifecycle::tryRun([&]() {
+                    retiredEngines.clear();
                     EngineLifecycle::registerAllSceneIndices();
+                    built = new SelectionEngine(parameters);
+                });
+                if (!entered) {
+                    // The callers keep the last frame and try again later, without an error.
+                    engineDeferred = true;
 
-                    return new SelectionEngine(parameters);
-                }));
+                    return false;
+                }
+                engineDeferred = false;
+                engine.reset(built);
                 filterInstanceId = scope.getInstanceId();
                 applySelection();
                 ++engineCount;
@@ -2544,7 +2573,7 @@ struct SceneViewportRenderer::Implementation {
                         reasons += (reasons.empty() ? ": " : "; ") + it->GetCommentary();
                     }
                     mark.Clear();
-                    engine.reset();
+                    retireEngine();
                     setRendererErrorCopy("The renderer " + rendererId + " could not be started" + reasons + ".");
 
                     return false;
@@ -2616,7 +2645,7 @@ struct SceneViewportRenderer::Implementation {
     {
         StormGLSection section;
 
-        engine.reset();
+        retireEngine();
         drawFilter = SceneDrawFilter::WeakPtr();
         forgetEngineInstance();
         drawRevealing = false;
@@ -2626,17 +2655,58 @@ struct SceneViewportRenderer::Implementation {
         aovFrame.valid = false;
     }
 
-    // Needs stageMutex and a current GL context. Every GL object, the engine first.
-    void releaseHeldGL()
+    /**
+     * Needs stageMutex and the engine's GL context current. Moves the engine to retiredEngines and
+     * deletes those if no other thread is inside an engine lifecycle section.
+     **/
+    void retireEngine()
     {
-        releaseBoxesGL();
-        releaseEngineHeldGL();
+        if (engine) {
+            retiredEngines.push_back(std::move(engine));
+        }
+        (void)destroyRetiredEngines(false);
     }
 
-    // Needs stageMutex and a current GL context. Every GL object but the overlays', the engine first.
-    void releaseEngineHeldGL()
+    /**
+     * Needs stageMutex and the engine's GL context current. Waits for another thread's section only
+     * if wait is set, for a context about to go, whose engines cannot outlive it. False if some
+     * are left.
+     **/
+    bool destroyRetiredEngines(bool wait)
+    {
+        if (retiredEngines.empty()) {
+            return true;
+        }
+        StormGLSection section;
+
+        if (wait) {
+            retiredEngines.clear();
+
+            return true;
+        }
+
+        return EngineLifecycle::tryRun([this]() { retiredEngines.clear(); });
+    }
+
+    // Needs stageMutex and a current GL context. Every GL object, the engine first. contextGoes as
+    // for releaseEngineHeldGL().
+    void releaseHeldGL(bool contextGoes)
+    {
+        releaseBoxesGL();
+        releaseEngineHeldGL(contextGoes);
+    }
+
+    /**
+     * Needs stageMutex and a current GL context. Every GL object but the overlays', the engine
+     * first. Unless contextGoes, an engine whose deletion would wait for another thread's engine
+     * lifecycle section is kept in retiredEngines.
+     **/
+    void releaseEngineHeldGL(bool contextGoes)
     {
         dropEngine();
+        if (contextGoes) {
+            (void)destroyRetiredEngines(true);
+        }
         releaseGrade();
         releaseSelectionTint();
         if (refineTexture) {
@@ -5504,9 +5574,12 @@ SceneViewportRenderer::~SceneViewportRenderer()
     if (_imp->selectionProgram) {
         qDebug() << "SceneViewportRenderer destroyed without releaseGL(); leaking its selection pass";
     }
-    if (_imp->engine) {
+    if (_imp->engine || !_imp->retiredEngines.empty()) {
         qDebug() << "SceneViewportRenderer destroyed without releaseGL(); leaking its Storm engine";
         (void)_imp->engine.release();
+        for (Implementation::EnginePtr& retired : _imp->retiredEngines) {
+            (void)retired.release();
+        }
     }
     setLoadsWakeCallback(std::function<void()>());
     if (_imp->sceneStage) {
@@ -5797,6 +5870,12 @@ bool
 SceneViewportRenderer::hasEngine() const
 {
     return _imp->engineHeld;
+}
+
+bool
+SceneViewportRenderer::isEngineDeferred() const
+{
+    return _imp->engineDeferred;
 }
 
 bool
@@ -7846,6 +7925,10 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     // render() is waited out, and nothing presents its image to let a next batch go.
     _imp->setFillPaced(!followScene);
     if (!_imp->ensureEngine()) {
+        if (_imp->engineDeferred) {
+            // The target keeps the last frame.
+            return eRenderStatusBusy;
+        }
         Implementation::bindFrameTarget(fbo, width, height);
         Implementation::clearFrameTarget(_imp->backgroundShown);
 
@@ -8317,6 +8400,10 @@ SceneViewportRenderer::pick(int x,
     StormGLSection section;
 
     if (!_imp->ensureEngine()) {
+        if (_imp->engineDeferred) {
+            setBusy(busy);
+        }
+
         return std::string();
     }
     section.collectWith(_imp->engine->GetHgi());
@@ -8408,6 +8495,10 @@ SceneViewportRenderer::pickRect(int x0,
     StormGLSection section;
 
     if (!_imp->ensureEngine()) {
+        if (_imp->engineDeferred) {
+            setBusy(busy);
+        }
+
         return paths;
     }
     section.collectWith(_imp->engine->GetHgi());
@@ -8452,15 +8543,22 @@ SceneViewportRenderer::releaseGLKeepingEngine()
 {
     const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
     std::shared_ptr<void> kept;
+    std::vector<Implementation::EnginePtr>* engines = new std::vector<Implementation::EnginePtr>(std::move(_imp->retiredEngines));
 
-    if (SelectionEngine* engine = _imp->engine.release()) {
-        kept = std::shared_ptr<void>(engine, [](void* held) {
+    _imp->retiredEngines.clear();
+    if (_imp->engine) {
+        engines->push_back(std::move(_imp->engine));
+    }
+    if (engines->empty()) {
+        delete engines;
+    } else {
+        kept = std::shared_ptr<void>(engines, [](void* held) {
             StormGLSection section;
 
-            EngineLifecycle::Deleter<SelectionEngine>()(static_cast<SelectionEngine*>(held));
+            delete static_cast<std::vector<Implementation::EnginePtr>*>(held);
         });
     }
-    _imp->releaseHeldGL();
+    _imp->releaseHeldGL(true);
 
     return kept;
 }
@@ -8498,6 +8596,10 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
     StormGLSection section;
 
     if (!_imp->ensureEngine()) {
+        if (_imp->engineDeferred) {
+            setBusy(busy);
+        }
+
         return hits;
     }
     section.collectWith(_imp->engine->GetHgi());
@@ -8617,15 +8719,15 @@ SceneViewportRenderer::releaseGL()
 {
     const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
 
-    _imp->releaseHeldGL();
+    _imp->releaseHeldGL(true);
 }
 
 void
-SceneViewportRenderer::releaseEngineGL()
+SceneViewportRenderer::releaseEngineGL(bool keepContext)
 {
     const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
 
-    _imp->releaseEngineHeldGL();
+    _imp->releaseEngineHeldGL(!keepContext);
 }
 
 bool
@@ -8636,7 +8738,7 @@ SceneViewportRenderer::tryReleaseGL()
     if (!_imp->tryLockExclusive(&lock)) {
         return false;
     }
-    _imp->releaseHeldGL();
+    _imp->releaseHeldGL(false);
 
     return true;
 }
@@ -10699,6 +10801,9 @@ struct SceneViewport::Implementation {
     QString rendererIdOwedName;
     // Main thread: asks for the paint held back once the long render-thread job is over.
     QTimer* holdPoll = nullptr;
+    // Main thread: tries the frame and the deferred input again once the engine was not built,
+    // another thread being inside an engine lifecycle section.
+    QTimer* engineRetry = nullptr;
     // Render thread, but for readFence, which the main thread sets once it has copied the target
     // to the screen; presentPacer says which target each thread may touch.
     struct RenderTarget {
@@ -11416,6 +11521,10 @@ SceneViewport::SceneViewport(QWidget* parent)
             _imp->signalledFence = fence;
             pollPresent(); });
     };
+    _imp->engineRetry = new QTimer(this);
+    _imp->engineRetry->setSingleShot(true);
+    _imp->engineRetry->setInterval(kEngineRetryMs);
+    QObject::connect(_imp->engineRetry, &QTimer::timeout, this, [this]() { onFrameHoldCleared(); });
     _imp->frameStartFallback = new QTimer(this);
     _imp->frameStartFallback->setSingleShot(true);
     _imp->frameStartFallback->setInterval(kFrameStartFallbackMs);
@@ -11907,7 +12016,7 @@ SceneViewport::startBackgroundFrame()
 {
     // One frame on the GPU at a time: its target is the one this frame would draw into. A finished
     // frame is shown first, as the paint that shows it would be held behind the next.
-    if (!_imp->usesRenderThread || _imp->widgetContextLost || _imp->renderThreadBusy() || _imp->presentPacer.pending() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
+    if (!_imp->usesRenderThread || _imp->widgetContextLost || _imp->renderThreadBusy() || _imp->presentPacer.pending() || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
         return;
     }
     const qreal dpr = devicePixelRatio();
@@ -11979,6 +12088,9 @@ SceneViewport::startBackgroundFrame()
             // A frame never shown leaves the view to render again, or none would start for it.
             if (!shown || !converged) {
                 _imp->renderer.forgetBackgroundView();
+            }
+            if (!rendered && _imp->renderer.isEngineDeferred()) {
+                _imp->engineRetry->start();
             }
             onBackgroundFrameDone();
         };
@@ -13520,6 +13632,7 @@ SceneViewport::publishState()
     setProperty("natronSceneEngineCount", QVariant::fromValue<qulonglong>(_imp->renderer.getEngineCount()));
     // A release posted or owed has let go of the engine, as far as anyone may use it.
     setProperty("natronSceneEngineHeld", _imp->renderer.hasEngine() && !_imp->engineReleasePending());
+    setProperty("natronSceneEngineDeferred", _imp->renderer.isEngineDeferred());
     // The free camera's view (perspective, front, back, right, left, top or bottom), its clip
     // planes (automatic, near, far), whether the view is locked to the camera looked through, and
     // why the last move of a locked camera could not be made.
@@ -14894,7 +15007,8 @@ SceneViewport::staleWork() const
     if (isDrawPolicyPending()) {
         return eStaleWorkDrawStates;
     }
-    if ((imp.syncedSerial < imp.requestedSerial) || imp.stageAwaitsTakeIn() || imp.composesScene()) {
+    // An engine owed while another thread builds or destroys its own updates the scene as well.
+    if ((imp.syncedSerial < imp.requestedSerial) || imp.stageAwaitsTakeIn() || imp.composesScene() || imp.renderer.isEngineDeferred()) {
         return eStaleWorkScene;
     }
     // A frame for the camera alone is left out, as is another delegate's refinement: neither
@@ -15509,7 +15623,7 @@ SceneViewport::releaseEngine()
         _imp->postToRenderThread([this, imp, storm]() {
             runLogged("releasing the engine", [imp, storm]() {
                 if (storm) {
-                    imp->renderer.releaseEngineGL();
+                    imp->renderer.releaseEngineGL(true);
                 } else {
                     imp->renderer.releaseStormEngine();
                 }
@@ -15782,6 +15896,8 @@ SceneViewport::paintGL()
         }
         if (_imp->renderer.getActiveRendererId() != kRenderDelegateStormId) {
             QTimer::singleShot(10, this, [this]() { update(); });
+        } else if (_imp->renderer.isEngineDeferred() && !_imp->engineRetry->isActive()) {
+            _imp->engineRetry->start();
         }
 
         return;
@@ -15863,6 +15979,7 @@ SceneViewport::paintGL()
     setProperty("natronSceneEngineCount", QVariant::fromValue<qulonglong>(_imp->renderer.getEngineCount()));
     // A release posted or owed has let go of the engine, as far as anyone may use it.
     setProperty("natronSceneEngineHeld", _imp->renderer.hasEngine() && !_imp->engineReleasePending());
+    setProperty("natronSceneEngineDeferred", _imp->renderer.isEngineDeferred());
     const QString renderError = QString::fromStdString(_imp->renderer.takeRenderError());
     if (!renderError.isEmpty()) {
         _imp->error = renderError;

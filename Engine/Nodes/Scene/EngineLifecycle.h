@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <utility>
 
 #include <tbb/task_arena.h>
@@ -59,11 +61,24 @@ class Section {
 public:
     Section();
 
+    /**
+     * @brief Enters only if no other thread is inside, never waiting: owns() says whether it did.
+     * Always enters when this thread is inside already.
+     **/
+    explicit Section(std::try_to_lock_t);
+
     ~Section();
+
+    bool owns() const WARN_UNUSED_RETURN
+    {
+        return _owns;
+    }
 
 private:
     Section(const Section&) = delete;
     Section& operator=(const Section&) = delete;
+
+    bool _owns;
 };
 
 /**
@@ -78,6 +93,24 @@ run(F&& body) -> decltype(body())
     const Section section;
 
     return tbb::this_task_arena::isolate(std::forward<F>(body));
+}
+
+/**
+ * @brief Runs body as run() does if a section can be entered without waiting, for a thread that
+ * must not wait behind another one's construction or destruction. False, body not run, otherwise.
+ **/
+template <typename F>
+bool
+tryRun(F&& body)
+{
+    const Section section(std::try_to_lock);
+
+    if (!section.owns()) {
+        return false;
+    }
+    tbb::this_task_arena::isolate(std::forward<F>(body));
+
+    return true;
 }
 
 /**
@@ -118,6 +151,26 @@ int getMaxThreadsInside() WARN_UNUSED_RETURN;
 
 // How many outermost sections have been entered in this process.
 std::uint64_t getSectionCount() WARN_UNUSED_RETURN;
+
+/**
+ * @brief Holds a section on a thread of its own from construction, which returns once it is
+ * inside, until destruction or limitMs, whichever comes first; destruction joins the thread.
+ * Stands in for another thread's slow construction or destruction. The limit lets a caller that
+ * waits for the section while holding this, which must not, fail rather than hang.
+ **/
+class HoldForTesting {
+public:
+    explicit HoldForTesting(int limitMs);
+
+    ~HoldForTesting();
+
+private:
+    HoldForTesting(const HoldForTesting&) = delete;
+    HoldForTesting& operator=(const HoldForTesting&) = delete;
+
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
 } // namespace EngineLifecycle
 
 NATRON_NAMESPACE_EXIT

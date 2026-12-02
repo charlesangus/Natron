@@ -1748,6 +1748,66 @@ TEST_F(SceneViewportStorm, PaintSkipsWhileTheViewerLockIsHeld)
     EXPECT_NE(SceneViewportRenderer::eRenderStatusBusy, _renderer.renderIfIdle(_fbo->handle(), kSize, kSize));
 }
 
+// Another thread inside an engine lifecycle section, ending a delegate's session say, holds up
+// neither the release of the Storm engine, nor a switch of delegates, nor a paint, frame or pick
+// that owes a new engine: each returns within a frame's budget, the paint leaving the last frame,
+// and the engine is built once the section ends.
+TEST_F(SceneViewportStorm, AHeldEngineLifecycleHoldsUpNoPaint)
+{
+    if (_skip) {
+        return;
+    }
+    const std::string stub = "NatronTestStubRendererPlugin";
+    const double budgetMs = 100.;
+    const auto elapsedMs = [](const std::function<void()>& step) {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        step();
+
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    ASSERT_GT(countNonBackground(render()), 0);
+    ASSERT_TRUE(_renderer.hasEngine());
+    const U64 engines = _renderer.getEngineCount();
+    {
+        // Ends by itself well past the budget, so that a step waiting for it fails the test
+        // instead of hanging it.
+        const EngineLifecycle::HoldForTesting hold(3000);
+        _watchdog.setPhase("lifecycle held");
+
+        EXPECT_LT(elapsedMs([this]() { _renderer.releaseStormEngine(); }), budgetMs) << "releasing the engine waited for the section";
+        EXPECT_FALSE(_renderer.hasEngine());
+        const auto switchAwayAndBack = [this, &stub]() {
+            setRenderer(stub);
+            setRenderer(kRenderDelegateStormId);
+        };
+        EXPECT_LT(elapsedMs(switchAwayAndBack), budgetMs) << "switching delegates waited for the section";
+        for (int i = 0; i < 5; ++i) {
+            SceneViewportRenderer::RenderStatusEnum status = SceneViewportRenderer::eRenderStatusDone;
+            EXPECT_LT(elapsedMs([this, &status]() { status = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize); }), budgetMs) << "paint " << i << " waited for the section";
+            EXPECT_EQ(SceneViewportRenderer::eRenderStatusBusy, status) << "paint " << i;
+            EXPECT_TRUE(_renderer.isEngineDeferred()) << "paint " << i;
+            EXPECT_FALSE(_renderer.hasEngine()) << "paint " << i;
+        }
+        EXPECT_GT(countNonBackground(_fbo->toImage()), 0) << "the last frame stays";
+        bool busy = false;
+        std::string hit = "none";
+        EXPECT_LT(elapsedMs([this, &busy, &hit]() { hit = _renderer.pick(kSize / 2, kSize / 2, kSize, kSize, &busy); }), budgetMs) << "a pick waited for the section";
+        EXPECT_TRUE(hit.empty()) << hit;
+        EXPECT_TRUE(busy) << "the pick is to be tried again";
+        EXPECT_TRUE(_renderer.needsBackgroundFrame());
+        if (_renderer.prepareBackgroundFrame(kSize, kSize)) {
+            bool rendered = true;
+            EXPECT_LT(elapsedMs([this, &rendered]() { rendered = _renderer.renderBackgroundFrame(_fbo->handle()); }), budgetMs) << "a background frame waited for the section";
+            EXPECT_FALSE(rendered);
+        }
+    }
+    _watchdog.setPhase("lifecycle free");
+    EXPECT_GT(countNonBackground(render()), 0) << "the engine is built once the section ends";
+    EXPECT_TRUE(_renderer.hasEngine());
+    EXPECT_FALSE(_renderer.isEngineDeferred());
+    EXPECT_EQ(engines + 1, _renderer.getEngineCount());
+}
+
 // A setting that changes Storm's shaders costs a render like a stage change, so the viewer takes it
 // in with a background frame, which leaves nothing for the paint after it to compile.
 TEST_F(SceneViewportStorm, AShaderSettingIsTakenInByABackgroundFrame)

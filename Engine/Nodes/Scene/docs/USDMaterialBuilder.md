@@ -10,20 +10,55 @@ inputs are images, not scenes.
 A builder made from the nodes menu starts with one Output node, which cannot be
 deleted and cannot be duplicated. It has one terminal per renderer and role
 (`cycles_surface`, `cycles_volume`, `cycles_displacement`, `moonray_surface`,
-and so on). Each connected terminal becomes one output of the material for that
-renderer, under a scope named after the renderer (`/Wood/cycles`,
-`/Wood/moonray`), holding only the shaders the terminal reaches. A loaded
-project holds the nodes it was saved with; nothing is added on load.
+and so on), and `preview_surface`. Each connected terminal becomes one output of
+the material for that renderer, under a scope named after the renderer
+(`/Wood/cycles`, `/Wood/moonray`), holding only the shaders the terminal
+reaches. A loaded project holds the nodes it was saved with; nothing is added on
+load.
 
-There is no preview terminal: a material built here renders in the renderers
-whose terminals are connected. Use USDPreviewSurface for a Storm preview.
+## Preview
+
+The viewport (Storm) and any renderer without a network of its own draw the
+material's universal surface, `outputs:surface`, which holds a
+UsdPreviewSurface network under `/Wood/preview`.
+
+Connect the Preview Surface terminal to build that network by hand, from the
+USD Preview shaders (Usd Preview Surface, Usd UV Texture and Usd Primvar Reader
+Float2, in the Tab menu's USD Preview target). The material then has exactly
+that network as its preview.
+
+With the Preview Surface terminal empty, the builder translates one of its own
+surface networks into a preview, and keeps it in step: a knob edit, an
+animation or an image change updates it as it updates the renderer's network.
+The source is fixed per material, whatever renderer draws the scene: the Cycles
+surface when `cycles_surface` is connected, else the MoonRay surface. With
+neither connected there is no preview.
+
+The translation is an approximation:
+
+- Only the surface shader's own knobs are read, through a fixed table per
+  shader: for Principled BSDF, Base Color, Metallic, Roughness, IOR, Alpha,
+  Coat Weight and Coat Roughness, and Emission Color times Emission Strength.
+  Everything else (subsurface, sheen, transmission, anisotropy, thin film,
+  specular tint, ...) is left out, so editing it leaves the preview unchanged.
+- A mapped knob fed by an image texture (Cycles' Image Texture, MoonRay's
+  ImageMap or UsdUVTexture) reads that texture's file, or the builder's input
+  image the texture reads, through a UsdUVTexture on the mesh's `st`
+  coordinates. Its mapping, projection and any node between the texture and
+  the shader are left out.
+- A knob fed by any other node keeps its own value.
+- A mix or layer shader (Mix Shader, Add Shader, MoonRay's layer, mix and switch
+  materials) previews its first branch only, and the node warns.
+- A surface shader with no translation (Cycles Hair BSDF, Holdout, volumes, ...)
+  previews as flat grey, and the node warns, naming it.
+- Displacement and volume terminals have no preview.
 
 ## Images
 
 Connect an image to one of the builder's inputs and, inside, an Input node to
 the file port of an image shader: Cycles' Image Texture and Environment Texture,
-or MoonRay's ImageMap, ImageNormalMap and UsdUVTexture. Only those file ports
-take an Input, and an Input feeds nothing else. The port authors a `natron://`
+MoonRay's ImageMap, ImageNormalMap and UsdUVTexture, or the USD Preview Usd UV
+Texture. Only those file ports take an Input, and an Input feeds nothing else. The port authors a `natron://`
 URI for the image, which changes with the image's content, so renderers read
 the current image without writing a file. The image shader is told its texels
 are linear, as Natron images already are: Cycles' colour space is `raw`,

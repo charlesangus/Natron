@@ -27,8 +27,8 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MANIFEST_DIR = os.path.join(ROOT, "Engine", "Nodes", "Scene", "Shaders", "manifest")
 DOCS_DIR = os.path.join(ROOT, "Engine", "Nodes", "Scene", "docs", "shaders")
-RENDERERS = ("cycles", "moonray")
-RENDERER_NAMES = {"cycles": "Cycles", "moonray": "MoonRay"}
+RENDERERS = ("cycles", "moonray", "preview")
+RENDERER_NAMES = {"cycles": "Cycles", "moonray": "MoonRay", "preview": "USD Preview"}
 
 CONTROLS_PAGE = "Controls"
 OTHER_PAGE = "Other"
@@ -81,6 +81,22 @@ MOONRAY_TYPES = {
     "IntVector": ("table", 1),
     "RgbVector": ("table", 1),
 }
+
+PREVIEW_TYPES = {
+    "float": ("double", 1),
+    "int": ("int", 1),
+    "float2": ("double", 2),
+    "float3": ("double", 3),
+    "vector3f": ("double", 3),
+    "normal3f": ("double", 3),
+    "point3f": ("double", 3),
+    "float4": ("double", 4),
+    "color3f": ("color", 3),
+    "string": ("string", 1),
+    "token": ("string", 1),
+    "asset": ("file", 1),
+}
+TYPES = {"cycles": CYCLES_TYPES, "moonray": MOONRAY_TYPES, "preview": PREVIEW_TYPES}
 
 ACRONYMS = {
     "ao": "AO", "aov": "AOV", "aovs": "AOVs", "brdf": "BRDF", "bsdf": "BSDF", "bssrdf": "BSSRDF",
@@ -233,7 +249,7 @@ def expected_attribute(renderer, attribute, ramps=None):
     name = attribute["name"]
     kind_type = attribute["type"]
     value = attribute.get("default")
-    types = CYCLES_TYPES if renderer == "cycles" else MOONRAY_TYPES
+    types = TYPES[renderer]
     ret = {
         "name": name,
         "knob": knob_name(name),
@@ -266,6 +282,8 @@ def expected_attribute(renderer, attribute, ramps=None):
         kind = "choice"
     if renderer == "moonray" and kind_type == "String" and "asset" in attribute:
         kind = "file"
+    if renderer == "preview" and kind_type == "token" and enum:
+        kind = "choice"
     ret["kind"] = kind
     ret["dimensions"] = dims
     if kind in ("double", "int", "bool", "color"):
@@ -275,7 +293,7 @@ def expected_attribute(renderer, attribute, ramps=None):
         ret["choices"] = [option["name"] for option in enum]
         ret["default_choice"] = 0
         for i, option in enumerate(enum):
-            if (renderer == "cycles" and option["name"] == value) or \
+            if (renderer != "moonray" and option["name"] == value) or \
                     (renderer == "moonray" and float(option["value"]) == float(value or 0)):
                 ret["default_choice"] = i
                 break
@@ -403,7 +421,7 @@ def audit(app, renderers=RENDERERS, manifest_dir=MANIFEST_DIR):
     for renderer in renderers:
         manifest, layout = load(renderer, manifest_dir)
         for node in manifest["nodes"]:
-            effect = app.createNode(node["id"])
+            effect = app.createNode(node.get("plugin_id") or node["id"])
             if effect is None:
                 problems.append("missing {} {}: no node created".format(renderer, node["id"]))
                 continue

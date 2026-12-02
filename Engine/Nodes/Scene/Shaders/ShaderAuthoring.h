@@ -77,6 +77,10 @@ PXR_NS::SdfValueTypeName portValueType(const std::string& type);
  * such as a missing plug-in's placeholder, values that cannot be authored, and the absence of any
  * terminal. With a null stage nothing is authored and only the warnings are gathered; edit may
  * then be null too. Returns false with *errorMessage set when authoring fails.
+ *
+ * A preview terminal's network is authored on the universal render context (outputs:surface).
+ * When recorded is given, the textures recorded in edit are looked up and added there, so that a
+ * second author of the same material records each Input's image once.
  **/
 bool authorShaderNetwork(const NodePtr& result,
                          const PXR_NS::UsdStageRefPtr& stage,
@@ -84,7 +88,8 @@ bool authorShaderNetwork(const NodePtr& result,
                          const SceneLayerEdit* edit,
                          const InputTextures& textures,
                          std::vector<std::string>* warnings,
-                         std::string* errorMessage);
+                         std::string* errorMessage,
+                         InputTextures* recorded = NULL);
 } // namespace ShaderAuthoring
 
 NATRON_NAMESPACE_EXIT

@@ -49,6 +49,7 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const char* const kRendererCycles = kShaderTargetCycles;
 const char* const kRendererMoonRay = kShaderTargetMoonRay;
+const char* const kRendererPreview = kShaderTargetPreview;
 
 // Attributes no group lists go on this page, or on kControlsPage when the node has no groups.
 const char* const kOtherPage = "Other";
@@ -104,6 +105,49 @@ moonRayTypeTable()
     };
 
     return table;
+}
+
+// USD's own value type names. A surface's outputs are terminals, which only a material output reads.
+const std::map<std::string, PortTypeClass>&
+previewTypeTable()
+{
+    static const std::map<std::string, PortTypeClass> table = {
+        { "float", PortTypeClass::Float },
+        { "int", PortTypeClass::Int },
+        { "color3f", PortTypeClass::Color },
+        { "float3", PortTypeClass::Vector3 },
+        { "vector3f", PortTypeClass::Vector3 },
+        { "normal3f", PortTypeClass::Normal },
+        { "point3f", PortTypeClass::Point },
+        { "string", PortTypeClass::String },
+        { "asset", PortTypeClass::String },
+        { "float2", PortTypeClass::Custom },
+        { "float4", PortTypeClass::Custom },
+        { "token", PortTypeClass::Custom },
+        { "terminal", PortTypeClass::Closure },
+    };
+
+    return table;
+}
+
+const std::map<std::string, PortTypeClass>&
+typeTableOf(const std::string& renderer)
+{
+    if (renderer == kRendererCycles) {
+        return cyclesTypeTable();
+    }
+
+    return (renderer == kRendererPreview) ? previewTypeTable() : moonRayTypeTable();
+}
+
+std::string
+rendererLabel(const std::string& renderer)
+{
+    if (renderer == kRendererCycles) {
+        return "Cycles";
+    }
+
+    return (renderer == kRendererPreview) ? "USD Preview" : "MoonRay";
 }
 
 PortTypeClass
@@ -471,6 +515,63 @@ mapMoonRayAttribute(const QJsonObject& json,
     return true;
 }
 
+bool
+mapPreviewAttribute(const QJsonObject& json,
+                    NetworkAttribute* attribute,
+                    std::string* error)
+{
+    const std::string type = toStd(json.value(QLatin1String("type")));
+    const QJsonValue value = json.value(QLatin1String("default"));
+    const QJsonArray choices = json.value(QLatin1String("enum")).toArray();
+
+    if ((type == "token") && !choices.isEmpty()) {
+        attribute->knob = NetworkKnobKind::Choice;
+        const std::string defaultName = toStd(value);
+        for (const QJsonValue& item : choices) {
+            const QJsonObject option = item.toObject();
+            NetworkChoice choice;
+            choice.id = toStd(option.value(QLatin1String("name")));
+            choice.label = shaderChoiceLabel(choice.id);
+            choice.value = choice.id;
+            if (choice.id == defaultName) {
+                attribute->defaultChoice = (int)attribute->choices.size();
+            }
+            attribute->choices.push_back(choice);
+        }
+    } else if (type == "float") {
+        setDimensions(attribute, NetworkKnobKind::Double, 1, value);
+    } else if (type == "int") {
+        setDimensions(attribute, NetworkKnobKind::Int, 1, value);
+    } else if (type == "float2") {
+        setDimensions(attribute, NetworkKnobKind::Double, 2, value, { "x", "y" });
+    } else if ((type == "float3") || (type == "vector3f") || (type == "normal3f") || (type == "point3f")) {
+        setDimensions(attribute, NetworkKnobKind::Double, 3, value, xyz());
+    } else if (type == "float4") {
+        setDimensions(attribute, NetworkKnobKind::Double, 4, value, { "r", "g", "b", "a" });
+    } else if (type == "color3f") {
+        setDimensions(attribute, NetworkKnobKind::Color, 3, value, rgb());
+    } else if ((type == "string") || (type == "token")) {
+        attribute->knob = NetworkKnobKind::String;
+        attribute->defaultText = toStd(value);
+    } else if (type == "asset") {
+        attribute->knob = NetworkKnobKind::File;
+        attribute->defaultText = toStd(value);
+    } else {
+        *error = "attribute " + attribute->name + " has the unknown type " + type;
+
+        return false;
+    }
+    attribute->port.type = type;
+    attribute->port.typeClass = typeClassOf(previewTypeTable(), type);
+    attribute->hint = "Type: " + type;
+    const std::string defaultText = defaultDescription(value);
+    if (!defaultText.empty()) {
+        attribute->hint += "\nDefault: " + defaultText;
+    }
+
+    return true;
+}
+
 // Gives every attribute of each ramp the ramp's knob: its label, and curves with one control point
 // per position, from the ramp's positions, values and interpolations arrays.
 void
@@ -537,9 +638,14 @@ setIdentity(const std::string& renderer,
             const QJsonObject& node,
             NetworkNodeLayout* layout)
 {
-    layout->pluginId = toStd(node.value(QLatin1String("id")));
+    const std::string id = toStd(node.value(QLatin1String("id")));
+    const std::string pluginId = toStd(node.value(QLatin1String("plugin_id")));
+
+    layout->pluginId = pluginId.empty() ? id : pluginId;
+    layout->shaderId = pluginId.empty() ? std::string() : id;
     layout->label = shaderLabelFromScriptName(toStd(node.value(QLatin1String("name"))));
-    layout->grouping = (renderer == kRendererCycles) ? kShaderGroupCycles : kShaderGroupMoonRay;
+    layout->grouping = (renderer == kRendererCycles) ? kShaderGroupCycles : (renderer == kRendererPreview) ? kShaderGroupPreview
+                                                                                                           : kShaderGroupMoonRay;
     layout->category = shaderLabelFromScriptName(toStd(node.value(QLatin1String("kind"))));
     layout->targets.clear();
     for (const QJsonValue& target : node.value(QLatin1String("targets")).toArray()) {
@@ -599,10 +705,11 @@ buildLayout(const std::string& renderer,
             std::string* error)
 {
     const bool cycles = (renderer == kRendererCycles);
+    const bool preview = (renderer == kRendererPreview);
     const std::string name = toStd(node.value(QLatin1String("name")));
 
     setIdentity(renderer, node, layout);
-    layout->description = std::string(cycles ? "Cycles" : "MoonRay") + " " + toStd(node.value(QLatin1String("kind"))) + " " + name + ".";
+    layout->description = rendererLabel(renderer) + " " + toStd(node.value(QLatin1String("kind"))) + " " + name + ".";
 
     // The page of each attribute a layout group lists, and the pages in their order.
     std::map<std::string, std::string> listedPage;
@@ -642,7 +749,8 @@ buildLayout(const std::string& renderer,
                 groupOrder.push_back(attribute.page);
             }
         }
-        const bool mapped = cycles ? mapCyclesAttribute(json, &attribute, error) : mapMoonRayAttribute(json, &attribute, error);
+        const bool mapped = cycles ? mapCyclesAttribute(json, &attribute, error) : preview ? mapPreviewAttribute(json, &attribute, error)
+                                                                                           : mapMoonRayAttribute(json, &attribute, error);
         if (!mapped) {
             *error = layout->pluginId + ": " + *error;
 
@@ -657,7 +765,7 @@ buildLayout(const std::string& renderer,
         }
         layout->attributes.push_back(attribute);
     }
-    if (!cycles) {
+    if (!cycles && !preview) {
         rampCurves(node.value(QLatin1String("attributes")).toArray(), layout);
     }
     if (!readImageInputs(nodeLayout.value(QLatin1String("image_inputs")).toObject(), layout, error)) {
@@ -678,7 +786,7 @@ buildLayout(const std::string& renderer,
         output.name = toStd(json.value(QLatin1String("name")));
         const std::string interface = toStd(json.value(QLatin1String("interface")));
         output.type = interface.empty() ? toStd(json.value(QLatin1String("type"))) : interface;
-        output.typeClass = typeClassOf(cycles ? cyclesTypeTable() : moonRayTypeTable(), output.type);
+        output.typeClass = typeClassOf(typeTableOf(renderer), output.type);
         output.array = json.value(QLatin1String("array")).toBool();
         layout->outputs.push_back(output);
     }
@@ -858,7 +966,7 @@ readManifest(const QByteArray& manifest,
     }
     const QJsonObject root = manifestDocument.object();
     document->renderer = toStd(root.value(QLatin1String("renderer")));
-    if ((document->renderer != kRendererCycles) && (document->renderer != kRendererMoonRay)) {
+    if ((document->renderer != kRendererCycles) && (document->renderer != kRendererMoonRay) && (document->renderer != kRendererPreview)) {
         *error = "the manifest's renderer \"" + document->renderer + "\" is not one this build reads";
 
         return false;
@@ -906,6 +1014,7 @@ registerShaderPortTypeTables()
 {
     registerPortTypeTable(kRendererCycles, cyclesTypeTable());
     registerPortTypeTable(kRendererMoonRay, moonRayTypeTable());
+    registerPortTypeTable(kRendererPreview, previewTypeTable());
 
     PortColor cycles;
     cycles.r = 232;
@@ -919,12 +1028,19 @@ registerShaderPortTypeTables()
     registerNetworkTargetColor(kRendererMoonRay, moonRay);
     registerNetworkTargetLabel(kRendererCycles, "Cycles");
     registerNetworkTargetLabel(kRendererMoonRay, "MoonRay");
+    PortColor preview;
+    preview.r = 96;
+    preview.g = 176;
+    preview.b = 96;
+    registerNetworkTargetColor(kRendererPreview, preview);
+    registerNetworkTargetLabel(kRendererPreview, rendererLabel(kRendererPreview));
 
     PortConversions conversions;
     conversions.classes = numericPortConversions();
     conversions.textureFeedsVarying = true;
     registerPortConversions(kRendererCycles, conversions);
     registerPortConversions(kRendererMoonRay, conversions);
+    registerPortConversions(kRendererPreview, conversions);
 }
 
 std::size_t
@@ -938,7 +1054,7 @@ registerBuiltinShaderPlugins()
     }
     done = true;
     registerShaderPortTypeTables();
-    static const char* const renderers[] = { kRendererCycles, kRendererMoonRay };
+    static const char* const renderers[] = { kRendererCycles, kRendererMoonRay, kRendererPreview };
     for (const char* renderer : renderers) {
         const QString base = QString::fromUtf8(":/Shaders/") + QString::fromUtf8(renderer);
         QByteArray manifest;

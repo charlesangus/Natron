@@ -19,7 +19,8 @@ sys.path.insert(0, _TOOLS)
 import check_manifest  # noqa: E402
 from generate_moonray_manifest import format_json  # noqa: E402
 
-_FILES = ("cycles.json", "moonray.json", "cycles_layout.json", "moonray_layout.json")
+_FILES = ("cycles.json", "moonray.json", "preview.json", "cycles_layout.json", "moonray_layout.json",
+          "preview_layout.json", "preview_map.json")
 
 
 def _load(name):
@@ -104,16 +105,16 @@ class ShaderManifestTest(unittest.TestCase):
         node = _node(self.cycles, "cycles_principled_bsdf")
         self.assertEqual(sorted(grouped), sorted(a["name"] for a in node["attributes"]))
 
-    def _check_copy(self, edit):
+    def _check_copy(self, edit, name="cycles.json"):
         tmp = tempfile.mkdtemp(prefix="shader-manifest.")
         try:
-            for name in _FILES:
-                shutil.copy(os.path.join(_MANIFESTS, name), tmp)
-            path = os.path.join(tmp, "cycles.json")
-            manifest = _load("cycles.json")
-            edit(manifest)
+            for copied in _FILES:
+                shutil.copy(os.path.join(_MANIFESTS, copied), tmp)
+            path = os.path.join(tmp, name)
+            document = _load(name)
+            edit(document)
             with open(path, "w", encoding="utf-8") as f:
-                f.write(format_json(manifest) + "\n")
+                f.write(format_json(document) + "\n")
             return check_manifest.check(tmp)
         finally:
             shutil.rmtree(tmp)
@@ -136,6 +137,52 @@ class ShaderManifestTest(unittest.TestCase):
         errors, other, _ = self._check_copy(add_socket)
         self.assertEqual(errors, [])
         self.assertEqual(other, [("cycles", "cycles_diffuse_bsdf", "new_socket")])
+
+    def test_preview_map_maps_the_main_surface_shaders(self):
+        surfaces = _load("preview_map.json")["renderers"]
+        self.assertIn("cycles_principled_bsdf", surfaces["cycles"]["surfaces"])
+        self.assertIn("DwaBaseMaterial", surfaces["moonray"]["surfaces"])
+
+    def test_removed_attribute_makes_the_preview_map_stale(self):
+        def drop_albedo(manifest):
+            node = _node(manifest, "DwaBaseMaterial")
+            node["attributes"] = [a for a in node["attributes"] if a["name"] != "albedo"]
+
+        errors, _, _ = self._check_copy(drop_albedo, "moonray.json")
+        self.assertTrue(any("preview_map" in e and "DwaBaseMaterial" in e and "albedo" in e for e in errors), errors)
+
+    def test_stale_preview_map_names_fail(self):
+        def stale(preview):
+            cycles = preview["renderers"]["cycles"]
+            cycles["surfaces"]["cycles_principled_bsdf"]["roughness"] = {"from": "roughnes"}
+            cycles["surfaces"]["cycles_principled_bsdf"]["diffuseColour"] = {"from": "base_color"}
+            cycles["surfaces"]["cycles_no_such_bsdf"] = {}
+            cycles["layered"]["cycles_mix_closure"] = "closure3"
+            cycles["textures"]["cycles_image_texture"]["outputs"]["colour"] = "rgb"
+
+        errors, _, _ = self._check_copy(stale, "preview_map.json")
+        for expected in ("roughnes", "diffuseColour", "cycles_no_such_bsdf", "closure3", "colour"):
+            self.assertTrue(any(expected in e for e in errors), (expected, errors))
+
+    def test_preview_map_refuses_a_colour_on_a_number(self):
+        def colour_on_metallic(preview):
+            preview["renderers"]["moonray"]["surfaces"]["DwaBaseMaterial"]["metallic"] = {"from": "albedo"}
+
+        errors, _, _ = self._check_copy(colour_on_metallic, "preview_map.json")
+        self.assertTrue(any("DwaBaseMaterial.metallic" in e and "albedo" in e for e in errors), errors)
+
+    def test_preview_nodes_take_plugin_ids_of_their_own(self):
+        preview = _load("preview.json")
+        moonray_ids = {n["id"] for n in _load("moonray.json")["nodes"]}
+        for node in preview["nodes"]:
+            self.assertIn(node["id"], moonray_ids)
+            self.assertNotEqual(node["id"], node["plugin_id"])
+
+        def clash(document):
+            del document["nodes"][0]["plugin_id"]
+
+        errors, _, _ = self._check_copy(clash, "preview.json")
+        self.assertTrue(any("plug-in ID" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

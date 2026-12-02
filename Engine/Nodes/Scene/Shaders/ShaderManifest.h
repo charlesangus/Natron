@@ -38,10 +38,13 @@
 // The menu path of each renderer's shaders.
 #define kShaderGroupCycles "Shader/Cycles"
 #define kShaderGroupMoonRay "Shader/MoonRay"
+#define kShaderGroupPreview "Shader/USD Preview"
 
 // The target name of each renderer, as network layouts and builders list it.
 #define kShaderTargetCycles "cycles"
 #define kShaderTargetMoonRay "moonray"
+// USD's UsdPreviewSurface family, authored on the universal render context every renderer reads.
+#define kShaderTargetPreview "preview"
 
 NATRON_NAMESPACE_ENTER
 

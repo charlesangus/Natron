@@ -1181,3 +1181,10 @@ Update (bosley-executor-2, 2026-12-02): M697 - Render Test Determinism added a s
 
 `ListenerDim` holds one `targetDim`/`targetView` per listening dimension, so when an expression reads two dimensions of the same knob, for example `color.b = color.r + color.g` or `x = other.size.getValue(0) * other.size.getValue(1)`, the last registration replaces the first. A change to the other dimension then doesn't refresh the expression. This predates M638 for cross-knob reads, and M638 makes it reachable for self-reads too. Store a set of (dimension, view) targets per listener and refresh on any of them, with a test for both cases. Small, E14.
 - applied: 2026-12-02 by bosley-executor-2 → M701 - Multi-Dimension Expression Listeners
+
+### 2026-12-02T01:30:00Z — change-request — Utility renderer stop latency over 500 ms under load
+- refs: M697
+- from: bosley-executor-2 (seen in the M672 - Null-Safe Knob Keyframe Setter gate, run 46781067111; passed on ctest's rerun)
+
+`Backends/NatronUtilityCancelLatency` (`Tests/Scene/NatronUtilityCancel_Test.cpp:547`) failed with the renderer's own measured stop latency (`kUtilityStatStopLatencyMs`, added by M697 - Render Test Determinism) at 509 ms against the 500 ms bound. That number already excludes scheduling delay, so on a loaded runner the Utility renderer really took over 500 ms between the stop request and the stopped frame returning. Find which stage doesn't check for a stop often enough (a long pass, a BVH build, a GPU wait), and make it check. Don't raise the bound. Small, E19 or E2.
+- applied: 2026-12-02 by bosley-executor-2 → M702 - Utility Renderer Stop Latency

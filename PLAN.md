@@ -709,7 +709,7 @@ future core work has solid ground to build on.
 | M699 | Non-Blocking Viewport Engine Build | done | M696 | bosley-executor-2 | E14 | | | [M699-non-blocking-viewport-engine-build.md](PLAN/MILESTONES/M699-non-blocking-viewport-engine-build.md) |
 | M700 | CI Test Determinism II | done | M697 | bosley-executor-2 | E14 | | | [M700-ci-test-determinism-ii.md](PLAN/MILESTONES/M700-ci-test-determinism-ii.md) |
 | M701 | Multi-Dimension Expression Listeners | done | M638 | bosley-executor-2 | E14 | | | [M701-multi-dimension-expression-listeners.md](PLAN/MILESTONES/M701-multi-dimension-expression-listeners.md) |
-| M702 | Utility Renderer Stop Latency | doing | M697 | bosley-executor-2 | E14 | | | [M702-utility-renderer-stop-latency.md](PLAN/MILESTONES/M702-utility-renderer-stop-latency.md) |
+| M702 | Utility Renderer Stop Latency | done | M697 | bosley-executor-2 | E14 | | | [M702-utility-renderer-stop-latency.md](PLAN/MILESTONES/M702-utility-renderer-stop-latency.md) |
 | M703 | Writer Cancel Before Start | doing | M698 | bosley-executor-2 | E14 | | | [M703-writer-cancel-before-start.md](PLAN/MILESTONES/M703-writer-cancel-before-start.md) |
 | M704 | Stale Python Node Handles | doing | - | bosley-executor-2 | E14 | | | [M704-python-stale-node-handles.md](PLAN/MILESTONES/M704-python-stale-node-handles.md) |
 | M705 | Packed-Detail Reference Validation | todo | F22 | | E22 | | | [M705-packed-detail-reference-validation.md](PLAN/MILESTONES/M705-packed-detail-reference-validation.md) |

@@ -456,7 +456,7 @@ SceneDrawBoxes::nativeUnits(const GeoUsdConvert& convert,
             continue;
         }
         GeoBounds bounds;
-        if (GeoViewerLayer::primBounds(convert, convertPath.GetString(), &bounds)) {
+        if (GeoViewerLayer::partitionBounds(convert, partition, &bounds)) {
             unit.min = GfVec3f(float(bounds.min[0]), float(bounds.min[1]), float(bounds.min[2]));
             unit.max = GfVec3f(float(bounds.max[0]), float(bounds.max[1]), float(bounds.max[2]));
             unit.bounded = true;

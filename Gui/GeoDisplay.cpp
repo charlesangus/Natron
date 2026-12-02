@@ -2509,8 +2509,6 @@ struct GeoDisplay::Implementation {
     std::atomic<long long> shownPoints { -1 };
     std::atomic<U64> authoredPointerVersion { 0 };
 
-    // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
-    // equal to one of them is that detail.
     // Only while the geometry is staged as a layer: the overlay holds the guides otherwise.
     SdfLayerRefPtr guideLayer;
     // The layer the guides were last authored to, null while they are in the overlay.
@@ -2522,6 +2520,8 @@ struct GeoDisplay::Implementation {
     // The scene index stagedPayload() left the geometry to, null when it stacked its layer.
     GeoSceneIndex* stagedIndex = nullptr;
     bool authored = false;
+    // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
+    // equal to one of them is that detail.
     std::vector<const GeoDetail*> authoredDetails;
     GeoDisplayOptions authoredOptions;
     U64 authoredComponentVersion = 0;

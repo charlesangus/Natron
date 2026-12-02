@@ -38,6 +38,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Nodes/Geometry/GeoSdfData.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
@@ -76,6 +77,35 @@ makeDetail(double lift)
     path.setString(1, "/geo/b");
 
     return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// A quad at /geo/q from x = 3, and a packed USD primitive overriding /geo/packed, moved to x = 10.
+GeoDetailConstPtr
+makePackedUsdDetail()
+{
+    GeoDetailBuilder b;
+    addQuad(b, 3.);
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/q");
+    GeoMatrix4 moved = geoMatrixIdentity();
+    moved[3] = 10.;
+    const GeoOffset pivot = b.appendPoints(1);
+    geoAppendPackedUSD(b, pivot, "/geo/packed", geoMatrixIdentity(), moved, GeoBounds { { 0., 0., 0. }, { 1., 1., 0. } });
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+void
+expectBounds(const GeoBounds& b,
+             std::array<double, 3> min,
+             std::array<double, 3> max)
+{
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_DOUBLE_EQ(b.min[i], min[i]) << "axis " << i;
+        EXPECT_DOUBLE_EQ(b.max[i], max[i]) << "axis " << i;
+    }
 }
 
 class NoticeLog
@@ -445,12 +475,6 @@ TEST(GeoViewerLayer, PrimBoundsCoverThePartitionsAtAndBelowAPrim)
     const std::shared_ptr<const GeoUsdConvert> convert = viewer.layerConvert();
     ASSERT_TRUE(convert != nullptr);
 
-    const auto expectBounds = [](const GeoBounds& b, std::array<double, 3> min, std::array<double, 3> max) {
-        for (int i = 0; i < 3; ++i) {
-            EXPECT_DOUBLE_EQ(b.min[i], min[i]) << "axis " << i;
-            EXPECT_DOUBLE_EQ(b.max[i], max[i]) << "axis " << i;
-        }
-    };
     GeoBounds bounds;
     ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, "/geo/a", &bounds));
     expectBounds(bounds, { 0., 0., 0. }, { 1., 1., 2. });
@@ -463,4 +487,46 @@ TEST(GeoViewerLayer, PrimBoundsCoverThePartitionsAtAndBelowAPrim)
     expectBounds(bounds, { 0., 0., 0. }, { 6., 1., 2. });
     EXPECT_FALSE(GeoViewerLayer::primBounds(*convert, "/elsewhere", &bounds));
     EXPECT_FALSE(GeoViewerLayer::primBounds(*convert, "", &bounds));
+}
+
+TEST(GeoViewerLayer, PrimBoundsTakeAPackedUsdOverrideOnlyAtItsOwnPath)
+{
+    GeoViewerLayer viewer("viewer-test-override-bounds");
+    ScenePayload payload;
+    std::string error;
+    viewer.serve(makePackedUsdDetail());
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
+    const std::shared_ptr<const GeoUsdConvert> convert = viewer.layerConvert();
+    ASSERT_TRUE(convert != nullptr);
+
+    GeoBounds bounds;
+    ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, "/geo", &bounds));
+    expectBounds(bounds, { 3., 0., 0. }, { 4., 1., 0. });
+    ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, "/geo/packed", &bounds));
+    expectBounds(bounds, { 10., 0., 0. }, { 11., 1., 0. });
+}
+
+TEST(GeoViewerLayer, PartitionBoundsMatchPrimBoundsForOnePartition)
+{
+    GeoViewerLayer viewer("viewer-test-partition-bounds");
+    ScenePayload payload;
+    std::string error;
+    viewer.serve(makePackedUsdDetail());
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
+    const std::shared_ptr<const GeoUsdConvert> convert = viewer.layerConvert();
+    ASSERT_TRUE(convert != nullptr);
+
+    bool sawOverride = false;
+    ASSERT_EQ(convert->partitionCount(), 2u);
+    for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+        sawOverride = sawOverride || (convert->partitionKind(partition) == eGeoUsdPrimOverride);
+        const std::string path = convert->partitionPath(partition).GetString();
+        GeoBounds byPartition, byPrim;
+        ASSERT_TRUE(GeoViewerLayer::partitionBounds(*convert, partition, &byPartition)) << path;
+        ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, path, &byPrim)) << path;
+        expectBounds(byPartition, byPrim.min, byPrim.max);
+    }
+    EXPECT_TRUE(sawOverride);
+    GeoBounds bounds;
+    EXPECT_FALSE(GeoViewerLayer::partitionBounds(*convert, convert->partitionCount(), &bounds));
 }

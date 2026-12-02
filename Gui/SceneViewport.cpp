@@ -8137,14 +8137,12 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
             } else if (sdfPath.HasPrefix(nativePrefix)) {
                 nativePath = sdfPath.ReplacePrefix(nativePrefix, SdfPath::AbsoluteRootPath());
             }
-            if (native && !nativePath.IsEmpty() && GeoViewerLayer::primBounds(*native, nativePath.GetString(), &nativeBounds)) {
+            const bool nativeFound = native && !nativePath.IsEmpty() && GeoViewerLayer::primBounds(*native, nativePath.GetString(), &nativeBounds);
+            if (nativeFound) {
                 unionNative(&range, nativeBounds);
-                continue;
             }
-            if (!stage) {
-                continue;
-            }
-            const UsdPrim prim = stage->GetPrimAtPath(sdfPath);
+            // The stage and the scene index can both hold prims under one selected path.
+            const UsdPrim prim = stage ? stage->GetPrimAtPath(sdfPath) : UsdPrim();
             if (!prim) {
                 continue;
             }
@@ -8156,6 +8154,9 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
                             .ComputeAlignedRange();
             }
             if (bound.IsEmpty()) {
+                if (nativeFound) {
+                    continue;
+                }
                 // A camera, light or empty transform has no extent: frame where it is.
                 range.UnionWith(xforms.GetLocalToWorldTransform(prim).Transform(GfVec3d(0.)));
             } else {

@@ -26,3 +26,6 @@
   - size: M
 
 ## Decisions
+
+- 2026-12-01 (PM, from the implementer's trace) — Renders queued behind an aborted writer render survive; the abort never drops the queue. A writer queues its next render in its own list (`OutputEffectInstance::renderFullSequence` ~302-308), and that list only advances in `notifyRenderFinished` from `DefaultScheduler::onRenderStopped`. A dropped task never reaches `stopRender`, so the writer's queue, `BlockingBackgroundRender` and the app render queue would stall. New `GenericSchedulerThread::abortThreadedTaskIfWorking(keepOldestRender)` reads the state and flags the abort in one section, under `enqueuedTasksMutex` plus `abortRequestedMutex`.
+- 2026-12-01 (PM) — Left out of scope: a cancel that lands after `startTask` but before the thread takes the task still doesn't abort that render, both before and after this change. Filed to the inbox.

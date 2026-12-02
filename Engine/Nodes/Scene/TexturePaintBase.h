@@ -266,6 +266,9 @@ public:
     // render() outputs the tile udim.tile names, so a material can read every tile of one node.
     virtual RenderContextReadSet getExtraContextReads() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // A Static texture is built at the project's first frame (getTextureTime()).
+    virtual bool dependsOnProjectFrameRange() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     // The UDIM tile render() outputs: udim.tile under the current render context, else Output Tile.
     int getRenderTile() const WARN_UNUSED_RETURN;
 

@@ -3249,7 +3249,10 @@ Project::onKnobValueChanged(KnobI* knob,
     } else if (knob == _imp->frameRange.get()) {
         int first = _imp->frameRange->getValue(0);
         int last = _imp->frameRange->getValue(1);
-        rehashNodesUsingFrameRange();
+        // The range does not evaluate on change, so the re-keyed nodes would show stale images.
+        if (rehashNodesUsingFrameRange()) {
+            getApp()->renderAllViewers(true);
+        }
         Q_EMIT frameRangeChanged(first, last);
         shouldAutoSave = true;
     } else if (knob == _imp->gpuSupport.get()) {
@@ -4988,18 +4991,22 @@ Project::recomputeFrameRangeFromReaders()
     }
 }
 
-void
+bool
 Project::rehashNodesUsingFrameRange()
 {
     NodesList nodes;
     getNodes_recursive(nodes, false);
 
+    bool marked = false;
     for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
         if (!(*it)->isNodeCreated() || !(*it)->dependsOnProjectFrameRange()) {
             continue;
         }
         (*it)->markHashDirty();
+        marked = true;
     }
+
+    return marked;
 }
 
 void

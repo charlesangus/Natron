@@ -1021,6 +1021,12 @@ TexturePaintBase::getExtraContextReads() const
     return reads;
 }
 
+bool
+TexturePaintBase::dependsOnProjectFrameRange() const
+{
+    return getTextureMode() != eTextureModeAnimated;
+}
+
 int
 TexturePaintBase::getRenderTile() const
 {

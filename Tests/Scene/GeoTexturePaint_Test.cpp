@@ -842,12 +842,14 @@ TEST_F(GeoTexturePaintTest, StaticPinsFirstFrame)
     ASSERT_TRUE(bool(session));
     setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "green", 1. / 3., 0.5), 0., 1., 0.);
 
-    const ImagePtr atOne = renderTileAt(paint, 1.);
-    const ImagePtr atFive = renderTileAt(paint, 5.);
-    ASSERT_TRUE(atOne && atFive);
-    expectColor(texelAt(atFive, 1. / 3., 0.5), 0.f, 1.f, 0.f, 1.f, "the stroke where the first frame's card took it");
-    EXPECT_LT(texelAt(atFive, 5. / 12., 0.5).rgba[1], 0.5f) << "not where frame 5's card would take it";
-    EXPECT_EQ(0u, countDifferences(tileTexels(atOne), tileTexels(atFive), 0.f));
+    {
+        const ImagePtr atOne = renderTileAt(paint, 1.);
+        const ImagePtr atFive = renderTileAt(paint, 5.);
+        ASSERT_TRUE(atOne && atFive);
+        expectColor(texelAt(atFive, 1. / 3., 0.5), 0.f, 1.f, 0.f, 1.f, "the stroke where the first frame's card took it");
+        EXPECT_LT(texelAt(atFive, 5. / 12., 0.5).rgba[1], 0.5f) << "not where frame 5's card would take it";
+        EXPECT_EQ(0u, countDifferences(tileTexels(atOne), tileTexels(atFive), 0.f));
+    }
 
     setProjectFrameRange(paint, 5, 9);
     appPTR->clearAllCaches();
@@ -855,6 +857,48 @@ TEST_F(GeoTexturePaintTest, StaticPinsFirstFrame)
     ASSERT_TRUE(bool(moved));
     expectColor(texelAt(moved, 5. / 12., 0.5), 0.f, 1.f, 0.f, 1.f, "the stroke on the new first frame's card");
     EXPECT_LT(texelAt(moved, 1. / 3., 0.5).rgba[1], 0.5f) << "no longer where frame 1's card took it";
+}
+
+TEST_F(GeoTexturePaintTest, StaticFollowsFrameRangeWithoutClearingCaches)
+{
+    NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTEXTUREPAINT));
+    ASSERT_TRUE(card && getPaint(paint));
+    setProjectFrameRange(paint, 1, 9);
+    // As in StaticPinsFirstFrame: view u = 1/3 is s = 1/3 on frame 1's card and s = 5/12 on
+    // frame 5's.
+    KnobDoublePtr size = getKnob<KnobDouble>(card, kGeoPrimitiveParamCardSize);
+    ASSERT_TRUE(bool(size));
+    size->setValueAtTime(1., 6., ViewSpec::all(), 0);
+    size->setValueAtTime(1., 4., ViewSpec::all(), 1);
+    size->setValueAtTime(5., 12., ViewSpec::all(), 0);
+    size->setValueAtTime(5., 4., ViewSpec::all(), 1);
+    connectNodes(card, paint, kGeoTexturePaintInputGeometry, true);
+    useSmallTiles(paint);
+    RotoLayerPtr session = getPaint(paint)->addSession(viewCamera());
+    ASSERT_TRUE(bool(session));
+    setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "green", 1. / 3., 0.5), 0., 1., 0.);
+
+    // Held so that its cache entry survives: only a hash that moved with the range avoids it.
+    const ImagePtr before = renderTileAt(paint, 5.);
+    ASSERT_TRUE(bool(before));
+    expectColor(texelAt(before, 1. / 3., 0.5), 0.f, 1.f, 0.f, 1.f, "the stroke where frame 1's card took it");
+
+    setProjectFrameRange(paint, 5, 9);
+    const ImagePtr after = renderTileAt(paint, 5.);
+    ASSERT_TRUE(bool(after));
+    EXPECT_NE(before.get(), after.get());
+    expectColor(texelAt(after, 5. / 12., 0.5), 0.f, 1.f, 0.f, 1.f, "the stroke on the new first frame's card");
+    EXPECT_LT(texelAt(after, 1. / 3., 0.5).rgba[1], 0.5f) << "no longer where frame 1's card took it";
+}
+
+TEST_F(GeoTexturePaintTest, AnimatedIgnoresFrameRange)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTEXTUREPAINT));
+    ASSERT_TRUE(bool(getPaint(paint)));
+    EXPECT_TRUE(paint->dependsOnProjectFrameRange());
+    getKnob<KnobChoice>(paint, kTexturePaintParamTextureMode)->setValueFromID("animated", 0);
+    EXPECT_FALSE(paint->dependsOnProjectFrameRange());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1262,18 +1306,58 @@ TEST_F(GeoTexturePaintParity, BakeOutputAndUndo)
     }
     ASSERT_EQ(geoFiles.size(), usdFiles.size());
     ASSERT_FALSE(geoFiles.empty());
+    const auto readTexels = [&error](const std::string& file, std::vector<float>* texels) -> bool {
+        bool resampled = false;
+
+        return MaterialBake::readBaseTile(file, kSmallTile, texels, &resampled, &error);
+    };
+    // Paint Only bakes the paint alone to out.paint.<UDIM> and the paint over the node's base to
+    // out.<UDIM>. The paint files match; the bases differ by design (none here, as the cube has no
+    // Cd, against the stage's neutral grey), so the composites match only where the paint is opaque.
+    std::size_t paintFiles = 0;
+    std::size_t opaque = 0;
     for (const std::string& file : geoFiles) {
-        const std::string name = QFileInfo(QString::fromStdString(file)).fileName().toStdString();
+        const QFileInfo info(QString::fromStdString(file));
+        const std::string name = info.fileName().toStdString();
         SCOPED_TRACE(name);
         const std::map<std::string, std::string>::const_iterator found = usdByName.find(name);
         ASSERT_NE(usdByName.end(), found);
         std::vector<float> geoTexels;
         std::vector<float> usdTexels;
-        bool resampled = false;
-        ASSERT_TRUE(MaterialBake::readBaseTile(file, kSmallTile, &geoTexels, &resampled, &error)) << error;
-        ASSERT_TRUE(MaterialBake::readBaseTile(found->second, kSmallTile, &usdTexels, &resampled, &error)) << error;
-        EXPECT_EQ(0u, countDifferences(geoTexels, usdTexels, 0.f));
+        ASSERT_TRUE(readTexels(file, &geoTexels)) << error;
+        ASSERT_TRUE(readTexels(found->second, &usdTexels)) << error;
+        if (name.find(".paint.") != std::string::npos) {
+            ++paintFiles;
+            EXPECT_EQ(0u, countDifferences(geoTexels, usdTexels, 0.f));
+            continue;
+        }
+        QString paintName = info.fileName();
+        paintName.replace(QString::fromUtf8("out."), QString::fromUtf8("out.paint."));
+        const std::map<std::string, std::string>::const_iterator usdPaintFile = usdByName.find(paintName.toStdString());
+        ASSERT_NE(usdByName.end(), usdPaintFile);
+        std::vector<float> geoPaint;
+        std::vector<float> usdPaint;
+        ASSERT_TRUE(readTexels((info.absolutePath() + QLatin1Char('/') + paintName).toStdString(), &geoPaint)) << error;
+        ASSERT_TRUE(readTexels(usdPaintFile->second, &usdPaint)) << error;
+        EXPECT_EQ(0u, countDifferences(geoTexels, geoPaint, 0.f)) << "over an empty base";
+        ASSERT_EQ(usdTexels.size(), usdPaint.size());
+        ASSERT_EQ(geoTexels.size(), usdTexels.size());
+        std::size_t differ = 0;
+        for (std::size_t i = 0; i < usdPaint.size(); i += 4) {
+            if (usdPaint[i + 3] < 1.f) {
+                continue;
+            }
+            ++opaque;
+            for (std::size_t c = 0; c < 4; ++c) {
+                if ((usdTexels[i + c] != usdPaint[i + c]) || (geoTexels[i + c] != usdTexels[i + c])) {
+                    ++differ;
+                }
+            }
+        }
+        EXPECT_EQ(0u, differ) << "under opaque paint";
     }
+    EXPECT_EQ(geoFiles.size(), 2 * paintFiles);
+    EXPECT_GT(opaque, 0u) << "some paint is opaque";
     expectSameTiles(1.);
 
     undoBakeOutput(_geo, geoBake, true);

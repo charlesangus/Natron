@@ -4,11 +4,12 @@ Graph: a GeoPrimitive sphere into VDBFromPolygons, and a GeoPrimitive sphere's p
 VDBFromParticles, each into a ConvertVDB set to Polygons; one of the two feeds a GeoToUSD, merged
 with a USDCamera looking at the origin, into Viewer1. The script checks:
   - both VDB nodes report their grids' active voxels and memory in their info;
-  - mesh to SDF to polygons: the view shows no volume guide (the volume became polygons) and the
-    centre of the framed view differs from its corner;
-  - with ConvertVDB's group excluding every grid, the VDB passes through and one volume guide is
-    drawn;
+  - mesh to SDF to polygons: the centre of the framed view differs from its corner, and a click there
+    selects a prim that draws no volume guide (the volume became polygons);
+  - with ConvertVDB's group excluding every grid, the VDB passes through: a click at the centre selects
+    it and draws its volume guide;
   - particles to SDF to polygons: the same polygon checks on the particle branch.
+The viewer draws a volume's guide only while the volume is selected, so each check selects first.
 
 Screenshots for sign-off: m418-mesh-roundtrip, m418-volume-passthrough, m418-particles-roundtrip.
 
@@ -17,12 +18,14 @@ Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 800
+CLICK_INTERVAL_S = 0.5
 STARTUP_TIMEOUT_S = 60.0
 # How far apart two colours must be, summed over the channels, to count as different.
 COLOUR_DIFFERENCE = 24
@@ -30,8 +33,8 @@ SPHERE = 3
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
@@ -98,6 +101,44 @@ try:
         entries = (v.property("natronSceneGuides") if v is not None else None) or []
         return [str(e[0]) for e in entries if str(e[1]) == "volume"]
 
+    def selection():
+        v = view()
+        return [str(p) for p in (v.property("natronSceneSelection") if v is not None else None) or []]
+
+    def click_centre(v):
+        centre = v.rect().center()
+        for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(centre), QPointF(v.mapToGlobal(centre)), Qt.LeftButton,
+                                                  buttons, Qt.NoModifier))
+
+    def picks_centre(volume):
+        """A poll that clicks the centre of the view until a paint shows what it selected there: true once that is
+        a volume with its guide drawn when volume is set, and once it is a prim with no volume guide otherwise.
+
+        It clicks again every CLICK_INTERVAL_S, as a pick the viewer is too busy for, or one made before the scene
+        caught up, selects nothing or the prim shown before.
+        """
+        state = {"at": 0.0, "paints": 0}
+
+        def poll():
+            v = view()
+            if v is None or not scene_drawn():
+                return False
+            paints = int(v.property("natronScenePaintCount") or 0)
+            picked = selection()
+            if state["at"] and picked and paints > state["paints"]:
+                if volume == any(path in picked for path in volume_guides()):
+                    return True
+            if time.time() - state["at"] > CLICK_INTERVAL_S:
+                if not state["at"]:
+                    state["paints"] = paints
+                click_centre(v)
+                state["at"] = time.time()
+            v.update()
+            return False
+
+        return poll
+
     def settle():
         v = view()
         if v is not None:
@@ -157,17 +198,20 @@ try:
         report("NOTE VDBFromPolygons info %r" % (message(from_polygons),))
         check(ok, "VDBFromPolygons reports its grid's voxels and memory")
         check("surface" in message(from_polygons), "the info names the surface grid")
-        check(not volume_guides(), "the volume became polygons, so no volume guide (%r)" % (volume_guides(),))
         polygons_shown("m418-mesh-roundtrip")
+        ok = yield ("until", picks_centre(False), POLL_TIMEOUT_S)
+        check(ok, "the volume became polygons: selected, they draw no volume guide (selection %r, volume guides %r)"
+              % (selection(), volume_guides()))
 
         section("volume passes through")
         param(mesh_convert, "group").setValue("^*")
-        ok = yield ("until", lambda: scene_drawn() and len(volume_guides()) == 1, POLL_TIMEOUT_S)
-        check(ok, "with no grid selected the VDB passes through as a volume (%r)" % (volume_guides(),))
+        ok = yield ("until", picks_centre(True), POLL_TIMEOUT_S)
+        check(ok, "with no grid selected the VDB passes through as a volume: selected, it draws its volume guide "
+              "(selection %r, volume guides %r)" % (selection(), volume_guides()))
         yield settle()
         save(view(), "m418-volume-passthrough")
         param(mesh_convert, "group").setValue("*")
-        ok = yield ("until", lambda: scene_drawn() and not volume_guides(), POLL_TIMEOUT_S)
+        ok = yield ("until", picks_centre(False), POLL_TIMEOUT_S)
         check(ok, "selecting every grid again turns it back into polygons")
 
         section("particles to SDF to polygons")
@@ -177,10 +221,11 @@ try:
         ok = yield ("until", lambda: "active voxels" in message(from_particles), POLL_TIMEOUT_S)
         report("NOTE VDBFromParticles info %r" % (message(from_particles),))
         check(ok, "VDBFromParticles reports its grid's voxels and memory")
-        ok = yield ("until", lambda: scene_drawn() and not volume_guides(), POLL_TIMEOUT_S)
-        check(ok, "the particle volume became polygons")
+        yield ("until", scene_drawn, POLL_TIMEOUT_S)
         yield frame(view())
         polygons_shown("m418-particles-roundtrip")
+        ok = yield ("until", picks_centre(False), POLL_TIMEOUT_S)
+        check(ok, "the particle volume became polygons")
 
     run(steps())
 except Exception:

@@ -2,18 +2,21 @@
 
 Graph: GeoPrimitive (sphere of radius 1) into VDBFromPolygons, whose default output is a level set,
 into the Viewer. The script checks:
-  - the viewer meshes the level set: natronGeoSdfMeshes reaches 1 with nothing pending, and no volume
-    guide is drawn for it, as the prim is shown as a mesh;
+  - the viewer meshes the level set: natronGeoSdfMeshes reaches 1 with nothing pending;
   - the surface is drawn lit: with the grid hidden and the view framed, the centre pixel differs from the
     background by more than CENTRE_DIFFERENCE levels in some channel (screenshot sdf_viewer);
+  - a click at the centre selects the level set's prim and draws no volume guide for it, as the prim is
+    shown as a mesh;
   - a ConvertVDB turning the SDF to fog after VDBFromPolygons leaves the volume a volume: no mesh, nothing
-    pending, and one volume guide (screenshot sdf_viewer_fog).
+    pending, and a click at the centre selects it and draws its volume guide (screenshot sdf_viewer_fog).
+The viewer draws a volume's guide only while the volume is selected, so each check selects first.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -21,6 +24,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 POLL_TIMEOUT_S = 30.0
 MESH_TIMEOUT_S = 60.0
 SETTLE_MS = 800
+CLICK_INTERVAL_S = 0.5
 STARTUP_TIMEOUT_S = 60.0
 PATCH_RADIUS = 4
 CENTRE_DIFFERENCE = 40
@@ -30,8 +34,8 @@ SDF_TO_FOG = 2
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
@@ -85,6 +89,43 @@ try:
                 found.append(str(entry[0]))
         return found
 
+    def selection():
+        return [str(p) for p in prop("natronSceneSelection") or []]
+
+    def click_centre(v):
+        centre = v.rect().center()
+        for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(centre), QPointF(v.mapToGlobal(centre)), Qt.LeftButton,
+                                                  buttons, Qt.NoModifier))
+
+    def picks_centre(volume):
+        """A poll that clicks the centre of the view until a paint shows what it selected there: true once that is
+        a volume with its guide drawn when volume is set, and once it is a prim with no volume guide otherwise.
+
+        It clicks again every CLICK_INTERVAL_S, as a pick the viewer is too busy for, or one made before the scene
+        caught up, selects nothing or the prim shown before.
+        """
+        state = {"at": 0.0, "paints": 0}
+
+        def poll():
+            v = view()
+            if v is None or not scene_drawn():
+                return False
+            paints = int(v.property("natronScenePaintCount") or 0)
+            picked = selection()
+            if state["at"] and picked and paints > state["paints"]:
+                if volume == any(path in picked for path in volume_guides()):
+                    return True
+            if time.time() - state["at"] > CLICK_INTERVAL_S:
+                if not state["at"]:
+                    state["paints"] = paints
+                click_centre(v)
+                state["at"] = time.time()
+            v.update()
+            return False
+
+        return poll
+
     def poke():
         v = view()
         if v is not None:
@@ -96,8 +137,7 @@ try:
 
     def fog_shown():
         poke()
-        return (scene_drawn() and (prop("natronGeoSdfMeshes") or 0) == 0 and (prop("natronGeoSdfPending") or 0) == 0
-                and len(volume_guides()) == 1)
+        return scene_drawn() and (prop("natronGeoSdfMeshes") or 0) == 0 and (prop("natronGeoSdfPending") or 0) == 0
 
     def settle():
         poke()
@@ -150,7 +190,6 @@ try:
         QTest.keyClick(v, Qt.Key_A)
         yield settle()
         yield settle()
-        check(not volume_guides(), "no volume guide is drawn for the meshed level set (%r)" % (volume_guides(),))
         image = save(v, "sdf_viewer")
         background = median(image, 8 + PATCH_RADIUS, image.height() - 8 - PATCH_RADIUS)
         centre = median(image, image.width() // 2, image.height() // 2)
@@ -158,15 +197,20 @@ try:
         report("NOTE centre %r, background %r" % (centre, background))
         check(difference > CENTRE_DIFFERENCE,
               "the surface covers the centre: it differs from the background by %d levels" % difference)
+        ok = yield ("until", picks_centre(False), POLL_TIMEOUT_S)
+        check(ok, "the meshed level set, selected, draws no volume guide (selection %r, volume guides %r)"
+              % (selection(), volume_guides()))
 
         section("fog volume stays a volume")
         yield from show(to_fog, "ConvertVDB")
         ok = yield ("until", fog_shown, POLL_TIMEOUT_S)
-        report("NOTE meshes %r, pending %r, volume guides %r"
-               % (prop("natronGeoSdfMeshes"), prop("natronGeoSdfPending"), volume_guides()))
-        check(ok, "the fog volume is drawn as a volume, not a mesh")
+        report("NOTE meshes %r, pending %r" % (prop("natronGeoSdfMeshes"), prop("natronGeoSdfPending")))
+        check(ok, "the fog volume is not meshed: no mesh and nothing pending")
         QTest.keyClick(view(), Qt.Key_A)
         yield settle()
+        ok = yield ("until", picks_centre(True), POLL_TIMEOUT_S)
+        report("NOTE selection %r, volume guides %r" % (selection(), volume_guides()))
+        check(ok, "the fog volume is drawn as a volume, not a mesh: selected, it draws its volume guide")
         save(view(), "sdf_viewer_fog")
 
         section("back to the level set")

@@ -20,3 +20,4 @@ The GeoFileFormat reader validates `vdbGrid` references (M634 - VDB Grids In Geo
   - size: M
 
 ## Decisions
+- 2026-12-02 (PM) — Depends on F22 - Native VDB landing on main: `checkGridRefs` and its corruption tests (M634) exist only on `feature/f22-native-vdb`, which is shipping under another PM. Branch from main once F22 merges. Today the reader indexes `records[pd.sharedIds[i]]` (`Engine/Geo/GeoFileFormat.cpp` ~1285) and never checks `kGeoPackedDetailAttr` (primitive int32, table index + 1, 0 = none).

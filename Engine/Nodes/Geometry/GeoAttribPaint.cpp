@@ -1262,7 +1262,7 @@ GeoAttribPaint::writeBaked(const CacheEntry& entry,
     setHidden(_bakedGeometry.lock(), text, undoable);
 }
 
-void
+bool
 GeoAttribPaint::coversPrefix(const CacheEntry& entry,
                              const std::vector<GeoPaintStroke>& strokes)
 {

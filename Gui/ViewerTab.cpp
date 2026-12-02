@@ -1695,16 +1695,9 @@ ViewerTab::onActiveInputDataKindChanged()
             if (GuiAppInstancePtr guiApp = gui->getApp()) {
                 QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
                 // The viewer shows a GeoTexturePaint's binding on the geometry feeding it while its
-                // panel is open, and again after each bake or Group edit.
-                const auto renderPreview = [this]() {
-                    if (_imp->viewerNode && (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry)) {
-                        if (const NodePtr viewerNode = _imp->viewerNode->getNode()) {
-                            viewerNode->markHashDirty();
-                        }
-                        _imp->viewerNode->renderCurrentFrame(true);
-                    }
-                };
-                const auto refreshPreview = [this, paintNode, renderPreview]() {
+                // panel is open. Edits of that node re-render the viewer through the downstream
+                // walks, as setGeometryPaintPreview() registers it with the node.
+                const auto refreshPreview = [this, paintNode]() {
                     if (!_imp->viewerNode) {
                         return;
                     }
@@ -1715,22 +1708,11 @@ ViewerTab::onActiveInputDataKindChanged()
                     if (previewNode == _imp->geometryPaintPreview.lock()) {
                         return;
                     }
-                    for (const QMetaObject::Connection& connection : _imp->geometryPaintPreviewConnections) {
-                        QObject::disconnect(connection);
-                    }
-                    _imp->geometryPaintPreviewConnections.clear();
                     _imp->geometryPaintPreview = previewNode;
                     _imp->viewerNode->setGeometryPaintPreview(previewNode);
-                    if (previewNode) {
-                        for (const char* name : { kTexturePaintParamBakeGeneration, kGeoTexturePaintParamGroup }) {
-                            const KnobIPtr knob = previewNode->getKnobByName(name);
-                            const std::shared_ptr<KnobSignalSlotHandler> handler = knob ? knob->getSignalSlotHandler() : std::shared_ptr<KnobSignalSlotHandler>();
-                            if (handler) {
-                                _imp->geometryPaintPreviewConnections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, this, renderPreview));
-                            }
-                        }
+                    if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
+                        _imp->viewerNode->renderCurrentFrame(true);
                     }
-                    renderPreview();
                 };
                 QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, this, refreshPreview);
                 refreshPreview();

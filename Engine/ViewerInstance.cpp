@@ -4466,14 +4466,25 @@ ViewerInstance::findGeometryPreviewFor(const EffectInstancePtr& viewed,
 void
 ViewerInstance::setGeometryPaintPreview(const NodePtr& node)
 {
+    NodePtr previous;
     {
         std::lock_guard<std::mutex> k(_imp->geometryPaintPreviewMutex);
-        if (_imp->geometryPaintPreview.lock() == node) {
+        previous = _imp->geometryPaintPreview.lock();
+        if (previous == node) {
             return;
         }
         _imp->geometryPaintPreview = node;
     }
-    if (const NodePtr self = getNode()) {
+    const NodePtr self = getNode();
+    if (previous) {
+        previous->removeOffGraphViewer(self.get());
+    }
+    // Any edit of the preview, of its knobs or its inputs, then re-renders this viewer and moves
+    // its hash, as one of a node it is downstream of would.
+    if (node && self) {
+        node->addOffGraphViewer(self);
+    }
+    if (self) {
         self->markHashDirty();
     }
 }

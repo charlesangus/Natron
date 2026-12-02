@@ -2,7 +2,8 @@
 
 Graph: GeoPrimitive (grid, 2 x 2, 8 x 8 quads) -> GeoWrangle (point Cd: green where x <= 0, yellow
 elsewhere) -> GeoGroup (primitive group "left": the quads with every point at x <= 0) -> GeoUVFlatten
--> GeoTexturePaint, with the Viewer on GeoUVFlatten, the 3D view in the top view (C) and framed (A).
+-> GeoTexturePaint, with the Viewer on GeoUVFlatten, the 3D view in the top view (C) and framed (A),
+its ground grid hidden (Ctrl+G) so that its red and blue axis lines are not sampled as paint.
 Navigation is the preset whose Ctrl+left drag tumbles, so a plain left drag paints. The grid's place
 on screen is found from its Cd colours; every check reads the screen.
 
@@ -59,6 +60,9 @@ MAX_STRAY_FRACTION = 0.02
 IMAGE_SAMPLE_STEP = 3
 MIN_IMAGE_PIXELS = 50
 MAX_STRAY_SAMPLES = 3
+TUMBLE_ATTEMPTS = 2
+TUMBLE_STEPS = 30
+TUMBLE_TIMEOUT_S = 10.0
 
 try:
     import NatronEngine
@@ -185,16 +189,27 @@ try:
         mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton, modifiers)
         QApplication.processEvents()
 
+    def hide_ground_grid():
+        """Hides the view's ground grid (Ctrl+G), whose red and blue axis lines cross the painted grid
+        at its centre and would be sampled as paint."""
+        if prop("natronSceneShowGrid") is not True:
+            return True
+        key(view(), Qt.Key_G, Qt.ControlModifier)
+        ok = yield ("until", lambda: prop("natronSceneShowGrid") is False, POLL_TIMEOUT_S)
+        return ok
+
     def top_view():
-        """Puts the 3D view in the top view and frames everything, so the grid lies flat on screen."""
+        """Puts the 3D view in the top view and frames everything, so the grid lies flat on screen,
+        with the ground grid hidden."""
         v = view()
         if v is None:
             return False
         key(v, Qt.Key_C)
         ok = yield ("until", lambda: prop("natronSceneViewMode") == "top", POLL_TIMEOUT_S)
         key(view(), Qt.Key_A)
+        hidden = yield from hide_ground_grid()
         yield settle()
-        return ok
+        return ok and hidden
 
     # Screen colours
 
@@ -412,7 +427,9 @@ try:
     def bake_session(close):
         """Closes the open session with close() and waits for its bake to land and its overlay to go."""
         generation = bake_generation()
-        close()
+        closing = close()
+        if closing is not None:
+            yield from closing
         ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
         check(ok, "the session's bake landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         ok = yield ("until", lambda: overlay_count() == 0, POLL_TIMEOUT_S)
@@ -430,11 +447,21 @@ try:
         check(ok, "the unbaked stroke is drawn over the view")
 
         def tumble():
+            # The view publishes its free camera when it next paints, not when the drag moves it,
+            # so the check waits for a paint; a drag that did not take is sent once more.
             before = free_camera()
-            drag(view(), view().rect().center(), view().rect().center() + QPoint(140, 60), Qt.ControlModifier, steps=10)
-            after = free_camera()
-            report("NOTE free camera before %r after %r" % (before, after))
-            check(before != after, "a Ctrl+left drag tumbles the camera, closing the session")
+            moved = False
+            for attempt in range(TUMBLE_ATTEMPTS):
+                v = view()
+                centre = v.rect().center()
+                drag(v, centre, centre + QPoint(140, 60), Qt.ControlModifier, steps=TUMBLE_STEPS)
+                v.update()
+                moved = yield ("until", lambda: free_camera() != before, TUMBLE_TIMEOUT_S)
+                if moved:
+                    break
+                report("NOTE the Ctrl+left drag left the free camera at %r (attempt %d)" % (free_camera(), attempt + 1))
+            report("NOTE free camera before %r after %r" % (before, free_camera()))
+            check(moved, "a Ctrl+left drag tumbles the camera, closing the session")
 
         yield from bake_session(tumble)
         ok = yield from top_view()
@@ -667,7 +694,7 @@ try:
             check(not message, "%s reports no error (%r)" % (node.getPluginID(), message))
         yield from show_scene_graph()
         ok = yield from top_view()
-        check(ok, "the view is in the top view")
+        check(ok, "the view is in the top view, its ground grid hidden")
 
         open_panel(paint)
         ok = yield ("until", lambda: panel_of(paint) is not None, POLL_TIMEOUT_S)

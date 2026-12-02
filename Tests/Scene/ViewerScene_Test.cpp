@@ -779,7 +779,15 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     // The viewer shows the grid, not the paint node's display source.
     EXPECT_FALSE(_viewer->getLastEvaluatedSceneDisplay(0, NULL, NULL));
 
-    // A bake moves the paint node's hash, and the next evaluation shows the new texture version.
+    // The viewer is not downstream of the paint node, yet its edits reach the viewer as if it
+    // were: the walks that pick the viewers to re-render find it.
+    std::list<ViewerInstance*> reached;
+    paint->hasViewersConnected(&reached);
+    ASSERT_EQ(1u, reached.size());
+    EXPECT_EQ(_viewer, reached.front());
+
+    // A bake moves the paint node's hash and with it the viewer's, unasked, and the next
+    // evaluation shows the new texture version.
     const LiveTextureSourceList before = SceneOps::getLiveTextures(previewed);
     ASSERT_FALSE(before.empty());
     const std::string uriBefore = before.front().getUri(1.);
@@ -787,7 +795,6 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     KnobIntPtr generation = std::dynamic_pointer_cast<KnobInt>(paint->getKnobByName(kTexturePaintParamBakeGeneration));
     ASSERT_TRUE(bool(generation));
     generation->setValue(generation->getValue() + 1);
-    _viewerNode->markHashDirty();
     EXPECT_NE(hashPreviewed, _viewer->getHash());
     EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
     ScenePayload rebaked;
@@ -797,6 +804,23 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     EXPECT_NE(uriBefore, after.front().getUri(1.));
     EXPECT_FALSE(_viewer->showGeometryFrame(0, frame));
     EXPECT_FALSE(rebaked.isSameStack(previewed));
+
+    // So does connecting a Base image: an edit of the paint node, which is not upstream of the viewer.
+    NodePtr base = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(base));
+    const std::string uriRebaked = after.front().getUri(1.);
+    const U64 hashRebaked = _viewer->getHash();
+    connectNodes(base, paint, kGeoTexturePaintInputBase, true);
+    EXPECT_NE(hashRebaked, _viewer->getHash());
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload withBase;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &withBase, &error)) << error;
+    const LiveTextureSourceList afterBase = SceneOps::getLiveTextures(withBase);
+    ASSERT_FALSE(afterBase.empty());
+    EXPECT_NE(uriRebaked, afterBase.front().getUri(1.));
+    EXPECT_GT(countViewerBoundMeshes(withBase), 0u);
+    EXPECT_FALSE(_viewer->showGeometryFrame(0, frame));
+    EXPECT_FALSE(withBase.isSameStack(rebaked));
 
     // Geometry that does not feed the paint node gets no binding.
     _viewerNode->disconnectInput(0);
@@ -812,6 +836,9 @@ TEST_F(ViewerSceneTest, GeometryPaintPreviewBindsGeometryFeedingIt)
     connectNodes(grid, _viewerNode, 0, true);
     _viewer->setGeometryPaintPreview(NodePtr());
     EXPECT_FALSE(bool(_viewer->getGeometryPaintPreview()));
+    reached.clear();
+    paint->hasViewersConnected(&reached);
+    EXPECT_TRUE(reached.empty());
     EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
     ScenePayload cleared;
     ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &cleared, &error)) << error;

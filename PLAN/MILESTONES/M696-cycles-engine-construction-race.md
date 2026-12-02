@@ -43,14 +43,14 @@ Any of these can run while another thread builds an engine that reads the unlock
 
 ## Phase 696.2: Fix
 
-- [ ] M696.P2.T1 — Fix the engine-construction race in the product
+- [x] M696.P2.T1 — Fix the engine-construction race in the product
   - files: per T1; likely `Engine/Nodes/Scene/HydraRenderImpl.cpp`, the registration sites above, and a process-start init (`Engine/AppManager.cpp` or the Hydra init)
   - approach:
     - Per T1. If the registrations are the race, hoist every scene-index registration into one init that runs once, before any engine can be built.
     - Add a regression test that builds engines on several threads at the same time on a fresh process.
   - verify: T1's repeat command passes 30 of 30 under load, and the new test passes
   - size: L
-- [ ] M696.P2.T2 — Fix USDRenderStormTest if its cause differs
+- [x] M696.P2.T2 — Fix USDRenderStormTest if its cause differs
   - files: per T1
   - approach: if T1 found a separate cause, fix it in the product with a test. Otherwise check the T1 repeat run after P2.T1 and record the result.
   - verify: `ctest -R USDRenderStorm --repeat until-fail:30 -j8` passes under load
@@ -78,3 +78,4 @@ Any of these can run while another thread builds an engine that reads the unlock
   - **Remaining hold:** a Cycles or MoonRay render delegate's destructor, which ends its session, has to stay under the engine-lifecycle lock. USD's engine destructor deletes the renderer and unregisters from the tracker in one private step, and it also changes HfPluginRegistry's unlocked plug-in reference counts. So the viewport's engine build can wait behind another thread's Cycles teardown.
   - **User decision:** ship M696 as is, and file a follow-up so the viewer never blocks paint on an engine build.
   - Round-1 fixes are in b5f9924a22.
+- 2026-12-01 (PM) — Merged as #454 (972ca14681) after two consecutive green PR CI runs (46732457582 attempts 1 and 2). Round 1: section-count test, isolate in run(), guimain hook, many-thread Cycles test (b5f9924a22); pause/stop before delete removed again because MoonRay's SIGSTOP blocked SIGTERM, plus a KnobGuiChoice null guard (4cee3bb2a2).

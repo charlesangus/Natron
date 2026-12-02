@@ -710,6 +710,7 @@ future core work has solid ground to build on.
 | M700 | CI Test Determinism II | doing | M697 | bosley-executor-2 | E14 | | | [M700-ci-test-determinism-ii.md](PLAN/MILESTONES/M700-ci-test-determinism-ii.md) |
 | M701 | Multi-Dimension Expression Listeners | doing | M638 | bosley-executor-2 | E14 | | | [M701-multi-dimension-expression-listeners.md](PLAN/MILESTONES/M701-multi-dimension-expression-listeners.md) |
 | M702 | Utility Renderer Stop Latency | doing | M697 | bosley-executor-2 | E14 | | | [M702-utility-renderer-stop-latency.md](PLAN/MILESTONES/M702-utility-renderer-stop-latency.md) |
+| M703 | Writer Cancel Before Start | doing | M698 | bosley-executor-2 | E14 | | | [M703-writer-cancel-before-start.md](PLAN/MILESTONES/M703-writer-cancel-before-start.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
 | M642 | Pause At Loop Wrap | todo | - |  | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |

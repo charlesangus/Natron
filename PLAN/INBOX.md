@@ -6,12 +6,6 @@
 
 `Tests/gui/m172_gl_context_loss.py` fails twice, deterministically: `[host-overlay] floated` and `floated-twice` measure 0 text pixels (docked 1496, need 448), and results.txt notes "could not save .../m172-host-overlay-floated.png". Both `widget.grab()` and the screen-grab fallback returned null for the floated 2D `ViewerGL`, so either the floated viewer is zero-size or uninitialised when captured, or it really stops drawing. It reproduces on main's code, with no M699. Find whether the viewer or the script is wrong; viewer and float changes since M172 (M514, F28, M481, F29) are suspects. Small, E10 or E2.
 
-### 2026-12-02T00:30:00Z — change-request — Cancel before the writer takes its render
-- refs: M698
-- from: bosley-executor-2 (M698 - Writer Abort Atomicity)
-
-A writer cancel (progress panel, node abort) that lands after `GenericSchedulerThread::startTask` queues a render but before the scheduler thread takes it doesn't abort that render: `abortThreadedTaskIfWorking` sees the thread idle, and the render then runs in full. Abort the head task not yet taken, so it never starts. Renders queued behind it by the writer's own queue must still run, because they advance through `notifyRenderFinished`. The M697/M698 stop-window hooks make it testable. Small, E14.
-
 ### 2026-11-30T00:00:00Z — change-request — Kernel language dict attributes
 - refs: none
 - from: bosley-executor-2 (M362 - Geometry Operators II, user decision 2026-11-30: `d@` stays out of M362)

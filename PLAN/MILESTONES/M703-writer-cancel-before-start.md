@@ -1,0 +1,24 @@
+# M703 - Writer Cancel Before Start
+
+A writer cancel (progress panel, node abort) that lands after `GenericSchedulerThread::startTask` queues a render but before the scheduler thread takes it doesn't abort that render: `abortThreadedTaskIfWorking` (added by M698 - Writer Abort Atomicity) sees the thread idle, and the render then runs in full. Inbox 2026-12-02T00:30, left out of M698's scope.
+
+## Scope
+
+**In:**
+- An abort marks the head task that is queued but not yet taken, so it never starts (or starts already aborted and ends at once through the normal stop path).
+- Renders queued behind it by the writer's own queue still run: they advance through `notifyRenderFinished` from `DefaultScheduler::onRenderStopped`, so the aborted head must still reach the stop path that advances the queue (see M698's Decisions — dropping a task without `stopRender` stalls the writer's queue, `BlockingBackgroundRender` and the app render queue).
+- A test using the M697/M698 stop-window hooks (`setStopWindowHookForTesting`, `StopWindowPointEnum`) that queues a task, aborts before the thread takes it, and asserts the task never renders a frame while a task queued behind it still runs.
+
+**Out:**
+- The viewer abort path (`ViewerInstance`).
+- Render-queue retry/failure policy.
+
+## Phase 703.1: Fix
+
+- [ ] M703.P1.T1 — Abort a queued-but-untaken head task without stalling the writer's queue
+  - files: `Engine/GenericSchedulerThread.{h,cpp}` (`startTask`, `abortThreadedTaskIfWorking`, `dropPendingTasks`, the take point in `run()`/`threadLoopOnce`, the stop-window hooks), `Engine/OutputSchedulerThread.{h,cpp}` (`abortRenderingInternal`, `onRenderStopped`, `notifyRenderFinished`), `Tests/SchedulerAbortLatency_Test.cpp` (M698's test is the model)
+  - approach: Under the same `enqueuedTasksMutex` section M698 uses, when the thread is idle but a task is queued, flag that task as aborted so the thread, on taking it, goes straight to the normal stop/finished path (no frames rendered) — never silently drop it. Record in Decisions how the aborted head reaches `notifyRenderFinished`.
+  - verify: new test(s) in `Tests/SchedulerAbortLatency_Test.cpp`: abort between `startTask` and the take → the task renders no frame and its stop path runs; a second task queued behind it still runs to completion. Fails without the fix. `ctest -R SchedulerAbortLatency --repeat until-fail:50 -j4` passes.
+  - size: M
+
+## Decisions

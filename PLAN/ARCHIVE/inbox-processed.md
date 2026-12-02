@@ -1188,3 +1188,10 @@ Update (bosley-executor-2, 2026-12-02): M697 - Render Test Determinism added a s
 
 `Backends/NatronUtilityCancelLatency` (`Tests/Scene/NatronUtilityCancel_Test.cpp:547`) failed with the renderer's own measured stop latency (`kUtilityStatStopLatencyMs`, added by M697 - Render Test Determinism) at 509 ms against the 500 ms bound. That number already excludes scheduling delay, so on a loaded runner the Utility renderer really took over 500 ms between the stop request and the stopped frame returning. Find which stage doesn't check for a stop often enough (a long pass, a BVH build, a GPU wait), and make it check. Don't raise the bound. Small, E19 or E2.
 - applied: 2026-12-02 by bosley-executor-2 → M702 - Utility Renderer Stop Latency
+
+### 2026-12-02T00:30:00Z — change-request — Cancel before the writer takes its render
+- refs: M698
+- from: bosley-executor-2 (M698 - Writer Abort Atomicity)
+
+A writer cancel (progress panel, node abort) that lands after `GenericSchedulerThread::startTask` queues a render but before the scheduler thread takes it doesn't abort that render: `abortThreadedTaskIfWorking` sees the thread idle, and the render then runs in full. Abort the head task not yet taken, so it never starts. Renders queued behind it by the writer's own queue must still run, because they advance through `notifyRenderFinished`. The M697/M698 stop-window hooks make it testable. Small, E14.
+- applied: 2026-12-02 by bosley-executor-2 → M703 - Writer Cancel Before Start

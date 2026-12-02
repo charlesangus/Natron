@@ -1750,7 +1750,7 @@ class ExpressionReadRecorder {
 public:
     typedef std::vector<std::pair<KnobIWPtr, int>> Reads;
 
-    explicit ExpressionReadRecorder(const KnobI* evaluating);
+    ExpressionReadRecorder(const KnobI* evaluating, int evaluatingDimension);
     ~ExpressionReadRecorder();
 
     static void record(KnobI* knob, int dimension);
@@ -1766,6 +1766,7 @@ private:
 
     ExpressionReadRecorder* _outer;
     const KnobI* _evaluating;
+    int _evaluatingDimension;
     Reads _reads;
 };
 

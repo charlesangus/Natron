@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -339,4 +340,83 @@ TEST_F(PySetExpressionEvaluatesTest, AnExpressionOnTheRotoNodeReachesTheSelected
     EXPECT_DOUBLE_EQ(0.5, key.getValue());
     EXPECT_GE(renderRequests, 1);
     context->clearSelection(RotoItem::eSelectionReasonOther);
+}
+
+namespace {
+
+// The dimensions of `knob` that listen to another dimension of `knob`, with the dimension read.
+std::map<int, int>
+selfListeningDimensions(const KnobIPtr& knob)
+{
+    std::map<int, int> ret;
+    KnobI::ListenerDimsMap listeners;
+    knob->getListeners(listeners);
+    for (KnobI::ListenerDimsMap::const_iterator it = listeners.begin(); it != listeners.end(); ++it) {
+        if (it->first.lock() != knob) {
+            continue;
+        }
+        for (std::size_t i = 0; i < it->second.size(); ++i) {
+            if (it->second[i].isListening) {
+                ret[(int)i] = it->second[i].targetDim;
+            }
+        }
+    }
+
+    return ret;
+}
+
+} // namespace
+
+TEST_F(PySetExpressionEvaluatesTest, ADimensionFollowsAnotherDimensionOfItsKnob)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(constant != nullptr);
+    KnobIPtr color = constant->getKnobByName(kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+
+    run("c = " + py(constant) + ".getParam('" kConstantParamColor "')\n"
+                                "c.setValue(0.1, 0)\n"
+                                "assert c.setExpression('thisNode." kConstantParamColor ".getValue(0)', False, 1)\n"
+                                "assert abs(c.getValue(1) - 0.1) < 1e-9, c.getValue(1)\n");
+    const std::map<int, int> listening = selfListeningDimensions(color);
+    ASSERT_EQ(1u, listening.size());
+    ASSERT_EQ(1u, listening.count(1));
+    EXPECT_EQ(0, listening.find(1)->second);
+
+    run("c.setValue(0.3, 0)\n"
+        "assert abs(c.getValue(1) - 0.3) < 1e-9, c.getValue(1)\n"
+        "c.setValue(0.5, 0)\n"
+        "assert abs(c.getValue(1) - 0.5) < 1e-9, c.getValue(1)\n"
+        "c.setValue(0.7, 0)\n"
+        "assert abs(c.getValue(1) - 0.7) < 1e-9, c.getValue(1)\n");
+}
+
+TEST_F(PySetExpressionEvaluatesTest, ADimensionReadingItselfRegistersNoListener)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(constant != nullptr);
+    KnobIPtr color = constant->getKnobByName(kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+
+    run("c = " + py(constant) + ".getParam('" kConstantParamColor "')\n"
+                                "assert c.setExpression('thisNode." kConstantParamColor ".getValue(0) + 1', False, 0)\n"
+                                "c.getValue(0)\n");
+    EXPECT_TRUE(selfListeningDimensions(color).empty());
+}
+
+TEST_F(PySetExpressionEvaluatesTest, TwoDimensionsReadingEachOtherTerminate)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(constant != nullptr);
+    KnobIPtr color = constant->getKnobByName(kConstantParamColor);
+    ASSERT_TRUE(bool(color));
+
+    run("c = " + py(constant) + ".getParam('" kConstantParamColor "')\n"
+                                "assert c.setExpression('thisNode." kConstantParamColor ".getValue(1)', False, 0)\n"
+                                "assert c.setExpression('thisNode." kConstantParamColor ".getValue(0)', False, 1)\n"
+                                "c.getValue(0)\n"
+                                "c.getValue(1)\n"
+                                "c.setValue(0.4, 2)\n");
+    EXPECT_FALSE(color->getExpression(0).empty());
+    EXPECT_FALSE(color->getExpression(1).empty());
 }

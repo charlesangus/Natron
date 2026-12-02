@@ -439,7 +439,7 @@ Knob<T>::evaluateExpression(double time,
     randomSeed( time, hashFunction(dimension) );
     bool exprOk;
     {
-        ExpressionReadRecorder reads(this);
+        ExpressionReadRecorder reads(this, dimension);
         exprOk = executeExpression(time, view, dimension, &ret, error);
         registerExpressionReads(dimension, reads.getReads(), true);
     }
@@ -466,7 +466,7 @@ Knob<T>::evaluateExpression_pod(double time,
     randomSeed( time, hashFunction(dimension) );
     bool exprOk;
     {
-        ExpressionReadRecorder reads(this);
+        ExpressionReadRecorder reads(this, dimension);
         exprOk = executeExpression(time, view, dimension, &ret, error);
         registerExpressionReads(dimension, reads.getReads(), true);
     }

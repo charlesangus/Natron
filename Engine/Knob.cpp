@@ -3214,9 +3214,11 @@ namespace {
 thread_local ExpressionReadRecorder* innermostExpressionReadRecorder = NULL;
 } // anon namespace
 
-ExpressionReadRecorder::ExpressionReadRecorder(const KnobI* evaluating)
+ExpressionReadRecorder::ExpressionReadRecorder(const KnobI* evaluating,
+                                               int evaluatingDimension)
     : _outer(innermostExpressionReadRecorder)
     , _evaluating(evaluating)
+    , _evaluatingDimension(evaluatingDimension)
     , _reads()
 {
     innermostExpressionReadRecorder = this;
@@ -3232,7 +3234,7 @@ ExpressionReadRecorder::record(KnobI* knob,
                                int dimension)
 {
     ExpressionReadRecorder* recorder = innermostExpressionReadRecorder;
-    if (!recorder || !knob || (knob == recorder->_evaluating)) {
+    if (!recorder || !knob || ((knob == recorder->_evaluating) && (dimension == recorder->_evaluatingDimension))) {
         return;
     }
     for (const std::pair<KnobIWPtr, int>& read : recorder->_reads) {
@@ -3305,10 +3307,15 @@ KnobHelper::registerExpressionReads(int dimension,
     const KnobIPtr thisKnob = shared_from_this();
     for (const std::pair<KnobIWPtr, int>& read : unknown) {
         const KnobIPtr source = read.first.lock();
-        if (!source || (source == thisKnob)) {
+        if (!source) {
             continue;
         }
         const int sourceDimension = (read.second >= 0) && (read.second < source->getDimension()) ? read.second : -1;
+        // A dimension listening to itself would refresh forever; another dimension of the same
+        // knob is an ordinary dependency.
+        if ((source == thisKnob) && ((sourceDimension == -1) || (sourceDimension == dimension))) {
+            continue;
+        }
         source->addListener(true, dimension, sourceDimension, thisKnob);
     }
 }
@@ -4124,7 +4131,7 @@ KnobHelper::setExpressionInternal(int dimension,
     std::string exprInvalid;
     PyObject* function = 0;
     const U64 functionGeneration = gExpressionFunctionsGeneration.load();
-    ExpressionReadRecorder validationReads(this);
+    ExpressionReadRecorder validationReads(this, dimension);
     try {
         exprCpy = validateExpressionInternal(expression, dimension, hasRetVariable, &exprResult, &function);
     } catch (const std::exception &e) {

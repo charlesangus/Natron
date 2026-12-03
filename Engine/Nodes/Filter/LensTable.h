@@ -207,7 +207,10 @@ namespace LensTrace {
             Sphere,
             EvenAsphere,
             OddAsphere,
+            Biconic,
+            Toroidal,
         };
+        // Optics::Surface's values, which each kind reads as Optics::TraceSystem does.
         struct Surface {
             SurfaceKind kind = SurfaceKind::Plane;
             bool stop = false;
@@ -216,8 +219,15 @@ namespace LensTrace {
             double curvature = 0.;
             double conic = 0.;
             double semiDiameter = 0.;
+            double curvatureX = 0.;
+            double conicX = 0.;
+            double rotationRadius = 0.;
             std::vector<double> coefficients;
         };
+        // Cylinders have no kind and come out as spheres: LensTable::build refuses anamorphic lenses
+        // before it gets here.
+        static Surface fromOptics(const Optics::Surface& s,
+                                  const Optics::SurfaceLayout& layout);
         struct Task {
             int wavelength = 0;
             // Signed relative defocus: the object point sits at focusDistance / (1 - u) from the

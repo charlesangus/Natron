@@ -34,7 +34,8 @@
 namespace Natron {
 namespace Optics {
 
-    // Cylinders have power in one plane only: CylinderX in y-z, CylinderY in x-z.
+    // Cylinders have power in one plane only: CylinderX in y-z, CylinderY in x-z. Biconic and toroidal
+    // surfaces have their own power in each.
     enum class Meridian {
         YZ,
         XZ,

@@ -149,12 +149,12 @@ TEST(OpticsZemax, MalformedNumberNamesTheLine)
 
 TEST(OpticsZemax, UnsupportedSurfaceTypeIsAnError)
 {
-    const std::string text = "SURF 0\n  CURV 0\n  DISZ INFINITY\nSURF 1\n  TYPE TOROIDAL\n  CURV 0\n  DISZ 1\n";
+    const std::string text = "SURF 0\n  CURV 0\n  DISZ INFINITY\nSURF 1\n  TYPE GRID_SAG\n  CURV 0\n  DISZ 1\n";
     Prescription lens;
     LensFileError error;
     EXPECT_FALSE(parseZemax(text, &lens, &error));
     EXPECT_EQ(error.line, 5);
-    EXPECT_NE(error.message.find("TOROIDAL"), std::string::npos);
+    EXPECT_NE(error.message.find("GRID_SAG"), std::string::npos);
 }
 
 TEST(OpticsZemax, UnknownExtensionIsAnError)
@@ -416,4 +416,80 @@ TEST(OpticsZemax, NamedGlassIsLookedUpInTheCatalogue)
     EXPECT_FALSE(parseZemax(unknown, &lens, &error));
     EXPECT_EQ(error.line, 6);
     EXPECT_NE(error.message.find("NO-SUCH-GLASS"), std::string::npos) << error.message;
+}
+
+// The y-z section is CURV and CONI; PARM 1 is the x radius and PARM 2 the x conic.
+TEST(OpticsZemax, BiconicTakesItsXSectionFromParm)
+{
+    const std::string text = singleSurface("  TYPE BICONICX\n  CURV 0.02\n  CONI -0.5\n  PARM 1 -80\n  PARM 2 1.5\n");
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(parseZemax(text, &lens, &error)) << error.text();
+    const Surface& s = lens.surfaces[0];
+    EXPECT_EQ(s.type, SurfaceType::Biconic);
+    EXPECT_DOUBLE_EQ(s.curvature, 0.02);
+    EXPECT_DOUBLE_EQ(s.conic, -0.5);
+    EXPECT_DOUBLE_EQ(s.curvatureX, -1. / 80.);
+    EXPECT_DOUBLE_EQ(s.conicX, 1.5);
+    EXPECT_TRUE(lens.isAnamorphic());
+}
+
+TEST(OpticsZemax, BiconicXRadiusZeroIsFlat)
+{
+    const std::string text = singleSurface("  TYPE BICONICX\n  CURV 0.02\n  PARM 1 0\n");
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(parseZemax(text, &lens, &error)) << error.text();
+    EXPECT_DOUBLE_EQ(lens.surfaces[0].curvatureX, 0.);
+}
+
+// PARM 1 is the radius of rotation and PARM 2 onwards the y^2, y^4, ... coefficients.
+TEST(OpticsZemax, ToroidTakesItsRotationAndPolynomialFromParm)
+{
+    const std::string text = singleSurface("  TYPE TOROIDAL\n  CURV 0.02\n  PARM 1 120\n  PARM 2 1e-3\n  PARM 3 -2e-6\n  PARM 4 0\n");
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(parseZemax(text, &lens, &error)) << error.text();
+    const Surface& s = lens.surfaces[0];
+    EXPECT_EQ(s.type, SurfaceType::Toroidal);
+    EXPECT_DOUBLE_EQ(s.curvature, 0.02);
+    EXPECT_DOUBLE_EQ(s.rotationRadius, 120.);
+    ASSERT_EQ(s.coefficients.size(), 2u);
+    EXPECT_DOUBLE_EQ(s.coefficients[0], 1e-3);
+    EXPECT_DOUBLE_EQ(s.coefficients[1], -2e-6);
+}
+
+// Lengths scale with the unit; a y^(2i) coefficient scales with the length to the power 1 - 2i.
+TEST(OpticsZemax, BiconicAndToroidScaleWithTheUnit)
+{
+    const std::string biconic = singleSurface("  TYPE BICONICX\n  CURV 2\n  PARM 1 -8\n", "UNIT CM\n");
+    const std::string toroid = singleSurface("  TYPE TOROIDAL\n  CURV 2\n  PARM 1 12\n  PARM 2 0.1\n", "UNIT CM\n");
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(parseZemax(biconic, &lens, &error)) << error.text();
+    EXPECT_DOUBLE_EQ(lens.surfaces[0].curvature, 0.2);
+    EXPECT_DOUBLE_EQ(lens.surfaces[0].curvatureX, -1. / 80.);
+    ASSERT_TRUE(parseZemax(toroid, &lens, &error)) << error.text();
+    EXPECT_DOUBLE_EQ(lens.surfaces[0].rotationRadius, 120.);
+    EXPECT_DOUBLE_EQ(lens.surfaces[0].coefficients[0], 0.01);
+}
+
+TEST(OpticsZemax, BiconicFixtureParses)
+{
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/biconic.zmx", &lens, &error)) << error.text();
+    EXPECT_EQ(lens.id, "biconic");
+    ASSERT_EQ(lens.surfaces.size(), 3u);
+    EXPECT_EQ(lens.surfaces[0].type, SurfaceType::Biconic);
+    EXPECT_DOUBLE_EQ(lens.surfaces[0].curvatureX, 1. / 60.);
+    EXPECT_DOUBLE_EQ(lens.surfaces[0].conicX, -1.);
+    EXPECT_EQ(lens.surfaces[1].type, SurfaceType::Toroidal);
+    EXPECT_DOUBLE_EQ(lens.surfaces[1].rotationRadius, -60.);
+    ASSERT_EQ(lens.surfaces[1].coefficients.size(), 1u);
+    EXPECT_DOUBLE_EQ(lens.surfaces[1].coefficients[0], 1e-5);
+    EXPECT_EQ(lens.surfaces[2].type, SurfaceType::Stop);
+    ASSERT_TRUE(lens.imageDistance.has_value());
+    EXPECT_DOUBLE_EQ(*lens.imageDistance, 50.);
+    EXPECT_TRUE(lens.isAnamorphic());
 }

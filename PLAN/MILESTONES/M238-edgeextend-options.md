@@ -53,7 +53,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
   - approach: apply IErodeDilate's fractional kernel to the chosen matte before the threshold, render-scaled. The RoI grows by |erode|.
   - verify: erode shrinks the solid region, a negative value grows it, eroding past the matte leaves nothing solid, and 0 is the identity.
   - size: M
-- [ ] M238.P1.T4 — Push-pull fill and fill extent replace the slices (CPU)
+- [x] M238.P1.T4 — Push-pull fill and fill extent replace the slices (CPU)
   - files: `Engine/Nodes/Filter/EdgePush.{h,cpp}`, `Engine/Nodes/Filter/EdgeFillKit.{h,cpp}` (fill extent), `Engine/Nodes/Filter/BloomKernels.h`, `Tests/Native/NativeEdgePush_Test.cpp`
   - approach: remove `size`, `slices`, `sliceSigmas` and `kMaxSlices`. Build a weighted pyramid of (straight colour·w, w) with [1 3 3 1] decimation, reusing Bloom's helpers, down until no level has a zero-weight pixel or it reaches 1 px. Come back up with bicubic upsampling, merge each finer level over the coarser one (`a + b(1 − αa)`), and normalise. The output is `w·src + (1 − w)·fill`; if nothing is solid, the fill is 0. The kit's `fillExtent` sets the output RoD and the RoI, which is the whole extent.
   - verify: solid pixels are unchanged; a pixel 500 px from the matte gets the nearest edge colour; nothing solid gives black with no NaN; RoD And Format fills outside the source RoD; a tiled render equals a whole-frame render bit-exact.

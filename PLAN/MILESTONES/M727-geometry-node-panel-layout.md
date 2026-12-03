@@ -23,12 +23,12 @@ F21 - Geometry Operators UAT round 1 (user, 2026-12-03): "need to clean up the n
 
 ## Phase 727.2: Apply
 
-- [ ] M727.P2.T1 — Reorganise the F21 geometry node panels
+- [x] M727.P2.T1 — Reorganise the F21 geometry node panels
   - files: `Engine/Nodes/Geometry/*.cpp` (each node's knob creation), any shared knob helpers
   - approach: Follow the plan table; groups via the existing group/page knob types; no name/default changes.
   - verify: ctest green (knob-name and default tests unchanged); grep shows no knob renamed.
   - size: L
-- [ ] M727.P2.T2 — Panel screenshot script
+- [x] M727.P2.T2 — Panel screenshot script
   - files: `Tests/gui/m727_geometry_panels.py`
   - approach: Create each node, open its properties panel, save `m727-<node>.png` (one file per node).
   - verify: GUI gate passes; screenshots sent to the user one file each for sign-off.
@@ -37,3 +37,4 @@ F21 - Geometry Operators UAT round 1 (user, 2026-12-03): "need to clean up the n
 ## Decisions
 - 2026-12-03 (PM, P1.T1) — Convention written to `Engine/Nodes/README.md` ("Panel layout"): nodes with about eight controls or fewer stay flat; order selection → main operation → secondary twirl-downs (named by what they control, script name = camelCase label, never `group`) → advanced (closed) → output names last; only the main section opens by default; separators split runs inside a section, none next to a twirl-down; `Use <X>`/`Output <X>` toggle right before its field. Per-node plan for the 36 F21 geometry nodes kept at `.local/tmp/m727-plan.md` (18 grouped, 11 separators only, 7 already fine; GeoTimeShift drops out with M726). Shared `geoOpsAdd*Knob` helpers (`GeoAttribOpsCommon.h` ~108–119) need group-taking versions plus `geoOpsAddGroup`/`geoOpsAddSeparator`.
 - 2026-12-03 (user) — Hide mode-dependent groups that don't apply (Fuse snap modes, Boolean depth matching, Trail velocity, PolyExtrude spine). Disable a field while its `Use <X>` toggle is off, on every F21 node. Keep existing pages (GeoBoolean 2, GeoPolyExtrude 5); organise within each page only.
+- 2026-12-03 (user) — Approved all 40 panel screenshots ("The panels are good").

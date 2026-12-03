@@ -170,6 +170,7 @@
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -738,6 +739,8 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    // Every MaterialX backend must be registered before this, as it registers each renderer once.
+    EngineLifecycle::addSceneIndexRegistration(&MtlxSceneIndex::registerForRenderers);
     // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
     // when first used.
     EngineLifecycle::registerAllSceneIndices();

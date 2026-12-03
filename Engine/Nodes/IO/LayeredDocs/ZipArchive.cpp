@@ -29,7 +29,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <fstream>
 #include <new>
 #include <span>
 #include <stdexcept>
@@ -51,21 +50,34 @@ namespace {
 
     bool
     readWholeFile(const std::string& path,
-                  std::vector<std::byte>* bytes)
+                  std::vector<std::byte>* bytes,
+                  std::string* error)
     {
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        const File file(path);
 
-        if (!file) {
+        if (!file.isOpen()) {
+            *error = "Could not read " + path + ": it is missing or not a regular file";
+
             return false;
         }
-        const std::streamoff size = file.tellg();
-        if (size < 0) {
+        try {
+            bytes->resize((std::size_t)file.size());
+        } catch (const std::bad_alloc&) {
+            *error = "Could not read " + path + ": out of memory holding its " + std::to_string(file.size()) + " bytes";
+
+            return false;
+        } catch (const std::length_error&) {
+            *error = "Could not read " + path + ": out of memory holding its " + std::to_string(file.size()) + " bytes";
+
             return false;
         }
-        bytes->resize((std::size_t)size);
-        file.seekg(0);
+        if (!bytes->empty() && !file.readAt(0, bytes->data(), bytes->size())) {
+            *error = "Could not read " + path;
 
-        return size == 0 || (bool)file.read(reinterpret_cast<char*>(bytes->data()), size);
+            return false;
+        }
+
+        return true;
     }
 
     std::uint64_t
@@ -143,15 +155,17 @@ readArchive(const std::string& path,
             std::string* error,
             std::string* zipError)
 {
-    if (!readWholeFile(path, &archive->bytes)) {
-        *error = "Could not read " + path;
-
+    if (!readWholeFile(path, &archive->bytes, error)) {
         return false;
     }
     try {
         archive->zip = std::make_unique<Serialization::ZipReader>(std::span<const std::byte>(archive->bytes));
     } catch (const Serialization::ZipError& e) {
         *zipError = e.what();
+
+        return false;
+    } catch (const std::bad_alloc&) {
+        *error = "Could not read " + path + ": out of memory indexing its members";
 
         return false;
     }

@@ -639,15 +639,34 @@ Project::loadProjectInternal(const QString& path,
         throw std::runtime_error(notAProjectMessage(QFileInfo(filePath).fileName()).toStdString());
     }
 
-    LoadProjectSplashScreen_RAII __raii_splashscreen__(getApp(), name);
-
     // Lives until loading ends: decoded data may still point into the mapped archive.
     std::unique_ptr<Serialization::ProjectBundleReader> bundle;
+    try {
+        bundle = std::make_unique<Serialization::ProjectBundleReader>(filePathStd);
+    } catch (const Serialization::ProjectBundleError& e) {
+        throw std::runtime_error(e.what());
+    }
+
+    return restoreFromBundle(*bundle, path, name, filePath, isAutoSave, isUntitledAutosave, true, true, mustSave);
+} // Project::loadProjectInternal
+
+bool
+Project::restoreFromBundle(const Serialization::ProjectBundleReader& bundle,
+                           const QString& path,
+                           const QString& name,
+                           const QString& filePath,
+                           bool isAutoSave,
+                           bool isUntitledAutosave,
+                           bool takeLock,
+                           bool acceptUserInput,
+                           bool* mustSave)
+{
+    LoadProjectSplashScreen_RAII __raii_splashscreen__(getApp(), name);
+
     Serialization::ProjectSerialization projectSerialization;
     Serialization::YamlWarnings warnings;
     try {
-        bundle = std::make_unique<Serialization::ProjectBundleReader>(filePathStd);
-        projectSerialization = bundle->readProject(&warnings);
+        projectSerialization = bundle.readProject(&warnings);
     } catch (const Serialization::ProjectBundleError& e) {
         throw std::runtime_error(e.what());
     } catch (const Serialization::YamlNewerFormatError& e) {
@@ -659,7 +678,7 @@ Project::loadProjectInternal(const QString& path,
         addLoadWarning(QString::fromUtf8(warning.c_str()));
     }
 
-    const Serialization::BundleManifest& manifest = bundle->manifest();
+    const Serialization::BundleManifest& manifest = bundle.manifest();
     projectSerialization.creationDate = manifest.creationDate;
 
     bool ret = false;
@@ -710,15 +729,15 @@ Project::loadProjectInternal(const QString& path,
 
         QString projectPath = QString::fromUtf8( _imp->getProjectPath().c_str() );
         QString projectFilename = QString::fromUtf8( _imp->getProjectFilename().c_str() );
-        Q_EMIT projectNameChanged(projectPath + projectFilename, true);
+        emitProjectNameChanged(projectPath + projectFilename, true);
     } else {
-        Q_EMIT projectNameChanged(path + name, false);
+        emitProjectNameChanged(path + name, false);
     }
 
     /// Try to take the project lock by creating a lock file
     // A render save is this process's own copy, removed once loaded: a lock beside it would
     // outlive it and guard nothing.
-    if (!isAutoSave && !isRenderSaveFile(filePath)) {
+    if (takeLock && !isAutoSave && !isRenderSaveFile(filePath)) {
         QString lockFilePath = getLockAbsoluteFilePath();
         if ( !QFile::exists(lockFilePath) ) {
             createLockFile();
@@ -734,11 +753,125 @@ Project::loadProjectInternal(const QString& path,
 #ifdef DEBUG
         boost_adaptbx::floating_point::exception_trapping trap(0);
 #endif
-        QCoreApplication::processEvents();
+        QCoreApplication::processEvents(acceptUserInput ? QEventLoop::AllEvents : QEventLoop::ExcludeUserInputEvents);
     }
 
     return ret;
-} // Project::loadProjectInternal
+} // Project::restoreFromBundle
+
+bool
+Project::loadProjectFromBundleBytes(std::span<const std::byte> bytes,
+                                    const QString& path,
+                                    const QString& name,
+                                    QString* error)
+{
+    reset(false, true);
+
+    try {
+        bool loadedOk = false;
+        {
+            FlagSetter loadingProjectRAII(true, &_imp->isLoadingProject, &_imp->isLoadingProjectMutex);
+            {
+                QMutexLocker k(&_imp->loadWarningsMutex);
+                _imp->loadWarnings.clear();
+            }
+            std::unique_ptr<Serialization::ProjectBundleReader> bundle;
+            try {
+                bundle = std::make_unique<Serialization::ProjectBundleReader>(bytes);
+            } catch (const Serialization::ProjectBundleError& e) {
+                throw std::runtime_error(e.what());
+            }
+            bool mustSave = false;
+            // A live session's copy loads from bytes, and an edit made while loading is not
+            // recorded, so it would never reach the other peers.
+            loadedOk = restoreFromBundle(*bundle, path, name, QString(), false, false, false, false, &mustSave);
+            QMutexLocker k(&_imp->projectLock);
+            _imp->loadedFromFolder = false;
+            // Without a path, saving the copy under name alone would write into the working
+            // directory: it must be given a file first.
+            if (path.isEmpty()) {
+                _imp->hasProjectBeenSavedByUser = false;
+            }
+        }
+        reportLoadWarnings();
+        if (!loadedOk) {
+            if (error) {
+                *error = tr("The project could not be restored.");
+            }
+
+            return false;
+        }
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = QString::fromUtf8(e.what());
+        }
+
+        return false;
+    }
+
+    Q_EMIT loaded();
+    refreshViewersAndPreviews();
+
+    return true;
+} // Project::loadProjectFromBundleBytes
+
+void
+Project::emitProjectNameChanged(const QString& filePath,
+                                bool modified)
+{
+    QString title;
+    {
+        QMutexLocker k(&_imp->projectLock);
+        if (_imp->liveSessionRole == LiveSessionRole::eClient) {
+            title = _imp->liveSessionTitle;
+        }
+    }
+    Q_EMIT projectNameChanged(title.isEmpty() ? filePath : title, modified);
+}
+
+void
+Project::setLiveSessionRole(LiveSessionRole role,
+                            const QString& title)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    {
+        QMutexLocker k(&_imp->projectLock);
+        _imp->liveSessionRole = role;
+        _imp->liveSessionTitle = (role == LiveSessionRole::eClient) ? title : QString();
+    }
+    if (role == LiveSessionRole::eClient) {
+        _imp->autoSaveTimer->stop();
+    }
+    emitProjectNameChanged(QString::fromUtf8(_imp->getProjectPath().c_str()) + QString::fromUtf8(_imp->getProjectFilename().c_str()), !isSaveUpToDate());
+}
+
+Project::LiveSessionRole
+Project::getLiveSessionRole() const
+{
+    QMutexLocker k(&_imp->projectLock);
+
+    return _imp->liveSessionRole;
+}
+
+void
+Project::detachFromLiveSession()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    {
+        QMutexLocker k(&_imp->projectLock);
+        _imp->liveSessionRole = LiveSessionRole::eNone;
+        _imp->liveSessionTitle.clear();
+        _imp->hasProjectBeenSavedByUser = false;
+        _imp->loadedFromFolder = false;
+        _imp->ageSinceLastSave = QDateTime();
+    }
+    {
+        GraphEditRecorder::Suppress suppress;
+        _imp->setProjectPath(std::string());
+        _imp->setProjectFilename(NATRON_PROJECT_UNTITLED);
+    }
+    emitProjectNameChanged(QString::fromUtf8(NATRON_PROJECT_UNTITLED), true);
+}
 
 bool
 Project::saveProject(const QString & path,
@@ -1104,7 +1237,7 @@ Project::saveProjectInternal(const QString & path,
             _imp->loadedFromFolder = false;
             _imp->ageSinceLastSave = time;
         }
-        Q_EMIT projectNameChanged(path + name, false); //< notify the gui so it can update the title
+        emitProjectNameChanged(path + name, false); //< notify the gui so it can update the title
 
         //Create the lock file corresponding to the project
         createLockFile();
@@ -1112,7 +1245,7 @@ Project::saveProjectInternal(const QString & path,
         if (!isRenderSave) {
             QString projectPath = QString::fromUtf8( _imp->getProjectPath().c_str() );
             QString projectFilename = QString::fromUtf8( _imp->getProjectFilename().c_str() );
-            Q_EMIT projectNameChanged(projectPath + projectFilename, true);
+            emitProjectNameChanged(projectPath + projectFilename, true);
         }
     }
     if (updateProjectProperties) {
@@ -1332,7 +1465,7 @@ Project::autoSave()
 {
     NodeCreationStageLog::Scope creationStage("autosaveWrite");
     ///don't autosave in background mode...
-    if ( getApp()->isBackground() ) {
+    if (getApp()->isBackground() || (getLiveSessionRole() == LiveSessionRole::eClient)) {
         return;
     }
 
@@ -1352,6 +1485,10 @@ Project::triggerAutoSave()
     }
 
     if ( !hasProjectBeenSavedByUser() && !appPTR->getCurrentSettings()->isAutoSaveEnabledForUnsavedProjects() ) {
+        return;
+    }
+
+    if (getLiveSessionRole() == LiveSessionRole::eClient) {
         return;
     }
 
@@ -1844,7 +1981,7 @@ Project::initializeKnobs()
                                      "absolute is relative to [%1].")
                                       .arg(QString::fromUtf8(NATRON_PROJECT_ENV_VAR_NAME))
                                       .arg(QString::fromUtf8(NATRON_OCIO_ENV_VAR_NAME)));
-    _imp->envVars->setSecret(true);
+    _imp->envVars->setSecretByDefault(true);
     _imp->envVars->setMultiPath(true);
 
     page->addKnob(_imp->envVars);
@@ -1901,10 +2038,9 @@ Project::initializeKnobs()
     _imp->frameRange->setDimensionName(1, "last");
     _imp->frameRange->setEvaluateOnChange(false);
     _imp->frameRange->setName("frameRange");
-    _imp->frameRange->setHintToolTip( tr("The frame range of the project as seen by plug-ins. New viewers are created automatically "
-                                         "with this frame-range. By default when the first Read node is created, this range "
-                                         "will be set to the "
-                                         "sequence legnth, unless the Lock Range parameter is checked.") );
+    _imp->frameRange->setHintToolTip(tr("The frame range of the project as seen by plug-ins. New viewers are created automatically "
+                                        "with this frame-range. When the first Read node is created, this range is set to its "
+                                        "sequence length, unless the range was already edited or the Lock Range parameter is checked."));
     _imp->frameRange->setAnimationEnabled(false);
     _imp->frameRange->setAddNewLine(false);
     page->addKnob(_imp->frameRange);
@@ -1917,6 +2053,16 @@ Project::initializeKnobs()
                                              "sequence length, unless this parameter is checked.") );
     _imp->lockFrameRange->setEvaluateOnChange(false);
     page->addKnob(_imp->lockFrameRange);
+
+    _imp->frameRangeEdited = AppManager::createKnob<KnobBool>(this, tr("Frame Range Edited"));
+    _imp->frameRangeEdited->setName("frameRangeEdited");
+    _imp->frameRangeEdited->setDefaultValue(false);
+    _imp->frameRangeEdited->setAnimationEnabled(false);
+    // Not setSecret(): a reset restores the default secretness, and a knob whose secretness is not
+    // its default is always saved, so a process that reset its project would save it differently.
+    _imp->frameRangeEdited->setSecretByDefault(true);
+    _imp->frameRangeEdited->setEvaluateOnChange(false);
+    page->addKnob(_imp->frameRangeEdited);
 
     _imp->frameRate = AppManager::createKnob<KnobDouble>( this, tr("Frame Rate") );
     _imp->frameRate->setName("frameRate");
@@ -3168,6 +3314,25 @@ Project::isSaveUpToDate() const
 }
 
 void
+Project::markUnsavedChanges()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    bool wasUpToDate = false;
+    {
+        QMutexLocker l(&_imp->projectLock);
+        wasUpToDate = (_imp->ageSinceLastSave == _imp->lastAutoSave);
+        if (wasUpToDate) {
+            // A null save time would equal a null auto-save time.
+            _imp->lastAutoSave = _imp->ageSinceLastSave.isValid() ? QDateTime() : QDateTime::currentDateTime();
+        }
+    }
+    if (wasUpToDate) {
+        emitProjectNameChanged(QString::fromUtf8(_imp->getProjectPath().c_str()) + QString::fromUtf8(_imp->getProjectFilename().c_str()), true);
+    }
+    triggerAutoSave();
+}
+
+void
 Project::beginKnobsValuesChanged(ValueChangedReasonEnum /*reason*/)
 {
 }
@@ -3252,6 +3417,11 @@ Project::onKnobValueChanged(KnobI* knob,
         rehashNodesUsingFrameRange();
         Q_EMIT frameRangeChanged(first, last);
         shouldAutoSave = true;
+        // A replayed edit brings the flag as an operation of its own.
+        if (!GraphEditRecorder::isSuppressed() && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
+            const bool atDefault = (first == _imp->frameRange->getDefaultValue(0)) && (last == _imp->frameRange->getDefaultValue(1));
+            _imp->frameRangeEdited->setValue((reason != eValueChangedReasonRestoreDefault) || !atDefault);
+        }
     } else if (knob == _imp->gpuSupport.get()) {
 
         refreshOpenGLRenderingFlagOnNodes();
@@ -3666,7 +3836,7 @@ Project::doResetEnd(bool aboutToQuit)
         }
         getApp()->removeAllKeyframesIndicators();
 
-        Q_EMIT projectNameChanged(QString::fromUtf8(NATRON_PROJECT_UNTITLED), false);
+        emitProjectNameChanged(QString::fromUtf8(NATRON_PROJECT_UNTITLED), false);
         _imp->clearRFVVariables();
         const KnobsVec & knobs = getKnobs();
 
@@ -4935,28 +5105,19 @@ Project::getFrameRange(double* first,
 }
 
 void
-Project::unionFrameRangeWith(int first,
-                             int last)
+Project::setFrameRangeFromReader(int first,
+                                 int last)
 {
-    int curFirst, curLast;
-    bool mustSet = !_imp->frameRange->hasModifications() && first != last;
-
-    curFirst = _imp->frameRange->getValue(0);
-    curLast = _imp->frameRange->getValue(1);
-    const int oldFirst = curFirst;
-    const int oldLast = curLast;
-    curFirst = !mustSet ? std::min(first, curFirst) : first;
-    curLast = !mustSet ? std::max(last, curLast) : last;
-    const bool changed = (curFirst != oldFirst) || (curLast != oldLast);
-    beginChanges();
-    _imp->frameRange->setValue(curFirst, ViewSpec::all(), 0);
-    _imp->frameRange->setValue(curLast, ViewSpec::all(), 1);
-    endChanges();
-    // No value-changed handler runs while a project loads, and nodes hashed earlier in the load
-    // saw the saved range.
-    if (changed && isLoadingProject()) {
-        rehashNodesUsingFrameRange();
+    // A single image would make a one-frame project. A loaded project keeps the range it saved,
+    // even one no Read ever set.
+    if ((first == last) || isLoadingProject() || _imp->lockFrameRange->getValue() || _imp->frameRangeEdited->getValue()) {
+        return;
     }
+    beginChanges();
+    _imp->frameRangeEdited->setValue(true);
+    _imp->frameRange->setValue(first, ViewSpec::all(), 0);
+    _imp->frameRange->setValue(last, ViewSpec::all(), 1);
+    endChanges();
 }
 
 void

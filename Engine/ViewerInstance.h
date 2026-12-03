@@ -100,6 +100,7 @@
 #define kViewerParamBudgetBoxes "budgetBoxes"
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
+#define kViewerParamOwner "owner"
 #define kViewerParamPointMarkers "pointMarkers"
 #define kViewerParamPointNumbers "pointNumbers"
 #define kViewerParamPrimitiveNumbers "primitiveNumbers"
@@ -793,6 +794,11 @@ public:
      * @brief The script name of the node the input is locked to, empty if it is not locked.
      **/
     std::string getLockedInput(int inputNb) const;
+
+    /**
+     * @brief The display name of the live-session user this viewer belongs to, empty for nobody.
+     **/
+    std::string getOwner() const;
 
     /**
      * @brief Also keeps the viewer's label and colour in step with its locks. Main thread only.

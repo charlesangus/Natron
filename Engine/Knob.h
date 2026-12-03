@@ -4042,6 +4042,45 @@ KnobIPtr createDetachedKnobFromSerialization(const Serialization::KnobSerializat
 Serialization::KnobSerialization completeKnobSerializationForKnob(const KnobI& liveKnob, const Serialization::KnobSerialization& serialization);
 
 /**
+ * @brief Puts knob's dimensions back in the fold state a knob nothing has folded or unfolded
+ * starts in, so that once its values are reset it saves as a fresh knob does.
+ **/
+void restoreDefaultDimensionsFoldState(KnobI* knob);
+
+/**
+ * @brief While one is alive on a thread, KnobI::toSerialization() on that thread saves every knob
+ * as if its dimensions were in the fold state a knob nothing has folded or unfolded starts in.
+ **/
+class DefaultFoldStateSerializationScope {
+public:
+    DefaultFoldStateSerializationScope();
+    ~DefaultFoldStateSerializationScope();
+
+    DefaultFoldStateSerializationScope(const DefaultFoldStateSerializationScope&) = delete;
+    DefaultFoldStateSerializationScope& operator=(const DefaultFoldStateSerializationScope&) = delete;
+
+    static bool isActive();
+};
+
+/**
+ * @brief While one is alive on a thread, KnobI::toSerialization() on that thread reports every
+ * persistent knob holding a value as one to save, and Project::toSerialization() saves every
+ * persistent project knob, even at their defaults. A default can depend on when the knob was made
+ * (such as a viewer's In Point, from the project's frame range then), so two processes can hold
+ * the same value with it the default in only one of them.
+ **/
+class AllKnobValuesSerializationScope {
+public:
+    AllKnobValuesSerializationScope();
+    ~AllKnobValuesSerializationScope();
+
+    AllKnobValuesSerializationScope(const AllKnobValuesSerializationScope&) = delete;
+    AllKnobValuesSerializationScope& operator=(const AllKnobValuesSerializationScope&) = delete;
+
+    static bool isActive();
+};
+
+/**
  * @brief expression with each reference to the knob oldKnobName of a holder renamed to
  * newKnobName: owner.oldKnobName and owner.getParam("oldKnobName") in code, owner being one of
  * ownerNames (such as the node's script name, or thisNode for an expression of the same node).

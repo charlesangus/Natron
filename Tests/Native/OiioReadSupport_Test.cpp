@@ -390,6 +390,16 @@ TEST(OiioReadSupport, AHeaderParsedAcrossAnEvictionIsNotCached)
     EXPECT_EQ(4, after->subimages[0].height);
 }
 
+TEST(OiioReadSupport, ADirectoryFailsCleanlyWithoutReachingOiio)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string folder = dir.path().toStdString() + "/";
+    std::string error;
+    EXPECT_FALSE(bool(OiioReadSupport::readHeader(folder, &error)));
+    EXPECT_EQ(folder + " is a folder, not an image file", error);
+}
+
 TEST(OiioReadSupport, ReportsErrors)
 {
     QTemporaryDir dir;

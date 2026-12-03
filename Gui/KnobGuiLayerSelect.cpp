@@ -44,6 +44,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/Gui.h"
 #include "Gui/LayerChannelRow.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/NewLayerDialog.h"
 
 NATRON_NAMESPACE_ENTER
@@ -184,7 +185,7 @@ KnobGuiLayerSelect::openNewLayerDialog()
     if (!knob) {
         return;
     }
-    runNewLayerDialog(knob, getGui(), [this, knob](const std::string& layerID) {
+    runNewLayerDialog(knob, getGui(), { this, getFieldContainer() }, [this, knob](const std::string& layerID) {
         pushValue(knob->encode(layerID, std::vector<std::string>()));
     });
 }
@@ -192,6 +193,7 @@ KnobGuiLayerSelect::openNewLayerDialog()
 void
 runNewLayerDialog(const KnobIPtr& knob,
                   QWidget* parent,
+                  std::initializer_list<QObject*> owners,
                   const std::function<void(const std::string& layerID)>& push)
 {
     EffectInstance* effect = knob ? dynamic_cast<EffectInstance*>(knob->getHolder()) : 0;
@@ -203,7 +205,7 @@ runNewLayerDialog(const KnobIPtr& knob,
         return;
     }
     NewLayerDialog dialog(ImageLayerDesc::getNoneComponents(), parent);
-    if (!dialog.exec()) {
+    if (!execWhileOwnersAlive(dialog, owners)) {
         return;
     }
 

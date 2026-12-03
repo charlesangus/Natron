@@ -108,6 +108,21 @@ ACRONYMS = {
 
 TOLERANCE = 1e-6
 
+SHADER_MANIFEST_SOURCE = os.path.join(ROOT, "Engine", "Nodes", "Scene", "Shaders", "ShaderManifest.cpp")
+
+
+def space_description(source=SHADER_MANIFEST_SOURCE):
+    """The hint Natron gives a coordinate-system knob: kCoordinateSystemHint in ShaderManifest.cpp."""
+    with open(source, encoding="utf-8") as f:
+        text = f.read()
+    match = re.search(r'\bkCoordinateSystemHint\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*)+);', text)
+    if not match:
+        raise SystemExit("%s: no kCoordinateSystemHint string constant" % source)
+    return "".join(json.loads(piece) for piece in re.findall(r'"(?:[^"\\]|\\.)*"', match.group(1)))
+
+
+SPACE_DESCRIPTION = space_description()
+
 
 def label_from_script_name(name):
     """The label Natron gives a knob or node, as shaderLabelFromScriptName() in ShaderManifest.cpp."""
@@ -242,9 +257,19 @@ def load(renderer, manifest_dir=MANIFEST_DIR):
             if attribute["name"] in images:
                 attribute["linkable"] = True
                 attribute["image"] = True
+            # A MoonRay shader space or projector is the name of a coordinate system, a string knob
+            # and never a port, as mapMoonRayAttribute() in ShaderManifest.cpp makes it.
+            if renderer == "moonray" and is_moonray_space(attribute):
+                attribute["linkable"] = False
+                attribute["port_only"] = False
+                attribute["space"] = True
             if attribute["name"] in defaults:
                 attribute["default"] = defaults[attribute["name"]]
     return manifest, layout
+
+
+def is_moonray_space(attribute):
+    return attribute["type"] == "SceneObject*" and attribute.get("interface") in ("Node", "Camera")
 
 
 def expected_attribute(renderer, attribute, ramps=None):
@@ -281,6 +306,8 @@ def expected_attribute(renderer, attribute, ramps=None):
         ret["kind"] = None
         return ret
     kind, dims = types[kind_type]
+    if attribute.get("space"):
+        kind, dims = "string", 1
     enum = attribute.get("enum") or []
     if renderer == "moonray" and kind_type == "Int" and enum:
         kind = "choice"
@@ -522,6 +549,8 @@ def node_doc(renderer, node, node_layout):
                 listed_ramps.add(expected["ramp"])
                 kind_type = attribute["structure"]["type"]
                 description = ramp_descriptions(node).get(expected["ramp"], description)
+            if attribute.get("space"):
+                description = (description.rstrip(".") + ". " if description else "") + SPACE_DESCRIPTION
             if attribute.get("enum"):
                 description = (description + " " if description else "") + "Options: " + \
                     ", ".join(option["name"] for option in attribute["enum"]) + "."

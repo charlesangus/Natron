@@ -1157,6 +1157,11 @@ TEST_F(USDRenderNodeTest, ASettingsScopeWithAFileIsEvaluatedOncePerFrame)
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
     EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
 
+    // A summary read while a menu filled is not kept for the scope, as the node's hash moved under
+    // it: the ones the edit looks for are read once the graph is at rest.
+    settleSceneJobs();
+    (void)rodAt(node, 1.);
+    (void)rodAt(node, 2.);
     settleSceneJobs();
     evaluations = USDRender::settingsSummaryEvaluationCount();
     translate->setValue(1., ViewSpec::all(), 0);

@@ -19,7 +19,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 | Start | `start` | Vec3f | 0 0 0 | knob only | Start position in the chosen space |
 | End | `end` | Vec3f | 0 1 0 | knob only | End position in the chosen space |
 | Space | `space` | Int | render | knob only | The transformation space in which to perform the blending Options: render, camera, world, screen, object, reference, texture. |
-| Object | `object` | SceneObject* |  | port only | Use the provided object's transformation space (only used if object space is also specified) |
+| Object | `object` | SceneObject* |  | knob only | Use the provided object's transformation space (only used if object space is also specified). The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's transform gives the space, and a camera prim also gives the projection. |
 
 ## Falloff properties
 

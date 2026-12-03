@@ -65,6 +65,7 @@ namespace {
 const char* const kPrincipledBsdf = "cycles_principled_bsdf";
 const char* const kImageTexture = "cycles_image_texture";
 const char* const kDwaBaseMaterial = "DwaBaseMaterial";
+const char* const kRampMap = "RampMap";
 const char* const kBadInputBsdf = "TestBadInputNameBsdf";
 const char* const kBadInputName = "rough-ness";
 
@@ -335,6 +336,79 @@ TEST_F(USDMaterialBuilderTest, PromotedParametersAuthorOneInterfaceInputTheShade
         EXPECT_EQ(PXR_NS::UsdShadeAttributeType::Input, sourceType) << shader.first;
         EXPECT_FALSE(roughness.GetAttr().HasAuthoredValue()) << shader.first;
     }
+    EXPECT_TRUE(warning().empty()) << warning();
+}
+
+// The arrays of a ramp share one knob, so one builder parameter; each array gets an interface
+// input of its own type and value.
+TEST_F(USDMaterialBuilderTest, APromotedRampAuthorsOneInterfaceInputPerArray)
+{
+    NodePtr ramp = create(kRampMap);
+    NodePtr dwa = create(kDwaBaseMaterial);
+    ASSERT_TRUE(_output && ramp && dwa);
+    ASSERT_TRUE(connectShaderPort(ramp, dwa, "albedo"));
+    ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
+    KnobParametricPtr curves = attributeKnob<KnobParametric>(ramp, "positions");
+    ASSERT_TRUE(curves != nullptr);
+
+    KnobIPtr promoted = curves->createDuplicateOnHolder(_builder->getEffectInstance().get(), KnobPagePtr(), KnobGroupPtr(), -1, true, "albedoRamp",
+                                                        curves->getLabel(), curves->getHintToolTip(), true, true);
+    ASSERT_TRUE(bool(promoted));
+    ASSERT_EQ(promoted, curves->getAliasMaster());
+    KnobParametricPtr albedoRamp = std::dynamic_pointer_cast<KnobParametric>(promoted);
+    ASSERT_TRUE(albedoRamp != nullptr);
+    int points = 0;
+    ASSERT_EQ(eStatusOK, albedoRamp->getNControlPoints(0, &points));
+    for (int d = 0; d < albedoRamp->getDimension(); ++d) {
+        ASSERT_EQ(eStatusOK, albedoRamp->addControlPoint(eValueChangedReasonUserEdited, d, 0.5, 1., eKeyframeTypeLinear));
+    }
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    EXPECT_FALSE(material.GetInput(PXR_NS::TfToken("albedoRamp")).GetAttr().IsValid());
+    const PXR_NS::UsdShadeShader rampShader = shaderAt(stage, "moonray", ramp);
+    ASSERT_TRUE(bool(rampShader));
+    const std::vector<std::pair<std::string, std::pair<std::string, PXR_NS::SdfValueTypeName>>> arrays = {
+        { "positions", { "albedoRamp_positions", PXR_NS::SdfValueTypeNames->FloatArray } },
+        { "colors", { "albedoRamp_values", PXR_NS::SdfValueTypeNames->Color3fArray } },
+        { "interpolations", { "albedoRamp_interpolation_types", PXR_NS::SdfValueTypeNames->IntArray } },
+    };
+    for (const auto& array : arrays) {
+        const PXR_NS::UsdShadeInput interfaceInput = material.GetInput(PXR_NS::TfToken(array.second.first));
+        ASSERT_TRUE(interfaceInput.GetAttr().IsValid()) << array.first;
+        EXPECT_EQ(array.second.second, interfaceInput.GetTypeName()) << array.first;
+        const PXR_NS::UsdShadeInput input = rampShader.GetInput(PXR_NS::TfToken(array.first));
+        PXR_NS::UsdShadeConnectableAPI source;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(input.GetConnectedSource(&source, &sourceName, &sourceType)) << array.first;
+        EXPECT_EQ(material.GetPrim(), source.GetPrim()) << array.first;
+        EXPECT_EQ(PXR_NS::TfToken(array.second.first), sourceName) << array.first;
+        EXPECT_EQ(PXR_NS::UsdShadeAttributeType::Input, sourceType) << array.first;
+        EXPECT_EQ(array.second.second, input.GetTypeName()) << array.first;
+        EXPECT_FALSE(input.GetAttr().HasAuthoredValue()) << array.first;
+    }
+
+    PXR_NS::VtFloatArray positions;
+    PXR_NS::VtVec3fArray colors;
+    PXR_NS::VtIntArray interpolations;
+    ASSERT_TRUE(material.GetInput(PXR_NS::TfToken("albedoRamp_positions")).Get(&positions));
+    ASSERT_TRUE(material.GetInput(PXR_NS::TfToken("albedoRamp_values")).Get(&colors));
+    ASSERT_TRUE(material.GetInput(PXR_NS::TfToken("albedoRamp_interpolation_types")).Get(&interpolations));
+    EXPECT_EQ((std::size_t)points + 1, positions.size());
+    EXPECT_EQ(positions.size(), colors.size());
+    EXPECT_EQ(positions.size(), interpolations.size());
+    bool found = false;
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        if (positions[i] == 0.5f) {
+            found = true;
+            EXPECT_EQ(PXR_NS::GfVec3f(1.f, 1.f, 1.f), colors[i]);
+            EXPECT_EQ(1, interpolations[i]);
+        }
+    }
+    EXPECT_TRUE(found);
     EXPECT_TRUE(warning().empty()) << warning();
 }
 

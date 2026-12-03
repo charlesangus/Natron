@@ -225,7 +225,7 @@ TEST(ShaderPreviewMap, ReadsRulesAndRefusesMalformedMaps)
                                                         "{\"schema\": 1, \"unmapped\": {\"diffuseColor\": [0.5, 0.5, 0.5]}, \"renderers\": {\"cycles\": {"
                                                         "\"surfaces\": {\"s\": {\"diffuseColor\": {\"from\": \"c\", \"scale_by\": \"k\"}, \"opacity\": {\"value\": 0.25}}},"
                                                         "\"layered\": {\"m\": \"closure1\"},"
-                                                        "\"textures\": {\"t\": {\"file\": \"filename\", \"outputs\": {\"color\": \"rgb\", \"alpha\": \"a\"}}}}}}"),
+                                                        "\"textures\": {\"t\": {\"file\": \"filename\", \"outputs\": {\"color\": \"rgb\", \"red\": \"r\", \"alpha\": \"a\"}}}}}}"),
                                                     &map, &error))
         << error;
     const PreviewTranslation::RendererMap& cycles = map.renderers.at("cycles");
@@ -233,6 +233,7 @@ TEST(ShaderPreviewMap, ReadsRulesAndRefusesMalformedMaps)
     EXPECT_EQ("closure1", cycles.layered.at("m"));
     EXPECT_EQ("filename", cycles.textures.at("t").file);
     EXPECT_EQ("a", cycles.textures.at("t").outputs.at("alpha"));
+    EXPECT_EQ("r", cycles.textures.at("t").outputs.at("red"));
     for (const PreviewTranslation::InputRule& rule : cycles.surfaces.at("s")) {
         if (rule.input == "diffuseColor") {
             EXPECT_EQ("c", rule.from);
@@ -405,6 +406,48 @@ TEST_F(ShaderPreviewTranslationTest, AnImageTextureBecomesAUVTextureAndItsAlphaT
     std::string varname;
     ASSERT_TRUE(readerShader.GetInput(PXR_NS::TfToken("varname")).Get(&varname));
     EXPECT_EQ("st", varname);
+}
+
+TEST_F(ShaderPreviewTranslationTest, AUVTextureChannelFeedsANumberAndOnAColourWarns)
+{
+    NodePtr dwa = create("DwaBaseMaterial");
+    NodePtr texture = create("UsdUVTexture");
+    ASSERT_TRUE(_output && dwa && texture && _stage);
+    const std::vector<std::pair<std::string, std::string>> wires = {
+        { "presence", "r" },
+        { "roughness", "g" },
+        { "metallic", "b" },
+        { "albedo", "a" },
+    };
+    for (const std::pair<std::string, std::string>& wire : wires) {
+        (void)shaderEffect(dwa)->showPort(wire.first);
+        ASSERT_TRUE(connectShaderPort(texture, dwa, wire.first, wire.second)) << wire.first;
+    }
+    ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
+    KnobStringBasePtr file = attributeKnob<KnobStringBase>(texture, "file");
+    ASSERT_TRUE(bool(file));
+    file->setValue(std::string("/textures/wood.exr"));
+
+    ASSERT_TRUE(author(kShaderTargetMoonRay));
+    std::string output;
+    const PXR_NS::UsdShadeShader uvTexture = inputSource("opacity", &output);
+    ASSERT_TRUE(bool(uvTexture));
+    EXPECT_EQ("r", output);
+    PXR_NS::TfToken id;
+    ASSERT_TRUE(uvTexture.GetIdAttr().Get(&id));
+    EXPECT_EQ("UsdUVTexture", id.GetString());
+    PXR_NS::SdfAssetPath path;
+    ASSERT_TRUE(uvTexture.GetInput(PXR_NS::TfToken("file")).Get(&path));
+    EXPECT_EQ("/textures/wood.exr", path.GetAssetPath());
+    EXPECT_EQ(uvTexture.GetPrim(), inputSource("roughness", &output).GetPrim());
+    EXPECT_EQ("g", output);
+    EXPECT_EQ(uvTexture.GetPrim(), inputSource("metallic", &output).GetPrim());
+    EXPECT_EQ("b", output);
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Float, uvTexture.GetOutput(PXR_NS::TfToken("g")).GetTypeName());
+
+    EXPECT_FALSE(bool(inputSource("diffuseColor")));
+    EXPECT_TRUE(hasWarningContaining(_warnings, "output a of " + texture->getScriptName_mt_safe())) << _warnings.size();
+    EXPECT_EQ(1u, _warnings.size());
 }
 
 TEST_F(ShaderPreviewTranslationTest, AnUnmappedShaderShowsAFlatColourAndWarns)

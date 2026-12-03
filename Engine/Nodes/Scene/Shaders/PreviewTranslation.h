@@ -58,7 +58,7 @@ struct InputRule {
 
 /**
  * @brief A texture node a mapped input can follow: the image input that holds its file, and for
- * each of its outputs the UsdUVTexture output that stands for it, "rgb" or "a".
+ * each of its outputs the UsdUVTexture output that stands for it: "rgb", "r", "g", "b" or "a".
  **/
 struct TextureRule {
     std::string file;

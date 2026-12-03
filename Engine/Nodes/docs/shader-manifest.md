@@ -87,7 +87,7 @@ nothing above is specific to shaders.
 | `default` | The renderer's default. Absent for attributes with no value (`port_only`). Vectors and colours are lists, matrices are lists of rows (MoonRay) or the 12 floats of a 3×4 transform (Cycles). An enum default is the value as it is authored: the enum name for Cycles and Preview, the integer for MoonRay. |
 | `enum` | Optional. The choices, `{name, value}`, sorted by value. |
 | `linkable` | The attribute can be driven by a connection, so it can be shown as a port. |
-| `port_only` | The attribute has no value and is always a port: Cycles closures, MoonRay `SceneObject` bindings. Implies `linkable`. |
+| `port_only` | The attribute has no value and is always a port: Cycles closures, MoonRay `SceneObject` bindings. Implies `linkable`. Natron overrides it for a MoonRay `SceneObject*` whose `interface` is `Node` or `Camera` (a projector or shader space): that is a string knob naming a coordinate system bound to the geometry, never a port. |
 | `array` | The attribute holds a list (ramps, curves, tile lists). |
 | `group` | Optional. MoonRay's group for the attribute. Absent means the node's main page. |
 | `comment` | Optional. MoonRay's description, used as the tooltip. |
@@ -110,7 +110,7 @@ Optional renderer metadata, kept so later milestones need not regenerate:
 
 | Key | Meaning |
 | --- | --- |
-| `name` | The output's name. Every MoonRay shader has one output, `out`: rdl2 binds whole objects. |
+| `name` | The output's name. A MoonRay shader has one output, `out`, since rdl2 binds whole objects, except `UsdUVTexture`: the render delegate sets its `output_mode` from the name of the connected output, so it has one output per channel (`rgb`, `r`, `g`, `b`, `a`) and no `output_mode` control. |
 | `type` | The renderer's type name, as for attributes. MoonRay outputs are `SceneObject*`. |
 | `interface` | MoonRay only: the rdl2 base type the object binds as (`Map`, `NormalMap`, `Material`, `DwaBaseLayerable`, ...). |
 | `array` | The output is a list. |
@@ -196,9 +196,11 @@ that read neither network (Storm):
 - `layered`: shaders that combine others, and the port of the branch the preview follows. The
   preview warns that the other branches are left out.
 - `textures`: texture nodes a `from` attribute can follow, the image input holding their file, and
-  which UsdUVTexture output stands for each of their outputs (`rgb`, or `a` for alpha). A followed
-  texture becomes a UsdUVTexture reading the same file, or the same image when an Input of the
-  builder feeds it; an alpha output on `opacity` cuts the surface out.
+  which UsdUVTexture output stands for each of their outputs (`rgb`, one channel `r`, `g` or `b`,
+  or `a` for alpha). A followed texture becomes a UsdUVTexture reading the same file, or the same
+  image when an Input of the builder feeds it; an alpha output on `opacity` cuts the surface out. A
+  number reads the named channel, or red from `rgb`. The preview warns, naming the output, when a
+  texture output has no entry or a single channel feeds a colour; that input keeps its value.
 - `unmapped`: the flat colour of a surface the map does not know. The preview warns, naming the
   shader.
 

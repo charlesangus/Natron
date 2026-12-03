@@ -36,7 +36,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 | Polarity | `polarity` | Int | perpendicular | knob only | determines which directions are given color A and which are given color B. Switching this effectively swaps the colors Options: perpendicular, parallel. |
 | Color A | `color_a` | Rgb | 0 0 0 | port | the color of the effect when the difference angle is greatest |
 | Color B | `color_b` | Rgb | 1 1 1 | port | the color of the effect when the difference angle is smallest |
-| Object | `object` | SceneObject* |  | port only | the object to use when 'prime direction' is set to 'axis of object' or 'look-at object' |
+| Object | `object` | SceneObject* |  | knob only | the object to use when 'prime direction' is set to 'axis of object' or 'look-at object'. The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's transform gives the space, and a camera prim also gives the projection. |
 | Object Axis | `object_axis` | Int | -X axis | knob only | which axis to use when 'prime direction' is set to 'axis of object' Options: +X axis, -X axis, +Y axis, -Y axis, +Z axis, -Z axis. |
 | Custom Direction | `custom_direction` | Vec3f | 0 1 0 | port | specifies a custom direction in world space as the prime direction |
 | Use Reference Space | `use_reference_space` | Bool | off | knob only | use reference space position and normals |

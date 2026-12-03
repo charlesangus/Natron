@@ -39,6 +39,13 @@ KINDS = {
     "Volume": "volume",
 }
 
+# Classes whose output hdMoonray picks by the name of the connected output: it sets the class's
+# enum attribute to the value of that name, so the class gets one output per enum value and no
+# control for the attribute.
+CHANNEL_OUTPUTS = {
+    "UsdUVTexture": "output_mode",
+}
+
 # MoonRay's own test shaders (TestInputsMap, TestColorOutputMap, ...) are not user shaders.
 TEST_CLASS_PREFIX = "Test"
 
@@ -225,8 +232,17 @@ def node_entry(name, cls):
     }
     if grouping.get("order"):
         entry["groups"] = list(grouping["order"])
-    entry["attributes"] = [attribute_entry(n, a, group_of.get(n)) for n, a in ordered]
-    entry["outputs"] = [{"name": "out", "type": "SceneObject*", "interface": cls["type"], "array": False}]
+    channel_attr = CHANNEL_OUTPUTS.get(name)
+    if channel_attr is not None and "enum" not in attrs.get(channel_attr, {}):
+        raise SystemExit("generate_moonray_manifest: %s has no enum %s to name its outputs"
+                         % (name, channel_attr))
+    entry["attributes"] = [attribute_entry(n, a, group_of.get(n)) for n, a in ordered if n != channel_attr]
+    if channel_attr is None:
+        names = ["out"]
+    else:
+        names = [k for k, v in sorted(attrs[channel_attr]["enum"].items(), key=lambda kv: (kv[1], kv[0]))]
+    entry["outputs"] = [{"name": n, "type": "SceneObject*", "interface": cls["type"], "array": False}
+                        for n in names]
     return entry
 
 

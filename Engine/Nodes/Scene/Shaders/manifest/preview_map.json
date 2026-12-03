@@ -407,7 +407,11 @@
         "UsdUVTexture": {
           "file": "file",
           "outputs": {
-            "out": "rgb"
+            "rgb": "rgb",
+            "r": "r",
+            "g": "g",
+            "b": "b",
+            "a": "a"
           }
         }
       }

@@ -23,8 +23,8 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 | Ramp Type | `ramp_type` | Int | v | knob only | Determines input signal / shape of the ramp Options: v, u, diagonal, radial, circular, box, uxv, four corner, input. |
 | Input | `input` | Float | 1 | port | Input signal for ramp, used when ramp type is set to input |
 | Space | `space` | Int | render | knob only | Only applies when 'texture coordinates' is set to 'default state coordinates' Options: render, camera, world, screen, object, reference, texture. |
-| Object | `object` | SceneObject* |  | port only |  |
-| Camera | `camera` | SceneObject* |  | port only | Camera used to define camera and screen space |
+| Object | `object` | SceneObject* |  | knob only | The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's transform gives the space, and a camera prim also gives the projection. |
+| Camera | `camera` | SceneObject* |  | knob only | Camera used to define camera and screen space. The name of a coordinate system bound to the geometry (UsdShadeCoordSysAPI): its prim's transform gives the space, and a camera prim also gives the projection. |
 | Color Space | `color_space` | Int | rgb | knob only | Color space to perform interpolation in Options: rgb, hsv, hsl. |
 
 ## Additional properties

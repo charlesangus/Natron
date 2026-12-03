@@ -1,0 +1,16 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    subLayers = [
+        @./scene-moonray-looks-stage.usda@
+    ]
+    upAxis = "Y"
+)
+
+over "World"
+{
+    def Sphere "Sphere"
+    {
+        double radius = 1.6
+    }
+}

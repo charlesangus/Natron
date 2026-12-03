@@ -88,6 +88,21 @@ struct GeoKernelParameter {
 
 typedef std::map<std::string, GeoKernelParameter, std::less<>> GeoKernelParameters;
 
+/**
+ * @brief Why the ch reader function (ch chf chi chv chs chramp) cannot read the parameter name
+ * from parameters, which may be null; empty when it can.
+ **/
+std::string geoKernelParameterError(const GeoKernelParameters* parameters,
+                                    std::string_view function,
+                                    const std::string& name);
+
+/**
+ * @brief Runs call, a call of the ch reader its signature names with the result type of that
+ * reader, over the masked lanes.
+ **/
+void geoKernelReadParameter(const KernelCall& call,
+                            const GeoKernelParameter& parameter);
+
 class GeoKernelBinding : public KernelBinding {
 public:
     /** @brief parameters, when given, must outlive the binding; only names and kinds are read. */

@@ -167,7 +167,7 @@ After each evaluation the node message lists where the geometry went: up to 20 p
 To change geometry and put it back where it came from:
 
 1. **USDRead** the scene.
-2. **USDToGeo** with the prims to edit, wired to the USDRead, and **Traversal** set to **Gprims** when a pattern names a component rather than its meshes. Its defaults read them unpacked, in Component space, so a component sits at the origin and looks assembled.
+2. **USDToGeo** with the prims to edit, wired to the USDRead. Its defaults (Gprims traversal) read the meshes of a component pattern, unpacked, in Component space, so a component sits at the origin and looks assembled.
 3. Edit the geometry, with **GeoTransform** for example. Delete what should go, and give a primitive a new `path` to move it.
 4. **GeoToUSD** with the edited geometry on its Geometry input and the USDRead on its Scene input, with its defaults. Each prim goes back onto its source prim as an over, the prims above it are left as they were, deleted geometry deactivates its prim, and new geometry is placed beside the component.
 5. **USDMerge** the GeoToUSD output over the scene, or use the GeoToUSD output directly. It already holds the Scene input.

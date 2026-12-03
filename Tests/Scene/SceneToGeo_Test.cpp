@@ -215,6 +215,11 @@ protected:
         if (primPattern) {
             primPattern->setValue(pattern);
         }
+        KnobChoice* traversal = dynamic_cast<KnobChoice*>(toGeo->getKnobByName(kUSDToGeoParamTraversal).get());
+        EXPECT_TRUE(traversal != NULL);
+        if (traversal) {
+            traversal->setValue((int)eUSDToGeoTraversalNone);
+        }
         connectNodes(reader, toGeo, 0, true);
 
         return toGeo;

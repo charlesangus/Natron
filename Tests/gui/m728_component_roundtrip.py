@@ -2,7 +2,7 @@
 
 Graph: USDRead (a set written to the work dir: /set translated and rotated, holding /set/chair
 translated and rotated, holding the seat Xform with an animated scale and its mesh with its own
-translate) -> USDToGeo (prim pattern /set/chair, Traversal Gprims, otherwise defaults: Unpack on,
+translate) -> USDToGeo (prim pattern /set/chair, defaults: Gprims traversal, Unpack on,
 Component space) -> GeoTransform -> GeoToUSD (defaults: Edit Source Prims; USDRead on its Scene
 input). Viewer1 shows the USDToGeo. Stages are read by flattening a node to a .usda through a probe
 USDWrite and opening it with pxr, at frame 1.
@@ -33,7 +33,6 @@ STARTUP_TIMEOUT_S = 60.0
 FRAME = 1
 LIFT = 2.0
 TOLERANCE = 1e-4
-TRAVERSAL_GPRIMS = 2
 MESH = "/set/chair/seat/mesh"
 
 SCENE = """#usda 1.0
@@ -102,7 +101,6 @@ try:
     read.getParam("filename").setValue(scene_path)
     to_geo = make("USDToGeo", 0, 100)
     to_geo.getParam("primPattern").setValue("/set/chair")
-    to_geo.getParam("traversal").setValue(TRAVERSAL_GPRIMS)
     transform = make("GeoTransform", 0, 200)
     translate = transform.getParam("translate")
     require(translate is not None, "GeoTransform has a translate parameter")

@@ -10,7 +10,7 @@ USDToGeo turns prims of its scene input into geometry. Each prim becomes either 
 
 - **No Traversal**: each matched prim itself.
 - **Components**: each prim of kind `component`.
-- **Gprims**: each geometric prim (mesh, points, curves, shapes) and each point instancer. Use it to unpack a whole hierarchy.
+- **Gprims** (the default): each geometric prim (mesh, points, curves, shapes) and each point instancer. A matched component or group is read as the meshes below it, and a matched mesh is read itself. A matched prim that is neither geometric nor above any, such as a camera, gives nothing; use No Traversal to read it.
 - **Groups**: each prim of kind `group` or `assembly`.
 
 Only the outermost prim of the chosen sort is taken below a matched prim, never one inside it, and a prim matched twice is read once.
@@ -80,6 +80,6 @@ GeoToUSD never writes `usdsourcepath`, `usdrootpath`, `usdxform`, `usdrootxform`
 
 To edit a component and put it back on the scene, read it here with the defaults and write it with GeoToUSD's defaults, using the same scene as GeoToUSD's Scene input:
 
-USDRead → USDToGeo (Prim Pattern: the component, Traversal Gprims) → geometry edits → GeoToUSD (Scene input: the USDRead)
+USDRead → USDToGeo (Prim Pattern: the component) → geometry edits → GeoToUSD (Scene input: the USDRead)
 
 The component is edited as it appears, at the origin. GeoToUSD takes each primitive back through the inverse of its `usdxform` and writes an over on its source prim, so the selected prim's transform, its ancestors' and the transforms beneath it are left as they were. The prims keep their paths, transforms and material bindings, and GeoToUSD writes only the values that changed: points and normals within rounding of the source's are not written. A primitive that changed its path is defined at the new path, and a prim whose geometry was all deleted or moved is deactivated. See GeoToUSD for the details. With no edits, the output is the input scene.

@@ -673,6 +673,7 @@ protected:
             file->setValue(writeScene("scene" + std::to_string(_nodes.size()) + ".usda", content));
         }
         setString(toGeo, kUSDToGeoParamPrimPattern, pattern);
+        setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalNone);
         readPacked(toGeo);
         connectNodes(reader, toGeo, 0, true);
 
@@ -697,6 +698,7 @@ protected:
             translate->setValueAtTime(20., 19., ViewSpec::all(), 0);
         }
         setString(toGeo, kUSDToGeoParamPrimPattern, "/Anim");
+        setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalNone);
         readPacked(toGeo);
         connectNodes(xform, toGeo, 0, true);
 

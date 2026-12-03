@@ -288,7 +288,7 @@ readPredicate(bool includeInactive)
 }
 
 struct TraversalWalk {
-    USDToGeoTraversalEnum traversal = eUSDToGeoTraversalNone;
+    USDToGeoTraversalEnum traversal = eUSDToGeoTraversalGprims;
     PXR_NS::TfTokenVector purposes;
     bool includeInactive = false;
     std::vector<PXR_NS::UsdPrim>* out = nullptr;
@@ -866,7 +866,7 @@ USDToGeo::initializeKnobs()
         options.push_back(ChoiceOption("groups", tr("Groups").toStdString(), tr("Each prim of kind group or assembly.").toStdString()));
         traversal->populateChoices(options);
     }
-    traversal->setDefaultValue((int)eUSDToGeoTraversalNone);
+    traversal->setDefaultValue((int)eUSDToGeoTraversalGprims);
     traversal->setAnimationEnabled(false);
     page->addKnob(traversal);
     _traversal = traversal;

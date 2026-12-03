@@ -1534,6 +1534,41 @@ TEST_F(PreparedOverlayMapTest, ConcurrentMappingAgrees)
     EXPECT_EQ(prepared.get(), chain.prepare(kTime, ViewIdx(0)).get());
 }
 
+TEST_F(PreparedOverlayMapTest, ConcurrentPrepareBuildsEachLegOnce)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = threeLegs();
+    ASSERT_TRUE(bool(chain.prepare(kTime, ViewIdx(0))));
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.2 }));
+
+    const int kThreads = 8;
+    std::vector<OverlayPointMap::PreparedOverlayMapChainConstPtr> got(kThreads);
+    std::atomic<bool> go { false };
+    const unsigned long long before = OverlayPointMap::preparedLegCount();
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.push_back(std::thread([&, t]() {
+            while (!go.load()) {
+                std::this_thread::yield();
+            }
+            got[t] = chain.prepare(kTime, ViewIdx(0));
+        }));
+    }
+    go = true;
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+
+    EXPECT_EQ(chain.legs().size(), (std::size_t)(OverlayPointMap::preparedLegCount() - before));
+    ASSERT_TRUE(bool(got[0]));
+    EXPECT_TRUE(got[0]->settled());
+    for (int t = 1; t < kThreads; ++t) {
+        EXPECT_EQ(got[0].get(), got[t].get()) << "thread " << t;
+    }
+}
+
 namespace {
 OverlayDrawList::Point
 listPoint(double x,

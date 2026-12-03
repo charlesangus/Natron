@@ -335,6 +335,9 @@ private:
     std::shared_ptr<PreparedCache> _cache;
 };
 
+// How many legs OverlayMapChain::prepare has asked their nodes to prepare, for tests.
+unsigned long long preparedLegCount();
+
 /**
  * @brief Seeds for mapping a viewer point back through inverse, the inverted forward chain, to
  * near source, a point of the overlay's space: one per inverse leg, each the point that leg should

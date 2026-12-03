@@ -14,8 +14,9 @@
 # AppImage runs with LD_LIBRARY_PATH removed, since a host Qt on that path shadows the one inside,
 # and with default settings, so a stored preference cannot turn GL rendering off.
 # Results land in <out-dir>/overlay_warp.txt (HOST lines, then every OVERLAY_WARP_BENCH line) and
-# the whole session log in <out-dir>/overlay_warp.log. Exits non-zero when the session fails, a
-# check fails or no result is printed.
+# the whole session log in <out-dir>/overlay_warp.log. Exits non-zero when a check fails or no
+# result is printed; the session's own exit status is not consulted, since -b ends non-zero for a
+# project without a writer even after a clean run.
 set -uo pipefail
 
 APPIMAGE=${1:-}
@@ -63,14 +64,13 @@ grep -a '^OVERLAY_WARP_BENCH' "$LOG" >> "$TXT"
 
 failed=0
 if [ "$code" -ne 0 ]; then
-    echo "the session exited with $code, see $LOG" >&2
-    failed=1
+    echo "the session exited with $code, which is ignored when the result lines are clean, see $LOG" >&2
 fi
 if ! grep -q '^OVERLAY_WARP_BENCH approach=' "$TXT"; then
     echo "no measurement was printed, see $LOG" >&2
     failed=1
 fi
-if ! grep -q '^OVERLAY_WARP_BENCH_RESULT ok=1' "$TXT"; then
+if ! grep -q '^OVERLAY_WARP_BENCH_RESULT ok=1' "$TXT" || ! grep -q '^OVERLAY_WARP_BENCH_DONE failures=0[[:space:]]*$' "$TXT"; then
     echo "the bench reported failed checks or no result:" >&2
     grep '^OVERLAY_WARP_BENCH_FAIL' "$TXT" >&2
     failed=1

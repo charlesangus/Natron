@@ -26,6 +26,7 @@
 #include "OverlayPointMap.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -745,6 +746,16 @@ PreparedOverlayMapChain::settled() const
     return true;
 }
 
+namespace {
+    std::atomic<unsigned long long> preparedLegs { 0 };
+} // anonymous namespace
+
+unsigned long long
+preparedLegCount()
+{
+    return preparedLegs.load();
+}
+
 OverlayMapChain::OverlayMapChain()
     : _cache(std::make_shared<PreparedCache>())
 {
@@ -894,6 +905,7 @@ OverlayMapChain::prepare(double time,
             return PreparedOverlayMapChainConstPtr();
         }
         legs[a] = effect->prepareOverlayMap_public(times[a], view, leg.inputNb);
+        preparedLegs.fetch_add(1);
     }
     ret = chainOf(legs);
     if (ret->settled()) {

@@ -301,6 +301,8 @@ namespace {
 
     const double kLensC3 = 0.1;
     const double kLensC3Nudge = 0.002;
+    const double kSplineWarpAmountNudge = -0.02;
+    const double kSTMapOffsetNudge = 0.001;
 
     const int kAccuracyShapes = 26;
     const int kReferenceSamplesPerEdge = 8;
@@ -1322,12 +1324,19 @@ namespace {
                       Drawn* d)
     {
         resize(scene, d);
+        // Prepared here once, so the workers map through one shared chain instead of each racing to prepare it.
+        const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = chain.prepare(kTime, ViewIdx(0));
+        if (!prepared) {
+            std::fill(d->results.begin(), d->results.end(), OverlayPointMap::eUnmappable);
+
+            return;
+        }
         const int polylines = (int)scene.polylines.size();
         forEachParallel(polylines + (int)scene.anchors.size(), [&](int i) {
             if (i < polylines) {
-                d->results[i] = chain.mapPolyline(kTime, ViewIdx(0), scene.polylines[i], true, kTolerancePx, kViewportScale, &d->runs[i]);
+                d->results[i] = prepared->mapPolyline(scene.polylines[i], true, kTolerancePx, kViewportScale, &d->runs[i]);
             } else {
-                chain.mapPoint(kTime, ViewIdx(0), scene.anchors[i - polylines], &d->anchors[i - polylines]);
+                prepared->mapPoint(scene.anchors[i - polylines], &d->anchors[i - polylines]);
             }
         });
     }
@@ -1441,26 +1450,55 @@ namespace {
         return n;
     }
 
+    // A knob change that invalidates the prepared map of one node of a chain.
+    struct Nudge {
+        std::string metric;
+        NodePtr node;
+        std::string knob;
+        double base = 0.;
+        double delta = 0.;
+        bool applied = false;
+
+        bool toggle()
+        {
+            applied = !applied;
+
+            return setKnobValues(node, knob, { base + (applied ? delta : 0.) });
+        }
+    };
+
     struct BenchChain {
         std::string name;
-        NodePtr lens;
         OverlayPointMap::OverlayMapChain chain;
-        bool nudged = false;
-
-        bool nudge()
-        {
-            nudged = !nudged;
-
-            return setKnobValues(lens, kLensDistortionParamPFC3, { kLensC3 + (nudged ? kLensC3Nudge : 0.) });
-        }
+        std::vector<Nudge> nudges;
 
         void restore()
         {
-            if (nudged) {
-                nudge();
+            for (Nudge& n : nudges) {
+                if (n.applied) {
+                    n.toggle();
+                }
             }
         }
     };
+
+    Nudge
+    makeNudge(const char* metric,
+              const NodePtr& node,
+              const char* knob,
+              double base,
+              double delta)
+    {
+        Nudge n;
+
+        n.metric = metric;
+        n.node = node;
+        n.knob = knob;
+        n.base = base;
+        n.delta = delta;
+
+        return n;
+    }
 
     // Maps probes over the area until no leg is waiting for an image.
     bool
@@ -1510,7 +1548,7 @@ namespace {
             checks.expect(setChoice(lens, kLensDistortionParamModel, kLensDistortionModelPFBarrel), "cannot set the LensDistortion model");
             checks.expect(setKnobValues(lens, kLensDistortionParamPFC3, { kLensC3 }), "cannot set the LensDistortion c3");
             bc->chain.append(lens->getEffectInstance(), kLensDistortionInputSource, OverlayPointMap::eDirectionForward);
-            bc->lens = lens;
+            bc->nudges.push_back(makeNudge("change_ms", lens, kLensDistortionParamPFC3, kLensC3, kLensC3Nudge));
             up = lens;
         }
         if (all || (name == "spline")) {
@@ -1526,6 +1564,7 @@ namespace {
             checks.expect(linkQuad(ctx, 500., 300., 200., 40., 20., 1.2), "cannot link the first SplineWarp quad");
             checks.expect(linkQuad(ctx, 1400., 600., 200., -30., 25., 0.85), "cannot link the second SplineWarp quad");
             bc->chain.append(warp->getEffectInstance(), kSplineWarpInputSource, OverlayPointMap::eDirectionForward);
+            bc->nudges.push_back(makeNudge(all ? "change_spline_ms" : "change_ms", warp, kSplineWarpParamAmount, 1., kSplineWarpAmountNudge));
             up = warp;
         }
         if (all || (name == "stmap")) {
@@ -1538,6 +1577,7 @@ namespace {
             checks.expect(setChannelSelect(stmap, kSTMapParamChannelU, "rgba.R"), "cannot set the STMap's U channel");
             checks.expect(setChannelSelect(stmap, kSTMapParamChannelV, "rgba.G"), "cannot set the STMap's V channel");
             bc->chain.append(stmap->getEffectInstance(), kSTMapInputSource, OverlayPointMap::eDirectionForward);
+            bc->nudges.push_back(makeNudge(all ? "change_stmap_ms" : "change_ms", stmap, kSTMapParamUVOffset, 0., kSTMapOffsetNudge));
         }
 
         return checks.expect(!bc->chain.empty(), "the chain is empty");
@@ -1726,18 +1766,20 @@ namespace {
             checks.expect(!vertex.empty(), std::string(approach) + " mapped no vertex");
             checks.expectAtMost(percentile(vertex, 0.99), 2., std::string(approach) + " p99 vertex error");
 
-            if (bc.lens && full) {
-                const double changeMs = medianMs(full, [&]() {
-                    checks.expect(bc.nudge(), "cannot nudge the LensDistortion");
-                    grid.build(exact, format, true);
-                    lattice = makeLattice(grid);
-                    if (gpu) {
-                        gpu->uploadLattice(lattice);
-                    }
-                    drawOnce();
-                });
-                bc.restore();
-                report(approach, bc.name, scene.shapes, "change_ms", changeMs);
+            if (full) {
+                for (Nudge& nudge : bc.nudges) {
+                    const double changeMs = medianMs(full, [&]() {
+                        checks.expect(nudge.toggle(), "cannot nudge " + nudge.metric);
+                        grid.build(exact, format, true);
+                        lattice = makeLattice(grid);
+                        if (gpu) {
+                            gpu->uploadLattice(lattice);
+                        }
+                        drawOnce();
+                    });
+                    bc.restore();
+                    report(approach, bc.name, scene.shapes, nudge.metric.c_str(), changeMs);
+                }
             }
         }
     }
@@ -1826,22 +1868,25 @@ namespace {
             report("d", chainName, n, "mismatch_vs_a", differing);
             checks.expect(differing == 0, "approach d differs from a" + at);
 
-            if (bc.lens && full) {
-                report("a", chainName, n, "change_ms", medianMs(full, [&]() {
-                           checks.expect(bc.nudge(), "cannot nudge the LensDistortion");
-                           drawExact(chain, scene, &a);
-                       }));
-                report("b", chainName, n, "change_ms", medianMs(full, [&]() {
-                           checks.expect(bc.nudge(), "cannot nudge the LensDistortion");
-                           grid.build(exact, format, true);
-                           drawGrid(grid, scene, &b);
-                       }));
-                report("d", chainName, n, "change_ms", medianMs(full, [&]() {
-                           checks.expect(bc.nudge(), "cannot nudge the LensDistortion");
-                           drawExactParallel(chain, scene, &d);
-                       }));
-                bc.restore();
-                grid.build(exact, format, true);
+            if (full) {
+                for (Nudge& nudge : bc.nudges) {
+                    const char* metric = nudge.metric.c_str();
+                    report("a", chainName, n, metric, medianMs(full, [&]() {
+                               checks.expect(nudge.toggle(), "cannot nudge " + nudge.metric);
+                               drawExact(chain, scene, &a);
+                           }));
+                    report("b", chainName, n, metric, medianMs(full, [&]() {
+                               checks.expect(nudge.toggle(), "cannot nudge " + nudge.metric);
+                               grid.build(exact, format, true);
+                               drawGrid(grid, scene, &b);
+                           }));
+                    report("d", chainName, n, metric, medianMs(full, [&]() {
+                               checks.expect(nudge.toggle(), "cannot nudge " + nudge.metric);
+                               drawExactParallel(chain, scene, &d);
+                           }));
+                    bc.restore();
+                    grid.build(exact, format, true);
+                }
             }
         }
 

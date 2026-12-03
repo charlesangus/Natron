@@ -42,7 +42,7 @@ Deps: M462 - Shared Optics Library, M463 - Bundled Lens Database.
   - verify: gtest: a biconic with equal curvatures matches a sphere's intersections within 1e-9; a biconic with zero y-curvature matches Cylinder X; the fixture parses; CPU and GPU intersections agree within 1e-6.
   - size: L
 
-- [ ] M478.P1.T3 — Patent lens metadata through the converter, database and browser
+- [x] M478.P1.T3 — Patent lens metadata through the converter, database and browser
   - files: `tools/optics/convert_lenses.py`, `tools/optics/patent-lenses/README.md` (new: the `.zmx` header format), `Engine/Optics/LensDatabase.{h,cpp}`, `Gui/LensBrowser.{h,cpp}`, `Tests/Native/OpticsDatabase_Test.cpp`
   - approach: Patent lenses are `.zmx` files under `tools/optics/patent-lenses/<vendor>/`, with `#META key: value` header lines (product, patent, example, confidence, source, blades, character). The converter adds them to the archive after OpticsDatabase, keeping the meta lines. `LensDatabase` exposes them as metadata. The browser adds a "(patent)" tag to names, plus confidence, character and recommended blades in the details, and a filter for patent designs.
   - verify: gtest with two fixture patent lenses: the metadata loads; ids are `<vendor>/<stem>`; the converter output is still byte-identical on rerun; `Tests/gui/m463_lens_browser.py` still passes.

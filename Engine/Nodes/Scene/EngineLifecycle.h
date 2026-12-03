@@ -28,7 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <utility>
 
 #include <tbb/task_arena.h>
@@ -53,17 +56,35 @@ NATRON_NAMESPACE_ENTER
  * inside the engine's, under HfPluginRegistry's plug-in reference counts, which are not locked
  * either. A delegate that starts or ends a session there (Cycles, MoonRay's Arras) holds the
  * section that long.
+ *
+ * Lock order, with StormGLSection: a thread that may wait for both enters this section first. A
+ * thread inside a StormGLSection never waits to enter this one, only tries (tryRun()), or it
+ * would hold every Storm draw of the process, the viewers' included, behind another thread's
+ * session ending. A thread the main thread waits for only tries either section.
  **/
 namespace EngineLifecycle {
 class Section {
 public:
     Section();
 
+    /**
+     * @brief Enters only if no other thread is inside, never waiting: owns() says whether it did.
+     * Always enters when this thread is inside already.
+     **/
+    explicit Section(std::try_to_lock_t);
+
     ~Section();
+
+    bool owns() const WARN_UNUSED_RETURN
+    {
+        return _owns;
+    }
 
 private:
     Section(const Section&) = delete;
     Section& operator=(const Section&) = delete;
+
+    bool _owns;
 };
 
 /**
@@ -79,6 +100,70 @@ run(F&& body) -> decltype(body())
 
     return tbb::this_task_arena::isolate(std::forward<F>(body));
 }
+
+/**
+ * @brief Runs body as run() does if a section can be entered without waiting, for a thread that
+ * must not wait behind another one's construction or destruction. False, body not run, otherwise.
+ **/
+template <typename F>
+bool
+tryRun(F&& body)
+{
+    const Section section(std::try_to_lock);
+
+    if (!section.owns()) {
+        return false;
+    }
+    tbb::this_task_arena::isolate(std::forward<F>(body));
+
+    return true;
+}
+
+/**
+ * @brief A try-locker that keeps trying, waiting while it was last turned away: a thread entering
+ * a section by waiting, from outside any, holds back for up to a tenth of a second while one is
+ * and one was turned away within that time, so that steady traffic of those cannot keep it out for
+ * good. One per try-locker, set from one thread at a time.
+ **/
+class TryWaiter {
+public:
+    TryWaiter() = default;
+
+    ~TryWaiter();
+
+    void setWaiting(bool waiting);
+
+private:
+    TryWaiter(const TryWaiter&) = delete;
+    TryWaiter& operator=(const TryWaiter&) = delete;
+
+    std::atomic<bool> _waiting { false };
+};
+
+/**
+ * @brief tryRun(), the waiter waiting from a turn-away until it gets in.
+ **/
+template <typename F>
+bool
+tryRun(F&& body,
+       TryWaiter* waiter)
+{
+    const Section section(std::try_to_lock);
+
+    waiter->setWaiting(!section.owns());
+    if (!section.owns()) {
+        return false;
+    }
+    tbb::this_task_arena::isolate(std::forward<F>(body));
+
+    return true;
+}
+
+// Whether the calling thread is inside a section.
+bool isHeldOnThisThread() WARN_UNUSED_RETURN;
+
+// How many TryWaiters are waiting.
+int getTryWaiterCount() WARN_UNUSED_RETURN;
 
 /**
  * @brief Deletes an engine held by its own type, UsdImagingGLEngine's destructor not being virtual.
@@ -118,6 +203,26 @@ int getMaxThreadsInside() WARN_UNUSED_RETURN;
 
 // How many outermost sections have been entered in this process.
 std::uint64_t getSectionCount() WARN_UNUSED_RETURN;
+
+/**
+ * @brief Holds a section on a thread of its own from construction, which returns once it is
+ * inside, until destruction or limitMs, whichever comes first; destruction joins the thread.
+ * Stands in for another thread's slow construction or destruction. The limit lets a caller that
+ * waits for the section while holding this, which must not, fail rather than hang.
+ **/
+class HoldForTesting {
+public:
+    explicit HoldForTesting(int limitMs);
+
+    ~HoldForTesting();
+
+private:
+    HoldForTesting(const HoldForTesting&) = delete;
+    HoldForTesting& operator=(const HoldForTesting&) = delete;
+
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
 } // namespace EngineLifecycle
 
 NATRON_NAMESPACE_EXIT

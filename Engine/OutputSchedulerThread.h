@@ -547,6 +547,12 @@ public:
 
     bool isBackupThreadRunning() const;
 
+    /**
+     * @brief Test-only: how many tiles holding pixels executeOnMainThread() would show for args; 0 for a request
+     * that is not one of this class's.
+     **/
+    static int countTilesToShowForTesting(const GenericThreadExecOnMainThreadArgsPtr& args);
+
 private:
 
     virtual void onWaitForAbortCompleted() OVERRIDE FINAL;

@@ -3781,6 +3781,29 @@ ViewerCurrentFrameRequestScheduler::executeOnMainThread(const GenericThreadExecO
     }
 }
 
+int
+ViewerCurrentFrameRequestScheduler::countTilesToShowForTesting(const GenericThreadExecOnMainThreadArgsPtr& args)
+{
+    const ViewerCurrentFrameRequestSchedulerExecOnMT* request = dynamic_cast<const ViewerCurrentFrameRequestSchedulerExecOnMT*>(args.get());
+    if (!request) {
+        return 0;
+    }
+    int count = 0;
+    for (BufferableObjectPtrList::const_iterator it = request->frames.begin(); it != request->frames.end(); ++it) {
+        const UpdateViewerParamsPtr params = std::dynamic_pointer_cast<UpdateViewerParams>(*it);
+        if (!params) {
+            continue;
+        }
+        for (std::list<UpdateViewerParams::CachedTile>::const_iterator tile = params->tiles.begin(); tile != params->tiles.end(); ++tile) {
+            if (tile->ramBuffer) {
+                ++count;
+            }
+        }
+    }
+
+    return count;
+}
+
 void
 ViewerCurrentFrameRequestSchedulerPrivate::processProducedFrame(const RenderStatsPtr& stats,
                                                                 const BufferableObjectPtrList& frames,

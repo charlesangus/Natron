@@ -236,8 +236,9 @@ struct Request {
     // returns, when its engine is dropped. A request without one renders until its delegate
     // converges, however long that takes.
     std::function<bool()> aborted;
-    // The threads a CPU delegate's engine may render on, from the scheduler's budget for the
-    // calling task; any count when 0. Cycles and MoonRay take it when an engine is made. Every
+    // The threads a CPU delegate's engine may render on; any count when 0. Cycles and MoonRay take it
+    // when an engine is made, so a count following the pool's load would remake them on each change:
+    // callers pass one from the thread preferences (AppManager::getStableNCPUsForEffect()). Every
     // Cycles session of the process shares one count, the one asked for last (getCyclesThreads()):
     // a change of this asks for it, and the Cycles engines made under another, the viewers'
     // included, are made again.

@@ -230,6 +230,7 @@ set(Tests_SOURCES
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
     PyLinks_Test.cpp
+    PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp
     PyPlugInstantiate_Test.cpp
     PySetExpressionEvaluates_Test.cpp
@@ -272,6 +273,7 @@ set(Tests_SOURCES
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
     UserKnobEdit_Test.cpp
+    ViewerUiContextLoss_Test.cpp
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp

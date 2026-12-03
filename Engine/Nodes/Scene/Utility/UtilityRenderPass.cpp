@@ -156,6 +156,21 @@ public:
 #endif
     }
 
+    // A frame's first tiles would otherwise fill whole buffers, which can be hundreds of MB, before any stop is seen.
+    virtual bool prepareTiles(const std::atomic<bool>& stop,
+                              int threads) OVERRIDE
+    {
+        for (const std::vector<UtilityRenderBuffer*>* buffers : { &_color, &_depth, &_primId, &_instanceId }) {
+            for (UtilityRenderBuffer* buffer : *buffers) {
+                if (!buffer->ensureHost(stop, threads)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     // Only the colour is filtered; the other AOVs take the heaviest sample's value.
     virtual void writeTile(const WavefrontTile& tile) OVERRIDE
     {

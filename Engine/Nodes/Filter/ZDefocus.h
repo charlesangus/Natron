@@ -67,6 +67,7 @@
 #define kZDefocusParamFarGain "farGain"
 #define kZDefocusParamFocalLength "focalLength"
 #define kZDefocusParamFStop "fStop"
+#define kZDefocusParamFilmFormat "filmFormat"
 #define kZDefocusParamFilmBackWidth "filmBackWidth"
 #define kZDefocusParamSceneUnit "sceneUnit"
 #define kZDefocusParamSceneUnitMillimetres "millimetres"
@@ -362,6 +363,7 @@ private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
@@ -436,6 +438,9 @@ private:
     /// Enables the lens knobs that apply under the Lens Model and Kernel Type.
     void refreshLensKnobs();
 
+    /// Film Back Width is editable only under the Custom Film Format.
+    void refreshFilmFormat();
+
     KnobChannelSelectWPtr _depth;
     KnobChoiceWPtr _depthUnits;
     KnobChoiceWPtr _mode;
@@ -447,6 +452,7 @@ private:
     KnobDoubleWPtr _farGain;
     KnobDoubleWPtr _focalLength;
     KnobDoubleWPtr _fStop;
+    KnobChoiceWPtr _filmFormat;
     KnobDoubleWPtr _filmBackWidth;
     KnobChoiceWPtr _sceneUnit;
     KnobDoubleWPtr _focalPoint;

@@ -60,6 +60,7 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/FilmFormats.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Prescription.h"
@@ -1205,4 +1206,28 @@ TEST_F(NativeDefocusTest, TracedVignettingLeavesAlphaAlone)
         }
     }
     EXPECT_LT(pixelAt(out, kWindow.x2 - 1, kWindow.y2 - 1, 0), pixelAt(out, kWindow.x2 / 2, kWindow.y2 / 2, 0));
+}
+
+TEST_F(NativeDefocusTest, FilmFormatSetsTheFilmBackWidth)
+{
+    NodePtr source = makeParitySource();
+    NodePtr node = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr width = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kDefocusParamFilmBackWidth));
+    ASSERT_TRUE(width != nullptr);
+    EXPECT_DOUBLE_EQ(36., width->getValue());
+    EXPECT_FALSE(width->isEnabled(0));
+
+    const std::vector<Optics::FilmFormat>& formats = Optics::filmFormats();
+    ASSERT_EQ(16u, formats.size());
+    for (std::size_t i = 1; i < formats.size(); ++i) {
+        ASSERT_TRUE(setKnobValue(node, kDefocusParamFilmFormat, formats[i].id));
+        EXPECT_DOUBLE_EQ(formats[i].widthMm, width->getValue()) << formats[i].label;
+        EXPECT_FALSE(width->isEnabled(0)) << formats[i].label;
+    }
+
+    ASSERT_TRUE(setKnobValue(node, kDefocusParamFilmFormat, formats[0].id));
+    EXPECT_TRUE(width->isEnabled(0));
+    ASSERT_TRUE(setKnobValues(node, kDefocusParamFilmBackWidth, { 30. }));
+    EXPECT_DOUBLE_EQ(30., width->getValue());
 }

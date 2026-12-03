@@ -66,6 +66,7 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/FilmFormats.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
@@ -945,6 +946,30 @@ TEST_F(NativeZDefocusTest, LensStoppedDownIsSharper)
     EXPECT_GT(narrowSpread, 1u);
     EXPECT_GT(pixelAt(narrow, cx, cy, 0), pixelAt(wide, cx, cy, 0));
     EXPECT_LT(pixelAt(narrow, cx, cy, 0), 1.f);
+}
+
+TEST_F(NativeZDefocusTest, FilmFormatSetsTheFilmBackWidth)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr node = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr width = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kZDefocusParamFilmBackWidth));
+    ASSERT_TRUE(width != nullptr);
+    EXPECT_DOUBLE_EQ(36., width->getValue());
+    EXPECT_FALSE(width->isEnabled(0));
+
+    const std::vector<Optics::FilmFormat>& formats = Optics::filmFormats();
+    ASSERT_EQ(16u, formats.size());
+    for (std::size_t i = 1; i < formats.size(); ++i) {
+        ASSERT_TRUE(setKnobValue(node, kZDefocusParamFilmFormat, formats[i].id));
+        EXPECT_DOUBLE_EQ(formats[i].widthMm, width->getValue()) << formats[i].label;
+        EXPECT_FALSE(width->isEnabled(0)) << formats[i].label;
+    }
+
+    ASSERT_TRUE(setKnobValue(node, kZDefocusParamFilmFormat, formats[0].id));
+    EXPECT_TRUE(width->isEnabled(0));
+    ASSERT_TRUE(setKnobValues(node, kZDefocusParamFilmBackWidth, { 30. }));
+    EXPECT_DOUBLE_EQ(30., width->getValue());
 }
 
 // An Image kernel with no Kernel input leaves the image unchanged and warns.

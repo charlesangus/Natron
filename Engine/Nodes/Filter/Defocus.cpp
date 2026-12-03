@@ -54,6 +54,7 @@
 #include "Engine/Nodes/Filter/TracedStagesGpu.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Optics/FilmFormats.h"
 #include "Engine/PoolParallelFor.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -825,6 +826,21 @@ Defocus::initializeKnobs()
     fStopKnob->setDefaultValue(2.8);
     lensPage->addKnob(fStopKnob);
     _fStop = fStopKnob;
+
+    KnobChoicePtr filmFormatKnob = AppManager::createKnob<KnobChoice>(this, tr("Film Format"));
+    filmFormatKnob->setName(kDefocusParamFilmFormat);
+    filmFormatKnob->setHintToolTip(tr("The film or sensor format. It sets the Film Back Width; Custom leaves the width to you."));
+    {
+        std::vector<ChoiceOption> options;
+        for (const Optics::FilmFormat& format : Optics::filmFormats()) {
+            options.push_back(ChoiceOption(format.id, format.label, format.source));
+        }
+        filmFormatKnob->populateChoices(options);
+    }
+    filmFormatKnob->setDefaultValue(Optics::defaultFilmFormatIndex());
+    filmFormatKnob->setAnimationEnabled(false);
+    lensPage->addKnob(filmFormatKnob);
+    _filmFormat = filmFormatKnob;
 
     KnobDoublePtr filmBackKnob = AppManager::createKnob<KnobDouble>(this, tr("Film Back Width"));
     filmBackKnob->setName(kDefocusParamFilmBackWidth);
@@ -1724,6 +1740,13 @@ Defocus::onEffectCreated(bool /*mayCreateFileDialog*/,
     refreshKernelWarning();
     refreshLensKnobs();
     refreshSizeKnobs();
+    refreshFilmFormat();
+}
+
+void
+Defocus::onKnobsLoaded()
+{
+    refreshFilmFormat();
 }
 
 void
@@ -1743,6 +1766,21 @@ Defocus::knobChanged(KnobI* k,
     if (type && (k == type.get())) {
         refreshKernelWarning();
         refreshLensKnobs();
+
+        return true;
+    }
+    KnobChoicePtr filmFormat = _filmFormat.lock();
+    if (filmFormat && (k == filmFormat.get())) {
+        const std::vector<Optics::FilmFormat>& formats = Optics::filmFormats();
+        const int index = filmFormat->getValue();
+        KnobDoublePtr width = _filmBackWidth.lock();
+
+        if (width && (index > 0) && (index < (int)formats.size())) {
+            beginChanges();
+            width->setValue(formats[(std::size_t)index].widthMm);
+            endChanges();
+        }
+        refreshFilmFormat();
 
         return true;
     }
@@ -1794,6 +1832,17 @@ Defocus::refreshKernelWarning()
     const bool image = type && (shapeOf(type->getValue()) == BokehShape::Image);
 
     setKernelWarning((image && !getInput(kDefocusInputKernel)) ? kernelNotConnectedMessage() : std::string());
+}
+
+void
+Defocus::refreshFilmFormat()
+{
+    KnobChoicePtr filmFormat = _filmFormat.lock();
+    KnobDoublePtr width = _filmBackWidth.lock();
+
+    if (filmFormat && width) {
+        width->setAllDimensionsEnabled(filmFormat->getValue() == 0);
+    }
 }
 
 void

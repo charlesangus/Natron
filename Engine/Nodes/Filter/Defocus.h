@@ -68,6 +68,7 @@
 #define kDefocusParamSizeFromLens "sizeFromLens"
 #define kDefocusParamFocalLength "focalLength"
 #define kDefocusParamFStop "fStop"
+#define kDefocusParamFilmFormat "filmFormat"
 #define kDefocusParamFilmBackWidth "filmBackWidth"
 #define kDefocusParamFocusDistance "focusDistance"
 #define kDefocusParamObjectDistance "objectDistance"
@@ -246,6 +247,7 @@ private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
@@ -298,6 +300,8 @@ private:
     // Posts the warning while the kernel type is Image and the Kernel input is disconnected.
     void refreshKernelWarning();
     void refreshLensKnobs();
+    // Film Back Width is editable only under the Custom Film Format.
+    void refreshFilmFormat();
     // With Size From Lens the size and its side come from the Lens page.
     void refreshSizeKnobs();
 
@@ -315,6 +319,7 @@ private:
     KnobBoolWPtr _sizeFromLens;
     KnobDoubleWPtr _focalLength;
     KnobDoubleWPtr _fStop;
+    KnobChoiceWPtr _filmFormat;
     KnobDoubleWPtr _filmBackWidth;
     KnobDoubleWPtr _focusDistance;
     KnobDoubleWPtr _objectDistance;

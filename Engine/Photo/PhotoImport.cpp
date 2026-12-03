@@ -416,21 +416,41 @@ PhotoImport::run(const ProgressCallback& progress)
             const PhotoMetadata metadata = PhotoMetadata::read(path);
             if (!metadata.ok()) {
                 result.problems.push_back(path + ": " + metadata.error);
-            } else if (!metadata.warning.empty()) {
+            }
+            if (!metadata.warning.empty()) {
                 result.problems.push_back(path + ": " + metadata.warning);
             }
+            // An image exiv2 cannot open still has its sidecar applied.
+            const bool haveMetadata = metadata.ok() || metadata.hasSidecar;
+            const std::string captureTime = haveMetadata ? metadata.captureTime : std::string();
 
             PhotoCatalog::ImageRecord record;
             record.folder = source.folder;
             record.filename = source.filename;
             record.fileSize = st.st_size;
             record.mtime = PhotoCatalog::modificationTime(path);
-            record.metadata = metadata.ok() ? &metadata : nullptr;
+            record.originalFilename = source.filename;
+            record.originalMtime = record.mtime;
+            record.metadata = haveMetadata ? &metadata : nullptr;
             std::string imagePath = path;
             bool usable = true;
 
             if (copy) {
-                const std::string relative = expandDateTemplate(_options.dateTemplate, metadata.ok() ? metadata.captureTime : std::string(), st.st_mtime);
+                bool duplicate = false;
+                error = writer.containsDuplicate(source.filename, record.fileSize, captureTime, record.originalMtime, &duplicate);
+                if (!error.empty()) {
+                    failBatch(error);
+                    break;
+                }
+                if (duplicate) {
+                    usable = false;
+                    ++result.skippedDuplicates;
+                    ++status.skippedDuplicates;
+                }
+            }
+
+            if (copy && usable) {
+                const std::string relative = expandDateTemplate(_options.dateTemplate, captureTime, st.st_mtime);
                 auto target = canonicalTargets.find(relative);
                 if (target == canonicalTargets.end()) {
                     std::error_code ec;

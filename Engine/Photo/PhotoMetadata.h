@@ -93,6 +93,8 @@ struct PhotoMetadata {
     static void initializeXmp();
 
     /// Reads the image's own EXIF, IPTC and XMP, then lets the sidecar override it field by field.
+    /// A sidecar is read and applied even when the image's own metadata cannot be, so error and a
+    /// sidecar's user fields can both be set.
     /// The user fields of a sidecar written by writeSidecar() replace the image's as a whole, so
     /// a field cleared there stays cleared.
     static PhotoMetadata read(const std::string& imagePath);

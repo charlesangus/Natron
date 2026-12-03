@@ -50,8 +50,10 @@ CREATE TABLE images (
     id INTEGER PRIMARY KEY,
     folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
     filename TEXT NOT NULL,
+    original_filename TEXT NOT NULL DEFAULT '',
     file_size INTEGER NOT NULL DEFAULT 0,
     mtime INTEGER NOT NULL DEFAULT 0,
+    original_mtime INTEGER NOT NULL DEFAULT 0,
     capture_time TEXT NOT NULL DEFAULT '',
     make TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',
@@ -74,6 +76,7 @@ CREATE TABLE images (
     UNIQUE (folder_id, filename)
 );
 CREATE INDEX images_capture_time ON images(capture_time);
+CREATE INDEX images_original ON images(original_filename, file_size);
 
 CREATE TABLE keywords (
     id INTEGER PRIMARY KEY,
@@ -442,11 +445,14 @@ struct PhotoCatalog::ImageWriter::Private {
         , selectFolder(db, "SELECT id FROM folders WHERE path = ?")
         , insertFolder(db, "INSERT INTO folders (path) VALUES (?)")
         , selectImage(db, "SELECT 1 FROM images WHERE folder_id = ? AND filename = ?")
+        , selectDuplicate(db,
+                          "SELECT 1 FROM images WHERE original_filename = ? AND file_size = ? AND capture_time = ?"
+                          " AND (capture_time <> '' OR original_mtime = ?) LIMIT 1")
         , insertImage(db,
                       "INSERT INTO images (folder_id, filename, file_size, mtime, capture_time, make, model, lens,"
                       " iso, aperture, shutter, focal, width, height, orientation, rating, pick, label, title, caption,"
-                      " sidecar_mtime_read)"
-                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                      " sidecar_mtime_read, original_filename, original_mtime)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                       " ON CONFLICT (folder_id, filename) DO NOTHING")
         , selectKeyword(db, "SELECT id FROM keywords WHERE COALESCE(parent_id, 0) = ? AND name = ?")
         , insertKeyword(db, "INSERT INTO keywords (parent_id, name) VALUES (?, ?)")
@@ -456,7 +462,7 @@ struct PhotoCatalog::ImageWriter::Private {
             error = "Photo catalog is not open";
             return;
         }
-        for (const Statement* s : { &selectFolder, &insertFolder, &selectImage, &insertImage, &selectKeyword, &insertKeyword, &linkKeyword }) {
+        for (const Statement* s : { &selectFolder, &insertFolder, &selectImage, &selectDuplicate, &insertImage, &selectKeyword, &insertKeyword, &linkKeyword }) {
             if (!s->ok()) {
                 error = "Cannot prepare photo catalog statement: " + s->error();
                 return;
@@ -597,6 +603,7 @@ struct PhotoCatalog::ImageWriter::Private {
     Statement selectFolder;
     Statement insertFolder;
     Statement selectImage;
+    Statement selectDuplicate;
     Statement insertImage;
     Statement selectKeyword;
     Statement insertKeyword;
@@ -698,6 +705,27 @@ PhotoCatalog::ImageWriter::contains(const std::string& folder, const std::string
 }
 
 std::string
+PhotoCatalog::ImageWriter::containsDuplicate(const std::string& originalFilename, std::int64_t fileSize, const std::string& captureTime,
+                                             std::int64_t originalMtime, bool* present)
+{
+    *present = false;
+    if (!_imp->error.empty()) {
+        return _imp->error;
+    }
+    Statement& select = _imp->selectDuplicate;
+    select.reset();
+    select.bindText(1, originalFilename);
+    select.bindInt(2, fileSize);
+    select.bindText(3, captureTime);
+    select.bindInt(4, originalMtime);
+    *present = select.step();
+    if (!select.error().empty()) {
+        return "Cannot look up duplicates of " + originalFilename + ": " + select.error();
+    }
+    return std::string();
+}
+
+std::string
 PhotoCatalog::ImageWriter::insert(const ImageRecord& record, bool* inserted)
 {
     *inserted = false;
@@ -717,6 +745,8 @@ PhotoCatalog::ImageWriter::insert(const ImageRecord& record, bool* inserted)
     s.bindInt(3, record.fileSize);
     s.bindInt(4, record.mtime);
     s.bindInt(21, record.sidecarMtimeRead);
+    s.bindText(22, record.originalFilename.empty() ? record.filename : record.originalFilename);
+    s.bindInt(23, record.originalMtime ? record.originalMtime : record.mtime);
     const PhotoMetadata* m = record.metadata;
     if (m) {
         s.bindText(5, m->captureTime);

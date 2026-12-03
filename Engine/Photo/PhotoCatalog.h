@@ -72,8 +72,10 @@ public:
     struct ImageRecord {
         std::string folder; ///< absolute, canonical directory
         std::string filename;
+        std::string originalFilename; ///< name the file had before a copy renamed it; empty means filename
         std::int64_t fileSize = 0;
         std::int64_t mtime = 0;
+        std::int64_t originalMtime = 0; ///< mtime of the file that was imported; 0 means mtime
         std::int64_t sidecarMtimeRead = 0; ///< 0 when no sidecar was read
         const PhotoMetadata* metadata = nullptr; ///< null leaves every metadata column empty
     };
@@ -98,6 +100,11 @@ public:
 
         /// Whether the catalog already holds folder/filename.
         std::string contains(const std::string& folder, const std::string& filename, bool* present);
+
+        /// Whether an image with this original name, size and capture time is already there; an
+        /// empty captureTime matches only images with none and also requires originalMtime to match.
+        std::string containsDuplicate(const std::string& originalFilename, std::int64_t fileSize, const std::string& captureTime,
+                                      std::int64_t originalMtime, bool* present);
 
         /// Adds the image with its keywords, creating its folder and keyword rows as needed.
         /// *inserted is false, and nothing changes, when folder/filename is already there.

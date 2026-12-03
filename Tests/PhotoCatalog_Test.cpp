@@ -392,6 +392,74 @@ TEST_F(PhotoImportTest, CopyLandsInDatedFoldersWithSuffixesOnClashes)
     EXPECT_EQ(0, static_cast<int>(column("SELECT 1 FROM folders WHERE path LIKE '%card%'").size()));
 }
 
+TEST_F(PhotoImportTest, CopyModeSkipsDuplicatesButNotDifferentFilesWithTheSameName)
+{
+    makeJpeg("card1/a.jpg", "2021:05:06 07:08:09");
+    makeJpeg("card1/b.jpg");
+
+    PhotoImportOptions options;
+    options.mode = PhotoImportOptions::Mode::eCopy;
+    options.sources = { (_dir / "card1").string() };
+    options.destination = (_dir / "lib").string();
+
+    std::size_t reported = 0;
+    PhotoImportResult result = runImport(options);
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(2u, result.added);
+    EXPECT_EQ(0u, result.skippedDuplicates);
+
+    result = runImport(options, [&](const PhotoImportProgress& p) {
+        reported = p.skippedDuplicates;
+        return true;
+    });
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(0u, result.added);
+    EXPECT_EQ(2u, result.skippedDuplicates);
+    EXPECT_EQ(2u, reported);
+    EXPECT_EQ(2u, countFiles(_dir / "lib", ".jpg"));
+    EXPECT_EQ(2, countRows("images"));
+
+    const std::string other = makeJpeg("card2/a.jpg", "2021:05:06 07:08:09");
+    {
+        std::ofstream out(other, std::ios::binary | std::ios::app);
+        out << "extra";
+    }
+    options.sources = { (_dir / "card2").string() };
+    result = runImport(options);
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(1u, result.added);
+    EXPECT_EQ(0u, result.skippedDuplicates);
+    EXPECT_TRUE(std::filesystem::exists(_dir / "lib/2021/2021-05-06/a_1.jpg"));
+
+    options.sources = { (_dir / "card1").string(), (_dir / "card2").string() };
+    result = runImport(options);
+    EXPECT_EQ(0u, result.added);
+    EXPECT_EQ(3u, result.skippedDuplicates);
+    EXPECT_EQ(3u, countFiles(_dir / "lib", ".jpg"));
+}
+
+TEST_F(PhotoImportTest, ImageExivCannotOpenStillRecordsItsSidecar)
+{
+    const std::filesystem::path image = _dir / "src/odd.exr";
+    std::filesystem::create_directories(image.parent_path());
+    {
+        std::ofstream out(image, std::ios::binary);
+        out << "not an image exiv2 knows";
+    }
+    PhotoUserFields fields;
+    fields.rating = 4;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image.string(), fields));
+
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    const PhotoImportResult result = runImport(options);
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(1u, result.added);
+    EXPECT_EQ(std::vector<std::string>({ std::to_string(PhotoCatalog::modificationTime(image.string() + ".xmp")) }),
+              column("SELECT sidecar_mtime_read FROM images"));
+    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM images"));
+}
+
 TEST_F(PhotoImportTest, CancelStopsMidwayWithAConsistentCatalog)
 {
     for (int i = 0; i < 50; ++i) {

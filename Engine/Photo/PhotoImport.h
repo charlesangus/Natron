@@ -58,6 +58,7 @@ struct PhotoImportProgress {
     std::size_t done = 0; ///< files handled so far, whatever the outcome
     std::size_t total = 0; ///< supported files found in the sources
     std::size_t added = 0;
+    std::size_t skippedDuplicates = 0; ///< copy mode: sources already in the catalog under another name
     std::string currentPath; ///< the file just handled; empty before the first
 };
 
@@ -65,6 +66,7 @@ struct PhotoImportResult {
     std::size_t found = 0;
     std::size_t added = 0;
     std::size_t alreadyInCatalog = 0;
+    std::size_t skippedDuplicates = 0; ///< copy mode: not copied, see PhotoImport
     bool cancelled = false;
     /// A failure that stopped the import; the batch in progress was rolled back.
     std::string error;
@@ -80,6 +82,12 @@ struct PhotoImportResult {
 /// committed: every file in it has been fully handled, so the catalog holds exactly the images
 /// handled before the cancel. On an error the batch in progress is rolled back and, in copy mode,
 /// the files copied for it are deleted, so no copy is left without a row.
+///
+/// Copy mode skips suspected duplicates: a source whose file name, size and capture time all match
+/// an image already in the catalog is neither copied nor added. The name compared is the one the
+/// image had when imported, so a copy renamed to _1 still matches. A source with no capture time
+/// matches on name, size and modification time instead, the same fallback that picks the copy's
+/// date folder. Different files sharing all three are treated as one.
 ///
 /// Copying never overwrites: a name already taken in the target folder (by the image or by its
 /// sidecar) gets _1, _2, ... before the extension, and the sidecar is copied under the new name.

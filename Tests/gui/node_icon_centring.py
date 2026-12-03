@@ -92,6 +92,9 @@ try:
         gt.section("filter toolbar button")
         button = filter_button(gui)
         require(button is not None, "the toolbox has a Filter button")
+        check(button.iconSize().width() == button.iconSize().height() and button.iconSize().width() >= 24,
+              "the Filter toolbar button has a square icon size of at least 24 px (%dx%d)" %
+              (button.iconSize().width(), button.iconSize().height()))
         check_centred("the Filter toolbar button", button.icon(), button.iconSize().width())
         button.grab().save(os.path.join(gt.OUT, "node-icon-centring-button.png"))
         gt.shot("node-icon-centring-toolbar.png")

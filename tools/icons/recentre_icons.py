@@ -22,6 +22,9 @@ ALPHA_THRESHOLD = 8
 
 
 def alpha_of(img):
+    plane = getattr(img, "decoded_alpha", None)
+    if plane is not None:
+        return plane
     return img.convert("RGBA").getchannel("A")
 
 
@@ -41,7 +44,7 @@ def off_centre(img):
     m = margins(img)
     if m is None:
         return 0, 0
-    return abs(m[0] - m[2]), abs(m[1] - m[3])
+    return abs(m[0] - m[2]) / 2, abs(m[1] - m[3]) / 2
 
 
 def blank_value(img):
@@ -49,6 +52,8 @@ def blank_value(img):
     if img.mode in ("RGBA", "LA"):
         return (0,) * len(img.getbands())
     trns = img.info.get("transparency")
+    if img.mode == "P" and isinstance(trns, int):
+        return trns
     if img.mode == "P" and isinstance(trns, bytes):
         for i, a in enumerate(trns):
             if a == 0:
@@ -62,7 +67,7 @@ def recentre(img):
     box = content_box(img)
     fill = blank_value(img)
     if box is None or fill is None:
-        return img
+        return None
     w, h = img.size
     cw, ch = box[2] - box[0], box[3] - box[1]
     out = Image.new(img.mode, (w, h), fill)
@@ -76,6 +81,11 @@ def recentre(img):
 def load(path):
     img = Image.open(path)
     img.load()
+    try:
+        w, h, rows = png_alpha_plane(path)
+        img.decoded_alpha = Image.frombytes("L", (w, h), b"".join(bytes(r) for r in rows))
+    except (ValueError, struct.error, zlib.error):
+        pass
     return img
 
 
@@ -141,8 +151,11 @@ def png_alpha_plane(path):
         elif ctype == 3:
             alpha_rows.append(bytes(trns[v] if v < len(trns) else 255 for v in cur))
         elif ctype == 0 and len(trns) == 2:
-            key = trns[1]
+            key = struct.unpack(">H", trns)[0] & 255 if depth == 8 else struct.unpack(">H", trns)[0]
             alpha_rows.append(bytes(0 if v == key else 255 for v in cur))
+        elif ctype == 2 and len(trns) == 6:
+            key = tuple(struct.unpack(">3H", trns))
+            alpha_rows.append(bytes(0 if tuple(cur[i:i + 3]) == key else 255 for i in range(0, w * 3, 3)))
         else:
             alpha_rows.append(b"\xff" * w)
     return w, h, alpha_rows
@@ -154,7 +167,7 @@ def png_off_centre(path):
     ys = [y for y, r in enumerate(rows) if any(v > ALPHA_THRESHOLD for v in r)]
     if not cols:
         return 0, 0
-    return abs(cols[0] - (w - 1 - cols[-1])), abs(ys[0] - (h - 1 - ys[-1]))
+    return abs(cols[0] - (w - 1 - cols[-1])) / 2, abs(ys[0] - (h - 1 - ys[-1])) / 2
 
 
 def run_check(directory):
@@ -162,7 +175,7 @@ def run_check(directory):
     for p in pngs(directory):
         dx, dy = png_off_centre(p)
         if dx > 1 or dy > 1:
-            print(f"{p.name}: off-centre by {dx} px horizontally, {dy} px vertically")
+            print(f"{p.name}: off-centre by {dx:g} px horizontally, {dy:g} px vertically")
             bad += 1
     return 1 if bad else 0
 
@@ -174,7 +187,11 @@ def run_rewrite(directory):
         dx, dy = off_centre(img)
         if dx <= 1 and dy <= 1:
             continue
-        recentre(img).save(p, optimize=True)
+        out = recentre(img)
+        if out is None:
+            print(f"{p.name}: cannot recentre this PNG layout")
+            continue
+        out.save(p, optimize=True)
         changed += 1
     print(f"rewrote {changed} icon(s)")
     return 0

@@ -1453,23 +1453,23 @@ usdSubmenuIconPath(const PluginGroupNode& node)
     return QString();
 }
 
-// A non-square icon is centred on a transparent square canvas so every icon shares one visual centre.
 QPixmap
 fitPixmapCentred(const QPixmap& src, int size)
 {
     if (src.isNull()) {
         return src;
     }
-    if (src.width() == size && src.height() == size) {
+    const qreal ratio = src.devicePixelRatio();
+    const int physical = qRound(size * ratio);
+    if (src.width() == physical && src.height() == physical) {
         return src;
     }
-    const QPixmap scaled = src.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    QPixmap canvas(size, size);
+    const QPixmap scaled = src.scaled(physical, physical, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap canvas(physical, physical);
     canvas.fill(Qt::transparent);
-    canvas.setDevicePixelRatio(src.devicePixelRatio());
+    canvas.setDevicePixelRatio(ratio);
     QPainter painter(&canvas);
-    const qreal ratio = canvas.devicePixelRatio();
-    painter.drawPixmap(QPointF((size - scaled.width()) / 2.0 / ratio, (size - scaled.height()) / 2.0 / ratio), scaled);
+    painter.drawPixmap(QPointF((physical - scaled.width()) / 2.0 / ratio, (physical - scaled.height()) / 2.0 / ratio), scaled);
     painter.end();
     return canvas;
 }

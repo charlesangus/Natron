@@ -48,7 +48,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
   - verify: `Tests/Native/NativeLensFlare_Test.cpp` (new): the node instantiates with every knob at its default, the generator's RoD follows its extent, and the output is black with alpha 0.
   - size: M
 
-- [ ] M466.P1.T2 — Dynamic light groups with viewer handles
+- [x] M466.P1.T2 — Dynamic light groups with viewer handles
   - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}`, `Tests/Native/NativeLensFlare_Test.cpp`
   - approach: `addLight()`/`removeLight(n)` create or delete a Light <N> group of the five light knobs, with `light<N>Position->setHasHostOverlayHandle(true)` as `Position.cpp:55` does; buttons call them as one undoable edit. A hidden `lightCount` knob drives recreation on load and is the Python-visible count. Removing a middle light renumbers nothing: groups keep their numbers.
   - verify: gtest: add two lights, animate one position, save and reload the project: three groups with the animation intact; remove light 2: lights 1 and 3 remain; undo restores light 2.

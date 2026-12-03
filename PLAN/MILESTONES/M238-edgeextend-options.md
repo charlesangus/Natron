@@ -43,7 +43,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
   - approach: `git mv` the files, then rename the class, plug-in ID, label, kernel and test names. Add no alias for the old native ID. Make no behaviour change in this task. Add an "extend" search tag to the description.
   - verify: `tools/ci/local/syntax-check.py` on the touched TUs; at the phase build, `ctest -R NativeEdgePush` and `NativeGolden` pass unchanged.
   - size: M
-- [ ] M238.P1.T2 — EdgeFillKit: matte selection, premultiply knobs, threshold and softness (CPU)
+- [x] M238.P1.T2 — EdgeFillKit: matte selection, premultiply knobs, threshold and softness (CPU)
   - files: `Engine/Nodes/Filter/EdgeFillKit.{h,cpp}` (new), `Engine/Nodes/Filter/EdgePush.{h,cpp}`, `Tests/Native/NativeEdgeFillKit_Test.cpp` (new), CMake
   - approach: the kit defines the shared knobs and the optional Aux "Matte" input, read the way EdgeBlur reads its input (`EdgeBlur.h:52`, `MapInput.h`). It computes the solid weight `w` per the Scope, with `sourcePremultiplied` and `premultiplyOutput` both defaulting off. EdgePush calls the kit in place of its own threshold code, and its current slice fill stays until T4. Keep the API usable by M591–M595: a params struct, a CPU function that computes the weight image, and knob definition and readback helpers.
   - verify: gtests for each `matte` option on a synthetic matte, softness 0 vs a ramp, disconnected Matte giving an empty matte, `matte` None as identity, and the defaults.

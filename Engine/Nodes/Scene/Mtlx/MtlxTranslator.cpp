@@ -1,0 +1,677 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "MtlxTranslator.h"
+
+#include <cctype>
+#include <cstddef>
+#include <exception>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+
+#include <MaterialXCore/Definition.h>
+#include <MaterialXCore/Document.h>
+#include <MaterialXCore/Geom.h>
+#include <MaterialXCore/Interface.h>
+#include <MaterialXCore/Node.h>
+#include <MaterialXCore/Types.h>
+#include <MaterialXCore/Value.h>
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#ifdef emit
+#define NATRON_MTLXTRANSLATOR_CPP_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/base/gf/matrix3d.h>
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec4f.h>
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/array.h>
+#include <pxr/base/vt/types.h>
+#include <pxr/imaging/hdMtlx/hdMtlx.h>
+#include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/path.h>
+#ifdef NATRON_MTLXTRANSLATOR_CPP_RESTORE_EMIT
+#undef NATRON_MTLXTRANSLATOR_CPP_RESTORE_EMIT
+#define emit
+#endif
+
+PXR_NAMESPACE_USING_DIRECTIVE
+
+namespace mx = MaterialX;
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+
+// Deep enough for every nodegraph shipped with MaterialX; a deeper chain is a self-referencing
+// library rather than a real material.
+const int kMaxInlineDepth = 32;
+const int kMaxPortHops = 64;
+
+template <class T>
+VtArray<T>
+toVtArray(const std::vector<T>& values)
+{
+    VtArray<T> array;
+    array.reserve(values.size());
+    for (const T& v : values) {
+        array.push_back(v);
+    }
+    return array;
+}
+
+VtValue
+toVtValue(const mx::ValuePtr& value, const std::string& type)
+{
+    if (!value) {
+        return VtValue();
+    }
+    if (value->isA<float>()) {
+        return VtValue(value->asA<float>());
+    }
+    if (value->isA<int>()) {
+        return VtValue(value->asA<int>());
+    }
+    if (value->isA<bool>()) {
+        return VtValue(value->asA<bool>());
+    }
+    if (value->isA<mx::Color3>()) {
+        const mx::Color3& c = value->asA<mx::Color3>();
+        return VtValue(GfVec3f(c[0], c[1], c[2]));
+    }
+    if (value->isA<mx::Color4>()) {
+        const mx::Color4& c = value->asA<mx::Color4>();
+        return VtValue(GfVec4f(c[0], c[1], c[2], c[3]));
+    }
+    if (value->isA<mx::Vector2>()) {
+        const mx::Vector2& v = value->asA<mx::Vector2>();
+        return VtValue(GfVec2f(v[0], v[1]));
+    }
+    if (value->isA<mx::Vector3>()) {
+        const mx::Vector3& v = value->asA<mx::Vector3>();
+        return VtValue(GfVec3f(v[0], v[1], v[2]));
+    }
+    if (value->isA<mx::Vector4>()) {
+        const mx::Vector4& v = value->asA<mx::Vector4>();
+        return VtValue(GfVec4f(v[0], v[1], v[2], v[3]));
+    }
+    if (value->isA<mx::Matrix33>()) {
+        const mx::Matrix33& m = value->asA<mx::Matrix33>();
+        GfMatrix3d result;
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                result[i][j] = m[i][j];
+            }
+        }
+        return VtValue(result);
+    }
+    if (value->isA<mx::Matrix44>()) {
+        const mx::Matrix44& m = value->asA<mx::Matrix44>();
+        GfMatrix4d result;
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) {
+                result[i][j] = m[i][j];
+            }
+        }
+        return VtValue(result);
+    }
+    if (value->isA<std::string>()) {
+        if (type == "filename") {
+            return VtValue(SdfAssetPath(value->asA<std::string>()));
+        }
+        return VtValue(value->asA<std::string>());
+    }
+    if (value->isA<mx::IntVec>()) {
+        return VtValue(toVtArray(value->asA<mx::IntVec>()));
+    }
+    if (value->isA<mx::FloatVec>()) {
+        return VtValue(toVtArray(value->asA<mx::FloatVec>()));
+    }
+    if (value->isA<mx::StringVec>()) {
+        return VtValue(toVtArray(value->asA<mx::StringVec>()));
+    }
+    if (value->isA<mx::BoolVec>()) {
+        const mx::BoolVec& values = value->asA<mx::BoolVec>();
+        VtBoolArray array;
+        array.reserve(values.size());
+        for (bool v : values) {
+            array.push_back(v);
+        }
+        return VtValue(array);
+    }
+    return VtValue();
+}
+
+// hdMtlx carries authored values into the document as strings at six significant digits and drops
+// the resolved path of an asset, so the Hydra value is kept whenever it holds the type the input
+// expects.
+VtValue
+preferAuthored(const VtValue& authored, const VtValue& converted)
+{
+    if (authored.IsEmpty()) {
+        return converted;
+    }
+    if (converted.IsEmpty() || authored.GetType() == converted.GetType()) {
+        return authored;
+    }
+    if (authored.IsHolding<TfToken>() && converted.IsHolding<std::string>()) {
+        return VtValue(authored.UncheckedGet<TfToken>().GetString());
+    }
+    return converted;
+}
+
+std::string
+defaultOutputName(const mx::NodeDefPtr& nodeDef)
+{
+    const std::vector<mx::OutputPtr> outputs = nodeDef->getActiveOutputs();
+    return outputs.empty() ? std::string("out") : outputs.front()->getName();
+}
+
+struct Resolved {
+    enum class Kind {
+        None,
+        Connection,
+        Value
+    };
+
+    Kind kind = Kind::None;
+    MtlxConnection connection;
+    MtlxParameter parameter;
+};
+
+struct Entry;
+
+struct Scope {
+    bool authored = true;
+    std::string prefix;
+    std::string authoredNode;
+    int depth = 0;
+    std::map<std::string, Resolved> interface;
+    std::map<std::string, std::unique_ptr<Entry>> entries;
+};
+
+struct Entry {
+    bool inProgress = false;
+    bool failed = false;
+    mx::NodeDefPtr nodeDef;
+    std::string name;
+    mx::NodeGraphPtr graph;
+    std::unique_ptr<Scope> inlined;
+    std::map<std::string, Resolved> outputs;
+};
+
+class Session {
+public:
+    Session(const MtlxBackend& backend, HdMaterialNetworkInterface* network)
+        : _backend(backend)
+        , _network(network)
+        , _material(network->GetMaterialPrimPath())
+    {
+        for (const TfToken& name : network->GetNodeNames()) {
+            _hydraByMx.emplace(HdMtlxCreateNameFromPath(SdfPath(name.GetString())), name.GetString());
+        }
+    }
+
+    void translateTerminal(const TfToken& terminalName, const mx::DocumentPtr& libraries)
+    {
+        const HdMaterialNetworkInterface::InputConnectionResult terminal = _network->GetTerminalConnection(terminalName);
+        if (!terminal.first) {
+            return;
+        }
+        const TfToken shaderNode = terminal.second.upstreamNodeName;
+        _terminalNode = shaderNode.GetString();
+        try {
+            const mx::DocumentPtr document = HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
+                _network, shaderNode, _network->GetNodeInputConnectionNames(shaderNode), libraries);
+            if (!document) {
+                report(MtlxUntranslatable::Reason::BadGraph, _terminalNode, std::string(), "no MaterialX document");
+                return;
+            }
+            _documents.push_back(document);
+            _document = document;
+            _scratch.reset();
+            _shader.reset();
+            for (const mx::NodePtr& node : document->getNodes()) {
+                if (node->getType() != mx::MATERIAL_TYPE_STRING && !node->hasSourceUri()) {
+                    _shader = node;
+                    break;
+                }
+            }
+            if (!_shader) {
+                report(MtlxUntranslatable::Reason::BadGraph, _terminalNode, std::string(), "no shader in the MaterialX document");
+                return;
+            }
+            const Resolved out = resolveOutput(_top, _shader, std::string());
+            if (out.kind == Resolved::Kind::Connection) {
+                _result.terminals[terminalName.GetString()] = out.connection;
+            }
+        } catch (const std::exception& e) {
+            report(MtlxUntranslatable::Reason::BadGraph, _terminalNode, std::string(), e.what());
+        }
+    }
+
+    MtlxTranslation finish()
+    {
+        MtlxTranslation translation;
+        translation.untranslatable = std::move(_errors);
+        if (translation.untranslatable.empty()) {
+            translation.network = std::move(_result);
+        }
+        return translation;
+    }
+
+private:
+    void report(MtlxUntranslatable::Reason reason, const std::string& node, const std::string& nodeDef, const std::string& detail)
+    {
+        const std::string key = std::to_string(static_cast<int>(reason)) + '\n' + node + '\n' + nodeDef;
+        if (!_reported.insert(key).second) {
+            return;
+        }
+        _errors.push_back(MtlxUntranslatable { reason, node, nodeDef, detail });
+    }
+
+    std::string hydraName(const mx::NodePtr& node) const
+    {
+        if (node == _shader) {
+            return _terminalNode;
+        }
+        const auto it = _hydraByMx.find(node->getName());
+        return it == _hydraByMx.end() ? std::string() : it->second;
+    }
+
+    std::string authoredNodeOf(const Scope& scope, const mx::NodePtr& node) const
+    {
+        if (!scope.authored) {
+            return scope.authoredNode;
+        }
+        const std::string hydra = hydraName(node);
+        return hydra.empty() ? node->getName() : hydra;
+    }
+
+    std::string entryKey(const Scope& scope, const mx::NodePtr& node) const
+    {
+        if (scope.authored) {
+            const std::string hydra = hydraName(node);
+            if (!hydra.empty()) {
+                return hydra;
+            }
+            return '#' + std::to_string(_documents.size()) + node->getNamePath();
+        }
+        return node->getNamePath();
+    }
+
+    std::string nameHint(const Scope& scope, const mx::NodePtr& node) const
+    {
+        if (!scope.authored) {
+            return scope.prefix + '_' + node->getName();
+        }
+        const std::string hydra = hydraName(node);
+        if (hydra.empty()) {
+            return node->getName();
+        }
+        const SdfPath path(hydra);
+        if (path.IsAbsolutePath() && path != _material && path.HasPrefix(_material)) {
+            return path.MakeRelativePath(_material).GetString();
+        }
+        return hydra;
+    }
+
+    std::string uniqueName(const std::string& hint)
+    {
+        std::size_t start = 0;
+        while (start < hint.size() && hint[start] == '/') {
+            ++start;
+        }
+        std::string base;
+        for (std::size_t i = start; i < hint.size(); ++i) {
+            const char c = hint[i];
+            base += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '_';
+        }
+        if (base.empty()) {
+            base = "node";
+        }
+        if (std::isdigit(static_cast<unsigned char>(base.front()))) {
+            base.insert(0, 1, '_');
+        }
+        std::string name = base;
+        for (int i = 2; !_usedNames.insert(name).second; ++i) {
+            name = base + '_' + std::to_string(i);
+        }
+        return name;
+    }
+
+    // The authored Hydra type names the exact nodedef, where matching by category could pick another
+    // signature, for instance for a shader whose inputs hdMtlx typed after a substituted upstream node.
+    mx::NodeDefPtr nodeDefOf(const Scope& scope, const mx::NodePtr& node) const
+    {
+        if (node->hasNodeDefString()) {
+            return node->getNodeDef();
+        }
+        const std::string hydra = scope.authored ? hydraName(node) : std::string();
+        if (!hydra.empty()) {
+            const std::string authoredType = HdMtlxGetNodeDefName(_network->GetNodeType(TfToken(hydra)).GetString());
+            const mx::NodeDefPtr authored = node->getDocument()->getNodeDef(authoredType);
+            if (authored && authored->getNodeString() == node->getCategory() && authored->getType() == node->getType()) {
+                return authored;
+            }
+        }
+        mx::NodeDefPtr nodeDef = node->getNodeDef();
+        if (!nodeDef) {
+            nodeDef = node->getNodeDef(mx::EMPTY_STRING, true);
+        }
+        return nodeDef;
+    }
+
+    Resolved valueOf(const mx::ValueElementPtr& element, const std::string& type) const
+    {
+        Resolved resolved;
+        resolved.parameter.type = type;
+        resolved.parameter.value = toVtValue(element->getValue(), type);
+        resolved.parameter.colorSpace = element->getColorSpace();
+        if (!resolved.parameter.value.IsEmpty()) {
+            resolved.kind = Resolved::Kind::Value;
+        }
+        return resolved;
+    }
+
+    Resolved resolvePort(Scope& scope, const mx::GraphElementPtr& graph, const mx::PortElementPtr& port, int hops)
+    {
+        if (hops > kMaxPortHops) {
+            report(MtlxUntranslatable::Reason::BadGraph, scope.authored ? _terminalNode : scope.authoredNode, std::string(),
+                   "connection loop at '" + port->getNamePath() + "'");
+            return Resolved();
+        }
+        if (port->hasInterfaceName()) {
+            const auto it = scope.interface.find(port->getInterfaceName());
+            if (it != scope.interface.end() && it->second.kind != Resolved::Kind::None) {
+                Resolved resolved = it->second;
+                if (resolved.kind == Resolved::Kind::Value) {
+                    resolved.parameter.type = port->getType();
+                }
+                return resolved;
+            }
+        } else if (port->hasNodeName()) {
+            const mx::NodePtr upstream = graph->getNode(port->getNodeName());
+            if (!upstream) {
+                report(MtlxUntranslatable::Reason::BadGraph, scope.authored ? _terminalNode : scope.authoredNode, std::string(),
+                       "'" + port->getNamePath() + "' connects to missing node '" + port->getNodeName() + "'");
+                return Resolved();
+            }
+            return resolveOutput(scope, upstream, port->getOutputString());
+        } else if (port->hasNodeGraphString()) {
+            mx::NodeGraphPtr subgraph = graph->getChildOfType<mx::NodeGraph>(port->getNodeGraphString());
+            if (!subgraph) {
+                subgraph = graph->getDocument()->getNodeGraph(port->getNodeGraphString());
+            }
+            mx::OutputPtr output;
+            if (subgraph) {
+                if (port->hasOutputString()) {
+                    output = subgraph->getOutput(port->getOutputString());
+                } else if (subgraph->getOutputs().size() == 1) {
+                    output = subgraph->getOutputs().front();
+                }
+            }
+            if (!output) {
+                report(MtlxUntranslatable::Reason::BadGraph, scope.authored ? _terminalNode : scope.authoredNode, std::string(),
+                       "'" + port->getNamePath() + "' connects to a missing nodegraph output");
+                return Resolved();
+            }
+            return resolvePort(scope, subgraph, output, hops + 1);
+        } else if (port->hasOutputString() && port->isA<mx::Input>()) {
+            const mx::OutputPtr output = graph->getOutput(port->getOutputString());
+            if (output) {
+                return resolvePort(scope, graph, output, hops + 1);
+            }
+        }
+        if (port->hasValueString()) {
+            return valueOf(port, port->getType());
+        }
+        return Resolved();
+    }
+
+    Resolved resolveInput(Scope& scope, const mx::NodePtr& node, const mx::InputPtr& nodeDefInput)
+    {
+        Resolved resolved;
+        const mx::InputPtr input = node->getInput(nodeDefInput->getName());
+        if (input) {
+            const mx::GraphElementPtr graph = node->getParent()->asA<mx::GraphElement>();
+            resolved = resolvePort(scope, graph, input, 0);
+            if (resolved.kind == Resolved::Kind::Value && scope.authored && input->hasValueString()) {
+                const std::string hydra = hydraName(node);
+                if (!hydra.empty()) {
+                    const HdMaterialNetworkInterface::NodeParamData authored
+                        = _network->GetNodeParameterData(TfToken(hydra), TfToken(input->getName()));
+                    resolved.parameter.value = preferAuthored(authored.value, resolved.parameter.value);
+                }
+            }
+            if (resolved.kind == Resolved::Kind::Value) {
+                resolved.parameter.type = nodeDefInput->getType();
+            }
+        }
+        if (resolved.kind == Resolved::Kind::None && nodeDefInput->hasDefaultGeomPropString()) {
+            resolved = geomProp(nodeDefInput, scope.authored ? hydraName(node) : scope.authoredNode);
+        }
+        if (resolved.kind == Resolved::Kind::None && nodeDefInput->hasValueString()) {
+            resolved = valueOf(nodeDefInput, nodeDefInput->getType());
+        }
+        return resolved;
+    }
+
+    // An input left to a default geometric property reads it through the node the property names
+    // (texcoord with its index, normal with its space), built once per material in a scratch graph
+    // of the working document so it resolves and translates like any authored node.
+    Resolved geomProp(const mx::InputPtr& nodeDefInput, const std::string& authoredNode)
+    {
+        const std::string& propName = nodeDefInput->getDefaultGeomPropString();
+        const std::string& type = nodeDefInput->getType();
+        const std::string key = propName + ':' + type;
+        const auto memo = _geomProps.find(key);
+        if (memo != _geomProps.end()) {
+            return memo->second;
+        }
+        const mx::GeomPropDefPtr def = _document->getGeomPropDef(propName);
+        mx::NodeDefPtr nodeDef;
+        if (def) {
+            for (const mx::NodeDefPtr& candidate : _document->getMatchingNodeDefs(def->getGeomProp())) {
+                if (candidate->getType() == type) {
+                    nodeDef = candidate;
+                    break;
+                }
+            }
+        }
+        if (!nodeDef) {
+            report(MtlxUntranslatable::Reason::BadGraph, authoredNode, nodeDefInput->getParent()->getName(),
+                   "no node reads geometric property '" + propName + "' as " + type);
+            return Resolved();
+        }
+        if (!_scratch) {
+            _scratch = _document->addNodeGraph(_document->createValidChildName("natron_geomprop"));
+        }
+        const mx::NodePtr node
+            = _scratch->addNode(nodeDef->getNodeString(), _scratch->createValidChildName("geomprop_" + propName), type);
+        node->setNodeDefString(nodeDef->getName());
+        if (def->hasSpace() && nodeDef->getActiveInput("space")) {
+            node->setInputValue("space", def->getSpace(), nodeDef->getActiveInput("space")->getType());
+        }
+        if (def->hasIndex() && nodeDef->getActiveInput("index")) {
+            node->setInputValue("index", def->getIndex(), nodeDef->getActiveInput("index")->getType());
+        }
+        const Resolved resolved = resolveOutput(_top, node, std::string());
+        _geomProps[key] = resolved;
+        return resolved;
+    }
+
+    Entry* createEntry(Scope& scope, const mx::NodePtr& node, std::unique_ptr<Entry>& slot)
+    {
+        slot = std::make_unique<Entry>();
+        Entry* entry = slot.get();
+        const std::string authoredNode = authoredNodeOf(scope, node);
+        const mx::NodeDefPtr nodeDef = nodeDefOf(scope, node);
+        if (!nodeDef) {
+            std::string missing = node->hasNodeDefString() ? node->getNodeDefString() : node->getCategory();
+            const std::string hydra = scope.authored ? hydraName(node) : std::string();
+            if (!hydra.empty()) {
+                missing = _network->GetNodeType(TfToken(hydra)).GetString();
+            }
+            report(MtlxUntranslatable::Reason::UnknownNodeDef, authoredNode, missing, "no MaterialX nodedef");
+            entry->failed = true;
+            return entry;
+        }
+        entry->nodeDef = nodeDef;
+        entry->inProgress = true;
+        const std::string qualified = nodeDef->getQualifiedName(nodeDef->getName());
+        if (_backend.mapsDirectly(qualified) || _backend.isAtomic(qualified)) {
+            entry->name = uniqueName(nameHint(scope, node));
+            MtlxNode emitted;
+            emitted.nodeDef = qualified;
+            emitted.category = nodeDef->getNodeString();
+            emitted.type = nodeDef->getType();
+            for (const mx::InputPtr& nodeDefInput : nodeDef->getActiveInputs()) {
+                const Resolved resolved = resolveInput(scope, node, nodeDefInput);
+                if (resolved.kind == Resolved::Kind::Connection) {
+                    emitted.connections[nodeDefInput->getName()] = resolved.connection;
+                } else if (resolved.kind == Resolved::Kind::Value) {
+                    emitted.parameters[nodeDefInput->getName()] = resolved.parameter;
+                }
+            }
+            _result.nodes[entry->name] = std::move(emitted);
+        } else if (_backend.rejectsCategory(nodeDef->getNodeString())) {
+            report(MtlxUntranslatable::Reason::Rejected, authoredNode, qualified, std::string());
+            entry->failed = true;
+        } else if (const mx::NodeGraphPtr graph = MtlxLibrary::graphImplementation(nodeDef)) {
+            if (scope.depth >= kMaxInlineDepth) {
+                report(MtlxUntranslatable::Reason::BadGraph, authoredNode, qualified, "nodegraphs nest too deeply");
+                entry->failed = true;
+            } else {
+                entry->graph = graph;
+                entry->inlined = std::make_unique<Scope>();
+                entry->inlined->authored = false;
+                entry->inlined->prefix = uniqueName(nameHint(scope, node));
+                entry->inlined->authoredNode = authoredNode;
+                entry->inlined->depth = scope.depth + 1;
+                for (const mx::InputPtr& nodeDefInput : nodeDef->getActiveInputs()) {
+                    entry->inlined->interface[nodeDefInput->getName()] = resolveInput(scope, node, nodeDefInput);
+                }
+            }
+        } else if (MtlxLibrary::hasImplementation(nodeDef)) {
+            report(MtlxUntranslatable::Reason::NotSupported, authoredNode, qualified, std::string());
+            entry->failed = true;
+        } else {
+            report(MtlxUntranslatable::Reason::NoImplementation, authoredNode, qualified, std::string());
+            entry->failed = true;
+        }
+        entry->inProgress = false;
+        return entry;
+    }
+
+    Resolved resolveOutput(Scope& scope, const mx::NodePtr& node, const std::string& outputName)
+    {
+        std::unique_ptr<Entry>& slot = scope.entries[entryKey(scope, node)];
+        Entry* entry = slot.get();
+        if (entry && entry->inProgress) {
+            report(MtlxUntranslatable::Reason::BadGraph, authoredNodeOf(scope, node), std::string(),
+                   "cycle through '" + node->getNamePath() + "'");
+            return Resolved();
+        }
+        if (!entry) {
+            entry = createEntry(scope, node, slot);
+        }
+        if (entry->failed) {
+            return Resolved();
+        }
+        const std::string output = outputName.empty() ? defaultOutputName(entry->nodeDef) : outputName;
+        Resolved resolved;
+        if (!entry->inlined) {
+            resolved.kind = Resolved::Kind::Connection;
+            resolved.connection = MtlxConnection { entry->name, output };
+            return resolved;
+        }
+        const auto memo = entry->outputs.find(output);
+        if (memo != entry->outputs.end()) {
+            return memo->second;
+        }
+        mx::OutputPtr graphOutput = entry->graph->getOutput(output);
+        if (!graphOutput && entry->graph->getOutputs().size() == 1) {
+            graphOutput = entry->graph->getOutputs().front();
+        }
+        if (!graphOutput) {
+            report(MtlxUntranslatable::Reason::BadGraph, authoredNodeOf(scope, node),
+                   entry->nodeDef->getQualifiedName(entry->nodeDef->getName()),
+                   "nodegraph '" + entry->graph->getName() + "' has no output '" + output + "'");
+            return Resolved();
+        }
+        entry->inProgress = true;
+        resolved = resolvePort(*entry->inlined, entry->graph, graphOutput, 0);
+        entry->inProgress = false;
+        entry->outputs[output] = resolved;
+        return resolved;
+    }
+
+    const MtlxBackend& _backend;
+    HdMaterialNetworkInterface* _network;
+    SdfPath _material;
+    std::map<std::string, std::string> _hydraByMx;
+    std::vector<mx::DocumentPtr> _documents;
+    mx::DocumentPtr _document;
+    mx::NodeGraphPtr _scratch;
+    mx::NodePtr _shader;
+    std::string _terminalNode;
+    Scope _top;
+    std::map<std::string, Resolved> _geomProps;
+    std::set<std::string> _usedNames;
+    std::set<std::string> _reported;
+    std::vector<MtlxUntranslatable> _errors;
+    MtlxNetwork _result;
+};
+
+} // namespace
+
+MtlxTranslator::MtlxTranslator(const MtlxBackend& backend, const MtlxLibrary& library)
+    : _backend(backend)
+    , _library(library)
+{
+}
+
+MtlxTranslation
+MtlxTranslator::translate(HdMaterialNetworkInterface* network) const
+{
+    if (!network) {
+        return MtlxTranslation();
+    }
+    Session session(_backend, network);
+    for (const TfToken& terminal : network->GetTerminalNames()) {
+        session.translateTerminal(terminal, _library.document());
+    }
+    return session.finish();
+}
+
+NATRON_NAMESPACE_EXIT

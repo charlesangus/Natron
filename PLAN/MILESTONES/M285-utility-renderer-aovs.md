@@ -76,7 +76,7 @@ defaults to Natron Utility.
 
 - [ ] M285.P2.T2 — Natron Utility as the USDRender fallback renderer
   - files: `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
-  - approach: the Renderer knob now defaults to Scene Default (USDRender.cpp:259,271), which falls back to Storm when the settings prim names none (USDRender.cpp:820-827 and 1597-1600). Change USDRender's fallback to Natron Utility when available, else Storm; update the tooltip (USDRender.cpp:251-256) and docs. Leave USDRenderSettings' Default Renderer (Storm, USDRenderSettings.cpp:182-196) alone, because the viewer also reads natron:renderer (Gui/SceneViewport.cpp:1772). Waits on the open question about existing Scene Default projects.
+  - approach: the Renderer knob now defaults to Scene Default (USDRender.cpp:259,271), which falls back to Storm when the settings prim names none (USDRender.cpp:820-827 and 1597-1600). Change USDRender's fallback to Natron Utility when available, else Storm; update the tooltip (USDRender.cpp:251-256) and docs. Leave USDRenderSettings' Default Renderer (Storm, USDRenderSettings.cpp:182-196) alone, because the viewer also reads natron:renderer (Gui/SceneViewport.cpp:1772).
   - verify: gtest — a new node with no natron:renderer renders with Natron Utility; an explicit Storm choice stays Storm; with the delegate forced unavailable it falls back to Storm.
   - size: M
 
@@ -89,3 +89,4 @@ defaults to Natron Utility.
 - 2026-11-01 — **AOVs go through M256 - Delegate AOV Selection (user):** no interim per-AOV toggles.
 - 2026-11-01 — **New USDRender nodes default to Natron Utility (user)** once this milestone lands; the viewer stays Storm.
 - 2026-12-03 — **Freshness re-plan (PM, consultant):** the Utility film already had a fixed four-output AOV path (color, depth, primId, instanceId) and `Film.slang` was split into Film* kernels, so P1.T1 generalises that path; motion vectors split out as P1.T5; Cryptomatte EXR decoding moved to P2.T1; P2.T2 retargeted to the Scene Default fallback. Both assumptions hold, the EXR one only with `exr/cryptomatte/...` keys.
+- 2026-12-03 — **Scene Default falls back to Natron Utility (user):** USDRender's Scene Default renderer resolves to Natron Utility (Storm when it is unavailable), so existing projects left on Scene Default switch too; this supersedes the 2026-11-01 "only new nodes" wording. An explicit renderer choice is never changed.

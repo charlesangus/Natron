@@ -3841,7 +3841,9 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
         if (foundNewLine != std::string::npos) {
             throw std::invalid_argument("unexpected new line character \'\\n\'");
         }
-        returnsDirectly = isPythonExpression(expression);
+        // Eval mode rejects leading blanks that the generated "return (" line tolerates.
+        const std::size_t firstNonBlank = expression.find_first_not_of(" \t");
+        returnsDirectly = isPythonExpression(firstNonBlank == std::string::npos ? expression : expression.substr(firstNonBlank));
         exprCpy.insert(0, returnsDirectly ? "    return (" : "    ret = ");
     } else {
         exprCpy.insert(0, "    ");

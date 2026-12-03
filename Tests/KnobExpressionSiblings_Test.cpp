@@ -32,43 +32,18 @@
 
 #include <gtest/gtest.h>
 
-#include "BaseTest.h"
+#include "KnobExpressionTestHelpers.h"
 
-#include "Engine/AppInstance.h"
-#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
-#include "Engine/Knob.h"
-#include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
-#include "Engine/Project.h"
-#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 NATRON_PYTHON_NAMESPACE_USING
 
+using namespace KnobExpressionTestHelpers;
+
 namespace {
-
-const char* const kGradePluginID = "Grade";
-
-NodePtr
-createNamedNode(const AppInstancePtr& app,
-                const char* pluginID,
-                const std::string& name)
-{
-    CreateNodeArgs args(pluginID, app->getProject());
-
-    args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
-
-    return app->createNode(args);
-}
-
-KnobDoubleBasePtr
-doubleKnob(const NodePtr& node,
-           const char* name)
-{
-    return std::dynamic_pointer_cast<KnobDoubleBase>(node->getKnobByName(name));
-}
 
 NodePtr
 createWithMix(const AppInstancePtr& app,
@@ -81,13 +56,6 @@ createWithMix(const AppInstancePtr& app,
     }
 
     return node;
-}
-
-double
-readAt(const KnobDoubleBasePtr& knob,
-       double time)
-{
-    return knob->getValueAtTime(time, 0, ViewSpec::current(), false);
 }
 
 bool
@@ -108,27 +76,7 @@ dependsOn(const KnobIPtr& knob,
 } // namespace
 
 class KnobExpressionSiblingsTest
-    : public BaseTest {
-protected:
-    virtual void SetUp() OVERRIDE
-    {
-        BaseTest::SetUp();
-        getApp()->getProject()->reset(false, true);
-    }
-
-    virtual void TearDown() OVERRIDE
-    {
-        getApp()->getProject()->reset(false, true);
-        BaseTest::TearDown();
-    }
-
-    void run(const std::string& script)
-    {
-        std::string error, output;
-
-        EXPECT_TRUE(interpretPythonScript(script, &error, &output)) << script << "\n"
-                                                                    << error;
-    }
+    : public KnobExpressionTestBase {
 };
 
 TEST_F(KnobExpressionSiblingsTest, BareSiblingReferenceEvaluates)
@@ -221,9 +169,9 @@ TEST_F(KnobExpressionSiblingsTest, HelperDefinedInMainIsVisible)
     KnobDoubleBasePtr offset = doubleKnob(reader, "offset");
     ASSERT_TRUE(offset != nullptr);
 
-    run("def m263_triple(x):\n"
+    run("def triple(x):\n"
         "    return x * 3\n");
-    ASSERT_NO_THROW(offset->setExpression(0, "m263_triple(2) + Target.mix.get()", false, true));
+    ASSERT_NO_THROW(offset->setExpression(0, "triple(2) + Target.mix.get()", false, true));
     EXPECT_DOUBLE_EQ(6.25, readAt(offset, 1.));
     EXPECT_TRUE(dependsOn(offset, target->getKnobByName("mix")));
 }
@@ -287,6 +235,57 @@ TEST_F(KnobExpressionSiblingsTest, OneOfAThousandSiblingsIsDeclared)
     EXPECT_DOUBLE_EQ(0.25, readAt(offset, 1.));
 
     const std::string function = app->getAppIDString() + "." + reader->getFullyQualifiedName() + ".offset.expression0";
-    run("m263_declared = [v for v in " + function + ".__code__.co_varnames if v == 'Target' or v.startswith('Sib')]\n"
-                                                    "assert m263_declared == ['Target'], m263_declared\n");
+    run("declared_names = [v for v in " + function + ".__code__.co_varnames if v == 'Target' or v.startswith('Sib')]\n"
+                                                     "assert declared_names == ['Target'], declared_names\n");
+}
+
+// Renaming a group defines again the expressions of its children, nested groups included, so
+// "thisGroup" and the bare sibling names keep resolving under the new path.
+TEST_F(KnobExpressionSiblingsTest, GroupRenameRedefinesChildrenRecursively)
+{
+    AppInstancePtr app = getApp();
+    CreateNodeArgs outerArgs(PLUGINID_NATRON_GROUP, app->getProject());
+    outerArgs.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Outer");
+    outerArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+    NodePtr outer = app->createNode(outerArgs);
+    ASSERT_TRUE(outer != nullptr);
+    NodeCollectionPtr outerCollection = std::dynamic_pointer_cast<NodeCollection>(outer->getEffectInstance());
+    ASSERT_TRUE(outerCollection != nullptr);
+
+    CreateNodeArgs innerArgs(PLUGINID_NATRON_GROUP, outerCollection);
+    innerArgs.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Inner");
+    innerArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+    NodePtr inner = app->createNode(innerArgs);
+    ASSERT_TRUE(inner != nullptr);
+    NodeCollectionPtr innerCollection = std::dynamic_pointer_cast<NodeCollection>(inner->getEffectInstance());
+    ASSERT_TRUE(innerCollection != nullptr);
+
+    NodePtr target = createNamedNode(app, kGradePluginID, "Target", outerCollection);
+    NodePtr reader = createNamedNode(app, kGradePluginID, "Reader", outerCollection);
+    NodePtr leaf = createNamedNode(app, kGradePluginID, "Leaf", innerCollection);
+    NodePtr deep = createNamedNode(app, kGradePluginID, "Deep", innerCollection);
+    ASSERT_TRUE(target != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(leaf != nullptr);
+    ASSERT_TRUE(deep != nullptr);
+    doubleKnob(target, "mix")->setValue(0.25, ViewSpec::all(), 0);
+    doubleKnob(leaf, "mix")->setValue(0.5, ViewSpec::all(), 0);
+
+    KnobDoubleBasePtr readerOffset = doubleKnob(reader, "offset");
+    KnobDoubleBasePtr deepOffset = doubleKnob(deep, "offset");
+    ASSERT_TRUE(readerOffset != nullptr);
+    ASSERT_TRUE(deepOffset != nullptr);
+    ASSERT_NO_THROW(readerOffset->setExpression(0, "frame + thisGroup.Target.mix.get() + Target.mix.get()", false, true));
+    ASSERT_NO_THROW(deepOffset->setExpression(0, "frame + thisGroup.Leaf.mix.get() + Leaf.mix.get()", false, true));
+    EXPECT_DOUBLE_EQ(1.5, readAt(readerOffset, 1.));
+    EXPECT_DOUBLE_EQ(3., readAt(deepOffset, 2.));
+
+    ASSERT_NO_THROW(outer->setScriptName("RenamedOuter"));
+    ASSERT_EQ(std::string("RenamedOuter"), outer->getScriptName_mt_safe());
+
+    EXPECT_DOUBLE_EQ(3.5, readAt(readerOffset, 3.));
+    EXPECT_DOUBLE_EQ(5., readAt(deepOffset, 4.));
+    std::string error;
+    EXPECT_TRUE(readerOffset->isExpressionValid(0, &error)) << error;
+    EXPECT_TRUE(deepOffset->isExpressionValid(0, &error)) << error;
 }

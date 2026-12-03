@@ -6415,7 +6415,7 @@ Node::redefineKnobsExpressionFunctions()
             }
         }
     }
-    effect->endChanges(true);
+    effect->endChanges();
 
     const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(effect);
     if (group) {

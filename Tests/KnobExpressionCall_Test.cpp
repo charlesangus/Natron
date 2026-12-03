@@ -29,74 +29,16 @@
 
 #include <gtest/gtest.h>
 
-#include "BaseTest.h"
-
-#include "Engine/AppInstance.h"
-#include "Engine/AppManager.h"
-#include "Engine/CreateNodeArgs.h"
-#include "Engine/Knob.h"
-#include "Engine/Node.h"
-#include "Engine/Project.h"
-#include "Engine/ViewIdx.h"
+#include "KnobExpressionTestHelpers.h"
 
 NATRON_NAMESPACE_USING
 NATRON_PYTHON_NAMESPACE_USING
 
-namespace {
-
-const char* const kGradePluginID = "Grade";
-
-NodePtr
-createNamedNode(const AppInstancePtr& app,
-                const char* pluginID,
-                const std::string& name)
-{
-    CreateNodeArgs args(pluginID, app->getProject());
-
-    args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
-
-    return app->createNode(args);
-}
-
-KnobDoubleBasePtr
-doubleKnob(const NodePtr& node,
-           const char* name)
-{
-    return std::dynamic_pointer_cast<KnobDoubleBase>(node->getKnobByName(name));
-}
-
-double
-readAt(const KnobDoubleBasePtr& knob,
-       double time)
-{
-    return knob->getValueAtTime(time, 0, ViewSpec::current(), false);
-}
-
-} // namespace
+using namespace KnobExpressionTestHelpers;
 
 class KnobExpressionCallTest
-    : public BaseTest {
+    : public KnobExpressionTestBase {
 protected:
-    virtual void SetUp() OVERRIDE
-    {
-        BaseTest::SetUp();
-        getApp()->getProject()->reset(false, true);
-    }
-
-    virtual void TearDown() OVERRIDE
-    {
-        getApp()->getProject()->reset(false, true);
-        BaseTest::TearDown();
-    }
-
-    void run(const std::string& script)
-    {
-        std::string error, output;
-
-        EXPECT_TRUE(interpretPythonScript(script, &error, &output)) << script << "\n"
-                                                                    << error;
-    }
-
     // The Python path of the function the expression of the knob's first dimension is called by.
     std::string functionPath(const NodePtr& node,
                              const std::string& knobName) const
@@ -144,19 +86,19 @@ TEST_F(KnobExpressionCallTest, ClearedExpressionFunctionIsNotCalled)
     KnobDoubleBasePtr offset = doubleKnob(holder, "offset");
     ASSERT_TRUE(offset != nullptr);
 
-    run("m263_calls = []\n");
-    ASSERT_NO_THROW(offset->setExpression(0, "m263_calls.append(frame) or frame", false, true));
+    run("calls_seen = []\n");
+    ASSERT_NO_THROW(offset->setExpression(0, "calls_seen.append(frame) or frame", false, true));
     EXPECT_DOUBLE_EQ(5., readAt(offset, 5.));
-    run("assert len(m263_calls) > 0\n");
+    run("assert len(calls_seen) > 0\n");
 
     offset->clearExpression(0, true);
     EXPECT_TRUE(offset->getExpression(0).empty());
     offset->setValue(0.25, ViewSpec::all(), 0);
-    run("m263_before = len(m263_calls)\n");
+    run("calls_before = len(calls_seen)\n");
     const U64 scriptsBefore = KnobHelper::getExpressionScriptsRunCount();
     EXPECT_DOUBLE_EQ(0.25, readAt(offset, 6.));
     EXPECT_DOUBLE_EQ(0.25, readAt(offset, 7.));
-    run("assert len(m263_calls) == m263_before, m263_calls\n");
+    run("assert len(calls_seen) == calls_before, calls_seen\n");
     EXPECT_EQ(0u, KnobHelper::getExpressionScriptsRunCount() - scriptsBefore);
 }
 
@@ -187,11 +129,13 @@ TEST_F(KnobExpressionCallTest, SingleLineExpressionWithATrailingComment)
     ASSERT_TRUE(offset != nullptr);
 
     ASSERT_NO_THROW(offset->setExpression(0, "frame * 2  # twice the frame", false, true));
+    run("assert 'ret' not in " + functionPath(holder, "offset") + ".__code__.co_varnames\n");
     EXPECT_DOUBLE_EQ(6., readAt(offset, 3.));
     EXPECT_DOUBLE_EQ(8., readAt(offset, 4.));
 
     // A '#' inside a string starts no comment.
     ASSERT_NO_THROW(offset->setExpression(0, "len('#') + frame  # plus one", false, true));
+    run("assert 'ret' not in " + functionPath(holder, "offset") + ".__code__.co_varnames\n");
     EXPECT_DOUBLE_EQ(6., readAt(offset, 5.));
     EXPECT_DOUBLE_EQ(7., readAt(offset, 6.));
 }

@@ -251,6 +251,11 @@ public:
         return _generator;
     }
 
+    const OP& generatorOp() const
+    {
+        return this->op();
+    }
+
 protected:
     virtual void initializeKnobs() OVERRIDE
     {

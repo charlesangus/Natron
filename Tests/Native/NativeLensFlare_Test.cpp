@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <list>
 #include <memory>
 #include <string>
@@ -475,4 +476,149 @@ TEST_F(NativeLensFlareTest, LightsSurviveSaveLoadAndRemoveUndoes)
 
     recorder->commands.clear();
     getApp()->setUndoRecorder(UndoRecorderPtr());
+}
+
+namespace {
+
+void
+notifyChanged(const NodePtr& node,
+              const KnobIPtr& knob)
+{
+    node->getEffectInstance()->onKnobValueChanged_public(knob.get(), eValueChangedReasonUserEdited, kTime, ViewIdx(0), true);
+}
+
+std::list<std::vector<std::string>>
+coatingRows(const NodePtr& node)
+{
+    std::list<std::vector<std::string>> rows;
+    KnobCoatingsPtr table = std::dynamic_pointer_cast<KnobCoatings>(node->getKnobByName(kLensFlareParamCoatings));
+
+    EXPECT_TRUE(table != nullptr);
+    if (table) {
+        table->getTable(&rows);
+    }
+
+    return rows;
+}
+
+void
+setSeed(const NodePtr& node,
+        int seed)
+{
+    KnobIntPtr knob = findKnob<KnobInt>(node, kLensFlareParamCoatingSeed);
+
+    ASSERT_TRUE(knob != nullptr);
+    knob->setValue(seed);
+    notifyChanged(node, knob);
+}
+
+std::vector<Optics::Coating>
+tracerCoatings(const NodePtr& node,
+               std::size_t surfaceCount)
+{
+    const LensFlare* effect = dynamic_cast<const LensFlare*>(node->getEffectInstance().get());
+
+    EXPECT_TRUE(effect != nullptr);
+
+    return effect ? effect->generatorOp().coatings(surfaceCount) : std::vector<Optics::Coating>();
+}
+
+} // namespace
+
+TEST_F(NativeLensFlareTest, CoatingKnobsHaveTheirDefaults)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    KnobIntPtr seed = findKnob<KnobInt>(node, kLensFlareParamCoatingSeed);
+    ASSERT_TRUE(seed != nullptr);
+    EXPECT_EQ(0, seed->getValue());
+    KnobDoublePtr wavelengths = findKnob<KnobDouble>(node, kLensFlareParamCoatingWavelengthRange);
+    ASSERT_TRUE(wavelengths != nullptr);
+    EXPECT_EQ(390., wavelengths->getValue(0));
+    EXPECT_EQ(730., wavelengths->getValue(1));
+    KnobDoublePtr ior = findKnob<KnobDouble>(node, kLensFlareParamCoatingIorRange);
+    ASSERT_TRUE(ior != nullptr);
+    EXPECT_EQ(1.38, ior->getValue(0));
+    EXPECT_EQ(2.2, ior->getValue(1));
+    EXPECT_TRUE(findKnob<KnobButton>(node, kLensFlareParamRandomizeCoatings) != nullptr);
+    EXPECT_FALSE(coatingRows(node).empty());
+    for (const std::vector<std::string>& row : coatingRows(node)) {
+        ASSERT_EQ((std::size_t)KnobCoatings::eColumnCount, row.size());
+        const double w = std::atof(row[KnobCoatings::eColumnWavelength].c_str());
+        const double n = std::atof(row[KnobCoatings::eColumnIor].c_str());
+        EXPECT_GE(w, 390.);
+        EXPECT_LE(w, 730.);
+        EXPECT_GE(n, 1.38);
+        EXPECT_LE(n, 2.2);
+    }
+
+    KnobIntPtr blades = findKnob<KnobInt>(node, "ghostApertureBlades");
+    ASSERT_TRUE(blades != nullptr);
+    EXPECT_GE(blades->getDisplayMaximum(), kLensFlareDefaultGhostBlades);
+}
+
+TEST_F(NativeLensFlareTest, CoatingsFollowTheSeedAndRandomizeChangesIt)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    setSeed(node, 7);
+    const std::list<std::vector<std::string>> first = coatingRows(node);
+    ASSERT_FALSE(first.empty());
+    setSeed(node, 8);
+    EXPECT_NE(first, coatingRows(node));
+    setSeed(node, 7);
+    EXPECT_EQ(first, coatingRows(node));
+
+    KnobIntPtr seed = findKnob<KnobInt>(node, kLensFlareParamCoatingSeed);
+    KnobButtonPtr randomize = findKnob<KnobButton>(node, kLensFlareParamRandomizeCoatings);
+    ASSERT_TRUE(seed != nullptr && randomize != nullptr);
+    randomize->trigger();
+    EXPECT_NE(7, seed->getValue());
+    EXPECT_NE(first, coatingRows(node));
+}
+
+TEST_F(NativeLensFlareTest, EditedCoatingSurvivesSaveAndLoadAndReachesTheHelper)
+{
+    resetProject();
+    ProjectPtr project = getApp()->getProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    setSeed(node, 3);
+    std::list<std::vector<std::string>> rows = coatingRows(node);
+    ASSERT_FALSE(rows.empty());
+    const int surface = std::atoi(rows.front()[KnobCoatings::eColumnSurface].c_str());
+    rows.front()[KnobCoatings::eColumnIor] = "1.75";
+    KnobCoatingsPtr table = std::dynamic_pointer_cast<KnobCoatings>(node->getKnobByName(kLensFlareParamCoatings));
+    ASSERT_TRUE(table != nullptr);
+    table->setTable(rows);
+    table.reset();
+
+    const std::size_t surfaceCount = 64;
+    std::vector<Optics::Coating> before = tracerCoatings(node, surfaceCount);
+    ASSERT_EQ(surfaceCount, before.size());
+    EXPECT_EQ(1.75, before[surface - 1].ior);
+
+    const std::string name = node->getScriptName();
+    node.reset();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("lensflare-coatings.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    node = project->getNodeByName(name);
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_EQ(rows, coatingRows(node));
+    const std::vector<Optics::Coating> after = tracerCoatings(node, surfaceCount);
+    ASSERT_EQ(surfaceCount, after.size());
+    EXPECT_EQ(1.75, after[surface - 1].ior);
+    EXPECT_EQ(before[surface - 1].wavelengthNm, after[surface - 1].wavelengthNm);
 }

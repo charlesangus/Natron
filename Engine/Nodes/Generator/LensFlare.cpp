@@ -29,7 +29,9 @@
 #include <cfloat>
 #include <climits>
 #include <cstdlib>
+#include <list>
 #include <memory>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -48,7 +50,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
+#include "Engine/Nodes/KnobReader.h"
+#include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Spectral.h"
+#include "Engine/Project.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/UndoRecorder.h"
 #include "Serialization/KnobSerialization.h"
@@ -178,6 +183,31 @@ addChoice(KnobHolder* holder,
 
     return knob;
 }
+std::string
+formatNumber(double value)
+{
+    std::ostringstream out;
+
+    out << value;
+
+    return out.str();
+}
+
+// The surfaces a coating can be drawn for: generateCoatings leaves the stop and any surface with
+// the same medium on both sides without one, whatever the ranges.
+std::vector<bool>
+coatableSurfaces(const Optics::Prescription& lens)
+{
+    const std::vector<Optics::Coating> probe = Optics::generateCoatings(lens, 0, { 500., 500. }, { 2., 2. });
+    std::vector<bool> out(probe.size());
+
+    for (std::size_t i = 0; i < probe.size(); ++i) {
+        out[i] = probe[i].present();
+    }
+
+    return out;
+}
+
 std::vector<std::pair<const char*, KnobIPtr>>
 valueKnobsOf(const LensFlareOp::LightKnobs& light)
 {
@@ -314,6 +344,47 @@ LensFlareOp::createKnobs(KnobHolder* holder,
     fStop = addDouble(holder, lensPage, kLensFlareParamFStop, "F Stop",
                       "The lens's f-number: the ratio of its focal length to the aperture's diameter.", 0.1, 32., 2.8);
 
+    coatingSeed = addInt(holder, lensPage, kLensFlareParamCoatingSeed, "Coating Seed",
+                         "Seeds the coatings: the same seed and ranges give the same coatings for a lens.", 0, 1000, 0);
+    {
+        KnobButtonPtr button = AppManager::createKnob<KnobButton>(holder, tr("Randomize Coatings"));
+        button->setName(kLensFlareParamRandomizeCoatings);
+        button->setHintToolTip(tr("Picks a new Coating Seed, which fills the coatings again."));
+        button->setEvaluateOnChange(false);
+        lensPage->addKnob(button);
+        randomizeCoatings = button;
+    }
+    {
+        KnobDoublePtr knob = addDouble(holder, lensPage, kLensFlareParamCoatingWavelengthRange, "Coating Wavelength Range",
+                                       "The range in nanometres the wavelengths the coatings are designed for are drawn from.", 1., 1000., 390., 2);
+        knob->setDefaultValue(730., 1);
+        coatingWavelengthRange = knob;
+    }
+    {
+        KnobDoublePtr knob = addDouble(holder, lensPage, kLensFlareParamCoatingIorRange, "Coating Ior Range",
+                                       "The range the coatings' refractive indices are drawn from.", 1., 3., 1.38, 2);
+        knob->setDefaultValue(2.2, 1);
+        coatingIorRange = knob;
+    }
+    {
+        KnobCoatingsPtr table = AppManager::createKnob<KnobCoatings>(holder, tr("Coatings"));
+        table->setName(kLensFlareParamCoatings);
+        table->setHintToolTip(tr("The anti-reflection coating of each surface that has one: the wavelength in nanometres it is a quarter wave thick for and its "
+                                 "refractive index. Edits are kept until the lens, the seed or a range changes."));
+        lensPage->addKnob(table);
+        coatingTable = table;
+    }
+    {
+        KnobStringPtr source = AppManager::createKnob<KnobString>(holder, tr("Coating Source"));
+        source->setName(kLensFlareParamCoatingSource);
+        source->setHintToolTip(tr("The lens, seed and ranges the coatings were last filled for."));
+        source->setAnimationEnabled(false);
+        source->setSecretByDefault(true);
+        source->setEvaluateOnChange(false);
+        lensPage->addKnob(source);
+        coatingSource = source;
+    }
+
     const KnobPagePtr tracePage = addPage(holder, "Raytracing");
     wavelengths = addInt(holder, tracePage, kLensFlareParamWavelengths, "Wavelengths",
                          "How many wavelengths are traced through the lens for each light.", 1, 16, 5);
@@ -344,7 +415,10 @@ LensFlareOp::createKnobs(KnobHolder* holder,
                         "Draws the traced triangles' edges.", false);
 
     const KnobPagePtr ghostPage = addPage(holder, "Ghost");
-    ghostAperture = Optics::ApertureKnobs::create(holder, ghostPage, kLensFlareGhostAperturePrefix, "Ghost Aperture");
+    Optics::ApertureKnobOptions apertureOptions;
+
+    apertureOptions.bladesDisplayMaximum = kLensFlareDefaultGhostBlades;
+    ghostAperture = Optics::ApertureKnobs::create(holder, ghostPage, kLensFlareGhostAperturePrefix, "Ghost Aperture", apertureOptions);
     if (KnobIPtr blades = holder->getKnobByName(std::string(kLensFlareGhostAperturePrefix) + "Blades")) {
         if (KnobInt* bladeKnob = dynamic_cast<KnobInt*>(blades.get())) {
             bladeKnob->setDefaultValue(kLensFlareDefaultGhostBlades);
@@ -362,6 +436,7 @@ LensFlareOp::createKnobs(KnobHolder* holder,
         ghostResolution = addChoice(holder, ghostPage, kLensFlareParamGhostResolution, "Ghost Resolution",
                                     "The resolution in pixels of the ghost aperture's image.", options, 2);
     }
+    refillCoatings(true);
 } // LensFlareOp::createKnobs
 
 LensFlareOp::Params
@@ -434,7 +509,143 @@ LensFlareOp::knobChanged(KnobI* k)
         }
     }
 
-    return lensKnobs.knobChanged(k);
+    if (k == randomizeCoatings.lock().get()) {
+        randomizeCoatingSeed();
+
+        return true;
+    }
+    const bool lensHandled = lensKnobs.knobChanged(k);
+    if (isCoatingTrigger(k)) {
+        refillCoatings();
+
+        return true;
+    }
+
+    return lensHandled;
+}
+
+bool
+LensFlareOp::isCoatingTrigger(KnobI* k) const
+{
+    if (effectHolder && effectHolder->getApp() && effectHolder->getApp()->getProject()->isLoadingProject()) {
+        return false;
+    }
+
+    return k == coatingSeed.lock().get() || k == coatingWavelengthRange.lock().get() || k == coatingIorRange.lock().get() || k == lensKnobs.lensModelKnob().get() || k == lensKnobs.lensKnob().get() || k == lensKnobs.lensFileKnob().get();
+}
+
+std::string
+LensFlareOp::coatingSourceText() const
+{
+    KnobIntPtr seed = coatingSeed.lock();
+    KnobDoublePtr wavelengthRange = coatingWavelengthRange.lock();
+    KnobDoublePtr iorRange = coatingIorRange.lock();
+    KnobChoicePtr model = lensKnobs.lensModelKnob();
+    KnobStringPtr lens = lensKnobs.lensKnob();
+    KnobFilePtr file = lensKnobs.lensFileKnob();
+    if (!seed || !wavelengthRange || !iorRange || !model || !lens || !file) {
+        return std::string();
+    }
+    std::ostringstream out;
+
+    out.precision(17);
+    out << model->getValue() << '|' << lens->getValue() << '|' << file->getValue() << '|' << seed->getValue() << '|'
+        << wavelengthRange->getValue(0) << '|' << wavelengthRange->getValue(1) << '|'
+        << iorRange->getValue(0) << '|' << iorRange->getValue(1);
+
+    return out.str();
+}
+
+void
+LensFlareOp::refillCoatings(bool asDefault)
+{
+    KnobCoatingsPtr table = coatingTable.lock();
+    KnobStringPtr source = coatingSource.lock();
+    if (!table || !source) {
+        return;
+    }
+    const std::string text = coatingSourceText();
+    if (!asDefault && text == source->getValue()) {
+        return;
+    }
+    std::list<std::vector<std::string>> rows;
+    Optics::Prescription lens;
+    std::string error;
+    const KnobReader reader(table->getCurrentTime(), ViewIdx(0));
+    if (lensKnobs.resolve(reader, &lens, &error)) {
+        const std::vector<Optics::Coating> generated = Optics::generateCoatings(lens,
+                                                                                (uint64_t)(uint32_t)coatingSeed.lock()->getValue(),
+                                                                                { coatingWavelengthRange.lock()->getValue(0), coatingWavelengthRange.lock()->getValue(1) },
+                                                                                { coatingIorRange.lock()->getValue(0), coatingIorRange.lock()->getValue(1) });
+        const std::vector<bool> coatable = coatableSurfaces(lens);
+        for (std::size_t i = 0; i < generated.size(); ++i) {
+            if (!coatable[i]) {
+                continue;
+            }
+            std::vector<std::string> row(KnobCoatings::eColumnCount);
+            row[KnobCoatings::eColumnSurface] = std::to_string(i + 1);
+            row[KnobCoatings::eColumnWavelength] = formatNumber(generated[i].wavelengthNm);
+            row[KnobCoatings::eColumnIor] = formatNumber(generated[i].ior);
+            rows.push_back(row);
+        }
+    }
+    if (asDefault) {
+        table->setDefaultValue(table->encodeToKnobTableFormat(rows));
+        source->setDefaultValue(text);
+
+        return;
+    }
+    table->setTable(rows);
+    source->setValue(text);
+}
+
+void
+LensFlareOp::randomizeCoatingSeed()
+{
+    KnobIntPtr seed = coatingSeed.lock();
+    if (!seed) {
+        return;
+    }
+    std::random_device device;
+    int value = (int)(device() & 0x7fffffffu);
+    if (value == seed->getValue()) {
+        value = value == INT_MAX ? 0 : value + 1;
+    }
+    seed->setValue(value);
+    refillCoatings();
+}
+
+std::vector<Optics::Coating>
+LensFlareOp::coatings(std::size_t surfaceCount) const
+{
+    std::vector<Optics::Coating> out(surfaceCount);
+    KnobCoatingsPtr table = coatingTable.lock();
+    if (!table) {
+        return out;
+    }
+    std::list<std::vector<std::string>> rows;
+
+    table->getTable(&rows);
+    for (const std::vector<std::string>& row : rows) {
+        if (row.size() < (std::size_t)KnobCoatings::eColumnCount) {
+            continue;
+        }
+        char* end = nullptr;
+        const long surface = std::strtol(row[KnobCoatings::eColumnSurface].c_str(), &end, 10);
+        if (end == row[KnobCoatings::eColumnSurface].c_str() || surface < 1 || (std::size_t)surface > surfaceCount) {
+            continue;
+        }
+        const double wavelength = std::strtod(row[KnobCoatings::eColumnWavelength].c_str(), &end);
+        const bool wavelengthOk = end != row[KnobCoatings::eColumnWavelength].c_str();
+        const double ior = std::strtod(row[KnobCoatings::eColumnIor].c_str(), &end);
+        const bool iorOk = end != row[KnobCoatings::eColumnIor].c_str();
+        if (wavelengthOk && iorOk) {
+            out[surface - 1].wavelengthNm = wavelength;
+            out[surface - 1].ior = ior;
+        }
+    }
+
+    return out;
 }
 
 void

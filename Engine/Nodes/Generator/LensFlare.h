@@ -35,6 +35,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Image/NativeGenerator.h"
 #include "Engine/Optics/ApertureKnobs.h"
+#include "Engine/Optics/Coating.h"
 #include "Engine/Optics/LensKnobs.h"
 #include "Serialization/SerializationFwd.h"
 
@@ -56,6 +57,13 @@
 
 #define kLensFlareParamSensorSize "sensorSize"
 #define kLensFlareParamFStop "fStop"
+
+#define kLensFlareParamCoatingSeed "coatingSeed"
+#define kLensFlareParamRandomizeCoatings "randomizeCoatings"
+#define kLensFlareParamCoatingWavelengthRange "coatingWavelengthRange"
+#define kLensFlareParamCoatingIorRange "coatingIorRange"
+#define kLensFlareParamCoatings "coatings"
+#define kLensFlareParamCoatingSource "coatingSource"
 
 #define kLensFlareParamWavelengths "wavelengths"
 #define kLensFlareParamSubWavelengths "subWavelengths"
@@ -100,6 +108,11 @@ inline constexpr InputSpec kLensFlareInputs[] = {
  * life: removing light 2 of 3 leaves lights 1 and 3. The hidden lights knob lists the live
  * numbers, such as "1 3"; it is what a project saves, and loading creates the groups it lists
  * before the knob values are restored into them.
+ *
+ * The coatings table lists one row per coatable surface of the lens. It is filled from the seed
+ * and the two ranges when the lens, the seed or a range changes and by Randomize Coatings, and
+ * keeps what the user edits until then; loading a project restores the saved table. The hidden
+ * coatingSource knob holds what the table was last filled for.
  **/
 struct LensFlareOp {
     struct Params {
@@ -196,6 +209,12 @@ struct LensFlareOp {
      **/
     bool removeLight(int number);
 
+    /**
+     * @brief The coatings the table holds, one per surface of a lens with surfaceCount surfaces:
+     * a surface without a row, or with a row that does not parse, has none.
+     **/
+    std::vector<Optics::Coating> coatings(std::size_t surfaceCount) const;
+
     Optics::LensKnobs lensKnobs;
     Optics::ApertureKnobs ghostAperture;
     KnobDoubleWPtr sensorSize;
@@ -214,6 +233,12 @@ struct LensFlareOp {
     KnobDoubleWPtr ghostDistance;
     KnobDoubleWPtr ghostVignette;
     KnobChoiceWPtr ghostResolution;
+    KnobIntWPtr coatingSeed;
+    KnobButtonWPtr randomizeCoatings;
+    KnobDoubleWPtr coatingWavelengthRange;
+    KnobDoubleWPtr coatingIorRange;
+    KnobCoatingsWPtr coatingTable;
+    KnobStringWPtr coatingSource;
 
 private:
     friend class LensFlareLightsCommand;
@@ -227,6 +252,10 @@ private:
                           const std::string& text);
     void writeLightList();
     void lightsChanged();
+    bool isCoatingTrigger(KnobI* k) const;
+    std::string coatingSourceText() const;
+    void refillCoatings(bool asDefault = false);
+    void randomizeCoatingSeed();
 
     KnobHolder* effectHolder = nullptr;
     KnobPageWPtr lightPage;

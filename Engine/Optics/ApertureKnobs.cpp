@@ -168,7 +168,7 @@ ApertureKnobs::create(KnobHolder* holder,
     const KnobGroupPtr shape = b.group(page, "Shape", "Shape", tr("The aperture's polygon: its blades, their roundness and the edge's softness."), true);
     k._size = b.number(shape, "Size", "Size", tr("The aperture's width and height as fractions of the mask."), kPositive, defaults.sizeX, 2);
     if (options.blades) {
-        k._blades = b.integer(shape, "Blades", "Blades", tr("How many blades the diaphragm has, the polygon's number of sides."), 2, 12, defaults.blades);
+        k._blades = b.integer(shape, "Blades", "Blades", tr("How many blades the diaphragm has, the polygon's number of sides."), 2, options.bladesDisplayMaximum, defaults.blades);
     }
     {
         const Range range = { -kUnbounded, kUnbounded, -0.1, 1. };

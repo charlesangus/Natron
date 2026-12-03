@@ -81,7 +81,7 @@ try:
         G("moonrayDenoise", True, "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding",
           "moonrayDenoiseNormalGuiding"),
         G("moonrayDeep", False, "moonrayDeepZTolerance"),
-        G("moonraySceneToggles", False, "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayDoubleSided",
+        G("moonraySceneToggles", False, "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces",
           "moonrayDecodeNormals",
           G("moonrayPrune", False, "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume",
             "moonrayPruneWrapDeform", "moonrayPruneCurveDeform")),

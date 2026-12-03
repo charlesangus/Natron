@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 
 #include <pxr/base/gf/half.h>
@@ -38,11 +39,13 @@
 #include <pxr/imaging/hd/types.h>
 
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/PoolParallelFor.h"
 
 #ifdef NATRON_HAVE_GPU
 #include <array>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -53,9 +56,13 @@
 #include "Engine/Gpu/GpuKernelRegistry.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/GpuContext.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
+#include "utility_film_aov_pack_spirv.h"
 #include "utility_film_clear_spirv.h"
+#include "utility_film_ids_spirv.h"
 #include "utility_film_pack_spirv.h"
+#include "utility_film_pick_spirv.h"
 #include "utility_film_scatter_spirv.h"
 #endif
 
@@ -66,6 +73,12 @@ NATRON_NAMESPACE_ENTER
 namespace {
 std::atomic<int> gLiveBuffers { 0 };
 std::atomic<std::uint64_t> gDeviceDownloads { 0 };
+std::atomic<std::uint64_t> gPickReadbacks { 0 };
+std::atomic<std::uint64_t> gPickCopies { 0 };
+std::mutex gConvergedMutex;
+std::condition_variable gConvergedChanged;
+std::uint64_t gConverged = 0;
+std::uint64_t gConvergedWakes = 0;
 
 // Device films hold RGBA floats.
 const std::size_t kFilmPixelBytes = 4 * sizeof(float);
@@ -138,7 +151,7 @@ encodeComponent(HdFormat componentFormat,
     }
 }
 #ifdef NATRON_HAVE_GPU
-// Kernels/FilmClear.slang, FilmScatter.slang and FilmPack.slang declare these push constants.
+// Kernels/FilmClear.slang, FilmScatter.slang, FilmPack.slang and FilmPick.slang declare these push constants.
 struct KernelFilmClearParams {
     std::uint32_t value[4];
     std::uint32_t width;
@@ -174,10 +187,78 @@ struct KernelFilmPackParams {
     std::uint32_t padding2;
 };
 
+struct KernelFilmPickParams {
+    std::uint32_t first;
+    std::uint32_t count;
+    std::uint32_t fresh;
+    std::uint32_t pixels;
+    std::uint32_t missDepth;
+    std::uint32_t missPrimId;
+    std::uint32_t missInstanceId;
+    std::uint32_t depthPlane;
+    std::uint32_t primIdPlane;
+    std::uint32_t instanceIdPlane;
+    std::uint32_t padding0;
+    std::uint32_t padding1;
+};
+
+// Kernels/FilmIds.slang and FilmAovPack.slang declare these push constants.
+struct KernelFilmIdsParams {
+    std::uint32_t width;
+    std::uint32_t height;
+    std::uint32_t mode;
+    std::uint32_t primIdPlane;
+    std::uint32_t instanceIdPlane;
+    std::uint32_t padding0;
+    std::uint32_t padding1;
+    std::uint32_t padding2;
+};
+
+struct KernelFilmAovPackParams {
+    float zColumn[4];
+    float wColumn[4];
+    std::uint32_t renderWidth;
+    std::uint32_t renderHeight;
+    std::int32_t picksX;
+    std::int32_t picksY;
+    std::uint32_t picksWidth;
+    std::uint32_t picksHeight;
+    std::int32_t x1;
+    std::int32_t y1;
+    std::uint32_t width;
+    std::uint32_t height;
+    std::uint32_t nComps;
+    std::uint32_t outOffset;
+    std::uint32_t outRowStride;
+    std::uint32_t mode;
+    // The depth plane in mode 0, the prim id plane in mode 1.
+    std::uint32_t valuePlane;
+    std::uint32_t instanceIdPlane;
+};
+
+VkDeviceSize
+pickBytes(std::size_t pixels,
+          const UtilityPickLayout& layout)
+{
+    return static_cast<VkDeviceSize>(pixels) * layout.planes * sizeof(std::uint32_t);
+}
+
+// Kernels/FilmIdsTable.slang's id table: four counter words, the entries taken, the pairs that found no room and
+// the pixels whose pair it does not hold; kIdSlots slots of two words; kIdCapacity entries of two words.
+const std::size_t kIdCapacity = 65536;
+const std::size_t kIdSlots = 2 * kIdCapacity;
+const std::size_t kIdSlotsWord = 4;
+const std::size_t kIdEntriesWord = kIdSlotsWord + 2 * kIdSlots;
+const std::size_t kIdTableWords = kIdEntriesWord + 2 * kIdCapacity;
+
 static_assert(sizeof(KernelFilmClearParams) == utility_film_clear_push_bytes);
 static_assert(sizeof(KernelFilmScatterParams) == utility_film_scatter_push_bytes);
 static_assert(sizeof(KernelFilmPackParams) == utility_film_pack_push_bytes);
-static_assert(utility_film_clear_storage_buffers == 2 && utility_film_scatter_storage_buffers == 5 && utility_film_pack_storage_buffers == 2);
+static_assert(sizeof(KernelFilmPickParams) == utility_film_pick_push_bytes);
+static_assert(sizeof(KernelFilmIdsParams) == utility_film_ids_push_bytes);
+static_assert(sizeof(KernelFilmAovPackParams) == utility_film_aov_pack_push_bytes);
+static_assert(utility_film_ids_storage_buffers == 2 && utility_film_aov_pack_storage_buffers == 4);
+static_assert(utility_film_clear_storage_buffers == 2 && utility_film_scatter_storage_buffers == 5 && utility_film_pack_storage_buffers == 2 && utility_film_pick_storage_buffers == 6);
 
 gpu::GpuStatus
 failure(const std::string& message)
@@ -274,11 +355,35 @@ makeKernel(gpu::GpuDevice& device,
 #endif // NATRON_HAVE_GPU
 } // anon namespace
 
+UtilityPickLayout
+UtilityPickLayout::of(UtilityAovMask mask)
+{
+    UtilityPickLayout layout;
+    const bool wanted[] = {
+        (mask & utilityAovBit(UtilityAov::Depth)) != 0,
+        (mask & utilityAovBit(UtilityAov::PrimId)) != 0,
+        (mask & (utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId))) != 0,
+    };
+    std::uint32_t next = kHitPlane + 1;
+
+    for (std::size_t aov = 0; aov < kUtilityPickAovCount; ++aov) {
+        if (wanted[aov]) {
+            layout.plane[aov] = next++;
+        }
+    }
+    layout.planes = (next > kHitPlane + 1) ? next : 0;
+
+    return layout;
+}
+
 #ifdef NATRON_HAVE_GPU
 struct UtilityFilmKernels {
     std::shared_ptr<gpu::GpuKernel> clear;
     std::shared_ptr<gpu::GpuKernel> scatter;
     std::shared_ptr<gpu::GpuKernel> pack;
+    std::shared_ptr<gpu::GpuKernel> pick;
+    std::shared_ptr<gpu::GpuKernel> ids;
+    std::shared_ptr<gpu::GpuKernel> aovPack;
 };
 
 class UtilityDeviceFilm {
@@ -343,6 +448,14 @@ public:
         }
 
         return accumulates ? pool.acquire(2 * bytes, _accumulation) : gpu::GpuStatus();
+    }
+
+    // Takes a share of pixels, which their writer no longer writes, as the film's read-only pixels.
+    void adopt(const gpu::GpuBufferHandle& pixels)
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+
+        _pixels = pixels;
     }
 
     // Lets go of the pixels and of the runtime, which a holder of the film no longer keeps from recovering.
@@ -540,43 +653,6 @@ downloadFilm(const std::shared_ptr<UtilityDeviceFilm>& film,
     return status;
 }
 
-// A copy of the film's pixels in a film of its own, made once the frame's writes so far are done.
-gpu::GpuStatus
-copyFilm(const std::shared_ptr<UtilityDeviceFilm>& film,
-         std::shared_ptr<UtilityDeviceFilm>* out)
-{
-    UtilityDeviceFilm::Lease lease;
-
-    if (!film->lease(&lease)) {
-        return failure("The Utility renderer's film was released with its GPU");
-    }
-
-    const VkDeviceSize bytes = static_cast<VkDeviceSize>(film->width) * film->height * kFilmPixelBytes;
-    std::shared_ptr<UtilityDeviceFilm> copy = std::make_shared<UtilityDeviceFilm>(film->registry, film->pool, lease.kernels, lease.runtimeHold, film->width, film->height);
-    UtilityDeviceFilm::Lease copyLease;
-    std::unique_ptr<gpu::GpuRecordContext> context;
-
-    if (gpu::GpuStatus s = copy->allocate(bytes, false); !s) {
-        return s;
-    }
-    if (!copy->lease(&copyLease)) {
-        return failure("The Utility renderer's film was released with its GPU");
-    }
-    if (gpu::GpuStatus s = gpu::GpuRecordContext::create(film->registry, context, &film->pool); !s) {
-        return s;
-    }
-    context->computeBarrier();
-    if (gpu::GpuStatus s = context->copyBuffer(lease.pixels.buffer(), 0, copyLease.pixels.buffer(), 0, bytes); !s) {
-        return s;
-    }
-    if (gpu::GpuStatus s = context->submitAndWait(); !s) {
-        return s;
-    }
-    registerFilm(copy);
-    *out = std::move(copy);
-
-    return gpu::GpuStatus();
-}
 } // anon namespace
 
 std::shared_ptr<const UtilityFilmKernels>
@@ -593,6 +669,15 @@ makeUtilityFilmKernels(gpu::GpuDevice& device,
     const gpu::GpuKernelDesc pack {
         utility_film_pack_spirv, utility_film_pack_spirv_words, utility_film_pack_entry, utility_film_pack_storage_buffers, utility_film_pack_push_bytes, { utility_film_pack_group_size[0], utility_film_pack_group_size[1], utility_film_pack_group_size[2] }
     };
+    const gpu::GpuKernelDesc pick {
+        utility_film_pick_spirv, utility_film_pick_spirv_words, utility_film_pick_entry, utility_film_pick_storage_buffers, utility_film_pick_push_bytes, { utility_film_pick_group_size[0], utility_film_pick_group_size[1], utility_film_pick_group_size[2] }
+    };
+    const gpu::GpuKernelDesc ids {
+        utility_film_ids_spirv, utility_film_ids_spirv_words, utility_film_ids_entry, utility_film_ids_storage_buffers, utility_film_ids_push_bytes, { utility_film_ids_group_size[0], utility_film_ids_group_size[1], utility_film_ids_group_size[2] }
+    };
+    const gpu::GpuKernelDesc aovPack {
+        utility_film_aov_pack_spirv, utility_film_aov_pack_spirv_words, utility_film_aov_pack_entry, utility_film_aov_pack_storage_buffers, utility_film_aov_pack_push_bytes, { utility_film_aov_pack_group_size[0], utility_film_aov_pack_group_size[1], utility_film_aov_pack_group_size[2] }
+    };
 
     *status = makeKernel(device, clear, &kernels->clear);
     if (status->ok()) {
@@ -601,6 +686,15 @@ makeUtilityFilmKernels(gpu::GpuDevice& device,
     if (status->ok()) {
         *status = makeKernel(device, pack, &kernels->pack);
     }
+    if (status->ok()) {
+        *status = makeKernel(device, pick, &kernels->pick);
+    }
+    if (status->ok()) {
+        *status = makeKernel(device, ids, &kernels->ids);
+    }
+    if (status->ok()) {
+        *status = makeKernel(device, aovPack, &kernels->aovPack);
+    }
 
     return status->ok() ? kernels : std::shared_ptr<const UtilityFilmKernels>();
 }
@@ -608,7 +702,7 @@ makeUtilityFilmKernels(gpu::GpuDevice& device,
 std::vector<std::shared_ptr<gpu::GpuKernel>>
 utilityFilmKernelList(const UtilityFilmKernels& kernels)
 {
-    return { kernels.clear, kernels.scatter, kernels.pack };
+    return { kernels.clear, kernels.scatter, kernels.pack, kernels.pick, kernels.ids, kernels.aovPack };
 }
 
 UtilityDeviceResource::UtilityDeviceResource()
@@ -707,7 +801,643 @@ UtilityDeviceResource::download(std::vector<float>* out,
 
     return true;
 }
+
+/**
+ * @brief A copy of a frame's picks on the device, as Kernels/FilmPick.slang lays them out, over the window from
+ * (x, y), and the miss words the AOV planes were written with.
+ **/
+class UtilityPickSnapshot {
+public:
+    std::shared_ptr<UtilityDeviceFilm> film;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    UtilityPickLayout layout;
+    std::array<std::uint32_t, 3> misses {};
+
+    std::size_t pixels() const
+    {
+        return static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    }
+
+    bool released() const
+    {
+        return !film || film->released();
+    }
+
+    // Copies plane's pixels() words into out, waiting for the copy.
+    gpu::GpuStatus readPlane(std::size_t plane,
+                             std::uint32_t* out) const
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::PickReadback);
+        UtilityDeviceFilm::Lease lease;
+
+        if (!film || !film->lease(&lease)) {
+            return failure("The Utility renderer's depth and ids were released with its GPU");
+        }
+
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(pixels()) * sizeof(std::uint32_t);
+        std::unique_ptr<gpu::GpuRecordContext> context;
+        gpu::GpuBuffer staging;
+        gpu::GpuStatus status = gpu::GpuRecordContext::create(film->registry, context, &film->pool);
+
+        if (status) {
+            status = gpu::GpuBuffer::createStaging(film->device, bytes, gpu::kGpuBufferDefaultUsage, staging);
+        }
+        if (status) {
+            status = context->copyBuffer(lease.pixels.buffer(), plane * bytes, staging, 0, bytes);
+        }
+        if (status) {
+            status = context->submitAndWait();
+        }
+        if (status) {
+            std::memcpy(out, staging.mapped(), bytes);
+            ++gPickReadbacks;
+        }
+
+        return status;
+    }
+};
+
+// A frame's prim ids on the device: Kernels/FilmIdsTable.slang's id table and each entry's prim path hash.
+class UtilityDeviceIds {
+public:
+    // Destroyed after the buffers below, whose pool and device it keeps alive.
+    std::shared_ptr<void> runtimeHold;
+    std::shared_ptr<UtilityPickSnapshot> picks;
+    gpu::GpuBufferHandle table;
+    gpu::GpuBufferHandle hashes;
+};
+
+UtilityDevicePicks::UtilityDevicePicks()
+{
+}
+
+UtilityDevicePicks::UtilityDevicePicks(const std::shared_ptr<UtilityPickSnapshot>& picks,
+                                       UtilityPickAov aov,
+                                       unsigned int width,
+                                       unsigned int height)
+    : _picks(picks)
+    , _aov(aov)
+    , _width(width)
+    , _height(height)
+{
+}
+
+gpu::GpuDevice*
+UtilityDevicePicks::device() const
+{
+    return (_picks && !_picks->released()) ? &_picks->film->device : nullptr;
+}
+
+UtilityPickAov
+UtilityDevicePicks::aov() const
+{
+    return _aov;
+}
+
+unsigned int
+UtilityDevicePicks::width() const
+{
+    return _width;
+}
+
+unsigned int
+UtilityDevicePicks::height() const
+{
+    return _height;
+}
+
+void
+UtilityDevicePicks::releaseIfLost() const
+{
+    if (_picks && _picks->film) {
+        _picks->film->releaseIfLost();
+    }
+}
+
+bool
+UtilityDevicePicks::resolveIds(const std::function<std::uint32_t(std::int32_t prim, std::int32_t instance)>& hashOf,
+                               std::shared_ptr<const UtilityDeviceIds>* out,
+                               std::string* error) const
+{
+    const auto fail = [error](const std::string& message) {
+        *error = "The Utility renderer's prim ids could not be resolved on the GPU: " + message;
+
+        return false;
+    };
+    UtilityDeviceFilm::Lease lease;
+
+    if (!_picks || !_picks->film || !_picks->film->lease(&lease)) {
+        return fail("they were released with the GPU");
+    }
+    if (!lease.kernels || !lease.kernels->ids) {
+        return fail("the kernel is missing");
+    }
+
+    if (!_picks->layout.has(UtilityPickAov::PrimId) || !_picks->layout.has(UtilityPickAov::InstanceId)) {
+        return fail("the frame kept no prim ids on the GPU");
+    }
+
+    UtilityDeviceFilm& film = *_picks->film;
+    std::shared_ptr<UtilityDeviceIds> ids = std::make_shared<UtilityDeviceIds>();
+
+    ids->runtimeHold = lease.runtimeHold;
+    ids->picks = _picks;
+
+    const VkDeviceSize tableBytes = kIdTableWords * sizeof(std::uint32_t);
+    const VkDeviceSize hashBytes = kIdCapacity * sizeof(std::uint32_t);
+    const VkDeviceSize countersBytes = kIdSlotsWord * sizeof(std::uint32_t);
+    const VkDeviceSize entriesBytes = 2 * kIdCapacity * sizeof(std::uint32_t);
+    const VkDeviceSize picksBytes = pickBytes(_picks->pixels(), _picks->layout);
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuBuffer staging;
+    gpu::GpuStatus status = film.pool.acquire(tableBytes, ids->table);
+
+    if (status) {
+        status = film.pool.acquire(hashBytes, ids->hashes);
+    }
+    if (status) {
+        status = gpu::GpuRecordContext::create(film.registry, context, &film.pool);
+    }
+    if (status) {
+        status = gpu::GpuBuffer::createStaging(film.device, countersBytes + entriesBytes, gpu::kGpuBufferDefaultUsage, staging);
+    }
+    if (status) {
+        status = context->fillBuffer(ids->table.buffer(), tableBytes, 0);
+    }
+    for (std::uint32_t mode = 0; status && (mode < 2) && (_picks->pixels() > 0); ++mode) {
+        const KernelFilmIdsParams params = {
+            static_cast<std::uint32_t>(_picks->width),
+            static_cast<std::uint32_t>(_picks->height),
+            mode,
+            _picks->layout.plane[static_cast<std::size_t>(UtilityPickAov::PrimId)],
+            _picks->layout.plane[static_cast<std::size_t>(UtilityPickAov::InstanceId)],
+            0,
+            0,
+            0
+        };
+        const std::array<gpu::GpuBinding, 2> bindings = { gpu::GpuBinding::storage(0, lease.pixels.buffer(), 0, picksBytes), gpu::GpuBinding::storage(1, ids->table.buffer(), 0, tableBytes) };
+
+        context->computeBarrier();
+        status = context->dispatchBindings(lease.kernels->ids, bindings, std::as_bytes(std::span(&params, 1)), { params.width, params.height, 1 });
+    }
+    if (status) {
+        const std::array<VkBufferCopy, 2> regions = { VkBufferCopy { 0, 0, countersBytes }, VkBufferCopy { kIdEntriesWord * sizeof(std::uint32_t), countersBytes, entriesBytes } };
+
+        status = context->copyBuffer(ids->table.buffer(), staging, regions);
+    }
+    if (status) {
+        status = context->submitAndWait();
+    }
+    if (!status) {
+        return fail(status.message);
+    }
+
+    const std::uint32_t* words = static_cast<const std::uint32_t*>(staging.mapped());
+
+    if (words[1] != 0) {
+        return fail("the frame shows more distinct prims than the GPU keeps");
+    }
+    if (words[2] != 0) {
+        return fail("two prims of the frame share a tag");
+    }
+
+    const std::size_t used = std::min<std::size_t>(words[0], kIdCapacity);
+    const std::uint32_t* entries = words + kIdSlotsWord;
+    std::vector<std::uint32_t> hashes(used);
+
+    for (std::size_t entry = 0; entry < used; ++entry) {
+        hashes[entry] = hashOf(static_cast<std::int32_t>(entries[2 * entry]), static_cast<std::int32_t>(entries[2 * entry + 1]));
+    }
+    if (used > 0) {
+        // updateBuffer() writes at most 64 KiB at a time.
+        const std::size_t chunk = 65536 / sizeof(std::uint32_t);
+
+        status = gpu::GpuRecordContext::create(film.registry, context, &film.pool);
+        for (std::size_t first = 0; status && (first < used); first += chunk) {
+            const std::size_t count = std::min(chunk, used - first);
+
+            status = context->updateBuffer(ids->hashes.buffer(), first * sizeof(std::uint32_t), std::as_bytes(std::span(hashes.data() + first, count)));
+        }
+        if (status) {
+            status = context->submitAndWait();
+        }
+        if (!status) {
+            return fail(status.message);
+        }
+    }
+    *out = std::move(ids);
+
+    return true;
+} // UtilityDevicePicks::resolveIds
+
+gpu::GpuStatus
+UtilityDevicePicks::recordWindow(gpu::GpuRecordContext& context,
+                                 int x1,
+                                 int y1,
+                                 int x2,
+                                 int y2,
+                                 int nComps,
+                                 const gpu::GpuBuffer& out,
+                                 std::uint64_t outOffset,
+                                 std::uint32_t outRowStride,
+                                 const std::array<float, 8>& depthFromWindow,
+                                 const std::shared_ptr<const UtilityDeviceIds>& ids) const
+{
+    UtilityDeviceFilm::Lease lease;
+
+    if (!_picks || !_picks->film || !_picks->film->lease(&lease)) {
+        return failure("The Utility renderer's depth and ids were released with its GPU");
+    }
+    if (&context.device() != &_picks->film->device) {
+        return failure("The Utility renderer's depth and ids are on another device");
+    }
+    if (!lease.kernels || !lease.kernels->aovPack) {
+        return failure("The Utility renderer has no kernel to copy its depth and ids on the GPU");
+    }
+    if (_aov == UtilityPickAov::InstanceId) {
+        return failure("The Utility renderer copies only depth and prim ids on the GPU");
+    }
+    const bool primIds = _aov == UtilityPickAov::PrimId;
+    if (!_picks->layout.has(_aov) || (primIds && !_picks->layout.has(UtilityPickAov::InstanceId))) {
+        return failure("The Utility renderer kept no such AOV on the GPU");
+    }
+    if (primIds && (!ids || (ids->picks != _picks) || !ids->table || !ids->hashes)) {
+        return failure("The Utility renderer's prim ids were not resolved on the GPU");
+    }
+    if ((nComps < 1) || (x2 < x1) || (y2 < y1)) {
+        return failure("The Utility renderer's depth and ids were asked for an empty or inverted window");
+    }
+    if ((x2 == x1) || (y2 == y1)) {
+        return gpu::GpuStatus();
+    }
+
+    const std::uint64_t width = static_cast<std::uint64_t>(x2 - x1);
+    const std::uint64_t height = static_cast<std::uint64_t>(y2 - y1);
+    const std::uint64_t end = outOffset + (height - 1) * outRowStride + width * static_cast<std::uint64_t>(nComps);
+
+    // The kernel indexes the output in 32 bits.
+    if ((end * sizeof(float) > out.size()) || (end > std::numeric_limits<std::uint32_t>::max())) {
+        return failure("The Utility renderer's depth and ids window does not fit the buffer it is copied to");
+    }
+
+    const VkDeviceSize picksBytes = pickBytes(_picks->pixels(), _picks->layout);
+    KernelFilmAovPackParams params = {};
+
+    for (std::size_t row = 0; row < 4; ++row) {
+        params.zColumn[row] = depthFromWindow[row];
+        params.wColumn[row] = depthFromWindow[4 + row];
+    }
+    params.renderWidth = _width;
+    params.renderHeight = _height;
+    params.picksX = _picks->x;
+    params.picksY = _picks->y;
+    params.picksWidth = static_cast<std::uint32_t>(_picks->width);
+    params.picksHeight = static_cast<std::uint32_t>(_picks->height);
+    params.x1 = x1;
+    params.y1 = y1;
+    params.width = static_cast<std::uint32_t>(width);
+    params.height = static_cast<std::uint32_t>(height);
+    params.nComps = static_cast<std::uint32_t>(nComps);
+    params.outOffset = static_cast<std::uint32_t>(outOffset);
+    params.outRowStride = outRowStride;
+    params.mode = primIds ? 1u : 0u;
+    params.valuePlane = _picks->layout.plane[static_cast<std::size_t>(_aov)];
+    params.instanceIdPlane = _picks->layout.plane[static_cast<std::size_t>(UtilityPickAov::InstanceId)];
+
+    // A depth window reads no table: the picks stand in for its bindings.
+    const gpu::GpuBinding picks = gpu::GpuBinding::storage(0, lease.pixels.buffer(), 0, picksBytes);
+    const std::array<gpu::GpuBinding, 4> bindings = {
+        picks,
+        primIds ? gpu::GpuBinding::storage(1, ids->table.buffer(), 0, kIdTableWords * sizeof(std::uint32_t)) : gpu::GpuBinding::storage(1, lease.pixels.buffer(), 0, picksBytes),
+        primIds ? gpu::GpuBinding::storage(2, ids->hashes.buffer(), 0, kIdCapacity * sizeof(std::uint32_t)) : gpu::GpuBinding::storage(2, lease.pixels.buffer(), 0, picksBytes),
+        gpu::GpuBinding::storage(3, out),
+    };
+
+    // Orders the copy after the frame's writes, which earlier submissions on the queue made.
+    context.computeBarrier();
+    if (gpu::GpuStatus s = context.dispatchBindings(lease.kernels->aovPack, bindings, std::as_bytes(std::span(&params, 1)), { params.width, params.height, 1 }); !s) {
+        return s;
+    }
+    context.hold(std::make_shared<UtilityDeviceFilm::Lease>(std::move(lease)));
+    if (primIds) {
+        context.hold(std::const_pointer_cast<UtilityDeviceIds>(ids));
+    }
+
+    return gpu::GpuStatus();
+} // UtilityDevicePicks::recordWindow
+
+struct UtilityDeviceAovs::Implementation {
+    // Destroyed after the buffers below, whose pool and device it keeps alive.
+    std::shared_ptr<void> runtimeHold;
+    gpu::GpuKernelRegistry* registry = nullptr;
+    gpu::GpuBufferPool* pool = nullptr;
+    std::shared_ptr<const UtilityFilmKernels> kernels;
+    // Shared with the submissions that write it, so that a frame stopped with one in flight leaves it its buffer.
+    std::shared_ptr<gpu::GpuBufferHandle> picks;
+    UtilityPickLayout layout;
+    std::array<std::uint32_t, 3> misses {};
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    bool fresh = true;
+    bool drawn = false;
+    // The picks were handed to readers as they are, so the next pass writes a buffer of its own.
+    bool published = false;
+
+    std::uint64_t bytes() const
+    {
+        return static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * layout.planes * sizeof(std::uint32_t);
+    }
+};
+
+UtilityDeviceAovs::UtilityDeviceAovs()
+    : UtilityDeviceAovs(UtilityPickLayout::of(utilityAovBit(UtilityAov::Depth) | utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId)))
+{
+}
+
+UtilityDeviceAovs::UtilityDeviceAovs(const UtilityPickLayout& layout)
+    : _imp(new Implementation)
+{
+    _imp->layout = layout;
+}
+
+const UtilityPickLayout&
+UtilityDeviceAovs::layout() const
+{
+    return _imp->layout;
+}
+
+UtilityDeviceAovs::~UtilityDeviceAovs()
+{
+}
+
+bool
+UtilityDeviceAovs::fits(const gpu::GpuRecordContext& context,
+                        int width,
+                        int height) const
+{
+    if ((width <= 0) || (height <= 0) || _imp->layout.empty()) {
+        return false;
+    }
+
+    const std::uint64_t bytes = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * _imp->layout.planes * sizeof(std::uint32_t);
+
+    // The kernel indexes the words in 32 bits.
+    return (bytes <= context.maxStorageBufferBytes()) && (bytes / sizeof(std::uint32_t) <= std::numeric_limits<std::uint32_t>::max());
+}
+
+gpu::GpuStatus
+UtilityDeviceAovs::beginPass(gpu::GpuRecordContext& context,
+                             gpu::GpuBufferPool& pool,
+                             const std::shared_ptr<const UtilityFilmKernels>& kernels,
+                             const std::shared_ptr<void>& runtimeHold,
+                             int x,
+                             int y,
+                             int width,
+                             int height)
+{
+    Implementation& imp = *_imp;
+
+    if (!kernels || !kernels->pick) {
+        return failure("The Utility renderer has no kernel to keep its depth and ids on the GPU");
+    }
+    if (!fits(context, width, height)) {
+        return failure("The Utility renderer's depth and ids of " + std::to_string(width) + "x" + std::to_string(height) + " pixels do not fit the GPU's storage buffer range");
+    }
+
+    const bool same = imp.picks && (imp.registry == &context.registry()) && (imp.pool == &pool) && (imp.x == x) && (imp.y == y) && (imp.width == width) && (imp.height == height);
+
+    if (!same) {
+        drop();
+
+        gpu::GpuBufferHandle picks;
+
+        if (gpu::GpuStatus s = pool.acquire(static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * imp.layout.planes * sizeof(std::uint32_t), picks); !s) {
+            return s;
+        }
+        imp.runtimeHold = runtimeHold;
+        imp.registry = &context.registry();
+        imp.pool = &pool;
+        imp.kernels = kernels;
+        imp.picks = std::make_shared<gpu::GpuBufferHandle>(std::move(picks));
+        imp.x = x;
+        imp.y = y;
+        imp.width = width;
+        imp.height = height;
+    } else if (imp.published) {
+        gpu::GpuBufferHandle picks;
+
+        if (gpu::GpuStatus s = pool.acquire(imp.bytes(), picks); !s) {
+            return s;
+        }
+
+        std::shared_ptr<gpu::GpuBufferHandle> written = std::make_shared<gpu::GpuBufferHandle>(std::move(picks));
+
+        // A pass merging into the published picks starts from them; a fresh one writes every pixel.
+        if (imp.drawn) {
+            context.computeBarrier();
+            if (gpu::GpuStatus s = context.copyBuffer(imp.picks->buffer(), 0, written->buffer(), 0, imp.bytes()); !s) {
+                return s;
+            }
+            context.hold(imp.picks);
+            ++gPickCopies;
+        }
+        imp.picks = std::move(written);
+    }
+    imp.published = false;
+    imp.fresh = !imp.drawn;
+
+    return gpu::GpuStatus();
+}
+
+gpu::GpuStatus
+UtilityDeviceAovs::recordBatch(gpu::GpuRecordContext& context,
+                               const gpu::GpuBuffer& hitIds,
+                               const gpu::GpuBuffer& weights,
+                               const gpu::GpuBuffer& depth,
+                               const gpu::GpuBuffer& primId,
+                               const gpu::GpuBuffer& instanceId,
+                               int y,
+                               int rows)
+{
+    Implementation& imp = *_imp;
+
+    if (!imp.picks) {
+        return failure("The Utility renderer's depth and ids are not on the GPU");
+    }
+    if (rows <= 0) {
+        return gpu::GpuStatus();
+    }
+    if ((y < imp.y) || (y + rows > imp.y + imp.height)) {
+        return failure("The Utility renderer drew a batch outside the window its depth and ids were kept for");
+    }
+
+    const KernelFilmPickParams params = {
+        static_cast<std::uint32_t>(y - imp.y) * static_cast<std::uint32_t>(imp.width),
+        static_cast<std::uint32_t>(imp.width) * static_cast<std::uint32_t>(rows),
+        imp.fresh ? 1u : 0u,
+        static_cast<std::uint32_t>(imp.width) * static_cast<std::uint32_t>(imp.height),
+        imp.misses[0],
+        imp.misses[1],
+        imp.misses[2],
+        imp.layout.plane[0],
+        imp.layout.plane[1],
+        imp.layout.plane[2],
+        0,
+        0
+    };
+    const std::array<gpu::GpuBinding, 6> bindings = {
+        gpu::GpuBinding::storage(0, hitIds),
+        gpu::GpuBinding::storage(1, weights),
+        gpu::GpuBinding::storage(2, depth),
+        gpu::GpuBinding::storage(3, primId),
+        gpu::GpuBinding::storage(4, instanceId),
+        gpu::GpuBinding::storage(5, imp.picks->buffer(), 0, imp.bytes()),
+    };
+
+    context.computeBarrier();
+    if (gpu::GpuStatus s = context.dispatchBindings(imp.kernels->pick, bindings, std::as_bytes(std::span(&params, 1)), { params.count, 1, 1 }); !s) {
+        return s;
+    }
+    context.hold(imp.picks);
+
+    return gpu::GpuStatus();
+}
+
+void
+UtilityDeviceAovs::endPass()
+{
+    if (_imp->picks) {
+        _imp->drawn = true;
+        _imp->fresh = false;
+    }
+}
+
+bool
+UtilityDeviceAovs::drawn() const
+{
+    return _imp->drawn;
+}
+
+void
+UtilityDeviceAovs::setMisses(const std::vector<UtilityRenderBuffer*>& depth,
+                             const std::vector<UtilityRenderBuffer*>& primId,
+                             const std::vector<UtilityRenderBuffer*>& instanceId)
+{
+    const std::vector<UtilityRenderBuffer*>* aovs[] = { &depth, &primId, &instanceId };
+
+    for (std::size_t aov = 0; aov < 3; ++aov) {
+        std::uint32_t word = 0;
+
+        _imp->misses[aov] = (!aovs[aov]->empty() && aovs[aov]->front()->clearWord(&word)) ? word : 0;
+    }
+}
+
+bool
+UtilityDeviceAovs::publish(const std::vector<UtilityRenderBuffer*>& depth,
+                           const std::vector<UtilityRenderBuffer*>& primId,
+                           const std::vector<UtilityRenderBuffer*>& instanceId,
+                           std::string* error)
+{
+    Implementation& imp = *_imp;
+    const std::vector<UtilityRenderBuffer*>* aovs[] = { &depth, &primId, &instanceId };
+
+    (void)error;
+    bool anyPicks = false;
+
+    for (std::size_t aov = 0; aov < kUtilityPickAovCount; ++aov) {
+        const bool kept = imp.drawn && imp.picks && imp.layout.has(static_cast<UtilityPickAov>(aov));
+
+        if (!kept) {
+            for (UtilityRenderBuffer* buffer : *aovs[aov]) {
+                buffer->publishPass();
+            }
+        } else if (!aovs[aov]->empty()) {
+            anyPicks = true;
+        }
+    }
+    if (!anyPicks) {
+        return true;
+    }
+
+    // The passes' writes were made by earlier submissions on the same queue, which every reader's copy is ordered after.
+    std::shared_ptr<UtilityDeviceFilm> copy = std::make_shared<UtilityDeviceFilm>(*imp.registry, *imp.pool, imp.kernels, imp.runtimeHold, imp.width, imp.height);
+
+    copy->adopt(*imp.picks);
+    imp.published = true;
+    registerFilm(copy);
+
+    std::shared_ptr<UtilityPickSnapshot> picks = std::make_shared<UtilityPickSnapshot>();
+
+    picks->film = std::move(copy);
+    picks->x = imp.x;
+    picks->y = imp.y;
+    picks->width = imp.width;
+    picks->height = imp.height;
+    picks->layout = imp.layout;
+    picks->misses = imp.misses;
+
+    for (std::size_t aov = 0; aov < kUtilityPickAovCount; ++aov) {
+        const UtilityPickAov kind = static_cast<UtilityPickAov>(aov);
+
+        if (!imp.layout.has(kind)) {
+            continue;
+        }
+        for (UtilityRenderBuffer* buffer : *aovs[aov]) {
+            buffer->publishPicks(picks, kind);
+        }
+    }
+
+    return true;
+}
+
+void
+UtilityDeviceAovs::drop()
+{
+    Implementation& imp = *_imp;
+
+    imp.picks.reset();
+    imp.kernels.reset();
+    imp.registry = nullptr;
+    imp.pool = nullptr;
+    imp.x = imp.y = imp.width = imp.height = 0;
+    imp.fresh = true;
+    imp.drawn = false;
+    imp.published = false;
+    imp.runtimeHold.reset();
+}
 #endif // NATRON_HAVE_GPU
+
+namespace {
+// About 2.4 MB of colour pixels and sample sums a band, so that a stop is seen after a few ms of writes even on a
+// loaded machine taking the page faults of a fresh buffer, while the checks cost nothing next to the writes.
+const std::size_t kHostFillBandPixels = std::size_t(1) << 16;
+
+// Fills the bytes at out, a whole number of pixels long, with pixel, in copies that double each time.
+void
+fillWithPixel(std::uint8_t* out,
+              std::size_t bytes,
+              const std::vector<std::uint8_t>& pixel)
+{
+    if (bytes == 0 || pixel.empty()) {
+        return;
+    }
+
+    std::size_t done = std::min(pixel.size(), bytes);
+
+    std::memcpy(out, pixel.data(), done);
+    while (done < bytes) {
+        const std::size_t next = std::min(done, bytes - done);
+
+        std::memcpy(out + done, out, next);
+        done += next;
+    }
+}
+} // anon namespace
 
 UtilityRenderBuffer::UtilityRenderBuffer(const SdfPath& id)
     : HdRenderBuffer(id)
@@ -768,6 +1498,11 @@ UtilityRenderBuffer::Allocate(const GfVec3i& dimensions,
 
     const std::lock_guard<std::mutex> l(_deviceMutex);
 
+    if (!_hostReady.load()) {
+        _sampleSums.assign(static_cast<std::size_t>(_width) * _height * _clearComponents.size(), 0.f);
+        _sampleWeights.assign(static_cast<std::size_t>(_width) * _height, -1.f);
+        _hostReady.store(true);
+    }
     publishHostLocked();
 
     return true;
@@ -849,7 +1584,7 @@ UtilityRenderBuffer::IsConverged() const
 
     // A lost GPU releases the published film without a releaseDevice() to read it back first, so
     // the frame's pixels are gone and the frame must be drawn again rather than left as finished.
-    if (_frontFilm && _frontFilm->released()) {
+    if ((_frontFilm && _frontFilm->released()) || (_frontPicks && _frontPicks->released())) {
         return false;
     }
 #endif
@@ -866,6 +1601,9 @@ UtilityRenderBuffer::GetResource(bool /*multiSampled*/) const
     if (_frontFilm && !_frontFilm->released()) {
         return VtValue(UtilityDeviceResource(_frontFilm));
     }
+    if (_frontPicks && !_frontPicks->released() && (_frontPickAov != UtilityPickAov::InstanceId)) {
+        return VtValue(UtilityDevicePicks(_frontPicks, _frontPickAov, _width, _height));
+    }
 #endif
 
     return VtValue();
@@ -877,8 +1615,142 @@ UtilityRenderBuffer::deviceDownloadCount()
     return gDeviceDownloads.load();
 }
 
+std::uint64_t
+UtilityRenderBuffer::pickReadbackCount()
+{
+    return gPickReadbacks.load();
+}
+
+std::uint64_t
+UtilityRenderBuffer::pickCopyCount()
+{
+    return gPickCopies.load();
+}
+
+std::uint64_t
+UtilityRenderBuffer::convergedCount()
+{
+    const std::lock_guard<std::mutex> lock(gConvergedMutex);
+
+    return gConverged;
+}
+
+void
+UtilityRenderBuffer::waitForConverged(std::uint64_t seen,
+                                      std::chrono::milliseconds bound)
+{
+    std::unique_lock<std::mutex> lock(gConvergedMutex);
+    const std::uint64_t wakes = gConvergedWakes;
+    (void)gConvergedChanged.wait_for(lock, bound, [seen, wakes]() { return (gConverged != seen) || (gConvergedWakes != wakes); });
+}
+
+void
+UtilityRenderBuffer::wakeConvergedWaiters()
+{
+    {
+        const std::lock_guard<std::mutex> lock(gConvergedMutex);
+        ++gConvergedWakes;
+    }
+    gConvergedChanged.notify_all();
+}
+
+bool
+UtilityRenderBuffer::clearWord(std::uint32_t* word) const
+{
+    const std::lock_guard<std::mutex> l(_deviceMutex);
+
+    if (_clearPixel.size() != sizeof(std::uint32_t)) {
+        return false;
+    }
+    std::memcpy(word, _clearPixel.data(), sizeof(std::uint32_t));
+
+    return true;
+}
+
+void
+UtilityRenderBuffer::ensureHost()
+{
+    if (_hostReady.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const std::lock_guard<std::mutex> l(_deviceMutex);
+
+    ensureHostLocked();
+}
+
+bool
+UtilityRenderBuffer::ensureHost(const std::atomic<bool>& stop,
+                                int threads)
+{
+    if (_hostReady.load(std::memory_order_acquire)) {
+        return true;
+    }
+
+    const std::lock_guard<std::mutex> l(_deviceMutex);
+
+    return fillHostLocked(&stop, threads);
+}
+
+void
+UtilityRenderBuffer::ensureHostLocked()
+{
+    (void)fillHostLocked(nullptr, 1);
+}
+
+bool
+UtilityRenderBuffer::fillHostLocked(const std::atomic<bool>* stop,
+                                    int threads)
+{
+    if (_hostReady.load(std::memory_order_relaxed)) {
+        return true;
+    }
+
+    const std::size_t pixelCount = static_cast<std::size_t>(_width) * _height;
+    const std::size_t componentCount = _clearComponents.size();
+    const std::size_t pixelSize = _clearPixel.size();
+    const std::size_t bands = (pixelCount + kHostFillBandPixels - 1) / kHostFillBandPixels;
+    std::atomic<bool> stopped { false };
+
+    // Sized untouched: a buffer just made bigger takes its page faults in the bands, where a stop can end them.
+    _sampleSums.setSize(pixelCount * componentCount);
+    _sampleWeights.setSize(pixelCount);
+    parallelForOnGlobalPool(static_cast<int>(bands), threads, [&](int band) {
+        if (stop && stop->load(std::memory_order_relaxed)) {
+            stopped.store(true, std::memory_order_relaxed);
+
+            return;
+        }
+
+        const std::size_t begin = static_cast<std::size_t>(band) * kHostFillBandPixels;
+        const std::size_t end = std::min(begin + kHostFillBandPixels, pixelCount);
+
+        if (pixelSize > 0) {
+            const std::size_t first = std::min(begin * pixelSize, _pixels.size());
+            const std::size_t last = std::min(end * pixelSize, _pixels.size());
+
+            fillWithPixel(_pixels.data() + first, last - first, _clearPixel);
+        }
+        std::fill(_sampleSums.data() + begin * componentCount, _sampleSums.data() + end * componentCount, 0.f);
+        std::fill(_sampleWeights.data() + begin, _sampleWeights.data() + end, -1.f);
+    });
+    if (stopped.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    _hostReady.store(true, std::memory_order_release);
+
+    return true;
+}
+
 void
 UtilityRenderBuffer::clear(const VtValue& value)
+{
+    clear(value, false);
+}
+
+void
+UtilityRenderBuffer::clear(const VtValue& value,
+                           bool deferHost)
 {
     const std::lock_guard<std::mutex> l(_deviceMutex);
 
@@ -891,24 +1763,20 @@ UtilityRenderBuffer::clear(const VtValue& value)
         }
     }
 #endif
+    const std::vector<double> components = (value.IsEmpty() || _pixels.empty()) ? std::vector<double>() : clearComponents(value);
+
+    // Without a value the buffer stays as it is, which an earlier deferred clear may not have filled yet.
+    if (components.empty()) {
+        ensureHostLocked();
+    }
     _clearPixel.clear();
     _deviceRestart = true;
     ++_deviceEpoch;
     _clearComponents.assign((_format == HdFormatInvalid) ? 0 : HdGetComponentCount(_format), 0.f);
-    _sampleSums.assign(static_cast<std::size_t>(_width) * _height * _clearComponents.size(), 0.f);
-    _sampleWeights.assign(static_cast<std::size_t>(_width) * _height, -1.f);
-    if (value.IsEmpty() || _pixels.empty()) {
-        // What the device holds is the buffer as it is, and a frame that follows writes the host's.
-        if (_onDevice) {
-            downloadLocked();
-        }
-        publishHostLocked();
-
-        return;
-    }
-    const std::vector<double> components = clearComponents(value);
-
     if (components.empty()) {
+        _sampleSums.assign(static_cast<std::size_t>(_width) * _height * _clearComponents.size(), 0.f);
+        _sampleWeights.assign(static_cast<std::size_t>(_width) * _height, -1.f);
+        // What the device holds is the buffer as it is, and a frame that follows writes the host's.
         if (_onDevice) {
             downloadLocked();
         }
@@ -927,10 +1795,19 @@ UtilityRenderBuffer::clear(const VtValue& value)
         encodeComponent(componentFormat, components[c], pixel.data() + c * componentSize);
         _clearComponents[c] = static_cast<float>(components[c]);
     }
-    for (std::size_t offset = 0; offset < _pixels.size(); offset += pixelSize) {
-        std::memcpy(_pixels.data() + offset, pixel.data(), pixelSize);
-    }
     _clearPixel = std::move(pixel);
+    _hostReady.store(false, std::memory_order_relaxed);
+    if (deferHost) {
+        // Readers until the first pass get the clear value, which frontToHostLocked() fills in for them.
+        retireFrontLocked();
+#ifdef NATRON_HAVE_GPU
+        _frontFilm.reset();
+        _frontPicks.reset();
+#endif
+
+        return;
+    }
+    ensureHostLocked();
     publishHostLocked();
 }
 
@@ -938,53 +1815,25 @@ void
 UtilityRenderBuffer::publishPass()
 {
 #ifdef NATRON_HAVE_GPU
-    std::shared_ptr<UtilityDeviceFilm> live;
     {
         const std::lock_guard<std::mutex> l(_deviceMutex);
 
+        // Readers share the live film: the next pass's beginDeviceFrame() sees it held and writes into a copy of
+        // its own, recorded in that pass's submission, so a publish costs no copy and no wait.
         if (_onDevice && _film && !_film->released()) {
-            live = _film;
-        }
-    }
-    if (live) {
-        std::shared_ptr<UtilityDeviceFilm> copy;
-        const gpu::GpuStatus status = copyFilm(live, &copy);
-        const std::lock_guard<std::mutex> l(_deviceMutex);
-
-        if (status) {
             retireFrontLocked();
-            _frontFilm = std::move(copy);
+            _frontFilm = _film;
+            _frontPicks.reset();
 
             return;
         }
-        // Readers still get the pass, through the host, rather than the pass before.
-        std::shared_ptr<std::vector<std::uint8_t>> host = std::move(_spare);
-
-        if (!host) {
-            host = std::make_shared<std::vector<std::uint8_t>>();
-        }
-        host->resize(_pixels.size());
-
-        const gpu::GpuStatus downloaded = downloadFilm(live, host->data(), host->size());
-
-        if (!downloaded) {
-            TF_WARN("The Utility renderer could not hand its frame over from the GPU: %s; %s", status.message.c_str(), downloaded.message.c_str());
-            _spare = std::move(host);
-
-            return;
-        }
-        ++gDeviceDownloads;
-        retireFrontLocked();
-        _front = std::move(host);
-        _frontFilm.reset();
-
-        return;
     }
 #endif
     std::shared_ptr<std::vector<std::uint8_t>> next;
     {
         const std::lock_guard<std::mutex> l(_deviceMutex);
 
+        ensureHostLocked();
         next = std::move(_spare);
     }
     if (!next) {
@@ -999,12 +1848,15 @@ UtilityRenderBuffer::publishPass()
     _front = std::move(next);
 #ifdef NATRON_HAVE_GPU
     _frontFilm.reset();
+    _frontPicks.reset();
 #endif
 }
 
 void
 UtilityRenderBuffer::publishHostLocked()
 {
+    ensureHostLocked();
+
     std::shared_ptr<std::vector<std::uint8_t>> next = std::move(_spare);
 
     if (!next) {
@@ -1015,6 +1867,7 @@ UtilityRenderBuffer::publishHostLocked()
     _front = std::move(next);
 #ifdef NATRON_HAVE_GPU
     _frontFilm.reset();
+    _frontPicks.reset();
 #endif
 }
 
@@ -1043,7 +1896,11 @@ UtilityRenderBuffer::frontToHostLocked()
     if (_frontFilm && !_frontFilm->released()) {
         host->resize(_pixels.size());
 
-        const gpu::GpuStatus status = downloadFilm(_frontFilm, host->data(), host->size());
+        const gpu::GpuStatus status = [&]() {
+            const utilityProfile::Scope timed(utilityProfile::Stage::ColorDownload);
+
+            return downloadFilm(_frontFilm, host->data(), host->size());
+        }();
 
         if (status) {
             ++gDeviceDownloads;
@@ -1054,15 +1911,131 @@ UtilityRenderBuffer::frontToHostLocked()
         // The host keeps the frame's clear value: the frame is lost with the device, not partly shown.
         TF_WARN("The Utility renderer could not read its frame back from the GPU: %s", status.message.c_str());
     }
+    if (_frontPicks && !_frontPicks->released()) {
+        const gpu::GpuStatus status = picksToHostLocked(host.get());
+
+        if (status) {
+            _front = std::move(host);
+
+            return;
+        }
+        TF_WARN("The Utility renderer could not read its depth or ids back from the GPU: %s", status.message.c_str());
+    }
 #endif
+    ensureHostLocked();
     host->assign(_pixels.begin(), _pixels.end());
     _front = std::move(host);
 }
+
+#ifdef NATRON_HAVE_GPU
+gpu::GpuStatus
+UtilityRenderBuffer::picksToHostLocked(std::vector<std::uint8_t>* out)
+{
+    const UtilityPickSnapshot& picks = *_frontPicks;
+    const std::size_t aov = static_cast<std::size_t>(_frontPickAov);
+    const std::size_t plane = picks.layout.plane[aov];
+    const std::int64_t width = _width;
+    const std::int64_t height = _height;
+    const bool inside = (picks.x >= 0) && (picks.y >= 0) && (picks.x + picks.width <= width) && (picks.y + picks.height <= height);
+    const bool whole = inside && (picks.x == 0) && (picks.y == 0) && (picks.width == width) && (picks.height == height);
+    const HdFormat wordFormat = (_frontPickAov == UtilityPickAov::Depth) ? HdFormatFloat32 : HdFormatInt32;
+    // The plane holds the buffer's own pixels when it has their format and its misses are the buffer's clear value.
+    const bool asIs = inside && (_format == wordFormat) && (_clearPixel.size() == sizeof(std::uint32_t)) && (std::memcmp(_clearPixel.data(), &picks.misses[aov], sizeof(std::uint32_t)) == 0);
+
+    if (asIs && whole) {
+        out->resize(_pixels.size());
+
+        return picks.readPlane(plane, reinterpret_cast<std::uint32_t*>(out->data()));
+    }
+    if (_clearPixel.empty()) {
+        ensureHostLocked();
+        out->assign(_pixels.begin(), _pixels.end());
+    } else {
+        out->resize(_pixels.size());
+        fillWithPixel(out->data(), out->size(), _clearPixel);
+    }
+    if (out->empty() || (picks.pixels() == 0)) {
+        return gpu::GpuStatus();
+    }
+
+    std::vector<std::uint32_t> values(picks.pixels());
+
+    if (gpu::GpuStatus s = picks.readPlane(plane, values.data()); !s) {
+        return s;
+    }
+    if (asIs) {
+        for (int row = 0; row < picks.height; ++row) {
+            std::memcpy(out->data() + (static_cast<std::size_t>(picks.y + row) * _width + picks.x) * sizeof(std::uint32_t), values.data() + static_cast<std::size_t>(row) * picks.width, picks.width * sizeof(std::uint32_t));
+        }
+
+        return gpu::GpuStatus();
+    }
+
+    // A miss is the clear value, already there, or with none the pixel as it was.
+    std::vector<std::uint32_t> hits(picks.pixels());
+
+    if (gpu::GpuStatus s = picks.readPlane(UtilityPickLayout::kHitPlane, hits.data()); !s) {
+        return s;
+    }
+
+    const HdFormat componentFormat = HdGetComponentFormat(_format);
+    const std::size_t pixelSize = HdDataSizeOfFormat(_format);
+
+    for (int row = 0; row < picks.height; ++row) {
+        const std::int64_t y = picks.y + row;
+
+        for (int column = 0; column < picks.width; ++column) {
+            const std::int64_t x = picks.x + column;
+            const std::size_t at = static_cast<std::size_t>(row) * picks.width + column;
+
+            if ((x < 0) || (y < 0) || (x >= width) || (y >= height) || !hits[at]) {
+                continue;
+            }
+
+            std::uint8_t* pixel = out->data() + (static_cast<std::size_t>(y) * _width + static_cast<std::size_t>(x)) * pixelSize;
+
+            if (_frontPickAov == UtilityPickAov::Depth) {
+                float depth = 0.f;
+
+                std::memcpy(&depth, &values[at], sizeof(float));
+                encodeComponent(componentFormat, depth, pixel);
+            } else {
+                std::int32_t id = 0;
+
+                std::memcpy(&id, &values[at], sizeof(std::int32_t));
+                encodeComponent(componentFormat, static_cast<double>(id), pixel);
+            }
+        }
+    }
+
+    return gpu::GpuStatus();
+}
+
+void
+UtilityRenderBuffer::publishPicks(const std::shared_ptr<UtilityPickSnapshot>& picks,
+                                  UtilityPickAov aov)
+{
+    const std::lock_guard<std::mutex> l(_deviceMutex);
+
+    retireFrontLocked();
+    _frontFilm.reset();
+    _frontPicks = picks;
+    _frontPickAov = aov;
+}
+#endif
 
 void
 UtilityRenderBuffer::setConverged(bool converged)
 {
     _converged.store(converged);
+    if (!converged) {
+        return;
+    }
+    {
+        const std::lock_guard<std::mutex> lock(gConvergedMutex);
+        ++gConverged;
+    }
+    gConvergedChanged.notify_all();
 }
 
 void
@@ -1200,14 +2173,16 @@ UtilityRenderBuffer::_Deallocate()
 
     _clearPixel.clear();
     std::vector<float>().swap(_clearComponents);
-    std::vector<float>().swap(_sampleSums);
-    std::vector<float>().swap(_sampleWeights);
+    _sampleSums.reset();
+    _sampleWeights.reset();
     _deviceRestart = true;
     ++_deviceEpoch;
 #ifdef NATRON_HAVE_GPU
     _film.reset();
     _frontFilm.reset();
+    _frontPicks.reset();
 #endif
+    _hostReady.store(true);
     _onDevice = false;
     _front.reset();
     _spare.reset();
@@ -1217,6 +2192,7 @@ UtilityRenderBuffer::_Deallocate()
 void
 UtilityRenderBuffer::downloadLocked()
 {
+    ensureHostLocked();
     _onDevice = false;
 #ifdef NATRON_HAVE_GPU
     if (!_film) {
@@ -1266,6 +2242,12 @@ UtilityRenderBuffer::releaseDevice()
             _frontFilm->releaseIfLost();
             frontToHostLocked();
             front = std::move(_frontFilm);
+        }
+        // The other AOVs' buffers share the picks, so each only reads its own back and lets go of them.
+        if (_frontPicks) {
+            _frontPicks->film->releaseIfLost();
+            frontToHostLocked();
+            _frontPicks.reset();
         }
     }
     // Every holder lets go too: a strip still to copy its window renders again on the CPU, and a viewer

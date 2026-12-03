@@ -49,6 +49,81 @@ enum KernelRayMapping : std::uint32_t {
     eKernelRayMappingUvUnwrap = 3,
 };
 
+// Mirrors VisibilityParams in Kernels/RasterDraw.slang, whose comments say what each field holds.
+struct KernelVisibilityParams {
+    float viewProjection[4][4];
+    float jitter[2];
+    float time;
+    std::uint32_t pointCount;
+    std::uint32_t pointsLow;
+    std::uint32_t pointsHigh;
+    std::uint32_t instancesLow;
+    std::uint32_t instancesHigh;
+    std::uint32_t rowsLow;
+    std::uint32_t rowsHigh;
+    std::uint32_t pointSteps;
+    std::uint32_t unused;
+};
+
+static_assert(sizeof(KernelVisibilityParams) == 112, "KernelVisibilityParams must match VisibilityParams");
+
+// Mirrors CutoutParams in Kernels/RasterCutout.slang, whose comments say what each field holds.
+struct KernelCutoutParams {
+    KernelVisibilityParams draw;
+    std::uint32_t hitTablesLow;
+    std::uint32_t hitTablesHigh;
+    std::int32_t origin[2];
+};
+
+static_assert(sizeof(KernelCutoutParams) == 128, "KernelCutoutParams must match CutoutParams");
+
+// Mirrors CutoutFrame in Kernels/RasterCutout.slang, whose comments say what each field holds. Each position
+// and step takes four floats, the fourth holding the field after it.
+struct KernelCutoutFrame {
+    float nearAtCentre[3];
+    float jitterX;
+    float nearPerX[3];
+    float jitterY;
+    float nearPerY[3];
+    std::int32_t windowWidth;
+    float farAtCentre[3];
+    std::int32_t windowHeight;
+    float farPerX[3];
+    std::uint32_t padding0;
+    float farPerY[3];
+    std::uint32_t padding1;
+    float pixelFootprint[4];
+};
+
+static_assert(sizeof(KernelCutoutFrame) == 112, "KernelCutoutFrame must match CutoutFrame");
+
+// Mirrors RasterHitsParams in Kernels/RasterHits.slang, whose comments say what each field holds. Each position
+// is a float3 with the scalar after it in the same 16 bytes.
+struct KernelRasterHitsParams {
+    float nearAtCentre[3];
+    float time;
+    float nearPerX[3];
+    float weight;
+    float nearPerY[3];
+    float jitterX;
+    float farAtCentre[3];
+    float jitterY;
+    float farPerX[3];
+    std::uint32_t count;
+    float farPerY[3];
+    std::int32_t batchRow;
+    std::int32_t windowWidth;
+    std::int32_t windowHeight;
+    std::int32_t tileX;
+    std::int32_t tileY;
+    std::int32_t tileWidth;
+    std::int32_t tileHeight;
+    std::uint32_t tablesLow;
+    std::uint32_t tablesHigh;
+};
+
+static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
+
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.
 struct KernelRayGenParams {
@@ -81,7 +156,8 @@ struct KernelShadeParams {
     float viewZAtNear;
     float viewZAtFar;
     std::uint32_t count;
-    std::uint32_t padding;
+    // The AOVs in KernelShadeBuffers::aovOut, as wavefrontDataAovs() returns them, the same at every bounce.
+    std::uint32_t aovs;
     float pixelFootprint[4];
     // First light of the pass, lights in the pass, words per link mask, lights in the scene.
     std::uint32_t lighting[4];
@@ -90,20 +166,127 @@ struct KernelShadeParams {
     // The bounce shaded, 0 for camera rays; the bounces the frame traces; the most by reflection and by
     // refraction.
     std::uint32_t bounce[4];
+    // The camera rays aovOut holds, the light group planes after its AOVs, and the plane of what surfaces
+    // show themselves, or kKernelNoLightGroup.
+    std::uint32_t aovLayout[4];
 };
+
+static_assert(sizeof(KernelShadeParams) <= 128, "KernelShadeParams must fit the 128 bytes of push constants every device has");
+
+// The kAov constants of Kernels/AovData.slang: the UtilityAov indices of the AOVs ShadeSurface writes into
+// KernelShadeBuffers::aovOut, each a bit of KernelShadeParams::aovs.
+const std::uint32_t kKernelAovZlinear = 2;
+const std::uint32_t kKernelAovZdistance = 3;
+const std::uint32_t kKernelAovP = 4;
+const std::uint32_t kKernelAovPeye = 5;
+const std::uint32_t kKernelAovN = 6;
+const std::uint32_t kKernelAovNg = 7;
+const std::uint32_t kKernelAovNeye = 8;
+const std::uint32_t kKernelAovUv = 9;
+const std::uint32_t kKernelAovSt = 10;
+const std::uint32_t kKernelAovMotionFwd = 11;
+const std::uint32_t kKernelAovMotionBwd = 12;
+const std::uint32_t kKernelAovAlbedo = 15;
+const std::uint32_t kKernelAovCoverage = 16;
+const std::uint32_t kKernelAovPrimvar = 17;
+const std::uint32_t kKernelAovDiffuse = 18;
+const std::uint32_t kKernelAovSpecular = 19;
+const std::uint32_t kKernelAovReflection = 20;
+const std::uint32_t kKernelAovRefraction = 21;
+const std::uint32_t kKernelAovEmission = 22;
+const std::uint32_t kKernelAovShadow = 23;
+const std::uint32_t kKernelAovCryptoObject = 25;
+const std::uint32_t kKernelAovCryptoMaterial = 26;
+const std::uint32_t kKernelAovCryptoAsset = 27;
+// The Cryptomatte levels, kCryptoAovs in Kernels/AovData.slang: a camera ray writes one float, the bits of the
+// hashed name it hit at that level, which the film ranks per pixel rather than averages.
+const std::uint32_t kKernelCryptoAovs = (1u << kKernelAovCryptoObject) | (1u << kKernelAovCryptoMaterial) | (1u << kKernelAovCryptoAsset);
+const std::uint32_t kKernelDataAovs = (1u << kKernelAovZlinear) | (1u << kKernelAovZdistance) | (1u << kKernelAovP) | (1u << kKernelAovPeye) | (1u << kKernelAovN)
+    | (1u << kKernelAovNg) | (1u << kKernelAovNeye) | (1u << kKernelAovUv) | (1u << kKernelAovSt) | (1u << kKernelAovMotionFwd) | (1u << kKernelAovMotionBwd) | (1u << kKernelAovAlbedo) | (1u << kKernelAovCoverage)
+    | (1u << kKernelAovPrimvar) | kKernelCryptoAovs;
+// The lighting lobes, kLightingAovs in Kernels/AovData.slang, which every bounce adds to.
+const std::uint32_t kKernelLightingAovs = (1u << kKernelAovDiffuse) | (1u << kKernelAovSpecular) | (1u << kKernelAovReflection) | (1u << kKernelAovRefraction)
+    | (1u << kKernelAovEmission) | (1u << kKernelAovShadow);
+// kNoLightGroup in Kernels/AovData.slang.
+const std::uint32_t kKernelNoLightGroup = 0xffffffffu;
+// The uint32s per shadow ray of KernelShadeBuffers::shadowLobes.
+const std::size_t kKernelShadowLobeWords = 8;
+
+// aovComponents() in Kernels/AovData.slang.
+inline std::size_t
+kernelDataAovComponents(std::uint32_t aov)
+{
+    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage || ((kKernelCryptoAovs >> aov) & 1u)) {
+        return 1;
+    }
+    if (aov == kKernelAovUv || aov == kKernelAovSt || aov == kKernelAovMotionFwd || aov == kKernelAovMotionBwd) {
+        return 2;
+    }
+
+    return 3;
+}
+
+// aovStart() in Kernels/AovData.slang for one ray: the floats per ray of the AOVs of mask below aov.
+inline std::size_t
+kernelDataAovStart(std::uint32_t mask,
+                   std::uint32_t aov)
+{
+    std::size_t floats = 0;
+
+    for (std::uint32_t below = 0; below < aov && below < 32; ++below) {
+        if ((mask >> below) & 1u) {
+            floats += kernelDataAovComponents(below);
+        }
+    }
+
+    return floats;
+}
+
+// The floats per ray of every AOV of mask in aovOut.
+inline std::size_t
+kernelDataAovFloats(std::uint32_t mask)
+{
+    return kernelDataAovStart(mask, 32);
+}
+
+// The float4 rows of ShadeSurface's cameraRows binding: four rows of the world-to-view transform, then
+// the cameras motionFwd and motionBwd measure between.
+const std::size_t kKernelCameraRows = 18;
 
 // Mirrors PathState in Kernels/UtilityTypes.slang.
 struct KernelPathState {
     float throughput[4];
-    // The pixel's index in the batch, then the bounces taken in all, by reflection and by refraction.
+    // The pixel's index in the batch, then the bounces taken in all with the path's lobe above the low 16
+    // bits, then the bounces by reflection and by refraction.
     std::uint32_t counters[4];
 };
 
-// Mirrors ShadeLightsParams in Kernels/ShadeLights.slang.
+// Mirrors ShadeLightsParams in Kernels/ShadeLights.slang: aovs, lightGroups and rays are KernelShadeParams::aovs
+// and the first two of KernelShadeParams::aovLayout.
 struct KernelShadeLightsParams {
     std::uint32_t count;
     std::uint32_t lightBatch;
-    std::uint32_t padding[2];
+    std::uint32_t aovs;
+    std::uint32_t lightGroups;
+    std::uint32_t rays;
+    std::uint32_t padding[3];
+};
+
+// kSlotWords in Kernels/Cryptomatte.slang: the words of a Cryptomatte slot, an id, the bits of the weight it is credited
+// with and the bits of the part of that credit it inherited from the id it displaced.
+const std::uint32_t kKernelCryptomatteSlotWords = 3;
+
+// Mirrors CryptomatteParams in Kernels/Cryptomatte.slang: count samples of a tile tileWidth pixels wide at
+// (tileX, tileY), landing in a film filmWidth by filmHeight pixels with slots ids per pixel.
+struct KernelCryptomatteParams {
+    std::uint32_t count;
+    std::uint32_t tileX;
+    std::uint32_t tileY;
+    std::uint32_t tileWidth;
+    std::uint32_t filmWidth;
+    std::uint32_t filmHeight;
+    std::uint32_t slotCount;
+    std::uint32_t padding;
 };
 
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.
@@ -157,10 +340,18 @@ struct KernelGeometryRecord {
     std::uint32_t pointStride;
     std::uint32_t normalSteps;
     std::uint32_t normalStride;
+    std::uint32_t primvarOffset;
+    std::uint32_t primvarBinding;
+    // The Cryptomatte hashes of the prim's path, its material's and its asset's; 0 for none.
+    std::uint32_t cryptoObject;
+    std::uint32_t cryptoMaterial;
+    std::uint32_t cryptoAsset;
+    std::uint32_t padding;
 };
 
 const std::uint32_t kKernelStBindingNone = 0xffffffffu;
 const std::uint32_t kKernelNormalBindingNone = 0xffffffffu;
+const std::uint32_t kKernelPrimvarBindingNone = 0xffffffffu;
 // The flags above the binding in GeometryRecord::colorBinding in Kernels/UtilityTypes.slang.
 const std::uint32_t kKernelColorBindingMask = 0xffu;
 const std::uint32_t kKernelColorNoDisplayColor = 0x100u;
@@ -170,6 +361,8 @@ const std::uint32_t kKernelMaterialDiffuseFromDisplayColor = 1u;
 const std::uint32_t kKernelMaterialOpacityFromDisplayOpacity = 2u;
 const std::uint32_t kKernelMaterialEmissiveFromDisplayColor = 4u;
 const std::uint32_t kKernelMaterialOpacityPresence = 8u;
+// A Project3D material whose plate may be less than opaque somewhere, so that it may show what lies behind it.
+const std::uint32_t kKernelMaterialPlateTranslucent = 16u;
 
 // Mirrors MaterialRecord in Kernels/UtilityTypes.slang.
 struct KernelMaterialRecord {
@@ -220,7 +413,8 @@ enum KernelTableSlot : std::uint32_t {
     eKernelTableTexels = 10,
     eKernelTableInstanceMotion = 11,
     eKernelTableMotionRows = 12,
-    eKernelTableCount = 13,
+    eKernelTablePrimvars = 13,
+    eKernelTableCount = 14,
 };
 
 // kRayArrays in Kernels/UtilityTypes.slang: the float arrays of a ray batch.
@@ -295,6 +489,17 @@ struct KernelShadeBuffers {
     std::uint32_t* shadowLights = nullptr;
     const float* normals = nullptr; // four per value
     std::size_t normalCount = 0;
+    const float* primvars = nullptr; // four per value
+    std::size_t primvarCount = 0;
+    // The AOVs of the camera rays, as wavefrontDataAovOffset() and wavefrontLightGroupOffset() lay them out, and
+    // the frame's camera as wavefrontCameraRows() lays it out.
+    float* aovOut = nullptr;
+    const float* cameraRows = nullptr;
+    // When the lighting AOVs are bound, kKernelShadowLobeWords per shadow ray for ShadeLights to split its light
+    // with, and per light its light group plane or kKernelNoLightGroup.
+    std::uint32_t* shadowLobes = nullptr;
+    const std::uint32_t* lightGroupPlanes = nullptr;
+    std::size_t lightGroupPlaneCount = 0;
     // Past the first bounce, each ray's path; when a bounce follows, each ray's continuation in the
     // nine-array layout and its path.
     const KernelPathState* paths = nullptr;
@@ -358,12 +563,28 @@ void runResolveHitsKernel(const KernelResolveParams& params,
 
 /**
  * @brief Runs the C++ build of ShadeLights.slang: adds to colorOut the contributions of the
- * params.lightBatch shadow rays per hit that blocked marks 0. MT-safe.
+ * params.lightBatch shadow rays per hit that blocked marks 0, and when the lighting AOVs are bound splits
+ * them by shadowLobes into aovOut, of aovFloats floats. MT-safe.
  **/
 void runShadeLightsKernel(const KernelShadeLightsParams& params,
                           float* colorOut,
                           const float* shadowContributions,
-                          const std::uint32_t* blocked);
+                          const std::uint32_t* blocked,
+                          const std::uint32_t* shadowLobes = nullptr,
+                          float* aovOut = nullptr,
+                          std::size_t aovFloats = 0);
+
+/**
+ * @brief Runs the C++ build of Cryptomatte.slang over a tile's params.count samples: each of positive filter
+ * weight adds it to its pixel's totals and, when it hit something with a nonzero id, to that id's slot of the pixel's
+ * params.slotCount in slotTable, each kKernelCryptomatteSlotWords words. MT-safe for tiles that do not overlap.
+ **/
+void runCryptomatteKernel(const KernelCryptomatteParams& params,
+                          const std::uint32_t* hitGeometry,
+                          const float* weights,
+                          const std::uint32_t* ids,
+                          std::uint32_t* slotTable,
+                          float* totals);
 
 NATRON_NAMESPACE_EXIT
 

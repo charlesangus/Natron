@@ -50,6 +50,28 @@ make()
     device.choices = { { "auto", "Auto", VtValue(TfToken(kUtilityDeviceAuto)) }, { "gpu", "GPU", VtValue(TfToken(kUtilityDeviceGpu)) }, { "cpu", "CPU", VtValue(TfToken(kUtilityDeviceCpu)) } };
     c.settings.push_back(device);
 
+    RenderSettingsKnobs::CuratedSetting renderMode;
+
+    renderMode.key = kUtilitySettingRenderMode;
+    renderMode.name = "renderMode";
+    renderMode.tooltip = "How the camera finds what each pixel sees. Ray traces a ray through every sample. Raster draws the frame Raster Samples times on the GPU, each pass at one sub-pixel offset and one moment of the shutter, and traces only the shading, shadows, reflections and refractions from there; it is faster on simple scenes, most of all with motion blur. Raster needs the GPU and the Camera projection: on the CPU, on a GPU that cannot draw it, or with another projection the frame renders as Ray, with a warning.";
+    renderMode.defaultValue = VtValue(TfToken(kUtilityRenderModeRay));
+    renderMode.choices = { { "ray", "Ray", VtValue(TfToken(kUtilityRenderModeRay)) }, { "raster", "Raster", VtValue(TfToken(kUtilityRenderModeRaster)) } };
+    c.settings.push_back(renderMode);
+
+    RenderSettingsKnobs::CuratedSetting rasterSamples;
+
+    rasterSamples.key = kUtilitySettingRasterSamples;
+    rasterSamples.name = "rasterSamples";
+    rasterSamples.tooltip = "How many passes Raster mode draws a frame in. Each pass is one sample of every pixel at one sub-pixel offset and one moment of the shutter, so edges smooth and motion blurs over the passes. A low value steps visibly: a moving object shows as that many separate copies rather than a smooth smear, and edges show few levels.";
+    rasterSamples.defaultValue = VtValue(int(kWavefrontDefaultRasterSamples));
+    rasterSamples.hasRange = true;
+    rasterSamples.minimum = 1;
+    rasterSamples.displayMaximum = 256;
+    rasterSamples.enabledBy = { { kUtilitySettingRenderMode, false, VtValue(TfToken(kUtilityRenderModeRaster)) } };
+    rasterSamples.hiddenWhenDisabled = true;
+    c.settings.push_back(rasterSamples);
+
     RenderSettingsKnobs::CuratedSetting samples;
 
     samples.key = kUtilitySettingPixelSamples;
@@ -232,6 +254,26 @@ make()
         s.defaultValue = VtValue(true);
         c.settings.push_back(s);
     }
+
+    RenderSettingsKnobs::CuratedSetting motionVectorMode;
+
+    motionVectorMode.key = kUtilitySettingMotionVectorMode;
+    motionVectorMode.name = "motionVectorMode";
+    motionVectorMode.tooltip = "What the motionFwd and motionBwd AOVs measure, from the frame's time towards the shutter's close and its open. Pixels Per Frame, the default, is how many pixels a surface moves in a frame; Distance is how many it moves while the shutter is open; Velocity is its speed in camera space, in scene units per frame along the camera's right and up; Normalized is Pixels Per Frame as a fraction of the frame's width and height. The vectors come from the motion within the shutter, so a closed shutter gives zero vectors; only the Camera projection has them.";
+    motionVectorMode.defaultValue = VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame));
+    motionVectorMode.choices = { { "pixelsPerFrame", "Pixels Per Frame", VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) }, { "distance", "Distance", VtValue(TfToken(kUtilityMotionVectorsDistance)) }, { "velocity", "Velocity", VtValue(TfToken(kUtilityMotionVectorsVelocity)) }, { "normalized", "Normalized", VtValue(TfToken(kUtilityMotionVectorsNormalized)) } };
+    c.settings.push_back(motionVectorMode);
+
+    RenderSettingsKnobs::CuratedSetting cryptomatteDepth;
+
+    cryptomatteDepth.key = kUtilitySettingCryptomatteDepth;
+    cryptomatteDepth.name = "cryptomatteDepth";
+    cryptomatteDepth.tooltip = "How many objects, materials or assets each pixel of the CryptoObject, CryptoMaterial and CryptoAsset AOVs keeps, with their coverage, two to a layer. Where more meet in a pixel, those covering the least of it are dropped.";
+    cryptomatteDepth.defaultValue = VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth));
+    cryptomatteDepth.hasRange = true;
+    cryptomatteDepth.minimum = 1;
+    cryptomatteDepth.displayMaximum = 16;
+    c.settings.push_back(cryptomatteDepth);
 
     RenderSettingsKnobs::CuratedSetting projection;
 

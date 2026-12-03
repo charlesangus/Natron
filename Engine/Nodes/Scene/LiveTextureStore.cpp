@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Scene/LiveTextureOiio/LiveTextureFile.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/RectI.h"
 
 NATRON_NAMESPACE_ENTER
@@ -949,8 +950,12 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             std::unique_lock<std::mutex> lock(_mutex);
             // Another consumer rendering the same texture: wait for it rather than render twice.
             const auto idle = [&]() { return _rendering.find(uri) == _rendering.end(); };
-            while (!idle() && !isAborted()) {
-                _rendered.wait_for(lock, kAbortPoll);
+            if (!idle()) {
+                const utilityProfile::Span waited("live_texture_wait", [&source]() { return source.nodeName; });
+
+                while (!idle() && !isAborted()) {
+                    _rendered.wait_for(lock, kAbortPoll);
+                }
             }
             if (!idle()) {
                 gaveUp = true;
@@ -972,25 +977,29 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         std::promise<void> finished;
         std::future<void> done = finished.get_future();
-        std::thread renderer([&]() {
-            try {
-                buffer = renderSource(source, source.getSourceFrame(frame), kLiveTextureView, abortInfo, &failure);
-            } catch (const std::exception& e) {
-                buffer.reset();
-                failure = e.what();
-            } catch (...) {
-                buffer.reset();
-                failure = "an unknown error occurred";
+        {
+            const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
+
+            std::thread renderer([&]() {
+                try {
+                    buffer = renderSource(source, source.getSourceFrame(frame), kLiveTextureView, abortInfo, &failure);
+                } catch (const std::exception& e) {
+                    buffer.reset();
+                    failure = e.what();
+                } catch (...) {
+                    buffer.reset();
+                    failure = "an unknown error occurred";
+                }
+                finished.set_value();
+            });
+            // aborted reads the caller's render state, so it is asked here, on the caller's thread.
+            while (aborted && (done.wait_for(kAbortPoll) != std::future_status::ready)) {
+                if (!abortInfo->isAborted() && aborted()) {
+                    abortInfo->setAborted();
+                }
             }
-            finished.set_value();
-        });
-        // aborted reads the caller's render state, so it is asked here, on the caller's thread.
-        while (aborted && (done.wait_for(kAbortPoll) != std::future_status::ready)) {
-            if (!abortInfo->isAborted() && aborted()) {
-                abortInfo->setAborted();
-            }
+            renderer.join();
         }
-        renderer.join();
         // A render stopped half way says nothing about the texture, so it is neither kept nor
         // recorded as failed, and the next prepare() renders it again.
         const bool stopped = abortInfo->isAborted();

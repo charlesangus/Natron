@@ -51,9 +51,17 @@
 #define kRenderDelegateUtilityCameraTimesSetting "natron:cameraMotionTimes"
 #define kRenderDelegateUtilityCameraViewsSetting "natron:cameraMotionViews"
 #define kRenderDelegateUtilityCameraProjectionsSetting "natron:cameraMotionProjections"
+// Whether the utility renderer's frames are watched while they render, a bool, false when unset: a watched
+// frame shows its samples so far every so often, while any other is read only once it is whole, which spares
+// it reading the device back each sample.
+#define kRenderDelegateUtilityProgressiveSetting "natron:progressive"
+// Whether someone waits to see the utility renderer's frame, a bool set on each render, false when unset: its
+// submissions to the GPU are kept short, so that its first sample shows and a stop takes hold soon.
+#define kRenderDelegateUtilityInteractiveSetting "natron:interactive"
 
 // The id of a Renderer menu entry that renders with the renderer the active render settings prim
-// names (natron:renderer), Storm when it names none. No Hydra plug-in has it.
+// names (natron:renderer), Natron Utility when it names none (Storm if Natron Utility cannot load).
+// No Hydra plug-in has it.
 #define kRenderDelegateSceneDefaultId "sceneDefault"
 
 NATRON_NAMESPACE_ENTER
@@ -89,6 +97,12 @@ std::vector<Delegate> list();
 bool find(const std::string& id,
           Delegate* delegate);
 
+/**
+ * @brief The delegate Scene Default resolves to when the render settings prim names none: Natron Utility,
+ * or Storm when Natron Utility cannot load here.
+ **/
+std::string sceneDefaultFallback();
+
 // The error a consumer shows when id cannot render: not installed, or unavailable and why.
 std::string unavailableMessage(const std::string& id);
 
@@ -104,6 +118,11 @@ void registerPluginDirectory(const std::string& path);
  * function to remove it.
  **/
 void setRenderFaultHook(std::function<void()> hook);
+
+/**
+ * @brief Tests only. While set, sceneDefaultFallback() treats Natron Utility as unavailable.
+ **/
+void setUtilityUnavailableForFallback(bool unavailable);
 
 // Runs the hook if one is set.
 void runRenderFaultHook();

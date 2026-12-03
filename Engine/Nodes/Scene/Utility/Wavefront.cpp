@@ -26,9 +26,11 @@
 #include "Wavefront.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -42,6 +44,7 @@
 
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -396,12 +399,15 @@ makeLightRecord(const UtilityLightDesc& desc,
     return record;
 }
 
-// Whether a geometry's material may let light through it somewhere, as Kernels/Surface.slang's
-// surfaceTransmission() decides it per hit.
+// Whether a geometry's material may let light through it somewhere: a PreviewSurface as Kernels/Surface.slang's
+// surfaceTransmission() decides it per hit, a Project3D where its plate is not opaque.
 bool
 mayTransmit(const KernelMaterialRecord& material,
             const UtilityScene::Geometry& geometry)
 {
+    if (material.kind[0] == static_cast<std::uint32_t>(UtilityMaterialDesc::eKindProject3D)) {
+        return (material.kind[2] & kKernelMaterialPlateTranslucent) != 0;
+    }
     if (material.kind[0] != static_cast<std::uint32_t>(UtilityMaterialDesc::eKindPreviewSurface) || material.coverage[1] > 0.f) {
         return false;
     }
@@ -413,6 +419,46 @@ mayTransmit(const KernelMaterialRecord& material,
     }
 
     return material.coverage[0] < 1.f;
+}
+
+// Whether a Project3D plate read through ref may sample an alpha below 1 anywhere. Filtering only averages
+// texels, so a plate whose texels are all opaque stays opaque at every footprint.
+bool
+plateMayBeTranslucent(const UtilityTextureRef& ref,
+                      const UtilityTextureAsset* asset)
+{
+    if (ref.firstChannel != 0 || ref.scale[3] != 1.f || ref.bias[3] != 0.f) {
+        return true;
+    }
+    if (!asset || !asset->loaded()) {
+        return ref.fallback[3] < 1.f;
+    }
+
+    return std::any_of(asset->tiles.cbegin(), asset->tiles.cend(), [&ref](const UtilityTextureImageConstPtr& tile) { return tile ? tile->translucent : ref.fallback[3] < 1.f; });
+}
+
+// Whether a geometry's hits on its material take nothing from lights or from other surfaces. Project3D with
+// an opaque plate and a material with no shading model end their paths unlit. A PreviewSurface does when it is opaque, fully
+// metallic and black, with no clearcoat: Kernels/PreviewSurface.slang's diffuse lobe then weighs 1 - metallic
+// and its specular one the diffuse colour, both nothing, whatever the lights and the bounces.
+bool
+materialShadesUnlit(const KernelMaterialRecord& material,
+                    const UtilityScene::Geometry& geometry)
+{
+    if (material.kind[0] != static_cast<std::uint32_t>(UtilityMaterialDesc::eKindPreviewSurface)) {
+        return !mayTransmit(material, geometry);
+    }
+    if (mayTransmit(material, geometry) || material.specularColor[3] != 0.f || (material.kind[2] & kKernelMaterialDiffuseFromDisplayColor) != 0) {
+        return false;
+    }
+    for (const UtilityMaterialDesc::Slot slot : { UtilityMaterialDesc::eSlotDiffuseColor, UtilityMaterialDesc::eSlotMetallic, UtilityMaterialDesc::eSlotClearcoat }) {
+        if (material.textures[slot] >= 0) {
+            return false;
+        }
+    }
+
+    return material.surface[0] == 1.f && material.surface[2] == 0.f && material.diffuseColor[0] == 0.f && material.diffuseColor[1] == 0.f
+        && material.diffuseColor[2] == 0.f;
 }
 
 // The camera as the spherical and cylindrical mappings see it.
@@ -550,6 +596,21 @@ makeRayGenParams(const WavefrontFrame& frame,
     return params;
 }
 
+std::array<float, kKernelCameraRows * 4>
+wavefrontCameraRows(const WavefrontFrame& frame)
+{
+    std::array<float, kKernelCameraRows * 4> rows {};
+
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            rows[row * 4 + column] = static_cast<float>(frame.worldToView[column][row]);
+        }
+    }
+    std::copy(frame.motionCameras.begin(), frame.motionCameras.end(), rows.begin() + 16);
+
+    return rows;
+}
+
 KernelShadeParams
 makeShadeParams(const WavefrontFrame& frame,
                 std::uint32_t count)
@@ -565,7 +626,9 @@ makeShadeParams(const WavefrontFrame& frame,
     params.viewZAtNear = static_cast<float>(inverse.Transform(GfVec3d(0., 0., kNdcNear))[2]);
     params.viewZAtFar = static_cast<float>(inverse.Transform(GfVec3d(0., 0., kNdcFar))[2]);
     params.count = count;
-    params.padding = 0;
+    params.aovs = 0;
+    params.aovLayout[0] = count;
+    params.aovLayout[2] = kKernelNoLightGroup;
 
     // A pixel's width on the near and far planes; between them it grows linearly along every ray.
     const GfMatrix4d toWorld = (frame.worldToView * projection).GetInverse();
@@ -626,6 +689,14 @@ wavefrontBounceLimit(const WavefrontFrame& frame,
 }
 
 namespace {
+template <typename T>
+bool
+sameBytes(const std::vector<T>& a,
+          const std::vector<T>& b)
+{
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
 void
 appendMotionStep(const UtilityScene::Decomposition& step,
                  std::vector<float>* rows)
@@ -708,8 +779,11 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
         KernelMaterialRecord record {};
         const int firstBinding = static_cast<int>(_textureBindings.size());
 
+        std::vector<UtilityTextureAssetConstPtr> bound;
+
+        bound.reserve(desc.textureRefs.size());
         for (const UtilityTextureRef& ref : desc.textureRefs) {
-            addBinding(ref);
+            bound.push_back(addBinding(ref));
         }
 
         store(desc.diffuseColor, desc.normal[0], record.diffuseColor);
@@ -742,6 +816,9 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
             projection.settings[3] = p.clip;
             projection.plate[0] = p.outside;
             projection.plate[1] = p.plate >= 0 ? firstBinding + p.plate : -1;
+            if (p.plate >= 0 && plateMayBeTranslucent(desc.textureRefs[static_cast<std::size_t>(p.plate)], bound[static_cast<std::size_t>(p.plate)].get())) {
+                record.kind[2] |= kKernelMaterialPlateTranslucent;
+            }
             record.kind[1] = static_cast<std::uint32_t>(_projections.size());
             _projections.push_back(projection);
         }
@@ -766,6 +843,7 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
     _lights.clear();
     _lightData.clear();
     _lightLinks.clear();
+    _lightGroups.clear();
     _shadowLinked = false;
     _background = false;
     for (const auto& entry : snapshot.lights) {
@@ -794,6 +872,7 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
         _background = _background || desc.type == UtilityLightDesc::eTypeDome;
         _lights.push_back(record);
         _lightLinks.push_back(std::make_pair(desc.lightLink, desc.shadowLink));
+        _lightGroups.push_back(desc.lightGroup);
         _shadowLinked = _shadowLinked || !desc.shadowLink.IsEmpty();
     }
 
@@ -828,10 +907,18 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
     for (const auto& entry : snapshot.geometries) {
         const UtilityScene::Geometry& geometry = entry.second;
 
-        sources.push_back(SourceVersion { entry.first, geometry.colorVersion, geometry.topologyVersion, geometry.pointsVersion, geometry.stVersion, geometry.normalsVersion, geometry.points.size() });
+        sources.push_back(SourceVersion { entry.first, geometry.colorVersion, geometry.topologyVersion, geometry.pointsVersion, geometry.stVersion, geometry.normalsVersion, geometry.aovPrimvarVersion,
+                                          geometry.points.size() });
     }
 
     const bool recopy = !_synced || sources != _sources;
+    std::uint64_t keptGeometryData = 0;
+    std::vector<GfVec4f> previousColors;
+    std::vector<std::int32_t> previousTriangles;
+    std::vector<GfVec4f> previousPoints;
+    std::vector<GfVec2f> previousSts;
+    std::vector<GfVec4f> previousNormals;
+    std::vector<GfVec4f> previousPrimvars;
 
     _synced = false;
     if (!updateMaterials(snapshot, stop)) {
@@ -843,6 +930,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         std::size_t pointTotal = 0;
         std::size_t stTotal = 0;
         std::size_t normalTotal = 0;
+        std::size_t primvarTotal = 0;
 
         for (const auto& entry : snapshot.geometries) {
             const UtilityScene::Geometry& geometry = entry.second;
@@ -852,27 +940,40 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             pointTotal += geometry.points.size() * std::max<std::size_t>(1, geometry.pointSteps.size());
             stTotal += geometry.st.size();
             normalTotal += geometry.normals.size() * std::max<std::size_t>(1, geometry.normalSteps.size());
+            primvarTotal += geometry.hasAovPrimvar ? geometry.aovPrimvar.size() : 0;
         }
+        // Bumped now so that a copy a stop cuts short is never taken for the one before it.
+        keptGeometryData = _geometryDataVersion++;
+        previousColors.swap(_colors);
+        previousTriangles.swap(_triangles);
+        previousPoints.swap(_points);
+        previousSts.swap(_sts);
+        previousNormals.swap(_normals);
+        previousPrimvars.swap(_primvars);
         _colors.clear();
         _triangles.clear();
         _points.clear();
         _sts.clear();
         _normals.clear();
+        _primvars.clear();
         _colors.reserve(colorTotal);
         _triangles.reserve(triangleTotal);
         _points.reserve(pointTotal);
         _sts.reserve(stTotal);
         _normals.reserve(normalTotal);
+        _primvars.reserve(primvarTotal);
     }
     _geometries.clear();
     _geometries.reserve(snapshot.geometries.size());
     _transmission = false;
+    _unlit = true;
 
     std::uint32_t colorOffset = 0;
     std::uint32_t triangleOffset = 0;
     std::uint32_t pointOffset = 0;
     std::uint32_t stOffset = 0;
     std::uint32_t normalOffset = 0;
+    std::uint32_t primvarOffset = 0;
 
     for (const auto& entry : snapshot.geometries) {
         if (stop && stop->load(std::memory_order_relaxed)) {
@@ -886,6 +987,8 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         const std::uint32_t stCount = stFits ? static_cast<std::uint32_t>(geometry.st.size()) : 0;
         const bool normalsFit = !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
         const std::uint32_t normalCount = normalsFit ? static_cast<std::uint32_t>(geometry.normals.size()) : 0;
+        const bool primvarFits = geometry.hasAovPrimvar && !geometry.aovPrimvar.empty() && valuesFitBinding(geometry.aovPrimvarBinding, geometry.aovPrimvar.size(), geometry.triangles);
+        const std::uint32_t primvarCount = primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvar.size()) : 0;
         const std::uint32_t triangleCount = static_cast<std::uint32_t>(geometry.triangles.size());
         const std::uint32_t pointCount = static_cast<std::uint32_t>(geometry.points.size());
         const std::uint32_t pointSteps = static_cast<std::uint32_t>(std::max<std::size_t>(1, geometry.pointSteps.size()));
@@ -908,10 +1011,17 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             pointCount,
             normalSteps,
             normalCount,
+            primvarOffset,
+            primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvarBinding) : kKernelPrimvarBindingNone,
+            geometry.cryptoObject,
+            geometry.cryptoMaterial,
+            geometry.cryptoAsset,
+            0u,
         };
 
         _geometries.push_back(record);
         _transmission = _transmission || mayTransmit(_materials[record.materialIndex], geometry);
+        _unlit = _unlit && materialShadesUnlit(_materials[record.materialIndex], geometry);
         if (recopy) {
             if (fits) {
                 _colors.insert(_colors.end(), geometry.colors.cbegin(), geometry.colors.cend());
@@ -966,12 +1076,24 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
                     }
                 }
             }
+            for (std::uint32_t v = 0; v < primvarCount; ++v) {
+                const GfVec3f& value = geometry.aovPrimvar.cdata()[v];
+
+                _primvars.push_back(GfVec4f(value[0], value[1], value[2], 0.f));
+            }
         }
         colorOffset += colorCount;
         triangleOffset += triangleCount * 3;
         pointOffset += pointCount * pointSteps;
         stOffset += stCount;
         normalOffset += normalCount * normalSteps;
+        primvarOffset += primvarCount;
+    }
+    // A stage resync hands Hydra every prim again with new versions but the same data: kept, the device keeps
+    // its copy rather than upload it again. Compared by bytes, as == takes -0 for +0.
+    if (recopy && sameBytes(_colors, previousColors) && sameBytes(_triangles, previousTriangles) && sameBytes(_points, previousPoints)
+        && sameBytes(_sts, previousSts) && sameBytes(_normals, previousNormals) && sameBytes(_primvars, previousPrimvars)) {
+        _geometryDataVersion = keptGeometryData;
     }
 
     _instanceIds.clear();
@@ -1055,6 +1177,8 @@ WavefrontShadeTables::buffers() const
     buffers.stCount = _sts.size();
     buffers.normals = reinterpret_cast<const float*>(_normals.data());
     buffers.normalCount = _normals.size();
+    buffers.primvars = reinterpret_cast<const float*>(_primvars.data());
+    buffers.primvarCount = _primvars.size();
     buffers.lights = _lights.data();
     buffers.lightCount = _lights.size();
     buffers.lightData = _lightData.data();
@@ -1075,10 +1199,22 @@ WavefrontShadeTables::texelVersion() const
     return _texelVersion;
 }
 
+std::uint64_t
+WavefrontShadeTables::geometryDataVersion() const
+{
+    return _geometryDataVersion;
+}
+
 std::uint32_t
 WavefrontShadeTables::lightCount() const
 {
     return static_cast<std::uint32_t>(_lights.size());
+}
+
+const std::vector<TfToken>&
+WavefrontShadeTables::lightGroups() const
+{
+    return _lightGroups;
 }
 
 // The texels go to the device as one table it reads through its address, so no binding limit bounds it and
@@ -1138,6 +1274,42 @@ wavefrontShowsBackground(const WavefrontFrame& frame,
     return tables.hasBackground() && frame.mapping != WavefrontMapping::UvUnwrap;
 }
 
+const TfToken&
+wavefrontDefaultLightGroup()
+{
+    static const TfToken name("default");
+
+    return name;
+}
+
+std::vector<std::uint32_t>
+wavefrontLightGroupPlanes(const WavefrontShadeTables& tables,
+                          const WavefrontAovs& aovs)
+{
+    const std::vector<TfToken>& groups = tables.lightGroups();
+    const std::uint32_t count = wavefrontLightGroupCount(aovs);
+    const auto planeOf = [&aovs, count](const TfToken& group) {
+        const TfToken& name = group.IsEmpty() ? wavefrontDefaultLightGroup() : group;
+
+        for (std::uint32_t plane = 0; plane < count; ++plane) {
+            if (aovs.lightGroups[plane] == name) {
+                return plane;
+            }
+        }
+
+        return kKernelNoLightGroup;
+    };
+    std::vector<std::uint32_t> planes;
+
+    planes.reserve(groups.size() + 1);
+    for (const TfToken& group : groups) {
+        planes.push_back(planeOf(group));
+    }
+    planes.push_back(planeOf(TfToken()));
+
+    return planes;
+}
+
 bool
 WavefrontShadeTables::hasHoles() const
 {
@@ -1148,6 +1320,12 @@ bool
 WavefrontShadeTables::hasTransmission() const
 {
     return _transmission;
+}
+
+bool
+WavefrontShadeTables::shadesUnlit() const
+{
+    return _unlit;
 }
 
 std::uint32_t
@@ -1199,6 +1377,183 @@ cameraAt(const WavefrontMotion& motion,
 }
 } // anon namespace
 
+namespace {
+std::uint32_t
+pcgHash(std::uint32_t value)
+{
+    const std::uint32_t state = value * 747796405u + 2891336453u;
+    const std::uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+
+    return (word >> 22u) ^ word;
+}
+
+float
+unitFloat(std::uint32_t bits)
+{
+    return static_cast<float>(bits >> 8u) * (1.f / 16777216.f);
+}
+
+// PixelSampling.slang's permute(): index's place in a shuffle of [0, length) that pattern chooses.
+std::uint32_t
+permute(std::uint32_t index,
+        std::uint32_t length,
+        std::uint32_t pattern)
+{
+    std::uint32_t mask = length - 1u;
+
+    mask |= mask >> 1u;
+    mask |= mask >> 2u;
+    mask |= mask >> 4u;
+    mask |= mask >> 8u;
+    mask |= mask >> 16u;
+
+    std::uint32_t i = index;
+
+    do {
+        i ^= pattern;
+        i *= 0xe170893du;
+        i ^= pattern >> 16u;
+        i ^= (i & mask) >> 4u;
+        i ^= pattern >> 8u;
+        i *= 0x0929eb3fu;
+        i ^= pattern >> 23u;
+        i ^= (i & mask) >> 1u;
+        i *= 1u | pattern >> 27u;
+        i *= 0x6935fa69u;
+        i ^= (i & mask) >> 11u;
+        i *= 0x74dcb303u;
+        i ^= (i & mask) >> 2u;
+        i *= 0x9e501cc3u;
+        i ^= (i & mask) >> 2u;
+        i *= 0xc860a3dfu;
+        i &= mask;
+        i ^= i >> 5u;
+    } while (i >= length);
+
+    return (i + pattern) % length;
+}
+
+// PixelSampling.slang's filterWeight().
+float
+filterWeight(float t,
+             KernelPixelFilter filter)
+{
+    const float x = 2.f * t - 1.f;
+    const float pi = static_cast<float>(M_PI);
+
+    switch (filter) {
+    case eKernelPixelFilterTriangle:
+        return std::max(0.f, 1.f - std::fabs(x));
+    case eKernelPixelFilterGaussian:
+        return std::exp(-4.5f * x * x);
+    case eKernelPixelFilterBlackmanHarris:
+        return std::max(0.f, 0.35875f - 0.48829f * std::cos(2.f * pi * t) + 0.14128f * std::cos(4.f * pi * t) - 0.01168f * std::cos(6.f * pi * t));
+    default:
+        return 1.f;
+    }
+}
+
+float
+radicalInverse(std::uint32_t index,
+               std::uint32_t base)
+{
+    const double inverseBase = 1. / base;
+    double factor = inverseBase;
+    double value = 0.;
+
+    while (index > 0) {
+        value += (index % base) * factor;
+        index /= base;
+        factor *= inverseBase;
+    }
+
+    return static_cast<float>(value);
+}
+
+float
+rotated(float value,
+        float by)
+{
+    const float sum = value + by;
+
+    return sum >= 1.f ? sum - 1.f : sum;
+}
+
+// Maps u in [0, 1) through the inverse of the filter's cumulative weight over [0, 1]. A pass's jitter is the same
+// for the whole frame and its pass is also its time sample, so weighting passes by the filter would weight the
+// shutter's times unevenly; drawing the jitter from the filter instead lets every pass count the same.
+float
+sampleFilter(float u,
+             KernelPixelFilter filter)
+{
+    constexpr int kSteps = 256;
+    std::array<float, kSteps + 1> cumulative;
+
+    cumulative[0] = 0.f;
+    for (int k = 0; k < kSteps; ++k) {
+        cumulative[k + 1] = cumulative[k] + filterWeight((k + 0.5f) / kSteps, filter);
+    }
+
+    const float target = u * cumulative[kSteps];
+    const int k = std::clamp(static_cast<int>(std::upper_bound(cumulative.begin() + 1, cumulative.end(), target) - cumulative.begin()) - 1, 0, kSteps - 1);
+    const float span = cumulative[k + 1] - cumulative[k];
+    const float within = span > 0.f ? std::clamp((target - cumulative[k]) / span, 0.f, 1.f) : 0.5f;
+
+    return (k + within) / kSteps;
+}
+} // anon namespace
+
+std::size_t
+wavefrontBatchesPerSubmission(std::uint64_t batchNs,
+                              std::uint64_t targetNs,
+                              std::size_t maxBatches)
+{
+    if ((batchNs == 0) || (maxBatches <= 1)) {
+        return 1;
+    }
+
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(targetNs / batchNs, 1, maxBatches));
+}
+
+double
+wavefrontLearnPassNsPerWork(double previous,
+                            std::uint64_t computeNs,
+                            std::uint64_t rasterNs,
+                            std::uint64_t work)
+{
+    if ((computeNs == 0) || (work == 0)) {
+        return previous;
+    }
+
+    const double sample = (static_cast<double>(computeNs) + static_cast<double>(rasterNs)) / static_cast<double>(work);
+
+    return (previous > 0.) ? (previous * 3. + sample) / 4. : sample;
+}
+
+WavefrontRasterPass
+wavefrontRasterPass(const WavefrontSampling& sampling,
+                    int index,
+                    int passes)
+{
+    WavefrontRasterPass pass;
+    const std::uint32_t n = static_cast<std::uint32_t>(std::max(1, passes));
+    const std::uint32_t i = static_cast<std::uint32_t>(std::clamp(index, 0, static_cast<int>(n) - 1));
+    const std::uint32_t seedHash = pcgHash(sampling.seed);
+
+    pass.time = (static_cast<float>(permute(i, n, pcgHash(seedHash ^ 0x2c1b3c6du))) + 0.5f) / static_cast<float>(n);
+    if (n == 1) {
+        return pass;
+    }
+
+    const float tx = sampleFilter(rotated(radicalInverse(i, 2), unitFloat(pcgHash(seedHash ^ 0x68e31da4u))), sampling.filter);
+    const float ty = sampleFilter(rotated(radicalInverse(i, 3), unitFloat(pcgHash(seedHash ^ 0xb5297a4du))), sampling.filter);
+
+    pass.jitter[0] = (tx - 0.5f) * sampling.filterWidth;
+    pass.jitter[1] = (ty - 0.5f) * sampling.filterWidth;
+
+    return pass;
+}
+
 WavefrontFrame
 wavefrontFrameAt(const WavefrontFrame& frame,
                  const WavefrontMotion& motion,
@@ -1221,6 +1576,58 @@ wavefrontFrameAt(const WavefrontFrame& frame,
     out.projection = projection * projectionAtFrame.GetInverse() * frame.projection;
 
     return out;
+}
+
+std::array<float, kWavefrontMotionCameraFloats>
+wavefrontMotionCameras(const WavefrontFrame& frame,
+                       const WavefrontMotion& motion)
+{
+    std::array<float, kWavefrontMotionCameraFloats> rows {};
+
+    if (frame.mapping != WavefrontMapping::Camera || !motion.isOpen() || frame.window.width <= 0 || frame.window.height <= 0) {
+        return rows;
+    }
+    const double length = motion.close - motion.open;
+    const double now = std::clamp(-motion.open / length, 0., 1.);
+    const WavefrontMotionVectors mode = frame.motionVectors;
+    const bool velocity = mode == WavefrontMotionVectors::Velocity;
+    // A change in NDC is half the window's size in pixels.
+    const double pixelsX = mode == WavefrontMotionVectors::Normalized ? 0.5 : 0.5 * frame.window.width;
+    const double pixelsY = mode == WavefrontMotionVectors::Normalized ? 0.5 : 0.5 * frame.window.height;
+    const double scaleX = velocity ? 1. : pixelsX;
+    const double scaleY = velocity ? 1. : pixelsY;
+    // Each of motionFwd and motionBwd: its from and to times as fractions of the shutter.
+    const std::array<double, 4> times = { now < 1. ? now : 0., 1., now > 0. ? now : 1., 0. };
+
+    for (int which = 0; which < 2; ++which) {
+        const double from = times[which * 2];
+        const double to = times[which * 2 + 1];
+        const double frames = std::abs(to - from) * length;
+        const double perFrame = (mode == WavefrontMotionVectors::Distance ? length : 1.) / frames;
+
+        rows[which * 2] = static_cast<float>(from);
+        rows[which * 2 + 1] = static_cast<float>(to);
+        rows[4 + which * 2] = static_cast<float>(scaleX * perFrame);
+        rows[4 + which * 2 + 1] = static_cast<float>(scaleY * perFrame);
+        for (int end = 0; end < 2; ++end) {
+            const WavefrontFrame moved = wavefrontFrameAt(frame, motion, motion.open + times[which * 2 + end] * length);
+            const GfMatrix4d toScreen = velocity ? moved.worldToView : moved.worldToView * moved.projection;
+            const std::size_t at = 8 + (which * 2 + end) * 12;
+
+            for (int row = 0; row < 3; ++row) {
+                // Velocity divides by nothing: its w row is (0, 0, 0, 1).
+                const int column = row < 2 ? row : 3;
+
+                for (int c = 0; c < 4; ++c) {
+                    const double value = (velocity && row == 2) ? (c == 3 ? 1. : 0.) : toScreen[c][column];
+
+                    rows[at + row * 4 + c] = static_cast<float>(value);
+                }
+            }
+        }
+    }
+
+    return rows;
 }
 
 WavefrontUnwrapConstPtr
@@ -1522,6 +1929,33 @@ wavefrontCameraSteps(const WavefrontFrame& frame,
     return rows;
 }
 
+const UtilityScene::Snapshot*
+WavefrontExecutor::shutterSnapshot(const UtilityScene::Snapshot& snapshot,
+                                   double open,
+                                   double close,
+                                   int segments,
+                                   const std::atomic<bool>& stop)
+{
+    if (_shutterKept && _shutterVersion == snapshot.version && _shutterOpen == open && _shutterClose == close && _shutterSegments == segments) {
+        return &_shuttered;
+    }
+    _shutterKept = false;
+    _shuttered = UtilityScene::Snapshot();
+    ++_shutterSnapshotsTaken;
+    if (!UtilityScene::atShutter(snapshot, open, close, segments, stop, &_shuttered)) {
+        _shuttered = UtilityScene::Snapshot();
+
+        return nullptr;
+    }
+    _shutterKept = true;
+    _shutterVersion = snapshot.version;
+    _shutterOpen = open;
+    _shutterClose = close;
+    _shutterSegments = segments;
+
+    return &_shuttered;
+}
+
 bool
 wavefrontDrawSamples(WavefrontExecutor& executor,
                      const UtilityScene::Snapshot& snapshot,
@@ -1534,13 +1968,31 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
 {
     const bool unwrapping = frame.mapping == WavefrontMapping::UvUnwrap;
     const bool blurred = !unwrapping && motion.isOpen() && UtilityScene::moves(snapshot);
-    UtilityScene::Snapshot shuttered;
+    const UtilityScene::Snapshot* shuttered = nullptr;
 
-    if (blurred && !UtilityScene::atShutter(snapshot, motion.open, motion.close, std::max(1, motion.segments), stop, &shuttered)) {
-        return false;
+    if (blurred) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::ShutterSnapshot);
+
+        shuttered = executor.shutterSnapshot(snapshot, motion.open, motion.close, std::max(1, motion.segments), stop);
+        if (!shuttered) {
+            return false;
+        }
     }
-    const UtilityScene::Snapshot& scene = blurred ? shuttered : snapshot;
+    const UtilityScene::Snapshot& scene = blurred ? *shuttered : snapshot;
     WavefrontFrame drawn = frame;
+
+    drawn.motionCameras = wavefrontMotionCameras(frame, motion);
+    // The film is shown only what the device has finished.
+    const auto passDrawn = [&executor, &film, &stop](bool last) -> bool {
+        if ((film.showsNextPass() || last) && !executor.finishPasses(stop)) {
+            return false;
+        }
+        film.passDrawn();
+
+        return true;
+    };
+
+    drawn.passesMayRun = true;
 
     if (unwrapping) {
         std::string error;
@@ -1553,6 +2005,32 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
             return false;
         }
         drawn.unwrap = unwrap;
+    } else if (frame.raster) {
+        const int passes = std::max(1, frame.rasterSamples);
+
+        for (int i = 0; i < passes; ++i) {
+            const utilityProfile::Pass timedPass;
+            WavefrontRasterPass pass = wavefrontRasterPass(frame.sampling, i, passes);
+
+            if (!motion.isOpen()) {
+                pass.time = 0.5f;
+            }
+
+            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
+
+            atPass.rasterPass = pass;
+            atPass.cameraSteps.clear();
+            atPass.passesMayRun = true;
+            if (!executor.render(scene, atPass, film, stop, threads) || !passDrawn(i + 1 == passes)) {
+                return false;
+            }
+            if (progress) {
+                progress(static_cast<std::size_t>(i) + 1);
+            }
+        }
+        film.frameDrawn();
+
+        return true;
     } else {
         drawn.cameraSteps = wavefrontCameraSteps(frame, motion);
     }
@@ -1560,15 +2038,17 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
     const int samples = std::max(1, frame.sampling.samplesPerPixel());
 
     for (int i = 0; i < samples; ++i) {
+        const utilityProfile::Pass timedPass;
+
         drawn.sampling.sampleIndex = i;
-        if (!executor.render(scene, drawn, film, stop, threads)) {
+        if (!executor.render(scene, drawn, film, stop, threads) || !passDrawn(i + 1 == samples)) {
             return false;
         }
-        film.passDrawn();
         if (progress) {
             progress(static_cast<std::size_t>(i) + 1);
         }
     }
+    film.frameDrawn();
 
     return true;
 }

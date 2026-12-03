@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -68,7 +69,7 @@ public:
         .description = "Read geometry from native geometry files (.ngeo), as written by GeoFileCache: "
                        "a single file, or a sequence with the frame number in the name as ####, "
                        "%04d or $F4. Every attribute, group and packed primitive is read back exactly.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
@@ -139,6 +140,59 @@ public:
                           GeoDetailConstPtr* detail,
                           std::string* error);
 
+    /**
+     * @brief Decodes the file at @p path into *@p detail; false with @p error set when it cannot.
+     **/
+    typedef std::function<bool(const std::string& path, GeoDetailConstPtr* detail, std::string* error)> ReadFunc;
+
+    /**
+     * @brief What a reader of geometry files renders at @p time and @p view: the frame of
+     * @p pattern, an expandPattern() result, the time domain @p settings pick, decoded by @p read
+     * and pinned as readFrame() pins it. Black frames and an empty pattern give empty geometry;
+     * a missing frame the rule does not cover is an error naming the file. False with @p error
+     * set on failure; *detail is set on success.
+     **/
+    static bool readFrameAt(EffectInstance* effect,
+                            const std::string& pattern,
+                            const ReadTimeDomain::Settings& settings,
+                            double time,
+                            ViewIdx view,
+                            const ReadFunc& read,
+                            GeoDetailConstPtr* detail,
+                            std::string* error);
+
+    /**
+     * @brief For getPreferredMetadataAt(): true when the geometry readFrameAt() gives for
+     * @p pattern under @p settings can differ between frames.
+     **/
+    static bool isFrameVarying(const std::string& pattern,
+                               const ReadTimeDomain::Settings& settings);
+
+    /**
+     * @brief For getFrameRange(): the output frame range of @p pattern under @p settings,
+     * unbounded for an empty pattern.
+     **/
+    static void frameRange(const std::string& pattern,
+                           const ReadTimeDomain::Settings& settings,
+                           double* first,
+                           double* last);
+
+    /**
+     * @brief Records in @p range, a reader's hidden original frame range, the first and last
+     * frame of the files @p pattern names on disk: frame 1 for a single file or a sequence with no
+     * frame on disk. Left alone for an empty pattern.
+     **/
+    static void refreshOriginalFrameRange(const KnobIntPtr& range,
+                                          const std::string& pattern);
+
+    /**
+     * @brief The Reload button of the reader @p effect: drops the stamps of @p pattern, re-reads
+     * the file knob @p file and the nodes reading the same files, and dirties the node hash.
+     **/
+    static void reloadPattern(EffectInstance* effect,
+                              const KnobFilePtr& file,
+                              const std::string& pattern);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -163,7 +217,6 @@ private:
 
     std::string currentPattern() const;
 
-    /** @brief Records the frames of the files on disk in the hidden original frame range. */
     void refreshOriginalFrameRange();
 
     KnobFileWPtr _file;

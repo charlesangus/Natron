@@ -635,6 +635,12 @@ USDProject3D::~USDProject3D()
 {
 }
 
+void
+USDProject3D::quitBackgroundWork(bool blocking)
+{
+    _cameraMenuRefresh.quit(blocking);
+}
+
 const NodeSpec*
 USDProject3D::nodeSpec() const
 {
@@ -1011,7 +1017,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     keyHasher.appendDouble(layerKey.firstFrame);
     keyHasher.appendDouble(layerKey.lastFrame);
     keyHasher.appendDouble(layerKey.framesPerSecond);
-    keyHasher.appendU64(cameraScene.getStackHash());
+    keyHasher.appendU64(cameraScene.getContentHash());
     keyHasher.appendString(cameraPath);
     keyHasher.appendDouble(aspect);
     // Looking for the first camera searches the scene as the camera input loads it.

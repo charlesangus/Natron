@@ -114,6 +114,12 @@ private:
     bool syncMaterial(PXR_NS::HdSceneDelegate* sceneDelegate,
                       UtilityScene* scene,
                       const UtilitySubdivRefinement::StopCheck& stopped);
+    // The values of the named primvar for the primvars:<name> AOV, none when the prim lacks it; false when stopped.
+    // A scalar fills the first of the AOV's three channels and a vector of two to four its first three, the rest zero.
+    bool syncAovPrimvar(PXR_NS::HdSceneDelegate* sceneDelegate,
+                        UtilityScene* scene,
+                        const PXR_NS::TfToken& name,
+                        const UtilitySubdivRefinement::StopCheck& stopped);
 
     UtilityScene::GeometryId _geometry = 0;
     PXR_NS::GfMatrix4d _transform = PXR_NS::GfMatrix4d(1.);
@@ -124,6 +130,9 @@ private:
     std::shared_ptr<const UtilityScene::PointMotion> _coarseMotion;
     // Whether the points and topology are the shutter's middle rather than the frame's.
     bool _midShutter = false;
+    // Whether the scene holds what the last sync made of the prim, so a sync pulling the same content can leave it be.
+    bool _contentSynced = false;
+    std::shared_ptr<const UtilityScene::TransformMotion> _transformMotion;
     // Everything the triangulation gave, then what is left for the scene and where each came from.
     PXR_NS::VtVec3iArray _allTriangles;
     PXR_NS::VtIntArray _allParams;
@@ -136,6 +145,8 @@ private:
     std::vector<PXR_NS::VtIntArray> _faceVaryingIndices;
     // The primvars _subdiv carries a channel for: _faceVaryingNames, or none when it was refined without them.
     PXR_NS::TfTokenVector _channelNames;
+    // The primvar the render's primvars:<name> AOV shows, as the render param named it when the prim last synced.
+    PXR_NS::TfToken _aovPrimvar;
     PXR_NS::VtVec3fArray _refinedPoints;
     // The limit normals of _refinedPoints, empty without a smooth refinement.
     PXR_NS::VtVec3fArray _normals;

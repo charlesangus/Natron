@@ -288,6 +288,12 @@ public:
 
     int getKeyFramesCount() const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Whether the curve takes one value at every time: it has no keyframe, or its keyframes
+     * all share one value with flat tangents, a single keyframe included.
+     **/
+    bool isConstant() const WARN_UNUSED_RETURN;
+
     double getMinimumTimeCovered() const WARN_UNUSED_RETURN;
 
     double getMaximumTimeCovered() const WARN_UNUSED_RETURN;

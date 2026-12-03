@@ -82,7 +82,9 @@ public static const uint kTableTexels = 10;
 // Per instance, the first row of its steps in kTableMotionRows, or kNoMotion where it does not move.
 public static const uint kTableInstanceMotion = 11;
 public static const uint kTableMotionRows = 12;
-public static const uint kTableCount = 13;
+// The values of the primvar a primvars:<name> AOV shows, GeometryRecord::primvarBinding bound; w is unused.
+public static const uint kTablePrimvars = 13;
+public static const uint kTableCount = 14;
 
 // UtilityScene::ColorBinding
 public static const uint kColorBindingConstant = 0;
@@ -98,9 +100,11 @@ public static const uint kColorNoDisplayOpacity = 0x200u;
 public static const uint kStBindingNone = 0xffffffffu;
 // A geometry without shading normals, shaded faceted.
 public static const uint kNormalBindingNone = 0xffffffffu;
+// A geometry without the primvar the frame's primvar AOV shows, which then reads zero.
+public static const uint kPrimvarBindingNone = 0xffffffffu;
 
 // KernelGeometryRecord in UtilityKernels.h mirrors this. stBinding is a colour binding or kStBindingNone,
-// normalBinding one or kNormalBindingNone.
+// normalBinding one or kNormalBindingNone, primvarBinding one or kPrimvarBindingNone.
 public struct GeometryRecord
 {
     public uint colorOffset;
@@ -119,6 +123,13 @@ public struct GeometryRecord
     public uint pointStride;
     public uint normalSteps;
     public uint normalStride;
+    public uint primvarOffset;
+    public uint primvarBinding;
+    // The Cryptomatte hashes of the prim's path, its material's and its asset's; 0 for none.
+    public uint cryptoObject;
+    public uint cryptoMaterial;
+    public uint cryptoAsset;
+    public uint padding;
 };
 
 // UtilityMaterialDesc::Kind
@@ -131,6 +142,7 @@ public static const uint kMaterialDiffuseFromDisplayColor = 1;
 public static const uint kMaterialOpacityFromDisplayOpacity = 2;
 public static const uint kMaterialEmissiveFromDisplayColor = 4;
 public static const uint kMaterialOpacityPresence = 8;
+public static const uint kMaterialPlateTranslucent = 16;
 
 // The texture slots of a material, UtilityMaterialDesc::Slot.
 public static const uint kSlotDiffuseColor = 0;
@@ -176,8 +188,8 @@ public bool bendsLight(float ior)
 
 // KernelPathState in UtilityKernels.h mirrors this: what a ray after the camera's carries to its pixel.
 // throughput scales the light the ray finds, w the share of the pixel's alpha what it hits adds.
-// counters: the pixel's index in the batch, then the bounces taken in all, by reflection and by
-// refraction.
+// counters: the pixel's index in the batch, then the bounces taken in all in the low 16 bits with the
+// path's kPath lobe of AovData.slang above them, then the bounces by reflection and by refraction.
 public struct PathState
 {
     public float4 throughput;

@@ -430,6 +430,12 @@ USDProjectUV::~USDProjectUV()
 {
 }
 
+void
+USDProjectUV::quitBackgroundWork(bool blocking)
+{
+    _cameraMenuRefresh.quit(blocking);
+}
+
 const NodeSpec*
 USDProjectUV::nodeSpec() const
 {
@@ -888,9 +894,9 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     keyHasher.appendDouble(layerKey.firstFrame);
     keyHasher.appendDouble(layerKey.lastFrame);
     keyHasher.appendDouble(layerKey.framesPerSecond);
-    keyHasher.appendU64(upstream.getStackHash());
+    keyHasher.appendU64(upstream.getContentHash());
     keyHasher.appendBool(cameraInput);
-    keyHasher.appendU64(cameraScene.getStackHash());
+    keyHasher.appendU64(cameraScene.getContentHash());
     keyHasher.appendString(settings.cameraPath);
     keyHasher.appendDouble(settings.aspect);
     keyHasher.appendBool(args.context.includesEverything());

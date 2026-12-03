@@ -45,6 +45,7 @@
 
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
@@ -211,6 +212,27 @@ TEST(SceneStageTest, SyncingTheAppliedStackSendsNothing)
     EXPECT_FALSE(stage.sync(stack({ a, b })));
     EXPECT_EQ(0, log.notices);
     EXPECT_EQ(edits, stage.getEditCount());
+}
+
+// A layer of the stack edited in place leaves the same stack to sync, so only the count tells the
+// owner the stage moved.
+TEST(SceneStageTest, ALayerEditedInPlaceUnderTheBarrierCountsAsAnEdit)
+{
+    const PXR_NS::SdfLayerRefPtr a = makeLayer("def Sphere \"A\"\n{\n}\n", kZUp);
+    SceneStage stage;
+
+    ASSERT_TRUE(stage.isValid());
+    stage.sync(stack({ a }));
+    const U64 edits = stage.getEditCount();
+
+    a->GetPrimAtPath(PXR_NS::SdfPath("/A"))->SetDocumentation("outside the barrier");
+    EXPECT_EQ(edits, stage.getEditCount());
+
+    std::string error;
+    ASSERT_TRUE(SceneWriteBarrier::runExclusive([&a]() { PXR_NS::SdfCreatePrimInLayer(a, PXR_NS::SdfPath("/B")); }, &error)) << error;
+    EXPECT_NE(edits, stage.getEditCount());
+    EXPECT_TRUE(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/B")).IsValid());
+    EXPECT_FALSE(stage.sync(stack({ a })));
 }
 
 // Metadata is written only when it changes, and a change notifies / as changed info, never as a
@@ -1011,4 +1033,338 @@ TEST(SceneStageLoads, ExclusionsLeaveOutOnlyTheirOwnSubtrees)
     EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
 
     EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_1.usda", "b2_0.usda" }));
+}
+
+namespace {
+// Services the stage until nothing is pending, at most rounds times; returns the rounds it took.
+int
+serviceUntilSettled(SceneStage& stage,
+                    int rounds)
+{
+    int round = 0;
+
+    while (stage.hasPendingLoads() && (round < rounds)) {
+        stage.serviceLoads(kNoLock, kNoLock);
+        ++round;
+    }
+
+    return round;
+}
+} // anonymous namespace
+
+TEST(SceneStageLoads, AChunkedLoadWithDescendantsCommitsAChunkAtATime)
+{
+    PayloadCity city(2, 3);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    stage.setLoadChunk(2);
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda" }));
+    EXPECT_EQ(stage.getLoadEditCount(), U64(1));
+    EXPECT_TRUE(stage.hasPendingLoads());
+    PXR_NS::SdfPathVector loaded;
+    PXR_NS::SdfPathVector unloaded;
+    stage.takeCommittedLoads(&loaded, &unloaded);
+    std::sort(loaded.begin(), loaded.end());
+    EXPECT_EQ(loaded, PXR_NS::SdfPathVector({ building(0, 0), building(0, 1) }));
+    EXPECT_TRUE(unloaded.empty());
+    stage.takeCommittedLoads(&loaded, &unloaded);
+    EXPECT_TRUE(loaded.empty());
+
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(4));
+    EXPECT_LT(serviceUntilSettled(stage, 20), 20);
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(6));
+    EXPECT_GE(stage.getLoadEditCount(), U64(3));
+    EXPECT_FALSE(stage.hasHeldLoads());
+}
+
+TEST(SceneStageLoads, AChunkedLoadReachesNestedPayloads)
+{
+    PayloadCity city(1, 1);
+    writeNestedBuilding(city);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    stage.setLoadChunk(1);
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda" }));
+    EXPECT_LT(serviceUntilSettled(stage, 20), 20);
+
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "keep.usda", "skip.usda" }));
+}
+
+TEST(SceneStageLoads, AChunkTheAdmissionRefusesIsHeldUntilReleased)
+{
+    PayloadCity city(2, 3);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    stage.setLoadChunk(2);
+    bool admit = false;
+    int asked = 0;
+    stage.setLoadAdmission([&admit, &asked](bool /*overridden*/) {
+        ++asked;
+
+        return admit;
+    });
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    // A request of its own is not a follow-up, so it is serviced without asking.
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(2));
+
+    EXPECT_FALSE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(2));
+    EXPECT_FALSE(stage.hasPendingLoads());
+    EXPECT_FALSE(stage.hasOutstandingLoads());
+    EXPECT_TRUE(stage.hasHeldLoads());
+
+    // A request made while chunks are held is serviced, and makes them pending again.
+    stage.requestLoad({ building(1, 2) }, false);
+    EXPECT_FALSE(stage.hasHeldLoads());
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_TRUE(stage.getStage()->GetPrimAtPath(building(1, 2)).IsLoaded());
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(3));
+    EXPECT_TRUE(stage.hasHeldLoads());
+
+    admit = true;
+    stage.releaseHeldLoads();
+    EXPECT_FALSE(stage.hasHeldLoads());
+    EXPECT_TRUE(stage.hasPendingLoads());
+    EXPECT_LT(serviceUntilSettled(stage, 20), 20);
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(6));
+}
+
+TEST(SceneStageLoads, RequestingAHeldLoadAgainAdmitsItsChunksAsOverridden)
+{
+    PayloadCity city(2, 3);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    stage.setLoadChunk(2);
+    std::vector<bool> asked;
+    stage.setLoadAdmission([&asked](bool overridden) {
+        asked.push_back(overridden);
+
+        return overridden;
+    });
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_FALSE(stage.serviceLoads(kNoLock, kNoLock));
+    ASSERT_TRUE(stage.hasHeldLoads());
+    EXPECT_EQ(asked, std::vector<bool>({ false }));
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(2));
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_LT(serviceUntilSettled(stage, 20), 20);
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(6));
+    EXPECT_FALSE(stage.hasHeldLoads());
+    ASSERT_FALSE(asked.size() < 2);
+    EXPECT_TRUE(asked[1]);
+
+    // The override ends with its request: a new load is held at the admission again.
+    stage.requestUnload({ PXR_NS::SdfPath("/World") });
+    EXPECT_LT(serviceUntilSettled(stage, 20), 20);
+    asked.clear();
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_FALSE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_TRUE(stage.hasHeldLoads());
+    EXPECT_EQ(asked, std::vector<bool>({ false }));
+}
+
+TEST(SceneStageLoads, CancellingAChunkedLoadCancelsItsFollowUpsHeldOrPending)
+{
+    PayloadCity city(2, 3);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    stage.setLoadChunk(2);
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    stage.requestLoad({ PXR_NS::SdfPath("/World/Block_1") }, true);
+    stage.cancelPendingLoads({ PXR_NS::SdfPath("/World") });
+    EXPECT_TRUE(stage.hasPendingLoads());
+    EXPECT_LT(serviceUntilSettled(stage, 20), 20);
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda", "b1_0.usda", "b1_1.usda", "b1_2.usda" }));
+
+    stage.setLoadAdmission([](bool /*overridden*/) { return false; });
+    stage.requestLoad({ PXR_NS::SdfPath("/World/Block_0") }, true);
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(6));
+    stage.serviceLoads(kNoLock, kNoLock);
+    stage.cancelPendingLoads({ PXR_NS::SdfPath("/World/Block_0") });
+    EXPECT_FALSE(stage.hasHeldLoads());
+    EXPECT_FALSE(stage.hasPendingLoads());
+}
+
+TEST(SceneStageLoads, ACancelDuringAChunkAsksForNoMoreChunks)
+{
+    PayloadCity city(2, 3);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    stage.setLoadChunk(2);
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    const SceneStage::LockedSection writeLocked = [&stage](const std::function<void()>& section) {
+        stage.cancelPendingLoads({ PXR_NS::SdfPath("/World") });
+        section();
+    };
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, writeLocked));
+
+    EXPECT_EQ(city.loadedBuildings().size(), std::size_t(2));
+    EXPECT_FALSE(stage.hasPendingLoads());
+    EXPECT_FALSE(stage.hasHeldLoads());
+}
+
+TEST(SceneStageFaces, MeshesInstancesAndPointInstancersCountTheirFaces)
+{
+    const PXR_NS::SdfLayerRefPtr layer = makeLayer(
+        "class Xform \"Asset\"\n{\n"
+        "    def Mesh \"Geo\"\n    {\n        int[] faceVertexCounts = [4, 4, 4]\n    }\n"
+        "}\n"
+        "def Xform \"World\"\n{\n"
+        "    def Mesh \"Plane\"\n    {\n        int[] faceVertexCounts = [3, 3]\n    }\n"
+        "    def Xform \"A\" (\n        instanceable = true\n        prepend references = </Asset>\n    )\n    {\n    }\n"
+        "    def Xform \"B\" (\n        instanceable = true\n        prepend references = </Asset>\n    )\n    {\n    }\n"
+        "    def PointInstancer \"Scatter\"\n    {\n"
+        "        int[] protoIndices = [0, 0, 1, 0]\n"
+        "        rel prototypes = [</World/Scatter/Protos/Big>, </World/Scatter/Protos/Small>]\n"
+        "        def Xform \"Protos\"\n        {\n"
+        "            def Mesh \"Big\"\n            {\n                int[] faceVertexCounts = [4, 4, 4, 4, 4]\n            }\n"
+        "            def Mesh \"Small\"\n            {\n                int[] faceVertexCounts = [3]\n            }\n"
+        "        }\n"
+        "    }\n"
+        "    def Mesh \"Off\" (\n        active = false\n    )\n    {\n        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4, 4]\n    }\n"
+        "}\n");
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    ASSERT_TRUE(bool(stage));
+    std::map<PXR_NS::SdfPath, U64> prototypes;
+
+    EXPECT_EQ(sceneFacesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Plane")), &prototypes), U64(2));
+    EXPECT_EQ(sceneFacesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A")), &prototypes), U64(3));
+    EXPECT_EQ(sceneFacesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Scatter")), &prototypes), U64(3 * 5 + 1));
+    EXPECT_EQ(sceneFacesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")), &prototypes), U64(2 + 3 + 3 + 16));
+    EXPECT_EQ(sceneFacesUnder(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")), &prototypes, []() { return true; }) <= U64(24), true);
+}
+
+TEST(SceneStageLoads, ASyncToAnotherSceneDropsTheHeldLoadsItNoLongerHas)
+{
+    PayloadCity city(2, 3);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    stage.setLoadChunk(2);
+    stage.setLoadAdmission([](bool /*overridden*/) { return false; });
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    stage.serviceLoads(kNoLock, kNoLock);
+    stage.serviceLoads(kNoLock, kNoLock);
+    ASSERT_TRUE(stage.hasHeldLoads());
+
+    ASSERT_TRUE(stage.sync(stack({ makeLayer("def Xform \"Other\"\n{\n}\n") })));
+
+    EXPECT_FALSE(stage.hasHeldLoads());
+    EXPECT_FALSE(stage.hasPendingLoads());
+}
+
+namespace {
+// Instanceable copies of one payloaded element, whose water meshes are payloads of their own.
+class PayloadSea {
+public:
+    PayloadSea(int instances,
+               int meshes)
+    {
+        static std::atomic<int> counter(0);
+
+        _dir = std::filesystem::temp_directory_path() / ("scene_stage_seaPath" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
+        std::filesystem::create_directories(_dir);
+        _dir = std::filesystem::canonical(_dir);
+        std::ofstream root((_dir / "root.usda").string());
+        root << "#usda 1.0\n(\n    defaultPrim = \"World\"\n)\ndef Xform \"World\"\n{\n    def Xform \"Sea\"\n    {\n";
+        for (int i = 0; i < instances; ++i) {
+            root << "        def Xform \"I" << i << "\" (\n            instanceable = true\n            prepend payload = @./element.usda@\n        )\n        {\n        }\n";
+        }
+        root << "    }\n}\n";
+        std::ofstream element((_dir / "element.usda").string());
+        element << "#usda 1.0\n(\n    defaultPrim = \"Ocean\"\n)\ndef Xform \"Ocean\"\n{\n    def Scope \"geometry\"\n    {\n";
+        for (int m = 0; m < meshes; ++m) {
+            element << "        def Mesh \"water" << m << "\" (\n            prepend payload = @./model.usda@\n        )\n        {\n        }\n";
+        }
+        element << "    }\n}\n";
+        std::ofstream((_dir / "model.usda").string())
+            << "#usda 1.0\n(\n    defaultPrim = \"Water\"\n)\ndef Mesh \"Water\"\n{\n    int[] faceVertexCounts = [4, 4, 4]\n}\n";
+    }
+
+    ~PayloadSea()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(_dir, ignored);
+    }
+
+    ScenePayload payload() const
+    {
+        const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen((_dir / "root.usda").string());
+
+        EXPECT_TRUE(bool(layer));
+
+        return stack({ layer });
+    }
+
+private:
+    std::filesystem::path _dir;
+};
+} // anonymous namespace
+
+TEST(SceneStageLoads, AChunkedLoadReachesThePayloadsInsideNativeInstances)
+{
+    const int instances = 6;
+    const int meshes = 3;
+    PayloadSea sea(instances, meshes);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(sea.payload()));
+    stage.setLoadChunk(2);
+
+    stage.requestLoad({ PXR_NS::SdfPath("/World") }, true);
+    EXPECT_LT(serviceUntilSettled(stage, 40), 40);
+
+    const PXR_NS::UsdStageRefPtr& usd = stage.getStage();
+    const PXR_NS::SdfPath seaPath("/World/Sea");
+    PXR_NS::SdfPath prototype;
+    for (int i = 0; i < instances; ++i) {
+        const PXR_NS::SdfPath root = seaPath.AppendChild(PXR_NS::TfToken("I" + std::to_string(i)));
+        const PXR_NS::UsdPrim instance = usd->GetPrimAtPath(root);
+        EXPECT_TRUE(instance.IsValid() && instance.IsInstance()) << root;
+        if (instance.IsValid() && instance.IsInstance()) {
+            if (prototype.IsEmpty()) {
+                prototype = instance.GetPrototype().GetPath();
+            }
+            EXPECT_EQ(instance.GetPrototype().GetPath(), prototype) << root;
+        }
+        for (int m = 0; m < meshes; ++m) {
+            const PXR_NS::SdfPath path = root.AppendPath(PXR_NS::SdfPath("geometry/water" + std::to_string(m)));
+            const PXR_NS::UsdPrim water = usd->GetPrimAtPath(path);
+            EXPECT_TRUE(water.IsValid() && water.IsLoaded()) << path;
+        }
+    }
+    EXPECT_EQ(usd->GetPrototypes().size(), std::size_t(1));
+    std::map<PXR_NS::SdfPath, U64> prototypes;
+    EXPECT_EQ(sceneFacesUnder(usd->GetPrimAtPath(PXR_NS::SdfPath("/World")), &prototypes), U64(instances * meshes * 3));
+
+    // A rule for each instance root and the stage's own, none for the payloads inside them.
+    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::UsdStageLoadRules::Rule>>& rules = usd->GetLoadRules().GetRules();
+    EXPECT_LE(rules.size(), std::size_t(instances + 1));
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::UsdStageLoadRules::Rule>& rule : rules) {
+        EXPECT_TRUE((rule.first == PXR_NS::SdfPath::AbsoluteRootPath()) || (rule.first.GetParentPath() == seaPath)) << rule.first;
+    }
+
+    PXR_NS::SdfPathVector loaded;
+    PXR_NS::SdfPathVector unloaded;
+    stage.takeCommittedLoads(&loaded, &unloaded);
+    for (const PXR_NS::SdfPath& path : loaded) {
+        EXPECT_EQ(path.GetParentPath(), seaPath) << path;
+    }
 }

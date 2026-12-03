@@ -126,6 +126,15 @@ const char* const kViewerKnobNames[] = {
     kViewerParamRenderEverything,
     kViewerParamRefinementPaused,
     kViewerParamApplyCameraExposure,
+    kViewerParamPolygonBudget,
+    kViewerParamPolygonLimit,
+    kViewerParamLoadBudget,
+    kViewerParamLoadLimit,
+    kViewerParamCountWholeScene,
+    kViewerParamCullDistance,
+    kViewerParamFractionDistance,
+    kViewerParamFractionPercent,
+    kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
     kViewerParamPointMarkers,
     kViewerParamPointNumbers,
@@ -133,6 +142,7 @@ const char* const kViewerKnobNames[] = {
     kViewerParamNormals,
     kViewerParamNormalScale,
     kViewerParamHighlightGroup,
+    kViewerParamSdfAdaptivity,
 };
 
 // One value per dimension: numbers for bool/int/double knobs, strings for string knobs.
@@ -981,6 +991,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
             _imp->setViewerValue<bool>(kViewerParamNormals, options.normals);
             _imp->setViewerValue<double>(kViewerParamNormalScale, options.normalScale);
             _imp->setViewerValue<std::string>(kViewerParamHighlightGroup, options.highlightGroup);
+            _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
         });
         refreshSceneRenderFromKnobs();
     });
@@ -1624,6 +1635,13 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
             return getSceneViewedNode();
         });
+        const auto budgetNode = [this]() -> NodePtr {
+            return _imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr();
+        };
+        const auto budgetEdit = [this](const QString& text, const std::function<void()>& apply) {
+            editViewerKnobs(text, apply);
+        };
+        _imp->sceneViewport->setPolygonBudgetKnobs(budgetNode, budgetEdit);
         refreshSceneDisplayTransform();
         {
             SceneViewport::SelectionActions actions;
@@ -1961,11 +1979,15 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamPointMarkers) || (name == kViewerParamPointNumbers) || (name == kViewerParamPrimitiveNumbers) || (name == kViewerParamNormals) || (name == kViewerParamNormalScale) || (name == kViewerParamHighlightGroup)) {
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamPointMarkers) || (name == kViewerParamPointNumbers) || (name == kViewerParamPrimitiveNumbers) || (name == kViewerParamNormals) || (name == kViewerParamNormalScale) || (name == kViewerParamHighlightGroup) || (name == kViewerParamSdfAdaptivity)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
         refreshSceneDisplayTransform();
+    } else if ((name == kViewerParamPolygonBudget) || (name == kViewerParamPolygonLimit) || (name == kViewerParamLoadBudget) || (name == kViewerParamLoadLimit) || (name == kViewerParamCountWholeScene) || (name == kViewerParamCullDistance) || (name == kViewerParamFractionDistance) || (name == kViewerParamFractionPercent) || (name == kViewerParamBudgetBoxes)) {
+        if (_imp->sceneViewport) {
+            _imp->sceneViewport->refreshPolygonBudget();
+        }
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
     }
@@ -1986,6 +2008,9 @@ ViewerTab::refreshAllFromViewerKnobs()
     refreshFrameRangeFromKnobs();
     refreshSceneRenderFromKnobs();
     refreshCameraExposureControls();
+    if (_imp->sceneViewport) {
+        _imp->sceneViewport->refreshPolygonBudget();
+    }
     refreshMapSiblingOverlaysFromKnob();
 }
 
@@ -2092,6 +2117,7 @@ ViewerTab::refreshSceneRenderFromKnobs()
     geoOptions.normals = _imp->viewerValue<bool>(kViewerParamNormals, false);
     geoOptions.normalScale = _imp->viewerValue<double>(kViewerParamNormalScale, geoOptions.normalScale);
     geoOptions.highlightGroup = _imp->viewerValue<std::string>(kViewerParamHighlightGroup, std::string());
+    geoOptions.sdfAdaptivity = _imp->viewerValue<double>(kViewerParamSdfAdaptivity, geoOptions.sdfAdaptivity);
     _imp->geoDisplayRow->setOptions(geoOptions);
 
     {

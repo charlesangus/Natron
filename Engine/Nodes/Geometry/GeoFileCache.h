@@ -89,7 +89,7 @@ public:
         .description = "Cache geometry in native geometry files (.ngeo), one per frame. Save To Disk passes the "
                        "input through and writes the frame range when the node is rendered; Load From Disk reads "
                        "the files back exactly instead of evaluating the input; Pass Through does neither.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = true,
@@ -113,6 +113,12 @@ public:
     std::string currentPattern() const;
 
     ModeEnum mode() const;
+
+    /**
+     * @brief Whether a node upstream of @p node needs its frames in order, so that a writer below
+     * it must render its frames one at a time. A cache loading from disk hides what is above it.
+     **/
+    static bool inputsNeedOrderedFrames(const NodePtr& node);
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

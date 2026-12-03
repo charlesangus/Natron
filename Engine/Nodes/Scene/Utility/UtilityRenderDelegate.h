@@ -29,11 +29,15 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -55,6 +59,7 @@
 #define kUtilityStatPointUpdates "utilityPointUpdates"
 #define kUtilityStatColorUpdates "utilityColorUpdates"
 #define kUtilityStatSceneVersion "utilitySceneVersion"
+#define kUtilityStatPrimSyncs "utilityPrimSyncs"
 // The device the last frame rendered on, as a std::string.
 #define kUtilityStatDevice "utilityDevice"
 // Why the last frame did not render on the device asked for, as a std::string; empty when it did.
@@ -64,6 +69,17 @@
 // The samples per pixel the running or last frame has drawn, and the number it draws in all.
 #define kUtilityStatSamples "utilitySamples"
 #define kUtilityStatSamplesWanted "utilitySamplesWanted"
+// A std::uint64_t counting the frames the delegate began, so a reader can tell a pass of the running frame from one
+// of a frame before it.
+#define kUtilityStatFrame "utilityFrame"
+// Whether the running or last frame shows its passes as it draws them (kRenderDelegateUtilityProgressiveSetting):
+// utilitySamples then counts the passes published, which readers already see, rather than those drawn.
+#define kUtilityStatProgressive "utilityProgressive"
+// A bool: whether a frame is drawing on the delegate's thread now.
+#define kUtilityStatFrameRunning "utilityFrameRunning"
+// A double: the milliseconds from the last stop to the return of the frame it ended, as the delegate's threads saw
+// them, so that no wait of the stopping thread's counts; -1 when no frame ended after it.
+#define kUtilityStatStopLatencyMs "utilityStopLatencyMs"
 // Why some motion does not blur, naming the prims, as a std::string; empty when all of it does.
 #define kUtilityStatMotionWarning "utilityMotionWarning"
 
@@ -72,6 +88,14 @@
 #define kUtilityDeviceAuto "auto"
 #define kUtilityDeviceGpu "gpu"
 #define kUtilityDeviceCpu "cpu"
+
+// How camera rays find what they see: a TfToken, one of the two values below. Raster draws Raster Samples, an
+// int, passes, each rasterizing the frame at one sub-pixel offset and one time; it needs the GPU and the camera
+// projection, and renders as Ray, with a warning, without them.
+#define kUtilitySettingRenderMode "renderMode"
+#define kUtilityRenderModeRay "ray"
+#define kUtilityRenderModeRaster "raster"
+#define kUtilitySettingRasterSamples "rasterSamples"
 
 // The most cutout or projection-discard surfaces a ray goes through before it is a miss: an int.
 #define kUtilitySettingMaxCutouts "maxCutouts"
@@ -113,6 +137,19 @@
 #define kUtilityShutterCustom "custom"
 #define kUtilityDefaultShutter 0.5f
 #define kUtilityDefaultShutterSegments 1
+
+// What the motionFwd and motionBwd AOVs measure: Motion Vector Mode, a TfToken, one of the four values
+// below. Pixels per frame, the default; the pixels moved while the shutter is open; view-space units
+// per frame; or pixels per frame over the window's width and height. A closed shutter gives zero vectors.
+#define kUtilitySettingMotionVectorMode "motionVectorMode"
+#define kUtilityMotionVectorsPixelsPerFrame "pixelsPerFrame"
+#define kUtilityMotionVectorsDistance "distance"
+#define kUtilityMotionVectorsVelocity "velocity"
+#define kUtilityMotionVectorsNormalized "normalized"
+
+// Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
+// kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
+#define kUtilitySettingCryptomatteDepth "cryptomatteDepth"
 
 // How pixels map to rays: Projection, a TfToken, one of the four values below. Overscan, an int, is how
 // many pixels the frame grows by on every side, for each projection but uvUnwrap. A uvUnwrap render
@@ -206,11 +243,22 @@ public:
                         const std::string& warning);
     void frameReport(std::string* device,
                      std::string* warning) const;
+    /**
+     * @brief Writes the device a frame rendered on, and why it is the CPU when it is, to the terminal log, when
+     * either differs from what the delegate last wrote. MT-safe.
+     **/
+    void logFrameDevice(const std::string& device,
+                        const std::string& reason);
     // What the stats report of the frame's samples per pixel. MT-safe.
     void setSampleProgress(std::size_t done,
                            std::size_t wanted);
     void sampleProgress(std::size_t* done,
                         std::size_t* wanted) const;
+    // Resets the progress for a frame about to start, and counts the frame.
+    void beginFrameProgress(std::size_t wanted,
+                            bool progressive);
+    void frameProgress(std::uint64_t* frame,
+                       bool* progressive) const;
 
     // What a running frame polls: set by stop() until restart(), and by cancelFrame() until the next
     // frame starts. MT-safe.
@@ -221,6 +269,8 @@ public:
     void stop(bool blocking);
     // Waits for a frame that a non-blocking stop is ending. MT-safe.
     void restart();
+    // What kUtilityStatStopLatencyMs reports. MT-safe.
+    double stopLatencyMs() const;
 
     /**
      * @brief Has a prim whose sync a stop cut short synced again, with dirtyBits, by the next render
@@ -230,6 +280,17 @@ public:
     void syncAgain(const PXR_NS::SdfPath& id,
                    PXR_NS::HdDirtyBits dirtyBits);
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> takeSyncsAgain();
+
+    /**
+     * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
+     * none is bound. Only one is pulled, so a render shows the first such AOV and leaves others clear. MT-safe.
+     **/
+    void setAovPrimvar(const PXR_NS::TfToken& name);
+    PXR_NS::TfToken aovPrimvar() const;
+
+    // The names of the Cryptomatte layers the last frame bound, which the render stats give metadata for. MT-safe.
+    void setCryptomatteAovs(const PXR_NS::TfTokenVector& names);
+    PXR_NS::TfTokenVector cryptomatteAovs() const;
 
     /**
      * @brief Runs body on a thread of its own and returns at once, because Hydra's sync and everything
@@ -265,16 +326,36 @@ private:
     mutable std::mutex _reportMutex;
     std::string _reportDevice;
     std::string _reportWarning;
+    bool _deviceLogged = false;
+    std::string _loggedDevice;
+    std::string _loggedReason;
     std::size_t _samplesDone = 0;
     std::size_t _samplesWanted = 0;
+    std::uint64_t _framesBegun = 0;
+    bool _frameProgressive = false;
     std::atomic<bool> _stop { false };
     std::atomic<bool> _cancel { false };
     std::atomic<bool> _frameRunning { false };
+    // steady_clock times of the last stop() and of the return of the last frame to end while stopped.
+    std::atomic<std::chrono::steady_clock::rep> _stopRequestedAt { 0 };
+    std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
-    // Guards _thread, and is held only for as long as a cancelled frame takes to return.
+    mutable std::mutex _aovPrimvarMutex;
+    PXR_NS::TfToken _aovPrimvar;
+    PXR_NS::TfTokenVector _cryptomatteAovs;
+    // Serializes starting and waiting for frames, and is held only for as long as a cancelled frame takes to return.
     std::mutex _threadMutex;
-    std::thread _thread;
+    // One thread draws every frame, so a frame does not pay for a thread's creation.
+    void workerLoop();
+    void waitForWorkerIdle();
+    std::mutex _workMutex;
+    std::condition_variable _workPosted;
+    std::condition_variable _workDone;
+    std::function<void()> _work;
+    bool _workBusy = false;
+    bool _workerQuit = false;
+    std::thread _worker;
 };
 
 /**

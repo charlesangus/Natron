@@ -114,6 +114,11 @@ public:
         eViewer3DLightingHeadlight
     };
 
+    enum OutputStyleEnum {
+        eOutputStyleArrow = 0,
+        eOutputStyleNub
+    };
+
     // When the 3D viewer draws boxes in place of the scene.
     enum SceneStandInModeEnum {
         eSceneStandInModeOff = 0,
@@ -277,6 +282,16 @@ public:
 
     int getDisconnectedArrowLength() const;
 
+    int getPipeWidth() const;
+
+    double getArrowheadWidth() const;
+
+    double getArrowheadLength() const;
+
+    int getOutputStubLength() const;
+
+    OutputStyleEnum getOutputStyle() const;
+
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
     void getWriterColor(float *r, float *g, float *b) const;
@@ -292,12 +307,14 @@ public:
     void getDeepGroupColor(float *r, float *g, float *b) const;
     void getNative3DGroupColor(float* r, float* g, float* b) const;
     void getUsd3DGroupColor(float* r, float* g, float* b) const;
+    void getVDBGroupColor(float* r, float* g, float* b) const;
 
     void getNodeCategoryColor(NodeCategoryEnum category, float* r, float* g, float* b) const;
 
     void getEdgeDeepColor(float* r, float* g, float* b) const;
     void getEdgeSceneColor(float* r, float* g, float* b) const;
     void getEdgeRawColor(float* r, float* g, float* b) const;
+    void getEdgeVDBColor(float* r, float* g, float* b) const;
 
     /**
      * @brief The colour an edge should tint itself with for the given data kind, if any. Returns
@@ -305,6 +322,12 @@ public:
      * untinted (the edge keeps its own default colour), leaving r/g/b untouched.
      **/
     bool getEdgeKindColor(DataKindEnum kind, float* r, float* g, float* b) const;
+
+    /**
+     * @brief Like getEdgeKindColor(), but a source node category with an edge colour of its own
+     * (VDB) wins over the data kind it outputs.
+     **/
+    bool getEdgeColor(DataKindEnum kind, NodeCategoryEnum sourceCategory, float* r, float* g, float* b) const;
 
     /**
      * @brief The colour of the node graph lines between knobs that share a link group, the dashed lines
@@ -416,6 +439,18 @@ public:
     // How long camera frustums reach and how big light icons are in the viewer's 3D view, in
     // scene units.
     double getViewer3DGuideSize() const;
+
+    // A new Viewer node's polygon budget knobs start from these.
+    bool getViewer3DPolygonBudget() const;
+    double getViewer3DPolygonLimit() const;
+    bool getViewer3DLoadBudget() const;
+    double getViewer3DLoadLimit() const;
+    bool getViewer3DCountWholeScene() const;
+    double getViewer3DCullDistance() const;
+    double getViewer3DFractionDistance() const;
+    double getViewer3DFractionPercent() const;
+    // A ViewerInstance::BudgetBoxesEnum.
+    int getViewer3DBudgetBoxes() const;
 
     // Sets the preference, which applies a preset's bindings to the 3D viewer's shortcuts.
     void setViewer3DNavigation(Viewer3DNavigationEnum navigation);
@@ -745,6 +780,15 @@ private:
     KnobChoicePtr _rotoShapeDragRender;
     KnobChoicePtr _viewer3DNavigation;
     KnobDoublePtr _viewer3DGuideSize;
+    KnobBoolPtr _viewer3DPolygonBudget;
+    KnobDoublePtr _viewer3DPolygonLimit;
+    KnobBoolPtr _viewer3DLoadBudget;
+    KnobDoublePtr _viewer3DLoadLimit;
+    KnobBoolPtr _viewer3DCountWholeScene;
+    KnobDoublePtr _viewer3DCullDistance;
+    KnobDoublePtr _viewer3DFractionDistance;
+    KnobDoublePtr _viewer3DFractionPercent;
+    KnobChoicePtr _viewer3DBudgetBoxes;
     KnobChoicePtr _viewer3DTransformTarget;
     KnobChoicePtr _viewer3DLighting;
     KnobChoicePtr _sceneStandInMode;
@@ -758,7 +802,12 @@ private:
     KnobBoolPtr _autoTurbo;
     KnobBoolPtr _snapNodesToConnections;
     KnobIntPtr _maxUndoSteps;
+    KnobIntPtr _pipeWidth;
+    KnobDoublePtr _arrowheadWidth;
+    KnobDoublePtr _arrowheadLength;
     KnobIntPtr _disconnectedArrowLength;
+    KnobIntPtr _outputStubLength;
+    KnobChoicePtr _outputStyle;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;
@@ -860,9 +909,11 @@ private:
     KnobColorPtr _defaultDeepGroupColor;
     KnobColorPtr _defaultNative3DGroupColor;
     KnobColorPtr _defaultUsd3DGroupColor;
+    KnobColorPtr _defaultVDBGroupColor;
     KnobColorPtr _edgeDeepColor;
     KnobColorPtr _edgeSceneColor;
     KnobColorPtr _edgeRawColor;
+    KnobColorPtr _edgeVDBColor;
     KnobColorPtr _linkLineColor;
     KnobColorPtr _expressionLineColor;
     std::vector<ChoiceOption> _knownHostNames;

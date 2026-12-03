@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -50,7 +51,9 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Generator/Constant.h"
@@ -764,4 +767,174 @@ TEST_F(NativeEdgePushTest, FillIsComputedOncePerFrame)
 
     RawNodeSupport::setFrameComputedHookForTests(std::function<void(const char*, U64)>());
     appPTR->clearAllCaches();
+}
+
+namespace {
+const char kEdgeMaskLayerID[] = "edge";
+
+ImageLayerDesc
+edgeMaskDesc()
+{
+    return ImageLayerDesc(kEdgeMaskLayerID, std::vector<std::string>(1, "mask"));
+}
+} // namespace
+
+class NativeEdgePushMaskTest
+    : public NativeEdgePushSoftTest {
+protected:
+    void addMaskLayer()
+    {
+        std::string error;
+
+        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+    }
+
+    void setMaskLayer(const NodePtr& node,
+                      const std::string& layerID)
+    {
+        KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+        ASSERT_TRUE(knob != nullptr);
+        knob->setLayer(layerID);
+    }
+
+    bool producesLayer(const NodePtr& node,
+                       const std::string& layerID)
+    {
+        EffectInstancePtr effect = node->getEffectInstance();
+        EffectInstance::ComponentsNeededMap comps;
+        std::list<ImageLayerDesc> passThroughLayers;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        std::bitset<4> processChannels;
+        EffectInstance::ProcessChannelsPerPlaneMap perPlane;
+        int passThroughInput = -1;
+
+        effect->getComponentsNeededAndProduced_public(effect->getRenderHash(), kTime, ViewIdx(0), &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &perPlane, &passThroughInput);
+        const std::list<ImageLayerDesc>& produced = comps[-1];
+        for (const ImageLayerDesc& layer : produced) {
+            if (layer.getLayerID() == layerID) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool renderWithMask(const NodePtr& node,
+                        const RectI& window,
+                        RenderedPlane* colour,
+                        RenderedPlane* mask)
+    {
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        layers.push_back(edgeMaskDesc());
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        const bool ok = renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, layers, &planes, &error);
+        EXPECT_TRUE(ok) << error;
+        if (!ok || (planes.size() != 2) || (planes[0].channels.size() != 4) || (planes[1].channels.size() != 1)) {
+            return false;
+        }
+        *colour = planes[0];
+        *mask = planes[1];
+
+        return true;
+    }
+};
+
+// With a softness of 1 and a threshold of 0.5 the solid weight is the matte value, so the edge
+// mask of a soft source is alpha * (1 - alpha), in the layer the knob names; the colour and alpha
+// are those of the same node with no mask layer.
+TEST_F(NativeEdgePushMaskTest, MaskOfSoftSourceMatchesAnalytically)
+{
+    resetProject();
+    addMaskLayer();
+    NodePtr source = makeSoftMatte(true);
+    ASSERT_TRUE(bool(source));
+    NodePtr withMask = makeEdgePush(source);
+    NodePtr without = makeEdgePush(source);
+    ASSERT_TRUE(bool(withMask) && bool(without));
+    for (const NodePtr& n : { withMask, without }) {
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamSourcePremultiplied, { 1. }));
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamThreshold, { 0.5 }));
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamSoftness, { 1. }));
+    }
+    EXPECT_FALSE(producesLayer(withMask, kEdgeMaskLayerID));
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(withMask, kEdgeMaskLayerID));
+    EXPECT_TRUE(producesLayer(withMask, kEdgeMaskLayerID));
+    EXPECT_FALSE(producesLayer(without, kEdgeMaskLayerID));
+
+    const RectI rod = pixelRoD(withMask);
+    RenderedPlane colour, mask, in, plain;
+    ASSERT_TRUE(renderWithMask(withMask, rod, &colour, &mask));
+    ASSERT_TRUE(renderRGBA(source, rod, &in));
+    ASSERT_TRUE(renderRGBA(without, rod, &plain));
+    ASSERT_EQ(plain.pixels.size(), colour.pixels.size());
+    for (std::size_t i = 0; i < plain.pixels.size(); ++i) {
+        ASSERT_EQ(plain.pixels[i], colour.pixels[i]) << "float " << i;
+    }
+    ASSERT_EQ((std::size_t)rod.area(), mask.pixels.size());
+    for (int y = rod.y1; y < rod.y2; ++y) {
+        for (int x = rod.x1; x < rod.x2; ++x) {
+            const float a = at(in, x, y, 3);
+            const float m = mask.pixels[(std::size_t)(y - rod.y1) * rod.width() + (std::size_t)(x - rod.x1)];
+            ASSERT_NEAR(a * (1.f - a), m, 1e-6) << "(" << x << "," << y << ")";
+        }
+    }
+    const int y = (kBox.y1 + kBox.y2) / 2;
+    const float boxAlpha = at(in, kBox.x1, y, 3);
+    EXPECT_NEAR(boxAlpha * (1. - boxAlpha), mask.pixels[(std::size_t)(y - rod.y1) * rod.width() + (std::size_t)(kBox.x1 - rod.x1)], 1e-6);
+    EXPECT_NEAR(kRingAlpha * (1. - kRingAlpha), mask.pixels[(std::size_t)(y - rod.y1) * rod.width() + (std::size_t)(kBox.x1 - 2 - rod.x1)], 1e-6);
+}
+
+// A step threshold above the ring and below the box: the ring's alpha is all edge, the box's none.
+TEST_F(NativeEdgePushMaskTest, StepThresholdMask)
+{
+    resetProject();
+    addMaskLayer();
+    NodePtr source = makeSoftMatte(true);
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { 1. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.5 }));
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(node, kEdgeMaskLayerID));
+
+    const RectI rod = pixelRoD(node);
+    RenderedPlane colour, mask;
+    ASSERT_TRUE(renderWithMask(node, rod, &colour, &mask));
+    const int y = (kBox.y1 + kBox.y2) / 2;
+    const std::size_t row = (std::size_t)(y - rod.y1) * rod.width();
+    EXPECT_EQ(0.f, mask.pixels[row + (std::size_t)(kBox.x1 - rod.x1)]);
+    EXPECT_NEAR(kRingAlpha, mask.pixels[row + (std::size_t)(kBox.x1 - 2 - rod.x1)], 1e-6);
+    EXPECT_EQ(0.f, mask.pixels[row + (std::size_t)(0 - rod.x1)]);
+}
+
+// Past the source's region, in the format, the edge mask is 0; inside it the unsolid alpha is the mask.
+TEST_F(NativeEdgePushMaskTest, MaskIsZeroOutsideSourceRoD)
+{
+    resetProject();
+    addMaskLayer();
+    NodePtr source = makeConstant({ 0.3 * kColour[0], 0.3 * kColour[1], 0.3 * kColour[2], 0.3 }, &kBox);
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.5 }));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(node, kEdgeMaskLayerID));
+
+    const RectI format(0, 0, kWidth, kHeight);
+    ASSERT_EQ(format, pixelRoD(node));
+    RenderedPlane colour, mask;
+    ASSERT_TRUE(renderWithMask(node, format, &colour, &mask));
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const float m = mask.pixels[(std::size_t)y * kWidth + (std::size_t)x];
+            if (kBox.contains(x, y)) {
+                ASSERT_NEAR(0.3, m, 1e-6) << "(" << x << "," << y << ")";
+            } else {
+                ASSERT_EQ(0.f, m) << "(" << x << "," << y << ")";
+            }
+        }
+    }
 }

@@ -29,12 +29,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <list>
+#include <string>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/Nodes/Filter/IErodeDilate.h"
 #include "Engine/Nodes/Image/ColorMath.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
@@ -137,6 +141,17 @@ void
 EdgeFillKnobs::createOutputKnobs(KnobHolder* holder,
                                  const KnobPagePtr& page)
 {
+    KnobLayerSelectPtr maskKnob = AppManager::createKnob<KnobLayerSelect>(holder, EffectInstance::tr("Edge Mask Layer"));
+    maskKnob->setName(kEdgeFillParamEdgeMaskLayer);
+    maskKnob->setWithChannelButtons(false);
+    maskKnob->setAllowNone(true);
+    maskKnob->setAnimationEnabled(false);
+    maskKnob->setIsMetadataSlave(true);
+    maskKnob->setDefaultValue(maskKnob->encode(std::string(), std::vector<std::string>()));
+    maskKnob->setHintToolTip(EffectInstance::tr("The layer the edge mask is written to, or None for no mask. The mask is the source's alpha times one minus the solid weight: the part of the alpha the fill replaces, 0 where the source is fully solid and outside the source's region. Choosing \"New layer...\" creates a project layer. The colour and alpha output are the same either way."));
+    page->addKnob(maskKnob);
+    edgeMaskLayer = maskKnob;
+
     KnobBoolPtr outKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Premultiply Output"));
     outKnob->setName(kEdgeFillParamPremultiplyOutput);
     outKnob->setHintToolTip(EffectInstance::tr("Multiply the filled colour by the input's alpha: a premultiplied image whose soft edges carry the filled colour. Unchecked, the output colour is the filled colour, straight. The output alpha is the input's either way."));
@@ -154,7 +169,48 @@ EdgeFillKnobs::bind(const KnobHolder* holder)
     softness = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamSoftness);
     erode = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamErode);
     fillExtent = holder->getKnobByNameAndType<KnobChoice>(kEdgeFillParamFillExtent);
+    edgeMaskLayer = holder->getKnobByNameAndType<KnobLayerSelect>(kEdgeFillParamEdgeMaskLayer);
     premultiplyOutput = holder->getKnobByNameAndType<KnobBool>(kEdgeFillParamPremultiplyOutput);
+}
+
+bool
+EdgeFillKnobs::resolveEdgeMaskLayer(EffectInstance& effect,
+                                    int sourceInput,
+                                    double time,
+                                    ViewIdx view,
+                                    ImageLayerDesc* layer) const
+{
+    const KnobLayerSelectPtr knob = edgeMaskLayer.lock();
+    const std::string layerID = knob ? knob->getLayer() : std::string();
+
+    if (layerID.empty() || ImageLayerDesc::isColorViewID(layerID) || ImageLayerDesc::isColorLayer(layerID)) {
+        return false;
+    }
+    AppInstancePtr app = effect.getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    ImageLayerDesc found;
+    if (project && project->findLayer(layerID, &found)) {
+        if (found.getNumComponents() < 1) {
+            return false;
+        }
+        *layer = found;
+
+        return true;
+    }
+    if (sourceInput < 0) {
+        return false;
+    }
+    std::list<ImageLayerDesc> present;
+    effect.getPresentLayers(time, view, sourceInput, &present);
+    for (const ImageLayerDesc& candidate : present) {
+        if ((candidate.getLayerID() == layerID) && (candidate.getNumComponents() > 0)) {
+            *layer = candidate;
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 EdgeFillParams
@@ -224,6 +280,17 @@ solidWeight(float value,
     }
 
     return (t >= 1.) ? 1.f : (float)t;
+}
+
+void
+edgeMaskRow(const float* alpha,
+            const float* weights,
+            int n,
+            float* mask)
+{
+    for (int i = 0; i < n; ++i) {
+        mask[i] = alpha[i] * (1.f - weights[i]);
+    }
 }
 
 void

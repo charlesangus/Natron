@@ -43,6 +43,7 @@
 #define kEdgeFillParamSoftness "softness"
 #define kEdgeFillParamErode "erode"
 #define kEdgeFillParamFillExtent "fillExtent"
+#define kEdgeFillParamEdgeMaskLayer "edgeMaskLayer"
 #define kEdgeFillParamPremultiplyOutput "premultiplyOutput"
 
 #define kEdgeFillMatteNone "none"
@@ -129,6 +130,7 @@ struct EdgeFillKnobs {
     KnobDoubleWPtr softness;
     KnobDoubleWPtr erode;
     KnobChoiceWPtr fillExtent;
+    KnobLayerSelectWPtr edgeMaskLayer;
     KnobBoolWPtr premultiplyOutput;
 
     /**
@@ -139,10 +141,21 @@ struct EdgeFillKnobs {
                           const KnobPagePtr& page);
 
     /**
-     * @brief Creates Premultiply Output, the last knob of the panel.
+     * @brief Creates Edge Mask Layer then Premultiply Output, the last knobs of the panel.
      **/
     void createOutputKnobs(KnobHolder* holder,
                            const KnobPagePtr& page);
+
+    /**
+     * @brief The plane the edge mask is written to, for effect at time and view: the project's
+     * layer or one the source input sourceInput carries that the Edge Mask Layer names. False for
+     * None, for a colour layer, and for a layer nothing knows.
+     **/
+    bool resolveEdgeMaskLayer(EffectInstance& effect,
+                              int sourceInput,
+                              double time,
+                              ViewIdx view,
+                              ImageLayerDesc* layer) const WARN_UNUSED_RETURN;
 
     /**
      * @brief Takes the kit's knobs of holder by name, for a node that bakes its params outside
@@ -187,6 +200,15 @@ namespace EdgeFillKit {
 float solidWeight(float value,
                   double threshold,
                   double softness) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The edge mask of n pixels: alpha * (1 - weight), the part of the source's alpha that is
+ * not solid.
+ **/
+void edgeMaskRow(const float* alpha,
+                 const float* weights,
+                 int n,
+                 float* mask);
 
 /**
  * @brief The working space's luma weights of red, green and blue: the ones the native colour

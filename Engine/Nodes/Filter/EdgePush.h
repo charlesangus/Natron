@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <list>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -120,6 +121,8 @@ struct EdgePushOp {
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is filled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
+                       "Edge Mask Layer: the layer to write the edge mask to, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
+                       "\n"
                        "The output alpha is always the input's. The output colour is the filled colour, straight (unpremultiplied); with Premultiply Output it is multiplied by the input's alpha, which gives a premultiplied image whose soft edges carry the filled colour.\n"
                        "\n"
                        "The node needs the red, green, blue and alpha channels: with fewer of them processed, it passes the input through.\n"
@@ -183,6 +186,13 @@ public:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     virtual void purgeCaches() OVERRIDE FINAL;
+
+    /**
+     * @brief The Edge Mask Layer's plane, when it names one.
+     **/
+    virtual void addProducedPlanes(double time,
+                                   ViewIdx view,
+                                   std::list<ImageLayerDesc>* planes) OVERRIDE FINAL;
 
     /**
      * @brief The source and the Matte are read over the whole output region, the fill extent.

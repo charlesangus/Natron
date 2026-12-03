@@ -42,6 +42,8 @@
 #include "Engine/AppManager.h"
 #include "Engine/Format.h"
 #include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BloomKernels.h"
@@ -442,6 +444,69 @@ exactKey(double v)
 
     return std::string(buf);
 }
+
+// Writes the edge mask, alpha * (1 - w), to every channel of dst over roi: 0 outside the window the
+// source and the fill extent share, and everywhere without a fill or a source.
+StatusEnum
+writeEdgeMaskPlane(const ImagePtr& dst,
+                   const RectI& roi,
+                   const RectI& valid,
+                   const RectI& extent,
+                   const WholeFrameCache::Result& filled,
+                   const ImagePtr& src)
+{
+    if (!PassExec::isFloatImage(dst) || !PassExec::isFloatImage(src)) {
+        return eStatusFailed;
+    }
+    RectI area;
+    if (!PassExec::intersectRects(roi, dst->getBounds(), &area) || PassExec::isEmptyRect(area)) {
+        return eStatusOK;
+    }
+    const int nComps = (int)dst->getComponentsCount();
+    const bool hasFill = filled && !filled->empty() && src && !PassExec::isEmptyRect(valid);
+    const std::size_t width = (std::size_t)(area.x2 - area.x1);
+    const std::size_t extentWidth = (std::size_t)extent.width();
+    std::unique_ptr<Image::ReadAccess> srcAccess;
+    RectI srcBounds;
+    int srcNComps = 0;
+    if (hasFill) {
+        srcAccess.reset(new Image::ReadAccess(src.get()));
+        srcBounds = src->getBounds();
+        srcNComps = (int)src->getComponentsCount();
+    }
+    std::vector<float> srcRow(hasFill ? width * kNPlanes : 0);
+    std::vector<float> alpha(hasFill ? width : 0);
+    std::vector<float> mask(hasFill ? width : 0);
+    Image::WriteAccess access(dst.get());
+
+    for (int y = area.y1; y < area.y2; ++y) {
+        float* row = (float*)access.pixelAt(area.x1, y);
+        if (!row) {
+            continue;
+        }
+        std::fill(row, row + width * (std::size_t)nComps, 0.f);
+        const int x1 = std::max(area.x1, valid.x1);
+        const int x2 = std::min(area.x2, valid.x2);
+        if (!hasFill || (y < valid.y1) || (y >= valid.y2) || (x1 >= x2)) {
+            continue;
+        }
+        const int n = x2 - x1;
+        PassExec::readSourceRow(src.get(), srcAccess.get(), srcBounds, srcNComps, x1, y, n, kNPlanes, srcRow.data());
+        for (int i = 0; i < n; ++i) {
+            alpha[i] = srcRow[(std::size_t)i * kNPlanes + kAlphaPlane];
+        }
+        const float* weights = filled->data() + (std::size_t)(y - extent.y1) * extentWidth + (std::size_t)(x1 - extent.x1);
+        EdgeFillKit::edgeMaskRow(alpha.data(), weights, n, mask.data());
+        float* out = row + (std::size_t)(x1 - area.x1) * nComps;
+        for (int i = 0; i < n; ++i) {
+            for (int c = 0; c < nComps; ++c) {
+                out[(std::size_t)i * nComps + c] = mask[i];
+            }
+        }
+    }
+
+    return eStatusOK;
+}
 } // anonymous namespace
 
 bool
@@ -562,6 +627,23 @@ EdgePush::initializeKnobs()
 {
     ImageNode<EdgePushOp>::initializeKnobs();
     _baker.bindKnobs(this);
+    NodePtr node = getNode();
+    const KnobLayerSelectPtr maskLayer = _baker.fillKnobs.edgeMaskLayer.lock();
+    if (node && maskLayer) {
+        node->declareLayerKnob(maskLayer, -1, LayerKnobSpec::eRoleTarget);
+    }
+}
+
+void
+EdgePush::addProducedPlanes(double time,
+                            ViewIdx view,
+                            std::list<ImageLayerDesc>* planes)
+{
+    ImageLayerDesc layer;
+
+    if (_baker.fillKnobs.resolveEdgeMaskLayer(*this, getSourceInput(), time, view, &layer)) {
+        planes->push_back(layer);
+    }
 }
 
 void
@@ -634,7 +716,8 @@ EdgePush::renderOp(const RenderActionArgs& args,
 {
     const int sourceInput = plan.sourceInput;
     RectI sourceFrame;
-    if (!wholeFramePixels(*this, sourceInput, args.time, args.view, args.mappedScale, &sourceFrame) && wholeFrameSourceIsInfinite(*this, sourceInput, args.time, args.view)) {
+    const bool hasFrame = wholeFramePixels(*this, sourceInput, args.time, args.view, args.mappedScale, &sourceFrame);
+    if (!hasFrame && wholeFrameSourceIsInfinite(*this, sourceInput, args.time, args.view)) {
         return eStatusFailed;
     }
 
@@ -643,16 +726,44 @@ EdgePush::renderOp(const RenderActionArgs& args,
     if (!passScratchRect(*this, plan, wholeExtentList(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
         return eStatusFailed;
     }
+
+    ImageLayerDesc maskLayer;
+    const bool hasMaskLayer = _baker.fillKnobs.resolveEdgeMaskLayer(*this, sourceInput, args.time, args.view, &maskLayer);
+    EffectInstance::RenderActionArgs colourArgs = args;
+    std::list<ImagePtr> maskPlanes;
+    if (hasMaskLayer) {
+        colourArgs.outputLayers.clear();
+        for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
+            if (output.first.getLayerID() == maskLayer.getLayerID()) {
+                if (output.second) {
+                    maskPlanes.push_back(output.second);
+                }
+            } else {
+                colourArgs.outputLayers.push_back(output);
+            }
+        }
+    }
+
     bool fourChannels = false;
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = colourArgs.outputLayers.begin(); it != colourArgs.outputLayers.end(); ++it) {
         if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
             fourChannels = true;
         }
     }
     RectI overlap;
-    const bool needsFill = fourChannels && (plan.mix != 0.) && !PassExec::isEmptyRect(extent) && PassExec::intersectRects(args.roi, extent, &overlap) && !PassExec::isEmptyRect(overlap);
-    if (!needsFill) {
-        return runPassesCpu(*this, plan, args, edgePushPasses(params));
+    const bool overlapsExtent = !PassExec::isEmptyRect(extent) && PassExec::intersectRects(args.roi, extent, &overlap) && !PassExec::isEmptyRect(overlap);
+    const bool needsFill = fourChannels && (plan.mix != 0.) && overlapsExtent;
+    const bool needsMask = !maskPlanes.empty() && overlapsExtent && hasFrame;
+    const RectI noExtent(0, 0, 0, 0);
+    if (!needsFill && !needsMask) {
+        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, edgePushPasses(params));
+        for (const ImagePtr& dst : maskPlanes) {
+            if (status == eStatusOK) {
+                status = writeEdgeMaskPlane(dst, args.roi, noExtent, noExtent, WholeFrameCache::Result(), ImagePtr());
+            }
+        }
+
+        return status;
     }
 
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
@@ -740,7 +851,25 @@ EdgePush::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
 
-    return runPassesCpu(*this, plan, args, edgePushPasses(params, filled, extent));
+    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, edgePushPasses(params, filled, extent)) : runPassesCpu(*this, plan, colourArgs, edgePushPasses(params)));
+    if (!maskPlanes.empty()) {
+        RectI valid = noExtent;
+        if (!PassExec::intersectRects(sourceFrame, extent, &valid)) {
+            valid = noExtent;
+        }
+        ImagePtr maskSource;
+        if (hasSource && needsMask) {
+            RectI sourceRoI;
+            maskSource = getImage(sourceInput, args.time, args.mappedScale, args.view, NULL, &sourceLayer, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &sourceRoI);
+        }
+        for (const ImagePtr& dst : maskPlanes) {
+            if (status == eStatusOK) {
+                status = writeEdgeMaskPlane(dst, args.roi, valid, extent, needsMask ? filled : WholeFrameCache::Result(), maskSource);
+            }
+        }
+    }
+
+    return status;
 } // EdgePush::renderOp
 
 NATRON_NAMESPACE_EXIT

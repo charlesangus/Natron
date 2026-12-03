@@ -514,12 +514,14 @@ buildGhostMesh(const GhostGrid& grid,
         out.position.resize(vertexCount);
         out.intensity.assign(vertexCount, 0.f);
         out.reflectance.assign(vertexCount, 0.f);
+        out.rrel.assign(vertexCount, 0.f);
         out.stop.resize(vertexCount);
         for (int v = 0; v < vertexCount; ++v) {
             const Optics::TraceResult& r = rays[w][v];
             if (r.valid && std::isfinite(r.reflectance)) {
                 out.position[v] = Vec2 { r.ray.position.x, r.ray.position.y };
                 out.reflectance[v] = (float)r.reflectance;
+                out.rrel[v] = (float)r.rrel;
                 out.stop[v] = Vec2 { r.stopX, r.stopY };
             }
             double sum = 0.;

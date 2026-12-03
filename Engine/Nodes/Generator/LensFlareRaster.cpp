@@ -1,0 +1,568 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "LensFlareRaster.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+
+#include "Engine/Optics/Aperture.h"
+#include "Engine/PoolParallelFor.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace LensFlareRaster {
+
+namespace {
+
+    using LensFlareGhosts::GhostMesh;
+    using LensFlareGhosts::GhostWavelengthMesh;
+
+    constexpr int64_t kSubpixel = int64_t(1) << kSubpixelBits;
+    constexpr int64_t kHalfSubpixel = kSubpixel / 2;
+    // Snapped coordinates stay below 2^29 so the edge functions' products fit in 64 bits.
+    constexpr double kGuardPixels = double(int64_t(1) << (29 - kSubpixelBits));
+
+    struct Vertex {
+        bool ok = false;
+        int64_t x = 0;
+        int64_t y = 0;
+        double px = 0.;
+        double py = 0.;
+        float intensity = 0.f;
+        float reflectance = 0.f;
+        float rrel = 0.f;
+        double stopX = 0.;
+        double stopY = 0.;
+    };
+
+    struct Target {
+        float* rgb = nullptr;
+        int width = 0;
+        int height = 0;
+    };
+
+    struct Shading {
+        const GhostImage* image = nullptr;
+        Optics::ApertureFrame frame;
+        double stopScale = 1.;
+        std::array<float, 3> colour { 0.f, 0.f, 0.f };
+    };
+
+    int64_t
+    floorDiv(int64_t a,
+             int64_t b)
+    {
+        return a >= 0 ? a / b : -((-a + b - 1) / b);
+    }
+
+    int64_t
+    ceilDiv(int64_t a,
+            int64_t b)
+    {
+        return -floorDiv(-a, b);
+    }
+
+    double
+    housingFade(double rrel)
+    {
+        const double t = std::clamp((rrel - 1.) / (0.95 - 1.), 0., 1.);
+
+        return t * t * (3. - 2. * t);
+    }
+
+    void
+    shade(const Shading& shading,
+          double intensity,
+          double reflectance,
+          double rrel,
+          double stopX,
+          double stopY,
+          float* pixel)
+    {
+        const double area = std::max(intensity, 0.);
+        const double coating = std::max(reflectance, 0.);
+        if (!(area > 0.) || !(coating > 0.)) {
+            return;
+        }
+        double value = housingFade(rrel) * area * coating;
+        if (!(value > 0.)) {
+            return;
+        }
+        if (shading.image->pixels) {
+            value *= Optics::sampleApertureAtStop(shading.image->pixels, shading.frame, stopX * shading.stopScale, stopY * shading.stopScale);
+        }
+        const float v = (float)value;
+        pixel[0] += v * shading.colour[0];
+        pixel[1] += v * shading.colour[1];
+        pixel[2] += v * shading.colour[2];
+    }
+
+    struct Edge {
+        int64_t ax = 0;
+        int64_t ay = 0;
+        int64_t dx = 0;
+        int64_t dy = 0;
+        int64_t bias = 0;
+
+        Edge(const Vertex& a,
+             const Vertex& b)
+            : ax(a.x)
+            , ay(a.y)
+            , dx(b.x - a.x)
+            , dy(b.y - a.y)
+        {
+            // The interior lies to the left of a -> b; a centre exactly on the edge is inside only for a
+            // left edge (interior to its right in x) or a top one (horizontal, interior at higher rows).
+            const bool topLeft = dy < 0 || (dy == 0 && dx > 0);
+            bias = topLeft ? 0 : -1;
+        }
+
+        int64_t at(int64_t x,
+                   int64_t y) const
+        {
+            return dx * (y - ay) - dy * (x - ax);
+        }
+    };
+
+    void
+    fillTriangle(Vertex v0,
+                 Vertex v1,
+                 Vertex v2,
+                 int rowBegin,
+                 int rowEnd,
+                 const Shading& shading,
+                 const Target& target)
+    {
+        int64_t area = Edge(v0, v1).at(v2.x, v2.y);
+        if (area == 0) {
+            return;
+        }
+        if (area < 0) {
+            std::swap(v1, v2);
+            area = -area;
+        }
+        const Edge e0(v1, v2);
+        const Edge e1(v2, v0);
+        const Edge e2(v0, v1);
+        const double invArea = 1. / (double)area;
+
+        const int64_t minX = std::min({ v0.x, v1.x, v2.x });
+        const int64_t maxX = std::max({ v0.x, v1.x, v2.x });
+        const int64_t minY = std::min({ v0.y, v1.y, v2.y });
+        const int64_t maxY = std::max({ v0.y, v1.y, v2.y });
+        const int64_t colBegin = std::max<int64_t>(0, ceilDiv(minX - kHalfSubpixel, kSubpixel));
+        const int64_t colEnd = std::min<int64_t>(target.width, floorDiv(maxX - kHalfSubpixel, kSubpixel) + 1);
+        const int64_t rBegin = std::max<int64_t>(rowBegin, ceilDiv(minY - kHalfSubpixel, kSubpixel));
+        const int64_t rEnd = std::min<int64_t>(rowEnd, floorDiv(maxY - kHalfSubpixel, kSubpixel) + 1);
+
+        for (int64_t row = rBegin; row < rEnd; ++row) {
+            const int64_t cy = row * kSubpixel + kHalfSubpixel;
+            float* line = target.rgb + (size_t)row * target.width * 3;
+            for (int64_t col = colBegin; col < colEnd; ++col) {
+                const int64_t cx = col * kSubpixel + kHalfSubpixel;
+                const int64_t w0 = e0.at(cx, cy);
+                const int64_t w1 = e1.at(cx, cy);
+                const int64_t w2 = e2.at(cx, cy);
+                if (w0 + e0.bias < 0 || w1 + e1.bias < 0 || w2 + e2.bias < 0) {
+                    continue;
+                }
+                const double b0 = (double)w0 * invArea;
+                const double b1 = (double)w1 * invArea;
+                const double b2 = (double)w2 * invArea;
+                shade(shading,
+                      b0 * v0.intensity + b1 * v1.intensity + b2 * v2.intensity,
+                      b0 * v0.reflectance + b1 * v1.reflectance + b2 * v2.reflectance,
+                      b0 * v0.rrel + b1 * v1.rrel + b2 * v2.rrel,
+                      b0 * v0.stopX + b1 * v1.stopX + b2 * v2.stopX,
+                      b0 * v0.stopY + b1 * v1.stopY + b2 * v2.stopY,
+                      line + col * 3);
+            }
+        }
+    }
+
+    void
+    drawLine(const Vertex& a,
+             const Vertex& b,
+             int rowBegin,
+             int rowEnd,
+             const Shading& shading,
+             const Target& target)
+    {
+        const double dx = b.px - a.px;
+        const double dy = b.py - a.py;
+        const auto plot = [&](int64_t col, int64_t row, double t) {
+            if (col < 0 || col >= target.width || row < rowBegin || row >= rowEnd) {
+                return;
+            }
+            const double s = 1. - t;
+            shade(shading,
+                  s * a.intensity + t * b.intensity,
+                  s * a.reflectance + t * b.reflectance,
+                  s * a.rrel + t * b.rrel,
+                  s * a.stopX + t * b.stopX,
+                  s * a.stopY + t * b.stopY,
+                  target.rgb + ((size_t)row * target.width + col) * 3);
+        };
+        // Each pixel centre crossed along the major axis plots one pixel, the end point excluded.
+        if (std::fabs(dx) >= std::fabs(dy)) {
+            if (dx == 0.) {
+                return;
+            }
+            const double lo = std::min(a.px, b.px);
+            const double hi = std::max(a.px, b.px);
+            const int64_t begin = std::max<int64_t>(0, (int64_t)std::ceil(lo - 0.5));
+            const int64_t end = std::min<int64_t>(target.width, (int64_t)std::ceil(hi - 0.5));
+            for (int64_t col = begin; col < end; ++col) {
+                const double t = ((double)col + 0.5 - a.px) / dx;
+                plot(col, (int64_t)std::floor(a.py + t * dy), t);
+            }
+        } else {
+            const double lo = std::min(a.py, b.py);
+            const double hi = std::max(a.py, b.py);
+            const int64_t begin = std::max<int64_t>(rowBegin, (int64_t)std::ceil(lo - 0.5));
+            const int64_t end = std::min<int64_t>(rowEnd, (int64_t)std::ceil(hi - 0.5));
+            for (int64_t row = begin; row < end; ++row) {
+                const double t = ((double)row + 0.5 - a.py) / dy;
+                plot((int64_t)std::floor(a.px + t * dx), row, t);
+            }
+        }
+    }
+
+    // Linear maps from the sensor's mm to buffer pixels.
+    struct FilmMap {
+        double sx = 0.;
+        double ox = 0.;
+        double sy = 0.;
+        double oy = 0.;
+    };
+
+    void
+    prepareVertices(const GhostWavelengthMesh& first,
+                    const GhostWavelengthMesh& second,
+                    double blend,
+                    const FilmMap& map,
+                    std::vector<Vertex>* vertices)
+    {
+        const size_t count = first.position.size();
+        vertices->assign(count, Vertex());
+        const double keep = 1. - blend;
+        for (size_t i = 0; i < count; ++i) {
+            Vertex& v = (*vertices)[i];
+            const double mx = keep * first.position[i].x + blend * second.position[i].x;
+            const double my = keep * first.position[i].y + blend * second.position[i].y;
+            v.px = map.sx * mx + map.ox;
+            v.py = map.sy * my + map.oy;
+            if (!std::isfinite(v.px) || !std::isfinite(v.py) || std::fabs(v.px) >= kGuardPixels || std::fabs(v.py) >= kGuardPixels) {
+                continue;
+            }
+            v.ok = true;
+            v.x = std::llround(v.px * (double)kSubpixel);
+            v.y = std::llround(v.py * (double)kSubpixel);
+            v.intensity = (float)(keep * first.intensity[i] + blend * second.intensity[i]);
+            v.reflectance = (float)(keep * first.reflectance[i] + blend * second.reflectance[i]);
+            v.rrel = (float)(keep * first.rrel[i] + blend * second.rrel[i]);
+            v.stopX = keep * first.stop[i].x + blend * second.stop[i].x;
+            v.stopY = keep * first.stop[i].y + blend * second.stop[i].y;
+        }
+    }
+
+    bool
+    meshIsComplete(const GhostMesh& mesh)
+    {
+        if (mesh.indices.empty() || mesh.indices.size() % 3 != 0 || mesh.wavelengths.empty()) {
+            return false;
+        }
+        const size_t count = mesh.wavelengths[0].position.size();
+        for (const GhostWavelengthMesh& w : mesh.wavelengths) {
+            if (w.position.size() != count || w.intensity.size() != count || w.reflectance.size() != count
+                || w.rrel.size() != count || w.stop.size() != count) {
+                return false;
+            }
+        }
+        for (int index : mesh.indices) {
+            if (index < 0 || (size_t)index >= count) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+} // namespace
+
+int
+sampleCount(int wavelengthCount,
+            int subWavelengths)
+{
+    if (wavelengthCount <= 0) {
+        return 0;
+    }
+    if (wavelengthCount == 1) {
+        return 1;
+    }
+
+    return (wavelengthCount - 1) * std::max(subWavelengths, 1) + 1;
+}
+
+std::vector<double>
+sampleWavelengths(const std::vector<double>& tracedNm,
+                  int subWavelengths)
+{
+    const int traced = (int)tracedNm.size();
+    const int count = sampleCount(traced, subWavelengths);
+    const int sub = traced > 1 ? std::max(subWavelengths, 1) : 1;
+    std::vector<double> out(count);
+    for (int s = 0; s < count; ++s) {
+        const int k = s / sub;
+        const int next = std::min(k + 1, traced - 1);
+        const double blend = (double)(s % sub) / (double)sub;
+        out[s] = (1. - blend) * tracedNm[k] + blend * tracedNm[next];
+    }
+
+    return out;
+}
+
+bool
+sampleColours(const std::vector<double>& tracedNm,
+              int subWavelengths,
+              const std::string& illuminant,
+              const Optics::Matrix3& xyzToWorking,
+              Optics::SpectralWhite white,
+              const Optics::Rgb& tint,
+              double intensity,
+              std::vector<Optics::Rgb>* out,
+              std::string* error)
+{
+    std::vector<Optics::Rgb> colours;
+    if (!Optics::spectralColours(illuminant, sampleWavelengths(tracedNm, subWavelengths), xyzToWorking, white, &colours, error)) {
+        return false;
+    }
+    const double scale = intensity / (Optics::kSpectralMaxNm - Optics::kSpectralMinNm + 1.);
+    for (Optics::Rgb& c : colours) {
+        for (int k = 0; k < 3; ++k) {
+            c[k] *= tint[k] * scale;
+        }
+    }
+    *out = std::move(colours);
+
+    return true;
+}
+
+bool
+rasteriseGhosts(const std::vector<GhostMesh>& meshes,
+                const GhostImage& image,
+                const std::vector<Optics::Rgb>& colours,
+                const RasterSettings& settings,
+                int maxThreads,
+                const std::function<bool()>& aborted,
+                float* rgb)
+{
+    const int outWidth = settings.window.width();
+    const int outHeight = settings.window.height();
+    const double formatWidth = settings.format.x2 - settings.format.x1;
+    const double formatHeight = settings.format.y2 - settings.format.y1;
+    if (outWidth <= 0 || outHeight <= 0 || !rgb || !(formatWidth > 0.) || !(formatHeight > 0.)
+        || !(settings.sensorWidthMm > 0.) || !(settings.renderScale > 0.)) {
+        return !(aborted && aborted());
+    }
+
+    const int factor = settings.supersample ? 2 : 1;
+    const double scale = settings.renderScale * factor;
+    Target target;
+    target.width = outWidth * factor;
+    target.height = outHeight * factor;
+    std::vector<float> supersampled;
+    if (factor > 1) {
+        supersampled.assign((size_t)target.width * target.height * 3, 0.f);
+        target.rgb = supersampled.data();
+    } else {
+        target.rgb = rgb;
+    }
+
+    const double sensorHeightMm = settings.sensorWidthMm * formatHeight / formatWidth;
+    FilmMap map;
+    map.sx = scale * formatWidth / settings.sensorWidthMm;
+    map.ox = scale * (settings.format.x1 + formatWidth / 2.) - (double)settings.window.x1 * factor;
+    map.sy = scale * formatHeight / sensorHeightMm;
+    map.oy = scale * (settings.format.y1 + formatHeight / 2.) - (double)settings.window.y1 * factor;
+
+    Shading shading;
+    shading.image = &image;
+    shading.frame.width = image.width;
+    shading.frame.height = image.height;
+    shading.stopScale = settings.stopScale;
+
+    const int bandCount = (target.height + kBandRows - 1) / kBandRows;
+    std::atomic<bool> stopped(false);
+    std::vector<Vertex> vertices;
+    std::vector<int> bandStart(bandCount + 1);
+    std::vector<int> bandFill(bandCount);
+    std::vector<int> binned;
+    std::vector<int> busyBands;
+    std::vector<std::array<int64_t, 2>> triangleRows;
+
+    for (const GhostMesh& mesh : meshes) {
+        if (settings.isolateGhost >= 0 && mesh.ghostIndex != settings.isolateGhost) {
+            continue;
+        }
+        if (!meshIsComplete(mesh)) {
+            continue;
+        }
+        const int traced = (int)mesh.wavelengths.size();
+        const int sub = traced > 1 ? std::max(settings.subWavelengths, 1) : 1;
+        const int samples = sampleCount(traced, sub);
+        if ((size_t)samples != colours.size()) {
+            continue;
+        }
+        const int triangleCount = (int)mesh.indices.size() / 3;
+
+        for (int s = 0; s < samples; ++s) {
+            if (aborted && aborted()) {
+                return false;
+            }
+            const Optics::Rgb& colour = colours[s];
+            if (colour[0] == 0. && colour[1] == 0. && colour[2] == 0.) {
+                continue;
+            }
+            shading.colour = { (float)colour[0], (float)colour[1], (float)colour[2] };
+            const int k = s / sub;
+            const int next = std::min(k + 1, traced - 1);
+            const double blend = (double)(s % sub) / (double)sub;
+            prepareVertices(mesh.wavelengths[k], mesh.wavelengths[next], blend, map, &vertices);
+
+            triangleRows.assign(triangleCount, { 0, -1 });
+            std::fill(bandStart.begin(), bandStart.end(), 0);
+            for (int t = 0; t < triangleCount; ++t) {
+                const Vertex& a = vertices[mesh.indices[3 * t]];
+                const Vertex& b = vertices[mesh.indices[3 * t + 1]];
+                const Vertex& c = vertices[mesh.indices[3 * t + 2]];
+                if (!a.ok || !b.ok || !c.ok) {
+                    continue;
+                }
+                int64_t first;
+                int64_t last;
+                if (settings.wireframe) {
+                    first = (int64_t)std::floor(std::min({ a.py, b.py, c.py }));
+                    last = (int64_t)std::floor(std::max({ a.py, b.py, c.py }));
+                } else {
+                    first = ceilDiv(std::min({ a.y, b.y, c.y }) - kHalfSubpixel, kSubpixel);
+                    last = floorDiv(std::max({ a.y, b.y, c.y }) - kHalfSubpixel, kSubpixel);
+                }
+                first = std::max<int64_t>(first, 0);
+                last = std::min<int64_t>(last, target.height - 1);
+                if (first > last) {
+                    continue;
+                }
+                triangleRows[t] = { first / kBandRows, last / kBandRows };
+                for (int64_t band = triangleRows[t][0]; band <= triangleRows[t][1]; ++band) {
+                    ++bandStart[band + 1];
+                }
+            }
+            for (int band = 0; band < bandCount; ++band) {
+                bandStart[band + 1] += bandStart[band];
+            }
+            binned.resize(bandStart[bandCount]);
+            std::copy(bandStart.begin(), bandStart.end() - 1, bandFill.begin());
+            for (int t = 0; t < triangleCount; ++t) {
+                for (int64_t band = triangleRows[t][0]; band <= triangleRows[t][1]; ++band) {
+                    binned[bandFill[band]++] = t;
+                }
+            }
+            busyBands.clear();
+            for (int band = 0; band < bandCount; ++band) {
+                if (bandStart[band + 1] > bandStart[band]) {
+                    busyBands.push_back(band);
+                }
+            }
+
+            parallelForOnGlobalPool((int)busyBands.size(), maxThreads, [&](int i) {
+                if (stopped.load(std::memory_order_relaxed)) {
+                    return;
+                }
+                if (aborted && aborted()) {
+                    stopped.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                const int band = busyBands[i];
+                const int rowBegin = band * kBandRows;
+                const int rowEnd = std::min(rowBegin + kBandRows, target.height);
+                for (int j = bandStart[band]; j < bandStart[band + 1]; ++j) {
+                    const int t = binned[j];
+                    const Vertex& a = vertices[mesh.indices[3 * t]];
+                    const Vertex& b = vertices[mesh.indices[3 * t + 1]];
+                    const Vertex& c = vertices[mesh.indices[3 * t + 2]];
+                    if (settings.wireframe) {
+                        drawLine(a, b, rowBegin, rowEnd, shading, target);
+                        drawLine(b, c, rowBegin, rowEnd, shading, target);
+                        drawLine(c, a, rowBegin, rowEnd, shading, target);
+                    } else {
+                        fillTriangle(a, b, c, rowBegin, rowEnd, shading, target);
+                    }
+                }
+            });
+            if (stopped.load()) {
+                return false;
+            }
+        }
+    }
+
+    if (factor > 1) {
+        const int outBands = (outHeight + kBandRows - 1) / kBandRows;
+        parallelForOnGlobalPool(outBands, maxThreads, [&](int band) {
+            if (stopped.load(std::memory_order_relaxed)) {
+                return;
+            }
+            if (aborted && aborted()) {
+                stopped.store(true, std::memory_order_relaxed);
+                return;
+            }
+            const int rowEnd = std::min((band + 1) * kBandRows, outHeight);
+            for (int y = band * kBandRows; y < rowEnd; ++y) {
+                const float* low = supersampled.data() + (size_t)(2 * y) * target.width * 3;
+                const float* high = low + (size_t)target.width * 3;
+                float* out = rgb + (size_t)y * outWidth * 3;
+                for (int x = 0; x < outWidth; ++x) {
+                    for (int k = 0; k < 3; ++k) {
+                        const size_t left = (size_t)(2 * x) * 3 + k;
+                        const size_t right = left + 3;
+                        out[(size_t)x * 3 + k] += 0.25f * ((low[left] + low[right]) + (high[left] + high[right]));
+                    }
+                }
+            }
+        });
+        if (stopped.load()) {
+            return false;
+        }
+    }
+
+    return !(aborted && aborted());
+}
+
+} // namespace LensFlareRaster
+
+NATRON_NAMESPACE_EXIT

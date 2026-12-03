@@ -153,7 +153,7 @@ struct TriangleSettings {
     // The smallest traced triangle area, as a fraction of the area its grid triangle starts with.
     double minArea = 0.01;
     // Triangles whose quality (1 for an equilateral one) is below this fade out; 0 keeps every one.
-    double minSliver = 0.5;
+    double minSliver = 0.1;
 };
 
 // The brightness of a triangle from the positions of its three traced rays: the grid triangle's
@@ -167,6 +167,8 @@ struct GhostWavelengthMesh {
     // The mean intensity of the kept triangles around the vertex; 0 when it has none.
     std::vector<float> intensity;
     std::vector<float> reflectance;
+    // TraceResult::rrel: above 1 an element vignetted the ray.
+    std::vector<float> rrel;
     // Where the ray crossed the stop, in the stop's semi-diameters (+y up); sample an aperture mask
     // with it.
     std::vector<Vec2> stop;

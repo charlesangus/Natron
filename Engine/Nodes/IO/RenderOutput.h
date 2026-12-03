@@ -108,10 +108,8 @@ private:
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
 
-    // Shows the purpose next to the node's label.
     void refreshSublabel();
 
-    // Enables the output settings while Use Output Settings is on, and the resize value while a resize is chosen.
     void refreshEnabled();
 
     KnobStringWPtr _purpose;

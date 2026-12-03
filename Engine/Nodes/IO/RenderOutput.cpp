@@ -90,7 +90,7 @@ RenderOutput::initializeKnobs()
 
     KnobBoolPtr useOutputSettings = createKnob<KnobBool>(tr("Use Output Settings"));
     useOutputSettings->setName(kRenderOutputParamUseOutputSettings);
-    useOutputSettings->setHintToolTip(tr("Set the file written for this output here. When off, the settings come from whatever renders it."));
+    useOutputSettings->setHintToolTip(tr("Set the file written for this output here. A setting left at its neutral value (Resize None, Bit Depth Auto, Output Colourspace Project default) takes the value of whatever renders it, and the Write's own behaviour when that sets none. When off, every setting comes from whatever renders it."));
     useOutputSettings->setDefaultValue(false);
     useOutputSettings->setAnimationEnabled(false);
     useOutputSettings->setEvaluateOnChange(false);
@@ -121,7 +121,7 @@ RenderOutput::initializeKnobs()
     resize->setHintToolTip(tr("How the image is scaled before it is written, by the Resize Value."));
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption(kRenderOutputResizeNone, tr("None").toStdString(), tr("Keep the image size.").toStdString()));
+        options.push_back(ChoiceOption(kRenderOutputResizeNone, tr("None").toStdString(), tr("Keep the image size, unless whatever renders this output sets a resize.").toStdString()));
         options.push_back(ChoiceOption(kRenderOutputResizeLongEdge, tr("Long Edge").toStdString(), tr("Scale so the longer side is Resize Value pixels.").toStdString()));
         options.push_back(ChoiceOption(kRenderOutputResizeShortEdge, tr("Short Edge").toStdString(), tr("Scale so the shorter side is Resize Value pixels.").toStdString()));
         options.push_back(ChoiceOption(kRenderOutputResizeWidth, tr("Width").toStdString(), tr("Scale so the width is Resize Value pixels.").toStdString()));
@@ -150,16 +150,30 @@ RenderOutput::initializeKnobs()
     OcioSpaceKnobs::Description outputSpace;
     outputSpace.name = kRenderOutputParamOutputColourspace;
     outputSpace.label = tr("Output Colourspace");
-    outputSpace.hint = tr("The OpenColorIO colourspace of the file. Project default leaves it to the file's own rules.");
-    outputSpace.defaultHint = tr("Leave the colourspace to the file's own rules.");
+    outputSpace.hint = tr("The OpenColorIO colourspace of the file. Project default takes the colourspace of whatever renders it, and the file's own rules when that sets none. The OCIO Context below is passed to the Write with it.");
+    outputSpace.defaultHint = tr("Take the colourspace of whatever renders this output, or the file's own rules when that sets none.");
     _outputSpace.create(this, page, outputSpace, []() -> std::optional<std::string> { return std::string(); });
+    {
+        std::vector<KnobIPtr> colourKnobs;
+        colourKnobs.push_back(getKnobByName(kRenderOutputParamOutputColourspace));
+        colourKnobs.push_back(getKnobByName(kNatronOcioParamContext));
+        for (int i = 1; i <= 4; ++i) {
+            colourKnobs.push_back(getKnobByName("contextKey" + std::to_string(i)));
+            colourKnobs.push_back(getKnobByName("contextValue" + std::to_string(i)));
+        }
+        for (std::size_t i = 0; i < colourKnobs.size(); ++i) {
+            if (colourKnobs[i]) {
+                colourKnobs[i]->setEvaluateOnChange(false);
+            }
+        }
+    }
 
     KnobChoicePtr bitDepth = createKnob<KnobChoice>(tr("Bit Depth"));
     bitDepth->setName(kRenderOutputParamBitDepth);
-    bitDepth->setHintToolTip(tr("Number of bits per sample in the file. Auto picks the depth from the file type."));
+    bitDepth->setHintToolTip(tr("Number of bits per sample in the file. Auto takes the depth of whatever renders this output, and the depth the file type suits when that sets none."));
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption(kNatronWriteBitDepthAuto, std::string(), "Guess from the output format"));
+        options.push_back(ChoiceOption(kNatronWriteBitDepthAuto, std::string(), "Take the depth of whatever renders this output, or guess from the output format"));
         const OiioWriteSupport::DataType types[] = {
             OiioWriteSupport::DataType::UInt8, OiioWriteSupport::DataType::UInt10, OiioWriteSupport::DataType::UInt12,
             OiioWriteSupport::DataType::UInt16, OiioWriteSupport::DataType::Half, OiioWriteSupport::DataType::UInt32,
@@ -192,7 +206,8 @@ RenderOutput::initializeKnobs()
     KnobStringPtr fileNameTemplate = createKnob<KnobString>(tr("File Name Template"));
     fileNameTemplate->setName(kRenderOutputParamFileNameTemplate);
     fileNameTemplate->setHintToolTip(tr("The name of the file written, without the extension. {stem} is the source file's name, {ext} its extension, "
-                                        "{purpose} the purpose, {take} the take, {version} the version and {date} today's date."));
+                                        "{purpose} the purpose, {take} the take, {version} the version and {date} today's date. A token with no value drops one underscore next to it, "
+                                        "and the name cannot contain a path separator."));
     fileNameTemplate->setDefaultValue(kRenderOutputDefaultFileNameTemplate);
     fileNameTemplate->setAnimationEnabled(false);
     fileNameTemplate->setEvaluateOnChange(false);
@@ -232,6 +247,11 @@ RenderOutput::refreshEnabled()
     setUsable(_quality.lock(), settings);
     setUsable(_fileNameTemplate.lock(), settings);
     setUsable(getKnobByName(kRenderOutputParamOutputColourspace), settings);
+    setUsable(getKnobByName(kNatronOcioParamContext), settings);
+    for (int i = 1; i <= 4; ++i) {
+        setUsable(getKnobByName("contextKey" + std::to_string(i)), settings);
+        setUsable(getKnobByName("contextValue" + std::to_string(i)), settings);
+    }
 }
 
 bool

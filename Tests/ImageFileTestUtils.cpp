@@ -58,12 +58,9 @@ readExrPod(std::ifstream& in,
 }
 } // namespace
 
-// Same rationale as RenderRange_Test.cpp's readExrFirstPixelRed, generalized to the whole
-// image instead of a single pixel: the Write is configured below with bitDepth=32f and
-// compression=none, giving a single-part, scanline, uncompressed, 32-bit float layout that
-// a small hand-rolled reader can parse exactly, rather than linking OpenImageIO/OpenEXR into
-// the Tests binary. This is what lets the "renders identically" test below compare every
-// pixel of the two renders instead of only their first one.
+// Generalizes RenderRange_Test.cpp's readExrFirstPixelRed to the whole image. The callers write with
+// bitDepth=32f and compression=none, a layout simple enough to parse exactly, so the "renders
+// identically" test compares every pixel and not only the first.
 bool
 readExrChannel(const std::string& path,
                const std::string& channelName,

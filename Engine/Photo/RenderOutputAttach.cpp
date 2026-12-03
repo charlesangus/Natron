@@ -26,6 +26,7 @@
 #include "RenderOutputAttach.h"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <set>
 
@@ -55,6 +56,8 @@ struct MergedOutputSettings {
     std::string bitDepth = kNatronWriteBitDepthAuto;
     std::optional<int> quality;
     std::string fileNameTemplate = kRenderOutputDefaultFileNameTemplate;
+    std::string contextKeys[4];
+    std::string contextValues[4];
 };
 
 struct Candidate {
@@ -83,15 +86,19 @@ choiceId(const NodePtr& node,
     return knob ? knob->getActiveEntry().id : std::string();
 }
 
-void
+// False when the menu has no such entry, which leaves the previous one active.
+bool
 setChoice(const NodePtr& node,
           const char* name,
           const std::string& id)
 {
     KnobChoice* knob = dynamic_cast<KnobChoice*>(node->getKnobByName(name).get());
-    if (knob) {
-        knob->setValueFromID(id, 0);
+    if (!knob) {
+        return false;
     }
+    knob->setValueFromID(id, 0);
+
+    return knob->getActiveEntry().id == id;
 }
 
 // The node's value wins; the override fills what the node leaves neutral.
@@ -135,6 +142,11 @@ mergeSettings(const NodePtr& output,
     if (!colourspace.empty() && (colourspace != OcioSpaceKnobs::projectDefaultID())) {
         s.colourspace = colourspace;
     }
+    for (int i = 0; i < 4; ++i) {
+        const std::string n = std::to_string(i + 1);
+        s.contextKeys[i] = stringValue(output, ("contextKey" + n).c_str());
+        s.contextValues[i] = stringValue(output, ("contextValue" + n).c_str());
+    }
 
     return s;
 }
@@ -153,44 +165,59 @@ fileSafe(const std::string& value)
     return out;
 }
 
-void
-replaceAll(std::string& text,
-           const std::string& token,
-           const std::string& value)
-{
-    for (std::size_t pos = text.find(token); pos != std::string::npos; pos = text.find(token, pos + value.size())) {
-        text.replace(pos, token.size(), value);
-    }
-}
-
-std::string
+// Tokens expand literally, never re-scanned. An empty token also drops one adjacent underscore, the one
+// before it or, at the start of the name, the one after it; every other character of the template stays.
+// False when the literal template text holds a path separator, which would leave the folder.
+bool
 expandTemplate(const std::string& tmpl,
                const std::string& purpose,
-               const RenderOutputOverrides& overrides)
+               const RenderOutputOverrides& overrides,
+               std::string* name)
 {
-    std::string name = tmpl;
-    replaceAll(name, "{stem}", fileSafe(overrides.stem));
-    replaceAll(name, "{ext}", fileSafe(overrides.sourceExtension));
-    replaceAll(name, "{purpose}", fileSafe(purpose));
-    replaceAll(name, "{take}", fileSafe(overrides.take));
-    replaceAll(name, "{version}", fileSafe(overrides.version));
-    replaceAll(name, "{date}", fileSafe(overrides.date.empty() ? QDate::currentDate().toString(QString::fromUtf8("yyyyMMdd")).toStdString() : overrides.date));
+    const std::string date = overrides.date.empty() ? QDate::currentDate().toString(QString::fromUtf8("yyyyMMdd")).toStdString() : overrides.date;
+    const char* const tokens[] = { "{stem}", "{ext}", "{purpose}", "{take}", "{version}", "{date}" };
+    const std::string* const values[] = { &overrides.stem, &overrides.sourceExtension, &purpose, &overrides.take, &overrides.version, &date };
 
-    // Empty tokens leave doubled or dangling separators.
-    std::string collapsed;
-    for (std::size_t i = 0; i < name.size(); ++i) {
-        if ((name[i] == '_') && !collapsed.empty() && (collapsed.back() == '_')) {
+    name->clear();
+    bool skipUnderscore = false;
+    for (std::size_t i = 0; i < tmpl.size();) {
+        bool matched = false;
+        for (std::size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); ++t) {
+            const std::size_t length = std::strlen(tokens[t]);
+            if (tmpl.compare(i, length, tokens[t]) != 0) {
+                continue;
+            }
+            const std::string value = fileSafe(*values[t]);
+            if (value.empty()) {
+                if (!name->empty() && (name->back() == '_')) {
+                    name->pop_back();
+                } else if (name->empty()) {
+                    skipUnderscore = true;
+                }
+            } else {
+                *name += value;
+                skipUnderscore = false;
+            }
+            i += length;
+            matched = true;
+            break;
+        }
+        if (matched) {
             continue;
         }
-        collapsed.push_back(name[i]);
-    }
-    const std::size_t first = collapsed.find_first_not_of('_');
-    const std::size_t last = collapsed.find_last_not_of('_');
-    if (first == std::string::npos) {
-        return std::string();
+        const char c = tmpl[i++];
+        if ((c == '/') || (c == '\\') || (c == '\0')) {
+            return false;
+        }
+        if (skipUnderscore && (c == '_')) {
+            skipUnderscore = false;
+            continue;
+        }
+        skipUnderscore = false;
+        name->push_back(c);
     }
 
-    return collapsed.substr(first, last - first + 1);
+    return true;
 }
 
 NodePtr
@@ -211,8 +238,9 @@ attachReformat(const NodePtr& output,
         return reformat;
     }
 
+    bool chosen = true;
     if (s.resize == kRenderOutputResizePercent) {
-        setChoice(reformat, kReformatParamType, kReformatParamTypeOptionScale);
+        chosen = setChoice(reformat, kReformatParamType, kReformatParamTypeOptionScale);
         KnobDouble* scale = dynamic_cast<KnobDouble*>(reformat->getKnobByName(kReformatParamScale).get());
         KnobBool* uniform = dynamic_cast<KnobBool*>(reformat->getKnobByName(kReformatParamScaleUniform).get());
         if (uniform) {
@@ -232,8 +260,8 @@ attachReformat(const NodePtr& output,
         } else if (s.resize == kRenderOutputResizeHeight) {
             mode = kReformatParamResizeOptionHeight;
         }
-        setChoice(reformat, kReformatParamType, kReformatParamTypeOptionToBox);
-        setChoice(reformat, kReformatParamResize, mode);
+        chosen = setChoice(reformat, kReformatParamType, kReformatParamTypeOptionToBox);
+        chosen = setChoice(reformat, kReformatParamResize, mode) && chosen;
         KnobInt* box = dynamic_cast<KnobInt*>(reformat->getKnobByName(kReformatParamBoxSize).get());
         if (box) {
             box->setValue(s.resizeValue, ViewSpec::all(), 0);
@@ -241,7 +269,7 @@ attachReformat(const NodePtr& output,
         }
     }
 
-    return reformat;
+    return chosen ? reformat : NodePtr();
 }
 } // anonymous namespace
 
@@ -294,7 +322,18 @@ attachOutputs(const ProjectPtr& project,
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         Candidate& c = candidates[i];
         c.settings = mergeSettings(c.output, overrides);
-        c.baseName = expandTemplate(c.settings.fileNameTemplate, c.purpose, overrides);
+        const std::string& type = c.settings.fileType;
+        const std::vector<std::string>& writable = OiioWriteSupport::writableExtensions();
+        if (type.empty() || (type.find_first_of("/\\") != std::string::npos) || (!writable.empty() && (std::find(writable.begin(), writable.end(), type) == writable.end()))) {
+            result.error = c.output->getFullyQualifiedName() + ": '" + type + "' is not a writable file type";
+
+            return result;
+        }
+        if (!expandTemplate(c.settings.fileNameTemplate, c.purpose, overrides, &c.baseName)) {
+            result.error = c.output->getFullyQualifiedName() + ": the file name template '" + c.settings.fileNameTemplate + "' contains a path separator";
+
+            return result;
+        }
         if (c.baseName.empty()) {
             c.baseName = c.output->getScriptName_mt_safe();
         }
@@ -348,9 +387,28 @@ attachOutputs(const ProjectPtr& project,
 
         // The file type comes from the extension and refreshes the bit depth menu, so the path goes first.
         writer->setOutputFilesForWriter(c.path);
-        setChoice(writer, kNatronWriteParamBitDepth, s.bitDepth);
-        if (!s.colourspace.empty()) {
-            setChoice(writer, kNatronWriteParamColorspace, s.colourspace);
+        const std::string name = c.output->getFullyQualifiedName();
+        std::string failure;
+        if (!setChoice(writer, kNatronWriteParamBitDepth, s.bitDepth)) {
+            failure = name + ": bit depth '" + s.bitDepth + "' is not available for " + s.fileType + " files";
+        } else if (!s.colourspace.empty() && !setChoice(writer, kNatronWriteParamColorspace, s.colourspace)) {
+            failure = name + ": colourspace '" + s.colourspace + "' is not available";
+        }
+        if (!failure.empty()) {
+            result.writers.clear();
+            result.files.clear();
+            result.error = failure;
+
+            return result;
+        }
+        for (int k = 0; k < 4; ++k) {
+            const std::string n = std::to_string(k + 1);
+            KnobString* key = dynamic_cast<KnobString*>(writer->getKnobByName("contextKey" + n).get());
+            KnobString* value = dynamic_cast<KnobString*>(writer->getKnobByName("contextValue" + n).get());
+            if (key && value && !s.contextKeys[k].empty()) {
+                key->setValue(s.contextKeys[k]);
+                value->setValue(s.contextValues[k]);
+            }
         }
         KnobInt* quality = dynamic_cast<KnobInt*>(writer->getKnobByName(kNatronWriteParamQuality).get());
         if (quality && s.quality) {

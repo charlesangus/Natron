@@ -88,8 +88,9 @@ struct RenderOutputAttachResult {
  * copy loaded for a batch render, and never the user's open project.
  *
  * RenderOutputs with the same file name get their node name appended to it, and any name still
- * taken gets a counter. When no RenderOutput matches, or the folder is empty, the result is
- * empty with an error.
+ * taken gets a counter. When no RenderOutput matches, the folder is empty, a file name or file
+ * type would leave the folder or is not writable, or a bit depth or colourspace is not offered
+ * for the file written, the result is empty with an error naming the output.
  **/
 RenderOutputAttachResult attachOutputs(const ProjectPtr& project,
                                        const std::vector<std::string>& purposes,

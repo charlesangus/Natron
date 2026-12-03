@@ -44,6 +44,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/KnobTypes.h"
@@ -294,8 +295,10 @@ TEST_F(BaseTest, RenderOutputAttachWritesEachPurposeWithItsSettings)
     choiceKnob(web, kRenderOutputParamFileType)->setValueFromID("jpg", 0);
     choiceKnob(web, kRenderOutputParamResize)->setValueFromID(kRenderOutputResizeLongEdge, 0);
     dynamic_cast<KnobInt*>(web->getKnobByName(kRenderOutputParamResizeValue).get())->setValue(200);
+    // JPEG has no 16-bit entry, so the web output sets its own depth over the caller's.
+    choiceKnob(web, kRenderOutputParamBitDepth)->setValueFromID("8i", 0);
 
-    // The print output takes everything from the caller.
+    // The print output takes everything from the caller, and the web one the neutral settings it leaves.
     RenderOutputOverrides overrides;
     overrides.folder = folder;
     overrides.stem = "photo";
@@ -351,6 +354,278 @@ TEST_F(BaseTest, RenderOutputAttachRendersOnlyTheRequestedPurpose)
 
     EXPECT_TRUE(QFile::exists(tmp.path() + QLatin1String("/photo_web.png")));
     EXPECT_FALSE(QFile::exists(tmp.path() + QLatin1String("/photo_print.png")));
+}
+
+class RenderOutputAttachTest
+    : public BaseTest {
+protected:
+    // Renders a 200x100 source through one web output set to \p mode and \p value; 0 skips a dimension.
+    void expectResizedSize(const char* mode,
+                           int value,
+                           int expectedWidth,
+                           int expectedHeight)
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+
+        Format f(0, 0, 200, 100, "renderOutputResizeFormat", 1.);
+        getApp()->getProject()->setOrAddProjectFormat(f);
+
+        NodePtr generator = createNode(_generatorPluginID);
+        NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+        ASSERT_TRUE(generator && output);
+        ASSERT_TRUE(markOutput(output, generator, "web"));
+        dynamic_cast<KnobBool*>(output->getKnobByName(kRenderOutputParamUseOutputSettings).get())->setValue(true);
+        choiceKnob(output, kRenderOutputParamFileType)->setValueFromID("png", 0);
+        choiceKnob(output, kRenderOutputParamResize)->setValueFromID(mode, 0);
+        dynamic_cast<KnobInt*>(output->getKnobByName(kRenderOutputParamResizeValue).get())->setValue(value);
+
+        RenderOutputOverrides overrides;
+        overrides.folder = tmp.path().toStdString();
+        overrides.stem = "photo";
+
+        RenderOutputAttachResult attached = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+        ASSERT_TRUE(attached.ok()) << attached.error;
+        renderWriters(getApp(), attached.writers);
+
+        ImageFileInfo info;
+        std::string error;
+        ASSERT_TRUE(readImageFileInfo(overrides.folder + "/photo_web.png", &info, &error)) << error;
+        if (expectedWidth > 0) {
+            EXPECT_EQ(expectedWidth, info.width) << mode;
+        }
+        if (expectedHeight > 0) {
+            EXPECT_EQ(expectedHeight, info.height) << mode;
+        }
+    }
+
+    // Attaches to one web output with \p overrides, which must fail with a message naming the output.
+    void expectRejected(const std::string& outputTemplate,
+                        const RenderOutputOverrides& overrides)
+    {
+        NodePtr generator = createNode(_generatorPluginID);
+        NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+        ASSERT_TRUE(generator && output);
+        ASSERT_TRUE(markOutput(output, generator, "web"));
+        if (!outputTemplate.empty()) {
+            dynamic_cast<KnobBool*>(output->getKnobByName(kRenderOutputParamUseOutputSettings).get())->setValue(true);
+            dynamic_cast<KnobString*>(output->getKnobByName(kRenderOutputParamFileNameTemplate).get())->setValue(outputTemplate);
+        }
+
+        RenderOutputAttachResult result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+        EXPECT_FALSE(result.ok());
+        EXPECT_TRUE(result.writers.empty());
+        EXPECT_NE(std::string::npos, result.error.find(output->getFullyQualifiedName())) << result.error;
+    }
+};
+
+TEST_F(RenderOutputAttachTest, ResizesToLongEdge)
+{
+    expectResizedSize(kRenderOutputResizeLongEdge, 50, 50, 25);
+}
+
+TEST_F(RenderOutputAttachTest, ResizesToShortEdge)
+{
+    expectResizedSize(kRenderOutputResizeShortEdge, 50, 100, 50);
+}
+
+TEST_F(RenderOutputAttachTest, ResizesToWidth)
+{
+    expectResizedSize(kRenderOutputResizeWidth, 50, 50, 0);
+}
+
+TEST_F(RenderOutputAttachTest, ResizesToHeight)
+{
+    expectResizedSize(kRenderOutputResizeHeight, 50, 0, 50);
+}
+
+TEST_F(RenderOutputAttachTest, ResizesToPercent)
+{
+    expectResizedSize(kRenderOutputResizePercent, 50, 100, 50);
+}
+
+TEST_F(RenderOutputAttachTest, SamePurposeGetsDeterministicNamesAndBothRender)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    Format f(0, 0, 32, 16, "renderOutputSamePurposeFormat", 1.);
+    getApp()->getProject()->setOrAddProjectFormat(f);
+
+    NodePtr generator = createNode(_generatorPluginID);
+    NodePtr second = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    NodePtr first = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(generator && first && second);
+    first->setScriptName("outA");
+    second->setScriptName("outB");
+    ASSERT_TRUE(markOutput(second, generator, "web"));
+    ASSERT_TRUE(markOutput(first, generator, "web"));
+
+    RenderOutputOverrides overrides;
+    overrides.folder = tmp.path().toStdString();
+    overrides.stem = "photo";
+    overrides.fileType = std::string("png");
+
+    RenderOutputAttachResult same = attachOutputs(getApp()->getProject(), std::vector<std::string>(1, "web"), overrides);
+    ASSERT_TRUE(same.ok()) << same.error;
+    ASSERT_EQ((std::size_t)2, same.files.size());
+    EXPECT_EQ(overrides.folder + "/photo_web_outA.png", same.files[0]);
+    EXPECT_EQ(overrides.folder + "/photo_web_outB.png", same.files[1]);
+    renderWriters(getApp(), same.writers);
+    EXPECT_TRUE(QFile::exists(QString::fromStdString(same.files[0])));
+    EXPECT_TRUE(QFile::exists(QString::fromStdString(same.files[1])));
+}
+
+TEST_F(RenderOutputAttachTest, AttachesInsideNestedGroups)
+{
+    NodeCollectionPtr groups[2];
+    NodePtr outputs[2];
+    for (int i = 0; i < 2; ++i) {
+        CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, getApp()->getProject());
+        groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr groupNode = getApp()->createNode(groupArgs);
+        ASSERT_TRUE(bool(groupNode));
+        groupNode->setScriptName(i == 0 ? "groupA" : "groupB");
+        groups[i] = std::dynamic_pointer_cast<NodeCollection>(groupNode->getEffectInstance());
+        ASSERT_TRUE(bool(groups[i]));
+
+        CreateNodeArgs generatorArgs(_generatorPluginID.toStdString(), groups[i]);
+        generatorArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr generator = getApp()->createNode(generatorArgs);
+        CreateNodeArgs outputArgs(PLUGINID_NATRON_RENDEROUTPUT, groups[i]);
+        outputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        outputs[i] = getApp()->createNode(outputArgs);
+        ASSERT_TRUE(generator && outputs[i]);
+        outputs[i]->setScriptName("out");
+        ASSERT_TRUE(markOutput(outputs[i], generator, "web"));
+    }
+
+    RenderOutputAttachResult result;
+    {
+        RenderOutputOverrides overrides;
+        overrides.folder = "/tmp/renderOutputAttachGroups";
+        overrides.stem = "photo";
+        overrides.fileType = std::string("png");
+        result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+    }
+    ASSERT_TRUE(result.ok()) << result.error;
+    ASSERT_EQ((std::size_t)2, result.writers.size());
+    EXPECT_TRUE(groups[0] == result.writers[0]->getGroup());
+    EXPECT_TRUE(groups[1] == result.writers[1]->getGroup());
+    EXPECT_EQ(std::string("/tmp/renderOutputAttachGroups/photo_web_out.png"), result.files[0]);
+    EXPECT_EQ(std::string("/tmp/renderOutputAttachGroups/photo_web_out_2.png"), result.files[1]);
+}
+
+TEST_F(RenderOutputAttachTest, RejectsFileNamesThatLeaveTheFolder)
+{
+    RenderOutputOverrides overrides;
+    overrides.folder = "/tmp/renderOutputAttachSafety";
+    overrides.stem = "photo";
+    overrides.fileType = std::string("png");
+
+    {
+        RenderOutputOverrides fromCaller = overrides;
+        fromCaller.fileNameTemplate = std::string("../outside");
+        expectRejected(std::string(), fromCaller);
+    }
+}
+
+TEST_F(RenderOutputAttachTest, RejectsNodeTemplateWithSeparator)
+{
+    RenderOutputOverrides overrides;
+    overrides.folder = "/tmp/renderOutputAttachSafety";
+    overrides.fileType = std::string("png");
+    expectRejected("../{stem}", overrides);
+}
+
+TEST_F(RenderOutputAttachTest, RejectsFileTypeWithSeparatorOrNotWritable)
+{
+    RenderOutputOverrides overrides;
+    overrides.folder = "/tmp/renderOutputAttachSafety";
+    overrides.stem = "photo";
+
+    overrides.fileType = std::string("../png");
+    expectRejected(std::string(), overrides);
+}
+
+TEST_F(RenderOutputAttachTest, TokenValuesCannotLeaveTheFolder)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr generator = createNode(_generatorPluginID);
+    NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(generator && output);
+    ASSERT_TRUE(markOutput(output, generator, "web"));
+
+    RenderOutputOverrides overrides;
+    overrides.folder = tmp.path().toStdString();
+    overrides.stem = "../evil";
+    overrides.fileType = std::string("png");
+
+    RenderOutputAttachResult result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+    ASSERT_TRUE(result.ok()) << result.error;
+    ASSERT_EQ((std::size_t)1, result.files.size());
+    EXPECT_EQ(overrides.folder + "/.._evil_web.png", result.files[0]);
+}
+
+TEST_F(RenderOutputAttachTest, EmptyTokensDropOneAdjacentUnderscoreOnly)
+{
+    NodePtr generator = createNode(_generatorPluginID);
+    NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(generator && output);
+    ASSERT_TRUE(markOutput(output, generator, "web"));
+
+    RenderOutputOverrides overrides;
+    overrides.folder = "/tmp/renderOutputAttachTemplate";
+    overrides.stem = "photo";
+    overrides.fileType = std::string("png");
+    overrides.fileNameTemplate = std::string("{take}_{stem}__{version}_{purpose}_{ext}_");
+
+    RenderOutputAttachResult result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+    ASSERT_TRUE(result.ok()) << result.error;
+    ASSERT_EQ((std::size_t)1, result.files.size());
+    EXPECT_EQ(std::string("/tmp/renderOutputAttachTemplate/photo__web_.png"), result.files[0]);
+}
+
+TEST_F(RenderOutputAttachTest, ReportsABitDepthTheFileTypeLacks)
+{
+    NodePtr generator = createNode(_generatorPluginID);
+    NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(generator && output);
+    ASSERT_TRUE(markOutput(output, generator, "web"));
+
+    RenderOutputOverrides overrides;
+    overrides.folder = "/tmp/renderOutputAttachDepth";
+    overrides.stem = "photo";
+    overrides.fileType = std::string("jpg");
+    overrides.bitDepth = std::string("16i");
+
+    RenderOutputAttachResult result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+    EXPECT_FALSE(result.ok());
+    EXPECT_TRUE(result.writers.empty());
+    EXPECT_NE(std::string::npos, result.error.find("16i")) << result.error;
+
+    overrides.bitDepth = std::string("no-such-depth");
+    result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+    EXPECT_FALSE(result.ok());
+}
+
+TEST_F(RenderOutputAttachTest, ReportsAnUnknownColourspace)
+{
+    NodePtr generator = createNode(_generatorPluginID);
+    NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(generator && output);
+    ASSERT_TRUE(markOutput(output, generator, "web"));
+
+    RenderOutputOverrides overrides;
+    overrides.folder = "/tmp/renderOutputAttachSpace";
+    overrides.stem = "photo";
+    overrides.fileType = std::string("png");
+    overrides.outputColourspace = std::string("no-such-colourspace");
+
+    RenderOutputAttachResult result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+    EXPECT_FALSE(result.ok());
+    EXPECT_NE(std::string::npos, result.error.find("colourspace")) << result.error;
 }
 
 TEST_F(BaseTest, RenderOutputAttachDisambiguatesSamePurposeAndReportsNoMatch)

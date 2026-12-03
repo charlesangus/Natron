@@ -20,9 +20,17 @@
 #include "PhotoCatalog.h"
 
 #include <filesystem>
+#include <initializer_list>
+#include <map>
+#include <set>
 #include <system_error>
+#include <utility>
+
+#include <sys/stat.h>
 
 #include <sqlite3.h>
+
+#include "Engine/Photo/PhotoMetadata.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -138,6 +146,10 @@ PhotoCatalog::Statement::Statement(sqlite3* db, const char* sql)
     : _db(db)
     , _stmt(nullptr)
 {
+    if (!db) {
+        _error = "Photo catalog is not open";
+        return;
+    }
     if (sqlite3_prepare_v2(db, sql, -1, &_stmt, nullptr) != SQLITE_OK) {
         _error = sqlite3_errmsg(db);
         _stmt = nullptr;
@@ -147,6 +159,16 @@ PhotoCatalog::Statement::Statement(sqlite3* db, const char* sql)
 PhotoCatalog::Statement::~Statement()
 {
     sqlite3_finalize(_stmt);
+}
+
+void
+PhotoCatalog::Statement::reset()
+{
+    if (_stmt) {
+        sqlite3_reset(_stmt);
+        sqlite3_clear_bindings(_stmt);
+    }
+    _error.clear();
 }
 
 bool
@@ -402,6 +424,350 @@ PhotoCatalog::close()
         _db = nullptr;
     }
     _path.clear();
+}
+
+std::int64_t
+PhotoCatalog::modificationTime(const std::string& path)
+{
+    struct stat st;
+    if (::stat(path.c_str(), &st) != 0) {
+        return 0;
+    }
+    return static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000LL + static_cast<std::int64_t>(st.st_mtim.tv_nsec);
+}
+
+struct PhotoCatalog::ImageWriter::Private {
+    explicit Private(PhotoCatalog& catalog)
+        : db(catalog._db)
+        , selectFolder(db, "SELECT id FROM folders WHERE path = ?")
+        , insertFolder(db, "INSERT INTO folders (path) VALUES (?)")
+        , selectImage(db, "SELECT 1 FROM images WHERE folder_id = ? AND filename = ?")
+        , insertImage(db,
+                      "INSERT INTO images (folder_id, filename, file_size, mtime, capture_time, make, model, lens,"
+                      " iso, aperture, shutter, focal, width, height, orientation, rating, pick, label, title, caption,"
+                      " sidecar_mtime_read)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                      " ON CONFLICT (folder_id, filename) DO NOTHING")
+        , selectKeyword(db, "SELECT id FROM keywords WHERE COALESCE(parent_id, 0) = ? AND name = ?")
+        , insertKeyword(db, "INSERT INTO keywords (parent_id, name) VALUES (?, ?)")
+        , linkKeyword(db, "INSERT OR IGNORE INTO image_keywords (image_id, keyword_id) VALUES (?, ?)")
+    {
+        if (!db) {
+            error = "Photo catalog is not open";
+            return;
+        }
+        for (const Statement* s : { &selectFolder, &insertFolder, &selectImage, &insertImage, &selectKeyword, &insertKeyword, &linkKeyword }) {
+            if (!s->ok()) {
+                error = "Cannot prepare photo catalog statement: " + s->error();
+                return;
+            }
+        }
+    }
+
+    std::string exec(const char* sql)
+    {
+        if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK) {
+            return std::string();
+        }
+        return sqlite3_errmsg(db);
+    }
+
+    /// *id is 0 when the folder is absent and create is false.
+    std::string folderId(const std::string& folder, bool create, std::int64_t* id)
+    {
+        const auto cached = folderIds.find(folder);
+        if (cached != folderIds.end()) {
+            *id = cached->second;
+            return std::string();
+        }
+        *id = 0;
+        selectFolder.reset();
+        selectFolder.bindText(1, folder);
+        if (selectFolder.step()) {
+            *id = selectFolder.columnInt(0);
+        } else if (!selectFolder.error().empty()) {
+            return "Cannot look up folder " + folder + ": " + selectFolder.error();
+        } else if (create) {
+            insertFolder.reset();
+            insertFolder.bindText(1, folder);
+            insertFolder.step();
+            if (!insertFolder.error().empty()) {
+                return "Cannot add folder " + folder + ": " + insertFolder.error();
+            }
+            *id = sqlite3_last_insert_rowid(db);
+        }
+        if (*id != 0) {
+            folderIds[folder] = *id;
+        }
+        return std::string();
+    }
+
+    std::string keywordId(std::int64_t parent, const std::string& name, std::int64_t* id)
+    {
+        const std::pair<std::int64_t, std::string> key(parent, name);
+        const auto cached = keywordIds.find(key);
+        if (cached != keywordIds.end()) {
+            *id = cached->second;
+            return std::string();
+        }
+        selectKeyword.reset();
+        selectKeyword.bindInt(1, parent);
+        selectKeyword.bindText(2, name);
+        if (selectKeyword.step()) {
+            *id = selectKeyword.columnInt(0);
+        } else if (!selectKeyword.error().empty()) {
+            return "Cannot look up keyword " + name + ": " + selectKeyword.error();
+        } else {
+            insertKeyword.reset();
+            if (parent == 0) {
+                insertKeyword.bindNull(1);
+            } else {
+                insertKeyword.bindInt(1, parent);
+            }
+            insertKeyword.bindText(2, name);
+            insertKeyword.step();
+            if (!insertKeyword.error().empty()) {
+                return "Cannot add keyword " + name + ": " + insertKeyword.error();
+            }
+            *id = sqlite3_last_insert_rowid(db);
+        }
+        keywordIds[key] = *id;
+        return std::string();
+    }
+
+    std::string link(std::int64_t imageId, std::int64_t keyword)
+    {
+        linkKeyword.reset();
+        linkKeyword.bindInt(1, imageId);
+        linkKeyword.bindInt(2, keyword);
+        linkKeyword.step();
+        return linkKeyword.error();
+    }
+
+    // A flat keyword that names a level of one of the image's hierarchical keywords is that
+    // level, not a separate top-level keyword; writers list every level in dc:subject.
+    std::string linkKeywords(std::int64_t imageId, const PhotoUserFields& user)
+    {
+        std::set<std::string> levels;
+        for (const std::string& path : user.hierarchicalKeywords) {
+            std::int64_t parent = 0;
+            size_t pos = 0;
+            while (pos <= path.size()) {
+                size_t end = path.find('|', pos);
+                if (end == std::string::npos) {
+                    end = path.size();
+                }
+                const std::string name = path.substr(pos, end - pos);
+                pos = end + 1;
+                if (name.empty()) {
+                    continue;
+                }
+                std::int64_t id = 0;
+                std::string error = keywordId(parent, name, &id);
+                if (!error.empty()) {
+                    return error;
+                }
+                levels.insert(name);
+                parent = id;
+            }
+            if (parent != 0) {
+                const std::string error = link(imageId, parent);
+                if (!error.empty()) {
+                    return error;
+                }
+            }
+        }
+        for (const std::string& name : user.keywords) {
+            if (name.empty() || levels.count(name)) {
+                continue;
+            }
+            std::int64_t id = 0;
+            std::string error = keywordId(0, name, &id);
+            if (error.empty()) {
+                error = link(imageId, id);
+            }
+            if (!error.empty()) {
+                return error;
+            }
+        }
+        return std::string();
+    }
+
+    sqlite3* db;
+    Statement selectFolder;
+    Statement insertFolder;
+    Statement selectImage;
+    Statement insertImage;
+    Statement selectKeyword;
+    Statement insertKeyword;
+    Statement linkKeyword;
+    std::map<std::string, std::int64_t> folderIds;
+    std::map<std::pair<std::int64_t, std::string>, std::int64_t> keywordIds;
+    bool inTransaction = false;
+    std::string error;
+};
+
+PhotoCatalog::ImageWriter::ImageWriter(PhotoCatalog& catalog)
+    : _imp(new Private(catalog))
+{
+}
+
+PhotoCatalog::ImageWriter::~ImageWriter()
+{
+    rollback();
+}
+
+const std::string&
+PhotoCatalog::ImageWriter::error() const
+{
+    return _imp->error;
+}
+
+bool
+PhotoCatalog::ImageWriter::inTransaction() const
+{
+    return _imp->inTransaction;
+}
+
+std::string
+PhotoCatalog::ImageWriter::begin()
+{
+    if (!_imp->error.empty()) {
+        return _imp->error;
+    }
+    if (_imp->inTransaction) {
+        return std::string();
+    }
+    const std::string error = _imp->exec("BEGIN");
+    if (!error.empty()) {
+        return "Cannot start photo catalog transaction: " + error;
+    }
+    _imp->inTransaction = true;
+    return std::string();
+}
+
+std::string
+PhotoCatalog::ImageWriter::commit()
+{
+    if (!_imp->inTransaction) {
+        return std::string();
+    }
+    const std::string error = _imp->exec("COMMIT");
+    if (!error.empty()) {
+        rollback();
+        return "Cannot commit photo catalog transaction: " + error;
+    }
+    _imp->inTransaction = false;
+    return std::string();
+}
+
+void
+PhotoCatalog::ImageWriter::rollback()
+{
+    if (!_imp->inTransaction) {
+        return;
+    }
+    _imp->exec("ROLLBACK");
+    _imp->inTransaction = false;
+    // Rows added in the rolled-back transaction are gone, so their cached ids are stale.
+    _imp->folderIds.clear();
+    _imp->keywordIds.clear();
+}
+
+std::string
+PhotoCatalog::ImageWriter::contains(const std::string& folder, const std::string& filename, bool* present)
+{
+    *present = false;
+    if (!_imp->error.empty()) {
+        return _imp->error;
+    }
+    std::int64_t folderId = 0;
+    std::string error = _imp->folderId(folder, false, &folderId);
+    if (!error.empty() || folderId == 0) {
+        return error;
+    }
+    Statement& select = _imp->selectImage;
+    select.reset();
+    select.bindInt(1, folderId);
+    select.bindText(2, filename);
+    *present = select.step();
+    if (!select.error().empty()) {
+        return "Cannot look up image " + filename + ": " + select.error();
+    }
+    return std::string();
+}
+
+std::string
+PhotoCatalog::ImageWriter::insert(const ImageRecord& record, bool* inserted)
+{
+    *inserted = false;
+    if (!_imp->error.empty()) {
+        return _imp->error;
+    }
+    std::int64_t folderId = 0;
+    std::string error = _imp->folderId(record.folder, true, &folderId);
+    if (!error.empty()) {
+        return error;
+    }
+
+    Statement& s = _imp->insertImage;
+    s.reset();
+    s.bindInt(1, folderId);
+    s.bindText(2, record.filename);
+    s.bindInt(3, record.fileSize);
+    s.bindInt(4, record.mtime);
+    s.bindInt(21, record.sidecarMtimeRead);
+    const PhotoMetadata* m = record.metadata;
+    if (m) {
+        s.bindText(5, m->captureTime);
+        s.bindText(6, m->make);
+        s.bindText(7, m->model);
+        s.bindText(8, m->lens);
+        if (m->iso) {
+            s.bindInt(9, *m->iso);
+        }
+        if (m->aperture) {
+            s.bindDouble(10, *m->aperture);
+        }
+        if (m->shutterSeconds) {
+            s.bindDouble(11, *m->shutterSeconds);
+        }
+        if (m->focalLengthMm) {
+            s.bindDouble(12, *m->focalLengthMm);
+        }
+        s.bindInt(13, m->pixelWidth);
+        s.bindInt(14, m->pixelHeight);
+        if (m->orientation) {
+            s.bindInt(15, *m->orientation);
+        }
+        s.bindInt(16, m->user.rating.value_or(0));
+        s.bindInt(17, m->user.rejected ? -1 : (m->user.picked ? 1 : 0));
+        s.bindInt(18, static_cast<int>(m->user.colorLabel));
+        s.bindText(19, m->user.title);
+        s.bindText(20, m->user.caption);
+    } else {
+        for (int i : { 5, 6, 7, 8, 19, 20 }) {
+            s.bindText(i, std::string());
+        }
+        for (int i : { 13, 14, 16, 17, 18 }) {
+            s.bindInt(i, 0);
+        }
+    }
+    s.step();
+    if (!s.error().empty()) {
+        return "Cannot add image " + record.filename + ": " + s.error();
+    }
+    if (sqlite3_changes(_imp->db) == 0) {
+        return std::string();
+    }
+    *inserted = true;
+    if (m) {
+        error = _imp->linkKeywords(sqlite3_last_insert_rowid(_imp->db), m->user);
+        if (!error.empty()) {
+            return "Cannot add keywords of " + record.filename + ": " + error;
+        }
+    }
+    return std::string();
 }
 
 NATRON_NAMESPACE_EXIT

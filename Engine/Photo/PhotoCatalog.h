@@ -23,12 +23,15 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 struct sqlite3;
 struct sqlite3_stmt;
 
 NATRON_NAMESPACE_ENTER
+
+struct PhotoMetadata;
 
 /// The photo library: one SQLite file (".ntcat") holding folders, images, keywords, takes,
 /// collections and thumbnails. At most one PhotoCatalog, in any process, has a given file open;
@@ -61,6 +64,50 @@ public:
     bool isOpen() const { return _db != nullptr; }
     const std::string& path() const { return _path; }
 
+    /// Modification time of a file in nanoseconds since the Unix epoch, the unit of the mtime
+    /// and sidecar_mtime_read columns; 0 when the file does not exist.
+    static std::int64_t modificationTime(const std::string& path);
+
+    /// One image row to add. pick is 1 for picked, -1 for rejected, 0 otherwise.
+    struct ImageRecord {
+        std::string folder; ///< absolute, canonical directory
+        std::string filename;
+        std::int64_t fileSize = 0;
+        std::int64_t mtime = 0;
+        std::int64_t sidecarMtimeRead = 0; ///< 0 when no sidecar was read
+        const PhotoMetadata* metadata = nullptr; ///< null leaves every metadata column empty
+    };
+
+    /// Adds images in explicit transactions with prepared statements kept across rows, for bulk
+    /// import. While one exists nothing else may use the catalog: a transaction spans calls, so
+    /// any other write would land in it. Destroying it rolls back an open transaction.
+    class ImageWriter {
+    public:
+        explicit ImageWriter(PhotoCatalog& catalog);
+        ~ImageWriter();
+        ImageWriter(const ImageWriter&) = delete;
+        ImageWriter& operator=(const ImageWriter&) = delete;
+
+        /// Why the statements could not be prepared; every other call fails while it is set.
+        const std::string& error() const;
+
+        std::string begin();
+        std::string commit();
+        void rollback();
+        bool inTransaction() const;
+
+        /// Whether the catalog already holds folder/filename.
+        std::string contains(const std::string& folder, const std::string& filename, bool* present);
+
+        /// Adds the image with its keywords, creating its folder and keyword rows as needed.
+        /// *inserted is false, and nothing changes, when folder/filename is already there.
+        std::string insert(const ImageRecord& record, bool* inserted);
+
+    private:
+        struct Private;
+        std::unique_ptr<Private> _imp;
+    };
+
 private:
     /// A prepared statement that finalizes itself. The first failure is kept in error().
     class Statement {
@@ -72,6 +119,9 @@ private:
 
         bool ok() const { return _stmt != nullptr; }
         const std::string& error() const { return _error; }
+
+        /// Makes the statement runnable again with every parameter unbound and the error cleared.
+        void reset();
 
         /// Parameter indices are 1-based. Each returns false on failure.
         bool bindNull(int index);

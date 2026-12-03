@@ -25,15 +25,31 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QBuffer>
+#include <QByteArray>
+#include <QImage>
+
+#include <exiv2/exiv2.hpp>
+#include <fcntl.h>
 #include <sqlite3.h>
+#include <sys/stat.h>
 
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoImport.h"
+#include "Engine/Photo/PhotoMetadata.h"
 
 NATRON_NAMESPACE_USING
 
@@ -67,6 +83,77 @@ protected:
         }
         sqlite3_finalize(stmt);
         sqlite3_close(db);
+        return n;
+    }
+
+    /// The first column of every row, as text.
+    std::vector<std::string> column(const std::string& sql)
+    {
+        std::vector<std::string> values;
+        sqlite3* db = nullptr;
+        EXPECT_EQ(SQLITE_OK, sqlite3_open_v2(_path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr));
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const unsigned char* text = sqlite3_column_text(stmt, 0);
+                values.push_back(text ? reinterpret_cast<const char*>(text) : "");
+            }
+        }
+        sqlite3_finalize(stmt);
+        sqlite3_close(db);
+        return values;
+    }
+
+    static const QByteArray& tinyJpeg()
+    {
+        static const QByteArray bytes = [] {
+            QImage img(8, 6, QImage::Format_RGB32);
+            img.fill(Qt::gray);
+            QByteArray data;
+            QBuffer buffer(&data);
+            buffer.open(QIODevice::WriteOnly);
+            img.save(&buffer, "JPEG");
+            return data;
+        }();
+        return bytes;
+    }
+
+    /// Writes a tiny JPEG at _dir/relative, with an EXIF capture date when exifDate is set
+    /// ("YYYY:MM:DD HH:MM:SS"), and returns its path.
+    std::string makeJpeg(const std::string& relative, const char* exifDate = nullptr)
+    {
+        const std::filesystem::path path = _dir / relative;
+        std::filesystem::create_directories(path.parent_path());
+        {
+            std::ofstream out(path, std::ios::binary);
+            out.write(tinyJpeg().constData(), tinyJpeg().size());
+        }
+        if (exifDate) {
+            auto image = Exiv2::ImageFactory::open(path.string());
+            image->readMetadata();
+            image->exifData()["Exif.Photo.DateTimeOriginal"] = exifDate;
+            image->writeMetadata();
+        }
+        return path.string();
+    }
+
+    PhotoImportResult runImport(const PhotoImportOptions& options, const PhotoImport::ProgressCallback& progress = PhotoImport::ProgressCallback())
+    {
+        PhotoCatalog catalog;
+        const std::string error = std::filesystem::exists(_path) ? catalog.open(_path) : catalog.create(_path);
+        EXPECT_EQ("", error);
+        PhotoImport importer(catalog, options);
+        return importer.run(progress);
+    }
+
+    static std::size_t countFiles(const std::filesystem::path& root, const std::string& extension)
+    {
+        std::size_t n = 0;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+            if (entry.is_regular_file() && entry.path().extension() == extension) {
+                ++n;
+            }
+        }
         return n;
     }
 
@@ -169,4 +256,219 @@ TEST_F(PhotoCatalogTest, ForeignKeysAreEnforcedAndSameImageIsOneEntry)
     EXPECT_NE(SQLITE_OK, sqlite3_exec(db, "INSERT INTO images (folder_id, filename) VALUES (1, 'x.cr3')", nullptr, nullptr, nullptr));
     EXPECT_NE(SQLITE_OK, sqlite3_exec(db, "INSERT INTO images (folder_id, filename) VALUES (2, 'y.cr3')", nullptr, nullptr, nullptr));
     sqlite3_close(db);
+}
+
+namespace {
+class PhotoImportTest : public PhotoCatalogTest {
+};
+class PhotoCatalogPerf : public PhotoCatalogTest {
+};
+} // namespace
+
+TEST_F(PhotoImportTest, SupportedExtensionsCoverTheNativeReader)
+{
+    const std::vector<std::string> extensions = PhotoImport::supportedExtensions();
+    for (const char* ext : { "jpg", "jpeg", "tif", "png", "exr", "cr2", "nef", "dng" }) {
+        EXPECT_NE(extensions.end(), std::find(extensions.begin(), extensions.end(), ext)) << ext;
+    }
+    EXPECT_EQ(extensions.end(), std::find(extensions.begin(), extensions.end(), "xmp"));
+}
+
+TEST_F(PhotoImportTest, DateTemplate)
+{
+    EXPECT_EQ("", PhotoImport::checkDateTemplate("{YYYY}/{YYYY}-{MM}-{DD}"));
+    EXPECT_NE("", PhotoImport::checkDateTemplate("{YYYY}/{HH}"));
+    EXPECT_NE("", PhotoImport::checkDateTemplate("{YYYY"));
+    EXPECT_NE("", PhotoImport::checkDateTemplate("/abs/{YYYY}"));
+    EXPECT_NE("", PhotoImport::checkDateTemplate("../{YYYY}"));
+    EXPECT_EQ("2021/21-05-06", PhotoImport::expandDateTemplate("{YYYY}/{YY}-{MM}-{DD}", "2021-05-06T07:08:09", 0));
+
+    struct tm local {};
+    local.tm_year = 2019 - 1900;
+    local.tm_mon = 2;
+    local.tm_mday = 4;
+    local.tm_hour = 12;
+    local.tm_isdst = -1;
+    EXPECT_EQ("2019-03-04", PhotoImport::expandDateTemplate("{YYYY}-{MM}-{DD}", "", std::mktime(&local)));
+}
+
+TEST_F(PhotoImportTest, InPlaceAddsEveryFileOnceAndReimportAddsNothing)
+{
+    const std::string a = makeJpeg("src/a.jpg");
+    makeJpeg("src/sub/b.JPG");
+    makeJpeg("src/.hidden.jpg");
+    makeJpeg("src/.cache/c.jpg");
+    std::ofstream((_dir / "src/notes.txt").string()) << "not an image";
+
+    PhotoUserFields fields;
+    fields.rating = 3;
+    fields.picked = true;
+    fields.hierarchicalKeywords = { "Places|Paris" };
+    fields.keywords = { "Places", "Paris", "cat" };
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(a, fields));
+
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string(), a };
+    PhotoImportResult result = runImport(options);
+    EXPECT_EQ("", result.error);
+    EXPECT_FALSE(result.cancelled);
+    EXPECT_EQ(2u, result.found);
+    EXPECT_EQ(2u, result.added);
+
+    result = runImport(options);
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(0u, result.added);
+    EXPECT_EQ(2u, result.alreadyInCatalog);
+
+    EXPECT_EQ(2, countRows("images"));
+    EXPECT_EQ(2, countRows("folders"));
+    const std::string srcCanonical = std::filesystem::canonical(_dir / "src").string();
+    EXPECT_EQ(std::vector<std::string>({ srcCanonical, srcCanonical + "/sub" }), column("SELECT path FROM folders ORDER BY path"));
+    EXPECT_EQ(std::vector<std::string>({ "3" }), column("SELECT rating FROM images WHERE filename = 'a.jpg'"));
+    EXPECT_EQ(std::vector<std::string>({ "1" }), column("SELECT pick FROM images WHERE filename = 'a.jpg'"));
+    EXPECT_EQ(std::vector<std::string>({ std::to_string(PhotoCatalog::modificationTime(PhotoMetadata::sidecarPath(a))) }),
+              column("SELECT sidecar_mtime_read FROM images WHERE filename = 'a.jpg'"));
+    EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT sidecar_mtime_read FROM images WHERE filename = 'b.JPG'"));
+    EXPECT_EQ(std::vector<std::string>({ "8" }), column("SELECT width FROM images WHERE filename = 'b.JPG'"));
+    EXPECT_EQ(3, countRows("keywords"));
+    EXPECT_EQ(std::vector<std::string>({ "Places" }),
+              column("SELECT p.name FROM keywords k JOIN keywords p ON k.parent_id = p.id WHERE k.name = 'Paris'"));
+    EXPECT_EQ(std::vector<std::string>({ "Paris", "cat" }),
+              column("SELECT k.name FROM image_keywords ik JOIN keywords k ON k.id = ik.keyword_id ORDER BY k.name"));
+}
+
+TEST_F(PhotoImportTest, NonRecursiveSkipsSubfolders)
+{
+    makeJpeg("src/a.jpg");
+    makeJpeg("src/sub/b.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    options.recursive = false;
+    const PhotoImportResult result = runImport(options);
+    EXPECT_EQ(1u, result.added);
+    EXPECT_EQ(std::vector<std::string>({ "a.jpg" }), column("SELECT filename FROM images"));
+}
+
+TEST_F(PhotoImportTest, CopyLandsInDatedFoldersWithSuffixesOnClashes)
+{
+    const std::string first = makeJpeg("card1/x.jpg", "2021:05:06 07:08:09");
+    makeJpeg("card2/x.jpg", "2021:05:06 10:00:00");
+    makeJpeg("lib/2021/2021-05-06/x.jpg");
+    PhotoUserFields fields;
+    fields.rating = 2;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(first, fields));
+
+    const std::string undated = makeJpeg("card3/y.jpg");
+    struct tm local {};
+    local.tm_year = 2019 - 1900;
+    local.tm_mon = 2;
+    local.tm_mday = 4;
+    local.tm_hour = 12;
+    local.tm_isdst = -1;
+    const struct timespec times[2] = { { std::mktime(&local), 0 }, { std::mktime(&local), 0 } };
+    ASSERT_EQ(0, utimensat(AT_FDCWD, undated.c_str(), times, 0));
+
+    PhotoImportOptions options;
+    options.mode = PhotoImportOptions::Mode::eCopy;
+    options.sources = { (_dir / "card1").string(), (_dir / "card2").string(), (_dir / "card3").string() };
+    options.destination = (_dir / "lib").string();
+    const PhotoImportResult result = runImport(options);
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(3u, result.added);
+
+    const std::filesystem::path day = std::filesystem::canonical(_dir / "lib/2021/2021-05-06");
+    EXPECT_TRUE(std::filesystem::exists(day / "x_1.jpg"));
+    EXPECT_TRUE(std::filesystem::exists(day / "x_1.jpg.xmp"));
+    EXPECT_TRUE(std::filesystem::exists(day / "x_2.jpg"));
+    EXPECT_FALSE(std::filesystem::exists(day / "x_2.jpg.xmp"));
+    EXPECT_TRUE(std::filesystem::exists(_dir / "lib/2019/2019-03-04/y.jpg"));
+    EXPECT_TRUE(std::filesystem::exists(first));
+
+    EXPECT_EQ(std::vector<std::string>({ "x_1.jpg", "x_2.jpg" }),
+              column("SELECT i.filename FROM images i JOIN folders f ON f.id = i.folder_id WHERE f.path = '" + day.string() + "' ORDER BY i.filename"));
+    EXPECT_EQ(std::vector<std::string>({ "2" }), column("SELECT rating FROM images WHERE filename = 'x_1.jpg'"));
+    EXPECT_EQ(std::vector<std::string>({ std::to_string(PhotoCatalog::modificationTime((day / "x_1.jpg.xmp").string())) }),
+              column("SELECT sidecar_mtime_read FROM images WHERE filename = 'x_1.jpg'"));
+    EXPECT_EQ(0, static_cast<int>(column("SELECT 1 FROM folders WHERE path LIKE '%card%'").size()));
+}
+
+TEST_F(PhotoImportTest, CancelStopsMidwayWithAConsistentCatalog)
+{
+    for (int i = 0; i < 50; ++i) {
+        makeJpeg("src/img" + std::to_string(i) + ".jpg", "2020:01:02 03:04:05");
+    }
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    options.batchSize = 10;
+    options.mode = PhotoImportOptions::Mode::eCopy;
+    options.destination = (_dir / "lib").string();
+
+    PhotoImportResult result = runImport(options, [](const PhotoImportProgress& p) { return p.done < 25; });
+    EXPECT_EQ("", result.error);
+    EXPECT_TRUE(result.cancelled);
+    EXPECT_EQ(25u, result.added);
+    EXPECT_EQ(25, countRows("images"));
+    EXPECT_EQ(25u, countFiles(_dir / "lib", ".jpg"));
+
+    options.mode = PhotoImportOptions::Mode::eInPlace;
+    result = runImport(options);
+    EXPECT_FALSE(result.cancelled);
+    EXPECT_EQ(50u, result.added);
+    EXPECT_EQ(75, countRows("images"));
+}
+
+TEST_F(PhotoImportTest, CancelFromAnotherThread)
+{
+    for (int i = 0; i < 200; ++i) {
+        makeJpeg("src/img" + std::to_string(i) + ".jpg");
+    }
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.create(_path));
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    options.batchSize = 7;
+    PhotoImport importer(catalog, options);
+    std::atomic<std::size_t> seen { 0 };
+    // The worker holds at file 20 until the cancel arrives, so the stop point is deterministic.
+    ASSERT_TRUE(importer.start([&](const PhotoImportProgress& p) {
+        seen.store(p.done);
+        while (p.done == 20 && !importer.cancelRequested()) {
+            std::this_thread::yield();
+        }
+        return true;
+    }));
+    while (seen.load() < 20) {
+        std::this_thread::yield();
+    }
+    importer.cancel();
+    const PhotoImportResult result = importer.wait();
+    EXPECT_EQ("", result.error);
+    EXPECT_TRUE(result.cancelled);
+    EXPECT_EQ(20u, result.added);
+    catalog.close();
+    EXPECT_EQ(static_cast<std::int64_t>(result.added), countRows("images"));
+}
+
+TEST_F(PhotoCatalogPerf, Import10k)
+{
+    const std::filesystem::path src = _dir / "src";
+    for (int folder = 0; folder < 10; ++folder) {
+        const std::filesystem::path sub = src / ("d" + std::to_string(folder));
+        std::filesystem::create_directories(sub);
+        for (int i = 0; i < 1000; ++i) {
+            std::ofstream out(sub / ("img" + std::to_string(i) + ".jpg"), std::ios::binary);
+            out.write(tinyJpeg().constData(), tinyJpeg().size());
+        }
+    }
+    PhotoImportOptions options;
+    options.sources = { src.string() };
+
+    const auto started = std::chrono::steady_clock::now();
+    const PhotoImportResult result = runImport(options);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(10000u, result.added);
+    EXPECT_LT(seconds, 60.) << "import took " << seconds << " s";
+    EXPECT_EQ(10000, countRows("images"));
 }

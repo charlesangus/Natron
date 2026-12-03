@@ -43,7 +43,7 @@ Deps: M292 - Traced Lens Bokeh.
 
 ## Phase 473.2: Focus and depth
 
-- [ ] M473.P2.T1 — Filmback Offset focus method
+- [x] M473.P2.T1 — Filmback Offset focus method
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/DepthOfField.h`, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/NativeDefocus_Test.cpp`
   - approach: Add `focusMethod` (Focal Plane, Filmback Offset) and `filmbackOffset` (mm). With Filmback Offset the focus distance comes from the image equation: for the thin lens, S = f (f + δ) / δ for offset δ > 0, with infinity at 0 and past infinity for δ < 0. For a traced lens, invert M462's `Paraxial` focusing (back focus + δ). Disable `focalPlane` (or Defocus's `focusDistance`) while Filmback Offset is chosen. The Focal Point overlay is hidden in that mode.
   - verify: tests: offset 0 makes the far depth sharp; the thin-lens offset for 5 m at 50 mm renders identically (1e-5) to Focal Plane 5 m; with Double-Gauss, the offset `Paraxial` gives for 5 m focuses at 5 m within 1%.

@@ -743,7 +743,9 @@ struct KnobHelperPrivate
     // registerRFVListeners() for the variable the dimension's driver falls back to, if any.
     void registerDriverRFVListeners(int dimension);
 
-    std::string declarePythonVariables(bool addTab, int dimension, const std::string& expression);
+    // Declares the siblings the expression names: in its code only when namesInCodeOnly, else also
+    // in its strings and comments, where the parse for listeners finds the parameters read too.
+    std::string declarePythonVariables(bool addTab, int dimension, const std::string& expression, bool namesInCodeOnly);
 
     // The holder, and when it is an effect the reference that keeps it alive.
     struct HeldHolder {
@@ -3076,14 +3078,18 @@ extractAllOcurrences(const std::string& str,
     return true;
 }
 
-// Adds the identifiers in the Python source to names, strings and comments included, and returns
-// whether the source can reach the local variables of its function other than by naming them:
-// by evaluating text, by walking the stack or the frame of a running function, or by a module
-// or non-ASCII character that could do either without the telltale name being written out.
+// Adds the identifiers in the Python source to names, those in its strings and comments too unless
+// codeOnly, and returns whether the source can reach the local variables of its function other
+// than by naming them: by evaluating text, by walking the stack or the frame of a running function,
+// or by a module or non-ASCII character that could do either without the telltale name being
+// written out. Strings and comments are always searched for those, as a name in a string can reach
+// an attribute such as f_locals.
 static bool
 readExpressionNames(const std::string& source,
+                    bool codeOnly,
                     std::unordered_set<std::string>* names)
 {
+    const std::vector<bool> code = codeOnly ? pythonCodeMask(source) : std::vector<bool>();
     static const std::unordered_set<std::string> kScopeInspectors = {
         "eval", "exec", "compile", "locals", "vars", "dir", "globals",
         "_getframe", "currentframe", "stack", "getouterframes", "getframeinfo", "trace",
@@ -3108,9 +3114,12 @@ readExpressionNames(const std::string& source,
             ++end;
         }
         std::string name = source.substr(i, end - i);
+        const bool isCode = !codeOnly || code[i];
         i = end;
         inspectsScope = inspectsScope || (kScopeInspectors.find(name) != kScopeInspectors.end());
-        names->insert(std::move(name));
+        if (isCode) {
+            names->insert(std::move(name));
+        }
     }
 
     return inspectsScope;
@@ -3119,7 +3128,8 @@ readExpressionNames(const std::string& source,
 std::string
 KnobHelperPrivate::declarePythonVariables(bool addTab,
                                           int dim,
-                                          const std::string& expression)
+                                          const std::string& expression,
+                                          bool namesInCodeOnly)
 {
     // Compiling an expression, as a loop's stop condition does, runs on render threads.
     const HeldHolder held = lockHolder();
@@ -3167,7 +3177,7 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         // quadratic. The declarations are locals: only the expression's own text can name them,
         // unless it inspects its scope.
         std::unordered_set<std::string> mentioned;
-        const bool declareAll = readExpressionNames(expression, &mentioned);
+        const bool declareAll = readExpressionNames(expression, namesInCodeOnly, &mentioned);
         if (effect) {
             mentioned.insert(effect->getNode()->getScriptName_mt_safe());
         }
@@ -3496,7 +3506,7 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
 
     std::string declarations;
     try {
-        declarations = declarePythonVariables(false, dimension, expressionCopy);
+        declarations = declarePythonVariables(false, dimension, expressionCopy, false);
     } catch (const std::exception& e) {
         if (!readOnly) {
             throw;
@@ -3760,6 +3770,23 @@ makeExpressionArguments(double time,
 
 } // anon namespace
 
+// Whether the single-line expression is an expression on its own, so that "return" gives what
+// "ret = " assigns: not a statement, an assignment or an empty line, which only the latter takes.
+// The GIL must be held.
+static bool
+isPythonExpression(const std::string& expression)
+{
+    PyObject* code = Py_CompileString(expression.c_str(), "<expression>", Py_eval_input);
+    if (!code) {
+        PyErr_Clear();
+
+        return false;
+    }
+    Py_DECREF(code);
+
+    return true;
+}
+
 std::string
 KnobHelper::validateExpression(const std::string& expression,
                                int dimension,
@@ -3806,6 +3833,7 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
 #endif
 
     std::string exprCpy = expression;
+    bool returnsDirectly = false;
 
     //if !hasRetVariable the expression is expected to be single-line
     if (!hasRetVariable) {
@@ -3813,9 +3841,10 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
         if (foundNewLine != std::string::npos) {
             throw std::invalid_argument("unexpected new line character \'\\n\'");
         }
-        //preprend the line with "ret = ..."
-        std::string toInsert("    ret = ");
-        exprCpy.insert(0, toInsert);
+        // Eval mode rejects leading blanks that the generated "return (" line tolerates.
+        const std::size_t firstNonBlank = expression.find_first_not_of(" \t");
+        returnsDirectly = isPythonExpression(firstNonBlank == std::string::npos ? expression : expression.substr(firstNonBlank));
+        exprCpy.insert(0, returnsDirectly ? "    return (" : "    ret = ");
     } else {
         exprCpy.insert(0, "    ");
         std::size_t foundNewLine = exprCpy.find("\n");
@@ -3833,13 +3862,14 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
     const std::string exprFuncPrefix = pythonParameterPath(holder, getName()) + ".";
     const std::string exprFuncName = expressionFunctionName(dimension);
 
-    exprCpy.append("\n    return ret\n");
+    // The parenthesis closes on its own line, after any comment ending the expression.
+    exprCpy.append(returnsDirectly ? "\n    )\n" : "\n    return ret\n");
 
     ///Now define the thisNode variable
 
     std::stringstream ss;
     ss << "def "  << exprFuncName << "(frame, view):\n";
-    ss << _imp->declarePythonVariables(true, dimension, expression);
+    ss << _imp->declarePythonVariables(true, dimension, expression, true);
 
     std::string script = ss.str();
     script.append(exprCpy);
@@ -5058,7 +5088,7 @@ KnobHelper::compileExpressionSource(const std::string& source,
     Py_DECREF(code);
     std::string declarations;
     try {
-        declarations = _imp->declarePythonVariables(true, 0, source);
+        declarations = _imp->declarePythonVariables(true, 0, source, false);
     } catch (const std::exception& e) {
         *error = e.what();
 

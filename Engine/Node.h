@@ -2921,6 +2921,12 @@ private:
     void restoreKnobsExpressionFunctions();
 
     /**
+     * @brief Defines again the expression functions of this node's knobs and, for a group, of
+     * every node inside it, which name the node by the path it had when they were defined.
+     **/
+    void redefineKnobsExpressionFunctions();
+
+    /**
      * @brief Leaves deleting this node's Python variable to the end of the PythonDeclarationBatch.
      **/
     void queueNodeVariableDeletion();

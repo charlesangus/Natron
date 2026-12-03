@@ -6394,6 +6394,39 @@ Node::releaseStashedPythonObject()
 }
 
 void
+Node::redefineKnobsExpressionFunctions()
+{
+    const EffectInstancePtr effect = getEffectInstance();
+    if (!effect) {
+        return;
+    }
+    const KnobsVec& knobs = getKnobs();
+    effect->beginChanges();
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        for (int d = 0; d < (*it)->getDimension(); ++d) {
+            const std::string expression = (*it)->getExpression(d);
+            if (expression.empty()) {
+                continue;
+            }
+            try {
+                (*it)->restoreExpression(d, expression, (*it)->isExpressionUsingRetVariable(d));
+            } catch (const std::exception& e) {
+                qDebug() << e.what();
+            }
+        }
+    }
+    effect->endChanges();
+
+    const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(effect);
+    if (group) {
+        const NodesList children = group->getNodes();
+        for (NodesList::const_iterator it = children.begin(); it != children.end(); ++it) {
+            (*it)->redefineKnobsExpressionFunctions();
+        }
+    }
+}
+
+void
 Node::restoreKnobsExpressionFunctions()
 {
     const KnobsVec& knobs = getKnobs();

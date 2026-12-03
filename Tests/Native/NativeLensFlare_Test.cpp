@@ -56,6 +56,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/LensFlare.h"
+#include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
@@ -804,6 +805,37 @@ TEST_F(NativeLensFlareTest, DefaultLensRenderIsDeterministicAndLit)
         }
     }
     EXPECT_GT(sum, 0.);
+}
+
+TEST_F(NativeLensFlareTest, AnUntraceableLensRendersBlackWithoutBuildingTheGhostImage)
+{
+    resetProject();
+    appPTR->clearAllCaches();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(setKnobValue(node, "lensModel", std::string(kLensModelFromFile)));
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamGhostResolution, { 4. }));
+
+    LensFlareGhostImage::Cache& ghostCache = LensFlareGhostImage::sharedCache();
+    ghostCache.clear();
+    const std::uint64_t misses = ghostCache.misses();
+    const std::uint64_t traces = LensFlare::traceCount();
+    const auto start = std::chrono::steady_clock::now();
+    const std::vector<float> pixels = renderRgba(node, kFrame, true);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+    ASSERT_EQ((size_t)64 * 48 * 4, pixels.size());
+    for (size_t i = 0; i < pixels.size(); ++i) {
+        ASSERT_EQ(0.f, pixels[i]) << "value " << i;
+    }
+    EXPECT_EQ(misses, ghostCache.misses());
+    EXPECT_EQ((std::size_t)0, ghostCache.size());
+    EXPECT_EQ(traces, LensFlare::traceCount());
+    EXPECT_LT(seconds, 5.);
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_FALSE(message.isEmpty());
 }
 
 TEST_F(NativeLensFlareTest, MovingALightTracesOnlyThatLight)

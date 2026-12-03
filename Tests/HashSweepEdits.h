@@ -448,7 +448,12 @@ makeEdit(const KnobIPtr& knob,
             return "choice with fewer than two entries";
         }
         const int original = choice->getValue(dimension, ViewSpec::current(), false);
-        const int target = ((original >= 0) && (original < nEntries)) ? (original + 1) % nEntries : 0;
+        int target = ((original >= 0) && (original < nEntries)) ? (original + 1) % nEntries : 0;
+        // LensFlare's ghost image costs four times as much per step of resolution, and a debug
+        // build cannot afford the larger sizes once per edit: step down instead.
+        if ((knob->getName() == "ghostResolution") && (original > 0) && (original < nEntries)) {
+            target = original - 1;
+        }
         makeValueEdit<int>(choice, dimension, original, target, edit);
 
         return std::string();

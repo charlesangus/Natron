@@ -37,6 +37,7 @@
 #include "BaseTest.h"
 #include "DataKindTestEffect.h"
 #include "DeepRenderTestEffect.h"
+#include "SceneTestEffect.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -514,7 +515,8 @@ TEST_F(TimeRouteKindsTest, EvaluatingASceneThroughATimeNodeFailsWithTheMessage)
     const char* ids[] = { PLUGINID_NATRON_FRAMEHOLD, PLUGINID_NATRON_TIMEOFFSET };
     for (const char* id : ids) {
         SCOPED_TRACE(id);
-        NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+        // A source that produces a scene, so the evaluation reaches the time node's own action.
+        NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDSceneSource));
         NodePtr node = createNode(QString::fromUtf8(id));
         ASSERT_TRUE(scene && node);
         ASSERT_TRUE(node->connectInput(scene, 0));
@@ -548,8 +550,9 @@ TEST_F(TimeRouteKindsTest, AnUnconnectedTimeNodeIsRefusedAtASceneInputAndRenders
     }
 }
 
-// The frame args of a node the setter installs without walking upstream carry no frame-varying
-// answer: a cache keyed as time-invariant would serve the first time's geometry at the next.
+// The frame args the setter installs without walking upstream carry no frame-varying answer: a
+// cache keyed as time-invariant would serve the first time's geometry at the next. The source
+// holds such args; the time node above it pulls it at other times.
 TEST_F(TimeRouteKindsTest, GeometryIsNotServedStaleWhereTheFrameArgsAreUncomputed)
 {
     NodePtr cube = createMovingCube();
@@ -564,7 +567,7 @@ TEST_F(TimeRouteKindsTest, GeometryIsNotServedStaleWhereTheFrameArgsAreUncompute
                                              true /*isRenderUserInteraction*/,
                                              false /*isSequential*/,
                                              abortInfo,
-                                             offset,
+                                             cube,
                                              0 /*textureIndex*/,
                                              getApp()->getTimeLine().get(),
                                              NodePtr(),
@@ -572,12 +575,12 @@ TEST_F(TimeRouteKindsTest, GeometryIsNotServedStaleWhereTheFrameArgsAreUncompute
                                              false /*draftMode*/,
                                              RenderStatsPtr(),
                                              false /*setUpstreamArgs*/);
-    ParallelRenderArgsPtr args = offset->getEffectInstance()->getFrameArgs();
+    ParallelRenderArgsPtr args = cube->getEffectInstance()->getFrameArgs();
     ASSERT_TRUE(args != NULL);
     EXPECT_FALSE(args->frameVaryingComputed);
 
     expectGeometryOf(offset, 10., cube, 8.);
     expectGeometryOf(offset, 12., cube, 10.);
-    EXPECT_TRUE(args->frameVaryingComputed);
-    EXPECT_TRUE(args->isFrameVaryingOrAnimated);
+    EXPECT_NE(xminAt(cube, 8.), xminAt(cube, 10.));
+    EXPECT_NE(xminAt(offset, 10.), xminAt(offset, 12.));
 }

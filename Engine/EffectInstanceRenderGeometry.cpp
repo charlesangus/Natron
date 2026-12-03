@@ -408,19 +408,16 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
     ////////////////////////////////////////////////////////////////////////////////////////////
     ////////////////////////////// Look-up the cache, pull the inputs, render //////////////////
 
-    // Inputs a node pulls at other times arrive without the flag: walk upstream once for the
-    // render, not at every evaluation, cache hits included.
-    if (!frameArgs->frameVaryingComputed) {
-        frameArgs->isFrameVaryingOrAnimated = isFrameVaryingOrAnimated_Recursive();
-        frameArgs->frameVaryingComputed = true;
-    }
+    // Args the setter installed without walking upstream carry no answer. Render threads share
+    // them and the flags are bits of one word, so the answer is kept local, as renderRoI() does.
+    const bool timeVaries = frameArgs->frameVaryingComputed ? bool(frameArgs->isFrameVaryingOrAnimated) : isFrameVaryingOrAnimated_Recursive();
 
     GeometryCacheRequest cacheRequest;
     cacheRequest.holder = getNode().get();
     cacheRequest.nodeHash = nodeHash;
     cacheRequest.time = args.time;
     cacheRequest.view = args.view;
-    cacheRequest.timeVaries = frameArgs->isFrameVaryingOrAnimated;
+    cacheRequest.timeVaries = timeVaries;
     cacheRequest.useCache = !args.byPassCache && (!isWriter() || !isRenderingOwnSequence()) && !renderContextHasOneUseVariables(frameArgs->context);
     cacheRequest.clean = &clean;
 

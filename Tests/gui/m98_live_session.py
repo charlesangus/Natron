@@ -303,7 +303,7 @@ try:
 
     def bundle_members(path):
         """The bundle's members by their path below its root folder, the manifest left out and the
-        current frame zeroed."""
+        current frame zeroed and the creation date left out."""
         members = {}
         with zipfile.ZipFile(path) as z:
             for info in z.infolist():
@@ -315,6 +315,8 @@ try:
                 data = z.read(info)
                 if rel == "project.yaml":
                     data = re.sub(rb"(timeline:\s*\{\s*current:\s*)-?\d+", rb"\g<1>0", data)
+                    # A joiner loads the host's creation date as a value; the host leaves its own out as the default.
+                    data = re.sub(rb"(?m)^\s*creationDate:.*\n", b"", data)
                 members[rel] = data
         return members
 

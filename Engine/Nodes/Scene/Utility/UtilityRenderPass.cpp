@@ -884,9 +884,6 @@ UtilityRenderPass::_Sync()
     _subdivBudget = budget;
 
     // A subdivided mesh refines its UVs with its topology.
-    UtilityDeepBuffer* const deepBuffer = boundDeepBuffer(bindings);
-    UtilityDeepSettings deep = deepSettings(*GetRenderIndex()->GetRenderDelegate());
-    deep.opacityOnly = deepBindingIsOpacityOnly(bindings);
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*delegate);
 
     if (unwrap.prim != _unwrapSeen.prim || unwrap.primvar != _unwrapSeen.primvar) {
@@ -1002,6 +999,10 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.unwrapBounces = unwrap.bounces;
 
     const WavefrontMotion motion = motionSettings(*GetRenderIndex()->GetRenderDelegate());
+
+    UtilityDeepBuffer* const deepBuffer = boundDeepBuffer(bindings);
+    UtilityDeepSettings deep = deepSettings(*GetRenderIndex()->GetRenderDelegate());
+    deep.opacityOnly = deepBindingIsOpacityOnly(bindings);
 
     const bool hasCamera = renderPassState->GetCamera() != nullptr;
 

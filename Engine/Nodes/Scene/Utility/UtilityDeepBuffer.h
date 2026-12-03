@@ -160,6 +160,8 @@ private:
     mutable std::shared_ptr<HydraDeepBuffer> _resolved;
 
     void resolveLocked() const;
+
+    virtual void _Deallocate() OVERRIDE;
 };
 
 NATRON_NAMESPACE_EXIT

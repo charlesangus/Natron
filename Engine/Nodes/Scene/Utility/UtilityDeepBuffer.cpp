@@ -131,6 +131,21 @@ UtilityDeepBuffer::Finalize(HdRenderParam* renderParam)
     HdRenderBuffer::Finalize(renderParam);
 }
 
+void
+UtilityDeepBuffer::_Deallocate()
+{
+    const std::lock_guard<std::mutex> l(_mutex);
+
+    _width = 0;
+    _height = 0;
+    _format = HdFormatInvalid;
+    _converged = false;
+    _ready = false;
+    _resolved.reset();
+    _bins = WavefrontDeepBins();
+    std::vector<float>().swap(_storage);
+}
+
 bool
 UtilityDeepBuffer::Allocate(const GfVec3i& dimensions,
                             HdFormat format,

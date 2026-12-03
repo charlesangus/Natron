@@ -80,8 +80,11 @@ customDataValue(const SdfPrimSpecHandle& spec, const char* key)
 const GeoOffset kQuad[] = { 0, 1, 2, 3 };
 
 // One quad whose first point sits at (x, 0, 0): the points move per frame, the topology does not.
+// A quad that should edit an input prim names it in `path`: unnamed geometry is numbered past the
+// names the input holds.
 GeoDetailConstPtr
-quadAt(double x)
+quadAt(double x,
+       const char* path = nullptr)
 {
     GeoDetailBuilder b;
     const GeoOffset first = b.appendPoints(4);
@@ -94,6 +97,12 @@ quadAt(double x)
         corners[i] = first + kQuad[i];
     }
     b.appendPrimitive(eGeoPrimitivePolygon, corners);
+    if (path) {
+        GeoAttributeDesc desc;
+        desc.name = "path";
+        desc.storage = eGeoStorageString;
+        b.addAttribute(eGeoAttribClassPrimitive, desc).setString(0, path);
+    }
 
     return std::make_shared<const GeoDetail>(b.finish());
 }
@@ -165,12 +174,13 @@ quadWithAttributes(double x = 0.)
 }
 
 // Two quads in one mesh partition; each primitive carries the usdmaterialpath value given for it
-// (an empty string leaves it unbound), and the reference attributes when given.
+// (an empty string leaves it unbound), the reference attributes when given, and `path` when given.
 GeoDetailConstPtr
 twoQuadsWithMaterials(const char* first,
                       const char* second,
                       const char* refFile = nullptr,
-                      const char* firstGroup = nullptr)
+                      const char* firstGroup = nullptr,
+                      const char* path = nullptr)
 {
     GeoDetailBuilder b;
     for (int quad = 0; quad < 2; ++quad) {
@@ -196,6 +206,11 @@ twoQuadsWithMaterials(const char* first,
     }
     if (firstGroup) {
         b.addGroup(eGeoAttribClassPrimitive, firstGroup).add(GeoOffset(0));
+    }
+    if (path) {
+        GeoAttribute& named = addAttribute(b, eGeoAttribClassPrimitive, "path", eGeoStorageString);
+        named.setString(0, path);
+        named.setString(1, path);
     }
 
     return std::make_shared<const GeoDetail>(b.finish());
@@ -507,7 +522,7 @@ TEST(GeoToUSDAttributes, NoneTopologyWarnsWhenTheInputsTopologyDiffers)
                                         "    }\n"
                                         "}\n"));
     const UsdStageRefPtr stage = UsdStage::Open(input);
-    const GeoDetailConstPtr detail = quadAt(0.);
+    const GeoDetailConstPtr detail = quadAt(0., "/geo/mesh_0");
 
     GeoUsdConvertOptions options;
     options.otherPrimitives = eGeoUsdOtherOverlay;
@@ -783,7 +798,7 @@ authoredOverBoundSubset(const char* first,
     GeoUsdConvertOptions options;
     options.pathAttributes = { "path" };
     options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath> { kMesh }, std::vector<SdfPath>(), std::vector<SdfPath> { SdfPath("/mats/wood"), SdfPath("/mats/metal") });
-    const GeoUsdConvert convert(twoQuadsWithMaterials(first, second), options);
+    const GeoUsdConvert convert(twoQuadsWithMaterials(first, second, nullptr, nullptr, "/geo/mesh_0"), options);
     SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("rebound.usda");
     std::string err;
     EXPECT_TRUE(convert.author(layer, UsdTimeCode::Default(), &err)) << err;
@@ -1074,7 +1089,7 @@ TEST(GeoToUSDAttributes, PolygonsAsSubdivisionKeepsTheInputsOtherScheme)
         options.otherPrimitives = eGeoUsdOtherOverlay;
         options.polygonsAsSubdivision = true;
         options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath> { kMesh }, std::vector<SdfPath>());
-        const SdfLayerRefPtr layer = authoredBy(GeoUsdConvert(quadAt(0.), options));
+        const SdfLayerRefPtr layer = authoredBy(GeoUsdConvert(quadAt(0., "/geo/mesh_0"), options));
         if (std::string(scheme) == "loop") {
             EXPECT_FALSE(layer->HasSpec(meshProperty("subdivisionScheme")));
         } else {

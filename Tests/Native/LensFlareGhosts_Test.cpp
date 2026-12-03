@@ -32,7 +32,9 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
+#include "Engine/Optics/Aperture.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Spectral.h"
@@ -476,4 +478,165 @@ TEST(LensFlareGhosts, TraceGhostMeshesTracesEveryWavelength)
 
     EXPECT_FALSE(traceGhostMeshes(system, grids, direction, TriangleSettings(), 4, [] { return true; }, &meshes));
     EXPECT_TRUE(meshes.empty());
+}
+
+namespace {
+
+namespace GhostImage = Natron::LensFlareGhostImage;
+
+GhostImage::Settings
+ghostImageSettings(int resolution, double distance)
+{
+    GhostImage::Settings s;
+    s.resolution = resolution;
+    s.distance = distance;
+    s.vignette = 0.;
+
+    return s;
+}
+
+std::vector<float>
+apertureMask(const GhostImage::Settings& s)
+{
+    std::vector<float> mask((size_t)s.resolution * s.resolution);
+    Natron::Optics::ApertureFrame frame;
+    frame.width = s.resolution;
+    frame.height = s.resolution;
+    EXPECT_TRUE(Natron::Optics::rasteriseAperture(s.aperture, frame, s.image, mask.data(), 2, std::function<bool()>()));
+
+    return mask;
+}
+
+// The share of the image's energy where the aperture is closed.
+double
+energyOutside(const std::vector<float>& image, const std::vector<float>& mask)
+{
+    double outside = 0., total = 0.;
+    for (size_t i = 0; i < image.size(); ++i) {
+        total += image[i];
+        if (mask[i] < 1e-3f) {
+            outside += image[i];
+        }
+    }
+
+    return total > 0. ? outside / total : 0.;
+}
+
+} // namespace
+
+TEST(LensFlareGhostImage, ZeroDistanceReturnsTheAperture)
+{
+    const GhostImage::Settings s = ghostImageSettings(128, 0.);
+    const std::vector<float> mask = apertureMask(s);
+    std::vector<float> image;
+    ASSERT_TRUE(GhostImage::renderGhostImage(s, 2, std::function<bool()>(), &image));
+    ASSERT_EQ(image.size(), mask.size());
+
+    float maximum = 0.f;
+    for (const float v : mask) {
+        maximum = std::max(maximum, v * v);
+    }
+    ASSERT_GT(maximum, 0.f);
+    float worst = 0.f;
+    for (size_t i = 0; i < mask.size(); ++i) {
+        worst = std::max(worst, std::fabs(image[i] - mask[i] * mask[i] / maximum));
+    }
+    EXPECT_LT(worst, 1e-4f);
+}
+
+TEST(LensFlareGhostImage, DistanceAddsRingingOutsideTheAperture)
+{
+    const GhostImage::Settings near = ghostImageSettings(256, 0.);
+    const std::vector<float> mask = apertureMask(near);
+    std::vector<float> flat, far;
+    ASSERT_TRUE(GhostImage::renderGhostImage(near, 2, std::function<bool()>(), &flat));
+    ASSERT_TRUE(GhostImage::renderGhostImage(ghostImageSettings(256, 2.), 2, std::function<bool()>(), &far));
+
+    const double before = energyOutside(flat, mask);
+    const double after = energyOutside(far, mask);
+    EXPECT_LT(before, 1e-4);
+    EXPECT_GT(after, before + 1e-3);
+    float maximum = 0.f;
+    for (const float v : far) {
+        maximum = std::max(maximum, v);
+    }
+    EXPECT_FLOAT_EQ(maximum, 1.f);
+}
+
+TEST(LensFlareGhostImage, VignetteFadesTheEdge)
+{
+    GhostImage::Settings s = ghostImageSettings(64, 0.);
+    s.aperture.sizeX = 1.;
+    s.aperture.sizeY = 1.;
+    s.aperture.blades = 64;
+    std::vector<float> plain, faded;
+    ASSERT_TRUE(GhostImage::renderGhostImage(s, 2, std::function<bool()>(), &plain));
+    s.vignette = 0.5;
+    ASSERT_TRUE(GhostImage::renderGhostImage(s, 2, std::function<bool()>(), &faded));
+    EXPECT_FLOAT_EQ(faded[32 * 64 + 32], plain[32 * 64 + 32]);
+    EXPECT_FLOAT_EQ(faded[32 * 64], 0.f);
+    EXPECT_FLOAT_EQ(faded[1], 0.f);
+}
+
+TEST(LensFlareGhostImage, IdenticalSettingsHitTheCache)
+{
+    GhostImage::Cache cache(2);
+    const GhostImage::Settings s = ghostImageSettings(64, 1.);
+    const auto first = cache.get(s, 2, std::function<bool()>());
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_EQ(cache.misses(), 1u);
+    EXPECT_EQ(cache.hits(), 0u);
+
+    const auto second = cache.get(s, 2, std::function<bool()>());
+    EXPECT_TRUE(second == first);
+    EXPECT_EQ(cache.misses(), 1u);
+    EXPECT_EQ(cache.hits(), 1u);
+
+    GhostImage::Settings other = s;
+    other.distance = 1.5;
+    EXPECT_TRUE(cache.get(other, 2, std::function<bool()>()) != second);
+    EXPECT_EQ(cache.misses(), 2u);
+    other = s;
+    other.aperture.blades = 5;
+    ASSERT_TRUE(cache.get(other, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.misses(), 3u);
+    EXPECT_EQ(cache.size(), 2u);
+
+    // The least recently used entry, the first, was dropped.
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.misses(), 4u);
+}
+
+TEST(LensFlareGhostImage, ImageLayerContentIsPartOfTheKey)
+{
+    GhostImage::Cache cache(4);
+    std::vector<float> pixels(16, 1.f);
+    GhostImage::Settings s = ghostImageSettings(64, 0.);
+    s.aperture.imageStrength = 1.;
+    s.image.pixels = pixels.data();
+    s.image.width = 4;
+    s.image.height = 4;
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.hits(), 1u);
+
+    pixels[5] = 0.f;
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.misses(), 2u);
+}
+
+TEST(LensFlareGhostImage, AbortedRendersAreNotCached)
+{
+    GhostImage::Cache cache(2);
+    EXPECT_TRUE(cache.get(ghostImageSettings(64, 1.), 2, [] { return true; }) == nullptr);
+    EXPECT_EQ(cache.size(), 0u);
+}
+
+TEST(LensFlareGhostImage, StopScaleIsTheFStop)
+{
+    EXPECT_DOUBLE_EQ(GhostImage::stopScale(2.8), 2.8);
+    EXPECT_DOUBLE_EQ(GhostImage::stopScale(0.), 1.);
+    Natron::LensFlareRaster::RasterSettings settings;
+    GhostImage::applyStopScale(settings, 4.);
+    EXPECT_DOUBLE_EQ(settings.stopScale, 4.);
 }

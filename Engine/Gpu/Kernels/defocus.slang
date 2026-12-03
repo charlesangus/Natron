@@ -98,10 +98,11 @@ float boostShape(float v)
     const float excess = v - params.threshold;
     const float shaped = (params.gamma != 1.0) ? norm * pow(excess / norm, params.gamma) : excess;
     float added = max(shaped * params.gain - excess, 0.0);
-    if (params.rolloff > 0.0)
+    if (params.rolloff > 0.0 && added > 0.0)
     {
-        const float t = clamp((v - 0.8 * params.rolloff) / (0.2 * params.rolloff), 0.0, 1.0);
-        added *= 1.0 - t * t * (3.0 - 2.0 * t);
+        const float room = params.rolloff - v;
+        const float cap = room * room / (4.0 * (params.rolloff - params.threshold));
+        added = added * cap / (added + cap);
     }
     return v + added;
 }
@@ -123,8 +124,13 @@ float unboostValue(float v)
         return (v > params.threshold) ? params.threshold + (v - params.threshold) / params.gain : v;
     if (!(v > params.threshold) || (params.rolloff > 0.0 && v >= params.rolloff))
         return v;
+    if (!(params.rolloff > 0.0))
+    {
+        const float norm = (params.threshold > 0.0) ? params.threshold : 1.0;
+        return min(v, params.threshold + norm * pow((v - params.threshold) / (params.gain * norm), 1.0 / params.gamma));
+    }
     float lo = params.threshold;
-    float hi = (params.rolloff > 0.0) ? min(v, params.rolloff) : v;
+    float hi = v;
     for (int i = 0; i < 32; ++i)
     {
         const float mid = 0.5 * (lo + hi);

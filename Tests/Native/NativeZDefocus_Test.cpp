@@ -886,7 +886,7 @@ TEST_F(NativeZDefocusTest, DepthGainAndBiasAdjustTheDepthBeforeTheUnits)
 
         return zdefocus;
     };
-    // Green, blue and alpha, which the depth in red does not touch.
+    // Green, blue and alpha. Red is the depth and is defocused too, so it differs wherever the source depths do.
     const auto others = [](const RenderedPlane& plane) {
         std::vector<float> values;
         for (std::size_t i = 0; i + 3 < plane.pixels.size(); i += 4) {
@@ -928,7 +928,7 @@ TEST_F(NativeZDefocusTest, DepthGainAndBiasAdjustTheDepthBeforeTheUnits)
     ASSERT_TRUE(bool(doubled));
     RenderedPlane byImage;
     ASSERT_TRUE(renderRGBA(doubled, kWindow, &byImage));
-    EXPECT_EQ(0u, countDiffering(byImage.pixels, byGain.pixels));
+    EXPECT_EQ(0u, countDiffering(others(byImage), others(byGain)));
 
     // A gain of -1 and a bias of 10 swap a depth of 2 and a depth of 8.
     NodePtr swapped = defocusOf(depthImage(2., 8.));
@@ -939,7 +939,7 @@ TEST_F(NativeZDefocusTest, DepthGainAndBiasAdjustTheDepthBeforeTheUnits)
     ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthBias, { 10. }));
     RenderedPlane flipped;
     ASSERT_TRUE(renderRGBA(plain, kWindow, &flipped));
-    EXPECT_EQ(0u, countDiffering(swappedByImage.pixels, flipped.pixels));
+    EXPECT_EQ(0u, countDiffering(others(swappedByImage), others(flipped)));
     EXPECT_GT(countDiffering(others(untouched), others(flipped)), 0u);
 }
 

@@ -1384,3 +1384,33 @@ TEST(BokehHighlightShape, UnboostInvertsTheShapedBoost)
         EXPECT_NEAR(v, h.unboost(h.boost(v)), 1e-3f) << v;
     }
 }
+
+TEST(BokehHighlightShape, ShapedBoostIsMonotoneAndInvertible)
+{
+    const float gammas[] = { 0.1f, 0.5f, 2.f, 10.f };
+    const float gains[] = { 1.f, 4.f, 1000.f };
+    const float rolloffs[] = { 0.f, 1.5f, 8.f, 100.f };
+    for (float gamma : gammas) {
+        for (float gain : gains) {
+            for (float rolloff : rolloffs) {
+                BokehHighlight h;
+                h.threshold = 1.f;
+                h.gain = gain;
+                h.gamma = gamma;
+                h.rolloff = rolloff;
+                const float top = (rolloff > 0.f) ? 1.2f * rolloff : 4.f;
+                float previous = h.boost(0.f);
+                for (int i = 1; i <= 2000; ++i) {
+                    const float v = top * (float)i / 2000.f;
+                    const float b = h.boost(v);
+                    EXPECT_GE(b, previous - 1e-6f * std::fabs(previous)) << gamma << " " << gain << " " << rolloff << " " << v;
+                    if (rolloff > 0.f && v < rolloff) {
+                        EXPECT_LT(b, rolloff) << gamma << " " << gain << " " << rolloff << " " << v;
+                    }
+                    EXPECT_NEAR(v, h.unboost(b), 1e-3f * std::max(1.f, v)) << gamma << " " << gain << " " << rolloff << " " << v;
+                    previous = b;
+                }
+            }
+        }
+    }
+}

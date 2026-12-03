@@ -813,8 +813,9 @@ Defocus::initializeKnobs()
 
     KnobDoublePtr rolloffKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Rolloff"));
     rolloffKnob->setName(kDefocusParamHighlightRolloff);
-    rolloffKnob->setHintToolTip(tr("The value at which the boost has faded out. The amount the boost adds tapers smoothly to nothing over the last "
-                                   "fifth of the range below it, and values at or above it are left as they are. 0 turns the rolloff off."));
+    rolloffKnob->setHintToolTip(tr("The value at which the boost has faded out. Below it the amount the boost adds is capped so that boosted values "
+                                   "stay below the rolloff and keep their order, tapering smoothly to nothing as values approach it. Values at "
+                                   "or above it are left as they are. 0 turns the rolloff off."));
     rolloffKnob->setMinimum(0.);
     rolloffKnob->setDisplayMinimum(0.);
     rolloffKnob->setDisplayMaximum(100.);

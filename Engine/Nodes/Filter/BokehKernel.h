@@ -369,9 +369,15 @@ void bokehGatherRow(const double* tables,
  * threshold are left as they are, and so is every value when gain and gamma are 1 and rolloff is 0.
  *
  * With gamma or rolloff the excess over threshold, normalised to threshold, is raised to gamma and
- * scaled back, then multiplied by gain; the amount added is never negative. A rolloff above 0
- * multiplies the added amount by a smooth taper that reaches 0 at rolloff, and leaves values at or
- * above it unchanged. Mirror this in Kernels/defocus.slang and Kernels/zdefocus.slang.
+ * scaled back, then multiplied by gain; the amount added a is never negative. A rolloff R above 0
+ * leaves values at or above R unchanged and below it adds a·c/(a + c) instead of a, where
+ * c = (R - v)² / (4 (R - threshold)) is a cap that fades to 0 with zero slope at R.
+ *
+ * unboost() needs the boost strictly increasing. Where a > 0 its slope satisfies a' ≥ gamma - 1 > -1
+ * (gain ≥ 1, gamma > 0), and c' ≥ -1/2. The added amount's slope is (c² a' + a² c') / (a + c)², and
+ * (a + c)² ≥ a² + c², so the boost's slope is at least min(gamma, 1/2) / 2, which also bounds how much
+ * the inverse amplifies the gather's rounding. The boost never exceeds R below it.
+ * Mirror this in Kernels/defocus.slang and Kernels/zdefocus.slang.
  **/
 struct BokehHighlight {
     float threshold = 1.f;
@@ -405,9 +411,10 @@ struct BokehHighlight {
         const float shaped = (gamma != 1.f) ? norm * std::pow(excess / norm, gamma) : excess;
         float added = shaped * gain - excess;
         added = (added > 0.f) ? added : 0.f;
-        if (rolloff > 0.f) {
-            const float t = std::min(std::max((v - 0.8f * rolloff) / (0.2f * rolloff), 0.f), 1.f);
-            added *= 1.f - t * t * (3.f - 2.f * t);
+        if (rolloff > 0.f && added > 0.f) {
+            const float room = rolloff - v;
+            const float cap = room * room / (4.f * (rolloff - threshold));
+            added = added * cap / (added + cap);
         }
 
         return v + added;
@@ -421,9 +428,17 @@ struct BokehHighlight {
         if (!(v > threshold) || (rolloff > 0.f && v >= rolloff)) {
             return v;
         }
-        // The boost only adds, so the source lies between threshold and v (or rolloff).
+        if (!(rolloff > 0.f)) {
+            // Without rolloff the boost is max(v, threshold + gain·shaped), so the source is the
+            // smaller of v and the inverse of the second branch.
+            const float norm = (threshold > 0.f) ? threshold : 1.f;
+            const float src = threshold + norm * std::pow((v - threshold) / (gain * norm), 1.f / gamma);
+
+            return std::min(v, src);
+        }
+        // The boost only adds and stays below rolloff, so the source lies between threshold and v.
         float lo = threshold;
-        float hi = (rolloff > 0.f) ? std::min(v, rolloff) : v;
+        float hi = v;
         for (int i = 0; i < 32; ++i) {
             const float mid = 0.5f * (lo + hi);
             if (boost(mid) < v) {

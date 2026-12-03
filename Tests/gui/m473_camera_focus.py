@@ -271,6 +271,7 @@ try:
         param(node, "lens").set(LENS_ID)
         check(param(node, "lens").get() == LENS_ID, "the lens is " + LENS_ID)
         param(node, "fStop").set(2.0)
+        yield ("sleep", 200)
         return viewer, node, [node] + nodes
 
     def teardown(viewer, nodes):

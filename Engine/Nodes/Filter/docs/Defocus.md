@@ -118,9 +118,10 @@ the look of the last field radius that still transmits light beyond its image ci
 at least 0) shape the highlight boost. With a value `v` above the threshold `t`, the excess
 `v - t`, in units of `t`, is raised to the gamma before the gain applies, so a gamma above 1 boosts
 values just over the threshold less and bright values more. The boost only adds, never darkens. A
-rolloff above 0 is the value at which the boost has faded out: the amount it adds tapers smoothly
-to nothing over the last fifth of the range below the rolloff, and values at or above the rolloff
-are left as they are. Gamma 1 and rolloff 0 are the plain linear boost.
+rolloff `r` above 0 is the value at which the boost has faded out: below it the amount added, `a`,
+becomes `a·c / (a + c)` with the cap `c = (r - v)² / (4 (r - t))`, so boosted values stay below the
+rolloff, keep their order (the defocus can undo the boost exactly) and taper smoothly to the
+unboosted value at the rolloff. Values at or above the rolloff are left as they are. Gamma 1 and rolloff 0 are the plain linear boost.
 
 **Which knobs apply.** Under Procedural the traced-lens knobs (`lensCharacter`, `lensColour`,
 `lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset`, `useAspheric` and

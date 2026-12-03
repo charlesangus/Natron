@@ -114,3 +114,4 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
 - 2026-11-16 — **Several lights per node as dynamic groups of real knobs (user):** `KnobTable` cells can't animate or carry viewer handles (Engine/KnobTypes.h:1600), so each light is a numbered group of animatable knobs with its own handle.
 - 2026-11-16 — **Full CPU path with GPU parity (user):** the CPU tracer and rasteriser serve GPU-less renders and are the parity reference.
 - 2026-11-16 — **Derive sizes physically, match realflare's look (user):** realflare's fudge factors are not ported.
+- 2026-12-03 — **Light persistence (PM):** a hidden `lights` string knob lists live light numbers and `onKnobsAboutToBeLoaded` recreates the groups before values restore; each group has its own "Remove Light <N>" button. Presets and Python edits to `lights` do not recreate groups.

@@ -195,7 +195,7 @@ future core work has solid ground to build on.
 | M235 | USDCamera From File | done | M226 | bosley-native-nodes | E9 | | | [M235-usdcamera-from-file.md](PLAN/MILESTONES/M235-usdcamera-from-file.md) |
 | M236 | Shared Materials And Assignment | done | M226 | bosley-native-nodes | E9 | | | [M236-shared-materials-and-assignment.md](PLAN/MILESTONES/M236-shared-materials-and-assignment.md) |
 | M237 | CI Flake Fixes | done | - | bosley-native-nodes | E2 | | | [M237-ci-flake-fixes.md](PLAN/MILESTONES/M237-ci-flake-fixes.md) |
-| M238 | EdgePush And Edge Fill Kit | doing | M123 | natron-executor-6 | E3 | F39 | | [M238-edgeextend-options.md](PLAN/MILESTONES/M238-edgeextend-options.md) |
+| M238 | EdgePush And Edge Fill Kit | doing | M123 | natron-executor-6 | E3 | F39 | response | [M238-edgeextend-options.md](PLAN/MILESTONES/M238-edgeextend-options.md) |
 | M239 | Weight-Based GPU Placement | done | - | gpu | E5 | | | [M239-weight-based-gpu-placement.md](PLAN/MILESTONES/M239-weight-based-gpu-placement.md) |
 | M240 | Float Trap And Denormal Audit | done | - | gpu | E14 | | | [M240-float-trap-and-denormal-audit.md](PLAN/MILESTONES/M240-float-trap-and-denormal-audit.md) |
 | M241 | Up Axis And Units Policy | done | M226 |  | E9 | | | [M241-up-axis-policy.md](PLAN/MILESTONES/M241-up-axis-policy.md) |
@@ -870,6 +870,8 @@ future core work has solid ground to build on.
 | F45 | Photo Library | open | natron-executor-7 |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
 
 # Open questions
+
+- **M238 - EdgePush And Edge Fill Kit (natron-executor-6, 2026-12-03):** approve the EdgePush screenshots (default, matte alpha, erode, edge mask, panel; sent in chat; PR #511)? The gate is green; review round 1 fixes are in progress.
 
 - **M478 - Cinema And Vintage Lens Prescriptions (natron-executor-6, 2026-12-03):** approve `tools/optics/patent-lenses/CANDIDATES.md` (on milestone/m478-cinema-and-vintage-lens-prescriptions; sent in chat)? Patent pages were unreachable from this host, so 28 of 49 rows are excluded for lack of a retrievable patent and most numbers need checking. Also: allow patent-only anamorphic rows A2-A4? Ship Super Speed as an alias of the existing Planar/Distagon designs? Close generic rows I1, I10, I11 as covered? Source for the Petzval? Does "Biotar 50/1.4" mean the 58/2 Biotar? Re-run the excluded rows from a host that can fetch patents?
 

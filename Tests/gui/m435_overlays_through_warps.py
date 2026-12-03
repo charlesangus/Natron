@@ -2,13 +2,15 @@
 
 A blue Constant feeds a Roto holding one square Bezier, then a Premult (so the matte shows as blue on
 black), then a warp, and the viewer shows the warp's output with the Roto panel open. Cases, in order:
-  roto-lens        LensDistortion, k1 = 0.1
+  roto-lens        LensDistortion, k1 = 0.3
   roto-splinewarp  a SplineWarp whose destination curve is a wider shape than its source
   roto-stmap       an STMap whose UV input is a LensDistortion in STMap output mode
-  ofx-lens         the bundled OFX CornerPin (a handle overlay) behind a LensDistortion
+  ofx-lens         the CornerPin (a handle overlay) behind a LensDistortion
 For each Roto case the test waits for the "Overlay mapping pending" cue to clear, then
+  - requires the rendered top-right corner to sit well away from where the matrix alone would put it, so
+    the warp is really exercised (the square is off-centre, towards a corner of the frame);
   - measures where the drawn top edge crosses a column of the viewer, against where the rendered matte's
-    edge crosses it (the overlay hidden with the O key for the matte grab), and requires 1 px;
+    edge crosses it (the overlay hidden for the matte grab), and requires 1 px;
   - drags the square's top-right corner by a viewer offset and requires the corner of the re-rendered
     matte to have moved by that offset to within 3 px (the point stays under the cursor) and the
     Roto point to have moved.
@@ -16,8 +18,10 @@ For the OFX case it compares the drawn handle with the corner of the rendered qu
 requires the handle to have left its matrix-only position towards the rendered corner. The offset
 measured is recorded either way.
 
-The overlay is told from the render by colour: the render has no red or green (blue matte on black), the
-overlay does. The pending cue is yellow text at the viewer's bottom left.
+The overlay is told from the render by colour: the render is a blue matte on black with a grey frame, so
+a pixel whose red or green exceeds its weakest channel is overlay. The pending cue is yellow text at the
+viewer's bottom left. The overlays are toggled through the ViewerGL's toggleOverlays slot: with a Roto
+panel open the O key is the Roto Object Select tool, not Hide Overlays.
 
 Run in the natron-dev container (software GL needs the same setup as the other GUI scripts):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
@@ -42,10 +46,13 @@ WATCHDOG_S = 400
 SETTLE_MS = 500
 RENDER_MS = 1500
 CUE_CLEAR_TIMEOUT_S = 60.0
-PLUGIN_OFX = "net.sf.openfx.CornerPinPlugin"
-K1 = 0.1
+PLUGIN_CORNERPIN = "CornerPin"
+K1 = 0.3
 T_CORNER = 2
-HALF_FRACTION = 0.3
+HALF_FRACTION = 0.22
+FORMAT_SIZE = (1920.0, 1080.0)
+OFFSET_FRACTION = 0.25
+WARP_MIN_PX = 10.0
 EDGE_WINDOW = 70
 CORNER_RADIUS = 90
 DRAG_PX = (-30.0, 25.0)
@@ -59,9 +66,9 @@ BLUE_MIN = 128
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
     from guitest import check, report
@@ -154,7 +161,6 @@ try:
         items = [str(i) for i in (combo.property("natronItems") or [])]
         for index, item in enumerate(items):
             if text.lower() in item.lower():
-                from PySide6.QtCore import Q_ARG, QMetaObject
                 QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, index))
                 QApplication.processEvents()
                 return True
@@ -169,34 +175,29 @@ try:
         return QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), gl.width(), gl.height()).toImage()
 
     def overlay_weight(c):
-        return c.red() + c.green()
+        return c.red() + c.green() - 2 * min(c.red(), c.green(), c.blue())
 
     def overlay_pixel_count(img):
         n = 0
         for y in range(0, img.height(), 2):
             for x in range(0, img.width(), 2):
-                if overlay_weight(img.pixelColor(x, y)) > 120:
+                if overlay_weight(img.pixelColor(x, y)) > 60:
                     n += 1
         return n
 
     def cue_visible(img):
-        """The yellow pending text: the cue's own colour is (200, 200, 0), at the bottom left."""
+        """The yellow pending text: the cue's own colour is (200, 200, 0), at the bottom left. The overlay's
+        orange handles have a green well below their red, so they do not match."""
         for y in range(max(0, img.height() - 80), img.height()):
             for x in range(0, min(img.width(), 360)):
                 c = img.pixelColor(x, y)
-                if c.red() > 150 and c.green() > 150 and c.blue() < 70:
+                if c.red() > 150 and c.green() > 150 and c.blue() < 70 and abs(c.red() - c.green()) < 40:
                     return True
         return False
 
     def toggle_overlays():
-        activate()
-        key(Qt.Key_O)
-
-    def matte_grab():
-        """A grab with the overlays hidden (the O key); the overlays come back after."""
-        with_overlay = overlay_pixel_count(grab())
-        toggle_overlays()
-        return with_overlay
+        QMetaObject.invokeMethod(held["gl"], "toggleOverlays")
+        QApplication.processEvents()
 
     def edge_crossing(img, x, y_expected):
         """Sub-pixel y where blue rises through half along column x going down, near y_expected."""
@@ -263,9 +264,11 @@ try:
     # ---- scene -----------------------------------------------------------------------------
 
     def square():
-        """(ax, ay, half) in canonical units: the viewer centre and a square of HALF_FRACTION of the viewer."""
+        """(ax, ay, half) in canonical units: a square of HALF_FRACTION of the viewer, centred towards the
+        top right corner of the frame so the lens bends its top right corner clearly."""
         gl = held["gl"]
-        cx, cy = to_canonical(gl.width() / 2.0, gl.height() / 2.0)
+        cx = FORMAT_SIZE[0] / 2.0 * (1.0 + OFFSET_FRACTION)
+        cy = FORMAT_SIZE[1] / 2.0 * (1.0 + OFFSET_FRACTION)
         ox, oy, sx, sy = mapping()
         half = HALF_FRACTION * min(gl.width(), gl.height()) / min(abs(sx), abs(sy))
         return float(round(cx)), float(round(cy)), float(round(half))
@@ -302,17 +305,6 @@ try:
         connect(lens, 0, premult)
         return roto, shape, lens
 
-    def set_output_warped(on):
-        for button in QApplication.instance().allWidgets():
-            if (isinstance(button, QAbstractButton) and button.isVisible() and button.isCheckable()
-                    and "Source unwarped" in button.toolTip()):
-                if button.isChecked() != on:
-                    button.click()
-                QApplication.processEvents()
-                return button.isChecked() == on
-        report("NOTE no visible Output Warped button")
-        return False
-
     def build_splinewarp(ax, ay, half, t):
         roto, shape, premult, bg = matte_source(ax, ay, half, t)
         warp = create("SplineWarp")
@@ -320,10 +312,10 @@ try:
         ctx = warp.getRotoContext()
         sw = warp.getSplineWarp()
         gt.require(ctx is not None and sw is not None, "the SplineWarp has curves and links")
-        big = 1.35 * half
+        big = 1.3 * half
         src = make_square(ctx, corners(ax, ay, big), t)
         # A destination that pushes the top corners outwards and the sides in: a clearly non-affine warp.
-        spread = 0.25 * half
+        spread = 0.4 * half
         dst_pts = [(ax - big + spread, ay - big), (ax + big - spread, ay - big),
                    (ax + big + spread, ay + big), (ax - big - spread, ay + big)]
         dst = make_square(ctx, dst_pts, t)
@@ -364,16 +356,11 @@ try:
         t = app.timelineGetTime()
         ax, ay, half = square()
         roto, shape, viewed = build(ax, ay, half, t)
-        if label == "roto-splinewarp":
-            show(viewed)
-            yield ("sleep", RENDER_MS)
-            check(set_output_warped(True), "%s: the SplineWarp shows its warped output" % label)
         show(viewed)
         yield ("sleep", RENDER_MS)
         activate()
         key(Qt.Key_Q)
-        for cmd in wait_cue_clear(label):
-            yield cmd
+        yield from wait_cue_clear(label)
         gt.shot("m435_%s_before.png" % label)
 
         # The top edge: drawn overlay against rendered matte, in the column of the top edge's middle.
@@ -405,6 +392,9 @@ try:
         toggle_overlays()
         yield ("sleep", SETTLE_MS)
         gt.require(start is not None, "%s: found the rendered corner near (%.0f, %.0f)" % (label, w0[0], w0[1]))
+        bend = math.hypot(start[0] - w0[0], start[1] - w0[1])
+        check(bend >= WARP_MIN_PX, "%s: the warp moves the rendered corner %.1f px off its matrix-only position (at least %g)"
+              % (label, bend, WARP_MIN_PX))
         before = shape.getControlPointPosition(T_CORNER, t)
         end = (start[0] + DRAG_PX[0], start[1] + DRAG_PX[1])
         report("NOTE %s: matrix-only corner at widget (%.1f, %.1f), rendered at (%.1f, %.1f), pen to (%.1f, %.1f)"
@@ -416,8 +406,7 @@ try:
                   start[1] + (end[1] - start[1]) * i / DRAG_STEPS, Qt.NoButton, Qt.LeftButton)
         mouse(QEvent.MouseButtonRelease, end[0], end[1], Qt.LeftButton, Qt.NoButton)
         yield ("sleep", SETTLE_MS)
-        for cmd in wait_cue_clear(label):
-            yield cmd
+        yield from wait_cue_clear(label)
         gt.shot("m435_%s_after.png" % label)
         after = shape.getControlPointPosition(T_CORNER, t)
         moved = math.hypot(after[0] - before[0], after[1] - before[1])
@@ -450,10 +439,12 @@ try:
         ax, ay, half = square()
         bg = create("Constant")
         param(bg, "color").set(0.0, 0.0, 1.0, 1.0)
-        cp = create(PLUGIN_OFX, True)
+        cp = create(PLUGIN_CORNERPIN, True)
         connect(cp, 0, bg)
         pts = corners(ax, ay, half)
-        # CornerPin's to1..to4 run bottom left, bottom right, top right, top left.
+        yield ("sleep", RENDER_MS)
+        # CornerPin's to1..to4 run bottom left, bottom right, top right, top left. They are set after the
+        # connection, which makes them follow the source.
         for i, p in enumerate(pts):
             param(cp, "to%d" % (i + 1)).set(p[0], p[1])
         lens = create("LensDistortion")
@@ -462,8 +453,7 @@ try:
         show(lens)
         yield ("sleep", RENDER_MS)
         activate()
-        for cmd in wait_cue_clear(label):
-            yield cmd
+        yield from wait_cue_clear(label)
         gt.shot("m435_ofx_lens.png")
 
         w0 = to_widget(*pts[T_CORNER])

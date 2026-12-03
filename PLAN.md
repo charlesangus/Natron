@@ -414,7 +414,7 @@ future core work has solid ground to build on.
 | M268 | Edge-Aware Region Independence | done | M209, M210, M211, M212, M213, M215 | bosley-native-nodes | E17 | |  | [M268-edge-aware-region-independence.md](PLAN/MILESTONES/M268-edge-aware-region-independence.md) |
 | M269 | Remote GUI Checks | done |  | bosley-native-nodes | E2 | | | [M269-remote-gui-checks.md](PLAN/MILESTONES/M269-remote-gui-checks.md) |
 | M262 | Expression Benchmark For Large Graphs | done | - | | E14 | F12 | | [M262-expression-benchmark-large-graphs.md](PLAN/MILESTONES/M262-expression-benchmark-large-graphs.md) |
-| M263 | Expression Interpreter Overhead | doing | M262, M266 | natron-executor-5 | E14 | F12 | | [M263-expression-interpreter-overhead.md](PLAN/MILESTONES/M263-expression-interpreter-overhead.md) |
+| M263 | Expression Interpreter Overhead | doing | M262, M266 | natron-executor-5 | E14 | F12 | response | [M263-expression-interpreter-overhead.md](PLAN/MILESTONES/M263-expression-interpreter-overhead.md) |
 | M264 | Expression Result Cache | todo | M263 |  | E14 | F12 | | [M264-expression-result-cache.md](PLAN/MILESTONES/M264-expression-result-cache.md) |
 | M265 | Native Expression Evaluator | todo | M264 |  | E14 | F12 | | [M265-native-expression-evaluator.md](PLAN/MILESTONES/M265-native-expression-evaluator.md) |
 | M266 | Expression Namespace Spike | done | M262 | bosley-executor | E14 | F12 | | [M266-expression-namespace-spike.md](PLAN/MILESTONES/M266-expression-namespace-spike.md) |
@@ -869,6 +869,8 @@ future core work has solid ground to build on.
 | F45 | Photo Library | open |  |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
 
 # Open questions
+
+- **M263 - Expression Interpreter Overhead gate (natron-executor-5, 2026-12-03):** the gate asks for at least 5x lower cold time per evaluation at `exprchain` N=5000 and an N=5000/N=100 ratio under 3. The M262 baseline (cloud VM, 2026-11-19, after M118) is already flat in N (6–13 µs cold from N=30 to 5000; exprchain N=5000 8.25 µs), because M118 had already removed the O(N) prelude, so the ratio already passes and 5x means under ~1.65 µs, near the floor of one CPython call. Before/after numbers on a cloud VM are being collected. Options once they are in: (a) re-set the gate to "measurably lower, no regression" and ship; (b) keep 5x and fold the missing gain into M264 - Expression Result Cache / M265 - Native Expression Evaluator.
 
 - **Engine TLS race (found in M402, 2026-11-22):** `makeInheritedTLSData` (`Engine/TLSHolderImpl.h:70`, HostFrameThreading path via `inheritFromSpawner`/`getTLSData`) copies a live spawner thread's `frameArgs` list without a lock while the spawner may push/pop entries (`ContextFrameArgsScope::install`, `Engine/ParallelRenderArgs.cpp:1862`), a use-after-free that segfaulted M402's 100k-iteration loop. M402 fixed its own path (helpers no longer inherit); any other `SpawnedThreadScope` user whose spawner keeps cooking is exposed, and it may explain unexplained render-thread crashes/flakes. File an E14 milestone to make the inheritance safe (lock, or snapshot at spawn time)?
 

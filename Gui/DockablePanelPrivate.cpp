@@ -34,6 +34,7 @@
 #include <QGridLayout>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QScrollArea>
 #include <QStyle>
 
@@ -145,10 +146,12 @@ void
 OverlayColorButton::mousePressEvent(QMouseEvent* e)
 {
     if ( triggerButtonIsRight(e) ) {
+        QPointer<OverlayColorButton> self(this);
         StandardButtonEnum rep = Dialogs::questionDialog(tr("Warning").toStdString(),
                                                          tr("Are you sure you want to reset the overlay color?").toStdString(),
                                                          false);
-        if (rep == eStandardButtonYes) {
+        // A live-session op can delete the node, and the panel owning this button, while the question is open.
+        if (self && (rep == eStandardButtonYes)) {
             _panel->resetHostOverlayColor();
         }
     } else {

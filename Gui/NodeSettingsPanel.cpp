@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include <QPointer>
 #include <QStyle>
 
 #include "Global/FStreamsSupport.h"
@@ -231,11 +232,12 @@ NodeSettingsPanel::onImportPresetsActionTriggered()
     std::vector<std::string> filters;
 
     filters.push_back(NATRON_PRESETS_FILE_EXT);
+    QPointer<NodeSettingsPanel> self(this);
     std::string filename = getGui()->popOpenFileDialog(false, filters, getGui()->getLastLoadProjectDirectory().toStdString(), false);
-    if ( filename.empty() ) {
+    // A live-session op can delete the node, and this panel with it, while the dialog is open.
+    if (!self || filename.empty()) {
         return;
     }
-
 
     FStreamsSupport::ifstream ifile;
     FStreamsSupport::open(&ifile, filename);
@@ -289,8 +291,9 @@ NodeSettingsPanel::onExportPresetsActionTriggered()
     std::vector<std::string> filters;
 
     filters.push_back(NATRON_PRESETS_FILE_EXT);
+    QPointer<NodeSettingsPanel> self(this);
     std::string filename = getGui()->popSaveFileDialog(false, filters, getGui()->getLastSaveProjectDirectory().toStdString(), false);
-    if ( filename.empty() ) {
+    if (!self || filename.empty()) {
         return;
     }
 

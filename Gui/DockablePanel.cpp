@@ -78,6 +78,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/Label.h"
 #include "Gui/LineEdit.h"
 #include "Gui/Menu.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeCreationTrace.h"
 #include "Gui/NodeGraph.h"
@@ -1732,7 +1733,7 @@ DockablePanel::onOverlayColorDialogColorChanged(const QColor& color)
 void
 DockablePanel::onColorButtonClicked()
 {
-    QColorDialog dialog(this);
+    QColorDialog dialog(getGui());
 
     dialog.setOption(QColorDialog::DontUseNativeDialog);
     QColor oldColor;
@@ -1742,7 +1743,11 @@ DockablePanel::onColorButtonClicked()
     }
     QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(onColorDialogColorChanged(QColor)) );
 
-    if ( dialog.exec() ) {
+    const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this });
+    if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+        return;
+    }
+    if (outcome == eModalDialogOutcomeAccepted) {
         QColor c = dialog.currentColor();
         Q_EMIT colorChanged(c);
     } else {
@@ -1762,7 +1767,7 @@ DockablePanel::onOverlayButtonClicked()
     if (!node) {
         return;
     }
-    QColorDialog dialog(this);
+    QColorDialog dialog(getGui());
     dialog.setOption(QColorDialog::DontUseNativeDialog);
     dialog.setOption(QColorDialog::ShowAlphaChannel);
     QColor oldColor;
@@ -1775,7 +1780,11 @@ DockablePanel::onOverlayButtonClicked()
     }
     QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(onOverlayColorDialogColorChanged(QColor)) );
 
-    if ( dialog.exec() ) {
+    const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this });
+    if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+        return;
+    }
+    if (outcome == eModalDialogOutcomeAccepted) {
         QColor c = dialog.currentColor();
         {
             QMutexLocker locker(&_imp->_currentColorMutex);

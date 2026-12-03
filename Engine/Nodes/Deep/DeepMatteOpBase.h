@@ -32,6 +32,7 @@
 #include <cmath>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -303,6 +304,10 @@ private:
                         bool found,
                         const std::array<double, 3>& data);
 
+    virtual void onChannelsSelectorRefreshed() OVERRIDE FINAL;
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+
     virtual void initializeLeadingKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
 
     virtual std::string channelsKnobName() const OVERRIDE FINAL;
@@ -332,6 +337,8 @@ private:
     U64 _pickSerial;
     U64 _shownPickSerial;
     U64 _pickEdits;
+    mutable std::mutex _registrySignatureMutex;
+    std::string _registrySignature;
 };
 
 NATRON_NAMESPACE_EXIT

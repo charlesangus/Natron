@@ -62,6 +62,7 @@
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Deep/DeepGrade.h"
 #include "Engine/Nodes/Deep/DeepIDMatte.h"
@@ -70,6 +71,7 @@
 #include "Engine/Nodes/Deep/DeepNormalMatte.h"
 #include "Engine/Nodes/Deep/DeepPositionMatte.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/TimeLine.h"
@@ -716,6 +718,24 @@ TEST_F(DeepMattesAndNoiseTest, MatteWritesADeepMatteLayerTheSourceLacksAndKeepsT
             EXPECT_EQ((double)in.at("A"), valueAt(*output, x, y, "A")) << x << "," << y;
         }
     }
+}
+
+TEST_F(DeepMattesAndNoiseTest, MatteHashFollowsItsOutputProjectLayer)
+{
+    const std::vector<std::string> rgb = names({ "R", "G", "B" });
+    const std::vector<std::string> rgba = names({ "R", "G", "B", "A" });
+    std::string error;
+    ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(ImageLayerDesc("matteLayer", rgb), LayerRegistryEntry::eOriginFile, &error)) << error;
+
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A" }), &operationChannels);
+    NodePtr node = createNodeOn(kTestPluginIDDeepMatteOp, input);
+    ASSERT_TRUE(node != NULL);
+    setOutputLayer(node, "matteLayer");
+    node->refreshChannelSelectors();
+    const U64 before = node->getHashValue();
+
+    ASSERT_EQ(LayerRegistry::eAddResultGrown, getApp()->getProject()->addLayer(ImageLayerDesc("matteLayer", rgba), LayerRegistryEntry::eOriginFile, &error)) << error;
+    EXPECT_NE(before, node->getHashValue());
 }
 
 TEST_F(DeepMattesAndNoiseTest, MatteAtZeroMixStillAddsItsDeepMatteLayer)

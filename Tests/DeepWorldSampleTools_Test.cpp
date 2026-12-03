@@ -53,6 +53,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Deep/DeepDepthBlur.h"
@@ -447,6 +448,30 @@ TEST_F(DeepWorldSampleToolsTest, WorldPositionWithoutACameraErrorsAndPassesThrou
             EXPECT_EQ(in.channels, out.channels);
         }
     }
+}
+
+TEST_F(DeepWorldSampleToolsTest, WorldPositionHashFollowsItsOutputProjectLayer)
+{
+    std::vector<std::string> xyz;
+    xyz.push_back("X");
+    xyz.push_back("Y");
+    xyz.push_back("Z");
+    std::vector<std::string> xyzw = xyz;
+    xyzw.push_back("W");
+    std::string error;
+    ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(ImageLayerDesc("worldLayer", xyz), LayerRegistryEntry::eOriginFile, &error)) << error;
+
+    const DeepImagePtr image = makeImage({ { 2.f, 4.f, 0.1f, 0.2f, 0.3f, 0.5f } });
+    NodePtr world = createOnSource(PLUGINID_NATRON_DEEPWORLDPOSITION, image);
+    ASSERT_TRUE(bool(world));
+    KnobLayerSelect* layer = dynamic_cast<KnobLayerSelect*>(world->getKnobByName(kDeepWorldPositionParamOutputLayer).get());
+    ASSERT_TRUE(layer != NULL);
+    layer->setLayer("worldLayer");
+    world->refreshChannelSelectors();
+    const U64 before = world->getHashValue();
+
+    ASSERT_EQ(LayerRegistry::eAddResultGrown, getApp()->getProject()->addLayer(ImageLayerDesc("worldLayer", xyzw), LayerRegistryEntry::eOriginFile, &error)) << error;
+    EXPECT_NE(before, world->getHashValue());
 }
 
 TEST_F(DeepWorldSampleToolsTest, WorldPositionThroughACameraMatchesTheHandComputedPosition)

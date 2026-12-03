@@ -30,23 +30,27 @@
 #include <cmath>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/DeepLayers.h"
 #include "Engine/DeepPixelOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobChannelSet.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -174,6 +178,8 @@ DeepMatteOpBase::DeepMatteOpBase(NodePtr node)
     , _pickSerial(0)
     , _shownPickSerial(0)
     , _pickEdits(0)
+    , _registrySignatureMutex()
+    , _registrySignature()
 {
 }
 
@@ -221,6 +227,40 @@ DeepMatteOpBase::initializeLeadingKnobs(const KnobPagePtr& page)
     page->addKnob(unpremultData);
     _unpremultData = unpremultData;
 } // DeepMatteOpBase::initializeLeadingKnobs
+
+void
+DeepMatteOpBase::onChannelsSelectorRefreshed()
+{
+    NodePtr node = getNode();
+    AppInstancePtr app = getApp();
+    KnobChannelSetPtr output = std::dynamic_pointer_cast<KnobChannelSet>(node ? node->getKnobByName(kDeepMatteOpParamOutput) : KnobIPtr());
+
+    if (!output || !app) {
+        return;
+    }
+    std::list<ImageLayerDesc> registryPlanes;
+    node->listLayersForKnob(output, app->getTimeLine()->currentFrame(), ViewIdx(0), &registryPlanes);
+    std::string signature;
+    const std::vector<ResolvedLayer> resolved = output->resolve(registryPlanes);
+    for (std::vector<ResolvedLayer>::const_iterator it = resolved.begin(); it != resolved.end(); ++it) {
+        signature += it->desc.getLayerID() + ":" + it->channels.to_string() + ":" + it->zeroChannels.to_string() + ";";
+    }
+    {
+        std::lock_guard<std::mutex> lock(_registrySignatureMutex);
+        if (signature == _registrySignature) {
+            return;
+        }
+        _registrySignature = signature;
+    }
+    node->markHashDirty();
+}
+
+void
+DeepMatteOpBase::appendNodeContentHash(ContentHasher& h) const
+{
+    std::lock_guard<std::mutex> lock(_registrySignatureMutex);
+    h.appendString(_registrySignature);
+}
 
 std::string
 DeepMatteOpBase::channelsKnobName() const

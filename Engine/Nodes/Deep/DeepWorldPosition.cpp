@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <list>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -35,6 +36,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/DeepImage.h"
 #include "Engine/DeepLayers.h"
 #include "Engine/DeepPixelOps.h"
@@ -48,6 +50,7 @@
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -187,6 +190,39 @@ DeepWorldPosition::unproject(const std::array<double, 16>& cameraToWorld,
 
     return true;
 } // DeepWorldPosition::unproject
+
+void
+DeepWorldPosition::onChannelsSelectorRefreshed()
+{
+    KnobLayerSelectPtr outputLayer = _outputLayer.lock();
+    NodePtr node = getNode();
+    AppInstancePtr app = getApp();
+
+    if (!outputLayer || !node || !app) {
+        return;
+    }
+    std::list<ImageLayerDesc> planes;
+    node->listLayersForKnob(outputLayer, app->getTimeLine()->currentFrame(), ViewIdx(0), &planes);
+    std::string signature;
+    for (std::list<ImageLayerDesc>::const_iterator it = planes.begin(); it != planes.end(); ++it) {
+        signature += it->getLayerID() + ":" + std::to_string(it->getNumComponents()) + ";";
+    }
+    {
+        std::lock_guard<std::mutex> lock(_registrySignatureMutex);
+        if (signature == _registrySignature) {
+            return;
+        }
+        _registrySignature = signature;
+    }
+    node->markHashDirty();
+}
+
+void
+DeepWorldPosition::appendNodeContentHash(ContentHasher& h) const
+{
+    std::lock_guard<std::mutex> lock(_registrySignatureMutex);
+    h.appendString(_registrySignature);
+}
 
 StatusEnum
 DeepWorldPosition::getRegionOfDefinition(U64 /*hash*/,

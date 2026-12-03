@@ -30,6 +30,7 @@
 
 #include <array>
 #include <list>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -80,12 +81,18 @@ public:
     explicit DeepWorldPosition(NodePtr node)
         : NativeEffectBase(node)
         , _outputLayer()
+        , _registrySignatureMutex()
+        , _registrySignature()
         , _depthSample()
         , _premultipliedOutput()
         , _cameraPath()
         , _fitMode()
     {
     }
+
+    virtual void onChannelsSelectorRefreshed() OVERRIDE FINAL;
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
 
     virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -155,6 +162,8 @@ private:
     std::vector<std::string> outputChannels(double time, ViewIdx view) WARN_UNUSED_RETURN;
 
     KnobLayerSelectWPtr _outputLayer;
+    mutable std::mutex _registrySignatureMutex;
+    std::string _registrySignature;
     KnobChoiceWPtr _depthSample;
     KnobBoolWPtr _premultipliedOutput;
     KnobStringWPtr _cameraPath;

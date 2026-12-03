@@ -90,6 +90,7 @@
 #include "Gui/SceneGraphPanel.h"
 #include "Gui/SceneNodeStageSource.h"
 #include "Gui/ScriptEditor.h"
+#include "Gui/SequenceFileDialog.h"
 #include "Gui/SplashScreen.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerGL.h"
@@ -353,6 +354,17 @@ FileDialogPreviewProvider::getLiveViewer() const
 static void
 destroyPreviewNodes(FileDialogPreviewProvider& provider)
 {
+    // An open file dialog shows the viewer in its layout. Destroying the node only schedules the
+    // tab's deletion, so the dialog would keep laying out, and on close delete, a tab its Gui still
+    // lists and its viewer effect still draws into.
+    if (provider.viewerUI && provider.viewerUI->parentWidget()) {
+        provider.viewerUI->abortRendering();
+        SequenceFileDialog* dialog = qobject_cast<SequenceFileDialog*>(provider.viewerUI->window());
+        if (!dialog || !dialog->releasePreviewViewer()) {
+            provider.viewerUI->hide();
+            provider.viewerUI->setParent(NULL);
+        }
+    }
     if (provider.viewerNodeInternal) {
         // Destroying the node also removes and schedules the deletion of its tab.
         provider.viewerNodeInternal->destroyNode(true, false);

@@ -250,6 +250,11 @@ Gui::abortProject(bool quitApp,
     }
     _imp->saveGuiGeometry();
 
+    // Opening a file dialog's preview leaves a removal of its viewer in the history, whose
+    // destruction would destroy the viewer, without waiting for its renders, inside an open dialog.
+    if (app && !quitApp) {
+        app->resetPreviewProvider();
+    }
     // Commands hold nodes, so the history goes before the project destroys them.
     _imp->undoHistory->clear();
     if (quitApp) {

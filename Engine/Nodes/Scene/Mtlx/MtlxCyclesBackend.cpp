@@ -47,6 +47,7 @@
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesClosures.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesColour.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesMath.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
@@ -77,29 +78,6 @@ parameter(VtValue value, const char* type)
     return MtlxParameter { std::move(value), type, std::string() };
 }
 
-std::string
-stringOf(const VtValue& value)
-{
-    if (value.IsHolding<std::string>()) {
-        return value.UncheckedGet<std::string>();
-    }
-    if (value.IsHolding<TfToken>()) {
-        return value.UncheckedGet<TfToken>().GetString();
-    }
-    return std::string();
-}
-
-std::string
-stringInput(const MtlxExpansion& expansion, const std::string& name, const std::string& fallback)
-{
-    const auto it = expansion.source().parameters.find(name);
-    if (it == expansion.source().parameters.end()) {
-        return fallback;
-    }
-    const std::string text = stringOf(it->second.value);
-    return text.empty() ? fallback : text;
-}
-
 int
 componentIndex(char c)
 {
@@ -119,53 +97,6 @@ componentIndex(char c)
     default:
         return -1;
     }
-}
-
-// The geometry node's normal or tangent, in world space as Cycles gives it, moved to object space
-// by a vector transform when the MaterialX node asks for that.
-bool
-expandDirection(MtlxExpansion& e, const char* geometryOutput, const char* transformType)
-{
-    const std::string space = stringInput(e, "space", "object");
-    if (space != "object" && space != "world") {
-        return e.fail("unknown space '" + space + "'");
-    }
-    MtlxConnection result = mtlxCyclesEmit(e, space == "world" ? "" : "geometry", mtlxCyclesNode("geometry"), geometryOutput);
-    if (space == "object") {
-        MtlxNode transform = mtlxCyclesNode("vector_transform");
-        mtlxCyclesSetEnum(transform, "transform_type", transformType);
-        mtlxCyclesSetEnum(transform, "convert_from", "world");
-        mtlxCyclesSetEnum(transform, "convert_to", "object");
-        transform.connections["vector"] = result;
-        result = mtlxCyclesEmit(e, "", std::move(transform), "vector");
-    }
-    e.setOutput("out", result);
-    return true;
-}
-
-bool
-expandNormal(MtlxExpansion& e)
-{
-    return expandDirection(e, "normal", "normal");
-}
-
-bool
-expandTangent(MtlxExpansion& e)
-{
-    return expandDirection(e, "tangent", "vector");
-}
-
-// An empty attribute is Cycles' standard UV map, which hdCycles fills from the first
-// texture-coordinate primvar; a later set has no name the translation knows.
-bool
-expandTexcoord(MtlxExpansion& e)
-{
-    const auto index = e.source().parameters.find("index");
-    if (index != e.source().parameters.end() && index->second.value.IsHolding<int>() && index->second.value.UncheckedGet<int>() != 0) {
-        return e.fail("only the first texture coordinate set is supported");
-    }
-    e.setOutput("out", mtlxCyclesEmit(e, "", mtlxCyclesNode("uvmap"), "uv"));
-    return true;
 }
 
 MtlxInputMapping
@@ -228,22 +159,6 @@ mapMultiplies(MtlxBackend& backend)
     colour.constants["mix_type"] = text("multiply");
     colour.constants["fac"] = parameter(VtValue(1.f), "float");
     backend.map("ND_multiply_color3", colour);
-}
-
-void
-mapGeometry(MtlxBackend& backend)
-{
-    MtlxNodeMapping normal;
-    normal.expand = expandNormal;
-    backend.map("ND_normal_vector3", normal);
-
-    MtlxNodeMapping tangent;
-    tangent.expand = expandTangent;
-    backend.map("ND_tangent_vector3", tangent);
-
-    MtlxNodeMapping texcoord;
-    texcoord.expand = expandTexcoord;
-    backend.map("ND_texcoord_vector2", texcoord);
 }
 } // anon namespace
 
@@ -595,7 +510,7 @@ buildCyclesBackend(bool directSurfaces)
     mapMultiplies(*backend);
     mapMtlxCyclesMath(*backend);
     mapMtlxCyclesColour(*backend);
-    mapGeometry(*backend);
+    mapMtlxCyclesGeometry(*backend);
     mapMtlxCyclesClosures(*backend);
     if (directSurfaces) {
         mapMtlxCyclesSurfaces(*backend);

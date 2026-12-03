@@ -1,0 +1,485 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "MtlxCyclesGeometry.h"
+
+#include <string>
+#include <utility>
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#ifdef emit
+#define NATRON_MTLXCYCLESGEOMETRY_CPP_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/value.h>
+#include <pxr/usd/ar/resolver.h>
+#include <pxr/usd/sdf/assetPath.h>
+#ifdef NATRON_MTLXCYCLESGEOMETRY_CPP_RESTORE_EMIT
+#undef NATRON_MTLXCYCLESGEOMETRY_CPP_RESTORE_EMIT
+#define emit
+#endif
+
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesOps.h"
+
+PXR_NAMESPACE_USING_DIRECTIVE
+
+NATRON_NAMESPACE_ENTER
+
+using namespace MtlxCyclesOps;
+
+namespace {
+thread_local double activeFrame = 1.0;
+
+const char kLiveTexturePrefix[] = "natron://";
+
+MtlxParameter
+stringParameter(const std::string& value)
+{
+    return MtlxParameter { VtValue(value), "string", std::string() };
+}
+
+std::string
+stringInput(const MtlxExpansion& e,
+            const char* name,
+            const char* fallback)
+{
+    const auto it = e.source().parameters.find(name);
+    if (it == e.source().parameters.end()) {
+        return fallback;
+    }
+    const std::string text = stringOf(it->second.value);
+    return text.empty() ? std::string(fallback) : text;
+}
+
+bool
+kindOfType(const std::string& type,
+           Kind* kind)
+{
+    if (type == "float" || type == "integer" || type == "boolean") {
+        *kind = Kind::Float;
+    } else if (type == "vector2") {
+        *kind = Kind::Vector2;
+    } else if (type == "vector3") {
+        *kind = Kind::Vector3;
+    } else if (type == "color3") {
+        *kind = Kind::Colour3;
+    } else if (type == "vector4") {
+        *kind = Kind::Vector4;
+    } else if (type == "color4") {
+        *kind = Kind::Colour4;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+enum class Spatial {
+    Position,
+    Normal,
+    Tangent,
+    Bitangent
+};
+
+// The geometry node gives world space; object space is a vector transform away. A bitangent is the
+// cross product of the normal and tangent, as Cycles has no output for it.
+bool
+expandSpatial(MtlxExpansion& e,
+              Spatial which)
+{
+    Math m(e);
+    std::string space = stringInput(e, "space", "object");
+    if (space == "model") {
+        space = "object";
+    }
+    if (space != "object" && space != "world") {
+        return e.fail("unknown space '" + space + "'");
+    }
+    if (which == Spatial::Tangent || which == Spatial::Bitangent) {
+        const auto index = e.source().parameters.find("index");
+        if (index != e.source().parameters.end() && index->second.value.IsHolding<int>() && index->second.value.UncheckedGet<int>() != 0) {
+            return e.fail("only the first texture coordinate set has tangents");
+        }
+    }
+    const auto geometry = [&](const char* suffix, const char* output) {
+        return mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, suffix, mtlxCyclesNode("geometry"), output));
+    };
+    Value v;
+    switch (which) {
+    case Spatial::Position:
+        v = geometry("geometry", "position");
+        break;
+    case Spatial::Normal:
+        v = geometry("geometry", "normal");
+        break;
+    case Spatial::Tangent:
+        v = geometry("geometry", "tangent");
+        break;
+    case Spatial::Bitangent: {
+        const Value cross = m.vmath("cross_product", "cross", Kind::Vector3, geometry("normal", "normal"), geometry("tangent", "tangent"));
+        v = m.vmath("normalize", "unit", Kind::Vector3, cross);
+        break;
+    }
+    }
+    if (space == "object") {
+        MtlxNode transform = mtlxCyclesNode("vector_transform");
+        mtlxCyclesSetEnum(transform, "transform_type", which == Spatial::Position ? "point" : (which == Spatial::Normal ? "normal" : "vector"));
+        mtlxCyclesSetEnum(transform, "convert_from", "world");
+        mtlxCyclesSetEnum(transform, "convert_to", "object");
+        mtlxCyclesSet(transform, "vector", v);
+        v = mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "object", std::move(transform), "vector"));
+    }
+    return m.finish(v);
+}
+
+bool
+expandPosition(MtlxExpansion& e)
+{
+    return expandSpatial(e, Spatial::Position);
+}
+
+bool
+expandNormal(MtlxExpansion& e)
+{
+    return expandSpatial(e, Spatial::Normal);
+}
+
+bool
+expandTangent(MtlxExpansion& e)
+{
+    return expandSpatial(e, Spatial::Tangent);
+}
+
+bool
+expandBitangent(MtlxExpansion& e)
+{
+    return expandSpatial(e, Spatial::Bitangent);
+}
+
+// An empty attribute is Cycles' standard UV map, which hdCycles fills from the first
+// texture-coordinate primvar; a later set has no name the translation knows.
+bool
+expandTexcoord(MtlxExpansion& e)
+{
+    const auto index = e.source().parameters.find("index");
+    if (index != e.source().parameters.end() && index->second.value.IsHolding<int>() && index->second.value.UncheckedGet<int>() != 0) {
+        return e.fail("only the first texture coordinate set is supported");
+    }
+    e.setOutput("out", mtlxCyclesEmit(e, "", mtlxCyclesNode("uvmap"), "uv"));
+    return true;
+}
+
+// A named attribute node read as the node's output type. The fourth component of a 4-wide value is
+// the node's alpha output.
+bool
+emitAttribute(MtlxExpansion& e,
+              const std::string& name,
+              Kind kind)
+{
+    Math m(e);
+    MtlxNode node = mtlxCyclesNode("attribute");
+    node.parameters["attribute"] = stringParameter(name);
+    const char* output = kind == Kind::Float ? "fac" : (kind == Kind::Colour3 || kind == Kind::Colour4 ? "color" : "vector");
+    const MtlxConnection main = mtlxCyclesEmit(e, "", std::move(node), output);
+    Value v = mtlxCyclesConnected(mainKind(kind), main);
+    if (kind == Kind::Vector2) {
+        v = m.maskZ(v);
+    }
+    if (isWide(kind)) {
+        v = Math::joinWide(kind, v, mtlxCyclesConnected(Kind::Float, MtlxConnection { main.node, "alpha" }));
+    }
+    return m.finish(v);
+}
+
+bool
+expandGeomPropValue(MtlxExpansion& e)
+{
+    const std::string name = stringInput(e, "geomprop", "");
+    Kind kind;
+    if (name.empty() || !kindOfType(e.source().type, &kind)) {
+        return e.fail("no geometric property to read");
+    }
+    return emitAttribute(e, name, kind);
+}
+
+// Cycles reads the display colour primvar under its USD name.
+bool
+expandGeomColor(MtlxExpansion& e)
+{
+    const auto index = e.source().parameters.find("index");
+    if (index != e.source().parameters.end() && index->second.value.IsHolding<int>() && index->second.value.UncheckedGet<int>() != 0) {
+        return e.fail("only the first colour set is supported");
+    }
+    Kind kind;
+    if (!kindOfType(e.source().type, &kind)) {
+        return e.fail("unsupported type");
+    }
+    return emitAttribute(e, "displayColor", kind);
+}
+
+const char*
+extensionOf(const std::string& mode)
+{
+    if (mode == "periodic") {
+        return "periodic";
+    }
+    if (mode == "mirror") {
+        return "mirror";
+    }
+    if (mode == "constant") {
+        return "black";
+    }
+    return "clamp";
+}
+
+// One texture coordinate brought into 0..1 by math, for an address mode the extension does not
+// give that axis.
+Value
+wrapAxis(Math& m,
+         const char* suffix,
+         const std::string& mode,
+         const Value& axis)
+{
+    if (mode == "periodic") {
+        return m.fmath("fraction", suffix, axis);
+    }
+    if (mode == "mirror") {
+        return m.fmath("pingpong", suffix, axis, constant(1.f));
+    }
+    return m.fclamp(axis, constant(0.f), constant(1.f));
+}
+
+// Where the texture is missing, the image's default input stands in.
+bool
+expandImage(MtlxExpansion& e)
+{
+    Math m(e);
+    Kind kind;
+    if (!kindOfType(e.source().type, &kind)) {
+        return e.fail("unsupported image type");
+    }
+    const auto file = e.source().parameters.find("file");
+    SdfAssetPath asset;
+    if (file != e.source().parameters.end() && file->second.value.IsHolding<SdfAssetPath>()) {
+        asset = file->second.value.UncheckedGet<SdfAssetPath>();
+    }
+    const bool live = asset.GetAssetPath().compare(0, sizeof(kLiveTexturePrefix) - 1, kLiveTexturePrefix) == 0;
+    std::string resolved = asset.GetResolvedPath();
+    if (!live && resolved.empty() && !asset.GetAssetPath().empty()) {
+        resolved = ArGetResolver().Resolve(asset.GetAssetPath()).GetPathString();
+    }
+    if (asset.GetAssetPath().empty() || (!live && resolved.empty())) {
+        return m.finish(m.in("default", kind));
+    }
+
+    Value uv = m.in("texcoord", Kind::Vector2);
+    if (!uv.valid) {
+        return m.finish(Value());
+    }
+    const std::string ua = stringInput(e, "uaddressmode", "periodic");
+    const std::string va = stringInput(e, "vaddressmode", "periodic");
+    std::string extension = extensionOf(ua);
+    if (ua != va) {
+        // The extension serves both axes, so the axis that disagrees is wrapped before the lookup.
+        // A constant mode needs the black extension; with none the extension clamps.
+        extension = (ua == "constant" || va == "constant") ? "black" : "clamp";
+        Value parts[4];
+        if (!mtlxCyclesComponents(e, "uv", uv, parts)) {
+            return false;
+        }
+        const char* const modes[2] = { ua.c_str(), va.c_str() };
+        const char* const suffixes[2] = { "wrap_u", "wrap_v" };
+        for (int i = 0; i < 2; ++i) {
+            const std::string mode = modes[i];
+            if (mode == "constant" || (mode == "clamp" && extension == "clamp")) {
+                continue;
+            }
+            parts[i] = wrapAxis(m, suffixes[i], mode, parts[i]);
+        }
+        uv = mtlxCyclesCombine(e, "uv", Kind::Vector2, parts);
+    }
+
+    const std::string filter = stringInput(e, "filtertype", "linear");
+    MtlxNode node = mtlxCyclesNode("image_texture");
+    MtlxParameter filename { VtValue(SdfAssetPath(asset.GetAssetPath(), resolved)), "filename", std::string() };
+    if (file != e.source().parameters.end()) {
+        filename.colorSpace = file->second.colorSpace;
+    }
+    node.parameters["filename"] = std::move(filename);
+    if (!isColour(kind) && node.parameters["filename"].colorSpace.empty()) {
+        node.parameters["colorspace"] = stringParameter("raw");
+    }
+    mtlxCyclesSetEnum(node, "extension", extension);
+    mtlxCyclesSetEnum(node, "interpolation", filter == "closest" ? "closest" : (filter == "cubic" ? "cubic" : "linear"));
+    mtlxCyclesSetEnum(node, "alpha_type", isWide(kind) ? "unassociated" : "channel_packed");
+    mtlxCyclesSet(node, "vector", uv);
+    const MtlxConnection colour = mtlxCyclesEmit(e, "", std::move(node), "color");
+
+    Value v = mtlxCyclesConnected(Kind::Vector3, colour);
+    switch (kind) {
+    case Kind::Float:
+        v = mtlxCyclesComponent(e, "red", v, 0);
+        break;
+    case Kind::Vector2:
+        v = m.maskZ(mtlxCyclesConnected(Kind::Vector2, colour));
+        break;
+    case Kind::Colour3:
+        v.kind = Kind::Colour3;
+        break;
+    case Kind::Vector3:
+        break;
+    case Kind::Colour4:
+    case Kind::Vector4: {
+        Value main = mtlxCyclesConnected(mainKind(kind), colour);
+        v = Math::joinWide(kind, main, mtlxCyclesConnected(Kind::Float, MtlxConnection { colour.node, "alpha" }));
+        break;
+    }
+    }
+    return m.finish(v);
+}
+
+// Cycles' normal map node takes the geometry's own normal and tangent, so the normal, tangent and
+// bitangent inputs are not read. A vector2 scale is taken from its first component.
+bool
+expandNormalMap(MtlxExpansion& e)
+{
+    Math m(e);
+    Value colour = m.in("in", Kind::Colour3);
+    Value scale = m.in("scale", Kind::Float);
+    if (!colour.valid) {
+        return m.finish(Value());
+    }
+    if (!scale.valid) {
+        const Value pair = m.in("scale", Kind::Vector2);
+        if (!pair.valid) {
+            return m.finish(Value());
+        }
+        scale = mtlxCyclesComponent(e, "scale", pair, 0);
+    }
+    MtlxNode node = mtlxCyclesNode("normal_map");
+    mtlxCyclesSetEnum(node, "space", "tangent");
+    mtlxCyclesSet(node, "color", colour);
+    mtlxCyclesSet(node, "strength", scale);
+    return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal")));
+}
+
+// MaterialX scales the height by scale; Cycles scales it by distance. The normal input, the shaded
+// normal by default, is passed on only when something drives it.
+bool
+expandBump(MtlxExpansion& e)
+{
+    Math m(e);
+    const Value height = m.in("height", Kind::Float);
+    const Value scale = m.in("scale", Kind::Float);
+    const Value normal = m.in("normal", Kind::Vector3);
+    if (!height.valid || !scale.valid) {
+        return m.finish(Value());
+    }
+    MtlxNode node = mtlxCyclesNode("bump");
+    mtlxCyclesSet(node, "height", height);
+    mtlxCyclesSet(node, "distance", scale);
+    if (normal.valid && normal.connected) {
+        mtlxCyclesSet(node, "normal", normal);
+    }
+    return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal")));
+}
+
+bool
+expandFrame(MtlxExpansion& e)
+{
+    Math m(e);
+    return m.finish(constant(static_cast<float>(activeFrame)));
+}
+
+bool
+expandTime(MtlxExpansion& e)
+{
+    Math m(e);
+    const Value fps = m.in("fps", Kind::Float);
+    if (!fps.valid || !fps.connected) {
+        const float rate = fps.valid && fps.constant[0] > 0.f ? fps.constant[0] : 24.f;
+        return m.finish(constant(static_cast<float>(activeFrame) / rate));
+    }
+    return m.finish(m.fmath("divide", "time", constant(static_cast<float>(activeFrame)), fps));
+}
+
+void
+mapExpand(MtlxBackend& backend,
+          const char* nodeDef,
+          bool (*expand)(MtlxExpansion&),
+          bool direct = false)
+{
+    MtlxNodeMapping mapping;
+    mapping.expand = expand;
+    mapping.direct = direct;
+    backend.map(nodeDef, mapping);
+}
+} // anon namespace
+
+MtlxCyclesFrameScope::MtlxCyclesFrameScope(double frame)
+    : _previous(activeFrame)
+{
+    activeFrame = frame;
+}
+
+MtlxCyclesFrameScope::~MtlxCyclesFrameScope()
+{
+    activeFrame = _previous;
+}
+
+double
+MtlxCyclesFrameScope::current()
+{
+    return activeFrame;
+}
+
+void
+mapMtlxCyclesGeometry(MtlxBackend& backend)
+{
+    mapExpand(backend, "ND_position_vector3", expandPosition);
+    mapExpand(backend, "ND_normal_vector3", expandNormal);
+    mapExpand(backend, "ND_tangent_vector3", expandTangent);
+    mapExpand(backend, "ND_bitangent_vector3", expandBitangent);
+    mapExpand(backend, "ND_texcoord_vector2", expandTexcoord);
+    mapExpand(backend, "ND_texcoord_vector3", expandTexcoord);
+    for (const char* type : { "integer", "boolean", "float", "color3", "color4", "vector2", "vector3", "vector4" }) {
+        mapExpand(backend, (std::string("ND_geompropvalue_") + type).c_str(), expandGeomPropValue);
+    }
+    for (const char* type : { "float", "color3", "color4" }) {
+        mapExpand(backend, (std::string("ND_geomcolor_") + type).c_str(), expandGeomColor);
+    }
+    for (const char* type : { "float", "color3", "color4", "vector2", "vector3", "vector4" }) {
+        mapExpand(backend, (std::string("ND_image_") + type).c_str(), expandImage);
+    }
+    mapExpand(backend, "ND_normalmap_float", expandNormalMap);
+    mapExpand(backend, "ND_normalmap_vector2", expandNormalMap);
+    mapExpand(backend, "ND_bump_vector3", expandBump, true);
+    mapExpand(backend, "ND_frame_float", expandFrame);
+    mapExpand(backend, "ND_time_float", expandTime);
+}
+
+NATRON_NAMESPACE_EXIT

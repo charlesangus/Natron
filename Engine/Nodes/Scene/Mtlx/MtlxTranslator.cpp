@@ -828,6 +828,10 @@ private:
                         continue;
                     }
                     parameter.colorSpace = name;
+                    if (node.second.nodeDef == "cycles_image_texture" && entry.first == "filename") {
+                        // hdCycles reads the space from the node's own colorspace socket, not from the parameter's metadata.
+                        node.second.parameters["colorspace"] = MtlxParameter { VtValue(name), "string", std::string() };
+                    }
                     continue;
                 }
                 if (parameter.type != "color3" && parameter.type != "color4") {

@@ -50,6 +50,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
@@ -289,7 +290,7 @@ protected:
         const QString stage = dir + QString::fromUtf8("/stage") + QString::number(_files) + QString::fromUtf8(".usda");
         const QString mtlx = dir + QString::fromUtf8("/material.mtlx");
         ++_files;
-        if (!_dir.isValid() || !write(stage, kStage) || !write(mtlx, document)) {
+        if (!_dir.isValid() || !write(stage, _stageText) || !write(mtlx, document)) {
             ADD_FAILURE() << "cannot write the stage under " << dir.toStdString();
 
             return false;
@@ -349,6 +350,7 @@ protected:
 
     QTemporaryDir _dir;
     int _files = 0;
+    std::string _stageText = kStage;
 };
 
 TEST_F(USDRenderCyclesMtlxTest, BackendIsRegisteredForCycles)
@@ -362,10 +364,11 @@ TEST_F(USDRenderCyclesMtlxTest, BackendIsRegisteredForCycles)
     ASSERT_TRUE(backend != nullptr);
     EXPECT_EQ(std::string("cycles"), backend->context());
     EXPECT_EQ(std::string("surface"), backend->terminal(MtlxTerminal::Surface));
-    for (const char* nodeDef : { "ND_constant_float", "ND_constant_color3", "ND_multiply_float", "ND_multiply_color3", "ND_normal_vector3", "ND_tangent_vector3", "ND_texcoord_vector2" }) {
+    for (const char* nodeDef : { "ND_constant_float", "ND_constant_color3", "ND_multiply_float", "ND_multiply_color3", "ND_normal_vector3", "ND_tangent_vector3", "ND_texcoord_vector2", "ND_position_vector3", "ND_bitangent_vector3", "ND_image_color3", "ND_image_float", "ND_geompropvalue_color4", "ND_geomcolor_color3", "ND_normalmap_float", "ND_frame_float", "ND_time_float" }) {
         EXPECT_TRUE(backend->isAtomic(nodeDef)) << nodeDef;
     }
     EXPECT_TRUE(backend->mapsDirectly("ND_standard_surface_surfaceshader"));
+    EXPECT_TRUE(backend->mapsDirectly("ND_bump_vector3"));
 }
 
 TEST_F(USDRenderCyclesMtlxTest, FallbackIsAMagentaPrincipledBsdf)
@@ -700,4 +703,154 @@ TEST_F(USDRenderCyclesMtlxClosuresTest, DielectricOverConductorLayerRendersWitho
     ASSERT_TRUE(renderDocument(document, pixel, &hasMessage));
     EXPECT_FALSE(hasMessage);
     EXPECT_GT(brightness(pixel), 0.f);
+}
+
+// A square plane of 4 units at the origin under the same camera and dome, which a texture or a
+// position reads back across. Its UVs run 0..1 over the plane.
+class USDRenderCyclesMtlxGeometryTest
+    : public USDRenderCyclesMtlxTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderCyclesMtlxTest::SetUp();
+        _stageText = planeStage("(0, 0, 0)");
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        LiveTextureStore::instance().clear();
+        USDRenderCyclesMtlxTest::TearDown();
+    }
+
+    static std::string planeStage(const char* translate)
+    {
+        const std::string head(kStage);
+        const std::string camera = head.substr(0, head.find("    def Sphere"));
+        return camera
+            + "    def Mesh \"Plane\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+              "        point3f[] points = [(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)]\n"
+              "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+              "        uniform token subdivisionScheme = \"none\"\n"
+              "        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n            interpolation = \"vertex\"\n        )\n"
+              "        rel material:binding = </MaterialX/Materials/Mat>\n"
+              "        double3 xformOp:translate = "
+            + translate
+            + "\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n\n"
+              "def Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n";
+    }
+
+    // A surface that shows its emission colour as it is.
+    static std::string emissiveDocument(const std::string& nodes,
+                                        const std::string& emission)
+    {
+        return surfaceDocument(nodes, input("base", "float", "0") + input("specular", "float", "0") + input("emission", "float", "1") + emission);
+    }
+
+    // The colour at column x, row y counted from the bottom, of a render of the plane.
+    bool renderPlane(const std::string& nodes,
+                     const std::string& emission,
+                     std::vector<float>* rgba)
+    {
+        NodePtr render;
+
+        return renderMaterial(emissiveDocument(nodes, emission), rgba, &render);
+    }
+
+    // Plane pixel column or row px to the plane's own 0..1, for a plane of 4 units at distance
+    // `distance` from a 35 mm lens on a 36 mm aperture.
+    static float planeCoordinate(int px,
+                                 float distance,
+                                 float offset)
+    {
+        const float halfSpan = distance * 18.f / 35.f;
+
+        return ((px + 0.5f - kSize / 2) / (kSize / 2) * halfSpan - offset) / 4.f + 0.5f;
+    }
+};
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, TiledImageWithAUvOffsetMatchesTheTextureAnalytically)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string path = NATRON_TESTS_FIXTURES_DIR "/moonray-texture.png";
+    const std::string nodes = "  <tiledimage name=\"Tex\" type=\"color3\">\n"
+                              "    <input name=\"file\" type=\"filename\" value=\""
+        + path + "\" colorspace=\"lin_rec709\" />\n"
+                 "    <input name=\"uvtiling\" type=\"vector2\" value=\"0.5, 1\" />\n"
+                 "    <input name=\"uvoffset\" type=\"vector2\" value=\"-0.5, 0\" />\n"
+                 "  </tiledimage>\n";
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderPlane(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n", &rgba));
+    // The texture's ramp half is read at u' = u / 2 + 1 / 2: red follows u', blue is its opposite and
+    // green falls with v, as the file's rows run from the top.
+    for (int py = 12; py < 20; py += 3) {
+        for (int px = 12; px < 20; px += 3) {
+            const float u = planeCoordinate(px, 6.f, 0.f) * 0.5f + 0.5f;
+            const float v = planeCoordinate(py, 6.f, 0.f);
+            const float* pixel = &rgba[4 * pixelIndex(px, py)];
+            EXPECT_NEAR(u, pixel[0], 0.05f) << px << "," << py;
+            EXPECT_NEAR(1.f - v, pixel[1], 0.05f) << px << "," << py;
+            EXPECT_NEAR(1.f - u, pixel[2], 0.05f) << px << "," << py;
+        }
+    }
+}
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughImageTexture)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const int size = 8;
+    std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+    ASSERT_TRUE(bool(buffer));
+    for (int y = 0; y < size; ++y) {
+        float* row = buffer->getRow(y);
+        for (int x = 0; x < size; ++x) {
+            row[4 * x + 0] = (float)x / (float)(size - 1);
+            row[4 * x + 1] = (float)y / (float)(size - 1);
+            row[4 * x + 2] = 0.25f;
+            row[4 * x + 3] = 1.f;
+        }
+    }
+    const std::string uri = LiveTextureSource::makeUri("Tex", "rgba", 0x5eedULL);
+    LiveTextureStore::instance().insert(uri, buffer);
+    const std::string nodes = "  <image name=\"Tex\" type=\"color3\">\n"
+                              "    <input name=\"file\" type=\"filename\" value=\""
+        + uri + "\" colorspace=\"lin_rec709\" />\n"
+                "  </image>\n";
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderPlane(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n", &rgba));
+    // Bilinear between texel centres: the colour is (8t - 1/2) / 7 along each axis.
+    for (int p : { 13, 16, 19 }) {
+        const float* pixel = &rgba[4 * pixelIndex(p, p)];
+        const float t = planeCoordinate(p, 6.f, 0.f);
+        const float expected = (size * t - 0.5f) / (size - 1);
+        EXPECT_NEAR(expected, pixel[0], 0.08f) << p;
+        EXPECT_NEAR(expected, pixel[1], 0.08f) << p;
+        EXPECT_NEAR(0.25f, pixel[2], 0.05f) << p;
+    }
+}
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, AWorldPositionDrivesColourOnAMovedObject)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    _stageText = planeStage("(1, 0, 0.5)");
+    const std::string nodes = "  <position name=\"Pos\" type=\"vector3\">\n"
+                              "    <input name=\"space\" type=\"string\" value=\"world\" />\n"
+                              "  </position>\n"
+                              "  <convert name=\"Conv\" type=\"color3\">\n"
+                              "    <input name=\"in\" type=\"vector3\" nodename=\"Pos\" />\n"
+                              "  </convert>\n";
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderPlane(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Conv\" />\n", &rgba));
+    // The plane moved to z = 0.5 and x = 1, so the world z is 0.5 where the object's would be 0, and
+    // the world x of a column is its view-space x at that depth.
+    const int px = 20;
+    const float* pixel = &rgba[4 * pixelIndex(px, 16)];
+    const float x = (px + 0.5f - kSize / 2) / (kSize / 2) * 5.5f * 18.f / 35.f;
+    EXPECT_NEAR(x, pixel[0], 0.08f);
+    EXPECT_NEAR(0.5f, pixel[2], 0.05f);
 }

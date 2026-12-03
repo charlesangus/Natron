@@ -11,16 +11,17 @@ Checks:
     points selected there and Enter write "0-2" into the field;
   - the display bar's Group List toggle (sceneGroupList) shows the list over the view; clicking
     "top" selects as many points as the list counts for it;
-  - colouring "top" and "bottom" through their swatches authors two highlight guides,
-    HighlightPoints0 and HighlightPoints1, which stay while the list is hidden, and the reopened
-    list shows both swatches checked;
+  - a swatch opens the colour menu (geoGroupListColourMenu): its Coloured action colours "top" in
+    a default colour, and a colour typed into its picker's hex field colours "bottom" in that colour;
+    the two highlight guides, HighlightPoints0 and HighlightPoints1, stay while the list is hidden,
+    and the reopened list shows both swatches coloured, bottom in the picked colour;
   - Shift+P opens the pattern field (geoPatternField); @P.y>0 selects the same points as the "top"
     group, the upper half of the sphere, and fewer than all of them;
   - on a second branch, GeoPrimitive -> GeoPython (names every point pieceN, past the 200-entry cap)
     -> GeoTransform, the dropdown shows its filter field; typing "piece12" there key by key keeps
     the focus in the field and narrows the @name entries at each key;
   - with the Viewer back on the first GeoTransform and the list hidden, the project is saved, reset
-    and reopened: top and bottom are coloured again.
+    and reopened: top and bottom are coloured again, bottom still in the picked colour.
 
 The three points are selected through the pattern field rather than by clicking, so the test does
 not depend on where the sphere's points land on screen.
@@ -40,6 +41,7 @@ import traceback
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 30.0
+PICKED_RGB = (0x40, 0x80, 0xC0)
 PICK_TIMEOUT_S = 5.0
 SETTLE_MS = 700
 STARTUP_TIMEOUT_S = 60.0
@@ -238,6 +240,25 @@ try:
                 continue
         return None
 
+    def swatch_rgb(name):
+        button = swatch(name)
+        if button is None or not button.property("coloured"):
+            return None
+        image = button.icon().pixmap(button.iconSize()).toImage()
+        c = image.pixelColor(image.width() // 2, image.height() // 2)
+        return (c.red(), c.green(), c.blue())
+
+    def close_to(rgb, expected):
+        return rgb is not None and all(abs(a - b) <= 2 for a, b in zip(rgb, expected))
+
+    def open_colour_menu(name):
+        button = swatch(name)
+        require(button is not None, "the Group List has a swatch for %s" % name)
+        button.click()
+        ok = yield ("until", lambda: find_widget(QMenu, "geoGroupListColourMenu") is not None, POLL_TIMEOUT_S)
+        require(ok, "the %s swatch opens the colour menu" % name)
+        return find_widget(QMenu, "geoGroupListColourMenu")
+
     def select_by_pattern(pattern):
         key(view(), Qt.Key_P, Qt.ShiftModifier)
         ok = yield ("until", lambda: find_widget(QLineEdit, "geoPatternField") is not None, PICK_TIMEOUT_S)
@@ -328,11 +349,23 @@ try:
         top_selection = selection()
         report("NOTE top's selection pattern: %r" % (top_selection,))
 
-        for name in ("top", "bottom"):
-            button = swatch(name)
-            require(button is not None, "the Group List has a swatch for %s" % name)
-            button.click()
-            QApplication.processEvents()
+        menu = yield from open_colour_menu("top")
+        shown = [a for a in menu.actions() if a.objectName() == "geoGroupListColourShown"]
+        require(len(shown) == 1 and not shown[0].isChecked(), "the colour menu has an unchecked Coloured action")
+        shown[0].trigger()
+        menu.close()
+        ok = yield ("until", lambda: swatch_rgb("top") is not None, POLL_TIMEOUT_S)
+        check(ok, "the Coloured action colours top")
+        menu = yield from open_colour_menu("bottom")
+        hex_field = hold(menu.findChild(QLineEdit, "ColorSelectorHex"))
+        require(hex_field is not None, "the colour menu holds the colour picker")
+        hex_field.setText("#4080c0")
+        hex_field.returnPressed.emit()
+        QApplication.processEvents()
+        menu.close()
+        ok = yield ("until", lambda: close_to(swatch_rgb("bottom"), PICKED_RGB), POLL_TIMEOUT_S)
+        check(ok, "picking #4080c0 colours bottom in it (%r)" % (swatch_rgb("bottom"),))
+        check(not close_to(swatch_rgb("top"), PICKED_RGB), "and leaves top in its own colour (%r)" % (swatch_rgb("top"),))
         ok = yield ("until", lambda: (guide("HighlightPoints0") or [0])[0] > 0 and (guide("HighlightPoints1") or [0])[0] > 0,
                     POLL_TIMEOUT_S)
         check(ok, "colouring two groups authors two highlight guides (%r, %r)" % (guide("HighlightPoints0"), guide("HighlightPoints1")))
@@ -350,8 +383,9 @@ try:
         require(ok, "the Group List shows again")
         tree = find_widget(QTreeWidget, "geoGroupListTree")
         yield ("until", lambda: swatch("top") is not None and swatch("bottom") is not None, POLL_TIMEOUT_S)
-        check(all(swatch(n) is not None and swatch(n).isChecked() for n in ("top", "bottom")),
-              "reopened, the list shows top and bottom checked")
+        check(all(swatch_rgb(n) is not None for n in ("top", "bottom")) and close_to(swatch_rgb("bottom"), PICKED_RGB),
+              "reopened, the list shows top and bottom coloured, bottom in the picked colour (%r, %r)"
+              % (swatch_rgb("top"), swatch_rgb("bottom")))
 
         section("pattern selection")
         bottom_count = int(list_item(tree, "bottom").text(2))
@@ -427,6 +461,11 @@ try:
                     POLL_TIMEOUT_S)
         check(ok, "the reopened project colours top and bottom with the list hidden (%r, %r)"
               % (guide("HighlightPoints0"), guide("HighlightPoints1")))
+        toggle = find_widget(QToolButton, "sceneGroupList")
+        require(toggle is not None, "the reopened Viewer has the Group List toggle")
+        toggle.click()
+        ok = yield ("until", lambda: close_to(swatch_rgb("bottom"), PICKED_RGB) and swatch_rgb("top") is not None, POLL_TIMEOUT_S)
+        check(ok, "the reopened list keeps bottom's picked colour (%r, %r)" % (swatch_rgb("top"), swatch_rgb("bottom")))
 
     run(steps())
 except Exception:

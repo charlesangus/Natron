@@ -142,8 +142,16 @@ namespace YamlDetail {
             }
             if (!bars.groupColours.empty()) {
                 emitKey(em, "groupColours");
-                em << YAML::Value;
-                emitStringList(em, bars.groupColours);
+                em << YAML::Value << YAML::BeginSeq;
+                for (const ViewerGroupColourSerialization& colour : bars.groupColours) {
+                    em << YAML::Flow << YAML::BeginMap;
+                    emitKey(em, "group");
+                    em << YAML::Value;
+                    emitString(em, colour.group);
+                    emitFloatTriple(em, "colour", colour.r, colour.g, colour.b);
+                    em << YAML::EndMap;
+                }
+                em << YAML::EndSeq;
             }
             em << YAML::EndMap;
         }
@@ -161,8 +169,22 @@ namespace YamlDetail {
                 }
             }
             if (YAML::Node colours = reader.get("groupColours")) {
-                const std::list<std::string> keys = readStringList(colours, context + ".groupColours");
-                bars.groupColours.assign(keys.begin(), keys.end());
+                const std::string listContext = context + ".groupColours";
+                if (!colours.IsSequence()) {
+                    fail(colours, listContext, "expected a list of coloured groups");
+                }
+                for (std::size_t i = 0; i < colours.size(); ++i) {
+                    const std::string entryContext = listContext + "[" + std::to_string(i) + "]";
+                    MapReader entry(colours[i], entryContext, warnings);
+                    ViewerGroupColourSerialization colour;
+                    colour.group = readString(entry.get("group"), entryContext + ".group");
+                    const std::vector<float> rgb = readFloatTriple(entry.get("colour"), entryContext + ".colour");
+                    colour.r = rgb[0];
+                    colour.g = rgb[1];
+                    colour.b = rgb[2];
+                    entry.finish();
+                    bars.groupColours.push_back(colour);
+                }
             }
             reader.finish();
 

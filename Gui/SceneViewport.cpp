@@ -4478,6 +4478,48 @@ struct SceneViewportRenderer::Implementation {
      * face lit black (a scene without lights, or a face turned from the light) would show none of
      * it. Needs no stage lock.
      **/
+    void drawOverlayLines(const GfFrustum& frustum,
+                          const SceneOverlayLines& lines)
+    {
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeProjectionMatrix().GetArray());
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeViewMatrix().GetArray());
+
+        glDisable(GL_LIGHTING);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDepthMask(GL_FALSE);
+        // Pulled a hair towards the eye so that a line wins over the surface and wire it lies on,
+        // while the geometry in front of it still hides it.
+        glDepthRange(0., 0.99999);
+        glLineWidth(lines.width);
+        glColor4f(lines.colour[0], lines.colour[1], lines.colour[2], 1.f);
+        glBegin(GL_LINES);
+        for (std::size_t i = 0; i + 1 < lines.points.size(); i += 2) {
+            const std::array<float, 3>& a = lines.points[i];
+            const std::array<float, 3>& b = lines.points[i + 1];
+            glVertex3f(a[0], a[1], a[2]);
+            glVertex3f(b[0], b[1], b[2]);
+        }
+        glEnd();
+        glLineWidth(1.f);
+        glDepthRange(0., 1.);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_DEPTH_TEST);
+
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+    }
+
     void drawDisplayHighlight(const GfFrustum& frustum)
     {
         std::lock_guard<std::mutex> lock(displayResolvedMutex);
@@ -5682,7 +5724,10 @@ struct SceneViewportRenderer::Implementation {
         if (stageReadable && displayHighlight) {
             resolveDisplayHighlight();
         }
-        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight) {
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        const std::shared_ptr<const SceneOverlayLines> overlay = editor ? editor->overlayLines() : std::shared_ptr<const SceneOverlayLines>();
+        const bool overlayShown = overlay && !overlay->points.empty();
+        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight && !overlayShown) {
             return;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -5705,6 +5750,9 @@ struct SceneViewportRenderer::Implementation {
         }
         if (showGuides) {
             drawGuides(frustum, width, height, stageReadable);
+        }
+        if (overlayShown) {
+            drawOverlayLines(frustum, *overlay);
         }
         if (handleFrame) {
             drawTransformHandles(*handleFrame, handleSelection, frustum, width, height);
@@ -10651,9 +10699,11 @@ struct GeoHandleResolution {
     GeoDetailConstPtr detail;
     GeoComponentEnum pickMode = eGeoComponentObjects;
     GeoComponentSelection selection;
+    int pivot = 0;
     bool found = false;
     NodeWPtr node;
     GeoNodeHandle handle;
+    std::vector<GeoHandleKnobValue> recentre;
     bool creates = false;
     QString problem;
 };
@@ -11012,12 +11062,15 @@ struct SceneViewport::Implementation {
     // GeoTransform), the handle, and the last reason none is shown, told once.
     NodeWPtr geoHandleNode;
     GeoNodeHandle geoHandle;
+    // The pivot move that puts geoHandle on the picked components, written with a drag of it.
+    std::vector<GeoHandleKnobValue> geoHandleRecentre;
     bool geoHandleCreates = false;
     QString geoHandleProblem;
     GeoHandleResolution geoHandleResolution;
     // A drag of it: the handle and every knob dimension it binds as they were at the press, and
     // for a GeoTransform yet to be created, the geometry and selection its group comes from.
     GeoNodeHandle geoDragHandle;
+    std::vector<GeoHandleKnobValue> geoDragRecentre;
     std::vector<SceneKnobEdit> geoDragEdits;
     bool geoDragWritten = false;
     bool geoDragCreates = false;
@@ -16902,19 +16955,30 @@ SceneViewport::refreshGeoHandles()
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
     const int policy = settings ? (int)settings->getViewer3DTransformTarget() : (int)Settings::eViewer3DTransformTargetOwner;
     const int tool = _imp->renderer.getTransformTool();
+    const int pivot = _imp->renderer.getTransformPivot();
     const U64 viewedMarks = viewed ? viewed->getHashMarkCount() : 0;
     const U64 openMarks = open ? open->getHashMarkCount() : 0;
     const bool upToDate = cached.valid && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
         && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
         && (cached.open.lock() == open) && (cached.openMarks == openMarks) && (cached.detail == detail)
-        && (cached.pickMode == _imp->geoPickMode) && (cached.selection == _imp->componentSelection)
+        && (cached.pickMode == _imp->geoPickMode) && (cached.selection == _imp->componentSelection) && (cached.pivot == pivot)
         && (!cached.found || cached.node.lock());
     if (!upToDate) {
         NodePtr resolvedNode;
         cached.handle = GeoNodeHandle();
+        cached.recentre.clear();
         cached.creates = false;
         cached.problem.clear();
         cached.found = resolveGeoHandle(&resolvedNode, &cached.handle, &cached.creates, &cached.problem);
+        const bool picked = (_imp->geoPickMode != eGeoComponentObjects) && !_imp->componentSelection.empty();
+        std::array<double, 3> centre;
+        if (cached.found && !cached.creates && picked && detail && (pivot == SceneTransform::ePivotSelectionCentre)
+            && (tool != SceneTransform::eToolNodeHandle) && GeoEdit::centre(*detail, GeoEdit::targets(*detail, _imp->componentSelection), &centre)) {
+            GeoNodeHandle recentred;
+            if (geoHandleRecentre(cached.handle, centre, &recentred, &cached.recentre)) {
+                cached.handle = recentred;
+            }
+        }
         cached.node = resolvedNode;
         cached.geometryContext = _imp->geometryContext;
         cached.tool = tool;
@@ -16927,6 +16991,7 @@ SceneViewport::refreshGeoHandles()
         cached.detail = detail;
         cached.pickMode = _imp->geoPickMode;
         cached.selection = _imp->componentSelection;
+        cached.pivot = pivot;
         cached.valid = true;
     }
     const NodePtr node = cached.node.lock();
@@ -16954,6 +17019,7 @@ SceneViewport::refreshGeoHandles()
     }
     _imp->geoHandleNode = node;
     _imp->geoHandle = handle;
+    _imp->geoHandleRecentre = cached.recentre;
     _imp->geoHandleCreates = creates;
     _imp->renderer.setGeoHandles(handle, readOnly);
 } // SceneViewport::refreshGeoHandles
@@ -18150,6 +18216,7 @@ void
 SceneViewport::beginGeoDrag()
 {
     _imp->geoDragHandle = _imp->geoHandle;
+    _imp->geoDragRecentre = _imp->geoHandleRecentre;
     _imp->geoDragCreates = _imp->geoHandleCreates;
     _imp->geoDragWritten = false;
     _imp->geoDragEdits.clear();
@@ -18225,7 +18292,18 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
     }
 
     std::vector<GeoHandleKnobValue> values;
-    if (!moved || !computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, pivotMode, change.value, change.second, &values)) {
+    if (moved && computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, pivotMode, change.value, change.second, &values)) {
+        // The handle was drawn on the picked components: the pivot goes there with the drag.
+        for (const GeoHandleKnobValue& r : _imp->geoDragRecentre) {
+            const bool dragged = std::any_of(values.begin(), values.end(), [&r](const GeoHandleKnobValue& v) { return (v.knob == r.knob) && (v.dimension == r.dimension); });
+            if (!dragged) {
+                values.push_back(r);
+            }
+        }
+    } else {
+        values.clear();
+    }
+    if (values.empty()) {
         // Escape, or a drag back to where it started, takes back what the drag wrote.
         if (_imp->geoDragWritten) {
             restoreSceneKnobEdits(node, _imp->frame, _imp->geoDragEdits);

@@ -5,6 +5,7 @@ Graph: USDLight Key (Prim Path /Key, translate 3 1 0) into Viewer1, then GeoPrim
 GeoEdit Edit into Viewer1. Navigation uses the Maya preset.
 
 Checks:
+  - the snap mode preference defaults to Increments and the translate step to 0.1;
   - the left bar's snap button turns the Viewer 3D Snap preference on and off, and its menu holds
     snap, snapGrid, snapIncrements and the three step fields;
   - with grid snapping on, a drag of the light's X arrow leaves translate X on a multiple of the
@@ -35,6 +36,8 @@ LIGHT = "/Key"
 TRANSLATE_X = 0
 ROTATE_X = 3
 SNAP_GRID = 0
+SNAP_INCREMENTS = 1
+DEFAULT_TRANSLATE_STEP = 0.1
 ROTATE_STEP = 15.0
 TOL = 1e-4
 
@@ -58,6 +61,7 @@ try:
     snap = preference("viewer3DSnap")
     snap_mode = preference("viewer3DSnapMode")
     rotate_step = preference("viewer3DSnapRotateStep")
+    translate_step = preference("viewer3DSnapTranslateStep")
     originals = [(p, p.getValue()) for p in (navigation, handle_size, snap, snap_mode, rotate_step)]
     navigation.setValue(MAYA_PRESET)
     handle_size.setValue(1.0)
@@ -215,6 +219,12 @@ try:
         send_key(v, QEvent.KeyPress, Qt.Key_A)
         send_key(v, QEvent.KeyRelease, Qt.Key_A)
         yield settle()
+
+        section("Snapping defaults")
+        check(snap_mode.getDefaultValue() == SNAP_INCREMENTS,
+              "the snap mode defaults to Increments (got %r)" % (snap_mode.getDefaultValue(),))
+        check(abs(translate_step.getDefaultValue() - DEFAULT_TRANSLATE_STEP) < TOL,
+              "the translate step defaults to 0.1 (got %r)" % (translate_step.getDefaultValue(),))
 
         section("The snap button and menu")
         button = control("sceneToolSnap")

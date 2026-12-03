@@ -164,9 +164,10 @@ row, and the rest restores.
 A viewer's `viewerBars` holds whether its tool, display and top bars show, as booleans:
 `toolBar2D`, `toolBar3D`, `displayBar2D`, `displayBar3D` and `topBar3D`. The 2D keys apply while
 the viewer shows an image, the 3D keys while it shows a scene or geometry; the top bar shows only
-in the 3D view. `groupColours`, a list, names the groups the 3D view's group list colours, as
-`class:name` with class `points`, `edges` or `primitives`, in the order they were coloured; it is
-left out while no group is coloured. The map is left out while every flag has its default (the
+in the 3D view. `groupColours`, a list, holds the groups the 3D view's group list colours, in the
+order they were coloured. Each entry is a map: `group` names the group as `class:name` with class
+`points`, `edges` or `primitives`, and `colour` is its `[r, g, b]`. The list is left out while no
+group is coloured. The map is left out while every flag has its default (the
 bars shown in the 3D view and hidden in the 2D view) and no group is coloured. A key left out
 takes its default.
 

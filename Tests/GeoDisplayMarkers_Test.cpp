@@ -249,6 +249,58 @@ TEST_F(GeoDisplayMarkersTest, SelectedCategoryOwnSizeSplitsThePointMarkers)
     EXPECT_EQ(guide("PointMarkers").version, rest.version);
 }
 
+TEST_F(GeoDisplayMarkersTest, EdgesModeDrawsEveryEdgeOnce)
+{
+    serve(makeQuad());
+    _display.setOptions(GeoDisplayOptions());
+    _display.setComponentState(eGeoComponentEdges, GeoComponentSelection());
+    sync();
+    EXPECT_EQ(guide("EdgeMarkers").count, 4);
+    EXPECT_GT(guide("EdgeMarkers").width, 0.f);
+
+    _display.setComponentState(eGeoComponentPoints, GeoComponentSelection());
+    sync();
+    EXPECT_FALSE(hasGuide("EdgeMarkers"));
+    EXPECT_EQ(guide("PointMarkers").count, 4);
+
+    _display.setComponentState(eGeoComponentObjects, GeoComponentSelection());
+    sync();
+    EXPECT_FALSE(hasGuide("EdgeMarkers"));
+}
+
+TEST_F(GeoDisplayMarkersTest, SelectedEdgesAreDrawnWiderThanTheLineSize)
+{
+    serve(makeQuad());
+    GeoDisplayOptions options;
+    options.markers.categories[eViewerMarkerCategorySelected].lineSize = 2.;
+    options.markers.useDisplayed[eViewerMarkerCategorySelected] = false;
+    _display.setOptions(options);
+    GeoComponentSelection selection;
+    selection.type = eGeoComponentEdges;
+    selection.edges.push_back(GeoEdge(0, 1));
+    _display.setComponentState(eGeoComponentEdges, selection);
+    sync();
+    EXPECT_EQ(guide("SelectedEdges").count, 1);
+    std::shared_ptr<const SceneOverlayLines> lines = _display.overlayLines();
+    ASSERT_TRUE(lines != nullptr);
+    EXPECT_EQ(lines->points.size(), std::size_t(2));
+    EXPECT_FLOAT_EQ(lines->width, 4.f);
+
+    // A Selected line size alone resizes the lines, which keep their points.
+    options.markers.categories[eViewerMarkerCategorySelected].lineSize = 1.;
+    ASSERT_TRUE(_display.setOptions(options));
+    sync();
+    lines = _display.overlayLines();
+    ASSERT_TRUE(lines != nullptr);
+    EXPECT_EQ(lines->points.size(), std::size_t(2));
+    EXPECT_FLOAT_EQ(lines->width, 3.f);
+
+    _display.setComponentState(eGeoComponentEdges, GeoComponentSelection());
+    sync();
+    lines = _display.overlayLines();
+    EXPECT_TRUE(!lines || lines->points.empty());
+}
+
 TEST_F(GeoDisplayMarkersTest, NearPointerMarkersFollowThePointer)
 {
     const int n = 101;

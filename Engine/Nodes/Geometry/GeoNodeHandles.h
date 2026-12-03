@@ -114,6 +114,17 @@ bool computeGeoHandleValues(const GeoNodeHandle& handle,
                             std::vector<GeoHandleKnobValue>* values);
 
 /**
+ * @brief @p handle with its frame moved to @p origin, as a pivot move there would put it: the
+ * pivot moves and the translate takes up the move, so the geometry stays put. @p values gets the
+ * knob values of that move, which @p recentred reads as its starting values. False, writing
+ * nothing to @p recentred, for a handle without a pivot.
+ **/
+bool geoHandleRecentre(const GeoNodeHandle& handle,
+                       const GeoNodeHandle::Vec3& origin,
+                       GeoNodeHandle* recentred,
+                       std::vector<GeoHandleKnobValue>* values);
+
+/**
  * @brief The knobs of a translate, rotate, scale and pivot transform, composed as
  * geoComposeTransform() does with the scale multiplied by uniformScale. uniformScale and pivot
  * may be null, for a transform without them.

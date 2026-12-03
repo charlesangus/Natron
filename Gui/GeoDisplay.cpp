@@ -44,6 +44,7 @@
 #include <QPointF>
 #include <QString>
 
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
@@ -65,11 +66,16 @@ const char* const kPackedBoundsName = "PackedBounds";
 const char* const kSelectedPointsName = "SelectedPoints";
 const char* const kSelectedPrimitivesName = "SelectedPrimitives";
 const char* const kSelectedEdgesName = "SelectedEdges";
+const char* const kEdgeMarkersName = "EdgeMarkers";
 const char* const kFalloffPointsName = "FalloffPoints";
 // The prim of a marker guide holding the selected components' share, when their settings differ.
 const char* const kSelectedSuffix = "Selected";
 const GfVec3f kSelectionColour(1.f, 0.8f, 0.1f);
 const GfVec3f kNoFalloffColour(0.1f, 0.25f, 1.f);
+// Subdued, so that the hulls, the highlights and the selection all read over it.
+const GfVec3f kEdgeMarkerColour(0.45f, 0.55f, 0.65f);
+// How many device pixels wider than the line size the selected edges are drawn.
+const float kSelectedEdgeExtraPixels = 2.f;
 
 // The layer's content changes in place, so one hash stands for it whatever it holds.
 const U64 kGuideLayerHash = 0x4e47656f44697370ULL;
@@ -1483,6 +1489,23 @@ collectSelectionGuides(const GeoDetail& detail,
     }
 }
 
+// Every edge of detail once, as segments, however many primitives share it.
+void
+collectEdgeMarkers(const GeoDetail& detail,
+                   VtVec3fArray* lines)
+{
+    std::vector<GeoEdge> edges;
+    geoForEachEdge(detail, [&edges](const GeoEdge& edge, GeoOffset) {
+        edges.push_back(edge);
+    });
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    lines->reserve(edges.size() * 2);
+    for (const GeoEdge& edge : edges) {
+        addSegment(lines, toVec(detail.pointPosition(edge.p0)), toVec(detail.pointPosition(edge.p1)));
+    }
+}
+
 void
 authorGuide(const SdfLayerHandle& layer,
             const SdfPrimSpecHandle& root,
@@ -1690,6 +1713,7 @@ struct GeoDisplay::Implementation {
     // Bumped when the pointer or view moves while a guide is shown near the pointer.
     U64 pointerVersion = 0;
     std::map<std::string, GeoGuideSummary> guideSummary;
+    std::shared_ptr<const SceneOverlayLines> overlay;
 
     std::atomic<bool> staged { false };
     std::atomic<U64> refreshes { 0 };
@@ -1707,6 +1731,7 @@ struct GeoDisplay::Implementation {
     GeoDisplayOptions authoredOptions;
     U64 authoredComponentVersion = 0;
     U64 authoredFalloffVersion = 0;
+    bool authoredEdgeMarkers = false;
     std::array<std::vector<double>, eGuideCount> authoredGuideKeys;
     std::array<std::vector<double>, eLabelCount> authoredLabelKeys;
     // Per detail of authoredDetails, what its guides near the pointer are found through.
@@ -1936,6 +1961,7 @@ GeoDisplay::editStage(SceneStage& stage,
     ctx.split = (!ctx.selectedPoints.empty() || !ctx.selectedPrimitives.empty()) && !(displayed == selected);
     // Picking points shows every point as a marker, so that what can be picked is seen.
     const bool markAllPoints = (componentMode == eGeoComponentPoints) && single;
+    const bool markAllEdges = (componentMode == eGeoComponentEdges) && single;
 
     // Each guide and label set is rebuilt only for a change of what it is drawn from: a pick
     // touches the selection's guides and only those markers and labels kept by category or shown
@@ -1947,7 +1973,7 @@ GeoDisplay::editStage(SceneStage& stage,
     std::array<bool, eGuideCount> guideOwed;
     GuideBuckets nearOwed {};
     std::array<std::vector<double>, eGuideCount> guideKeys;
-    bool anyGuideOwed = false, anyNearOwed = false, anyGuideShown = markAllPoints;
+    bool anyGuideOwed = false, anyNearOwed = false, anyGuideShown = markAllPoints || markAllEdges;
     for (int g = 0; g < eGuideCount; ++g) {
         guideKeys[g] = guideKey(MarkerGuideEnum(g), ctx, markAllPoints, componentVersion);
         guideOwed[g] = detailsChanged || (guideKeys[g] != _imp->authoredGuideKeys[g]);
@@ -1970,12 +1996,13 @@ GeoDisplay::editStage(SceneStage& stage,
     const bool highlightOwed = detailsChanged || (options.highlightGroups != _imp->authoredOptions.highlightGroups);
     const bool selectionOwed = detailsChanged || (componentVersion != _imp->authoredComponentVersion);
     const bool falloffOwed = (detailsChanged && !falloff.empty()) || (falloffVersion != _imp->authoredFalloffVersion);
+    const bool edgeMarkersOwed = detailsChanged || (markAllEdges != _imp->authoredEdgeMarkers);
     const bool optionsChanged = !(options == _imp->authoredOptions);
     _imp->authoredOptions = options;
     _imp->authoredComponentVersion = componentVersion;
     _imp->authoredFalloffVersion = falloffVersion;
     _imp->authoredPointerVersion = pointerVersion;
-    if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !convertsChanged && !optionsChanged) {
+    if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !edgeMarkersOwed && !convertsChanged && !optionsChanged) {
         return edited;
     }
 
@@ -2067,6 +2094,10 @@ GeoDisplay::editStage(SceneStage& stage,
     }
     if (selectionOwed && single) {
         collectSelectionGuides(*converts.front()->detail(), componentSelection, &selectedPoints, &extras);
+    }
+    VtVec3fArray edgeMarkers;
+    if (edgeMarkersOwed && markAllEdges) {
+        collectEdgeMarkers(*converts.front()->detail(), &edgeMarkers);
     }
 
     std::map<std::string, GeoGuideSummary>& summary = _imp->summary;
@@ -2184,6 +2215,17 @@ GeoDisplay::editStage(SceneStage& stage,
             } else {
                 resized(root, kPackedBoundsName, packedLine);
             }
+            const float edgeLine = viewerMarkerLineWidth(displayed, lineWidth, false);
+            if (edgeMarkersOwed) {
+                if (!edgeMarkers.empty()) {
+                    authorGuide(layer, root, kEdgeMarkersName, true, edgeMarkers, edgeLine, kEdgeMarkerColour);
+                    authored(kEdgeMarkersName, int(edgeMarkers.size() / 2), edgeLine);
+                } else {
+                    removed(root, kEdgeMarkersName);
+                }
+            } else {
+                resized(root, kEdgeMarkersName, edgeLine);
+            }
             const float selectedPoint = viewerMarkerPointWidth(selected, markerWidth, true);
             const float selectedLine = viewerMarkerLineWidth(selected, lineWidth, true);
             if (selectionOwed) {
@@ -2220,6 +2262,7 @@ GeoDisplay::editStage(SceneStage& stage,
         }
     }
     _imp->authored = true;
+    _imp->authoredEdgeMarkers = markAllEdges;
     _imp->authoredDetails = details;
     _imp->authoredGuideKeys = guideKeys;
     _imp->authoredLabelKeys = labelKeys;
@@ -2228,6 +2271,22 @@ GeoDisplay::editStage(SceneStage& stage,
         _imp->converts.swap(converts);
         if (selectionOwed) {
             _imp->selectedPoints.swap(selectedPoints);
+        }
+        if (selectionOwed || optionsChanged) {
+            // The stage draws curves one pixel wide whatever their widths: the selected edges
+            // are drawn over it, wider than the hulls and the edge markers they lie on.
+            std::shared_ptr<SceneOverlayLines> overlay = std::make_shared<SceneOverlayLines>();
+            if (selectionOwed) {
+                overlay->points.reserve(extras.selectedEdges.size());
+                for (const GfVec3f& p : extras.selectedEdges) {
+                    overlay->points.push_back({ p[0], p[1], p[2] });
+                }
+            } else if (_imp->overlay) {
+                overlay->points = _imp->overlay->points;
+            }
+            overlay->colour = { kSelectionColour[0], kSelectionColour[1], kSelectionColour[2] };
+            overlay->width = float(selected.lineSize) + kSelectedEdgeExtraPixels;
+            _imp->overlay = std::move(overlay);
         }
         for (int k = 0; k < eLabelCount; ++k) {
             if (labelOwed[k]) {
@@ -2244,6 +2303,17 @@ bool
 GeoDisplay::showsGuidePurpose() const
 {
     return _imp->staged;
+}
+
+std::shared_ptr<const SceneOverlayLines>
+GeoDisplay::overlayLines() const
+{
+    if (!_imp->staged) {
+        return std::shared_ptr<const SceneOverlayLines>();
+    }
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->overlay;
 }
 
 U64
@@ -2391,8 +2461,10 @@ GeoDisplay::setComponentState(GeoComponentEnum mode,
                               const GeoComponentSelection& selection)
 {
     std::lock_guard<std::mutex> lock(_imp->mutex);
-    // Picking points marks every point; any pick may move components between categories.
-    const bool markersChange = ((mode == eGeoComponentPoints) != (_imp->componentMode == eGeoComponentPoints));
+    // Picking points marks every point and picking edges draws every edge; any pick may move
+    // components between categories.
+    const bool markersChange = ((mode == eGeoComponentPoints) != (_imp->componentMode == eGeoComponentPoints))
+        || ((mode == eGeoComponentEdges) != (_imp->componentMode == eGeoComponentEdges));
     const bool selectionChange = !(selection == _imp->componentSelection);
     _imp->componentMode = mode;
     _imp->componentSelection = selection;

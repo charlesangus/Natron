@@ -41,8 +41,10 @@
 #include "Engine/Geo/GeoGroupSummary.h"
 #include "Gui/GeoDisplay.h"
 #include "Gui/GuiFwd.h"
+#include "Serialization/SerializationFwd.h"
 
 class QTimer;
+class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -54,7 +56,8 @@ class SceneViewport;
  * @brief The groups of the geometry a 3D view shows, listed over the view's top-left corner by
  * class with their member counts. Clicking a group replaces the component selection with its
  * members, Shift adds them and Ctrl removes them, carried over to the pick mode when that is
- * another component type. Each group's swatch draws it in a colour of its own.
+ * another component type. Clicking a group's swatch opens a colour picker: the view draws the
+ * group in the colour picked there, a colour of its own until the user picks one.
  *
  * While shown it checks whether the view shows another detail: the counts follow it, and the
  * list is rebuilt only when the groups themselves differ.
@@ -77,14 +80,11 @@ public:
     // Called after the user colours or uncolours a group.
     void setHighlightCallback(const std::function<void()>& callback);
 
-    /**
-     * @brief The coloured groups as "class:name" strings, class being points, edges or primitives,
-     * in the order they were turned on: what a viewer saves.
-     **/
-    std::vector<std::string> highlightKeys() const;
+    // The coloured groups in the order they were turned on: what a viewer saves.
+    std::vector<Serialization::ViewerGroupColourSerialization> highlightColours() const;
 
-    // Colours the groups keys names, as highlightKeys() gives them, and no other; no callback.
-    void setHighlightKeys(const std::vector<std::string>& keys);
+    // Colours the groups colours names, as highlightColours() gives them, and no other; no callback.
+    void setHighlightColours(const std::vector<Serialization::ViewerGroupColourSerialization>& colours);
 
 private:
     virtual bool eventFilter(QObject* watched, QEvent* e) OVERRIDE FINAL;
@@ -96,7 +96,9 @@ private:
     void updateCounts();
     void rebuild(bool hasDetail);
     void selectGroup(GeoComponentEnum type, const std::string& name, Qt::KeyboardModifiers modifiers);
-    void setHighlighted(GeoComponentEnum type, const std::string& name, bool on);
+    void openColourMenu(QToolButton* swatch);
+    void clearGroupColour(GeoComponentEnum type, const std::string& name);
+    void setGroupColour(GeoComponentEnum type, const std::string& name, const std::array<float, 3>& colour);
     void refreshSwatches();
     std::array<float, 3> nextColour() const;
 

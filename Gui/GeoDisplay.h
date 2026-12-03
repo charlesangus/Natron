@@ -124,6 +124,8 @@ public:
 
     bool showsGuidePurpose() const override;
 
+    std::shared_ptr<const SceneOverlayLines> overlayLines() const override;
+
     /**
      * @brief Paints the labels turned on that land in view, over a widget of @p width by @p height
      * logical pixels drawn with @p viewProjection, a row-major matrix taking a world-space row

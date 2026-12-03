@@ -32,6 +32,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QHeaderView>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
@@ -41,10 +42,13 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include "Engine/AppManager.h"
 #include "Engine/Geo/GeoGroupSummary.h"
+#include "Gui/ColorSelectorWidget.h"
 #include "Gui/SceneViewport.h"
+#include "Serialization/NodeSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -342,20 +346,17 @@ GeoGroupList::rebuild(bool hasDetail)
             swatch->setObjectName(QString::fromUtf8("geoGroupListColour"));
             swatch->setProperty("groupName", name);
             swatch->setProperty("groupType", int(section.type));
-            swatch->setCheckable(true);
             swatch->setAutoRaise(true);
-            swatch->setToolTip(tr("Draws %1 in a colour of its own.").arg(name));
+            swatch->setToolTip(tr("Picks the colour the view draws %1 in.").arg(name));
             const GeoComponentEnum type = section.type;
             const std::string stdName = entry.name;
             const auto found = std::find_if(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
                 return (h.type == type) && (h.name == stdName);
             });
             const bool coloured = (found != _highlights.end());
-            swatch->setChecked(coloured);
+            swatch->setProperty("coloured", coloured);
             swatch->setIcon(swatchIcon(coloured ? &found->colour : nullptr));
-            QObject::connect(swatch, &QToolButton::toggled, this, [this, type, stdName](bool checked) {
-                setHighlighted(type, stdName, checked);
-            });
+            QObject::connect(swatch, &QToolButton::clicked, this, [this, swatch]() { openColourMenu(swatch); });
             _tree->setItemWidget(item, 0, swatch);
         }
     }
@@ -417,25 +418,85 @@ GeoGroupList::nextColour() const
 }
 
 void
-GeoGroupList::setHighlighted(GeoComponentEnum type,
+GeoGroupList::openColourMenu(QToolButton* swatch)
+{
+    const GeoComponentEnum type = GeoComponentEnum(swatch->property("groupType").toInt());
+    const std::string name = swatch->property("groupName").toString().toStdString();
+    const auto found = std::find_if(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
+        return (h.type == type) && (h.name == name);
+    });
+    const bool coloured = (found != _highlights.end());
+    const std::array<float, 3> colour = coloured ? found->colour : nextColour();
+
+    QMenu* menu = new QMenu(this);
+    menu->setObjectName(QString::fromUtf8("geoGroupListColourMenu"));
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->setToolTipsVisible(true);
+    QAction* shown = menu->addAction(tr("Coloured"));
+    shown->setObjectName(QString::fromUtf8("geoGroupListColourShown"));
+    shown->setCheckable(true);
+    shown->setChecked(coloured);
+    shown->setToolTip(tr("Draws %1 in the colour below. Picking a colour turns this on.").arg(QString::fromStdString(name)));
+
+    ColorSelectorWidget* selector = new ColorSelectorWidget(false, ProjectColorManagementPtr(), menu);
+    selector->setColor(colour[0], colour[1], colour[2], 1.f);
+    QWidgetAction* selectorAction = new QWidgetAction(menu);
+    selectorAction->setDefaultWidget(selector);
+    menu->addAction(selectorAction);
+
+    QObject::connect(shown, &QAction::toggled, this, [this, type, name, selector](bool on) {
+        if (on) {
+            float r, g, b, a;
+            selector->getColor(&r, &g, &b, &a);
+            setGroupColour(type, name, { r, g, b });
+        } else {
+            clearGroupColour(type, name);
+        }
+    });
+    QObject::connect(selector, &ColorSelectorWidget::colorChanged, this, [this, type, name, shown](float r, float g, float b, float) {
+        setGroupColour(type, name, { r, g, b });
+        const QSignalBlocker blocker(shown);
+        shown->setChecked(true);
+    });
+    menu->popup(swatch->mapToGlobal(QPoint(0, swatch->height())));
+}
+
+void
+GeoGroupList::setGroupColour(GeoComponentEnum type,
                              const std::string& name,
-                             bool on)
+                             const std::array<float, 3>& colour)
 {
     const auto found = std::find_if(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
         return (h.type == type) && (h.name == name);
     });
-    if (on == (found != _highlights.end())) {
-        return;
-    }
-    if (on) {
+    if (found == _highlights.end()) {
         GeoHighlightGroup group;
         group.type = type;
         group.name = name;
-        group.colour = nextColour();
+        group.colour = colour;
         _highlights.push_back(group);
+    } else if (found->colour == colour) {
+        return;
     } else {
-        _highlights.erase(found);
+        found->colour = colour;
     }
+    refreshSwatches();
+    if (_highlightCallback) {
+        _highlightCallback();
+    }
+}
+
+void
+GeoGroupList::clearGroupColour(GeoComponentEnum type,
+                               const std::string& name)
+{
+    const auto found = std::find_if(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
+        return (h.type == type) && (h.name == name);
+    });
+    if (found == _highlights.end()) {
+        return;
+    }
+    _highlights.erase(found);
     refreshSwatches();
     if (_highlightCallback) {
         _highlightCallback();
@@ -452,8 +513,7 @@ GeoGroupList::refreshSwatches()
             return (h.type == type) && (h.name == name);
         });
         const bool coloured = (found != _highlights.end());
-        const QSignalBlocker blocker(swatch);
-        swatch->setChecked(coloured);
+        swatch->setProperty("coloured", coloured);
         swatch->setIcon(swatchIcon(coloured ? &found->colour : nullptr));
     }
 }
@@ -470,37 +530,42 @@ const struct
 };
 } // anonymous namespace
 
-std::vector<std::string>
-GeoGroupList::highlightKeys() const
+std::vector<Serialization::ViewerGroupColourSerialization>
+GeoGroupList::highlightColours() const
 {
-    std::vector<std::string> keys;
+    std::vector<Serialization::ViewerGroupColourSerialization> colours;
     for (const GeoHighlightGroup& group : _highlights) {
         for (const auto& c : kHighlightClasses) {
             if (c.type == group.type) {
-                keys.push_back(std::string(c.id) + ":" + group.name);
+                Serialization::ViewerGroupColourSerialization colour;
+                colour.group = std::string(c.id) + ":" + group.name;
+                colour.r = group.colour[0];
+                colour.g = group.colour[1];
+                colour.b = group.colour[2];
+                colours.push_back(colour);
             }
         }
     }
 
-    return keys;
+    return colours;
 }
 
 void
-GeoGroupList::setHighlightKeys(const std::vector<std::string>& keys)
+GeoGroupList::setHighlightColours(const std::vector<Serialization::ViewerGroupColourSerialization>& colours)
 {
     _highlights.clear();
-    for (const std::string& key : keys) {
-        const std::size_t colon = key.find(':');
+    for (const Serialization::ViewerGroupColourSerialization& colour : colours) {
+        const std::size_t colon = colour.group.find(':');
         if (colon == std::string::npos) {
             continue;
         }
-        const std::string id = key.substr(0, colon);
+        const std::string id = colour.group.substr(0, colon);
         for (const auto& c : kHighlightClasses) {
             if (id == c.id) {
                 GeoHighlightGroup group;
                 group.type = c.type;
-                group.name = key.substr(colon + 1);
-                group.colour = nextColour();
+                group.name = colour.group.substr(colon + 1);
+                group.colour = { colour.r, colour.g, colour.b };
                 _highlights.push_back(group);
             }
         }

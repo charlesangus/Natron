@@ -42,6 +42,7 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
@@ -58,6 +59,7 @@ namespace {
 
 const int kTranslateX = 0;
 const int kRotateY = 4;
+const int kRotateZ = 5;
 const int kScaleX = 6;
 
 class GeoTransformHandlesTest
@@ -168,7 +170,63 @@ primitive(GeoIndex index)
     return selection;
 }
 
+std::array<double, 3>
+selectionCentre(const GeoDetail& detail,
+                const GeoComponentSelection& selection)
+{
+    std::array<double, 3> centre = { 0., 0., 0. };
+    EXPECT_TRUE(GeoEdit::centre(detail, GeoEdit::targets(detail, selection), &centre));
+
+    return centre;
+}
+
 } // namespace
+
+TEST(GeoSelectionCentre, OnThePointMidEdgeAndAtAPrimitivesPointsCentroid)
+{
+    const GeoDetail detail = cube();
+    const GeoIndexMap& points = detail.pointMap();
+
+    GeoComponentSelection point;
+    point.type = eGeoComponentPoints;
+    point.elements.push_back(3);
+    const std::array<double, 3> corner = detail.pointPosition(points.offsetFromIndex(3));
+    const std::array<double, 3> onPoint = selectionCentre(detail, point);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(corner[std::size_t(i)], onPoint[std::size_t(i)], 1e-12);
+    }
+
+    GeoEdge first;
+    bool found = false;
+    geoForEachEdge(detail, [&first, &found](const GeoEdge& edge, GeoOffset) {
+        if (!found) {
+            first = edge;
+            found = true;
+        }
+    });
+    ASSERT_TRUE(found);
+    GeoComponentSelection edge;
+    edge.type = eGeoComponentEdges;
+    edge.edges.push_back(GeoEdge(points.indexFromOffset(first.p0), points.indexFromOffset(first.p1)));
+    const std::array<double, 3> a = detail.pointPosition(first.p0);
+    const std::array<double, 3> b = detail.pointPosition(first.p1);
+    const std::array<double, 3> midEdge = selectionCentre(detail, edge);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR((a[std::size_t(i)] + b[std::size_t(i)]) * 0.5, midEdge[std::size_t(i)], 1e-12);
+    }
+
+    // A cube face's corners average to the face's centre: one coordinate on the face, the others 0.
+    const std::array<double, 3> face = selectionCentre(detail, primitive(0));
+    int onFace = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (std::abs(std::abs(face[std::size_t(i)]) - 0.5) < 1e-12) {
+            ++onFace;
+        } else {
+            EXPECT_NEAR(0., face[std::size_t(i)], 1e-12);
+        }
+    }
+    EXPECT_EQ(1, onFace);
+}
 
 TEST_F(GeoTransformHandlesTest, TranslateDragWritesTheBoundKnob)
 {
@@ -248,6 +306,64 @@ TEST_F(GeoTransformHandlesTest, PivotMoveKeepsTheGeometryInPlace)
     EXPECT_NEAR(origin[0] + 1., handle.origin[0], 1e-9);
     EXPECT_NEAR(origin[1], handle.origin[1], 1e-9);
     EXPECT_NEAR(origin[2], handle.origin[2], 1e-9);
+}
+
+TEST_F(GeoTransformHandlesTest, RecentredHandleTurnsAboutTheSelectionCentre)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    KnobDoublePtr scale = doubleKnob(node, kGeoTransformParamScale);
+    KnobDoublePtr pivot = doubleKnob(node, kGeoTransformParamPivot);
+    ASSERT_TRUE(translate && rotate && scale && pivot);
+    set3(translate, 1., 0., 0.);
+    set3(rotate, 0., 30., 0.);
+    set3(scale, 2., 1., 1.);
+    const GeoMatrix4 before = geoComposeTransform(value3(translate), value3(rotate), value3(scale), value3(pivot), eGeoRotateOrderXYZ);
+    const std::array<double, 3> input = { 0.5, 0.5, 0.5 };
+    const std::array<double, 3> picked = geoTransformPoint(before, input);
+
+    GeoNodeHandle handle, recentred;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    std::vector<GeoHandleKnobValue> moves;
+    ASSERT_TRUE(geoHandleRecentre(handle, picked, &recentred, &moves));
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_DOUBLE_EQ(picked[std::size_t(i)], recentred.origin[std::size_t(i)]);
+    }
+
+    // The drag writes the pivot move with the turn, as the viewer does, and the picked point,
+    // on the handle, stays put while the turn moves the rest.
+    std::vector<GeoHandleKnobValue> values;
+    ASSERT_TRUE(computeGeoHandleValues(recentred, kRotateZ, false, 45., 0., &values));
+    for (const GeoHandleKnobValue& m : moves) {
+        bool dragged = false;
+        for (const GeoHandleKnobValue& v : values) {
+            dragged = dragged || ((v.knob == m.knob) && (v.dimension == m.dimension));
+        }
+        if (!dragged) {
+            values.push_back(m);
+        }
+    }
+    std::vector<SceneKnobEdit> edits;
+    for (const GeoHandleKnobValue& v : values) {
+        edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, 0., v.value));
+    }
+    applySceneKnobEdits(node, 0., edits, nullptr, QString());
+    const GeoMatrix4 after = geoComposeTransform(value3(translate), value3(rotate), value3(scale), value3(pivot), eGeoRotateOrderXYZ);
+    const std::array<double, 3> kept = geoTransformPoint(after, input);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(picked[std::size_t(i)], kept[std::size_t(i)], 1e-9);
+    }
+    const std::array<double, 3> other = { -0.5, 0.5, 0.5 };
+    const std::array<double, 3> a = geoTransformPoint(before, other);
+    const std::array<double, 3> b = geoTransformPoint(after, other);
+    EXPECT_GT(std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]), 1e-3);
+    GeoNodeHandle read;
+    ASSERT_TRUE(handleOf(node, 0., &read));
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(picked[std::size_t(i)], read.origin[std::size_t(i)], 1e-9);
+    }
 }
 
 TEST_F(GeoTransformHandlesTest, PrimitiveScaleBoxSizesTheCube)

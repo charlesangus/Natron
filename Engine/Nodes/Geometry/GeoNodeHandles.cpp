@@ -193,6 +193,40 @@ partBindings(const GeoNodeHandle& handle,
     return found;
 }
 
+// The pivot moved so the handle's frame moves by world, taken back through the linear part, with
+// the translate taking up what that move would do to the geometry, so the geometry stays put.
+bool
+pivotMoveValues(const GeoNodeHandle& handle,
+                const Vec3& world,
+                std::vector<GeoHandleKnobValue>* values)
+{
+    const std::optional<std::array<double, 9>> inverse = invert3(handle.linear);
+    if (!inverse) {
+        return false;
+    }
+    const auto add = [values](const GeoNodeHandle::Binding& b, double value) {
+        KnobDoublePtr knob = b.knob.lock();
+        if (knob) {
+            values->push_back(GeoHandleKnobValue { knob, b.dimension, value });
+        }
+    };
+    const std::array<double, 9>& inv = *inverse;
+    const std::array<double, 9>& l = handle.linear;
+    Vec3 dp;
+    for (int r = 0; r < 3; ++r) {
+        dp[std::size_t(r)] = inv[std::size_t(r * 3)] * world[0] + inv[std::size_t(r * 3 + 1)] * world[1] + inv[std::size_t(r * 3 + 2)] * world[2];
+    }
+    for (int r = 0; r < 3; ++r) {
+        const double moved = l[std::size_t(r * 3)] * dp[0] + l[std::size_t(r * 3 + 1)] * dp[1] + l[std::size_t(r * 3 + 2)] * dp[2];
+        add(handle.pivot[std::size_t(r)], handle.pivot[std::size_t(r)].value + dp[std::size_t(r)]);
+        for (const GeoNodeHandle::Binding& b : handle.bindings[std::size_t(r)]) {
+            add(b, b.value - b.factor * (dp[std::size_t(r)] - moved));
+        }
+    }
+
+    return !values->empty();
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 bool
@@ -258,8 +292,6 @@ computeGeoHandleValues(const GeoNodeHandle& handle,
     };
 
     if (pivotMode && geoHandleOffersPivotPart(handle, part)) {
-        // The pivot moves by the drag taken back through the linear part, and the translate takes
-        // up what that move would do to the geometry, so the geometry stays put.
         Vec3 world { 0., 0., 0. };
         const auto addAlong = [&handle, &world](int axis, double amount) {
             for (int k = 0; k < 3; ++k) {
@@ -274,25 +306,8 @@ computeGeoHandleValues(const GeoNodeHandle& handle,
         } else {
             addAlong(partAxis(part), change);
         }
-        const std::optional<std::array<double, 9>> inverse = invert3(handle.linear);
-        if (!inverse) {
-            return false;
-        }
-        const std::array<double, 9>& inv = *inverse;
-        const std::array<double, 9>& l = handle.linear;
-        Vec3 dp;
-        for (int r = 0; r < 3; ++r) {
-            dp[std::size_t(r)] = inv[std::size_t(r * 3)] * world[0] + inv[std::size_t(r * 3 + 1)] * world[1] + inv[std::size_t(r * 3 + 2)] * world[2];
-        }
-        for (int r = 0; r < 3; ++r) {
-            const double moved = l[std::size_t(r * 3)] * dp[0] + l[std::size_t(r * 3 + 1)] * dp[1] + l[std::size_t(r * 3 + 2)] * dp[2];
-            add(handle.pivot[std::size_t(r)], handle.pivot[std::size_t(r)].value + dp[std::size_t(r)]);
-            for (const GeoNodeHandle::Binding& b : handle.bindings[std::size_t(r)]) {
-                add(b, b.value - b.factor * (dp[std::size_t(r)] - moved));
-            }
-        }
 
-        return !values->empty();
+        return pivotMoveValues(handle, world, values);
     }
 
     if (isPlanePart(part)) {
@@ -318,6 +333,44 @@ computeGeoHandleValues(const GeoNodeHandle& handle,
 
     return !values->empty();
 } // computeGeoHandleValues
+
+bool
+geoHandleRecentre(const GeoNodeHandle& handle,
+                  const GeoNodeHandle::Vec3& origin,
+                  GeoNodeHandle* recentred,
+                  std::vector<GeoHandleKnobValue>* values)
+{
+    values->clear();
+    if (!handle.hasPivot) {
+        return false;
+    }
+    const Vec3 world { origin[0] - handle.origin[0], origin[1] - handle.origin[1], origin[2] - handle.origin[2] };
+    if (!pivotMoveValues(handle, world, values)) {
+        values->clear();
+
+        return false;
+    }
+    *recentred = handle;
+    const auto update = [values](GeoNodeHandle::Binding& b) {
+        const KnobDoublePtr knob = b.knob.lock();
+        for (const GeoHandleKnobValue& v : *values) {
+            if ((v.knob == knob) && (v.dimension == b.dimension)) {
+                b.value = v.value;
+            }
+        }
+    };
+    for (std::vector<GeoNodeHandle::Binding>& part : recentred->bindings) {
+        for (GeoNodeHandle::Binding& b : part) {
+            update(b);
+        }
+    }
+    for (GeoNodeHandle::Binding& b : recentred->pivot) {
+        update(b);
+    }
+    recentred->origin = origin;
+
+    return true;
+}
 
 GeoNodeHandle
 makeGeoTransformHandle(const GeoTransformHandleKnobs& knobs,

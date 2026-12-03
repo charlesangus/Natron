@@ -720,17 +720,29 @@ TEST(ProjectYaml, ViewerGroupColoursRoundTripInOrder)
     ProjectSerialization project = exampleProject();
     NodeSerializationPtr viewer = project.nodes.nodes.back();
     ASSERT_EQ("Viewer1", viewer->scriptName);
-    viewer->viewerBars.groupColours = { "primitives:top", "points:corner", "edges:seam" };
+    const auto colour = [](const char* group, float r, float g, float b) {
+        Serialization::ViewerGroupColourSerialization entry;
+        entry.group = group;
+        entry.r = r;
+        entry.g = g;
+        entry.b = b;
+
+        return entry;
+    };
+    viewer->viewerBars.groupColours = { colour("primitives:top", 1.f, 0.4f, 0.1f), colour("points:corner", 0.25f, 0.5f, 0.75f), colour("edges:seam", 0.f, 1.f, 0.125f) };
 
     Serialization::MemoryBlobStore blobs;
     const std::string text = Serialization::encodeProjectYaml(project, blobs);
     EXPECT_NE(std::string::npos, text.find("groupColours:")) << text;
+    EXPECT_NE(std::string::npos, text.find("colour: [0.25, 0.5, 0.75]")) << text;
 
     YamlWarnings warnings;
     const ProjectSerialization decoded = Serialization::decodeProjectYaml(text, blobs, &warnings);
     EXPECT_TRUE(warnings.empty());
     const NodeSerializationPtr decodedViewer = decoded.nodes.nodes.back();
-    EXPECT_EQ(viewer->viewerBars.groupColours, decodedViewer->viewerBars.groupColours);
+    ASSERT_EQ(std::size_t(3), decodedViewer->viewerBars.groupColours.size());
+    EXPECT_EQ("points:corner", decodedViewer->viewerBars.groupColours[1].group);
+    EXPECT_TRUE(viewer->viewerBars.groupColours == decodedViewer->viewerBars.groupColours);
     EXPECT_TRUE(decodedViewer->viewerBars.toolBar3D);
     EXPECT_EQ(text, Serialization::encodeProjectYaml(decoded, blobs));
 

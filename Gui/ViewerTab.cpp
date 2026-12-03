@@ -1745,9 +1745,9 @@ ViewerTab::createSceneViewport()
     _imp->sceneToolBar->setViewport(_imp->sceneViewport);
     _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
     _imp->groupList = new GeoGroupList(_imp->sceneViewport);
-    _imp->groupList->setHighlightKeys(_imp->bars.groupColours);
+    _imp->groupList->setHighlightColours(_imp->bars.groupColours);
     _imp->groupList->setHighlightCallback([this]() {
-        _imp->bars.groupColours = _imp->groupList->highlightKeys();
+        _imp->bars.groupColours = _imp->groupList->highlightColours();
         if (_imp->viewerNode) {
             _imp->viewerNode->setViewerBars(_imp->bars);
             if (Gui* gui = getGui()) {
@@ -2317,8 +2317,8 @@ ViewerTab::loadViewerBars()
     if (_imp->viewerNode) {
         _imp->bars = _imp->viewerNode->getViewerBars();
     }
-    if (_imp->groupList && (_imp->groupList->highlightKeys() != _imp->bars.groupColours)) {
-        _imp->groupList->setHighlightKeys(_imp->bars.groupColours);
+    if (_imp->groupList && (_imp->groupList->highlightColours() != _imp->bars.groupColours)) {
+        _imp->groupList->setHighlightColours(_imp->bars.groupColours);
         refreshSceneRenderFromKnobs();
     }
     refreshSceneRenderRow();

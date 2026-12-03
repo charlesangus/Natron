@@ -17,6 +17,8 @@ Checks:
   - R, rotate about Z: every point moves in the XY plane and the points' centre stays put;
   - E, scale along X: only X offsets, of one size, summing to zero (about the centre);
   - Peak: each corner moves along its computed normal, outward from the centre;
+  - Selection Centre pivot: one picked corner puts the handle on that corner
+    (natronSceneTransformFrame, origin first);
   - soft radius: one picked corner moves with its neighbours, which move less;
   - By Connectivity, two cubes scaled along X: each cube keeps its own centre;
   - the drawn points change after each drag.
@@ -44,6 +46,7 @@ PEAK = 13
 SPACE_GLOBAL = 0
 SPACE_BY_CONNECTIVITY = 2
 CUBE_POINTS = 8
+CUBE_HALF = 0.5
 TOL = 1e-4
 
 try:
@@ -228,6 +231,10 @@ try:
         yield settle()
         return ok
 
+    def frame_origin():
+        value = prop("natronSceneTransformFrame")
+        return [float(x) for x in value[:3]] if value and len(value) >= 3 else None
+
     def wait_handles(want):
         return ("until", lambda: all(h in handles() for h in want), PICK_TIMEOUT_S)
 
@@ -349,6 +356,10 @@ try:
         if check(picked, "a click on the cube's corner picks one point"):
             ok = yield wait_handles([TRANSLATE_X])
             require(ok, "the picked point has the translate arrows")
+            check(prop("natronSceneTransformPivot") == "selectionCentre", "the pivot is Selection Centre (%r)" % (prop("natronSceneTransformPivot"),))
+            at = frame_origin()
+            check(at is not None and all(abs(abs(c) - CUBE_HALF) <= TOL for c in at),
+                  "the handle sits on the picked corner (%r)" % (at,))
             start = handles()[TRANSLATE_X]
             handle_drag("soft X arrow", start, start + QPointF(60.0, 0.0), before_release=lambda: shot("m605-soft-falloff.png"))
             yield from wait_scene("the soft drag")

@@ -2169,8 +2169,8 @@ Settings::setDefaultValues()
     _viewer3DGuideSize->setDefaultValue(3.);
     _viewer3DHandleSize->setDefaultValue(1.);
     _viewer3DSnap->setDefaultValue(false);
-    _viewer3DSnapMode->setDefaultValue((int)eViewer3DSnapModeGrid);
-    _viewer3DSnapTranslateStep->setDefaultValue(1.);
+    _viewer3DSnapMode->setDefaultValue((int)eViewer3DSnapModeIncrements);
+    _viewer3DSnapTranslateStep->setDefaultValue(0.1);
     _viewer3DSnapRotateStep->setDefaultValue(15.);
     _viewer3DSnapScaleStep->setDefaultValue(0.1);
     _viewer3DPolygonBudget->setDefaultValue(true);

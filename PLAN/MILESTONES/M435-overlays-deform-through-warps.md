@@ -36,7 +36,7 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
 
 ## Phase 435.0: Warp approach spike
 
-- [ ] M435.P0.T1 — Benchmark the ways of warping overlay geometry
+- [x] M435.P0.T1 — Benchmark the ways of warping overlay geometry
   - files: new `Tests/bench/OverlayWarpBench.cpp` (or a gtest-driven bench under `Tests/`, following the existing bench layout), throwaway prototypes in the same file or a spike branch, a write-up at `PLAN/DESIGN/2026-11-14-overlay-warp-approaches.md` (plan worktree)
   - approach:
     - Prototype and time, on synthetic chains (a LensDistortion, a SplineWarp, an STMap and all three chained) with M434's 500-shape Roto list:
@@ -63,10 +63,16 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
   - verify: gtest — Read → LensDistortion → Roto viewed at Read gives a chain whose forward point matches LensDistortion's inverse; an all-matrix path still yields a matrix and no chain.
   - size: M
 
+- [ ] M435.P1.T4 — Prepared per-leg overlay maps
+  - files: `Engine/OverlayPointMap.{h,cpp}`, `Engine/EffectInstance.{h,cpp}` (the `mapOverlayPoint` interface), `Engine/Nodes/Transform/SplineWarp/SplineWarp.cpp`, `Engine/Nodes/Transform/LensDistortion*.cpp`, `Engine/Nodes/Transform/STMap.cpp` (and any other node implementing `mapOverlayPoint`), `Tests/OverlayPointMap_Test.cpp`
+  - approach: add a prepared map per leg, built once per (chain hash, time, view) on the calling thread and then read-only and thread-safe: it hoists everything `mapOverlayPoint` recomputes per point today (settings and knob reads, SplineWarp's `readSettings`/`computeWarp` and its `SplineWarpField`, LensDistortion's `getGeometry`/`buildModel`, STMap's map fetch) and exposes forward and inverse point mapping. `OverlayMapChain` builds and caches the prepared legs and `mapPoint`/`mapPolyline`/`inverted()` go through them; nodes without a prepared form keep the current per-point call. No knob read may happen inside the per-point path.
+  - verify: gtest — mapping through prepared legs equals the current per-point path within 1e-6 px for lens, spline, stmap and all three chained; a knob change invalidates the prepared map (new chain hash); mapping from several threads at once gives identical results; the bench quick mode still passes. Timing is confirmed by M435.P1.T5.
+  - size: L
+
 - [ ] M435.P1.T2 — Deform draw-list primitives
   - files: the viewport draw-list drawer (`Gui/ViewerGL*.cpp`, `drawOverlayDrawList`), `Gui/ViewerTab20.cpp` (`drawOverlays`), `Engine/OverlayDrawList.{h,cpp}` (mapped-copy helper)
   - approach:
-    - Use the approach chosen in P0.T1. The steps below describe the CPU per-vertex baseline; adapt them to the chosen approach.
+    - P0.T1 chose the CPU per-vertex baseline (see `PLAN/DESIGN/2026-11-14-overlay-warp-approaches.md`): map through the P1.T4 prepared legs, threaded on the pool and off the GUI thread, cached per primitive by (list version, chain hash, time, zoom bucket), so editing one shape remaps only it; until a remap lands, draw the last good result (or a coarser tolerance), never stall the GUI thread.
     - With a chain, produce a mapped copy of the list: deformable geometry goes through `mapPolyline` at 4 px tolerance (viewport scale from the GL projection), and anchors go through `mapPoint`.
     - Draw it with an identity modelview.
     - Cache by (list version, chain hash, time, zoom bucket).
@@ -77,10 +83,16 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
 - [ ] M435.P1.T3 — Pen and key events through the chain
   - files: `Gui/ViewerTab20.cpp` (pen and key handlers), `Engine/EffectInstance.cpp` (`onOverlayDrawListPen*` pixel-scale input), `Engine/RotoCurveInteract.cpp`, `TrackerNodeInteract.cpp`, `SplineWarpInteract.cpp`, `Gui/HostOverlay.cpp` (wherever pixel scale for tolerance is read)
   - approach:
-    - Inverse-map the pen position through the chain, seeded from the handle under the pen or the last pen preimage.
+    - Inverse-map the pen position leg by leg (`OverlayMapChain::inverted()` through the P1.T4 prepared legs), seeded from the handle under the pen or the last pen preimage; never Newton through the forward chain (P0.T1: up to 0.5 s per event and 17–19% failures on STMap).
     - Compute the local Jacobian by finite difference over ±1 px and pass the per-axis canonical-per-pixel scale the interacts already take, in place of the global zoom scale.
     - When the pen is unmappable, hold the last mappable position.
   - verify: syntax-check; under Xvfb, dragging a Roto corner viewed through the LensDistortion keeps the point under the cursor (two screenshots, before and after the drag).
+  - size: M
+
+- [ ] M435.P1.T5 — Re-run the overlay warp bench and record the budget
+  - files: `PLAN/DESIGN/2026-11-14-overlay-warp-approaches.md` (plan worktree), this file's `## Decisions`
+  - approach: after P1.T4 and P1.T2 land, re-run `tools/bench/overlay_warp_bench.sh` on a cloud GPU VM (and on the 4-core dev host if Docker is available) with a release AppImage, and confirm or revise the targets in the write-up's "Gate budget": GUI thread ≤ 2 ms/frame on mapping; cached redraw at 500 shapes within 10% of the matrix path; full threaded remap after a lens nudge at 500 shapes ≤ 50 ms lens/stmap, ≤ 250 ms spline/all; dragged-shape remap ≤ 16 ms; pen inverse ≤ 1 ms/event, 0 failures; curve error p99 ≤ 0.5 px, max ≤ 1 px. Record the agreed budget in `## Decisions`; that is the budget the gate holds.
+  - verify: `## Decisions` has the measured numbers and the budget; any target missed is either fixed or the revision is put to the user.
   - size: M
 
 ## Phase 435.2: OFX fallback
@@ -121,3 +133,4 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
 - 2026-11-14 — Native interacts deform per vertex through the draw list, and OFX overlays fall back to a warped texture (user, grill: "Both"): crisp, exactly hit-tested handles where we own the code, and coverage for third-party overlays.
 - 2026-11-14 — The warp approach is benchmarked before it is built (CPU per-vertex, composed displacement grid, GPU vertex shader, multithreaded CPU), and chosen on measured cost across the hardware range (user).
 - 2026-12-03 — **Bench runs from a release AppImage on a cloud VM (user):** Docker was unreachable from the PM session, and the gtest bench (1c40716b53) only runs in the dev image, so it is ported to an entry point a release AppImage exposes and run on a 30-vCPU RTX VM for real GPU and many-core numbers. The 4-core figure comes from the dev host when Docker is back, or is dropped.
+- 2026-12-03 — **P0.T1 result: keep the CPU per-vertex pipeline (PM, from the bench; matches the plan).** Cloud VM (21 threads, RTX 5060 Ti, real GL), `.local/vast/runs/cloud-gpu-20261203T121951Z`; write-up `PLAN/DESIGN/2026-11-14-overlay-warp-approaches.md`. Per-point setup inside `mapOverlayPoint` dominates (1.6 ms per SplineWarp point; 66 s single-threaded for 500 shapes through all three warps). The grid (b) and GPU (c) need a 1.8–2.3 s rebuild per chain change and (c) is least accurate (11.6 px max), so both are out. Chosen: threaded per-vertex mapping off the GUI thread with a per-primitive cache, exact anchors, leg-wise pen inverse (exact, 0 failures, ≤ 155 µs) instead of forward-chain Newton. New prerequisite M435.P1.T4 (prepared per-leg maps) and M435.P1.T5 (re-run to fix the gate budget). The 4-core figure is missing (Docker unavailable on the dev host); the write-up extrapolates it.

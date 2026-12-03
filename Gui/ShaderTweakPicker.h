@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <memory>
+#include <string>
 
 #include <QCoreApplication>
 #include <QDialog>
@@ -44,7 +45,9 @@ NATRON_NAMESPACE_ENTER
  * unloaded, each with its own interface inputs and its shaders, each shader with its inputs, their
  * types and values. Confirming adds a row for the input, of its type and set to its value, and
  * sets the Material Pattern to the input's material when the pattern is blank. A texture file
- * input can instead be swapped for the image on one of the node's Image inputs. Non-modal.
+ * input can instead be swapped for the image on one of the node's Image inputs. Materials outside
+ * a non-blank pattern are greyed, and adding one of their inputs warns once before it adds.
+ * Each add is one undo step. Non-modal.
  **/
 class ShaderTweakPicker
     : public QDialog {
@@ -77,6 +80,15 @@ private:
     void onSwap(int image);
 
     void setPatternIfBlank(const QTreeWidgetItem* item);
+
+    // The node's Material Pattern.
+    std::string getPattern() const;
+
+    /**
+     * @brief Whether item can be added now: true unless it lies outside a non-blank Material
+     * Pattern and was not warned about yet, in which case the status line warns.
+     **/
+    bool confirmOutside(const QTreeWidgetItem* item);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

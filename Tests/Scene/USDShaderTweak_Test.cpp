@@ -32,6 +32,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
@@ -78,7 +79,9 @@ def Scope "Looks"
         def Shader "Normal"
         {
             uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @tex.png@
             token inputs:wrapS = "repeat"
+            string inputs:note = "plain"
             float3 outputs:rgb
         }
     }
@@ -442,6 +445,76 @@ TEST_F(USDShaderTweakTest, RefusedRowsWarnByName)
     stage = SceneOps::compose(replaced);
     ASSERT_TRUE(stage != nullptr);
     EXPECT_EQ(PXR_NS::TfToken("clamp"), getInput<PXR_NS::TfToken>(stage, "/Looks/A/Normal", "wrapS"));
+}
+
+TEST_F(USDShaderTweakTest, AddAndMultiplyOnAssetAndStringInputsAreRefused)
+{
+    NodePtr node = createTweak("/Looks/A");
+    ASSERT_TRUE(node != nullptr);
+    std::shared_ptr<USDShaderTweak> effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    const int file = effect->addTweak("Normal", "file", "asset", std::vector<double>(), "other.png");
+    setMode(node, file, USDShaderTweak::eModeMultiply);
+    const int note = effect->addTweak("Normal", "note", "string", std::vector<double>(), "more");
+    setMode(node, note, USDShaderTweak::eModeAdd);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    const QString warning = getWarning(node);
+    for (const int id : { file, note }) {
+        const QString row = QString::fromUtf8("Tweak %1:").arg(id);
+        const int start = warning.indexOf(row);
+        ASSERT_TRUE(start >= 0) << warning.toStdString();
+        int end = warning.indexOf(QString::fromUtf8("Tweak "), start + row.size());
+        const QString line = warning.mid(start, (end < 0) ? -1 : end - start);
+        EXPECT_TRUE(line.contains(QString::fromUtf8((id == file) ? "inputs:file" : "inputs:note"))) << line.toStdString();
+        EXPECT_TRUE(line.contains(QString::fromUtf8("can only be replaced"))) << line.toStdString();
+    }
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_EQ(std::string("tex.png"), getInput<PXR_NS::SdfAssetPath>(stage, "/Looks/A/Normal", "file").GetAssetPath());
+    EXPECT_EQ(std::string("plain"), getInput<std::string>(stage, "/Looks/A/Normal", "note"));
+    PXR_NS::SdfLayerRefPtr layer = getTopLayer(payload);
+    ASSERT_TRUE(layer != nullptr);
+    EXPECT_FALSE(bool(layer->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/A/Normal.inputs:file"))));
+    EXPECT_FALSE(bool(layer->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/A/Normal.inputs:note"))));
+}
+
+TEST_F(USDShaderTweakTest, ARowAddedBeforeItsSceneTakesTheInputsTypeOnceARenderFindsIt)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK));
+    ASSERT_TRUE(node != nullptr);
+    std::shared_ptr<USDShaderTweak> effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    // As Add Tweak and a typed Shader and Input: no type, no pattern, no scene yet.
+    const int id = effect->addTweak("Surface", "diffuseColor", std::string());
+    EXPECT_EQ(std::string("float"), effect->getTweakType(id));
+
+    _reader = asset();
+    ASSERT_TRUE(_reader != nullptr);
+    ASSERT_TRUE(node->connectInput(_reader, 0));
+    getKnob<KnobString>(node, kUSDShaderTweakParamMaterialPattern)->setValue("/Looks/A");
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    // The retype is posted to the main thread.
+    QCoreApplication::processEvents();
+
+    EXPECT_EQ(std::string("color3f"), effect->getTweakType(id));
+    KnobColorPtr value = getKnob<KnobColor>(node, USDShaderTweak::getRowKnobName(id, kUSDShaderTweakRowValue));
+    ASSERT_TRUE(value != nullptr);
+    EXPECT_EQ(3, value->getDimension());
+    KnobStringPtr input = getKnob<KnobString>(node, USDShaderTweak::getRowKnobName(id, kUSDShaderTweakRowInput));
+    ASSERT_TRUE(input != nullptr);
+    EXPECT_EQ(std::string("diffuseColor"), input->getValue());
+
+    // Once retyped, the row applies, and a row on an input of its own type is left as it is.
+    value->setValue(0.7, ViewSpec::all(), 0);
+    ScenePayload retyped;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &retyped));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(retyped);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_NEAR(0.7f, getInput<PXR_NS::GfVec3f>(stage, "/Looks/A/Surface", "diffuseColor")[0], 1e-6);
+    EXPECT_TRUE(getWarning(node).isEmpty()) << getWarning(node).toStdString();
 }
 
 TEST_F(USDShaderTweakTest, AnInstancedMaterialWarnsNamingTheInstance)

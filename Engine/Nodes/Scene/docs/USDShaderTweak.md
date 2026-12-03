@@ -24,7 +24,9 @@ Each row of Tweaks edits one input:
     value, component by component, for number, vector and colour inputs that
     have a value.
   - Swap Image points a texture file input at the image on one of the node's
-    Image inputs.
+    Image inputs. A texture file input is an `asset` input, or a `string`
+    input that its shader's manifest marks as an image file, such as a Cycles
+    `image_texture` `filename`.
 - Enabled turns the row on and off.
 - Value is the value, a knob of the input's type. Animated values are written
   as time samples.
@@ -32,11 +34,19 @@ Each row of Tweaks edits one input:
   image the texture reads.
 
 Rows on the same input apply in list order, each starting from what the rows
-above it left. Add Tweak appends an empty row. Pick Input lists the materials
-of the input scene, their shaders and the shaders' inputs, with their types and
-values. Picking one adds a row of its type, set to its value, and fills a blank
-Material Pattern with the input's material. Swap With Image 1 to 4 add a Swap
-Image row instead, for a texture file input.
+above it left. Add Tweak appends an empty row. Its Value takes the input's type
+once Shader and Input name an input that a render finds, and so does the Value
+of any row whose Shader or Input is edited, unless the Value has been set and
+converts to the new type. Pick Input lists the materials of the input scene,
+their shaders and the shaders' inputs, with their types and values. Picking one
+adds a row of its type, set to its value, and fills a blank Material Pattern
+with the input's material. Swap With Image 1 to 4 add a Swap Image row instead,
+for a texture file input. Materials outside a Material Pattern that is not
+blank are greyed. Picking an input of one warns in the picker's status line,
+since the row would not reach it, and picking it again adds the row anyway.
+
+Adding a row, with Add Tweak or Pick Input, and removing one are each one undo
+step. Undoing a removal brings the row back with its values and animation.
 
 ## Image swaps
 
@@ -56,7 +66,10 @@ manifest describes:
   `channel_packed`;
 - a MoonRay `ImageMap` `texture` gets `gamma` off.
 
-A row of its own on one of these inputs wins over the setting.
+A row of its own on one of these inputs wins over the setting. The setting
+follows only when the last row on the texture file input is a Swap Image row:
+rows apply in list order, so a Replace row below the swap puts a file back on
+the input, and the setting is dropped with the image.
 
 A Swap Image row whose Image input has nothing connected is skipped with a
 warning. If the source of a live image is deleted, the texture shows magenta,
@@ -74,7 +87,8 @@ A row is left out, with a warning that names it, when:
 - the value cannot be converted to the input's type;
 - the mode is Add or Multiply and the input is not a number, vector or colour,
   or has no value;
-- the mode is Swap Image and the input is not a texture file (`asset`).
+- the mode is Swap Image and the input is not a texture file: not an `asset`
+  input, nor a `string` input its shader's manifest marks as an image file.
 
 The other rows still apply. The node lists at most 12 warnings and counts the
 rest.

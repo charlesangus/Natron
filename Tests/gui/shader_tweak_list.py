@@ -10,7 +10,8 @@ authored time samples, and the box in the scene view turns from grey to red. The
 saved, closed and reopened: the row is still there, typed and animated, and the scene and viewer
 are the same. The reopened panel lays the row out one field per line under a "Tweak 1" header, with
 every row label shown whole and the Shader and Input fields wide enough to read, and keeps the
-Image knob of a swap row hidden on this Replace row.
+Image knob of a swap row hidden on this Replace row. Removing the animated row and undoing from the
+Edit menu brings it back, typed, with its values and keyframes, and the box red again.
 
 Screenshots (full window, each 3D view one with a _viewer.png crop of the scene view):
 shader_tweak_list_before.png, shader_tweak_list_picker.png (window only),
@@ -67,7 +68,8 @@ def Xform "Asset"
 try:
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QScrollArea, QTreeWidget
+    from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMainWindow, QMessageBox,
+                                   QScrollArea, QTreeWidget)
     from pxr import Usd, UsdShade
 
     from guitest import OUT, check, class_name, close_all_panels, finish, plugin_problem, report, require, run, shot, widgets_of
@@ -290,6 +292,19 @@ try:
             report("NOTE declined an auto-save of the closed project (%r)" % asked[0])
         require(reopened is not None, "reopen " + project_path, "; ".join(refused))
 
+    def edit_menu_action(prefix):
+        for win in QApplication.topLevelWidgets():
+            if not isinstance(win, QMainWindow) or class_name(win) != "Gui" or win.menuBar() is None:
+                continue
+            for act in win.menuBar().actions():
+                menu = act.menu()
+                if menu is None or not act.text().lower().startswith("edit"):
+                    continue
+                for a in menu.actions():
+                    if a.text().lower().startswith(prefix):
+                        return a
+        return None
+
     def check_row(node, frame, label):
         value = node.getParam("tweak1Value")
         require(value is not None, "%s: the row's tweak1Value knob exists" % label)
@@ -411,6 +426,24 @@ try:
             if edits:
                 check(edits[0].width() >= 250, "the Tweak 1 %s field is wide enough to read (%d px)" % (field, edits[0].width()))
         shot("shader_tweak_list_panel.png")
+
+        reloaded.getParam("tweak1Remove").trigger()
+        ok = yield ("until", lambda: reloaded.getParam("tweak1Value") is None, POLL_TIMEOUT_S)
+        require(ok, "Remove deletes row 1")
+        ok = yield ("until", lambda: scene_drawn() and greyish(centre_colour()), POLL_TIMEOUT_S)
+        check(ok, "the box is grey again without the row (%r)" % (centre_colour(),))
+        undo = edit_menu_action("undo")
+        require(undo is not None and undo.isEnabled(), "the Edit menu has an enabled Undo after the removal")
+        check("remove tweak 1" in undo.text().lower(), "the Undo step is the removal (%r)" % undo.text())
+        undo.trigger()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: reloaded.getParam("tweak1Value") is not None, POLL_TIMEOUT_S)
+        require(ok, "Undo brings row 1 back")
+        check_row(reloaded, frame, "undone")
+        ok = yield ("until", lambda: scene_drawn() and reddish(centre_colour()), POLL_TIMEOUT_S)
+        check(ok, "the box is red again after the undo (%r)" % (centre_colour(),))
+        yield ("sleep", SETTLE_MS)
+        check_scene(frame, "undone")
 
     run(steps())
 except Exception:

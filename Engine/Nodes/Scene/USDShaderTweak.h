@@ -66,6 +66,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class USDShaderTweakRowCommand;
+
 /**
  * @brief Edits the inputs of the shaders of the materials a pattern matches, as overs in the
  * node's layer: one row per input, replacing its value, adding to it or multiplying it, rows on
@@ -121,9 +123,10 @@ public:
     /**
      * @brief Appends a row for the input named input (without "inputs:") of the shader at shader,
      * relative to the material, empty for the material's own interface inputs. The row's Value
-     * knob is of the Sdf value type typeName, a float one when no knob maps typeName. numbers
-     * (one per dimension) or, for a string or asset type, text set its value. Returns the row's
-     * id. Main thread only.
+     * knob is of the Sdf value type typeName, a float one when no knob maps typeName. An empty
+     * typeName gives a float row that takes the input's type once a render finds the input.
+     * numbers (one per dimension) or, for a string or asset type, text set its value. Returns the
+     * row's id. Main thread only.
      **/
     int addTweak(const std::string& shader,
                  const std::string& input,
@@ -151,6 +154,9 @@ public:
     // Main thread only.
     void removeTweak(int id);
 
+    // Main thread only: pushes the undo step of the row id just added, which removes it on undo.
+    void pushAddTweakUndo(int id);
+
     // Main thread only: rebuilds the row's Value knob for typeName, keeping its place.
     bool setTweakType(int id,
                       const std::string& typeName);
@@ -165,9 +171,15 @@ public:
                                       const char* suffix);
 
 private:
+    friend class USDShaderTweakRowCommand;
+
     struct Row {
         int id = 0;
         std::string typeName;
+        // Whether the type follows the input's: its Shader or Input changed since its type was set.
+        bool typePending = false;
+        // Moves on each Shader or Input edit, so that a type found for an earlier input is dropped.
+        int typeGeneration = 0;
         KnobSeparatorWPtr header;
         KnobBoolWPtr enabled;
         KnobStringWPtr shader;
@@ -182,6 +194,9 @@ private:
         int id = 0;
         std::string typeName;
     };
+
+    // A row's place in the list and its knobs' values, for undo.
+    struct RowSnapshot;
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -213,8 +228,10 @@ private:
     // Makes the rows those of specs, keeping the knobs (and values) of rows whose id and type stay.
     void applyTweakList(const std::vector<RowSpec>& specs);
 
+    // Places the row's knobs before the knob before, at the end of the Tweaks group when null.
     Row createRow(int id,
-                  const std::string& typeName);
+                  const std::string& typeName,
+                  const KnobIPtr& before);
 
     KnobIPtr createValueKnob(int id,
                              const std::string& typeName,
@@ -227,7 +244,17 @@ private:
 
     void scheduleGuiRefresh();
 
-    void startTypeLookup(int id);
+    // Any thread: retypes the row id to typeName on the main thread, unless its input changed since.
+    void postTweakType(int id,
+                       int generation,
+                       const std::string& typeName);
+
+    bool captureRow(int id,
+                    RowSnapshot* snapshot);
+
+    void restoreRow(const RowSnapshot& snapshot);
+
+    void removeTweakWithUndo(int id);
 
     PrimSelector _materialPattern;
     KnobBoolWPtr _ignoreMissing;
@@ -243,8 +270,6 @@ private:
     int _nextId;
     bool _applying;
     std::atomic<bool> _guiRefreshPending;
-    // Drops the result of a lookup an edit has since superseded.
-    std::atomic<int> _lookupGeneration;
 };
 
 NATRON_NAMESPACE_EXIT

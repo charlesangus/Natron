@@ -26,12 +26,14 @@
 #include "ShaderTweakPicker.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <QDialogButtonBox>
 #include <QHeaderView>
 #include <QLabel>
+#include <QPalette>
 #include <QPointer>
 #include <QPushButton>
 #include <QTimer>
@@ -47,6 +49,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -66,7 +69,9 @@ enum ItemRoleEnum {
     eItemRoleNumbers,
     eItemRoleText,
     eItemRoleConnected,
-    eItemRoleImageFile
+    eItemRoleImageFile,
+    // On a material the Material Pattern does not match, and everything under it.
+    eItemRoleOutside
 };
 
 enum ColumnEnum {
@@ -187,6 +192,22 @@ addInputs(QTreeWidgetItem* parent,
         ++*count;
     }
 }
+// Greys item and everything under it, for a material the Material Pattern does not match.
+void
+markOutside(QTreeWidgetItem* item,
+            const QBrush& grey,
+            const QString& tip)
+{
+    item->setData(eColumnName, eItemRoleOutside, true);
+    for (int column = 0; column < eColumnCount; ++column) {
+        item->setForeground(column, grey);
+        const QString own = item->toolTip(column);
+        item->setToolTip(column, own.isEmpty() ? tip : own + QLatin1Char('\n') + tip);
+    }
+    for (int i = 0; i < item->childCount(); ++i) {
+        markOutside(item->child(i), grey, tip);
+    }
+}
 } // anonymous namespace
 
 struct ShaderTweakPicker::Implementation {
@@ -199,6 +220,10 @@ struct ShaderTweakPicker::Implementation {
     std::vector<QPushButton*> swaps;
     std::shared_ptr<SceneNodeStageSource> source;
     bool filled = false;
+    // What the status line says once the tree is filled.
+    QString pickStatus;
+    // The input outside the Material Pattern whose add was warned about: adding it again adds it.
+    const QTreeWidgetItem* warned = nullptr;
 };
 
 ShaderTweakPicker*
@@ -277,7 +302,13 @@ ShaderTweakPicker::ShaderTweakPicker(const NodePtr& node,
 
     QObject::connect(_imp->buttons, &QDialogButtonBox::accepted, this, [this]() { onAccepted(); });
     QObject::connect(_imp->buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    QObject::connect(_imp->tree, &QTreeWidget::itemSelectionChanged, this, [this]() { updateButtons(); });
+    QObject::connect(_imp->tree, &QTreeWidget::itemSelectionChanged, this, [this]() {
+        if (_imp->warned) {
+            _imp->warned = nullptr;
+            _imp->status->setText(_imp->pickStatus);
+        }
+        updateButtons();
+    });
     QObject::connect(_imp->tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int) {
         if (item && item->data(eColumnName, eItemRoleInput).isValid()) {
             onAccepted();
@@ -333,13 +364,24 @@ ShaderTweakPicker::fill()
     }
     int materials = 0;
     int inputs = 0;
+    int outside = 0;
     const PXR_NS::UsdTimeCode time(_imp->time);
     _imp->tree->clear();
+    _imp->warned = nullptr;
+    const std::string pattern = getPattern();
+    const QBrush grey = palette().brush(QPalette::Disabled, QPalette::Text);
+    const QString outsideTip = tr("Outside the Material Pattern: a row for it does not reach it.");
     const bool read = _imp->source->tryReadStage([&](const SceneStage* stage) {
         const PXR_NS::UsdStageRefPtr usdStage = stage ? stage->getStage() : PXR_NS::UsdStageRefPtr();
         if (!usdStage) {
             return;
         }
+        // Left unmarked when the pattern is blank, as picking then fills it, or does not parse.
+        std::set<PXR_NS::SdfPath> matched;
+        std::vector<PXR_NS::SdfPath> matchedPaths;
+        std::string patternError;
+        const bool marking = !PrimSelector::isBlank(pattern) && SceneOps::selectPrims(usdStage, pattern, &matchedPaths, &patternError, true);
+        matched.insert(matchedPaths.begin(), matchedPaths.end());
         for (const PXR_NS::UsdPrim& prim : usdStage->Traverse()) {
             if (!prim.IsA<PXR_NS::UsdShadeMaterial>()) {
                 continue;
@@ -374,6 +416,10 @@ ShaderTweakPicker::fill()
                 shaderItem->setFlags(shaderItem->flags() & ~Qt::ItemIsSelectable);
                 addInputs(shaderItem, PXR_NS::UsdShadeShader(*it).GetInputs(), material, shader, shaderId.GetString(), time, &inputs);
             }
+            if (marking && !matched.count(prim.GetPath())) {
+                markOutside(materialItem, grey, outsideTip);
+                ++outside;
+            }
         }
     });
     if (!read) {
@@ -391,10 +437,18 @@ ShaderTweakPicker::fill()
         _imp->tree->resizeColumnToContents(i);
     }
     if (materials == 0) {
-        _imp->status->setText(tr("The input scene has no materials outside unloaded payloads."));
+        _imp->pickStatus = tr("The input scene has no materials outside unloaded payloads.");
+    } else if (outside == 0) {
+        _imp->pickStatus = tr("Pick the input to tweak: %1 materials, %2 inputs.").arg(materials).arg(inputs);
     } else {
-        _imp->status->setText(tr("Pick the input to tweak: %1 materials, %2 inputs.").arg(materials).arg(inputs));
+        _imp->pickStatus = tr("Pick the input to tweak: %1 materials, %2 inputs. %3 of the materials, greyed, are outside "
+                              "the Material Pattern.")
+                               .arg(materials)
+                               .arg(inputs)
+                               .arg(outside);
     }
+    _imp->status->setText(_imp->pickStatus);
+    setProperty("natronPickerOutsideCount", outside);
     _imp->filled = true;
     setProperty("natronPickerInputCount", inputs);
     setProperty("natronPickerSynced", true);
@@ -422,6 +476,9 @@ ShaderTweakPicker::onSwap(int image)
         return;
     }
     const QTreeWidgetItem* item = selected.front();
+    if (!confirmOutside(item)) {
+        return;
+    }
     NodePtr node = _imp->node.lock();
     std::shared_ptr<USDShaderTweak> effect = node ? std::dynamic_pointer_cast<USDShaderTweak>(node->getEffectInstance()) : std::shared_ptr<USDShaderTweak>();
     if (!effect) {
@@ -432,9 +489,34 @@ ShaderTweakPicker::onSwap(int image)
     const int id = effect->addImageSwap(item->data(eColumnName, eItemRoleShader).toString().toStdString(),
                                         item->data(eColumnName, eItemRoleInput).toString().toStdString(),
                                         image);
+    effect->pushAddTweakUndo(id);
     setPatternIfBlank(item);
     setProperty("natronPickerAddedRow", id);
     accept();
+}
+
+std::string
+ShaderTweakPicker::getPattern() const
+{
+    NodePtr node = _imp->node.lock();
+    KnobStringPtr pattern = node ? std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUSDShaderTweakParamMaterialPattern)) : KnobStringPtr();
+
+    return pattern ? pattern->getValue() : std::string();
+}
+
+bool
+ShaderTweakPicker::confirmOutside(const QTreeWidgetItem* item)
+{
+    if (!item->data(eColumnName, eItemRoleOutside).toBool() || PrimSelector::isBlank(getPattern()) || (_imp->warned == item)) {
+        return true;
+    }
+    _imp->warned = item;
+    _imp->status->setText(tr("%1 is outside the Material Pattern, so a row for it would not reach it. Widen the pattern, or "
+                             "add the row again to add it anyway.")
+                              .arg(item->data(eColumnName, eItemRoleMaterial).toString()));
+    setProperty("natronPickerOutsideWarned", true);
+
+    return false;
 }
 
 void
@@ -455,6 +537,9 @@ ShaderTweakPicker::onAccepted()
         return;
     }
     const QTreeWidgetItem* item = selected.front();
+    if (!confirmOutside(item)) {
+        return;
+    }
     NodePtr node = _imp->node.lock();
     std::shared_ptr<USDShaderTweak> effect = node ? std::dynamic_pointer_cast<USDShaderTweak>(node->getEffectInstance()) : std::shared_ptr<USDShaderTweak>();
     if (!effect) {
@@ -471,6 +556,7 @@ ShaderTweakPicker::onAccepted()
                                     item->data(eColumnName, eItemRoleType).toString().toStdString(),
                                     numbers,
                                     item->data(eColumnName, eItemRoleText).toString().toStdString());
+    effect->pushAddTweakUndo(id);
     setPatternIfBlank(item);
     setProperty("natronPickerAddedRow", id);
     accept();

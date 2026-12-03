@@ -199,6 +199,47 @@ TEST_F(USDShaderTweakCyclesTest, AValueTweakAndAnImageSwapReachCycles)
     }
 }
 
+// A builder's grey, rough Principled BSDF without specular renders the plane once as it is, then with
+// the tweak replacing its base colour. The plane is diffuse under one light, so each channel scales
+// by the new base colour over the grey.
+TEST_F(USDShaderTweakCyclesTest, AReplacedPrincipledBaseColourReachesCycles)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(CyclesShaderTestUtils::kPlaneFixture, CyclesShaderTestUtils::kPlane));
+    NodePtr principled = shader("cycles_principled_bsdf");
+    ASSERT_TRUE(principled != nullptr);
+    ASSERT_TRUE(set(principled, "base_color", { 0.5, 0.5, 0.5 }));
+    ASSERT_TRUE(set(principled, "roughness", { 1. }));
+    ASSERT_TRUE(set(principled, "specular_ior_level", { 0. }));
+    ASSERT_TRUE(connectTerminal(principled, "BSDF", "cycles_surface"));
+
+    CyclesShaderTestUtils::CyclesRender grey;
+    ASSERT_TRUE(render(&grey));
+    EXPECT_TRUE(grey.warning.empty()) << grey.warning;
+
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr tweak = insertTweak(_render, createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK)), CyclesShaderTestUtils::kPlane, constant);
+    std::shared_ptr<USDShaderTweak> effect = effectOf(tweak);
+    ASSERT_TRUE(effect != nullptr);
+    (void)effect->addTweak("cycles/" + principled->getScriptName(), "base_color", "color3f", std::vector<double> { 0.8, 0.2, 0.4 });
+
+    CyclesShaderTestUtils::CyclesRender tweaked;
+    ASSERT_TRUE(render(&tweaked));
+    EXPECT_FALSE(tweak->hasPersistentMessage()) << getWarning(tweak).toStdString();
+    EXPECT_TRUE(tweaked.warning.empty()) << tweaked.warning;
+    const float expected[3] = { 1.6f, 0.4f, 0.8f };
+    for (int x : { kLeft, kRight }) {
+        const float* before = CyclesShaderTestUtils::pixelAt(grey, x, CyclesShaderTestUtils::kSize / 2);
+        const float* after = CyclesShaderTestUtils::pixelAt(tweaked, x, CyclesShaderTestUtils::kSize / 2);
+        for (int k = 0; k < 3; ++k) {
+            ASSERT_GT(before[k], 0.02f) << "x " << x << " channel " << k;
+            EXPECT_NEAR(expected[k], after[k] / before[k], 0.15f) << "x " << x << " channel " << k << ": " << after[k] << " over " << before[k];
+        }
+    }
+}
+
 // A builder's DwaBaseMaterial reads its albedo from an ImageMap whose gain halves blue. The tweak
 // swaps the map's texture for a grey Constant and replaces the gain with one that quarters red, so
 // MoonRay renders the plane the same on both sides, red a quarter of green and blue equal to it.

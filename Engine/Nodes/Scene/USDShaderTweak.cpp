@@ -36,7 +36,6 @@
 #include <QCoreApplication>
 #include <QString>
 #include <QStringList>
-#include <QtConcurrentRun>
 
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3i.h>
@@ -57,6 +56,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/UndoCommand.h"
 #include "Serialization/KnobSerialization.h"
 #include "Serialization/NodeSerialization.h"
 
@@ -244,6 +244,11 @@ struct RowState {
     SchemaKnobMapper::AttributeKnob description;
     KnobIPtr value;
     int image = 0;
+    int typeGeneration = 0;
+    // Whether the row may take the type of the input it finds (USDShaderTweak::Row::typePending, or
+    // a Value of the default type at its default).
+    bool retypable = false;
+    bool untouched = false;
 };
 
 bool
@@ -299,7 +304,6 @@ USDShaderTweak::USDShaderTweak(NodePtr node)
     , _nextId(1)
     , _applying(false)
     , _guiRefreshPending(false)
-    , _lookupGeneration(0)
 {
 }
 
@@ -447,7 +451,8 @@ USDShaderTweak::createValueKnob(int id,
 
 USDShaderTweak::Row
 USDShaderTweak::createRow(int id,
-                          const std::string& typeName)
+                          const std::string& typeName,
+                          const KnobIPtr& before)
 {
     Row row;
     row.id = id;
@@ -455,12 +460,29 @@ USDShaderTweak::createRow(int id,
     if (!group) {
         return row;
     }
+    const auto place = [&group, &before](const KnobIPtr& knob) {
+        int index = -1;
+        if (before) {
+            const std::vector<KnobIPtr> children = group->getChildren();
+            for (std::size_t i = 0; i < children.size(); ++i) {
+                if (children[i] == before) {
+                    index = (int)i;
+                    break;
+                }
+            }
+        }
+        if (index >= 0) {
+            group->insertKnob(index, knob);
+        } else {
+            group->addKnob(knob);
+        }
+    };
 
     // One field per line: the paths and names are long, and side by side they would be cut short.
     KnobSeparatorPtr header = AppManager::createKnob<KnobSeparator>(this, tr("Tweak %1").arg(id).toStdString(), 1, false);
     header->setName(std::string(kUSDShaderTweakRowPrefix) + std::to_string(id));
     header->setIsPersistent(false);
-    group->addKnob(header);
+    place(header);
     row.header = header;
 
     KnobStringPtr shader = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowShader));
@@ -469,14 +491,14 @@ USDShaderTweak::createRow(int id,
                               "material's own interface inputs.")
                                .toStdString());
     shader->setAnimationEnabled(false);
-    group->addKnob(shader);
+    place(shader);
     row.shader = shader;
 
     KnobStringPtr input = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowInput));
     input->setName(getRowKnobName(id, kUSDShaderTweakRowInput));
     input->setHintToolTip(tr("The input's name, with or without inputs: (roughness, diffuseColor).").toStdString());
     input->setAnimationEnabled(false);
-    group->addKnob(input);
+    place(input);
     row.input = input;
 
     KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(this, rowLabel(id, kUSDShaderTweakRowMode));
@@ -496,7 +518,7 @@ USDShaderTweak::createRow(int id,
     mode->setDefaultValue((int)eModeReplace);
     mode->setAnimationEnabled(false);
     mode->setAddNewLine(false);
-    group->addKnob(mode);
+    place(mode);
     row.mode = mode;
 
     KnobBoolPtr enabled = AppManager::createKnob<KnobBool>(this, rowLabel(id, kUSDShaderTweakRowEnabled));
@@ -505,7 +527,7 @@ USDShaderTweak::createRow(int id,
     enabled->setDefaultValue(true);
     enabled->setAnimationEnabled(false);
     enabled->setAddNewLine(false);
-    group->addKnob(enabled);
+    place(enabled);
     row.enabled = enabled;
 
     KnobButtonPtr remove = AppManager::createKnob<KnobButton>(this, rowLabel(id, kUSDShaderTweakRowRemove));
@@ -513,12 +535,12 @@ USDShaderTweak::createRow(int id,
     remove->setHintToolTip(tr("Removes the row.").toStdString());
     remove->setIconLabel(NATRON_ICONS_PATH "lucide/minus.svg");
     remove->setEvaluateOnChange(false);
-    group->addKnob(remove);
+    place(remove);
     row.remove = remove;
 
     KnobIPtr value = createValueKnob(id, typeName, &row.typeName);
     if (value) {
-        group->addKnob(value);
+        place(value);
     }
     row.value = value;
 
@@ -536,7 +558,7 @@ USDShaderTweak::createRow(int id,
     }
     image->setDefaultValue(0);
     image->setAnimationEnabled(false);
-    group->addKnob(image);
+    place(image);
     row.image = image;
     refreshRowVisibility(row);
 
@@ -599,10 +621,19 @@ USDShaderTweak::applyTweakList(const std::vector<RowSpec>& specs)
     bool rebuilt = false;
     std::vector<Row> rows;
     std::set<int> kept;
-    for (const RowSpec& spec : specs) {
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const RowSpec& spec = specs[i];
         std::map<int, Row>::iterator found = byId.find(spec.id);
         if (found == byId.end()) {
-            rows.push_back(createRow(spec.id, spec.typeName));
+            // Before the next row that stays, so that the panel lists the rows in list order.
+            KnobIPtr before;
+            for (std::size_t j = i + 1; (j < specs.size()) && !before; ++j) {
+                std::map<int, Row>::const_iterator next = byId.find(specs[j].id);
+                if (next != byId.end()) {
+                    before = next->second.header.lock();
+                }
+            }
+            rows.push_back(createRow(spec.id, spec.typeName, before));
             rebuilt = true;
         } else {
             rows.push_back(found->second);
@@ -750,7 +781,7 @@ USDShaderTweak::scheduleGuiRefresh()
     NodeWPtr weakNode = getNode();
     QMetaObject::invokeMethod(qApp, [weakNode]() {
         NodePtr node = weakNode.lock();
-        USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>( node->getEffectInstance().get() ) : NULL;
+        USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>(node->getEffectInstance().get()) : NULL;
         if (!effect) {
             return;
         }
@@ -784,13 +815,14 @@ USDShaderTweak::addTweak(const std::string& shader,
     Row row;
     {
         std::lock_guard<std::mutex> l(_rowsLock);
-        std::vector<Row>::const_iterator found = std::find_if(_rows.begin(), _rows.end(), [&added](const Row& r) { return r.id == added.id; });
+        std::vector<Row>::iterator found = std::find_if(_rows.begin(), _rows.end(), [&added](const Row& r) { return r.id == added.id; });
         if (found == _rows.end()) {
             return 0;
         }
+        found->typePending = typeName.empty();
         row = *found;
     }
-    // The row's type is the one given: no lookup should replace it.
+    // Not an edit of the row's input: a given type stays.
     _applying = true;
     if (KnobStringPtr shaderKnob = row.shader.lock()) {
         (void)shaderKnob->setValue(QString::fromStdString(shader).trimmed().toStdString(), ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
@@ -912,7 +944,7 @@ USDShaderTweak::knobChanged(KnobI* k,
         return true;
     }
     if (k == _addTweak.lock().get()) {
-        (void)addTweak(std::string(), std::string(), kDefaultTweakType);
+        pushAddTweakUndo(addTweak(std::string(), std::string(), std::string()));
 
         return true;
     }
@@ -939,12 +971,12 @@ USDShaderTweak::knobChanged(KnobI* k,
                 NodeWPtr weakNode = getNode();
                 QMetaObject::invokeMethod(qApp, [weakNode, id]() {
                     NodePtr node = weakNode.lock();
-                    USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>( node->getEffectInstance().get() ) : NULL;
+                    USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>(node->getEffectInstance().get()) : NULL;
                     if (effect) {
-                        effect->removeTweak(id);
+                        effect->removeTweakWithUndo(id);
                     } }, Qt::QueuedConnection);
             } else {
-                removeTweak(id);
+                removeTweakWithUndo(id);
             }
 
             return true;
@@ -955,7 +987,15 @@ USDShaderTweak::knobChanged(KnobI* k,
             return true;
         }
         if (edited && !_applying && ((k == row.shader.lock().get()) || (k == row.input.lock().get()))) {
-            startTypeLookup(row.id);
+            {
+                std::lock_guard<std::mutex> l(_rowsLock);
+                for (Row& r : _rows) {
+                    if (r.id == row.id) {
+                        r.typePending = true;
+                        ++r.typeGeneration;
+                    }
+                }
+            }
 
             return true;
         }
@@ -1024,95 +1064,228 @@ USDShaderTweak::onInputSourceDeleted(int inputNo,
 }
 
 void
-USDShaderTweak::startTypeLookup(int id)
+USDShaderTweak::postTweakType(int id,
+                              int generation,
+                              const std::string& typeName)
 {
-    AppInstancePtr app = getApp();
-    // A saved type must survive the load, which connects inputs and sets every knob.
-    if (!app || !app->getProject() || app->getProject()->isLoadingProject()) {
+    if (!qApp) {
         return;
     }
-    Row row;
-    {
-        std::lock_guard<std::mutex> l(_rowsLock);
-        std::vector<Row>::const_iterator found = std::find_if(_rows.begin(), _rows.end(), [id](const Row& r) { return r.id == id; });
-        if (found == _rows.end()) {
+    NodeWPtr weakNode = getNode();
+    QMetaObject::invokeMethod(qApp, [weakNode, id, generation, typeName]() {
+        NodePtr node = weakNode.lock();
+        USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>(node->getEffectInstance().get()) : NULL;
+        AppInstancePtr app = effect ? effect->getApp() : AppInstancePtr();
+        // A saved type must survive the load, which connects inputs and sets every knob.
+        if (!app || !app->getProject() || app->getProject()->isLoadingProject()) {
             return;
         }
-        row = *found;
-    }
-    const KnobStringPtr shaderKnob = row.shader.lock();
-    const KnobStringPtr inputKnob = row.input.lock();
-    if (!shaderKnob || !inputKnob) {
-        return;
-    }
-    const int generation = ++_lookupGeneration;
-    const std::string pattern = _materialPattern.getExpression();
-    const std::string shader = QString::fromStdString(shaderKnob->getValue()).trimmed().toStdString();
-    const std::string input = stripInputsPrefix(inputKnob->getValue());
-    EffectInstancePtr upstream = getInput(0);
-    if (!upstream || PrimSelector::isBlank(pattern) || input.empty() || (!shader.empty() && (shader[0] == '/'))) {
-        return;
-    }
-    // Without a showing viewer there is no load set the user chose, and the lookup must not load payloads on its own.
-    SceneEvaluationContext context;
-    if (!SceneNodeAuthoring::getShowingViewerContext(this, &context)) {
-        return;
-    }
-    const double time = getCurrentTime();
-    NodeWPtr weakNode = getNode();
-    const EffectInstanceWPtr weakInput = upstream;
-    upstream.reset();
-
-    QtConcurrent::run([weakInput, weakNode, generation, id, pattern, shader, input, time, context]() {
-        std::string typeName;
         {
-            // The worker may hold the last reference to the input; it is released on the main thread.
-            SceneNodeAuthoring::EffectReleasedOnMainThread held(weakInput.lock());
-            if (!held.get()) {
+            std::lock_guard<std::mutex> l(effect->_rowsLock);
+            std::vector<Row>::const_iterator found = std::find_if(effect->_rows.begin(), effect->_rows.end(), [id](const Row& r) { return r.id == id; });
+            if ((found == effect->_rows.end()) || (found->typeGeneration != generation) || (found->typeName == typeName)) {
                 return;
             }
-            ScenePayload scene;
-            std::string lookupError;
-            if ((held.get()->evaluateScene(EvaluateSceneArgs(time, ViewIdx(0), context), &scene, &lookupError) != eRenderRoIRetCodeOk) || scene.isEmpty()) {
-                return;
-            }
-            PrimPatternCache cache;
-            SceneQueryPool::Lease lease;
-            SceneNodeAuthoring::PatternMatches found;
-            if (!SceneNodeAuthoring::matchPattern(&cache, scene, pattern, context, kMaterialFilterKey, isMaterial, &lease, &found, &lookupError, true)) {
-                return;
-            }
-            if (!lease.isValid()) {
-                lease = SceneQueryPool::instance().borrow(scene, context.loadSet, &lookupError);
-            }
-            PXR_NS::UsdStageRefPtr stage = lease.getStage();
-            if (!stage || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(kInputsPrefix + input) || (!shader.empty() && !PXR_NS::SdfPath::IsValidPathString(shader))) {
-                return;
-            }
-            const PXR_NS::TfToken name(kInputsPrefix + input);
-            for (const PXR_NS::SdfPath& material : found.paths) {
-                const PXR_NS::SdfPath path = shader.empty() ? material : material.AppendPath(PXR_NS::SdfPath(shader));
-                const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
-                const PXR_NS::UsdAttribute attribute = prim ? prim.GetAttribute(name) : PXR_NS::UsdAttribute();
-                if (attribute) {
-                    typeName = attribute.GetTypeName().GetAsToken().GetString();
-                    break;
+        }
+        if (!effect->setTweakType(id, typeName)) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> l(effect->_rowsLock);
+            for (Row& r : effect->_rows) {
+                if (r.id == id) {
+                    r.typePending = false;
+                    ++r.typeGeneration;
                 }
             }
         }
-        SchemaKnobMapper::AttributeKnob description;
-        if (typeName.empty() || !SchemaKnobMapper::describeValueType(typeName, &description) || !qApp) {
-            return;
+        effect->incrHashAndEvaluate(true, false); }, Qt::QueuedConnection);
+} // USDShaderTweak::postTweakType
+
+struct USDShaderTweak::RowSnapshot {
+    int index = 0;
+    RowSpec spec;
+    bool typePending = false;
+    std::vector<Serialization::KnobSerialization> knobs;
+};
+
+bool
+USDShaderTweak::captureRow(int id,
+                           RowSnapshot* snapshot)
+{
+    Row row;
+    int index = -1;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        for (std::size_t i = 0; i < _rows.size(); ++i) {
+            if (_rows[i].id == id) {
+                row = _rows[i];
+                index = (int)i;
+                break;
+            }
         }
-        QMetaObject::invokeMethod(qApp, [weakNode, generation, id, typeName]() {
-            NodePtr node = weakNode.lock();
-            USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>( node->getEffectInstance().get() ) : NULL;
-            if (!effect || (effect->_lookupGeneration.load() != generation)) {
+    }
+    if (index < 0) {
+        return false;
+    }
+    snapshot->index = index;
+    snapshot->spec.id = id;
+    snapshot->spec.typeName = row.typeName;
+    snapshot->typePending = row.typePending;
+    snapshot->knobs.clear();
+    const KnobIPtr knobs[] = {
+        row.enabled.lock(),
+        row.shader.lock(),
+        row.input.lock(),
+        row.mode.lock(),
+        row.value.lock(),
+        row.image.lock(),
+    };
+    for (const KnobIPtr& knob : knobs) {
+        if (knob) {
+            Serialization::KnobSerialization serialization;
+            (void)knob->toSerialization(&serialization);
+            snapshot->knobs.push_back(serialization);
+        }
+    }
+
+    return true;
+} // USDShaderTweak::captureRow
+
+void
+USDShaderTweak::restoreRow(const RowSnapshot& snapshot)
+{
+    std::vector<RowSpec> specs;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        for (const Row& r : _rows) {
+            if (r.id == snapshot.spec.id) {
                 return;
             }
-            (void)effect->setTweakType(id, typeName); }, Qt::QueuedConnection);
-    });
-} // USDShaderTweak::startTypeLookup
+            RowSpec spec;
+            spec.id = r.id;
+            spec.typeName = r.typeName;
+            specs.push_back(spec);
+        }
+    }
+    specs.insert(specs.begin() + std::max(0, std::min(snapshot.index, (int)specs.size())), snapshot.spec);
+    applyTweakList(specs);
+
+    Row row;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        std::vector<Row>::iterator found = std::find_if(_rows.begin(), _rows.end(), [&snapshot](const Row& r) { return r.id == snapshot.spec.id; });
+        if (found == _rows.end()) {
+            return;
+        }
+        found->typePending = snapshot.typePending;
+        row = *found;
+    }
+    _applying = true;
+    for (const Serialization::KnobSerialization& serialization : snapshot.knobs) {
+        const KnobIPtr knob = getKnobByName(serialization.name);
+        if (!knob) {
+            continue;
+        }
+        (void)knob->fromSerialization(serialization);
+        if (KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get())) {
+            helper->restoreExpressionsFromSerialization(serialization, std::map<std::string, std::string>());
+        }
+    }
+    _applying = false;
+    refreshRowVisibility(row);
+    NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
+    }
+    incrHashAndEvaluate(true, false);
+} // USDShaderTweak::restoreRow
+
+// One row added or removed: undo removes the added row or brings the removed one back, values and
+// animation included.
+class USDShaderTweakRowCommand
+    : public UndoCommand {
+public:
+    USDShaderTweakRowCommand(const NodePtr& node,
+                             bool added,
+                             const USDShaderTweak::RowSnapshot& snapshot)
+        : UndoCommand((added ? QCoreApplication::translate("USDShaderTweak", "Add Tweak %1") : QCoreApplication::translate("USDShaderTweak", "Remove Tweak %1")).arg(snapshot.spec.id).toStdString())
+        , _node(node)
+        , _added(added)
+        , _snapshot(snapshot)
+        , _firstRedo(true)
+    {
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        // The first redo is the push: the row was already added or removed.
+        if (_firstRedo) {
+            _firstRedo = false;
+
+            return;
+        }
+        USDShaderTweak* effect = getEffect();
+        if (!effect) {
+            return;
+        }
+        if (_added) {
+            effect->restoreRow(_snapshot);
+        } else {
+            effect->removeTweak(_snapshot.spec.id);
+        }
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        USDShaderTweak* effect = getEffect();
+        if (!effect) {
+            return;
+        }
+        if (_added) {
+            // The edits made since the add come back on redo.
+            (void)effect->captureRow(_snapshot.spec.id, &_snapshot);
+            effect->removeTweak(_snapshot.spec.id);
+        } else {
+            effect->restoreRow(_snapshot);
+        }
+    }
+
+private:
+    USDShaderTweak* getEffect() const
+    {
+        NodePtr node = _node.lock();
+
+        return node ? dynamic_cast<USDShaderTweak*>(node->getEffectInstance().get()) : NULL;
+    }
+
+    NodeWPtr _node;
+    bool _added;
+    USDShaderTweak::RowSnapshot _snapshot;
+    bool _firstRedo;
+};
+
+void
+USDShaderTweak::pushAddTweakUndo(int id)
+{
+    RowSnapshot snapshot;
+
+    if (captureRow(id, &snapshot)) {
+        pushUndoCommand(new USDShaderTweakRowCommand(getNode(), true, snapshot));
+    }
+}
+
+void
+USDShaderTweak::removeTweakWithUndo(int id)
+{
+    RowSnapshot snapshot;
+
+    if (!captureRow(id, &snapshot)) {
+        return;
+    }
+    removeTweak(id);
+    pushUndoCommand(new USDShaderTweakRowCommand(getNode(), false, snapshot));
+}
 
 StatusEnum
 USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
@@ -1151,6 +1324,9 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
             state.mode = ((modeIndex >= (int)eModeReplace) && (modeIndex <= (int)eModeSwapImage)) ? (ModeEnum)modeIndex : eModeReplace;
             const KnobChoicePtr image = row.image.lock();
             state.image = image ? std::max(0, std::min(image->getValue(), kUSDShaderTweakImageInputCount - 1)) : 0;
+            state.typeGeneration = row.typeGeneration;
+            state.untouched = !state.value->hasModifications();
+            state.retypable = (state.mode != eModeSwapImage) && (row.typePending || ((row.typeName == kDefaultTweakType) && state.untouched));
             if (state.input.empty()) {
                 continue;
             }
@@ -1253,6 +1429,16 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                     warnings += tr("%1: %2 has no input %3.").arg(rowName).arg(shaderText).arg(inputText);
                 }
                 continue;
+            }
+            // A row whose type follows its input takes the input's type, from the scene the render
+            // reads (no lookup may load payloads on its own); the retype renders again.
+            if (row.retypable) {
+                const PXR_NS::SdfValueTypeName foundType = attribute.GetTypeName();
+                SchemaKnobMapper::AttributeKnob foundDescription;
+                if (!foundType.IsArray() && SchemaKnobMapper::describeValueType(foundType.GetAsToken().GetString(), &foundDescription) && (foundDescription.typeName != row.description.typeName) && (row.untouched || castTo(SchemaKnobMapper::getValue(row.description, row.value, args.time), foundType.GetType()).IsEmpty())) {
+                    postTweakType(row.id, row.typeGeneration, foundDescription.typeName);
+                    break;
+                }
             }
             if (PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(PXR_NS::UsdShadeInput(attribute))) {
                 warnings += tr("%1: %2.%3 is connected to another shader's output, which overrides its value; it is left as "

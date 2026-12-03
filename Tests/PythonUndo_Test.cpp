@@ -298,7 +298,70 @@ TEST_F(PythonUndo, WithoutARecorderDestroyDestroys)
     EXPECT_TRUE(!still || !still->isActivated());
 }
 
-TEST_F(PythonUndo, WithoutARecorderDestroyReconnectsTheOutput)
+// Without a recorder a live node's destroy completes from its watcher. Once its processing has
+// quit, the destroy completes before it returns, so the inputs are checked without running events.
+TEST_F(PythonUndo, WithoutARecorderDestroyOfAQuitNodeReconnectsTheOutputAtOnce)
+{
+    NodePtr input = createBlur();
+    NodePtr removed = createBlur();
+    NodePtr output = createBlur();
+    ASSERT_TRUE(input && removed && output);
+    ASSERT_TRUE(removed->connectInput(input, 0));
+    ASSERT_TRUE(output->connectInput(removed, 0));
+    getApp()->setUndoRecorder(UndoRecorderPtr());
+    removed->quitAnyProcessing_blocking(false);
+    ASSERT_TRUE(removed->areAllProcessingThreadsQuit());
+    NodeWPtr weak = removed;
+    const std::string removedPy = py(removed);
+    removed.reset();
+
+    ASSERT_TRUE(run(removedPy + ".destroy()\n"));
+    NodePtr still = weak.lock();
+    EXPECT_TRUE(!still || !still->isActivated());
+    EXPECT_EQ(input, output->getInput(0));
+}
+
+TEST_F(PythonUndo, WithoutARecorderDestroyFalseOfAQuitNodeLeavesTheOutputDisconnected)
+{
+    NodePtr input = createBlur();
+    NodePtr removed = createBlur();
+    NodePtr output = createBlur();
+    ASSERT_TRUE(input && removed && output);
+    ASSERT_TRUE(removed->connectInput(input, 0));
+    ASSERT_TRUE(output->connectInput(removed, 0));
+    getApp()->setUndoRecorder(UndoRecorderPtr());
+    removed->quitAnyProcessing_blocking(false);
+    ASSERT_TRUE(removed->areAllProcessingThreadsQuit());
+    NodeWPtr weak = removed;
+    const std::string removedPy = py(removed);
+    removed.reset();
+
+    ASSERT_TRUE(run(removedPy + ".destroy(False)\n"));
+    NodePtr still = weak.lock();
+    EXPECT_TRUE(!still || !still->isActivated());
+    EXPECT_FALSE(output->getInput(0));
+}
+
+TEST_F(PythonUndo, WithoutARecorderDestroyOfAQuitUnfedNodeLeavesTheOutputDisconnected)
+{
+    NodePtr removed = createBlur();
+    NodePtr output = createBlur();
+    ASSERT_TRUE(removed && output);
+    ASSERT_TRUE(output->connectInput(removed, 0));
+    getApp()->setUndoRecorder(UndoRecorderPtr());
+    removed->quitAnyProcessing_blocking(false);
+    ASSERT_TRUE(removed->areAllProcessingThreadsQuit());
+    NodeWPtr weak = removed;
+    const std::string removedPy = py(removed);
+    removed.reset();
+
+    ASSERT_TRUE(run(removedPy + ".destroy()\n"));
+    NodePtr still = weak.lock();
+    EXPECT_TRUE(!still || !still->isActivated());
+    EXPECT_FALSE(output->getInput(0));
+}
+
+TEST_F(PythonUndo, WithoutARecorderDeferredDestroyReconnectsTheOutput)
 {
     NodePtr input = createBlur();
     NodePtr removed = createBlur();
@@ -316,44 +379,6 @@ TEST_F(PythonUndo, WithoutARecorderDestroyReconnectsTheOutput)
     waitUntilDestroyed(weak, name);
     EXPECT_FALSE(getApp()->getProject()->getNodeByName(name) != nullptr);
     EXPECT_EQ(input, output->getInput(0));
-}
-
-TEST_F(PythonUndo, WithoutARecorderDestroyFalseLeavesTheOutputDisconnected)
-{
-    NodePtr input = createBlur();
-    NodePtr removed = createBlur();
-    NodePtr output = createBlur();
-    ASSERT_TRUE(input && removed && output);
-    ASSERT_TRUE(removed->connectInput(input, 0));
-    ASSERT_TRUE(output->connectInput(removed, 0));
-    getApp()->setUndoRecorder(UndoRecorderPtr());
-    const std::string name = removed->getScriptName();
-    NodeWPtr weak = removed;
-    const std::string removedPy = py(removed);
-    removed.reset();
-
-    ASSERT_TRUE(run(removedPy + ".destroy(False)\n"));
-    waitUntilDestroyed(weak, name);
-    EXPECT_FALSE(getApp()->getProject()->getNodeByName(name) != nullptr);
-    EXPECT_FALSE(output->getInput(0));
-}
-
-TEST_F(PythonUndo, WithoutARecorderDestroyOfAnUnfedNodeLeavesTheOutputDisconnected)
-{
-    NodePtr removed = createBlur();
-    NodePtr output = createBlur();
-    ASSERT_TRUE(removed && output);
-    ASSERT_TRUE(output->connectInput(removed, 0));
-    getApp()->setUndoRecorder(UndoRecorderPtr());
-    const std::string name = removed->getScriptName();
-    NodeWPtr weak = removed;
-    const std::string removedPy = py(removed);
-    removed.reset();
-
-    ASSERT_TRUE(run(removedPy + ".destroy()\n"));
-    waitUntilDestroyed(weak, name);
-    EXPECT_FALSE(getApp()->getProject()->getNodeByName(name) != nullptr);
-    EXPECT_FALSE(output->getInput(0));
 }
 
 TEST_F(PythonUndo, CreateNodeUndoesAndRedoes)

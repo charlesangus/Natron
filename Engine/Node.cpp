@@ -7106,6 +7106,11 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
+    if (major == PLUGIN_GROUP_VDB) {
+        *category = eNodeCategoryVDB;
+
+        return true;
+    }
     if (major == PLUGIN_GROUP_USD) {
         *category = eNodeCategoryUsd3D;
 
@@ -7388,10 +7393,13 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
+    // Renders repeat the same info, which a batch log should show once.
+    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
+        return;
+    }
     if (appPTR->isBackground()) {
         std::cout << "Persistent message: " << content << std::endl;
-    }
-    if (storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL) && !appPTR->isBackground()) {
+    } else {
         Q_EMIT persistentMessageChanged();
     }
 }

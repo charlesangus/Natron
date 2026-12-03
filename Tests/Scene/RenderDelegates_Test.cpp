@@ -603,6 +603,26 @@ TEST(DelegateSupportWarnings, FieldNamesOutsideTheLimitsAreNamed)
     EXPECT_FALSE(has(warning, "/Vol (density)")) << warning;
 }
 
+// MoonRay fails a whole volume over a float emission grid, so the field is left out and named.
+TEST(DelegateSupportWarnings, AFieldWhoseGridTypeTheLimitsRuleOutIsNamed)
+{
+    const std::string body = volumeScene({ { "density", kFrame1Vdb, "density" }, { "emission", kFrame1Vdb, "temperature" } });
+    EXPECT_EQ(std::string(), volumeWarning(body, DelegateSupport::VolumeLimits()));
+    const std::string warning = volumeWarning(body, DelegateSupport::VolumeLimits::moonRay());
+    EXPECT_TRUE(has(warning, "Test renders volumes without the fields whose grid type it cannot use (density needs float, emission needs vec3s): /Vol (emission): temperature is float")) << warning;
+    EXPECT_TRUE(DelegateSupport::isVolumeWarningLine(warning)) << warning;
+    EXPECT_EQ(std::string(), volumeWarning(volumeScene({ { "density", kFrame1Vdb, "density" }, { "emission", kFrame1Vdb, "velocity" } }), DelegateSupport::VolumeLimits::moonRay()));
+}
+
+// The field MoonRay is given as density in place of a missing one is not skipped.
+TEST(DelegateSupportWarnings, TheFieldBoundAsAMissingDensityIsNotNamed)
+{
+    const std::string body = volumeScene({ { "smoke", kFrame1Vdb, "density" }, { "temperature", kFrame1Vdb, "temperature" } });
+    const std::string warning = volumeWarning(body, DelegateSupport::VolumeLimits::moonRay());
+    EXPECT_TRUE(has(warning, "skips: /Vol (temperature)")) << warning;
+    EXPECT_FALSE(has(warning, "/Vol (smoke)")) << warning;
+}
+
 TEST(DelegateSupportWarnings, FieldsFromSeveralFilesWarnOnlyUnderASingleFileLimit)
 {
     const std::string body = volumeScene({ { "density", kFrame1Vdb, "density" }, { "velocity", kFrame2Vdb, "velocity" } });

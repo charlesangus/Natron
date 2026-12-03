@@ -736,7 +736,7 @@ future core work has solid ground to build on.
 | M654 | Centred Node Icons | doing | - | natron-executor-6 | E10 | F44 | response | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
 | M655 | Geometry Submenus And Node Icons | todo | M520 |  | E10 | F44 | | [M655-geometry-submenus-and-node-icons.md](PLAN/MILESTONES/M655-geometry-submenus-and-node-icons.md) |
 | M656 | Toolbar Context Modes | todo | M655 |  | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
-| M657 | Node Graph Creation Flow | doing | - | natron-executor-6 | E10 | F44 | | [M657-node-graph-creation-flow.md](PLAN/MILESTONES/M657-node-graph-creation-flow.md) |
+| M657 | Node Graph Creation Flow | done | - | | E10 | F44 | | [M657-node-graph-creation-flow.md](PLAN/MILESTONES/M657-node-graph-creation-flow.md) |
 | M658 | Double-Click Panel Fallback | todo | - |  | E10 | F44 | | [M658-double-click-panel-fallback.md](PLAN/MILESTONES/M658-double-click-panel-fallback.md) |
 | M659 | Look-Through Navigation Handoff | todo | - |  | E28 | F44 | | [M659-look-through-navigation-handoff.md](PLAN/MILESTONES/M659-look-through-navigation-handoff.md) |
 | M660 | Scene Graph Unfold One Level | todo | - |  | E9 | F44 | | [M660-scene-graph-unfold-one-level.md](PLAN/MILESTONES/M660-scene-graph-unfold-one-level.md) |

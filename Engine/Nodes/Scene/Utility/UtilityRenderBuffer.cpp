@@ -39,6 +39,7 @@
 #include <pxr/imaging/hd/types.h>
 
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/PoolParallelFor.h"
 
 #ifdef NATRON_HAVE_GPU
 #include <array>
@@ -56,7 +57,6 @@
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/GpuContext.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
-#include "Engine/PoolParallelFor.h"
 
 #include "utility_film_aov_pack_spirv.h"
 #include "utility_film_clear_spirv.h"
@@ -1336,22 +1336,27 @@ UtilityDeviceAovs::drop()
 #endif // NATRON_HAVE_GPU
 
 namespace {
-// Fills out, a whole number of pixels long, with pixel, in copies that double each time.
+// About 2.4 MB of colour pixels and sample sums a band, so that a stop is seen after a few ms of writes even on a
+// loaded machine taking the page faults of a fresh buffer, while the checks cost nothing next to the writes.
+const std::size_t kHostFillBandPixels = std::size_t(1) << 16;
+
+// Fills the bytes at out, a whole number of pixels long, with pixel, in copies that double each time.
 void
-fillWithPixel(std::vector<std::uint8_t>* out,
+fillWithPixel(std::uint8_t* out,
+              std::size_t bytes,
               const std::vector<std::uint8_t>& pixel)
 {
-    if (out->empty() || pixel.empty()) {
+    if (bytes == 0 || pixel.empty()) {
         return;
     }
 
-    std::size_t done = std::min(pixel.size(), out->size());
+    std::size_t done = std::min(pixel.size(), bytes);
 
-    std::memcpy(out->data(), pixel.data(), done);
-    while (done < out->size()) {
-        const std::size_t next = std::min(done, out->size() - done);
+    std::memcpy(out, pixel.data(), done);
+    while (done < bytes) {
+        const std::size_t next = std::min(done, bytes - done);
 
-        std::memcpy(out->data() + done, out->data(), next);
+        std::memcpy(out + done, out, next);
         done += next;
     }
 }
@@ -1597,16 +1602,67 @@ UtilityRenderBuffer::ensureHost()
     ensureHostLocked();
 }
 
+bool
+UtilityRenderBuffer::ensureHost(const std::atomic<bool>& stop,
+                                int threads)
+{
+    if (_hostReady.load(std::memory_order_acquire)) {
+        return true;
+    }
+
+    const std::lock_guard<std::mutex> l(_deviceMutex);
+
+    return fillHostLocked(&stop, threads);
+}
+
 void
 UtilityRenderBuffer::ensureHostLocked()
 {
+    (void)fillHostLocked(nullptr, 1);
+}
+
+bool
+UtilityRenderBuffer::fillHostLocked(const std::atomic<bool>* stop,
+                                    int threads)
+{
     if (_hostReady.load(std::memory_order_relaxed)) {
-        return;
+        return true;
     }
-    fillWithPixel(&_pixels, _clearPixel);
-    _sampleSums.assign(static_cast<std::size_t>(_width) * _height * _clearComponents.size(), 0.f);
-    _sampleWeights.assign(static_cast<std::size_t>(_width) * _height, -1.f);
+
+    const std::size_t pixelCount = static_cast<std::size_t>(_width) * _height;
+    const std::size_t componentCount = _clearComponents.size();
+    const std::size_t pixelSize = _clearPixel.size();
+    const std::size_t bands = (pixelCount + kHostFillBandPixels - 1) / kHostFillBandPixels;
+    std::atomic<bool> stopped { false };
+
+    // Sized untouched: a buffer just made bigger takes its page faults in the bands, where a stop can end them.
+    _sampleSums.setSize(pixelCount * componentCount);
+    _sampleWeights.setSize(pixelCount);
+    parallelForOnGlobalPool(static_cast<int>(bands), threads, [&](int band) {
+        if (stop && stop->load(std::memory_order_relaxed)) {
+            stopped.store(true, std::memory_order_relaxed);
+
+            return;
+        }
+
+        const std::size_t begin = static_cast<std::size_t>(band) * kHostFillBandPixels;
+        const std::size_t end = std::min(begin + kHostFillBandPixels, pixelCount);
+
+        if (pixelSize > 0) {
+            const std::size_t first = std::min(begin * pixelSize, _pixels.size());
+            const std::size_t last = std::min(end * pixelSize, _pixels.size());
+
+            fillWithPixel(_pixels.data() + first, last - first, _clearPixel);
+        }
+        std::fill(_sampleSums.data() + begin * componentCount, _sampleSums.data() + end * componentCount, 0.f);
+        std::fill(_sampleWeights.data() + begin, _sampleWeights.data() + end, -1.f);
+    });
+    if (stopped.load(std::memory_order_relaxed)) {
+        return false;
+    }
     _hostReady.store(true, std::memory_order_release);
+
+    return true;
 }
 
 void
@@ -1819,7 +1875,7 @@ UtilityRenderBuffer::picksToHostLocked(std::vector<std::uint8_t>* out)
         out->assign(_pixels.begin(), _pixels.end());
     } else {
         out->resize(_pixels.size());
-        fillWithPixel(out, _clearPixel);
+        fillWithPixel(out->data(), out->size(), _clearPixel);
     }
     if (out->empty() || (picks.pixels() == 0)) {
         return gpu::GpuStatus();
@@ -2040,8 +2096,8 @@ UtilityRenderBuffer::_Deallocate()
 
     _clearPixel.clear();
     std::vector<float>().swap(_clearComponents);
-    std::vector<float>().swap(_sampleSums);
-    std::vector<float>().swap(_sampleWeights);
+    _sampleSums.reset();
+    _sampleWeights.reset();
     _deviceRestart = true;
     ++_deviceEpoch;
 #ifdef NATRON_HAVE_GPU

@@ -263,16 +263,18 @@ public:
     }
 
     /**
-     * @brief Compiles the GPU viewer process of processor for format, so that drawing a device root on the main
-     * thread does not have to. Safe from any thread. A refusal means the frame must take the CPU path.
+     * @brief What compiles the GPU viewer process of a processor for a format, so that drawing a device root on the
+     * main thread does not have to. Safe from any thread, and the function returned stays safe to call after this
+     * viewer is destroyed. A refusal means the frame must take the CPU path.
      **/
-    virtual ViewerHandoffResult prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& /*processor*/,
-                                               ViewerHandoffFormat /*format*/)
+    virtual ViewerHandoffPrepareFn handoffPreparer()
     {
-        ViewerHandoffResult refused;
-        refused.reason = "rung cpu";
+        return [](const ProjectColorManagement::DisplayProcessorPtr&, ViewerHandoffFormat) {
+            ViewerHandoffResult refused;
+            refused.reason = "rung cpu";
 
-        return refused;
+            return refused;
+        };
     }
 
     /**

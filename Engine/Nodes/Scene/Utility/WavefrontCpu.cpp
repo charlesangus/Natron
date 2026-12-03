@@ -418,7 +418,7 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
                      int threads)
 {
     wavefrontRequireUnwrap(frame);
-    if (!_tracer->update(snapshot, threads, &stop) || !_shadeTables.update(snapshot, &stop)) {
+    if (!_tracer->update(snapshot, threads, &stop) || !_shadeTables.update(snapshot, &stop) || !film.prepareTiles(stop, threads)) {
         return false;
     }
 

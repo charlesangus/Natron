@@ -28,6 +28,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -303,6 +304,54 @@ private:
 #endif // NATRON_HAVE_GPU
 
 /**
+ * @brief A float array whose sizing leaves its storage untouched, so that the first writes to a fresh one, the
+ * page faults included, can be split across threads and given up part way.
+ **/
+class UtilitySampleArray {
+public:
+    // Keeps the values when the size is unchanged; otherwise they are undefined.
+    void setSize(std::size_t size)
+    {
+        if (size != _size) {
+            _data.reset(size ? new float[size] : nullptr);
+            _size = size;
+        }
+    }
+
+    void assign(std::size_t size,
+                float value)
+    {
+        setSize(size);
+        std::fill_n(_data.get(), size, value);
+    }
+
+    void reset()
+    {
+        _data.reset();
+        _size = 0;
+    }
+
+    bool empty() const
+    {
+        return _size == 0;
+    }
+
+    float* data()
+    {
+        return _data.get();
+    }
+
+    float& operator[](std::size_t index)
+    {
+        return _data[index];
+    }
+
+private:
+    std::unique_ptr<float[]> _data;
+    std::size_t _size = 0;
+};
+
+/**
  * @brief An AOV image built from samples, in host memory or, for the colour of a frame rendered on
  * the GPU, in device memory until Map() asks for it. Its pixels are resolved as samples land, so a
  * frame part way through its samples is a picture. Readers see a copy made between passes, never the
@@ -355,6 +404,12 @@ public:
                bool deferHost);
     // MT-safe; returns at once when the host pixels are filled.
     void ensureHost();
+    /**
+     * @brief ensureHost() on up to threads threads, the caller included, polling stop between bands of pixels.
+     * Returns false when stop ended it, leaving the host unfilled for the next call to fill again.
+     **/
+    bool ensureHost(const std::atomic<bool>& stop,
+                    int threads);
     // Whether the last clear() value is one 32-bit component, and its bits in *word if so.
     bool clearWord(std::uint32_t* word) const;
     void setConverged(bool converged);
@@ -485,6 +540,9 @@ private:
     void frontToHostLocked();
     // Under _deviceMutex: fills the host pixels and sample sums a deferred clear() left unfilled.
     void ensureHostLocked();
+    // Under _deviceMutex: ensureHostLocked() split as ensureHost(stop, threads) is; a null stop never ends it.
+    bool fillHostLocked(const std::atomic<bool>* stop,
+                        int threads);
 #ifdef NATRON_HAVE_GPU
     // Under _deviceMutex: *out becomes the published picks' AOV over the clear value.
     gpu::GpuStatus picksToHostLocked(std::vector<std::uint8_t>* out);
@@ -506,8 +564,8 @@ private:
     std::vector<float> _clearComponents;
     // Per pixel since the last clear(): the weighted sums of a filtered buffer's samples, and the sum
     // of their weights or, unfiltered, the heaviest weight; negative before the first sample.
-    std::vector<float> _sampleSums;
-    std::vector<float> _sampleWeights;
+    UtilitySampleArray _sampleSums;
+    UtilitySampleArray _sampleWeights;
     bool _deviceRestart = true;
     // Counts clear(), release and deallocation, under _deviceMutex, for a frame starting outside the lock to see
     // that the film it filled is no longer the one asked for.

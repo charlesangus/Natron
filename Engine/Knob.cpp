@@ -836,16 +836,43 @@ KnobHelper::decrementExpressionRecursionLevel() const
     --tls->expressionRecursionLevel;
 }
 
-int
-KnobHelper::getExpressionRecursionLevel() const
+bool
+KnobHelper::isExpressionEvaluating(int dimension,
+                                   ViewIdx view) const
 {
     KnobDataTLSPtr tls = _imp->tlsData->getTLSData();
 
     if (!tls) {
-        return 0;
+        return false;
+    }
+    if (tls->expressionRecursionLevel > 0) {
+        return true;
     }
 
-    return tls->expressionRecursionLevel;
+    return std::find(tls->evaluating.begin(), tls->evaluating.end(), std::make_pair(dimension, (int)view)) != tls->evaluating.end();
+}
+
+void
+KnobHelper::beginExpressionEvaluation(int dimension,
+                                      ViewIdx view) const
+{
+    KnobDataTLSPtr tls = _imp->tlsData->getOrCreateTLSData();
+
+    assert(tls);
+    tls->evaluating.push_back(std::make_pair(dimension, (int)view));
+}
+
+void
+KnobHelper::endExpressionEvaluation(int dimension,
+                                    ViewIdx view) const
+{
+    KnobDataTLSPtr tls = _imp->tlsData->getTLSData();
+
+    assert(tls);
+    assert(!tls->evaluating.empty() && (tls->evaluating.back() == std::make_pair(dimension, (int)view)));
+    Q_UNUSED(dimension);
+    Q_UNUSED(view);
+    tls->evaluating.pop_back();
 }
 
 namespace {
@@ -1481,6 +1508,10 @@ KnobHelper::moveValueAtTime(CurveChangeReason reason,
      */
     bool useGuiCurve = _imp->shouldUseGuiCurve();
 
+    KeyFrame localKey;
+    if (!newKey) {
+        newKey = &localKey;
+    }
     if ( !moveValueAtTimeInternal(useGuiCurve, time, view, dimension, dt, dv, newKey) ) {
         return false;
     }
@@ -1594,7 +1625,10 @@ KnobHelper::transformValueAtTimeInternal(bool useGuiCurve,
 
 
     try {
-        *newKey = curve->setKeyFrameValueAndTime(p.x, p.y, keyindex, NULL);
+        const KeyFrame moved = curve->setKeyFrameValueAndTime(p.x, p.y, keyindex, NULL);
+        if (newKey) {
+            *newKey = moved;
+        }
     } catch (...) {
         return false;
     }
@@ -1732,7 +1766,10 @@ KnobHelper::setInterpolationAtTime(CurveChangeReason reason,
         return false;
     }
 
-    *newKey = curve->setKeyFrameInterpolation(interpolation, keyIndex);
+    const KeyFrame changed = curve->setKeyFrameInterpolation(interpolation, keyIndex);
+    if (newKey) {
+        *newKey = changed;
+    }
 
     if (!useGuiCurve && hasGui) {
         CurvePtr guiCurve = hasGui->getCurve(view, dimension);
@@ -3215,9 +3252,13 @@ namespace {
 thread_local ExpressionReadRecorder* innermostExpressionReadRecorder = NULL;
 } // anon namespace
 
-ExpressionReadRecorder::ExpressionReadRecorder(const KnobI* evaluating)
+ExpressionReadRecorder::ExpressionReadRecorder(const KnobI* evaluating,
+                                               int evaluatingDimension,
+                                               ViewIdx evaluatingView)
     : _outer(innermostExpressionReadRecorder)
     , _evaluating(evaluating)
+    , _evaluatingDimension(evaluatingDimension)
+    , _evaluatingView(evaluatingView)
     , _reads()
 {
     innermostExpressionReadRecorder = this;
@@ -3230,14 +3271,20 @@ ExpressionReadRecorder::~ExpressionReadRecorder()
 
 void
 ExpressionReadRecorder::record(KnobI* knob,
-                               int dimension)
+                               int dimension,
+                               ViewSpec view)
 {
     ExpressionReadRecorder* recorder = innermostExpressionReadRecorder;
-    if (!recorder || !knob || (knob == recorder->_evaluating)) {
+    if (!recorder || !knob) {
         return;
     }
-    for (const std::pair<KnobIWPtr, int>& read : recorder->_reads) {
-        if ((read.second == dimension) && (read.first.lock().get() == knob)) {
+    // Resolved here rather than by the caller: finding the current view costs every getValue().
+    const int readView = view.isCurrent() ? (int)knob->getCurrentView() : (view.isAll() ? 0 : view.value());
+    if ((knob == recorder->_evaluating) && (dimension == recorder->_evaluatingDimension) && (readView == recorder->_evaluatingView)) {
+        return;
+    }
+    for (const Read& read : recorder->_reads) {
+        if ((read.dimension == dimension) && (read.view == readView) && (read.knob.lock().get() == knob)) {
             return;
         }
     }
@@ -3245,7 +3292,8 @@ ExpressionReadRecorder::record(KnobI* knob,
     if (weak.expired()) {
         return;
     }
-    recorder->_reads.push_back(std::make_pair(weak, dimension));
+    const Read read = { weak, dimension, readView };
+    recorder->_reads.push_back(read);
 }
 
 void
@@ -3263,14 +3311,14 @@ KnobHelper::registerExpressionReads(int dimension,
         QMutexLocker k(&_imp->expressionMutex);
         const Expr& expr = _imp->expressions[dimension];
         expression = expr.originalExpression;
-        for (const std::pair<KnobIWPtr, int>& read : reads) {
-            const KnobIPtr source = read.first.lock();
+        for (const ExpressionReadRecorder::Read& read : reads) {
+            const KnobIPtr source = read.knob.lock();
             if (!source) {
                 continue;
             }
             bool known = false;
             for (const std::pair<KnobIWPtr, int>& dependency : expr.dependencies) {
-                if ((dependency.first.lock() == source) && ((dependency.second == read.second) || (dependency.second == -1))) {
+                if ((dependency.first.lock() == source) && ((dependency.second == read.dimension) || (dependency.second == -1))) {
                     known = true;
                     break;
                 }
@@ -3304,13 +3352,19 @@ KnobHelper::registerExpressionReads(int dimension,
     }
 
     const KnobIPtr thisKnob = shared_from_this();
-    for (const std::pair<KnobIWPtr, int>& read : unknown) {
-        const KnobIPtr source = read.first.lock();
-        if (!source || (source == thisKnob)) {
+    for (const ExpressionReadRecorder::Read& read : unknown) {
+        const KnobIPtr source = read.knob.lock();
+        if (!source) {
             continue;
         }
-        const int sourceDimension = (read.second >= 0) && (read.second < source->getDimension()) ? read.second : -1;
-        source->addListener(true, dimension, sourceDimension, thisKnob);
+        const int sourceDimension = (read.dimension >= 0) && (read.dimension < source->getDimension()) ? read.dimension : -1;
+        // The recorder already dropped a read of the dimension and view being evaluated: the
+        // recursion guard answers it with the stored value, so no change of it is to follow.
+        // Another dimension, or this one at another view, is an ordinary dependency.
+        if ((source == thisKnob) && (sourceDimension == -1)) {
+            continue;
+        }
+        source->addListener(true, dimension, sourceDimension, thisKnob, read.view);
     }
 }
 
@@ -4125,7 +4179,7 @@ KnobHelper::setExpressionInternal(int dimension,
     std::string exprInvalid;
     PyObject* function = 0;
     const U64 functionGeneration = gExpressionFunctionsGeneration.load();
-    ExpressionReadRecorder validationReads(this);
+    ExpressionReadRecorder validationReads(this, dimension, getCurrentView());
     try {
         exprCpy = validateExpressionInternal(expression, dimension, hasRetVariable, &exprResult, &function);
     } catch (const std::exception &e) {
@@ -4600,7 +4654,7 @@ KnobHelper::removeExpressionDependencies(int dimension,
             ListenerDimsMap::iterator listener = other->_imp->listeners.find(thisShared);
             if (listener != other->_imp->listeners.end()) {
                 assert(dimension < (int)listener->second.size());
-                listener->second[dimension].isListening = false;
+                listener->second[dimension].stopListening();
 
                 bool hasReference = false;
                 for (std::size_t d = 0; d < listener->second.size(); ++d) {
@@ -6159,7 +6213,6 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
         queued[master] = false;
         KnobHelper* masterKnob = refreshes[master].helper;
         const std::set<int> arrivals = refreshes[master].arrivals;
-        const bool allDimensions = arrivals.count(-1) > 0;
 
         ListenerDimsMap listeners;
         masterKnob->getListeners(listeners);
@@ -6175,7 +6228,7 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
             }
             std::vector<int> matched;
             for (std::size_t i = 0; i < it->second.size(); ++i) {
-                if (it->second[i].isListening && (allDimensions || (it->second[i].targetDim == -1) || arrivals.count(it->second[i].targetDim))) {
+                if (it->second[i].isListening && it->second[i].listensTo(arrivals)) {
                     matched.push_back((int)i);
                 }
             }
@@ -6201,7 +6254,10 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
                 if (!it->second[matched[m]].isExpr) {
                     ///We still want to clone the master's dimension because otherwise we couldn't edit the curve e.g in the curve editor
                     ///For example we use it for roto knobs where selected beziers have their knobs slaved to the gui knobs
-                    refresh.clones.insert(std::make_tuple(master, matched[m], it->second[matched[m]].targetDim));
+                    const std::vector<std::pair<int, int>>& targets = it->second[matched[m]].targets;
+                    for (std::size_t t = 0; t < targets.size(); ++t) {
+                        refresh.clones.insert(std::make_tuple(master, matched[m], targets[t].first));
+                    }
                 }
             }
             if ((index != master) && refreshes[master].childSet.insert(index).second) {
@@ -6495,7 +6551,8 @@ void
 KnobHelper::addListener(const bool isExpression,
                         const int listenerDimension,
                         const int listenedToDimension,
-                        const KnobIPtr& listener)
+                        const KnobIPtr& listener,
+                        const int listenedToView)
 {
     assert( listenedToDimension == -1 || (listenedToDimension >= 0 && listenedToDimension < _imp->dimension) );
     KnobHelper* listenerIsHelper = dynamic_cast<KnobHelper*>( listener.get() );
@@ -6525,15 +6582,20 @@ KnobHelper::addListener(const bool isExpression,
         QWriteLocker l(&_imp->mastersMutex);
         ListenerDimsMap::iterator foundListening = _imp->listeners.find(listener);
         if ( foundListening != _imp->listeners.end() ) {
-            foundListening->second[listenerDimension].isListening = true;
-            foundListening->second[listenerDimension].isExpr = isExpression;
-            foundListening->second[listenerDimension].targetDim = listenedToDimension;
+            ListenerDim& dim = foundListening->second[listenerDimension];
+            // A link follows one dimension of its master; only expression reads accumulate.
+            if (!dim.isListening || !isExpression || (dim.isExpr != isExpression)) {
+                dim.targets.clear();
+            }
+            dim.isListening = true;
+            dim.isExpr = isExpression;
+            dim.addTarget(listenedToDimension, listenedToView);
         } else {
             std::vector<ListenerDim>& dims = _imp->listeners[listener];
             dims.resize( listener->getDimension() );
             dims[listenerDimension].isListening = true;
             dims[listenerDimension].isExpr = isExpression;
-            dims[listenerDimension].targetDim = listenedToDimension;
+            dims[listenerDimension].addTarget(listenedToDimension, listenedToView);
         }
     }
 
@@ -6559,7 +6621,7 @@ KnobHelper::removeListener(KnobI* listener,
     QWriteLocker l(&_imp->mastersMutex);
     for (ListenerDimsMap::iterator it = _imp->listeners.begin(); it != _imp->listeners.end(); ++it) {
         if (it->first.lock().get() == listener) {
-            it->second[listenerDimension].isListening = false;
+            it->second[listenerDimension].stopListening();
 
             bool hasDimensionListening = false;
             for (std::size_t i = 0; i < it->second.size(); ++i) {
@@ -9142,61 +9204,81 @@ void
 KnobHelper::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
                                                   std::set<NodePtr>* metadataSources) const
 {
-    std::set<KnobIPtr> deps;
-    {
-        QMutexLocker k(&_imp->expressionMutex);
-        for (int i = 0; i < _imp->dimension; ++i) {
-            for (std::list<std::pair<KnobIWPtr, int> >::const_iterator it = _imp->expressions[i].dependencies.begin();
-                 it != _imp->expressions[i].dependencies.end(); ++it) {
-                KnobIPtr knob = it->first.lock();
-                if (knob) {
-                    deps.insert(knob);
+    std::set<const KnobHelper*> visited;
+    std::vector<KnobIPtr> held;
+    getAllExpressionDependenciesRecursive(nodes, metadataSources, &visited, &held);
+}
+
+void
+KnobHelper::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
+                                                  std::set<NodePtr>* metadataSources,
+                                                  std::set<const KnobHelper*>* visitedKnobs,
+                                                  std::vector<KnobIPtr>* heldKnobs) const
+{
+    // A walk with a visited set: a dimension reading another dimension of its own knob makes the
+    // knob its own dependency, and knobs reading each other form a cycle.
+    std::set<const KnobHelper*>& visited = *visitedKnobs;
+    std::vector<KnobIPtr>& held = *heldKnobs;
+    std::vector<const KnobHelper*> pending(1, this);
+
+    while (!pending.empty()) {
+        const KnobHelper* current = pending.back();
+        pending.pop_back();
+        if (!visited.insert(current).second) {
+            continue;
+        }
+        std::set<KnobIPtr> deps;
+        {
+            QMutexLocker k(&current->_imp->expressionMutex);
+            for (int i = 0; i < current->_imp->dimension; ++i) {
+                for (std::list<std::pair<KnobIWPtr, int>>::const_iterator it = current->_imp->expressions[i].dependencies.begin();
+                     it != current->_imp->expressions[i].dependencies.end(); ++it) {
+                    KnobIPtr knob = it->first.lock();
+                    if (knob) {
+                        deps.insert(knob);
+                    }
                 }
             }
         }
-    }
-    {
-        QReadLocker k(&_imp->mastersMutex);
-        for (int i = 0; i < _imp->dimension; ++i) {
-            KnobIPtr master = _imp->masters[i].second.lock();
-            if (master) {
-                if ( std::find(deps.begin(), deps.end(), master) == deps.end() ) {
+        {
+            QReadLocker k(&current->_imp->mastersMutex);
+            for (int i = 0; i < current->_imp->dimension; ++i) {
+                KnobIPtr master = current->_imp->masters[i].second.lock();
+                if (master) {
                     deps.insert(master);
                 }
             }
         }
-    }
-    std::list<KnobIPtr> knobsToInspectRecursive;
 
-    for (std::set<KnobIPtr>::iterator it = deps.begin(); it != deps.end(); ++it) {
-        KnobHolder* holder = (*it)->getHolder();
-        EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
-        if (effect) {
-            NodePtr node = effect->getNode();
-
+        for (std::set<KnobIPtr>::iterator it = deps.begin(); it != deps.end(); ++it) {
+            KnobHolder* holder = (*it)->getHolder();
+            EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+            NodePtr node;
+            if (effect) {
+                node = effect->getNode();
+            } else {
+                // A track's parameter: the track belongs to its tracker node.
+                TrackMarker* marker = dynamic_cast<TrackMarker*>(holder);
+                TrackerContextPtr tracker = marker ? marker->getContext() : TrackerContextPtr();
+                node = tracker ? tracker->getNode() : NodePtr();
+            }
+            if (!effect && !node) {
+                continue;
+            }
             nodes.insert(node);
-            knobsToInspectRecursive.push_back(*it);
-            continue;
+            const KnobHelper* depHelper = dynamic_cast<const KnobHelper*>(it->get());
+            if (depHelper && !visited.count(depHelper)) {
+                pending.push_back(depHelper);
+                held.push_back(*it);
+            }
         }
-        // A track's parameter: the track belongs to its tracker node.
-        TrackMarker* marker = dynamic_cast<TrackMarker*>(holder);
-        TrackerContextPtr tracker = marker ? marker->getContext() : TrackerContextPtr();
-        NodePtr trackerNode = tracker ? tracker->getNode() : NodePtr();
-        if (trackerNode) {
-            nodes.insert(trackerNode);
-            knobsToInspectRecursive.push_back(*it);
+
+        std::list<NodePtr> metadataNodes;
+        current->getMetadataDependencies(-1, &metadataNodes);
+        nodes.insert(metadataNodes.begin(), metadataNodes.end());
+        if (metadataSources) {
+            metadataSources->insert(metadataNodes.begin(), metadataNodes.end());
         }
-    }
-
-    std::list<NodePtr> metadataNodes;
-    getMetadataDependencies(-1, &metadataNodes);
-    nodes.insert(metadataNodes.begin(), metadataNodes.end());
-    if (metadataSources) {
-        metadataSources->insert(metadataNodes.begin(), metadataNodes.end());
-    }
-
-    for (std::list<KnobIPtr>::iterator it = knobsToInspectRecursive.begin(); it != knobsToInspectRecursive.end(); ++it) {
-        (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
     }
 }
 
@@ -10519,8 +10601,15 @@ KnobHolder::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
 {
     QMutexLocker k(&_imp->knobsMutex);
 
+    std::set<const KnobHelper*> visited;
+    std::vector<KnobIPtr> held;
     for (KnobsVec::const_iterator it = _imp->knobs.begin(); it != _imp->knobs.end(); ++it) {
-        (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
+        const KnobHelper* helper = dynamic_cast<const KnobHelper*>(it->get());
+        if (helper) {
+            helper->getAllExpressionDependenciesRecursive(nodes, metadataSources, &visited, &held);
+        } else {
+            (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
+        }
     }
 }
 

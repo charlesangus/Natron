@@ -1880,6 +1880,7 @@ iconForType(const QString& type)
     static const QIcon material(QString::fromUtf8(":/Resources/Images/NativeNodes/USDPreviewSurface.png"));
     static const QIcon xform(QString::fromUtf8(":/Resources/Images/NativeNodes/USDXformPrim.png"));
     static const QIcon scope(QString::fromUtf8(":/Resources/Images/NativeNodes/USDScopePrim.png"));
+    static const QIcon volume(QString::fromUtf8(":/Resources/Images/NativeNodes/USDVolume.png"));
 
     if (type == QLatin1String("Camera")) {
         return camera;
@@ -1895,6 +1896,9 @@ iconForType(const QString& type)
     }
     if (type == QLatin1String("Scope")) {
         return scope;
+    }
+    if ((type == QLatin1String("Volume")) || (type == QLatin1String("OpenVDBAsset")) || (type == QLatin1String("Field3DAsset"))) {
+        return volume;
     }
 
     return QIcon();

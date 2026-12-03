@@ -291,6 +291,8 @@ void
 KnobGuiChoice::onEntryAppended()
 {
     KnobChoicePtr knob = _knob.lock();
+    // The knob's signals are connected before createWidget() makes the combo box, which reads the
+    // entries itself.
     if (!knob || !_comboBox) {
         return;
     }

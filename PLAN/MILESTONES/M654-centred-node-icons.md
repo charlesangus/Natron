@@ -51,7 +51,7 @@ Blur's content centre is about 30 px right of the middle. EdgeDetect is off by -
     the button centre. Screenshots go to the user.
   - size: M
 
-- [ ] M654.P1.T3 — Icon centring check in ctest
+- [x] M654.P1.T3 — Icon centring check in ctest
   - files: `Tests/CMakeLists.txt`, `tools/icons/recentre_icons.py`
   - approach: register `recentre_icons.py --check Gui/Resources/Images/NativeNodes` as a ctest
     (`NodeIconCentring`), so a future off-centre icon fails CI. Use the Python the other script tests use.

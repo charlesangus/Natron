@@ -30,6 +30,8 @@
 
 #include <map>
 
+#include <QPointer>
+
 #include "Engine/AppInstance.h"
 #include "Engine/ViewIdx.h"
 
@@ -46,17 +48,21 @@ NATRON_NAMESPACE_ENTER
 class FileDialogPreviewProvider
 {
 public:
-    ViewerTab* viewerUI;
+    // A project reset destroys the viewer node; the tab then lingers until its deferred deletion.
+    QPointer<ViewerTab> viewerUI;
     NodePtr viewerNodeInternal;
     NodeGuiPtr viewerNode;
     std::map<std::string, NodePtr> readerNodes; // by plugin ID
 
     FileDialogPreviewProvider()
-        : viewerUI(0)
+        : viewerUI()
         , viewerNodeInternal()
         , viewerNode()
         , readerNodes()
     {}
+
+    /// The preview viewer's effect, or null when no preview viewer exists or its node was destroyed.
+    ViewerInstance* getLiveViewer() const;
 };
 
 

@@ -125,6 +125,7 @@ public:
     KnobChoicePtr gpuSupport;
     KnobIntPtr frameRange;
     KnobBoolPtr lockFrameRange;
+    KnobBoolPtr frameRangeEdited;
     KnobStringPtr natronVersion;
     KnobStringPtr originalAuthorName, lastAuthorName;
     KnobStringPtr projectCreationDate;

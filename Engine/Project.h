@@ -746,7 +746,11 @@ public:
 
     void getFrameRange(double* first, double* last) const;
 
-    void unionFrameRangeWith(int first, int last);
+    /**
+     * @brief Sets the frame range to a reader's, unless the range is locked or was already set,
+     * by a user or by another reader.
+     **/
+    void setFrameRangeFromReader(int first, int last);
 
     void recomputeFrameRangeFromReaders();
 

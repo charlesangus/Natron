@@ -340,33 +340,51 @@ GuiAppInstance::GuiAppInstance(int appID)
 #endif
 }
 
+ViewerInstance*
+FileDialogPreviewProvider::getLiveViewer() const
+{
+    if (!viewerUI || !viewerNodeInternal || !viewerNode) {
+        return 0;
+    }
+
+    return viewerUI->getInternalNode();
+}
+
+static void
+destroyPreviewNodes(FileDialogPreviewProvider& provider)
+{
+    if (provider.viewerNodeInternal) {
+        // Destroying the node also removes and schedules the deletion of its tab.
+        provider.viewerNodeInternal->destroyNode(true, false);
+    }
+    provider.viewerNodeInternal.reset();
+    provider.viewerNode.reset();
+    provider.viewerUI.clear();
+
+    for (std::map<std::string, NodePtr>::iterator it = provider.readerNodes.begin(); it != provider.readerNodes.end(); ++it) {
+        if (it->second) {
+            it->second->destroyNode(true, false);
+        }
+    }
+    provider.readerNodes.clear();
+}
+
 void
 GuiAppInstance::resetPreviewProvider()
 {
-    deletePreviewProvider();
-    _imp->_previewProvider = std::make_shared<FileDialogPreviewProvider>();
+    // Cleared in place: an open file dialog shares this provider and recreates the viewer lazily.
+    if (_imp->_previewProvider) {
+        destroyPreviewNodes(*_imp->_previewProvider);
+    } else {
+        _imp->_previewProvider = std::make_shared<FileDialogPreviewProvider>();
+    }
 }
 
 void
 GuiAppInstance::deletePreviewProvider()
 {
-    /**
-       Kill the nodes used to make the previews in the file dialogs
-     **/
     if (_imp->_previewProvider) {
-        if (_imp->_previewProvider->viewerNode) {
-            //_imp->_gui->removeViewerTab(_imp->_previewProvider->viewerUI, true, true);
-            _imp->_previewProvider->viewerNodeInternal->destroyNode(true, false);
-            _imp->_previewProvider->viewerNodeInternal.reset();
-        }
-
-        for (std::map<std::string, NodePtr>::iterator it = _imp->_previewProvider->readerNodes.begin(); it != _imp->_previewProvider->readerNodes.end(); ++it) {
-            if (it->second) {
-                it->second->destroyNode(true, false);
-            }
-        }
-        _imp->_previewProvider->readerNodes.clear();
-
+        destroyPreviewNodes(*_imp->_previewProvider);
         _imp->_previewProvider.reset();
     }
 }
@@ -1036,6 +1054,12 @@ GuiAppInstance::onProjectNodesRestored()
 void
 GuiAppInstance::aboutToDestroyProjectNodes()
 {
+    // The preview nodes live in the project's collection, so the reset would destroy them under
+    // the provider, which would then render a viewer that is gone on the next format change.
+    // Quitting has already deleted the provider and needs no new one.
+    if (_imp->_previewProvider) {
+        resetPreviewProvider();
+    }
     if (_imp->_gui) {
         const std::list<SceneGraphPanel*> panels = _imp->_gui->getSceneGraphPanels();
         for (SceneGraphPanel* panel : panels) {
@@ -1314,8 +1338,9 @@ GuiAppInstance::getPreviewProvider() const
 void
 GuiAppInstance::projectFormatChanged(const Format& /*f*/)
 {
-    if (_imp->_previewProvider && _imp->_previewProvider->viewerNode && _imp->_previewProvider->viewerUI) {
-        _imp->_previewProvider->viewerUI->getInternalNode()->renderCurrentFrame(true);
+    ViewerInstance* viewer = _imp->_previewProvider ? _imp->_previewProvider->getLiveViewer() : 0;
+    if (viewer) {
+        viewer->renderCurrentFrame(true);
     }
 }
 

@@ -2038,10 +2038,9 @@ Project::initializeKnobs()
     _imp->frameRange->setDimensionName(1, "last");
     _imp->frameRange->setEvaluateOnChange(false);
     _imp->frameRange->setName("frameRange");
-    _imp->frameRange->setHintToolTip( tr("The frame range of the project as seen by plug-ins. New viewers are created automatically "
-                                         "with this frame-range. By default when the first Read node is created, this range "
-                                         "will be set to the "
-                                         "sequence legnth, unless the Lock Range parameter is checked.") );
+    _imp->frameRange->setHintToolTip(tr("The frame range of the project as seen by plug-ins. New viewers are created automatically "
+                                        "with this frame-range. When the first Read node is created, this range is set to its "
+                                        "sequence length, unless the range was already edited or the Lock Range parameter is checked."));
     _imp->frameRange->setAnimationEnabled(false);
     _imp->frameRange->setAddNewLine(false);
     page->addKnob(_imp->frameRange);
@@ -2054,6 +2053,14 @@ Project::initializeKnobs()
                                              "sequence length, unless this parameter is checked.") );
     _imp->lockFrameRange->setEvaluateOnChange(false);
     page->addKnob(_imp->lockFrameRange);
+
+    _imp->frameRangeEdited = AppManager::createKnob<KnobBool>(this, tr("Frame Range Edited"));
+    _imp->frameRangeEdited->setName("frameRangeEdited");
+    _imp->frameRangeEdited->setDefaultValue(false);
+    _imp->frameRangeEdited->setAnimationEnabled(false);
+    _imp->frameRangeEdited->setSecret(true);
+    _imp->frameRangeEdited->setEvaluateOnChange(false);
+    page->addKnob(_imp->frameRangeEdited);
 
     _imp->frameRate = AppManager::createKnob<KnobDouble>( this, tr("Frame Rate") );
     _imp->frameRate->setName("frameRate");
@@ -3408,6 +3415,11 @@ Project::onKnobValueChanged(KnobI* knob,
         rehashNodesUsingFrameRange();
         Q_EMIT frameRangeChanged(first, last);
         shouldAutoSave = true;
+        // A replayed edit brings the flag as an operation of its own.
+        if (!GraphEditRecorder::isSuppressed() && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
+            const bool atDefault = (first == _imp->frameRange->getDefaultValue(0)) && (last == _imp->frameRange->getDefaultValue(1));
+            _imp->frameRangeEdited->setValue((reason != eValueChangedReasonRestoreDefault) || !atDefault);
+        }
     } else if (knob == _imp->gpuSupport.get()) {
 
         refreshOpenGLRenderingFlagOnNodes();
@@ -5091,22 +5103,18 @@ Project::getFrameRange(double* first,
 }
 
 void
-Project::unionFrameRangeWith(int first,
-                             int last)
+Project::setFrameRangeFromReader(int first,
+                                 int last)
 {
-    int curFirst, curLast;
-    bool mustSet = !_imp->frameRange->hasModifications() && first != last;
-
-    curFirst = _imp->frameRange->getValue(0);
-    curLast = _imp->frameRange->getValue(1);
-    const int oldFirst = curFirst;
-    const int oldLast = curLast;
-    curFirst = !mustSet ? std::min(first, curFirst) : first;
-    curLast = !mustSet ? std::max(last, curLast) : last;
-    const bool changed = (curFirst != oldFirst) || (curLast != oldLast);
+    // A single image would make a one-frame project.
+    if ((first == last) || _imp->lockFrameRange->getValue() || _imp->frameRangeEdited->getValue()) {
+        return;
+    }
+    const bool changed = (first != _imp->frameRange->getValue(0)) || (last != _imp->frameRange->getValue(1));
     beginChanges();
-    _imp->frameRange->setValue(curFirst, ViewSpec::all(), 0);
-    _imp->frameRange->setValue(curLast, ViewSpec::all(), 1);
+    _imp->frameRangeEdited->setValue(true);
+    _imp->frameRange->setValue(first, ViewSpec::all(), 0);
+    _imp->frameRange->setValue(last, ViewSpec::all(), 1);
     endChanges();
     // No value-changed handler runs while a project loads, and nodes hashed earlier in the load
     // saw the saved range.

@@ -269,7 +269,6 @@ Gui::abortProject(bool quitApp,
                 FlagSetter leaving(true, &_imp->leavingLiveSession);
                 app->leaveLiveSession(tr("The project was closed, which ended your part in the live session."));
             }
-            app->resetPreviewProvider();
             if (!blocking) {
                 app->getProject()->reset(false /*aboutToQuit*/, false /*blocking*/);
             } else {

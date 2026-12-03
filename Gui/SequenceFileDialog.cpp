@@ -2833,6 +2833,10 @@ void
 SequenceFileDialog::onTogglePreviewButtonClicked(bool toggled)
 {
     ViewerTab* viewerUI = attachedPreviewViewer();
+    if (!viewerUI && attachPreview()) {
+        // A project reset while the dialog was open destroyed the shared preview viewer.
+        viewerUI = attachedPreviewViewer();
+    }
     if (!viewerUI) {
         qWarning("SequenceFileDialog: no preview viewer is available in this dialog");
         _togglePreviewButton->setChecked(false);
@@ -2900,7 +2904,7 @@ SequenceFileDialog::attachPreview()
     if (!_preview) {
         return false;
     }
-    if (!_preview->viewerUI && !createViewerPreviewNode()) {
+    if (!_preview->getLiveViewer() && !createViewerPreviewNode()) {
         return false;
     }
     ViewerTab* viewerUI = _preview->viewerUI;
@@ -2920,7 +2924,7 @@ SequenceFileDialog::attachPreview()
 ViewerTab*
 SequenceFileDialog::attachedPreviewViewer() const
 {
-    if (!_preview || !_preview->viewerUI || (_preview->viewerUI->parentWidget() != _centerArea)) {
+    if (!_preview || !_preview->getLiveViewer() || (_preview->viewerUI->parentWidget() != _centerArea)) {
         return 0;
     }
 
@@ -2963,7 +2967,7 @@ void
 SequenceFileDialog::refreshPreviewAfterSelectionChange()
 {
     ViewerTab* viewerUI = attachedPreviewViewer();
-    if (!viewerUI || !viewerUI->isVisible() || !_preview->viewerNode) {
+    if (!viewerUI || !viewerUI->isVisible()) {
         return;
     }
 

@@ -47,6 +47,8 @@
 #include <QTemporaryDir>
 #include <QUuid>
 
+#include <ofxImageEffect.h>
+
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
@@ -56,6 +58,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/Knob.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LiveSession/SessionClient.h"
 #include "Engine/LiveSession/SessionHost.h"
@@ -213,6 +216,44 @@ randomEdit(const AppInstancePtr& app,
     }
 }
 
+// A Read made as the GUI makes one: the file is set once the node exists.
+NodePtr
+createReadIn(const AppInstancePtr& app,
+             const std::string& name,
+             const std::string& file)
+{
+    NodePtr node = createIn(app, PLUGINID_NATRON_READ);
+    if (!node) {
+        return node;
+    }
+    try {
+        node->setScriptName(name);
+    } catch (const std::exception&) {
+        return NodePtr();
+    }
+    KnobFilePtr fileKnob = std::dynamic_pointer_cast<KnobFile>(node->getKnobByName(kOfxImageEffectFileParamName));
+    if (!fileKnob) {
+        return NodePtr();
+    }
+    fileKnob->setValue(file);
+
+    return node;
+}
+
+// The project's frame range and whether it was edited, as "first last edited".
+std::string
+projectRange(const AppInstancePtr& app)
+{
+    double first = 0.;
+    double last = 0.;
+    app->getProject()->getFrameRange(&first, &last);
+    KnobBoolPtr edited = std::dynamic_pointer_cast<KnobBool>(app->getProject()->getKnobByName("frameRangeEdited"));
+    std::ostringstream out;
+    out << (int)first << ' ' << (int)last << ' ' << ((edited && edited->getValue()) ? 1 : 0);
+
+    return out.str();
+}
+
 void
 flushRecorder(const AppInstancePtr& app)
 {
@@ -286,6 +327,9 @@ peerCommand(const AppInstancePtr& app,
 
         return "bye";
     }
+    if (verb == "range") {
+        return projectRange(app);
+    }
     if (verb == "yaml") {
         std::string path;
         std::getline(in >> std::ws, path);
@@ -301,6 +345,16 @@ peerCommand(const AppInstancePtr& app,
 
     std::string name;
     in >> name;
+    if (verb == "read") {
+        std::string file;
+        std::getline(in >> std::ws, file);
+        if (!createReadIn(app, name, file)) {
+            return "failed";
+        }
+        client.flushLocalEdits();
+
+        return "ok";
+    }
     if ((verb == "named") || (verb == "viewer")) {
         NodePtr created = createIn(app, (verb == "viewer") ? PLUGINID_NATRON_VIEWER : PLUGINID_NATRON_GRADE);
         if (!created) {
@@ -1345,6 +1399,101 @@ TEST_F(LiveSessionDerivedStateTest, AReloadedClientIsReportedWithWhereItDiffered
     }
     expectConverged();
     expectChecksumsMatch();
+}
+
+namespace {
+// Copies of one image as stem.<first>.exr to stem.<first + count - 1>.exr; returns the pattern.
+std::string
+writeSequence(const QTemporaryDir& dir,
+              const char* stem,
+              int first,
+              int count)
+{
+    for (int frame = first; frame < first + count; ++frame) {
+        const QString path = dir.filePath(QString::fromUtf8("%1.%2.exr").arg(QString::fromUtf8(stem)).arg(frame, 4, 10, QLatin1Char('0')));
+        EXPECT_TRUE(QFile::copy(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/flat-rgba-only.exr"), path)) << path.toStdString();
+    }
+
+    return dir.filePath(QString::fromUtf8("%1.####.exr").arg(QString::fromUtf8(stem))).toStdString();
+}
+} // namespace
+
+// The first Read sets the project's frame range where it is made, and every peer gets that edit:
+// none sets the range again for it, so no checksum differs and no client reloads.
+TEST_F(LiveSessionDerivedStateTest, OnlyTheFirstReadSetsTheFrameRangeAndNoClientReloads)
+{
+    _hostApp->getProject()->reset(false, true);
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_EQ(projectRange(_hostApp), "1 250 0");
+    expectChecksumsMatch();
+    const std::vector<PeerState> before = statesOf(_peers);
+
+    ASSERT_NE(createReadIn(_hostApp, "HostRead", writeSequence(_dir, "host", 1, 3)), nullptr);
+    _host->flushLocalEdits();
+    ASSERT_TRUE(quiesce());
+    EXPECT_EQ(projectRange(_hostApp), "1 3 1");
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(_peers[i]->command("range"), "1 3 1") << "client " << (i + 1);
+    }
+    expectChecksumsMatch();
+
+    ASSERT_EQ(_peers[0]->command("read ClientRead " + writeSequence(_dir, "client", 11, 5)), "ok");
+    ASSERT_TRUE(quiesce());
+    ASSERT_NE(hostNode("ClientRead"), nullptr);
+    EXPECT_EQ(projectRange(_hostApp), "1 3 1");
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(_peers[i]->command("range"), "1 3 1") << "client " << (i + 1);
+    }
+    expectConverged();
+    expectChecksumsMatch();
+
+    const std::vector<PeerState> after = statesOf(_peers);
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].mismatches, before[i].mismatches) << "client " << (i + 1) << ": " << _host->lastResyncReason().toStdString();
+        EXPECT_EQ(after[i].loads, before[i].loads) << "client " << (i + 1);
+        EXPECT_EQ(after[i].rejects, before[i].rejects) << "client " << (i + 1);
+    }
+}
+
+// A client's first Read sets the range for everyone; the host's Read after it changes nothing.
+TEST_F(LiveSessionDerivedStateTest, AClientsFirstReadSetsTheFrameRangeForEveryPeer)
+{
+    _hostApp->getProject()->reset(false, true);
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectChecksumsMatch();
+    const std::vector<PeerState> before = statesOf(_peers);
+
+    ASSERT_EQ(_peers[1]->command("read ClientRead " + writeSequence(_dir, "client", 21, 4)), "ok");
+    ASSERT_TRUE(quiesce());
+    EXPECT_EQ(projectRange(_hostApp), "21 24 1");
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(_peers[i]->command("range"), "21 24 1") << "client " << (i + 1);
+    }
+    expectChecksumsMatch();
+
+    ASSERT_NE(createReadIn(_hostApp, "HostRead", writeSequence(_dir, "host", 1, 3)), nullptr);
+    _host->flushLocalEdits();
+    ASSERT_TRUE(quiesce());
+    EXPECT_EQ(projectRange(_hostApp), "21 24 1");
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(_peers[i]->command("range"), "21 24 1") << "client " << (i + 1);
+    }
+    expectConverged();
+    expectChecksumsMatch();
+
+    const std::vector<PeerState> after = statesOf(_peers);
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].mismatches, before[i].mismatches) << "client " << (i + 1) << ": " << _host->lastResyncReason().toStdString();
+        EXPECT_EQ(after[i].loads, before[i].loads) << "client " << (i + 1);
+    }
 }
 
 TEST(LiveSessionYamlDifference, NamesTheEnclosingKeysAndBothLines)

@@ -115,8 +115,6 @@ GeoConvert::initializeKnobs()
     std::vector<ChoiceOption> directions;
     directions.push_back(ChoiceOption("bezierToPolyline", tr("Bezier To Polyline").toStdString(),
                                       tr("Replace Bezier curves with polylines of points on the curve.").toStdString()));
-    directions.push_back(ChoiceOption("polylineToBezier", tr("Polyline To Bezier").toStdString(),
-                                      tr("Replace polylines with cubic Bezier curves through their points.").toStdString()));
     convert->populateChoices(directions);
     convert->setDefaultValue((int)eGeoConvertBezierToPolyline);
     convert->setAnimationEnabled(false);
@@ -164,18 +162,15 @@ GeoConvert::initializeKnobs()
 void
 GeoConvert::updateVisibility()
 {
-    const KnobChoicePtr convert = _convert.lock();
     const KnobChoicePtr sampling = _sampling.lock();
     const KnobIntPtr segments = _segmentsPerSpan.lock();
     const KnobDoublePtr length = _segmentLength.lock();
-    if (!convert || !sampling || !segments || !length) {
+    if (!sampling || !segments || !length) {
         return;
     }
-    const bool toPolyline = convert->getValue() == (int)eGeoConvertBezierToPolyline;
     const bool perSpan = sampling->getValue() == (int)eGeoCurveSamplingSegmentsPerSpan;
-    sampling->setSecret(!toPolyline);
-    segments->setSecret(!toPolyline || !perSpan);
-    length->setSecret(!toPolyline || perSpan);
+    segments->setSecret(!perSpan);
+    length->setSecret(perSpan);
 }
 
 void
@@ -191,9 +186,8 @@ GeoConvert::knobChanged(KnobI* k,
                         double /*time*/,
                         bool /*originatedFromMainThread*/)
 {
-    const KnobChoicePtr convert = _convert.lock();
     const KnobChoicePtr sampling = _sampling.lock();
-    if ((convert && k == convert.get()) || (sampling && k == sampling.get())) {
+    if (sampling && k == sampling.get()) {
         updateVisibility();
 
         return true;
@@ -210,7 +204,7 @@ GeoConvert::renderGeometry(const GeoRenderActionArgs& args,
     GeoConvertParams params;
     params.group = valueAt<std::string>(_group, params.group, args.time, args.view);
     const int direction = valueAt<int>(_convert, (int)params.direction, args.time, args.view);
-    if (direction >= eGeoConvertBezierToPolyline && direction <= eGeoConvertPolylineToBezier) {
+    if (direction >= eGeoConvertBezierToPolyline && direction <= eGeoConvertBezierToPolyline) {
         params.direction = (GeoConvertDirectionEnum)direction;
     }
     const int mode = valueAt<int>(_sampling, (int)params.sampling.mode, args.time, args.view);

@@ -319,6 +319,7 @@ TEST(GeoCurve, RejectsWrongPointCountsAndBadTerms)
 
     GeoDetailBuilder b;
     GeoCurveParams params;
+    params.type = eGeoCurveTypeBezier;
     error.clear();
     EXPECT_FALSE(GeoCurve::build(b, params, points, &error));
     EXPECT_FALSE(error.empty());

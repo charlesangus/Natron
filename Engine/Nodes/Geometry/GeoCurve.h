@@ -49,12 +49,13 @@ NATRON_NAMESPACE_ENTER
 enum GeoCurveTypeEnum {
     eGeoCurveTypePolygon = 0,
     eGeoCurveTypePolyline,
+    // Not in the Type menu; build() still makes Bezier curves for callers that ask.
     eGeoCurveTypeBezier,
 };
 
 /** @brief What GeoCurve builds; the defaults are the knobs' defaults. */
 struct GeoCurveParams {
-    GeoCurveTypeEnum type = eGeoCurveTypeBezier;
+    GeoCurveTypeEnum type = eGeoCurveTypePolyline;
     std::int32_t order = kGeoBezierDefaultOrder;
     // Closes a polyline or Bezier curve; a polygon is always closed.
     bool close = false;
@@ -77,7 +78,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOCURVE,
         .label = "GeoCurve",
-        .description = "Build a polygon, polyline or Bezier curve through a list of points, typed as "
+        .description = "Build a polygon or polyline through a list of points, typed as "
                        "\"x,y,z x,y,z ...\" or taken in order from the points of the input geometry.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,

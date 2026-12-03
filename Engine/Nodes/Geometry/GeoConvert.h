@@ -47,6 +47,7 @@ NATRON_NAMESPACE_ENTER
 
 enum GeoConvertDirectionEnum {
     eGeoConvertBezierToPolyline = 0,
+    // Not in the Convert menu; convert() still honours it.
     eGeoConvertPolylineToBezier,
 };
 
@@ -78,9 +79,8 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOCONVERT,
         .label = "GeoConvert",
-        .description = "Convert curves between Bezier curves and polylines. A Bezier curve becomes a polyline "
-                       "of points on the curve, by segments per span or by segment length; a polyline becomes "
-                       "a cubic Bezier curve through its points. Attributes are kept and interpolated.",
+        .description = "Convert Bezier curves to polylines of points on the curve, by segments per span or by "
+                       "segment length. Attributes are kept and interpolated.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,

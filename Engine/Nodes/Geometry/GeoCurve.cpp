@@ -200,9 +200,8 @@ GeoCurve::initializeKnobs()
     std::vector<ChoiceOption> types;
     types.push_back(ChoiceOption("polygon", tr("Polygon").toStdString(), tr("A closed face through the points.").toStdString()));
     types.push_back(ChoiceOption("polyline", tr("Polyline").toStdString(), tr("Straight segments through the points.").toStdString()));
-    types.push_back(ChoiceOption("bezier", tr("Bezier").toStdString(), tr("A Bezier curve whose control points are the points.").toStdString()));
     type->populateChoices(types);
-    type->setDefaultValue((int)eGeoCurveTypeBezier);
+    type->setDefaultValue((int)eGeoCurveTypePolyline);
     type->setAnimationEnabled(false);
     page->addKnob(type);
     _type = type;
@@ -249,7 +248,7 @@ GeoCurve::updateVisibility()
     const KnobBoolPtr close = _close.lock();
     if (type && order && close) {
         const int t = type->getValue();
-        order->setSecret(t != (int)eGeoCurveTypeBezier);
+        order->setSecret(true);
         close->setSecret(t == (int)eGeoCurveTypePolygon);
     }
 }
@@ -284,7 +283,7 @@ GeoCurve::renderGeometry(const GeoRenderActionArgs& args,
 {
     GeoCurveParams params;
     const int type = valueAt<int>(_type, (int)params.type, args.time, args.view);
-    if (type >= eGeoCurveTypePolygon && type <= eGeoCurveTypeBezier) {
+    if (type >= eGeoCurveTypePolygon && type <= eGeoCurveTypePolyline) {
         params.type = (GeoCurveTypeEnum)type;
     }
     params.order = valueAt<int>(_order, params.order, args.time, args.view);

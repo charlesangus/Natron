@@ -43,7 +43,7 @@
 
 // The 3D view's tool, display and top bars use the node toolbar's button and icon sizes. Set to 1,
 // the 2D viewer's buttons take them too; at 0 they keep the medium size.
-#define NATRON_VIEWER_LARGE_2D_BUTTONS 0
+#define NATRON_VIEWER_LARGE_2D_BUTTONS 1
 #define NATRON_VIEWER_BAR_BUTTON_SIZE NATRON_TOOL_BUTTON_SIZE
 #define NATRON_VIEWER_BAR_ICON_SIZE NATRON_TOOL_BUTTON_ICON_SIZE
 #if NATRON_VIEWER_LARGE_2D_BUTTONS

@@ -32,6 +32,8 @@
 
 #include <gtest/gtest.h>
 
+#include <QBuffer>
+#include <QByteArray>
 #include <QImage>
 #include <QString>
 
@@ -211,4 +213,82 @@ TEST_F(PhotoMetadataTest, UnparseableSidecarWarnsAndKeepsImageData)
     ASSERT_TRUE(m.ok()) << m.error;
     EXPECT_FALSE(m.warning.empty());
     EXPECT_EQ("ACME", m.make);
+}
+
+namespace {
+
+// 160x90 thumbnail, top-left pixel red, everything else blue.
+QByteArray
+makeThumbJpeg()
+{
+    QImage thumb(160, 90, QImage::Format_RGB32);
+    thumb.fill(Qt::blue);
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            thumb.setPixel(x, y, qRgb(255, 0, 0));
+        }
+    }
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    thumb.save(&buffer, "JPEG", 100);
+    return bytes;
+}
+
+bool
+isMostlyRed(QRgb c)
+{
+    return qRed(c) > 150 && qBlue(c) < 100;
+}
+
+} // namespace
+
+TEST_F(PhotoMetadataTest, EmbeddedPreviewIsRotatedByOrientation)
+{
+    const std::string path = makeJpeg("p.jpg");
+    const QByteArray thumb = makeThumbJpeg();
+    {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        Exiv2::ExifThumb exifThumb(image->exifData());
+        exifThumb.setJpegThumbnail((const Exiv2::byte*)thumb.constData(), (size_t)thumb.size());
+        image->exifData()["Exif.Image.Orientation"] = (uint16_t)6;
+        image->writeMetadata();
+    }
+
+    // Orientation 6 rotates 90 degrees clockwise: the top-left corner ends up top-right.
+    const QImage preview = PhotoMetadata::embeddedPreview(path, 1);
+    ASSERT_FALSE(preview.isNull());
+    EXPECT_EQ(90, preview.width());
+    EXPECT_EQ(160, preview.height());
+    EXPECT_TRUE(isMostlyRed(preview.pixel(preview.width() - 2, 1)));
+    EXPECT_FALSE(isMostlyRed(preview.pixel(1, 1)));
+}
+
+TEST_F(PhotoMetadataTest, EmbeddedPreviewWithoutOrientationKeepsSize)
+{
+    const std::string path = makeJpeg("q.jpg");
+    const QByteArray thumb = makeThumbJpeg();
+    {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        Exiv2::ExifThumb exifThumb(image->exifData());
+        exifThumb.setJpegThumbnail((const Exiv2::byte*)thumb.constData(), (size_t)thumb.size());
+        image->writeMetadata();
+    }
+
+    const QImage preview = PhotoMetadata::embeddedPreview(path, 100000);
+    ASSERT_FALSE(preview.isNull());
+    EXPECT_EQ(160, preview.width());
+    EXPECT_EQ(90, preview.height());
+    EXPECT_TRUE(isMostlyRed(preview.pixel(1, 1)));
+}
+
+TEST_F(PhotoMetadataTest, EmbeddedPreviewIsNullWithoutThumbnail)
+{
+    const std::string path = makeJpeg("r.jpg");
+    EXPECT_TRUE(PhotoMetadata::embeddedPreview(path, 1).isNull());
+    EXPECT_TRUE(PhotoMetadata::embeddedPreview((std::filesystem::path(_dir) / "missing.jpg").string(), 1).isNull());
 }

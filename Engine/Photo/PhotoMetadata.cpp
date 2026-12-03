@@ -27,6 +27,8 @@
 #include <mutex>
 #include <sstream>
 
+#include <QTransform>
+
 #include <exiv2/exiv2.hpp>
 
 NATRON_NAMESPACE_ENTER
@@ -386,6 +388,99 @@ PhotoMetadata::read(const std::string& imagePath)
 
     readSidecar(sidecarPath(imagePath), m);
     return m;
+}
+
+QImage
+PhotoMetadata::embeddedPreview(const std::string& imagePath, int minLongEdge)
+{
+    try {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
+        if (!image) {
+            return QImage();
+        }
+        image->readMetadata();
+
+        Exiv2::PreviewManager manager(*image);
+        const Exiv2::PreviewPropertiesList list = manager.getPreviewProperties();
+        const Exiv2::PreviewProperties* best = nullptr;
+        const Exiv2::PreviewProperties* largest = nullptr;
+        uint32_t bestEdge = 0;
+        uint32_t largestEdge = 0;
+        for (const Exiv2::PreviewProperties& p : list) {
+            const uint32_t edge = std::max(p.width_, p.height_);
+            if (!largest || edge > largestEdge) {
+                largest = &p;
+                largestEdge = edge;
+            }
+            if (minLongEdge <= 0 || edge >= (uint32_t)minLongEdge) {
+                if (!best || edge < bestEdge) {
+                    best = &p;
+                    bestEdge = edge;
+                }
+            }
+        }
+        const Exiv2::PreviewProperties* chosen = best ? best : largest;
+        if (!chosen) {
+            return QImage();
+        }
+
+        const Exiv2::PreviewImage preview = manager.getPreview(*chosen);
+        QImage decoded;
+        if (!decoded.loadFromData(preview.pData(), (uint)preview.size())) {
+            return QImage();
+        }
+
+        int orientation = 1;
+        const Exiv2::ExifData& exif = image->exifData();
+        Exiv2::ExifData::const_iterator it = exif.findKey(Exiv2::ExifKey("Exif.Image.Orientation"));
+        if (it != exif.end() && it->count() > 0) {
+            orientation = (int)it->toInt64();
+        }
+
+        // Orientation values are the transform that, applied to the stored pixels, shows the
+        // image upright. Mirrors are horizontal flips taken before the rotation.
+        bool mirror = false;
+        int rotation = 0;
+        switch (orientation) {
+        case 2:
+            mirror = true;
+            break;
+        case 3:
+            rotation = 180;
+            break;
+        case 4:
+            rotation = 180;
+            mirror = true;
+            break;
+        case 5:
+            rotation = 270;
+            mirror = true;
+            break;
+        case 6:
+            rotation = 90;
+            break;
+        case 7:
+            rotation = 90;
+            mirror = true;
+            break;
+        case 8:
+            rotation = 270;
+            break;
+        default:
+            break;
+        }
+        if (mirror) {
+            decoded = decoded.mirrored(true, false);
+        }
+        if (rotation != 0) {
+            QTransform t;
+            t.rotate(rotation);
+            decoded = decoded.transformed(t);
+        }
+        return decoded;
+    } catch (...) {
+        return QImage();
+    }
 }
 
 NATRON_NAMESPACE_EXIT

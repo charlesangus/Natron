@@ -271,6 +271,7 @@ target_link_libraries(NatronEngine
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
         Qt::Core
+        Qt::Gui
         Qt::Concurrent
         Qt::Network
         Python3::Module

@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include <QImage>
+
 NATRON_NAMESPACE_ENTER
 
 /// Namespace URI of the XMP properties this application owns (nucleon:Pick).
@@ -91,6 +93,11 @@ struct PhotoMetadata {
     /// "<imagePath>.xmp": the full file name plus the extension, so IMG_0001.CR3 and IMG_0001.JPG
     /// keep separate sidecars.
     static std::string sidecarPath(const std::string& imagePath);
+
+    /// The smallest embedded preview whose long edge is at least minLongEdge (the largest when
+    /// none is), decoded and rotated upright by the EXIF orientation. Never throws; null when
+    /// the file has no preview or anything fails.
+    static QImage embeddedPreview(const std::string& imagePath, int minLongEdge);
 };
 
 NATRON_NAMESPACE_EXIT

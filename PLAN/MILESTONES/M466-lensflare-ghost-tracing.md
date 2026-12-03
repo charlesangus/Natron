@@ -80,7 +80,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
   - verify: gtest: a unit-intensity triangle covering known pixels sums to its area within 1%; two triangles sharing an edge never double-cover it; 2x supersampling preserves total energy within 0.5%; isolate keeps exactly one ghost's energy.
   - size: L
 
-- [ ] M466.P2.T4 — Ghost aperture image
+- [x] M466.P2.T4 — Ghost aperture image
   - files: `Engine/Nodes/Generator/LensFlareGhosts.{h,cpp}`, `Tests/Native/LensFlareGhosts_Test.cpp`
   - approach: Port `ghost.py`: render the `ghostAperture` mask (M465) at `ghostResolution`, with the "Ghost Aperture" input as its image layer, then Fresnel propagation by the angular spectrum method at 560 nm over a 0.1 window with M464's CPU FFT: ifft2(fft2(A)·H), H = exp(i z √(k² − kx² − ky²)) with evanescent waves clamped, |·|², normalised to its maximum, × a circular fade from `ghostVignette`. Cached by its parameters.
   - verify: gtest: distance 0 returns the aperture itself within 1e-4; a larger distance adds ringing at the edge (energy outside the aperture rises); identical parameters hit the cache.

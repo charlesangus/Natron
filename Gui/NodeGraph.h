@@ -204,6 +204,8 @@ public:
 
     void selectAllNodes(bool onlyInVisiblePortion);
 
+    void selectAllUpstreamOfSelection();
+
     /**
      * @brief Calls setParentItem(NULL) on all items of the scene to avoid Qt to double delete the nodes.
      **/

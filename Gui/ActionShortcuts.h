@@ -594,6 +594,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphSelectUp "selUp"
 #define kShortcutDescActionGraphSelectUp "Select Tree Upward"
 
+#define kShortcutIDActionGraphSelectAllUpstream "selAllUpstream"
+#define kShortcutDescActionGraphSelectAllUpstream "Select All Upstream"
+
 #define kShortcutIDActionGraphSelectDown "selDown"
 #define kShortcutDescActionGraphSelectDown "Select Tree Downward"
 

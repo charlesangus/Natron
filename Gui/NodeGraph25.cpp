@@ -26,6 +26,8 @@
 #include "NodeGraph.h"
 #include "NodeGraphPrivate.h"
 
+#include <deque>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -503,6 +505,8 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         selectAllNodes(false);
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSelectAllVisible, modifiers, key)) {
         selectAllNodes(true);
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphSelectAllUpstream, modifiers, key)) {
+        selectAllUpstreamOfSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphMakeGroup, modifiers, key)) {
         createGroupFromSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExpandGroup, modifiers, key)) {
@@ -711,6 +715,52 @@ NodeGraph::selectAllNodes(bool onlyInVisiblePortion)
         }
     }
     _imp->replaceSelection(nodes);
+}
+
+void
+NodeGraph::selectAllUpstreamOfSelection()
+{
+    NodesGuiList result(_imp->_selection.begin(), _imp->_selection.end());
+    std::set<Node*> visited;
+    std::deque<NodePtr> queue;
+    for (NodesGuiList::const_iterator it = result.begin(); it != result.end(); ++it) {
+        NodePtr node = (*it)->getNode();
+        if (node && visited.insert(node.get()).second) {
+            queue.push_back(node);
+        }
+    }
+
+    const NodeCollectionPtr graphGroup = getGroup();
+    while (!queue.empty()) {
+        NodePtr node = queue.front();
+        queue.pop_front();
+        if (node->getHideInputsKnobValue()) {
+            continue;
+        }
+        const int nInputs = node->getNInputs();
+        for (int i = 0; i < nInputs; ++i) {
+            if (!node->isInputVisible(i)) {
+                continue;
+            }
+            // The real input, not the group-redirected one, so the walk neither enters a Group nor crosses a Group Input.
+            NodePtr input = node->getRealInput(i);
+            if (!input || !visited.insert(input.get()).second) {
+                continue;
+            }
+            if (input->getGroup() != graphGroup) {
+                continue;
+            }
+            NodeGuiPtr inputGui = std::dynamic_pointer_cast<NodeGui>(input->getNodeGui());
+            if (!inputGui || !inputGui->isVisible()) {
+                continue;
+            }
+            if (!inputGui->getIsSelected()) {
+                result.push_back(inputGui);
+            }
+            queue.push_back(input);
+        }
+    }
+    _imp->replaceSelection(result);
 }
 
 NATRON_NAMESPACE_EXIT

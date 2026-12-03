@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <utility>
 
@@ -132,6 +134,9 @@ namespace {
             }
         }
 
+        if (format.probe && !format.probe(path, error)) {
+            return std::shared_ptr<const LayeredDocument>();
+        }
         const std::shared_ptr<const LayeredDocument> document = format.read(path, error);
         if (!document) {
             if (error->empty()) {
@@ -177,26 +182,53 @@ namespace {
             return feature == "multiimage" || feature == "arbitrary_metadata";
         }
 
+        using OIIO::ImageInput::valid_file;
+
+        bool valid_file(const std::string& filename) const override
+        {
+            try {
+                const Format format = formatInSlot(_slot);
+                if (!format.read) {
+                    return false;
+                }
+                if (!format.probe) {
+                    return OIIO::ImageInput::valid_file(filename);
+                }
+                std::string error;
+
+                return format.probe(filename, &error);
+            } catch (const std::exception&) {
+                return false;
+            }
+        }
+
         bool open(const std::string& name,
                   OIIO::ImageSpec& newspec) override
         {
-            const Format format = formatInSlot(_slot);
+            try {
+                const Format format = formatInSlot(_slot);
 
-            if (!format.read) {
-                errorfmt("{} is not a registered layered document format", _name);
+                if (!format.read) {
+                    errorfmt("{} is not a registered layered document format", _name);
+
+                    return false;
+                }
+                std::string error;
+                _document = documentOf(name, format, &error);
+                if (!_document) {
+                    errorfmt("{}", error);
+
+                    return false;
+                }
+                _subimage = 0;
+                m_spec = _document->specOf(0);
+                newspec = m_spec;
+            } catch (const std::exception& e) {
+                _document.reset();
+                errorfmt("Could not read {}: {}", name, e.what());
 
                 return false;
             }
-            std::string error;
-            _document = documentOf(name, format, &error);
-            if (!_document) {
-                errorfmt("{}", error);
-
-                return false;
-            }
-            _subimage = 0;
-            m_spec = _document->specOf(0);
-            newspec = m_spec;
 
             return true;
         }
@@ -359,6 +391,42 @@ namespace {
         int _subimage = -1;
     };
 
+    std::uint32_t
+    le16(const unsigned char* p)
+    {
+        return (std::uint32_t)p[0] | ((std::uint32_t)p[1] << 8);
+    }
+
+    std::uint32_t
+    le32(const unsigned char* p)
+    {
+        return le16(p) | (le16(p + 2) << 16);
+    }
+
+    // Up to `count` bytes from the start of `path`; false when it is not a readable regular file.
+    bool
+    readPrefix(const std::string& path,
+               std::size_t count,
+               std::string* bytes,
+               std::string* error)
+    {
+        const File file(path);
+
+        if (!file.isOpen()) {
+            *error = "Could not read " + path + ": it is missing or not a regular file";
+
+            return false;
+        }
+        bytes->assign((std::size_t)std::min<std::uint64_t>(count, file.size()), '\0');
+        if (!bytes->empty() && !file.readAt(0, bytes->data(), bytes->size())) {
+            *error = "Could not read " + path;
+
+            return false;
+        }
+
+        return true;
+    }
+
     template <int N>
     OIIO::ImageInput*
     createInput()
@@ -375,6 +443,120 @@ namespace {
 
     const std::array<OIIO::ImageInput::Creator, kSlots> kCreators = creatorsOf(std::make_index_sequence<kSlots>());
 } // anonymous namespace
+
+bool
+probeZipMimeType(const std::string& path,
+                 const std::string& mimeType,
+                 const std::string& formatLabel,
+                 std::string* error)
+{
+    const std::string notThis = path + " is not " + formatLabel + ": ";
+    const File file(path);
+
+    if (!file.isOpen()) {
+        *error = "Could not read " + path + ": it is missing or not a regular file";
+
+        return false;
+    }
+    unsigned char header[30];
+    if (file.size() < sizeof(header) || !file.readAt(0, header, sizeof(header)) || std::memcmp(header, "PK\x03\x04", 4) != 0) {
+        *error = notThis + "it is not a zip archive";
+
+        return false;
+    }
+    const std::uint32_t flags = le16(header + 6);
+    const std::uint32_t method = le16(header + 8);
+    const std::uint32_t storedSize = le32(header + 18);
+    const std::size_t nameSize = le16(header + 26);
+    const std::size_t extraSize = le16(header + 28);
+    static const char kName[] = "mimetype";
+    char name[sizeof(kName) - 1];
+    if (nameSize != sizeof(name) || !file.readAt(sizeof(header), name, sizeof(name)) || std::memcmp(name, kName, sizeof(name)) != 0) {
+        *error = notThis + "its first member is not its mimetype";
+
+        return false;
+    }
+    const std::uint32_t kEncrypted = 1;
+    const std::uint32_t kDataDescriptor = 8;
+    if (method != 0 || (flags & kEncrypted)) {
+        *error = notThis + "its mimetype member is not stored uncompressed";
+
+        return false;
+    }
+    const std::uint64_t dataOffset = sizeof(header) + nameSize + extraSize;
+    std::uint64_t size = storedSize;
+    // A member followed by a data descriptor may leave the sizes in its local header zero.
+    if ((flags & kDataDescriptor) && size == 0) {
+        size = mimeType.size();
+    }
+    if (dataOffset > file.size() || size > file.size() - dataOffset) {
+        *error = notThis + "it is truncated";
+
+        return false;
+    }
+    const std::uint64_t kMaxMimeTypeBytes = 256;
+    if (size > kMaxMimeTypeBytes) {
+        *error = notThis + "its mime type is not " + mimeType;
+
+        return false;
+    }
+    std::string type((std::size_t)size, '\0');
+    if (!type.empty() && !file.readAt(dataOffset, type.data(), type.size())) {
+        *error = "Could not read " + path;
+
+        return false;
+    }
+    type.erase(type.find_last_not_of(" \t\r\n") + 1);
+    if (type != mimeType) {
+        *error = notThis + "its mime type is " + type;
+
+        return false;
+    }
+
+    return true;
+}
+
+bool
+probePsd(const std::string& path,
+         std::string* error)
+{
+    std::string head;
+
+    if (!readPrefix(path, 6, &head, error)) {
+        return false;
+    }
+    if (head.size() < 6 || head.compare(0, 4, "8BPS") != 0) {
+        *error = path + " is not a Photoshop file";
+
+        return false;
+    }
+    const int version = ((unsigned char)head[4] << 8) | (unsigned char)head[5];
+    if (version != 1 && version != 2) {
+        *error = path + " is not a Photoshop file: its version is " + std::to_string(version);
+
+        return false;
+    }
+
+    return true;
+}
+
+bool
+probeXcf(const std::string& path,
+         std::string* error)
+{
+    std::string head;
+
+    if (!readPrefix(path, 9, &head, error)) {
+        return false;
+    }
+    if (head != "gimp xcf ") {
+        *error = path + " is not a GIMP file";
+
+        return false;
+    }
+
+    return true;
+}
 
 bool
 registerFormat(const Format& format,
@@ -443,24 +625,28 @@ registerBuiltinFormats()
         ora.name = "natron_ora";
         ora.extensions = { "ora" };
         ora.read = readOra;
+        ora.probe = [](const std::string& path, std::string* error) { return probeZipMimeType(path, "image/openraster", "an OpenRaster file", error); };
         registerFormat(ora, nullptr);
 
         Format psd;
         psd.name = "natron_psd";
         psd.extensions = { "psd", "psb", "pdd" };
         psd.read = readPsd;
+        psd.probe = probePsd;
         registerFormat(psd, nullptr);
 
         Format kra;
         kra.name = "natron_kra";
         kra.extensions = { "kra" };
         kra.read = readKra;
+        kra.probe = [](const std::string& path, std::string* error) { return probeZipMimeType(path, "application/x-krita", "a Krita file", error); };
         registerFormat(kra, nullptr);
 
         Format xcf;
         xcf.name = "natron_xcf";
         xcf.extensions = { "xcf" };
         xcf.read = readXcf;
+        xcf.probe = probeXcf;
         registerFormat(xcf, nullptr);
     });
 }

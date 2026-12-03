@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -63,6 +64,20 @@ namespace {
                                            std::string* error)
     {
         const FpTrapGuard guard;
+
+        std::error_code statusError;
+        const std::filesystem::file_status status = std::filesystem::status(std::filesystem::u8path(path), statusError);
+        if (!std::filesystem::is_regular_file(status)) {
+            if (std::filesystem::is_directory(status)) {
+                *error = path + " is a folder, not an image file";
+            } else if (std::filesystem::exists(status)) {
+                *error = path + " is not a regular file";
+            } else {
+                *error = "Could not open " + path + ": no such file";
+            }
+
+            return OIIO::ImageInput::unique_ptr();
+        }
 
         // OIIO picks a reader by extension and keeps its own reader of an extension that an
         // in-tree format also claims, so those are opened by format name.

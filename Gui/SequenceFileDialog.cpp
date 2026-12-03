@@ -3004,6 +3004,10 @@ SequenceFileDialog::refreshPreviewAfterSelectionChange()
     SequenceParsing::SequenceFromPattern sequence;
     FileSystemModel::filesListFromPattern(pattern, &sequence);
     const std::string firstFile = (sequence.empty() || sequence.begin()->second.empty()) ? pattern : sequence.begin()->second.begin()->second;
+    // The line edit can hold the current folder, which has no preview.
+    if (firstFile.empty() || QFileInfo(QString::fromStdString(firstFile)).isDir()) {
+        return;
+    }
     std::string pluginID = appPTR->getReaderPluginIDForFile(firstFile, _gui ? _gui->getApp()->getProject() : ProjectPtr());
     if (pluginID.empty()) {
         pluginID = PLUGINID_NATRON_READ;

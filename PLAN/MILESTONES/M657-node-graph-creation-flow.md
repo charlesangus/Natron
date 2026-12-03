@@ -74,7 +74,7 @@ Code (origin/main, 2026-11-29):
     shows an empty field.
   - size: M
 
-- [ ] M657.P2.T2 — Shift-release of a pipe opens the Tab menu
+- [x] M657.P2.T2 — Shift-release of a pipe opens the Tab menu
   - files: `Gui/NodeGraph15.cpp`, `Gui/NodeGraph.h`, `Gui/NodeGraphPrivate.h`
   - approach: in the `eEventStateDraggingArrow` release branch, before the disconnect, if Shift is held
     and nothing is nearby: record the edge's fixed node, the dragged end (input or output), the input index
@@ -107,3 +107,4 @@ Code (origin/main, 2026-11-29):
 **Verification gate:** the build passes, and `graph_focus_after_create.py`, `pipe_shift_drop_create.py`,
 `select_all_upstream.py` and the extended TabTabTab test pass under Xvfb. The existing node-graph GUI
 scripts still pass.
+- 2026-12-03 — **Shift-drop on a connected input inserts (PM):** the new node goes between the old source and the input (InsertNodeCommand), matching the verify (Read→Grade→Blur); an unconnected input gets only the new node output.

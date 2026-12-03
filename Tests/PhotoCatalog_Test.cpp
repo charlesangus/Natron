@@ -889,6 +889,50 @@ TEST_F(PhotoMetadataEditTest, CatalogIsBusyWhileAnImportHoldsIt)
     EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 3));
 }
 
+TEST_F(PhotoMetadataEditTest, ChangeCallbackMayCallBackIntoTheCatalog)
+{
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    std::vector<std::string> nested;
+    int calls = 0;
+    catalog.subscribe([&](const PhotoCatalog::Change& change) {
+        if (++calls > 1) {
+            return;
+        }
+        nested.push_back(catalog.setTitle(change.ids, "from callback"));
+        nested.push_back(catalog.saveMetadataToFile(PhotoCatalog::ItemKind::eImage, change.ids));
+    });
+    EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 4));
+    ASSERT_EQ(2u, nested.size());
+    EXPECT_EQ("", nested[0]);
+    EXPECT_EQ("", nested[1]);
+}
+
+TEST_F(PhotoMetadataEditTest, CatalogIsBusyThroughoutAnImportIncludingBeforeItsWriter)
+{
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoImportOptions options;
+    options.sources = { _src };
+    PhotoImport importer(catalog, options);
+    std::vector<std::string> seen;
+    const PhotoImportResult result = importer.run([&](const PhotoImportProgress&) {
+        seen.push_back(catalog.close());
+        seen.push_back(catalog.open(_path));
+        seen.push_back(catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 2));
+        seen.push_back(catalog.rescan({ _src }));
+        seen.push_back(catalog.isOpen() ? "open" : "closed");
+        return true;
+    });
+    EXPECT_EQ("", result.error);
+    ASSERT_EQ(5u, seen.size());
+    for (std::size_t i = 0; i < 4; ++i) {
+        EXPECT_EQ("catalog busy: import in progress", seen[i]) << i;
+    }
+    EXPECT_EQ("open", seen[4]);
+    EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 2));
+}
+
 TEST_F(PhotoMetadataEditTest, UnparseableSidecarIsAFailureAndChangesNothing)
 {
     PhotoCatalog catalog;

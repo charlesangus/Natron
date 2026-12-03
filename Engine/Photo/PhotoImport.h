@@ -136,6 +136,12 @@ public:
     static std::string expandDateTemplate(const std::string& dateTemplate, const std::string& captureTime, std::time_t fallbackTime);
 
 private:
+    friend class PhotoCatalog;
+
+    /// run() for a caller that already holds an ImportLease on the catalog.
+    PhotoImportResult runLeased(const ProgressCallback& progress);
+    bool stopRequested() const;
+
     PhotoCatalog& _catalog;
     PhotoImportOptions _options;
     std::atomic<bool> _cancel { false };

@@ -49,6 +49,9 @@ NATRON_NAMESPACE_ENTER
 /// connection (create, open, close, rescan, relocateFolder, the setters, the keyword edits and the
 /// sidecar calls) returns "catalog busy: import in progress" without touching it. The same
 /// refusal applies to a second ImageWriter, and to any of those calls while another is running.
+/// An import takes the same hold (an ImportLease) before it walks its sources, so the refusal
+/// covers the whole import. The destructor cancels a running import, waits for it to release the
+/// catalog and only then closes the connection.
 class PhotoCatalog {
 public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
@@ -74,7 +77,30 @@ public:
     /// leaves the catalog open, while an import runs.
     std::string close();
 
-    bool isOpen() const { return _db != nullptr; }
+    /// Safe against a close() or open() on another thread.
+    bool isOpen() const { return _open.load(); }
+
+    /// The text every refused call returns while the catalog is busy.
+    static const char* busyError();
+
+    /// True once the destructor has started; a running import stops at its next file.
+    bool shuttingDown() const { return _shuttingDown.load(); }
+
+    /// Claims the catalog for one operation; ok() is false when another holds it. An import holds
+    /// one for its whole run.
+    class ImportLease {
+    public:
+        explicit ImportLease(PhotoCatalog& catalog);
+        ~ImportLease();
+        ImportLease(const ImportLease&) = delete;
+        ImportLease& operator=(const ImportLease&) = delete;
+        bool ok() const { return _held; }
+        void release();
+
+    private:
+        PhotoCatalog& _catalog;
+        bool _held;
+    };
     const std::string& path() const { return _path; }
 
     /// Modification time of a file in nanoseconds since the Unix epoch, the unit of the mtime
@@ -95,11 +121,12 @@ public:
     };
 
     /// Adds images in explicit transactions with prepared statements kept across rows, for bulk
-    /// import. While one exists nothing else may use the catalog: a transaction spans calls, so
-    /// any other write would land in it, so the catalog is busy for its whole life. Destroying it rolls back an open transaction.
+    /// import. The catalog is busy for its whole life (see the threading note); destroying it
+    /// rolls back an open transaction. With leaseHeld the caller already holds an ImportLease on
+    /// the catalog and keeps it past the writer's life; otherwise the writer takes its own.
     class ImageWriter {
     public:
-        explicit ImageWriter(PhotoCatalog& catalog);
+        explicit ImageWriter(PhotoCatalog& catalog, bool leaseHeld = false);
         ~ImageWriter();
         ImageWriter(const ImageWriter&) = delete;
         ImageWriter& operator=(const ImageWriter&) = delete;
@@ -142,7 +169,8 @@ public:
     /// missing=1 (rows are never deleted) and lose it when the file returns; an image whose sidecar
     /// is newer than sidecar_mtime_read, or has appeared since none was read, gets sidecar_newer=1.
     /// Flag updates run in one transaction; new files are then added by an import in place, in
-    /// its own transactions. Nothing else may use the catalog meanwhile.
+    /// its own transactions. One hold covers both steps, so nothing else may use the catalog
+    /// meanwhile.
     std::string rescan(const std::vector<std::string>& folders, RescanResult* result = nullptr);
 
     /// Re-points oldPath and its subfolders in the catalog to newPath, for a folder moved or
@@ -168,6 +196,7 @@ public:
         eFieldCaption = 1u << 4,
         eFieldKeywords = 1u << 5,
         eFieldSidecarState = 1u << 6, ///< sidecar_mtime_read and sidecar_newer
+        eFieldLocation = 1u << 7, ///< latitude, longitude and altitude
     };
 
     struct Change {
@@ -263,20 +292,7 @@ private:
         std::string _error;
     };
 
-    /// Claims the catalog for one operation; ok() is false when another holds it.
-    class Lease {
-    public:
-        explicit Lease(PhotoCatalog& catalog);
-        ~Lease();
-        Lease(const Lease&) = delete;
-        Lease& operator=(const Lease&) = delete;
-        bool ok() const { return _held; }
-        void release();
-
-    private:
-        PhotoCatalog& _catalog;
-        bool _held;
-    };
+    using Lease = ImportLease;
 
     void closeConnection();
 
@@ -293,6 +309,8 @@ private:
     void notify(const Change& change);
 
     sqlite3* _db = nullptr;
+    std::atomic<bool> _open { false };
+    std::atomic<bool> _shuttingDown { false };
     std::atomic<bool> _busy { false };
     std::string _path;
     std::mutex _subscribersMutex;

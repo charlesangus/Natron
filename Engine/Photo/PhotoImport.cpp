@@ -344,8 +344,26 @@ isInside(const fs::path& path, const fs::path& root)
 
 } // namespace
 
+bool
+PhotoImport::stopRequested() const
+{
+    return _cancel.load() || _catalog.shuttingDown();
+}
+
 PhotoImportResult
 PhotoImport::run(const ProgressCallback& progress)
+{
+    PhotoCatalog::ImportLease lease(_catalog);
+    if (!lease.ok()) {
+        PhotoImportResult result;
+        result.error = PhotoCatalog::busyError();
+        return result;
+    }
+    return runLeased(progress);
+}
+
+PhotoImportResult
+PhotoImport::runLeased(const ProgressCallback& progress)
 {
     PhotoImportResult result;
     if (!_catalog.isOpen()) {
@@ -388,7 +406,7 @@ PhotoImport::run(const ProgressCallback& progress)
         cancel();
     }
 
-    PhotoCatalog::ImageWriter writer(_catalog);
+    PhotoCatalog::ImageWriter writer(_catalog, true);
     if (!writer.error().empty()) {
         result.error = writer.error();
         return result;
@@ -410,7 +428,7 @@ PhotoImport::run(const ProgressCallback& progress)
     };
 
     for (const Source& source : sources) {
-        if (cancelRequested()) {
+        if (stopRequested()) {
             result.cancelled = true;
             break;
         }

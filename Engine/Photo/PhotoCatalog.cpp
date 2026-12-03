@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
@@ -28,6 +29,7 @@
 #include <optional>
 #include <set>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include <sys/stat.h>
@@ -266,19 +268,25 @@ const char* const kCatalogBusyText = "catalog busy: import in progress";
 
 PhotoCatalog::PhotoCatalog() = default;
 
-PhotoCatalog::Lease::Lease(PhotoCatalog& catalog)
+const char*
+PhotoCatalog::busyError()
+{
+    return kCatalogBusyText;
+}
+
+PhotoCatalog::ImportLease::ImportLease(PhotoCatalog& catalog)
     : _catalog(catalog)
     , _held(!catalog._busy.exchange(true))
 {
 }
 
-PhotoCatalog::Lease::~Lease()
+PhotoCatalog::ImportLease::~ImportLease()
 {
     release();
 }
 
 void
-PhotoCatalog::Lease::release()
+PhotoCatalog::ImportLease::release()
 {
     if (_held) {
         _catalog._busy = false;
@@ -288,6 +296,11 @@ PhotoCatalog::Lease::release()
 
 PhotoCatalog::~PhotoCatalog()
 {
+    _shuttingDown = true;
+    // A running import sees shuttingDown() and ends; the connection must outlive its worker.
+    while (_busy.exchange(true)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     closeConnection();
 }
 
@@ -375,6 +388,7 @@ PhotoCatalog::connect(const std::string& path, bool createFile)
         }
         return failure;
     }
+    _open = true;
     return std::string();
 }
 
@@ -471,6 +485,7 @@ PhotoCatalog::close()
 void
 PhotoCatalog::closeConnection()
 {
+    _open = false;
     if (_db) {
         sqlite3_close(_db);
         _db = nullptr;
@@ -654,9 +669,10 @@ struct PhotoCatalog::KeywordLinker {
 };
 
 struct PhotoCatalog::ImageWriter::Private {
-    explicit Private(PhotoCatalog& catalog)
-        : lease(catalog)
-        , db(lease.ok() ? catalog._db : nullptr)
+    Private(PhotoCatalog& catalog, bool leaseHeld)
+        : lease(leaseHeld ? nullptr : new Lease(catalog))
+        , leased(leaseHeld || lease->ok())
+        , db(leased ? catalog._db : nullptr)
         , selectFolder(db, "SELECT id FROM folders WHERE path = ?")
         , insertFolder(db, "INSERT INTO folders (path) VALUES (?)")
         , selectImage(db, "SELECT 1 FROM images WHERE folder_id = ? AND filename = ?")
@@ -671,7 +687,7 @@ struct PhotoCatalog::ImageWriter::Private {
                       " ON CONFLICT (folder_id, filename) DO NOTHING")
         , keywords(db)
     {
-        if (!lease.ok()) {
+        if (!leased) {
             error = kCatalogBusyText;
             return;
         }
@@ -728,7 +744,8 @@ struct PhotoCatalog::ImageWriter::Private {
         return std::string();
     }
 
-    Lease lease;
+    std::unique_ptr<Lease> lease;
+    bool leased;
     sqlite3* db;
     Statement selectFolder;
     Statement insertFolder;
@@ -741,8 +758,8 @@ struct PhotoCatalog::ImageWriter::Private {
     std::string error;
 };
 
-PhotoCatalog::ImageWriter::ImageWriter(PhotoCatalog& catalog)
-    : _imp(new Private(catalog))
+PhotoCatalog::ImageWriter::ImageWriter(PhotoCatalog& catalog, bool leaseHeld)
+    : _imp(new Private(catalog, leaseHeld))
 {
 }
 
@@ -1022,12 +1039,12 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
     RescanResult local;
     RescanResult& out = result ? *result : local;
     out = RescanResult();
-    if (!_db) {
-        return "The photo catalog is not open";
-    }
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
     }
 
     std::map<std::int64_t, ImageRow> rows;
@@ -1129,7 +1146,6 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             return error;
         }
     }
-    lease.release();
 
     PhotoImportOptions options;
     options.recursive = false;
@@ -1142,7 +1158,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
         return std::string();
     }
     PhotoImport import(*this, options);
-    const PhotoImportResult imported = import.run();
+    const PhotoImportResult imported = import.runLeased(PhotoImport::ProgressCallback());
     out.added = imported.added;
     out.problems.insert(out.problems.end(), imported.problems.begin(), imported.problems.end());
     return imported.error;
@@ -1152,12 +1168,12 @@ std::string
 PhotoCatalog::relocateFolder(const std::string& oldPath, const std::string& newPath)
 {
     namespace fs = std::filesystem;
-    if (!_db) {
-        return "The photo catalog is not open";
-    }
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
     }
     const Scope from(oldPath);
     std::error_code ec;
@@ -1327,12 +1343,12 @@ std::string
 PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, const char* column,
                         const std::function<void(Statement&)>& bindValue, unsigned field)
 {
-    if (!_db) {
-        return "The photo catalog is not open";
-    }
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
     }
     if (ids.empty()) {
         return std::string();
@@ -1367,6 +1383,7 @@ PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, con
     if (!error.empty()) {
         return error;
     }
+    lease.release();
     notify(change);
     return std::string();
 }
@@ -1415,12 +1432,12 @@ PhotoCatalog::setCaption(const std::vector<std::int64_t>& imageIds, const std::s
 std::string
 PhotoCatalog::editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths, int mode)
 {
-    if (!_db) {
-        return "The photo catalog is not open";
-    }
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
     }
     for (const std::string& path : paths) {
         if (path.find_first_not_of('|') == std::string::npos) {
@@ -1473,6 +1490,7 @@ PhotoCatalog::editKeywords(const std::vector<std::int64_t>& imageIds, const std:
     if (!error.empty()) {
         return error;
     }
+    lease.release();
     notify(change);
     return std::string();
 }
@@ -1501,12 +1519,12 @@ PhotoCatalog::saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>&
     SidecarResult local;
     SidecarResult& out = result ? *result : local;
     out = SidecarResult();
-    if (!_db) {
-        return "The photo catalog is not open";
-    }
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
     }
     const bool images = kind == ItemKind::eImage;
     Statement select(_db, images ? "SELECT f.path, i.filename, '', i.rating, i.pick, i.label, i.title, i.caption "
@@ -1620,6 +1638,7 @@ PhotoCatalog::saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>&
     change.kind = kind;
     change.ids = out.succeeded;
     change.fields = eFieldSidecarState;
+    lease.release();
     notify(change);
     return std::string();
 }
@@ -1630,12 +1649,12 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
     SidecarResult local;
     SidecarResult& out = result ? *result : local;
     out = SidecarResult();
-    if (!_db) {
-        return "The photo catalog is not open";
-    }
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
     }
     const bool images = kind == ItemKind::eImage;
     Statement select(_db, images ? "SELECT f.path, i.filename, '' FROM images i JOIN folders f ON f.id = i.folder_id WHERE i.id = ?" : "SELECT f.path, i.filename, t.name FROM takes t JOIN images i ON i.id = t.image_id "
@@ -1690,6 +1709,7 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
     if (!error.empty()) {
         return error;
     }
+    bool locationChanged = false;
     for (const Loaded& item : loaded) {
         update.reset();
         update.bindInt(1, item.user.rating.value_or(0));
@@ -1706,6 +1726,7 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
             return std::string("Cannot update ") + kindName(kind) + " " + std::to_string(item.id) + ": " + update.error();
         }
         if (item.setGps) {
+            locationChanged = true;
             updateGps.reset();
             if (item.gps) {
                 updateGps.bindDouble(1, item.gps->latitude);
@@ -1745,7 +1766,11 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
     change.fields = eFieldRating | eFieldPick | eFieldLabel;
     if (images) {
         change.fields |= eFieldTitle | eFieldCaption | eFieldKeywords | eFieldSidecarState;
+        if (locationChanged) {
+            change.fields |= eFieldLocation;
+        }
     }
+    lease.release();
     notify(change);
     return std::string();
 }

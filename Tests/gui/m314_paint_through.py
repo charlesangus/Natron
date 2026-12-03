@@ -24,16 +24,12 @@ if every check passed.
 """
 import os
 import sys
-import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 20.0
 BAKE_TIMEOUT_S = 180.0
-# Strokes begun before the previous one lands wait their turn, so a sweep lands stroke by stroke over
-# many bakes: it is done once bakeGeneration has stood still this long.
-SWEEP_QUIET_S = 5.0
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 CTRL_TUMBLE_PRESET = 0
@@ -149,20 +145,17 @@ try:
     def bake_generation():
         return int(paint.getParam("bakeGeneration").getValue())
 
+    def paint_idle():
+        """Whether the node has no stroke, paint or bake left to land: its hidden paintIdle knob."""
+        knob = paint.getParam("paintIdle")
+        return knob is not None and bool(knob.getValue())
+
     def sweep_landed(generation):
-        """A predicate true once bakeGeneration passed generation and then stood still for SWEEP_QUIET_S."""
-        state = {"value": bake_generation(), "since": time.time()}
+        """A predicate true once bakeGeneration passed generation and every stroke of the sweep has landed.
 
-        def landed():
-            value = bake_generation()
-            now = time.time()
-            if value != state["value"]:
-                state["value"] = value
-                state["since"] = now
-                return False
-            return value > generation and now - state["since"] >= SWEEP_QUIET_S
-
-        return landed
+        Strokes begun before the previous one lands wait their turn, so a sweep lands stroke by stroke over
+        many bakes."""
+        return lambda: bake_generation() > generation and paint_idle()
 
     def translate():
         knob = paint.getParam("bg2Translate")
@@ -323,6 +316,8 @@ try:
         check(moved != before, "dragging the centre handle changes bg2Translate")
         check(moved[0] > before[0] and moved[1] > before[1], "the centre drag moves Bg2 right and up")
         yield ("sleep", SETTLE_MS)
+        ok = yield ("until", paint_idle, BAKE_TIMEOUT_S)
+        check(ok, "the handle drag leaves no paint work pending")
         check(bake_generation() == generation, "the handle drag painted nothing (bakeGeneration %d, was %d)"
               % (bake_generation(), generation))
         ok = yield ("until", lambda: abs(handles().get(HANDLE_TRANSLATE, (0., 0.))[0] - (start.x() + CENTRE_DRAG[0])) < 3.,
@@ -348,7 +343,7 @@ try:
         report("NOTE handles %r, stroke from %r" % (found, (stroke_start.x(), stroke_start.y())))
         generation = bake_generation()
         drag(v, stroke_start, QPoint(240, 0), steps=30)
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
         check(ok, "the Reveal stroke's texels landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         check(translate() == before, "the plain drag left bg2Translate alone (%r)" % (translate(),))
         yield ("sleep", SETTLE_MS)

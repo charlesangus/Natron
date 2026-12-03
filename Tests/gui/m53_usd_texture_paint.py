@@ -81,6 +81,11 @@ try:
     def bake_generation():
         return int(paint.getParam("bakeGeneration").getValue())
 
+    def paint_idle():
+        """Whether the node has no stroke, paint or bake left to land: its hidden paintIdle knob."""
+        knob = paint.getParam("paintIdle")
+        return knob is not None and bool(knob.getValue())
+
     def mouse(v, kind, pos, button, buttons, modifiers=Qt.NoModifier):
         QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons,
                                               modifiers))
@@ -187,7 +192,7 @@ try:
         report("NOTE free camera before %r after %r" % (before, after))
         check(len(before) == 7 and len(after) == 7 and before[4:6] != after[4:6],
               "a Ctrl+left drag tumbles the camera")
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
         check(ok, "the session's bake landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         ok = yield ("until", lambda: overlay_count() == 0, POLL_TIMEOUT_S)
         check(ok, "the unbaked buffer is gone once the bake has landed")
@@ -204,7 +209,7 @@ try:
         baked_before = paint.getParam("bakedOutput").getValue()
         generation = bake_generation()
         paint.getParam("bakeOutput").trigger()
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
         check(ok, "Bake Output landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         baked_after = paint.getParam("bakedOutput").getValue()
         report("NOTE Baked Output: %r" % (baked_after,))
@@ -225,6 +230,8 @@ try:
         action.trigger()
         QApplication.processEvents()
         yield ("until", lambda: bake_generation() > generation, POLL_TIMEOUT_S)
+        ok = yield ("until", paint_idle, BAKE_TIMEOUT_S)
+        check(ok, "the undo's bake work finished")
         yield ("sleep", SETTLE_MS)
         baked_undone = paint.getParam("bakedOutput").getValue()
         report("NOTE Baked Output after undo: %r" % (baked_undone,))

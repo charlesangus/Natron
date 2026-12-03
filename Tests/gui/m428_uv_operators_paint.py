@@ -97,6 +97,11 @@ try:
     def bake_generation():
         return int(paint.getParam("bakeGeneration").getValue())
 
+    def paint_idle():
+        """Whether the node has no stroke, paint or bake left to land: its hidden paintIdle knob."""
+        knob = paint.getParam("paintIdle")
+        return knob is not None and bool(knob.getValue())
+
     def free_camera():
         v = view()
         return list(v.property("natronSceneFreeCamera") or []) if v is not None else []
@@ -202,7 +207,7 @@ try:
         check(ok, "the unbaked stroke is drawn over the view")
         shot("m428-stroke-across-two-faces.png")
         drag(v, centre, QPoint(0, 40), Qt.ControlModifier)
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
         check(ok, "the session's bake landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         yield ("until", lambda: overlay_count() == 0, POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)

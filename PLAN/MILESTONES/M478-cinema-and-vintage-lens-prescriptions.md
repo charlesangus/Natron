@@ -30,7 +30,7 @@ Deps: M462 - Shared Optics Library, M463 - Bundled Lens Database.
 
 ## Phase 478.1: Research and format
 
-- [ ] M478.P1.T1 — Research the candidate list
+- [x] M478.P1.T1 — Research the candidate list
   - files: `tools/optics/patent-lenses/CANDIDATES.md` (new)
   - approach: For every lens in the intro, and every other cinema or vintage design found, search Google Patents and Espacenet (US, DE, GB, JP, FR, SU), the classic texts (Kingslake's "A History of the Photographic Lens", Smith's "Modern Lens Design", Laikin's "Lens Design") and lens-history sites. Check the pinned OpticsDatabase commit for existing copies. One row per lens: product, patent and example, confidence with its supporting source, focal length, f-number, surface types needed, source URLs and notes. Never name other products' lens libraries. When done, the PM sets the row's `Needs` to `response` for the user's approval of the list.
   - verify: the file lists all 19 intro designs (or why one is excluded) and at least the Zeiss and Cooke cine families and five anamorphic designs; every row has a source and a confidence; OpticsDatabase duplicates are flagged.

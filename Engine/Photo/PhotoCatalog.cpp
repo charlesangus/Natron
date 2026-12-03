@@ -441,74 +441,29 @@ PhotoCatalog::modificationTime(const std::string& path)
     return static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000LL + static_cast<std::int64_t>(st.st_mtim.tv_nsec);
 }
 
-struct PhotoCatalog::ImageWriter::Private {
-    explicit Private(PhotoCatalog& catalog)
-        : db(catalog._db)
-        , selectFolder(db, "SELECT id FROM folders WHERE path = ?")
-        , insertFolder(db, "INSERT INTO folders (path) VALUES (?)")
-        , selectImage(db, "SELECT 1 FROM images WHERE folder_id = ? AND filename = ?")
-        , selectDuplicate(db,
-                          "SELECT 1 FROM images WHERE original_filename = ? AND file_size = ? AND capture_time = ?"
-                          " AND (capture_time <> '' OR original_mtime = ?) LIMIT 1")
-        , insertImage(db,
-                      "INSERT INTO images (folder_id, filename, file_size, mtime, capture_time, make, model, lens,"
-                      " iso, aperture, shutter, focal, width, height, orientation, rating, pick, label, title, caption,"
-                      " sidecar_mtime_read, original_filename, original_mtime)"
-                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                      " ON CONFLICT (folder_id, filename) DO NOTHING")
-        , selectKeyword(db, "SELECT id FROM keywords WHERE COALESCE(parent_id, 0) = ? AND name = ?")
-        , insertKeyword(db, "INSERT INTO keywords (parent_id, name) VALUES (?, ?)")
-        , linkKeyword(db, "INSERT OR IGNORE INTO image_keywords (image_id, keyword_id) VALUES (?, ?)")
+struct PhotoCatalog::KeywordLinker {
+    explicit KeywordLinker(sqlite3* d)
+        : db(d)
+        , selectKeyword(d, "SELECT id FROM keywords WHERE COALESCE(parent_id, 0) = ? AND name = ?")
+        , insertKeyword(d, "INSERT INTO keywords (parent_id, name) VALUES (?, ?)")
+        , linkKeyword(d, "INSERT OR IGNORE INTO image_keywords (image_id, keyword_id) VALUES (?, ?)")
     {
-        if (!db) {
-            error = "Photo catalog is not open";
-            return;
-        }
-        for (const Statement* s : { &selectFolder, &insertFolder, &selectImage, &selectDuplicate, &insertImage, &selectKeyword, &insertKeyword, &linkKeyword }) {
+    }
+
+    bool ok() const { return selectKeyword.ok() && insertKeyword.ok() && linkKeyword.ok(); }
+
+    std::string error() const
+    {
+        for (const Statement* s : { &selectKeyword, &insertKeyword, &linkKeyword }) {
             if (!s->ok()) {
-                error = "Cannot prepare photo catalog statement: " + s->error();
-                return;
+                return s->error();
             }
-        }
-    }
-
-    std::string exec(const char* sql)
-    {
-        if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK) {
-            return std::string();
-        }
-        return sqlite3_errmsg(db);
-    }
-
-    /// *id is 0 when the folder is absent and create is false.
-    std::string folderId(const std::string& folder, bool create, std::int64_t* id)
-    {
-        const auto cached = folderIds.find(folder);
-        if (cached != folderIds.end()) {
-            *id = cached->second;
-            return std::string();
-        }
-        *id = 0;
-        selectFolder.reset();
-        selectFolder.bindText(1, folder);
-        if (selectFolder.step()) {
-            *id = selectFolder.columnInt(0);
-        } else if (!selectFolder.error().empty()) {
-            return "Cannot look up folder " + folder + ": " + selectFolder.error();
-        } else if (create) {
-            insertFolder.reset();
-            insertFolder.bindText(1, folder);
-            insertFolder.step();
-            if (!insertFolder.error().empty()) {
-                return "Cannot add folder " + folder + ": " + insertFolder.error();
-            }
-            *id = sqlite3_last_insert_rowid(db);
-        }
-        if (*id != 0) {
-            folderIds[folder] = *id;
         }
         return std::string();
     }
+
+    /// Rows added in a rolled-back transaction are gone, so their cached ids are stale.
+    void clear() { keywordIds.clear(); }
 
     std::string keywordId(std::int64_t parent, const std::string& name, std::int64_t* id)
     {
@@ -552,36 +507,79 @@ struct PhotoCatalog::ImageWriter::Private {
         return linkKeyword.error();
     }
 
+    /// Walks "a|b|c" from the top level, creating missing levels when create is set; empty
+    /// levels are skipped. *leaf is 0 when the path has no level or a level is absent. Every
+    /// level name met is added to *levels when given.
+    std::string resolvePath(const std::string& path, bool create, std::int64_t* leaf, std::set<std::string>* levels)
+    {
+        std::int64_t parent = 0;
+        size_t pos = 0;
+        while (pos <= path.size()) {
+            size_t end = path.find('|', pos);
+            if (end == std::string::npos) {
+                end = path.size();
+            }
+            const std::string name = path.substr(pos, end - pos);
+            pos = end + 1;
+            if (name.empty()) {
+                continue;
+            }
+            std::int64_t id = 0;
+            std::string error = create ? keywordId(parent, name, &id) : findKeyword(parent, name, &id);
+            if (!error.empty()) {
+                return error;
+            }
+            if (levels) {
+                levels->insert(name);
+            }
+            if (id == 0) {
+                parent = 0;
+                break;
+            }
+            parent = id;
+        }
+        *leaf = parent;
+        return std::string();
+    }
+
+    std::string findKeyword(std::int64_t parent, const std::string& name, std::int64_t* id)
+    {
+        *id = 0;
+        selectKeyword.reset();
+        selectKeyword.bindInt(1, parent);
+        selectKeyword.bindText(2, name);
+        if (selectKeyword.step()) {
+            *id = selectKeyword.columnInt(0);
+        } else if (!selectKeyword.error().empty()) {
+            return "Cannot look up keyword " + name + ": " + selectKeyword.error();
+        }
+        return std::string();
+    }
+
+    std::string unlink(std::int64_t imageId, std::int64_t keyword)
+    {
+        Statement remove(db, "DELETE FROM image_keywords WHERE image_id = ? AND keyword_id = ?");
+        remove.bindInt(1, imageId);
+        remove.bindInt(2, keyword);
+        remove.step();
+        return remove.error();
+    }
+
     // A flat keyword that names a level of one of the image's hierarchical keywords is that
     // level, not a separate top-level keyword; writers list every level in dc:subject.
     std::string linkKeywords(std::int64_t imageId, const PhotoUserFields& user)
     {
         std::set<std::string> levels;
         for (const std::string& path : user.hierarchicalKeywords) {
-            std::int64_t parent = 0;
-            size_t pos = 0;
-            while (pos <= path.size()) {
-                size_t end = path.find('|', pos);
-                if (end == std::string::npos) {
-                    end = path.size();
-                }
-                const std::string name = path.substr(pos, end - pos);
-                pos = end + 1;
-                if (name.empty()) {
-                    continue;
-                }
-                std::int64_t id = 0;
-                std::string error = keywordId(parent, name, &id);
-                if (!error.empty()) {
-                    return error;
-                }
-                levels.insert(name);
-                parent = id;
+            std::int64_t leaf = 0;
+            const std::string error = resolvePath(path, true, &leaf, &levels);
+            if (!error.empty()) {
+                return error;
             }
-            if (parent != 0) {
-                const std::string error = link(imageId, parent);
-                if (!error.empty()) {
-                    return error;
+            if (leaf != 0) {
+                const std::string linkError = link(imageId, leaf);
+                if (!linkError.empty()) {
+                    return linkError;
                 }
             }
         }
@@ -602,16 +600,90 @@ struct PhotoCatalog::ImageWriter::Private {
     }
 
     sqlite3* db;
+    Statement selectKeyword;
+    Statement insertKeyword;
+    Statement linkKeyword;
+    std::map<std::pair<std::int64_t, std::string>, std::int64_t> keywordIds;
+};
+
+struct PhotoCatalog::ImageWriter::Private {
+    explicit Private(PhotoCatalog& catalog)
+        : db(catalog._db)
+        , selectFolder(db, "SELECT id FROM folders WHERE path = ?")
+        , insertFolder(db, "INSERT INTO folders (path) VALUES (?)")
+        , selectImage(db, "SELECT 1 FROM images WHERE folder_id = ? AND filename = ?")
+        , selectDuplicate(db,
+                          "SELECT 1 FROM images WHERE original_filename = ? AND file_size = ? AND capture_time = ?"
+                          " AND (capture_time <> '' OR original_mtime = ?) LIMIT 1")
+        , insertImage(db,
+                      "INSERT INTO images (folder_id, filename, file_size, mtime, capture_time, make, model, lens,"
+                      " iso, aperture, shutter, focal, width, height, orientation, rating, pick, label, title, caption,"
+                      " sidecar_mtime_read, original_filename, original_mtime)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                      " ON CONFLICT (folder_id, filename) DO NOTHING")
+        , keywords(db)
+    {
+        if (!db) {
+            error = "Photo catalog is not open";
+            return;
+        }
+        for (const Statement* s : { &selectFolder, &insertFolder, &selectImage, &selectDuplicate, &insertImage }) {
+            if (!s->ok()) {
+                error = "Cannot prepare photo catalog statement: " + s->error();
+                return;
+            }
+        }
+        if (!keywords.ok()) {
+            error = "Cannot prepare photo catalog statement: " + keywords.error();
+        }
+    }
+
+    std::string exec(const char* sql)
+    {
+        if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK) {
+            return std::string();
+        }
+        return sqlite3_errmsg(db);
+    }
+
+    /// *id is 0 when the folder is absent and create is false.
+    std::string folderId(const std::string& folder, bool create, std::int64_t* id)
+    {
+        const auto cached = folderIds.find(folder);
+        if (cached != folderIds.end()) {
+            *id = cached->second;
+            return std::string();
+        }
+        *id = 0;
+        selectFolder.reset();
+        selectFolder.bindText(1, folder);
+        if (selectFolder.step()) {
+            *id = selectFolder.columnInt(0);
+        } else if (!selectFolder.error().empty()) {
+            return "Cannot look up folder " + folder + ": " + selectFolder.error();
+        } else if (create) {
+            insertFolder.reset();
+            insertFolder.bindText(1, folder);
+            insertFolder.step();
+            if (!insertFolder.error().empty()) {
+                return "Cannot add folder " + folder + ": " + insertFolder.error();
+            }
+            *id = sqlite3_last_insert_rowid(db);
+        }
+        if (*id != 0) {
+            folderIds[folder] = *id;
+        }
+        return std::string();
+    }
+
+    sqlite3* db;
     Statement selectFolder;
     Statement insertFolder;
     Statement selectImage;
     Statement selectDuplicate;
     Statement insertImage;
-    Statement selectKeyword;
-    Statement insertKeyword;
-    Statement linkKeyword;
+    KeywordLinker keywords;
     std::map<std::string, std::int64_t> folderIds;
-    std::map<std::pair<std::int64_t, std::string>, std::int64_t> keywordIds;
     bool inTransaction = false;
     std::string error;
 };
@@ -680,7 +752,7 @@ PhotoCatalog::ImageWriter::rollback()
     _imp->inTransaction = false;
     // Rows added in the rolled-back transaction are gone, so their cached ids are stale.
     _imp->folderIds.clear();
-    _imp->keywordIds.clear();
+    _imp->keywords.clear();
 }
 
 std::string
@@ -794,7 +866,7 @@ PhotoCatalog::ImageWriter::insert(const ImageRecord& record, bool* inserted)
     }
     *inserted = true;
     if (m) {
-        error = _imp->linkKeywords(sqlite3_last_insert_rowid(_imp->db), m->user);
+        error = _imp->keywords.linkKeywords(sqlite3_last_insert_rowid(_imp->db), m->user);
         if (!error.empty()) {
             return "Cannot add keywords of " + record.filename + ": " + error;
         }
@@ -1101,6 +1173,462 @@ PhotoCatalog::relocateFolder(const std::string& oldPath, const std::string& newP
         }
     }
     return tx.commit();
+}
+
+namespace {
+
+std::vector<std::int64_t>
+uniqueIds(const std::vector<std::int64_t>& ids)
+{
+    std::vector<std::int64_t> out;
+    std::set<std::int64_t> seen;
+    for (std::int64_t id : ids) {
+        if (seen.insert(id).second) {
+            out.push_back(id);
+        }
+    }
+    return out;
+}
+
+const char*
+kindName(PhotoCatalog::ItemKind kind)
+{
+    return kind == PhotoCatalog::ItemKind::eImage ? "image" : "take";
+}
+
+int
+pickOf(const PhotoUserFields& user)
+{
+    return user.rejected ? -1 : (user.picked ? 1 : 0);
+}
+
+} // namespace
+
+std::uint64_t
+PhotoCatalog::subscribe(ChangeCallback callback)
+{
+    std::lock_guard<std::mutex> lock(_subscribersMutex);
+    const std::uint64_t token = _nextToken++;
+    _subscribers[token] = std::move(callback);
+    return token;
+}
+
+void
+PhotoCatalog::unsubscribe(std::uint64_t token)
+{
+    std::lock_guard<std::mutex> lock(_subscribersMutex);
+    _subscribers.erase(token);
+}
+
+void
+PhotoCatalog::notify(const Change& change)
+{
+    if (change.ids.empty()) {
+        return;
+    }
+    // Copied so a callback may subscribe or unsubscribe without deadlocking.
+    std::vector<ChangeCallback> callbacks;
+    {
+        std::lock_guard<std::mutex> lock(_subscribersMutex);
+        for (const auto& entry : _subscribers) {
+            callbacks.push_back(entry.second);
+        }
+    }
+    for (const ChangeCallback& callback : callbacks) {
+        callback(change);
+    }
+}
+
+std::string
+PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, const char* column,
+                        const std::function<void(Statement&)>& bindValue, unsigned field)
+{
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    if (ids.empty()) {
+        return std::string();
+    }
+    const char* table = kind == ItemKind::eImage ? "images" : "takes";
+    Statement update(_db, (std::string("UPDATE ") + table + " SET " + column + " = ?1 WHERE id = ?2").c_str());
+    if (!update.ok()) {
+        return "Cannot edit the photo catalog: " + update.error();
+    }
+    Transaction tx(_db);
+    std::string error = tx.begin();
+    if (!error.empty()) {
+        return error;
+    }
+    Change change;
+    change.kind = kind;
+    change.fields = field;
+    change.ids = uniqueIds(ids);
+    for (std::int64_t id : change.ids) {
+        update.reset();
+        bindValue(update);
+        update.bindInt(2, id);
+        update.step();
+        if (!update.error().empty()) {
+            return std::string("Cannot edit ") + kindName(kind) + " " + std::to_string(id) + ": " + update.error();
+        }
+        if (sqlite3_changes(_db) != 1) {
+            return std::string("No ") + kindName(kind) + " with id " + std::to_string(id);
+        }
+    }
+    error = tx.commit();
+    if (!error.empty()) {
+        return error;
+    }
+    notify(change);
+    return std::string();
+}
+
+std::string
+PhotoCatalog::setRating(ItemKind kind, const std::vector<std::int64_t>& ids, int rating)
+{
+    if (rating < 0 || rating > 5) {
+        return "A rating is 0 to 5, not " + std::to_string(rating);
+    }
+    return setColumn(kind, ids, "rating", [rating](Statement& s) { s.bindInt(1, rating); }, eFieldRating);
+}
+
+std::string
+PhotoCatalog::setPick(ItemKind kind, const std::vector<std::int64_t>& ids, int pick)
+{
+    if (pick < -1 || pick > 1) {
+        return "A pick is -1 (rejected), 0 or 1 (picked), not " + std::to_string(pick);
+    }
+    return setColumn(kind, ids, "pick", [pick](Statement& s) { s.bindInt(1, pick); }, eFieldPick);
+}
+
+std::string
+PhotoCatalog::setLabel(ItemKind kind, const std::vector<std::int64_t>& ids, PhotoColorLabel label)
+{
+    const int value = static_cast<int>(label);
+    if (value < static_cast<int>(PhotoColorLabel::eNone) || value > static_cast<int>(PhotoColorLabel::ePurple)) {
+        return "Unknown colour label " + std::to_string(value);
+    }
+    return setColumn(kind, ids, "label", [value](Statement& s) { s.bindInt(1, value); }, eFieldLabel);
+}
+
+std::string
+PhotoCatalog::setTitle(const std::vector<std::int64_t>& imageIds, const std::string& title)
+{
+    return setColumn(ItemKind::eImage, imageIds, "title", [&title](Statement& s) { s.bindText(1, title); }, eFieldTitle);
+}
+
+std::string
+PhotoCatalog::setCaption(const std::vector<std::int64_t>& imageIds, const std::string& caption)
+{
+    return setColumn(ItemKind::eImage, imageIds, "caption", [&caption](Statement& s) { s.bindText(1, caption); }, eFieldCaption);
+}
+
+// mode: 0 add, 1 remove, 2 replace.
+std::string
+PhotoCatalog::editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths, int mode)
+{
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    for (const std::string& path : paths) {
+        if (path.find_first_not_of('|') == std::string::npos) {
+            return "A keyword path needs at least one non-empty level";
+        }
+    }
+    if (imageIds.empty() || (paths.empty() && mode != 2)) {
+        return std::string();
+    }
+    KeywordLinker linker(_db);
+    Statement exists(_db, "SELECT 1 FROM images WHERE id = ?");
+    Statement clearAll(_db, "DELETE FROM image_keywords WHERE image_id = ?");
+    if (!linker.ok() || !exists.ok() || !clearAll.ok()) {
+        return "Cannot edit the photo catalog: " + (!linker.ok() ? linker.error() : (!exists.ok() ? exists.error() : clearAll.error()));
+    }
+    Transaction tx(_db);
+    std::string error = tx.begin();
+    if (!error.empty()) {
+        return error;
+    }
+    Change change;
+    change.fields = eFieldKeywords;
+    change.ids = uniqueIds(imageIds);
+    for (std::int64_t id : change.ids) {
+        exists.reset();
+        exists.bindInt(1, id);
+        if (!exists.step()) {
+            return exists.error().empty() ? "No image with id " + std::to_string(id) : exists.error();
+        }
+        if (mode == 2) {
+            clearAll.reset();
+            clearAll.bindInt(1, id);
+            clearAll.step();
+            if (!clearAll.error().empty()) {
+                return "Cannot clear keywords of image " + std::to_string(id) + ": " + clearAll.error();
+            }
+        }
+        for (const std::string& path : paths) {
+            std::int64_t leaf = 0;
+            error = linker.resolvePath(path, mode != 1, &leaf, nullptr);
+            if (error.empty() && leaf != 0) {
+                error = mode == 1 ? linker.unlink(id, leaf) : linker.link(id, leaf);
+            }
+            if (!error.empty()) {
+                return error;
+            }
+        }
+    }
+    error = tx.commit();
+    if (!error.empty()) {
+        return error;
+    }
+    notify(change);
+    return std::string();
+}
+
+std::string
+PhotoCatalog::addKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths)
+{
+    return editKeywords(imageIds, paths, 0);
+}
+
+std::string
+PhotoCatalog::removeKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths)
+{
+    return editKeywords(imageIds, paths, 1);
+}
+
+std::string
+PhotoCatalog::setKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths)
+{
+    return editKeywords(imageIds, paths, 2);
+}
+
+std::string
+PhotoCatalog::saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result)
+{
+    SidecarResult local;
+    SidecarResult& out = result ? *result : local;
+    out = SidecarResult();
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    const bool images = kind == ItemKind::eImage;
+    Statement select(_db, images ? "SELECT f.path, i.filename, '', i.rating, i.pick, i.label, i.title, i.caption "
+                                   "FROM images i JOIN folders f ON f.id = i.folder_id WHERE i.id = ?"
+                                 : "SELECT f.path, i.filename, t.name, t.rating, t.pick, t.label, '', '' "
+                                   "FROM takes t JOIN images i ON i.id = t.image_id JOIN folders f ON f.id = i.folder_id WHERE t.id = ?");
+    Statement keywordsOf(_db, "SELECT keyword_id FROM image_keywords WHERE image_id = ?");
+    Statement tree(_db, "SELECT id, parent_id, name FROM keywords");
+    for (const Statement* s : { &select, &keywordsOf, &tree }) {
+        if (!s->ok()) {
+            return "Cannot read the photo catalog: " + s->error();
+        }
+    }
+
+    std::map<std::int64_t, std::pair<std::int64_t, std::string>> keywordTree;
+    if (images) {
+        while (tree.step()) {
+            keywordTree[tree.columnInt(0)] = std::make_pair(tree.columnIsNull(1) ? 0 : tree.columnInt(1), tree.columnText(2));
+        }
+        if (!tree.error().empty()) {
+            return "Cannot read keywords: " + tree.error();
+        }
+    }
+
+    std::vector<std::pair<std::int64_t, std::int64_t>> written; // image id, sidecar mtime
+    for (std::int64_t id : uniqueIds(ids)) {
+        select.reset();
+        select.bindInt(1, id);
+        if (!select.step()) {
+            out.failures.emplace_back(id, select.error().empty() ? std::string("No ") + kindName(kind) + " with id " + std::to_string(id) : select.error());
+            continue;
+        }
+        const std::string imagePath = joinPath(select.columnText(0), select.columnText(1));
+        PhotoUserFields fields;
+        fields.rating = static_cast<int>(select.columnInt(3));
+        const std::int64_t pick = select.columnInt(4);
+        fields.picked = pick > 0;
+        fields.rejected = pick < 0;
+        fields.colorLabel = static_cast<PhotoColorLabel>(select.columnInt(5));
+        if (images) {
+            fields.title = select.columnText(6);
+            fields.caption = select.columnText(7);
+            keywordsOf.reset();
+            keywordsOf.bindInt(1, id);
+            std::set<std::string> levels;
+            while (keywordsOf.step()) {
+                std::vector<std::string> names;
+                for (std::int64_t k = keywordsOf.columnInt(0); k != 0;) {
+                    const auto node = keywordTree.find(k);
+                    if (node == keywordTree.end()) {
+                        break;
+                    }
+                    names.insert(names.begin(), node->second.second);
+                    k = node->second.first;
+                }
+                std::string path;
+                for (const std::string& name : names) {
+                    path += (path.empty() ? "" : "|") + name;
+                    if (levels.insert(name).second) {
+                        fields.keywords.push_back(name);
+                    }
+                }
+                if (!path.empty()) {
+                    fields.hierarchicalKeywords.push_back(path);
+                }
+            }
+            if (!keywordsOf.error().empty()) {
+                out.failures.emplace_back(id, "Cannot read keywords: " + keywordsOf.error());
+                continue;
+            }
+        }
+        const std::string source = images ? imagePath : imagePath + "." + select.columnText(2);
+        const std::string error = PhotoMetadata::writeSidecar(source, fields);
+        if (!error.empty()) {
+            out.failures.emplace_back(id, error);
+            continue;
+        }
+        out.succeeded.push_back(id);
+        written.emplace_back(id, modificationTime(PhotoMetadata::sidecarPath(source)));
+    }
+
+    select.reset();
+    keywordsOf.reset();
+    tree.reset();
+    if (!images || written.empty()) {
+        return std::string();
+    }
+    Statement update(_db, "UPDATE images SET sidecar_mtime_read = ?1, sidecar_newer = 0 WHERE id = ?2");
+    if (!update.ok()) {
+        return "Cannot update the photo catalog: " + update.error();
+    }
+    Transaction tx(_db);
+    std::string error = tx.begin();
+    if (!error.empty()) {
+        return error;
+    }
+    for (const auto& entry : written) {
+        update.reset();
+        update.bindInt(1, entry.second);
+        update.bindInt(2, entry.first);
+        update.step();
+        if (!update.error().empty()) {
+            return "Cannot update image " + std::to_string(entry.first) + ": " + update.error();
+        }
+    }
+    error = tx.commit();
+    if (!error.empty()) {
+        return error;
+    }
+    Change change;
+    change.kind = kind;
+    change.ids = out.succeeded;
+    change.fields = eFieldSidecarState;
+    notify(change);
+    return std::string();
+}
+
+std::string
+PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result)
+{
+    SidecarResult local;
+    SidecarResult& out = result ? *result : local;
+    out = SidecarResult();
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    const bool images = kind == ItemKind::eImage;
+    Statement select(_db, images ? "SELECT f.path, i.filename, '' FROM images i JOIN folders f ON f.id = i.folder_id WHERE i.id = ?" : "SELECT f.path, i.filename, t.name FROM takes t JOIN images i ON i.id = t.image_id "
+                                                                                                                                       "JOIN folders f ON f.id = i.folder_id WHERE t.id = ?");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+
+    struct Loaded {
+        std::int64_t id;
+        std::int64_t sidecarMtime;
+        PhotoUserFields user;
+    };
+    std::vector<Loaded> loaded;
+    for (std::int64_t id : uniqueIds(ids)) {
+        select.reset();
+        select.bindInt(1, id);
+        if (!select.step()) {
+            out.failures.emplace_back(id, select.error().empty() ? std::string("No ") + kindName(kind) + " with id " + std::to_string(id) : select.error());
+            continue;
+        }
+        const std::string imagePath = joinPath(select.columnText(0), select.columnText(1));
+        const std::string source = images ? imagePath : imagePath + "." + select.columnText(2);
+        // Taken before the read so a write landing in between still shows as newer on the next rescan.
+        const std::int64_t mtime = modificationTime(PhotoMetadata::sidecarPath(source));
+        const PhotoMetadata m = PhotoMetadata::read(source);
+        if (!m.hasSidecar) {
+            out.failures.emplace_back(id, "No readable sidecar: " + PhotoMetadata::sidecarPath(source));
+            continue;
+        }
+        loaded.push_back({ id, mtime, m.user });
+    }
+    select.reset();
+    if (loaded.empty()) {
+        return std::string();
+    }
+
+    Statement update(_db, images ? "UPDATE images SET rating = ?1, pick = ?2, label = ?3, title = ?4, caption = ?5, "
+                                   "sidecar_mtime_read = ?6, sidecar_newer = 0 WHERE id = ?7"
+                                 : "UPDATE takes SET rating = ?1, pick = ?2, label = ?3 WHERE id = ?7");
+    Statement clearKeywords(_db, "DELETE FROM image_keywords WHERE image_id = ?");
+    KeywordLinker linker(_db);
+    if (!update.ok() || !clearKeywords.ok() || !linker.ok()) {
+        return "Cannot update the photo catalog: " + (!update.ok() ? update.error() : (!clearKeywords.ok() ? clearKeywords.error() : linker.error()));
+    }
+    Transaction tx(_db);
+    std::string error = tx.begin();
+    if (!error.empty()) {
+        return error;
+    }
+    for (const Loaded& item : loaded) {
+        update.reset();
+        update.bindInt(1, item.user.rating.value_or(0));
+        update.bindInt(2, pickOf(item.user));
+        update.bindInt(3, static_cast<int>(item.user.colorLabel));
+        if (images) {
+            update.bindText(4, item.user.title);
+            update.bindText(5, item.user.caption);
+            update.bindInt(6, item.sidecarMtime);
+        }
+        update.bindInt(7, item.id);
+        update.step();
+        if (!update.error().empty()) {
+            return std::string("Cannot update ") + kindName(kind) + " " + std::to_string(item.id) + ": " + update.error();
+        }
+        if (images) {
+            clearKeywords.reset();
+            clearKeywords.bindInt(1, item.id);
+            clearKeywords.step();
+            error = clearKeywords.error();
+            if (error.empty()) {
+                error = linker.linkKeywords(item.id, item.user);
+            }
+            if (!error.empty()) {
+                return "Cannot update keywords of image " + std::to_string(item.id) + ": " + error;
+            }
+        }
+        out.succeeded.push_back(item.id);
+    }
+    error = tx.commit();
+    if (!error.empty()) {
+        out.succeeded.clear();
+        return error;
+    }
+    Change change;
+    change.kind = kind;
+    change.ids = out.succeeded;
+    change.fields = eFieldRating | eFieldPick | eFieldLabel;
+    if (images) {
+        change.fields |= eFieldTitle | eFieldCaption | eFieldKeywords | eFieldSidecarState;
+    }
+    notify(change);
+    return std::string();
 }
 
 NATRON_NAMESPACE_EXIT

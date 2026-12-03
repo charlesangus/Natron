@@ -608,6 +608,170 @@ TEST_F(PhotoImportTest, RelocateRefusesAFolderMissingAFileAndChangesNothing)
     EXPECT_EQ(std::vector<std::string>({ oldPath }), column("SELECT path FROM folders"));
 }
 
+namespace {
+class PhotoMetadataEditTest : public PhotoCatalogTest {
+protected:
+    void SetUp() override
+    {
+        PhotoCatalogTest::SetUp();
+        _a = makeJpeg("src/a.jpg");
+        _b = makeJpeg("src/b.jpg");
+        PhotoImportOptions options;
+        options.sources = { (_dir / "src").string() };
+        ASSERT_EQ("", runImport(options).error);
+        _src = std::filesystem::canonical(_dir / "src").string();
+        _idA = idOf("a.jpg");
+        _idB = idOf("b.jpg");
+    }
+
+    std::int64_t idOf(const std::string& filename)
+    {
+        const std::vector<std::string> ids = column("SELECT id FROM images WHERE filename = '" + filename + "'");
+        return ids.empty() ? 0 : std::stoll(ids[0]);
+    }
+
+    void execSql(const std::string& sql)
+    {
+        sqlite3* db = nullptr;
+        ASSERT_EQ(SQLITE_OK, sqlite3_open_v2(_path.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr));
+        EXPECT_EQ(SQLITE_OK, sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr));
+        sqlite3_close(db);
+    }
+
+    std::string _a, _b, _src;
+    std::int64_t _idA = 0, _idB = 0;
+};
+} // namespace
+
+TEST_F(PhotoMetadataEditTest, SettersNotifyOncePerCallAndWriteNoSidecar)
+{
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    std::vector<PhotoCatalog::Change> seen;
+    const std::uint64_t token = catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+
+    const std::vector<std::int64_t> both = { _idA, _idB };
+    EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, both, 4));
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_EQ(both, seen[0].ids);
+    EXPECT_EQ(unsigned(PhotoCatalog::eFieldRating), seen[0].fields);
+
+    EXPECT_EQ("", catalog.setPick(PhotoCatalog::ItemKind::eImage, { _idA }, -1));
+    EXPECT_EQ("", catalog.setLabel(PhotoCatalog::ItemKind::eImage, { _idA }, PhotoColorLabel::eGreen));
+    EXPECT_EQ("", catalog.setTitle({ _idA }, "Title"));
+    EXPECT_EQ("", catalog.setCaption({ _idA }, "Caption"));
+    EXPECT_EQ("", catalog.addKeywords({ _idA, _idB }, { "Places|France|Paris", "Pets" }));
+    EXPECT_EQ("", catalog.removeKeywords({ _idB }, { "Pets", "Unknown|Path" }));
+    ASSERT_EQ(7u, seen.size());
+    EXPECT_EQ(unsigned(PhotoCatalog::eFieldKeywords), seen[5].fields);
+    EXPECT_EQ(std::vector<std::int64_t>({ _idA }), seen[1].ids);
+
+    EXPECT_NE("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA, 9999 }, 1));
+    EXPECT_NE("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 6));
+    EXPECT_EQ(7u, seen.size());
+
+    catalog.unsubscribe(token);
+    EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 5));
+    EXPECT_EQ(7u, seen.size());
+    catalog.close();
+
+    EXPECT_FALSE(std::filesystem::exists(PhotoMetadata::sidecarPath(_a)));
+    EXPECT_FALSE(std::filesystem::exists(PhotoMetadata::sidecarPath(_b)));
+    EXPECT_EQ(std::vector<std::string>({ "5", "4" }), column("SELECT rating FROM images ORDER BY filename"));
+    EXPECT_EQ(std::vector<std::string>({ "Paris" }), column("SELECT k.name FROM image_keywords ik JOIN keywords k ON k.id = ik.keyword_id WHERE ik.image_id = " + std::to_string(_idB)));
+}
+
+TEST_F(PhotoMetadataEditTest, SaveWritesSidecarAndReadTakesExternalEdits)
+{
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    ASSERT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 3));
+    ASSERT_EQ("", catalog.setPick(PhotoCatalog::ItemKind::eImage, { _idA }, 1));
+    ASSERT_EQ("", catalog.setLabel(PhotoCatalog::ItemKind::eImage, { _idA }, PhotoColorLabel::eBlue));
+    ASSERT_EQ("", catalog.setTitle({ _idA }, "Harbour"));
+    ASSERT_EQ("", catalog.setCaption({ _idA }, "Morning"));
+    ASSERT_EQ("", catalog.addKeywords({ _idA }, { "Places|France|Paris" }));
+    EXPECT_FALSE(std::filesystem::exists(PhotoMetadata::sidecarPath(_a)));
+
+    std::vector<PhotoCatalog::Change> seen;
+    catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    PhotoCatalog::SidecarResult result;
+    EXPECT_EQ("", catalog.saveMetadataToFile(PhotoCatalog::ItemKind::eImage, { _idA, 9999 }, &result));
+    EXPECT_EQ(std::vector<std::int64_t>({ _idA }), result.succeeded);
+    ASSERT_EQ(1u, result.failures.size());
+    EXPECT_EQ(9999, result.failures[0].first);
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_EQ(unsigned(PhotoCatalog::eFieldSidecarState), seen[0].fields);
+    EXPECT_FALSE(std::filesystem::exists(PhotoMetadata::sidecarPath(_b)));
+
+    const PhotoMetadata saved = PhotoMetadata::read(_a);
+    ASSERT_TRUE(saved.hasSidecar);
+    EXPECT_EQ(3, saved.user.rating.value_or(-1));
+    EXPECT_TRUE(saved.user.picked);
+    EXPECT_TRUE(saved.user.colorLabel == PhotoColorLabel::eBlue);
+    EXPECT_EQ("Harbour", saved.user.title);
+    EXPECT_EQ("Morning", saved.user.caption);
+    EXPECT_EQ(std::vector<std::string>({ "Places|France|Paris" }), saved.user.hierarchicalKeywords);
+
+    PhotoUserFields edited;
+    edited.rating = 1;
+    edited.rejected = true;
+    edited.title = "Edited";
+    edited.hierarchicalKeywords = { "Trips|Rome" };
+    edited.keywords = { "Trips", "Rome" };
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(_a, edited));
+    std::filesystem::last_write_time(PhotoMetadata::sidecarPath(_a), std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
+    PhotoCatalog::RescanResult rescan;
+    ASSERT_EQ("", catalog.rescan({ _src }, &rescan));
+    EXPECT_EQ(1u, rescan.sidecarNewer);
+
+    seen.clear();
+    EXPECT_EQ("", catalog.readMetadataFromFile(PhotoCatalog::ItemKind::eImage, { _idA }, &result));
+    EXPECT_EQ(std::vector<std::int64_t>({ _idA }), result.succeeded);
+    EXPECT_EQ(0u, result.failures.size());
+    EXPECT_EQ(1u, seen.size());
+    EXPECT_EQ("", catalog.readMetadataFromFile(PhotoCatalog::ItemKind::eImage, { _idB }, &result));
+    EXPECT_EQ(1u, result.failures.size());
+    catalog.close();
+
+    const std::string where = " WHERE id = " + std::to_string(_idA);
+    EXPECT_EQ(std::vector<std::string>({ "1" }), column("SELECT rating FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "-1" }), column("SELECT pick FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT label FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "Edited" }), column("SELECT title FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "" }), column("SELECT caption FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT sidecar_newer FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "Rome" }), column("SELECT k.name FROM image_keywords ik JOIN keywords k ON k.id = ik.keyword_id WHERE ik.image_id = " + std::to_string(_idA)));
+    EXPECT_EQ(std::vector<std::string>({ std::to_string(PhotoCatalog::modificationTime(PhotoMetadata::sidecarPath(_a))) }), column("SELECT sidecar_mtime_read FROM images" + where));
+}
+
+TEST_F(PhotoMetadataEditTest, TakesHaveTheirOwnRatingPickLabelAndSidecar)
+{
+    execSql("INSERT INTO takes (id, image_id, name) VALUES (1, " + std::to_string(_idA) + ", 'alt')");
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eTake, { 1 }, 2));
+    EXPECT_EQ("", catalog.setPick(PhotoCatalog::ItemKind::eTake, { 1 }, 1));
+    EXPECT_NE("", catalog.setRating(PhotoCatalog::ItemKind::eTake, { 2 }, 2));
+
+    PhotoCatalog::SidecarResult result;
+    EXPECT_EQ("", catalog.saveMetadataToFile(PhotoCatalog::ItemKind::eTake, { 1 }, &result));
+    EXPECT_EQ(1u, result.succeeded.size());
+    const std::string takeSidecar = PhotoMetadata::takeSidecarPath(_a, "alt");
+    EXPECT_EQ(_a + ".alt.xmp", takeSidecar);
+    ASSERT_TRUE(std::filesystem::exists(takeSidecar));
+    EXPECT_FALSE(std::filesystem::exists(PhotoMetadata::sidecarPath(_a)));
+
+    PhotoUserFields edited;
+    edited.rating = 5;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(_a + ".alt", edited));
+    EXPECT_EQ("", catalog.readMetadataFromFile(PhotoCatalog::ItemKind::eTake, { 1 }, &result));
+    EXPECT_EQ(1u, result.succeeded.size());
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "5" }), column("SELECT rating FROM takes"));
+    EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT pick FROM takes"));
+}
+
 TEST_F(PhotoCatalogPerf, Import10k)
 {
     const std::filesystem::path src = _dir / "src";

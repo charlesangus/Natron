@@ -103,6 +103,9 @@ struct PhotoMetadata {
     /// keep separate sidecars.
     static std::string sidecarPath(const std::string& imagePath);
 
+    /// "<imagePath>.<takeName>.xmp": the sidecar of a named take of the image.
+    static std::string takeSidecarPath(const std::string& imagePath, const std::string& takeName);
+
     /// Writes the user fields into "<imagePath>.xmp" and leaves every other property of an existing
     /// sidecar (darktable's history stack included) as it was; the image itself is never modified.
     /// An existing sidecar that cannot be parsed is first copied to "<sidecar>.bak". Returns an

@@ -24,16 +24,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
+
+#include "Engine/Photo/PhotoMetadata.h"
 
 struct sqlite3;
 struct sqlite3_stmt;
 
 NATRON_NAMESPACE_ENTER
-
-struct PhotoMetadata;
 
 /// The photo library: one SQLite file (".ntcat") holding folders, images, keywords, takes,
 /// collections and thumbnails. At most one PhotoCatalog, in any process, has a given file open;
@@ -141,7 +144,81 @@ public:
     /// target path. One transaction.
     std::string relocateFolder(const std::string& oldPath, const std::string& newPath);
 
+    /// What an edit applies to. A take has only a rating, pick and label of its own; title,
+    /// caption and keywords belong to the image, so their setters take image ids only.
+    enum class ItemKind {
+        eImage,
+        eTake,
+    };
+
+    enum ChangeField : unsigned {
+        eFieldRating = 1u << 0,
+        eFieldPick = 1u << 1,
+        eFieldLabel = 1u << 2,
+        eFieldTitle = 1u << 3,
+        eFieldCaption = 1u << 4,
+        eFieldKeywords = 1u << 5,
+        eFieldSidecarState = 1u << 6, ///< sidecar_mtime_read and sidecar_newer
+    };
+
+    struct Change {
+        ItemKind kind = ItemKind::eImage;
+        std::vector<std::int64_t> ids; ///< image ids or take ids, per kind; each once
+        unsigned fields = 0; ///< ChangeField bits
+    };
+
+    using ChangeCallback = std::function<void(const Change&)>;
+
+    /// Registers a callback run once per successful edit, after its transaction has committed
+    /// and with no catalog-internal lock held, on the thread that made the edit; it may call
+    /// back into the catalog from that thread. A failed or rolled-back edit notifies nobody.
+    /// subscribe() and unsubscribe() may be called from any thread, concurrently with edits; the
+    /// rest of the catalog is for one thread at a time. A callback already collected for an edit
+    /// may still run once after unsubscribe() returns on another thread. Returns the token for
+    /// unsubscribe().
+    std::uint64_t subscribe(ChangeCallback callback);
+    void unsubscribe(std::uint64_t token);
+
+    /// Each setter is one transaction over every id and returns an error message, empty on
+    /// success. An unknown id or out-of-range value fails the whole call and changes nothing.
+    /// Empty id lists succeed without notifying. rating is 0..5; pick is 1 picked, -1 rejected,
+    /// 0 neither.
+    std::string setRating(ItemKind kind, const std::vector<std::int64_t>& ids, int rating);
+    std::string setPick(ItemKind kind, const std::vector<std::int64_t>& ids, int pick);
+    std::string setLabel(ItemKind kind, const std::vector<std::int64_t>& ids, PhotoColorLabel label);
+    std::string setTitle(const std::vector<std::int64_t>& imageIds, const std::string& title);
+    std::string setCaption(const std::vector<std::int64_t>& imageIds, const std::string& caption);
+
+    /// Keywords are hierarchical paths such as "Places|France|Paris"; an image holds the leaf
+    /// of each path. Missing keyword rows are created. A path needs at least one non-empty
+    /// level. removeKeywords ignores paths the catalog does not know and images
+    /// that do not hold them; it never deletes the keyword rows. setKeywords replaces all of
+    /// each image's keywords.
+    std::string addKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
+    std::string removeKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
+    std::string setKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
+
+    struct SidecarResult {
+        std::vector<std::int64_t> succeeded;
+        std::vector<std::pair<std::int64_t, std::string>> failures; ///< id and message
+    };
+
+    /// Writes the rating, pick, label (and, for images, title, caption and keywords) of each id
+    /// to its XMP sidecar: "<image>.xmp" for an image, "<image>.<take>.xmp" for a take, where a
+    /// take's sidecar carries rating, pick and label only. Images then record the sidecar's
+    /// mtime as read and lose sidecar_newer; takes have no such columns. Runs only when called:
+    /// no edit writes a sidecar. A failing id lands in result->failures and the rest go on; the
+    /// returned error is for catalog-level failures only.
+    std::string saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result = nullptr);
+
+    /// Overwrites each id's catalog fields from its sidecar (an image's keywords are replaced
+    /// by the sidecar's), records the sidecar's mtime as read and clears sidecar_newer. An id
+    /// with no readable sidecar is a failure and keeps its fields.
+    std::string readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result = nullptr);
+
 private:
+    struct KeywordLinker;
+
     /// A prepared statement that finalizes itself. The first failure is kept in error().
     class Statement {
     public:
@@ -184,8 +261,16 @@ private:
     std::string exec(const char* sql);
     std::string lastError(const char* what) const;
 
+    std::string setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, const char* column,
+                          const std::function<void(Statement&)>& bindValue, unsigned field);
+    std::string editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths, int mode);
+    void notify(const Change& change);
+
     sqlite3* _db = nullptr;
     std::string _path;
+    std::mutex _subscribersMutex;
+    std::map<std::uint64_t, ChangeCallback> _subscribers;
+    std::uint64_t _nextToken = 1;
 };
 
 NATRON_NAMESPACE_EXIT

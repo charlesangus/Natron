@@ -769,6 +769,12 @@ PhotoMetadata::sidecarPath(const std::string& imagePath)
     return imagePath + ".xmp";
 }
 
+std::string
+PhotoMetadata::takeSidecarPath(const std::string& imagePath, const std::string& takeName)
+{
+    return sidecarPath(imagePath + "." + takeName);
+}
+
 PhotoMetadata
 PhotoMetadata::read(const std::string& imagePath)
 {

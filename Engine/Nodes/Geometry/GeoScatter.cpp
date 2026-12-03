@@ -42,7 +42,6 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
-#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -437,17 +436,6 @@ scatterGeometry(const GeoDetail& input,
         } else if (std::string(name) == "N") {
             computeNormals = true;
         }
-    }
-    // The points are new geometry, so they never take the surface's path or name, which would make
-    // them redefine its prim. Only the record of the prim the surface was read from goes with
-    // them, which places them beside that prim when a USD edit is written back in place.
-    const GeoAttribute* sourcePath = input.findAttribute(eGeoAttribClassPrimitive, kGeoUsdSourcePathAttr);
-    if (sourcePath && (sourcePath->storage() == eGeoStorageString) && !sourcePath->isArray() && (sourcePath->tupleSize() == 1)) {
-        Transfer transfer;
-        transfer.source = sourcePath;
-        transfer.from = eTransferPrimitive;
-        transfer.destination = &output.addAttribute(eGeoAttribClassPoint, sourcePath->desc());
-        transfers.push_back(transfer);
     }
     GeoAttribute* normals = nullptr;
     if (computeNormals) {

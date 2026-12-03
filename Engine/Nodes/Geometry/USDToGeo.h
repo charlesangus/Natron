@@ -57,8 +57,6 @@
 #define kUSDToGeoParamApplyInverseUsdTransform "applyInverseUsdTransform"
 #define kUSDToGeoParamTranslateStToUv "translateStToUv"
 #define kUSDToGeoParamImportMaterialPath "importMaterialPath"
-#define kUSDToGeoParamWriteSourcePath "writeSourcePath"
-#define kUSDToGeoParamReadInstanceProxies "readInstanceProxies"
 #define kUSDToGeoParamPromoteConstants "promoteConstants"
 
 NATRON_NAMESPACE_ENTER
@@ -177,8 +175,6 @@ private:
     KnobBoolWPtr _applyInverseUsdTransform;
     KnobBoolWPtr _translateStToUv;
     KnobBoolWPtr _importMaterialPath;
-    KnobBoolWPtr _writeSourcePath;
-    KnobBoolWPtr _readInstanceProxies;
     KnobChoiceWPtr _promoteConstants;
 
     // Whether the geometry read at the node hash _varyingHash may differ between frames, learnt

@@ -31,7 +31,6 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -84,37 +83,10 @@
 #define kGeoToUSDParamSubsetGroups "subsetGroups"
 #define kGeoToUSDParamCustomAttributes "customAttributes"
 #define kGeoToUSDParamTranslateUvToSt "translateUvToSt"
-#define kGeoToUSDParamEditInPlace "editInPlace"
-#define kGeoToUSDParamDeactivateRemovedPrimitives "deactivateRemovedPrimitives"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
 
 NATRON_NAMESPACE_ENTER
-
-class GeoToUSD;
-struct GeoUsdConvertOptions;
-
-/**
- * @brief A group node whose output GeoToUSD writes back the prims it read into geometry. With Edit
- * In Place on, the GeoToUSD of the group it is in asks the group, when it implements this, which
- * node read those prims, and reports to it what it did.
- **/
-class GeoToUSDEditHost {
-public:
-    virtual ~GeoToUSDEditHost() { }
-
-    /**
-     * @brief The node whose geometry holds the prims being edited, each primitive or points
-     * prim's point naming its prim in the usdsourcepath attribute; null when @p output is not
-     * the node the edits are written through.
-     **/
-    virtual EffectInstancePtr getEditSource(const GeoToUSD* output) const = 0;
-
-    /** @brief Shows @p message on the host; an empty one clears it. */
-    virtual void setEditMessage(MessageTypeEnum type,
-                                const std::string& message)
-        = 0;
-};
 
 /**
  * @brief Puts geometry on the scene stack, over the optional Scene input. By default the node's
@@ -223,28 +195,6 @@ public:
                                GeoDetailConstPtr* selected,
                                std::string* error);
 
-    /**
-     * @brief How the node, editing in place inside its host, would put @p detail over
-     * @p inputScene, its Scene input's payload, without serving or authoring anything: in
-     * *options the conversion options, with the input scene captured where the detail names
-     * prims, in *optionsKey a key telling those options apart without the input scene, and in
-     * *deactivated the prims the edit source read that the detail does not write, which the
-     * node deactivates (none when Deactivate Removed Primitives is off). @p detail is converted
-     * as given, with no Group selection, so its primitive numbers stay the caller's. Fails
-     * outside a host, and returns eRenderRoIRetCodeAborted as soon as @p cancel tells the
-     * render asking was aborted. The caller holds a ReadScope. The thread that built cancel.
-     **/
-    RenderRoIRetCode previewEdit(const GeoDetailConstPtr& detail,
-                                 double time,
-                                 ViewIdx view,
-                                 const ScenePayload& inputScene,
-                                 const SceneEvaluationContext& inputContext,
-                                 RenderCancellation& cancel,
-                                 GeoUsdConvertOptions* options,
-                                 std::string* optionsKey,
-                                 std::vector<std::string>* deactivated,
-                                 std::string* errorMessage);
-
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -306,8 +256,6 @@ private:
     KnobStringWPtr _subsetGroups;
     KnobStringWPtr _customAttributes;
     KnobBoolWPtr _translateUvToSt;
-    KnobBoolWPtr _editInPlace;
-    KnobBoolWPtr _deactivateRemovedPrimitives;
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

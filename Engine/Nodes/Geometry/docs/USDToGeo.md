@@ -67,5 +67,3 @@ To edit a prim's geometry and put it back on the scene, read it here and write i
 USDRead → USDToGeo (Unpack on, Traversal Gprims) → geometry edits → GeoToUSD (Other Primitives Overlay, Scene input: the USDRead)
 
 Leave Flatten Transforms off, or turn Apply Inverse USD Transform on, so the points stay in each prim's own space. The prims keep their paths, transforms and material bindings, and GeoToUSD writes only the values that changed. A primvar that was constant stays constant while its value is still the same across the prim. Per-face materials that still match the prim's bindings are left to them, and changed ones reuse the prim's `materialBind` subsets. With no edits, the output is the input scene.
-
-USDGeoModify wraps the same chain in one node and also places new geometry, such as scattered points, beside the prim it was made from.

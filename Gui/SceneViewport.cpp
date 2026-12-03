@@ -13995,23 +13995,8 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
     }
-    const std::vector<std::string> kept = dropContextPicks(std::vector<std::string> { path });
 
-    return kept.empty() ? QString() : QString::fromStdString(kept.front());
-}
-
-std::vector<std::string>
-SceneViewport::dropContextPicks(std::vector<std::string> paths) const
-{
-    const std::shared_ptr<GeoDisplay>& geoDisplay = _imp->geoDisplay;
-    if (geoDisplay) {
-        paths.erase(std::remove_if(paths.begin(), paths.end(), [&geoDisplay](const std::string& path) {
-                        return path.empty() || geoDisplay->isContextPrim(path);
-                    }),
-                    paths.end());
-    }
-
-    return paths;
+    return QString::fromStdString(path);
 }
 
 QStringList
@@ -14039,7 +14024,7 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
 
-    return toStringList(dropContextPicks(std::move(paths)));
+    return toStringList(paths);
 }
 
 void

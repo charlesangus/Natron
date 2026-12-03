@@ -2016,9 +2016,6 @@ private:
     // Whether a pick has to wait for a background frame, which this starts if it is due.
     bool pickMustWait();
 
-    // The picked prims without those only shown around viewed geometry, which cannot be picked.
-    std::vector<std::string> dropContextPicks(std::vector<std::string> paths) const;
-
     // Main thread: something that held the stage has let go; carries out the input that found it held.
     void serviceDeferredInput();
 

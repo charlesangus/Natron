@@ -266,20 +266,16 @@ hasKind(const PXR_NS::UsdPrim& prim,
 // UsdPrimIsLoaded is false on every inactive prim, so it cannot be part of the predicate that
 // reads them; the read stage loads every payload, so dropping it loses nothing.
 PXR_NS::Usd_PrimFlagsPredicate
-readPredicate(bool includeInactive,
-              bool instanceProxies)
+readPredicate(bool includeInactive)
 {
-    const PXR_NS::Usd_PrimFlagsPredicate predicate = includeInactive ? PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract)
-                                                                     : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate);
-
-    return instanceProxies ? PXR_NS::UsdTraverseInstanceProxies(predicate) : predicate;
+    return includeInactive ? PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract)
+                           : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate);
 }
 
 struct TraversalWalk {
     USDToGeoTraversalEnum traversal = eUSDToGeoTraversalNone;
     PXR_NS::TfTokenVector purposes;
     bool includeInactive = false;
-    bool instanceProxies = false;
     std::vector<PXR_NS::UsdPrim>* out = nullptr;
     std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> seen;
 
@@ -355,7 +351,7 @@ struct TraversalWalk {
 
             return;
         }
-        for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(readPredicate(includeInactive, instanceProxies))) {
+        for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(readPredicate(includeInactive))) {
             visit(child, purposeInfo);
         }
     }
@@ -377,14 +373,12 @@ void
 writePackedRecords(GeoDetailBuilder& builder,
                    const std::vector<PackedRecord>& records,
                    const std::string& pathAttribute,
-                   const std::string& nameAttribute,
-                   bool writeSourcePath)
+                   const std::string& nameAttribute)
 {
     if (records.empty()) {
         return;
     }
-    const std::string sourcePathAttribute = writeSourcePath ? kGeoUsdSourcePathAttr : "";
-    const std::pair<const std::string*, bool> strings[] = { { &pathAttribute, true }, { &nameAttribute, false }, { &sourcePathAttribute, true } };
+    const std::pair<const std::string*, bool> strings[] = { { &pathAttribute, true }, { &nameAttribute, false } };
     for (const auto& [name, isPath] : strings) {
         if (name->empty()) {
             continue;
@@ -958,29 +952,6 @@ USDToGeo::initializeKnobs()
     page->addKnob(materialPath);
     _importMaterialPath = materialPath;
 
-    KnobBoolPtr writeSourcePath = createKnob<KnobBool>(tr("Write Source Path"));
-    writeSourcePath->setName(kUSDToGeoParamWriteSourcePath);
-    writeSourcePath->setHintToolTip(tr("Writes the path of the prim each primitive was read from as the hidden "
-                                       "usdsourcepath attribute, which path edits leave alone, so that new geometry "
-                                       "can be placed beside its source.")
-                                        .toStdString());
-    writeSourcePath->setDefaultValue(false);
-    writeSourcePath->setAnimationEnabled(false);
-    writeSourcePath->setSecretByDefault(true);
-    page->addKnob(writeSourcePath);
-    _writeSourcePath = writeSourcePath;
-
-    KnobBoolPtr readInstanceProxies = createKnob<KnobBool>(tr("Read Instance Proxies"));
-    readInstanceProxies->setName(kUSDToGeoParamReadInstanceProxies);
-    readInstanceProxies->setHintToolTip(tr("Reads the prims beneath instances, through their prototypes, rather than "
-                                           "skipping them.")
-                                            .toStdString());
-    readInstanceProxies->setDefaultValue(false);
-    readInstanceProxies->setAnimationEnabled(false);
-    readInstanceProxies->setSecretByDefault(true);
-    page->addKnob(readInstanceProxies);
-    _readInstanceProxies = readInstanceProxies;
-
     updateEnabled();
 }
 
@@ -1124,7 +1095,6 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
     const USDToGeoTraversalEnum traversal = (USDToGeoTraversalEnum)choiceOf(_traversal);
     const USDToGeoPivotLocationEnum pivotLocation = (USDToGeoPivotLocationEnum)choiceOf(_pivotLocation);
     const bool includeInactive = !boolAt(_excludeInactive, args.time, args.view);
-    const bool instanceProxies = boolAt(_readInstanceProxies, args.time, args.view);
     const bool pointInstances = !unpack && boolAt(_importPointInstances, args.time, args.view);
     const bool writeXform = unpack && boolAt(_writeUsdXform, args.time, args.view);
     const std::string pathAttribute = stringOf(_pathAttribute);
@@ -1139,7 +1109,6 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
     readOptions.nonTransformingPrimvars = stringOf(_nonTransformingPrimvars);
     readOptions.translateStToUv = boolAt(_translateStToUv, args.time, args.view);
     readOptions.importMaterialPath = boolAt(_importMaterialPath, args.time, args.view);
-    readOptions.writeSourcePath = boolAt(_writeSourcePath, args.time, args.view);
     const USDToGeoPromoteConstantsEnum promote = (USDToGeoPromoteConstantsEnum)choiceOf(_promoteConstants);
     switch (promote) {
     case eUSDToGeoPromoteConstantsPrimitiveIfDifferent:
@@ -1205,7 +1174,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             return eStatusFailed;
         }
         std::vector<PXR_NS::SdfPath> matches;
-        const bool selected = SceneOps::selectPrimsWithPredicate(stage, pattern, &matches, error, readPredicate(includeInactive, instanceProxies));
+        const bool selected = SceneOps::selectPrimsWithPredicate(stage, pattern, &matches, error, readPredicate(includeInactive));
         if (!selected) {
             return eStatusFailed;
         }
@@ -1215,11 +1184,10 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             walk.traversal = traversal;
             walk.purposes = purposes;
             walk.includeInactive = includeInactive;
-            walk.instanceProxies = instanceProxies;
             walk.out = &prims;
             for (const PXR_NS::SdfPath& path : matches) {
                 const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
-                if (!prim || (prim.IsInstanceProxy() && !instanceProxies)) {
+                if (!prim || prim.IsInstanceProxy()) {
                     skipped.push_back(path.GetString());
                     continue;
                 }
@@ -1262,7 +1230,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 const PXR_NS::GfMatrix4d parentWorld = resetsXformStack ? PXR_NS::GfMatrix4d(1.) : xforms.GetParentToWorldTransform(prim);
                 appendPacked(context, prim, parentWorld, local * parentWorld, prim.IsActive());
             }
-            writePackedRecords(builder, records, pathAttribute, nameAttribute, readOptions.writeSourcePath);
+            writePackedRecords(builder, records, pathAttribute, nameAttribute);
             if (!dropped.empty()) {
                 builder.deletePrimitives(std::span<const GeoOffset>(dropped.data(), dropped.size()), true);
             }

@@ -4,6 +4,17 @@ Tolerance: none recorded.
 
 GeoToUSD puts the geometry of its Geometry input on the scene, over the optional Scene input. A path attribute on each primitive names the prim it becomes. Primitives without one go under **Path Prefix**. **Other Primitives** decides whether a prim is defined anew or laid over the one the Scene input already has.
 
+## Controls
+
+The controls most edits need sit at the top: **Group**, **Group Type**, **Path Attributes**, **Path Prefix**, **Prefix Absolute Paths** and **Other Primitives**. The rest are in groups that start closed:
+
+- **Primitives And Hierarchy**: Define Only Leaf Primitives, Packed USD Primitives, Packed Primitives, Parent Primitive Type, Kind Authoring, Adjust Transforms For Input Hierarchy and Use XformCommonAPI.
+- **Reference**: Load As Reference and the controls of the reference or payload.
+- **Layer And Time Samples**: Layer Style, Set Default Primitive, Author Time Samples and Topology Attributes.
+- **Geometry Options**: subdivision, vertex order and the widths of curves and points.
+- **Attribute Types**: the attribute patterns and Translate UV To ST.
+- **Subsets And Materials**: Subset Attributes, Prefix Subsets, Subset Groups and Bind Materials.
+
 ## Where the prims go
 
 - **Path Attributes**: the primitive attributes that name prims, separated by commas or spaces (default `path,name`). For each primitive, the first listed attribute with a non-empty value wins. Characters a prim name cannot hold become `_`, so `left leg` becomes `left_leg`.
@@ -136,4 +147,4 @@ With Define instead of Overlay, the edited prims redefine the originals. That al
 
 On a prim the Scene input holds with the same type, GeoToUSD writes only what differs from it. A primvar, normal or width that is constant on the input prim is written as constant again while its value is still the same across the prim's elements, so **Promote Constants** on USDToGeo does not change its interpolation. Per-face materials that resolve to the same materials as the input's bindings, face for face, write no binding. When they differ, a material the input already binds through a `materialBind` GeomSubset reuses that subset's name, and the input's other `materialBind` subsets are emptied, so no face is in two of them. With no edits, the output is the input scene.
 
-Geometry made from the edited prims, such as GeoScatter's points, has no `path` and goes under **Path Prefix**. USDGeoModify does all of this in one node and places such geometry beside its source prim instead.
+Geometry made from the edited prims, such as GeoScatter's points, has no `path` and goes under **Path Prefix**.

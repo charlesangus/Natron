@@ -113,13 +113,6 @@ public:
                         GeoViewerLayer::Pick* pick) const;
 
     /**
-     * @brief Whether the prim at @p primPath is only shown around the geometry last synced: a
-     * prim of the stage that geometry replaces prims of in place, not one the geometry makes.
-     * False when the geometry is shown alone. Any thread.
-     **/
-    bool isContextPrim(const std::string& primPath) const;
-
-    /**
      * @brief What the view picks and the components it has picked: picking points marks every
      * point, and picked points and packed primitives get guides of their own. True if that
      * changes what the next sync authors.

@@ -83,7 +83,6 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
-#include "Engine/Nodes/Scene/USDGeoModify.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OpenGLViewerI.h"
@@ -4242,7 +4241,7 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     bool superseded = false;
     if (inArgs.geometryUpstream) {
         bool aborted = false;
-        ok = evaluateGeometryInput(inArgs, context, &scene, &error, &aborted, publish, &superseded);
+        ok = evaluateGeometryInput(inArgs, &scene, &error, &aborted, publish, &superseded);
         if (aborted) {
             renderEndedWithoutImage(textureIndex, inArgs.params->abortInfo->getRenderAge());
 
@@ -4300,7 +4299,6 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
 
 bool
 ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
-                                      const SceneEvaluationContext& sceneContext,
                                       ScenePayload* scene,
                                       std::string* error,
                                       bool* aborted,
@@ -4326,34 +4324,6 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    // Inside a USDGeoModify the geometry replaces, in place, the prims of the group's Scene
-    // input it came from; without that stage, or when it fails, the geometry is shown alone.
-    // The stage is evaluated with the load set and reach the viewer records for this evaluation,
-    // so its payloads load as the user chose for the stage the viewer shows.
-    GeoViewerContext context;
-    bool hasContext = false;
-    const std::shared_ptr<USDGeoModify> host = USDGeoModify::enclosing(sourceNode);
-    if (host && host->isStageShownInGeometry()) {
-        std::string contextError;
-        EffectInstance::RenderRoIRetCode contextCode;
-        // Asked of the viewer, whose render the thread carries, rather than of a node inside the
-        // group, whose frame args may belong to another render.
-        RenderCancellation cancel(this);
-        try {
-            contextCode = host->evaluateViewerContext(detail, inArgs.params->time, inArgs.params->view, sceneContext, cancel, &context, &contextError);
-        } catch (const std::exception&) {
-            contextCode = EffectInstance::eRenderRoIRetCodeFailed;
-        } catch (...) {
-            contextCode = EffectInstance::eRenderRoIRetCodeFailed;
-        }
-        if (contextCode == EffectInstance::eRenderRoIRetCodeAborted) {
-            *aborted = true;
-
-            return false;
-        }
-        hasContext = (contextCode == EffectInstance::eRenderRoIRetCodeOk);
-    }
-
     std::shared_ptr<GeoViewerLayer> layer;
     {
         std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
@@ -4368,7 +4338,7 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash, hasContext ? &context : nullptr);
+    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
 } // ViewerInstance::evaluateGeometryInput
 
 bool
@@ -7370,8 +7340,7 @@ ViewerInstance::getLastEvaluatedScene(int textureIndex,
 
 bool
 ViewerInstance::showGeometryFrame(int textureIndex,
-                                  int frame,
-                                  ScenePayload* scene)
+                                  int frame)
 {
     if ((textureIndex != 0) && (textureIndex != 1)) {
         return false;
@@ -7382,7 +7351,7 @@ ViewerInstance::showGeometryFrame(int textureIndex,
         layer = _imp->geometryLayers[textureIndex];
     }
 
-    return layer && layer->showFrame(frame, scene);
+    return layer && layer->showFrame(frame);
 }
 
 bool

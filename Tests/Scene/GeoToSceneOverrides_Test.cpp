@@ -213,7 +213,7 @@ convertOverScene(const GeoDetailConstPtr& detail,
     GeoUsdConvertOptions options;
     options.otherPrimitives = otherPrimitives;
     const GeoUsdDetailPaths paths = geoUsdDetailPaths(*detail, options);
-    options.inputScene = geoUsdCaptureInputScene(stage, PXR_NS::UsdTimeCode::Default(), paths.paths, paths.sourcePaths, paths.materialTargets, paths.siblingParents);
+    options.inputScene = geoUsdCaptureInputScene(stage, PXR_NS::UsdTimeCode::Default(), paths.paths, paths.sourcePaths);
 
     return std::make_unique<const GeoUsdConvert>(detail, options);
 }

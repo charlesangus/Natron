@@ -507,8 +507,6 @@ TEST_F(GeoRoundTripTest, AnOverlaidRoundTripKeepsTheSameAndAddsNoMaterialSubsets
 TEST_F(GeoRoundTripTest, ScatteredPointsGoUnderThePrefixAndLeaveTheirSourceMeshAsItWas)
 {
     build();
-    // The source record is what would place the points over their mesh, so it is on here.
-    setBool(kUSDToGeoParamWriteSourcePath, true);
     const NodePtr scatter = make(PLUGINID_NATRON_GEOSCATTER);
     ASSERT_TRUE(scatter != nullptr);
     KnobInt* count = dynamic_cast<KnobInt*>(scatter->getKnobByName(kGeoScatterParamCount).get());

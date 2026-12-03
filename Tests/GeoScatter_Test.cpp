@@ -308,7 +308,7 @@ TEST(GeoScatter, WritesPscaleOnEveryPoint)
     EXPECT_EQ(50, seen);
 }
 
-TEST(GeoScatter, CopiesTheSourcePathButNotThePathOrOtherStrings)
+TEST(GeoScatter, CopiesNoStringAttributes)
 {
     GeoDetailBuilder builder(xyGrid(2));
     GeoAttributeDesc desc;
@@ -317,8 +317,6 @@ TEST(GeoScatter, CopiesTheSourcePathButNotThePathOrOtherStrings)
     GeoAttribute& path = builder.addAttribute(eGeoAttribClassPrimitive, desc);
     desc.name = "name";
     GeoAttribute& name = builder.addAttribute(eGeoAttribClassPrimitive, desc);
-    desc.name = "usdsourcepath";
-    GeoAttribute& source = builder.addAttribute(eGeoAttribClassPrimitive, desc);
     desc.name = "usdmaterialpath";
     GeoAttribute& material = builder.addAttribute(eGeoAttribClassPrimitive, desc);
     desc.name = "usdprimtype";
@@ -326,7 +324,6 @@ TEST(GeoScatter, CopiesTheSourcePathButNotThePathOrOtherStrings)
     builder.detail().primitiveMap().forEachLive([&](GeoIndex, GeoOffset p) {
         path.setString(std::size_t(p), "/World/a");
         name.setString(std::size_t(p), "a");
-        source.setString(std::size_t(p), "/World/a");
         material.setString(std::size_t(p), "/World/Looks/m");
         type.setString(std::size_t(p), "Xform");
     });
@@ -334,12 +331,8 @@ TEST(GeoScatter, CopiesTheSourcePathButNotThePathOrOtherStrings)
     params.count = 20;
     const GeoDetail points = scatter(builder.finish(), params);
 
-    const GeoAttribute* pointSource = points.findAttribute(eGeoAttribClassPoint, "usdsourcepath");
-    ASSERT_NE(nullptr, pointSource);
+    EXPECT_EQ(20, points.pointCount());
     for (const char* other : { "path", "name", "usdmaterialpath", "usdprimtype" }) {
         EXPECT_EQ(nullptr, points.findAttribute(eGeoAttribClassPoint, other)) << other;
     }
-    points.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
-        EXPECT_EQ("/World/a", std::string(pointSource->getString(std::size_t(offset))));
-    });
 }

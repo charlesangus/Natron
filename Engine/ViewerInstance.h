@@ -877,12 +877,9 @@ public:
      * @brief Shows in the 3D view the geometry the given texture's input evaluated at @p frame, as
      * evaluated. Playback evaluates frames ahead of the timeline, so each waits until the timeline
      * reaches it. True when the geometry shown changed; false when the input is not geometry or
-     * nothing was evaluated at @p frame since it was last shown. When the geometry is shown in
-     * place over a stage, *scene is the payload the frame now shown was served in, so the stage
-     * and the prims it deactivates are that frame's rather than the last evaluated one's; it is
-     * left as it is otherwise. MT-safe.
+     * nothing was evaluated at @p frame since it was last shown. MT-safe.
      **/
-    bool showGeometryFrame(int textureIndex, int frame, ScenePayload* scene = nullptr);
+    bool showGeometryFrame(int textureIndex, int frame);
 
     /**
      * @brief The geometry the viewer's copy for the given texture's input is served from, so element
@@ -1115,7 +1112,6 @@ private:
     ViewerRenderRetCode evaluateSceneInput(ViewerArgs& inArgs) WARN_UNUSED_RETURN;
 
     bool evaluateGeometryInput(ViewerArgs& inArgs,
-                               const SceneEvaluationContext& sceneContext,
                                ScenePayload* scene,
                                std::string* error,
                                bool* aborted,

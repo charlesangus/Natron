@@ -37,7 +37,6 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoPacked.h"
@@ -59,14 +58,6 @@ inline constexpr const char* kGeoUsdWorldSpaceAttr = "usdWorldSpace";
  * holds it. Geometry without it only ever defines new prims. Not exported.
  **/
 inline constexpr const char* kGeoUsdSourceAttr = "usdSource";
-
-/**
- * @brief A primitive string attribute, a point one for points prims, holding the path of the USD
- * prim the geometry was read from. Unlike the path attributes, which may be rewritten to move the
- * geometry, it keeps naming the source, so that GeoUsdConvertOptions::editInPlace can place a
- * relative path beside it. Not exported.
- **/
-inline constexpr const char* kGeoUsdSourcePathAttr = "usdsourcepath";
 
 /**
  * @brief A primitive matrix attribute, a point one for points prims, holding the local-to-world
@@ -194,10 +185,6 @@ struct GeoUsdInputPrim {
     PXR_NS::GfMatrix4d world { 1. };
     PXR_NS::GfMatrix4d parentWorld { 1. };
     bool resetsXformStack = false;
-    // For an instance or an instance proxy, the instance at or above it that is not itself read
-    // through a prototype: the only one an over composes on, so the one an edit has to go to.
-    // Empty elsewhere.
-    PXR_NS::SdfPath instance;
     // Attribute values at the conversion's time, primvars flattened; "<primvar>:indices" is
     // present when the primvar is indexed. Only captured for prims the detail itself names.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::VtValue, PXR_NS::TfToken::HashFunctor> values;
@@ -223,9 +210,6 @@ struct GeoUsdInputPrim {
 /** @brief The input stage's prims at a detail's paths and their ancestors; absent prims are not listed. */
 struct GeoUsdInputScene {
     std::unordered_map<PXR_NS::SdfPath, GeoUsdInputPrim, PXR_NS::SdfPath::Hash> prims;
-    // The names of all the children, active or not, of the prims new geometry may be named
-    // beneath, so that a suffixed name never lands on a prim the detail does not name.
-    std::unordered_map<PXR_NS::SdfPath, std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor>, PXR_NS::SdfPath::Hash> children;
     U64 hash = 0;
 
     const GeoUsdInputPrim* find(const PXR_NS::SdfPath& path) const
@@ -233,25 +217,6 @@ struct GeoUsdInputScene {
         const auto it = prims.find(path);
 
         return it == prims.end() ? nullptr : &it->second;
-    }
-
-    /** @brief Whether the stage holds a prim at @p path, as far as was captured. */
-    bool holds(const PXR_NS::SdfPath& path) const
-    {
-        if (find(path)) {
-            return true;
-        }
-        const auto it = children.find(path.GetParentPath());
-
-        return (it != children.end()) && (it->second.count(path.GetNameToken()) > 0);
-    }
-
-    /** @brief Whether the prim at @p path is read through the prototype of an instance above it. */
-    bool isInstanceProxy(const PXR_NS::SdfPath& path) const
-    {
-        const GeoUsdInputPrim* prim = find(path);
-
-        return prim && !prim->instance.IsEmpty() && (prim->instance != path);
     }
 };
 
@@ -333,12 +298,6 @@ struct GeoUsdConvertOptions {
     bool translateUvToSt = true;
     // The stage the conversion is composed over, read for placement and transforms.
     GeoUsdInputSceneConstPtr inputScene;
-    // Edits the input's prims where they are and adds new geometry beside them, whatever
-    // otherPrimitives says for the edits: a relative path value resolves against the parent of
-    // the element's kGeoUsdSourcePathAttr prim (rootPath without one); a partition on an input
-    // prim of its own type overlays it; one on an input prim of another type becomes a defined
-    // sibling suffixed _0, _1; one the input lacks is defined.
-    bool editInPlace = false;
 };
 
 /**
@@ -352,9 +311,6 @@ struct GeoUsdDetailPaths {
     std::vector<PXR_NS::SdfPath> sourcePaths;
     // The prims kGeoUsdMaterialPathAttr names, when options.bindMaterials is set.
     std::vector<PXR_NS::SdfPath> materialTargets;
-    // With options.editInPlace, the prims new geometry may be named beneath with a suffix: the
-    // root, the parents of the source prims of unpathed elements, and the parents of paths.
-    std::vector<PXR_NS::SdfPath> siblingParents;
 };
 GeoUsdDetailPaths geoUsdDetailPaths(const GeoDetail& detail,
                                     const GeoUsdConvertOptions& options);
@@ -381,14 +337,13 @@ PXR_NS::SdfPath geoUsdPlacedPath(const PXR_NS::SdfPath& requested,
 /**
  * @brief Captures @p stage at @p paths and all their ancestors at @p time. Values are read for
  * @p paths only, minus @p transformOnly. The prims of @p materialTargets that exist are captured
- * with what they resolve to as a binding, and the children's names of @p siblingParents.
+ * with what they resolve to as a binding.
  **/
 GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& stage,
                                                  PXR_NS::UsdTimeCode time,
                                                  const std::vector<PXR_NS::SdfPath>& paths,
                                                  const std::vector<PXR_NS::SdfPath>& transformOnly,
-                                                 const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>(),
-                                                 const std::vector<PXR_NS::SdfPath>& siblingParents = std::vector<PXR_NS::SdfPath>());
+                                                 const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>());
 
 /**
  * @brief The translation between a GeoDetail and USD scene description.
@@ -468,24 +423,6 @@ public:
     }
 
     /**
-     * @brief With options.editInPlace, the instance proxies whose packed USD primitive moved
-     * nothing but their transform, paired with the instance that transform was put on instead.
-     **/
-    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& instanceProxyEdits() const
-    {
-        return _instanceProxyEdits;
-    }
-
-    /**
-     * @brief With options.editInPlace, the instance proxies, and the paths beneath instances,
-     * whose geometry is not written because an over there would not compose.
-     **/
-    const std::vector<PXR_NS::SdfPath>& untouchedInstanceProxies() const
-    {
-        return _untouchedInstanceProxies;
-    }
-
-    /**
      * @brief The partitions on prims the input holds whose topology differs from the input's while
      * the topology is not authored (eGeoUsdTopologyNone): their counts no longer match the points.
      **/
@@ -514,13 +451,6 @@ public:
 
     std::size_t partitionCount() const;
     const PXR_NS::SdfPath& partitionPath(std::size_t partition) const;
-
-    /**
-     * @brief The partitionPath()s a conversion of @p detail under @p options would have, found
-     * without planning or authoring any prim.
-     **/
-    static std::vector<PXR_NS::SdfPath> partitionPaths(GeoDetailConstPtr detail,
-                                                       GeoUsdConvertOptions options);
     GeoUsdPrimKindEnum partitionKind(std::size_t partition) const;
 
     /** @brief Whether the partition's prim is an over rather than a def. */
@@ -586,11 +516,9 @@ private:
     struct SpecEntry;
     struct PropertyPlan;
 
-    // With pathsOnly, stops once every partition has its final path.
     GeoUsdConvert(GeoDetailConstPtr detail,
                   GeoUsdConvertOptions options,
-                  bool nested,
-                  bool pathsOnly = false);
+                  bool nested);
 
     void build(bool nested);
     // Whether options.matrixTransforms lists path.
@@ -642,12 +570,9 @@ private:
     std::vector<PXR_NS::SdfPath> _matrixTransforms;
     std::vector<PXR_NS::SdfPath> _overlaysWithoutPrim;
     std::vector<PXR_NS::SdfPath> _droppedTopology;
-    std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _instanceProxyEdits;
-    std::vector<PXR_NS::SdfPath> _untouchedInstanceProxies;
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
-    bool _pathsOnly = false;
 };
 
 /**
@@ -708,7 +633,6 @@ struct GeoUsdReadOptions {
     const PXR_NS::GfMatrix4d* usdXform = nullptr;
     // Writes kGeoUsdMaterialPathAttr from the prim's resolved binding, and per GeomSubset.
     bool importMaterialPath = false;
-    bool writeSourcePath = false;
     // Where constant values go (constant primvars, normals and widths, and custom attributes
     // whose element count fits no class): the detail, or a copy on every primitive, point or
     // vertex of the prim. A points prim, which has neither primitives nor vertices, takes them on

@@ -28,7 +28,6 @@
 
 #include "Global/Macros.h"
 
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -42,20 +41,6 @@
 NATRON_NAMESPACE_ENTER
 
 class GeoUsdConvert;
-struct GeoUsdConvertOptions;
-struct GeoUsdInputScene;
-
-/**
- * @brief The stage a viewer shows its geometry in place over: the geometry is converted with
- * options, which name the prims of scene it replaces, and stacked over scene, with the prims in
- * deactivated turned inactive. optionsKey tells options apart without their input scene.
- **/
-struct GeoViewerContext {
-    ScenePayload scene;
-    std::shared_ptr<const GeoUsdConvertOptions> options;
-    std::string optionsKey;
-    std::vector<std::string> deactivated;
-};
 
 /** @brief What a click in a 3D view showing geometry picks. */
 enum GeoComponentEnum {
@@ -108,8 +93,7 @@ public:
     GeoViewerLayer(const GeoViewerLayer&) = delete;
     GeoViewerLayer& operator=(const GeoViewerLayer&) = delete;
 
-    // The layer showing the detail: the one stacked over a context while serveFrame() has one.
-    std::string getIdentifier() const;
+    const std::string& getIdentifier() const;
 
     /**
      * @brief Makes @p detail the one the layer is served from, and returns in *payload the stack
@@ -126,12 +110,6 @@ public:
      * stack as serve() does. Playback evaluates frames ahead of the one shown, so a frame waits here
      * until the timeline reaches it. An evaluation outside playback (@p sequential false) drops
      * the frames held before it, which an edit may have outdated. Any thread.
-     *
-     * With @p context, the detail is served by a separate layer converted with the context's
-     * options instead, and *payload is that layer stacked over the context's scene, with its
-     * deactivated prims inactive above it. There is a layer for each options key, kept while
-     * the options stay the same or anything else still holds it; the input scene the options
-     * captured and the payload served go with the frame and apply when it is shown.
      **/
     bool serveFrame(const GeoDetailConstPtr& detail,
                     int frame,
@@ -139,18 +117,14 @@ public:
                     ScenePayload* payload,
                     std::string* errorMessage,
                     const NodeWPtr& sourceNode = NodeWPtr(),
-                    U64 sourceHash = 0,
-                    const GeoViewerContext* context = nullptr);
+                    U64 sourceHash = 0);
 
     /**
      * @brief Serves the detail held for @p frame from now on, letting go of it. True when that
      * changed the detail served, so the layer needs a refresh; false when no detail is held for
-     * @p frame. While the detail is stacked over a context, *scene is the payload the frame now
-     * shown was served in, whose context and deactivated prims are that frame's; otherwise it is
-     * left as it is. Any thread.
+     * @p frame. Any thread.
      **/
-    bool showFrame(int frame,
-                   ScenePayload* scene = nullptr);
+    bool showFrame(int frame);
 
     /**
      * @brief The detail the layer is served from, and in *sourceNode and *sourceHash the node
@@ -167,12 +141,6 @@ public:
      **/
     static bool getServedFrame(const std::string& identifier,
                                int* frame);
-
-    /**
-     * @brief Whether the viewer geometry layer @p identifier is stacked over a context's scene,
-     * whose other prims are only there to be seen. Any thread.
-     **/
-    static bool composesOverScene(const std::string& identifier);
 
     /**
      * @brief Brings every viewer geometry layer of @p payload to the detail it is now served from.
@@ -244,9 +212,6 @@ public:
     struct Slot;
 
 private:
-    GeoViewerLayer(const std::string& consumer,
-                   const GeoUsdConvertOptions* options);
-
     const std::string _key;
     const std::string _consumer;
     const std::string _identifier;
@@ -254,46 +219,9 @@ private:
     bool openPayload(ScenePayload* payload,
                      std::string* errorMessage);
 
-    bool hold(const GeoDetailConstPtr& detail,
-              int frame,
-              bool sequential,
-              const NodeWPtr& sourceNode,
-              U64 sourceHash,
-              const GeoViewerContext* context);
-
-    bool serveOverScene(const GeoDetailConstPtr& detail,
-                        int frame,
-                        bool sequential,
-                        ScenePayload* payload,
-                        std::string* errorMessage,
-                        const NodeWPtr& sourceNode,
-                        U64 sourceHash,
-                        const GeoViewerContext& context);
-
-    // Under _slot->mutex.
-    bool showHeld(int frame,
-                  std::shared_ptr<const GeoUsdInputScene>* inputScene,
-                  bool* changed);
-
-    std::shared_ptr<GeoViewerLayer> shownOverScene() const;
-
-    // Lets go of the layers stacked over a context other than @p kept that nothing else holds.
-    void releaseOverScenes(const std::shared_ptr<GeoViewerLayer>& kept);
-
-    // Whether a payload or a stage other than this object holds the opened layer.
-    bool composedElsewhere() const;
-
     const std::shared_ptr<Slot> _slot;
     mutable std::mutex _mutex;
-    // Under _mutex.
     ScenePayload _payload;
-    // The layers stacked over a context, by options key, and the one the last context used.
-    std::map<std::string, std::shared_ptr<GeoViewerLayer>> _overScenes;
-    std::shared_ptr<GeoViewerLayer> _overScene;
-    bool _overSceneShown = false;
-    std::vector<std::string> _deactivated;
-    // The layer deactivating _deactivated, alone in a stack.
-    ScenePayload _deactivatedPayload;
 };
 
 NATRON_NAMESPACE_EXIT

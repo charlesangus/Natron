@@ -569,8 +569,6 @@ struct GeoDisplay::Implementation {
     // Under mutex.
     GeoDisplayOptions options;
     std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
-    // The geometry last synced is stacked over a stage it shows only for context.
-    bool overScene = false;
     LabelSet pointLabels;
     LabelSet primitiveLabels;
     GeoComponentEnum componentMode = eGeoComponentObjects;
@@ -640,7 +638,6 @@ GeoDisplay::stagedPayload(const ScenePayload& payload)
             _imp->widthsValid = false;
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
-            _imp->overScene = false;
             _imp->selectedPoints.clear();
             _imp->pointLabels = LabelSet();
             _imp->primitiveLabels = LabelSet();
@@ -754,9 +751,7 @@ GeoDisplay::editStage(SceneStage& stage,
 
     std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
     std::vector<const GeoDetail*> details;
-    bool overScene = false;
     for (const std::string& identifier : identifiers) {
-        overScene = overScene || GeoViewerLayer::composesOverScene(identifier);
         std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(identifier);
         if (convert && convert->detail()) {
             details.push_back(convert->detail().get());
@@ -929,7 +924,6 @@ GeoDisplay::editStage(SceneStage& stage,
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         _imp->converts.swap(converts);
-        _imp->overScene = overScene;
         if (selectionOwed) {
             _imp->selectedPoints.swap(selectedPoints);
         }
@@ -1017,32 +1011,6 @@ GeoDisplay::pickPrimitives(const std::string& primPath,
     }
 
     return false;
-}
-
-bool
-GeoDisplay::isContextPrim(const std::string& primPath) const
-{
-    std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
-    {
-        std::lock_guard<std::mutex> lock(_imp->mutex);
-        if (!_imp->overScene) {
-            return false;
-        }
-        converts = _imp->converts;
-    }
-    if (primPath.empty() || !SdfPath::IsValidPathString(primPath)) {
-        return false;
-    }
-    if (SdfPath(primPath).HasPrefix(SdfPath::AbsoluteRootPath().AppendChild(TfToken(kRootName)))) {
-        return false;
-    }
-    for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
-        if (GeoViewerLayer::pickPrimitives(*convert, primPath, nullptr)) {
-            return false;
-        }
-    }
-
-    return true;
 }
 
 bool

@@ -55,9 +55,9 @@ inline constexpr InputSpec kDeepWorldPositionInputs[] = {
 /**
  * @brief Writes every deep sample's world-space position into a layer: the sample's depth,
  * taken along the camera's view axis, is unprojected through the camera on the Camera input
- * at the sample's pixel centre. The first three channels of Output Layer get x, y and z and
- * any further channel gets 0; a colour layer gets R, G and B, alpha being left alone. Every
- * other channel passes through.
+ * at the sample's pixel centre. The first three channels of Output Layer, P by default, get x, y
+ * and z and any further channel gets 0, the layer being added when the Source lacks it; a colour
+ * layer gets R, G and B, alpha being left alone. Every other channel passes through.
  *
  * With nothing on Camera the node shows an error and passes its input through unchanged. When
  * a connected camera does not resolve, it shows an error and passes the input through with the
@@ -125,7 +125,8 @@ private:
         .label = "DeepWorldPosition",
         .description = "Write every deep sample's world-space position into Output Layer, "
                        "unprojecting its depth through the camera on the Camera input at the "
-                       "sample's pixel. The first three channels of the layer get x, y and z. "
+                       "sample's pixel. The first three channels of the layer get x, y and z; "
+                       "the default P layer is added when the input lacks it. "
                        "Depth Sample picks the depth used for samples with a thickness, and "
                        "Premultiplied Output multiplies the position by the sample's alpha.",
         .grouping = PLUGIN_GROUP_DEEP,

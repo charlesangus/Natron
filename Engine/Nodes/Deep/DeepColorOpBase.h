@@ -198,6 +198,18 @@ protected:
     virtual QString channelsKnobHint() const;
 
     /**
+     * @brief The layer the channels knob selects by default.
+     **/
+    virtual std::string channelsKnobDefaultLayer() const;
+
+    /**
+     * @brief Whether the channels knob may name project layers the Source lacks. When true, the
+     * knob lists the project's layers and offers to create one, and each selected channel of a
+     * non-colour layer the Source lacks is added to the output, its input value read as zero.
+     **/
+    virtual bool channelsKnobCreatesLayers() const;
+
+    /**
      * @brief The Source channels the operation reads at every sample besides the processed ones,
      * at most three, handed to DeepColorOp::perSampleAuxiliary(), which then replaces
      * DeepColorOp::perSample(): naming any turns off the sample-colour reads perSample() needs.
@@ -256,6 +268,17 @@ private:
                         ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum renderDeep(const DeepRenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void getDeepLayers(double time, ViewIdx view, std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
+
+    /**
+     * @brief The channels knob's rows resolved over present, and in *created the names of the
+     * selected channels it adds to the output because present lacks them.
+     **/
+    std::vector<ResolvedLayer> resolveChannels(double time,
+                                               ViewIdx view,
+                                               const std::list<ImageLayerDesc>& present,
+                                               std::vector<std::string>* created) const;
 
     double mixAt(double time) const WARN_UNUSED_RETURN;
 

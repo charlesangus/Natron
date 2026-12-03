@@ -205,7 +205,7 @@ DeepMatteOpBase::initializeLeadingKnobs(const KnobPagePtr& page)
         layer->setWithChannelButtons(false);
         layer->setAllowNone(true);
         layer->setAnimationEnabled(false);
-        layer->setDefaultValue(layer->encode(std::string(), std::vector<std::string>()));
+        layer->setDefaultValue(layer->encode(spec.defaultLayer, std::vector<std::string>()));
         layer->setHintToolTip(spec.hint);
         page->addKnob(layer);
         _dataLayer = layer;
@@ -237,8 +237,21 @@ DeepMatteOpBase::channelsKnobLabel() const
 QString
 DeepMatteOpBase::channelsKnobHint() const
 {
-    return tr("The layers and channels of the Source's samples the matte is written to. A channel the Source "
-              "lacks is not created: add it upstream with DeepAddLayers. A, Z and ZBack are never written.");
+    return tr("The layers and channels the matte is written to, deepMatte.alpha by default. A project layer the "
+              "Source lacks is added to the output, starting at zero, so the matte can be kept apart from the "
+              "colour; New layer... creates a project layer. A, Z and ZBack are never written.");
+}
+
+std::string
+DeepMatteOpBase::channelsKnobDefaultLayer() const
+{
+    return kDeepMatteOpDefaultOutputLayer;
+}
+
+bool
+DeepMatteOpBase::channelsKnobCreatesLayers() const
+{
+    return true;
 }
 
 bool
@@ -292,6 +305,9 @@ DeepMatteOpBase::getAuxiliaryChannels(double /*time*/,
     ResolvedLayer resolved;
     if (!layer->resolve(present, &resolved)) {
         *error = tr("The Source has no layer %1.").arg(QString::fromStdString(layerID));
+        if (!spec.missingLayerHint.isEmpty()) {
+            *error += QLatin1Char(' ') + spec.missingLayerHint;
+        }
 
         return false;
     }

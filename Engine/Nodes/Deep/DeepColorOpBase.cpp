@@ -123,8 +123,12 @@ DeepColorOpBase::initializeKnobs()
     {
         std::vector<ChannelSetRow> rgb(1);
         rgb[0].mode = ChannelSetRow::eModeLayer;
-        rgb[0].layerOrPattern = kNatronColorViewRGB;
+        rgb[0].layerOrPattern = channelsKnobDefaultLayer();
         channels->setDefaultValue(channels->encodeRows(rgb));
+    }
+    const bool createsLayers = channelsKnobCreatesLayers();
+    if (createsLayers) {
+        channels->setIsMetadataSlave(true);
     }
     channels->setHintToolTip(channelsKnobHint());
     page->addKnob(channels);
@@ -190,7 +194,7 @@ DeepColorOpBase::initializeKnobs()
 
     NodePtr node = getNode();
     if (node) {
-        node->declareLayerKnob(channels, 0, LayerKnobSpec::eRoleInputBound);
+        node->declareLayerKnob(channels, 0, createsLayers ? LayerKnobSpec::eRoleTarget : LayerKnobSpec::eRoleInputBound);
         node->declareLayerKnob(deepMask, 0, LayerKnobSpec::eRoleInputBound);
     }
 } // DeepColorOpBase::initializeKnobs
@@ -217,6 +221,103 @@ DeepColorOpBase::channelsKnobHint() const
 {
     return tr("The layers and channels of the Source's samples this node processes. A, Z and ZBack "
               "are never processed, and a channel past the third of a layer passes through.");
+}
+
+std::string
+DeepColorOpBase::channelsKnobDefaultLayer() const
+{
+    return kNatronColorViewRGB;
+}
+
+bool
+DeepColorOpBase::channelsKnobCreatesLayers() const
+{
+    return false;
+}
+
+std::vector<ResolvedLayer>
+DeepColorOpBase::resolveChannels(double time,
+                                 ViewIdx view,
+                                 const std::list<ImageLayerDesc>& present,
+                                 std::vector<std::string>* created) const
+{
+    KnobChannelSetPtr channelsKnob = _channels.lock();
+
+    if (!channelsKnob) {
+        return std::vector<ResolvedLayer>();
+    }
+    if (!channelsKnobCreatesLayers()) {
+        return channelsKnob->resolve(present);
+    }
+
+    std::set<std::string> presentIDs;
+    std::set<std::string> presentNames;
+    for (std::list<ImageLayerDesc>::const_iterator it = present.begin(); it != present.end(); ++it) {
+        presentIDs.insert(it->getLayerID());
+        for (int c = 0; c < it->getNumComponents(); ++c) {
+            presentNames.insert(DeepLayers::channelName(*it, c));
+        }
+    }
+
+    // A project layer the Source carries under the same name resolves to the Source's own
+    // channels; only the ones it lacks entirely can be created.
+    std::list<ImageLayerDesc> candidates(present);
+    std::list<ImageLayerDesc> registryPlanes;
+    NodePtr node = getNode();
+    if (node) {
+        node->listLayersForKnob(channelsKnob, time, view, &registryPlanes);
+    }
+    for (std::list<ImageLayerDesc>::const_iterator it = registryPlanes.begin(); it != registryPlanes.end(); ++it) {
+        if (!it->isColorLayer() && (presentIDs.count(it->getLayerID()) == 0)) {
+            candidates.push_back(*it);
+        }
+    }
+
+    const std::vector<ResolvedLayer> resolved = channelsKnob->resolve(candidates);
+    std::set<std::string> seen;
+    for (std::vector<ResolvedLayer>::const_iterator it = resolved.begin(); it != resolved.end(); ++it) {
+        if (it->desc.isColorLayer() || (presentIDs.count(it->desc.getLayerID()) != 0)) {
+            continue;
+        }
+        const int nComps = std::min(it->desc.getNumComponents(), 3);
+        for (int c = 0; c < nComps; ++c) {
+            const std::string name = DeepLayers::channelName(it->desc, c);
+            if (it->isChannelSelected(c) && !name.empty() && !isDeepDepthOrAlpha(name) && (presentNames.count(name) == 0) && seen.insert(name).second) {
+                created->push_back(name);
+            }
+        }
+    }
+
+    return resolved;
+} // DeepColorOpBase::resolveChannels
+
+void
+DeepColorOpBase::getDeepLayers(double time,
+                               ViewIdx view,
+                               std::list<ImageLayerDesc>* layers)
+{
+    if (!getInput(0)) {
+        return;
+    }
+
+    std::list<ImageLayerDesc> present;
+    getPresentLayers(time, view, 0, &present);
+    std::vector<std::string> created;
+    resolveChannels(time, view, present, &created);
+    if (created.empty()) {
+        layers->insert(layers->end(), present.begin(), present.end());
+
+        return;
+    }
+
+    std::vector<std::string> names;
+    for (std::list<ImageLayerDesc>::const_iterator it = present.begin(); it != present.end(); ++it) {
+        for (int c = 0; c < it->getNumComponents(); ++c) {
+            names.push_back(DeepLayers::channelName(*it, c));
+        }
+    }
+    names.insert(names.end(), created.begin(), created.end());
+    DeepLayers::groupDeepChannels(names, layers);
 }
 
 bool
@@ -312,9 +413,19 @@ DeepColorOpBase::mixAt(double time) const
 
 Route
 DeepColorOpBase::route(double time,
-                       ViewIdx /*view*/)
+                       ViewIdx view)
 {
     if (getInput(0) && (mixAt(time) == 0.)) {
+        if (channelsKnobCreatesLayers()) {
+            std::list<ImageLayerDesc> present;
+            getPresentLayers(time, view, 0, &present);
+            std::vector<std::string> created;
+            resolveChannels(time, view, present, &created);
+            if (!created.empty()) {
+                return Route::none();
+            }
+        }
+
         return Route::input(0, time);
     }
 
@@ -397,6 +508,9 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
 
     std::list<ImageLayerDesc> present;
     getPresentLayers(args.time, args.view, 0, &present);
+    std::vector<std::string> created;
+    const std::vector<ResolvedLayer> resolved = resolveChannels(args.time, args.view, present, &created);
+    const std::set<std::string> createdSet(created.begin(), created.end());
 
     std::vector<int> auxiliaryIn;
     {
@@ -417,15 +531,13 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
         if (!found) {
             setPersistentMessage(eMessageTypeError, error.toStdString());
 
-            return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+            return renderDeepReshapingChannels(args, input, std::vector<std::string>(), created);
         }
     }
 
     std::vector<std::string> channelsToWrite;
     std::vector<ProcessedLayer> processed;
     {
-        KnobChannelSetPtr channelsKnob = _channels.lock();
-        const std::vector<ResolvedLayer> resolved = channelsKnob ? channelsKnob->resolve(present) : std::vector<ResolvedLayer>();
         std::set<std::string> taken;
         for (std::vector<ResolvedLayer>::const_iterator it = resolved.begin(); it != resolved.end(); ++it) {
             ProcessedLayer layer;
@@ -433,7 +545,8 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
             for (int c = 0; c < nComps; ++c) {
                 const std::string name = DeepLayers::channelName(it->desc, c);
                 layer.colorIn[c] = name.empty() ? -1 : inIndexFor(name);
-                if (!it->isChannelSelected(c) || name.empty() || isDeepDepthOrAlpha(name) || (layer.colorIn[c] < 0) || !taken.insert(name).second) {
+                const bool isCreated = (layer.colorIn[c] < 0) && (createdSet.count(name) != 0);
+                if (!it->isChannelSelected(c) || name.empty() || isDeepDepthOrAlpha(name) || ((layer.colorIn[c] < 0) && !isCreated) || !taken.insert(name).second) {
                     continue;
                 }
                 layer.outIndex.push_back((int)channelsToWrite.size());
@@ -447,7 +560,7 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
         }
     }
     if (channelsToWrite.empty()) {
-        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), created);
     }
 
     KnobBoolPtr unpremultKnob = _unpremult.lock();
@@ -479,7 +592,7 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
     }
     const DeepColorOp* const colorOp = op.get();
     if (colorOp->passesThrough()) {
-        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), std::vector<std::string>());
+        return renderDeepReshapingChannels(args, input, std::vector<std::string>(), created);
     }
 
     // The side mask is fetched before any image is locked: fetching renders upstream, which may
@@ -579,7 +692,7 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
                 const ProcessedLayer& layer = processed[l];
                 if (passThrough) {
                     for (std::size_t c = 0; c < layer.outIndex.size(); ++c) {
-                        out.channels[layer.outIndex[c]][s] = in.channels[layer.inIndex[c]][s];
+                        out.channels[layer.outIndex[c]][s] = (layer.inIndex[c] >= 0) ? in.channels[layer.inIndex[c]][s] : 0.f;
                     }
                     continue;
                 }
@@ -598,7 +711,7 @@ DeepColorOpBase::renderDeep(const DeepRenderActionArgs& args)
                     }
                 }
                 for (std::size_t c = 0; c < layer.outIndex.size(); ++c) {
-                    const double original = in.channels[layer.inIndex[c]][s];
+                    const double original = (layer.inIndex[c] >= 0) ? (double)in.channels[layer.inIndex[c]][s] : 0.;
                     const double value = unpremult ? quotientOrInfinity(original, alpha) : original;
                     const double mappedValue = mapsSampleColor ? mapped[layer.colorIndex[c]] : colorOp->perChannel(value, layer.colorIndex[c], perSampleData);
                     double result = blendByMask(mappedValue, value, mask);

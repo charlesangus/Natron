@@ -56,6 +56,8 @@
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Deep/DeepDepthBlur.h"
+#include "Engine/Nodes/Deep/DeepMatteOpBase.h"
+#include "Engine/Nodes/Deep/DeepPositionMatte.h"
 #include "Engine/Nodes/Deep/DeepThinner.h"
 #include "Engine/Nodes/Deep/DeepWorldPosition.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -516,6 +518,126 @@ TEST_F(DeepWorldSampleToolsTest, WorldPositionThroughACameraMatchesTheHandComput
             }
         }
     }
+}
+
+namespace {
+// The world position DeepWorldPosition gives pixel (x, y) at depth through a 50 mm camera at
+// (1, 2, 3) behind a 36 mm wide aperture fitted horizontally to format.
+std::array<double, 3>
+expectedWorldPosition(const RectI& format,
+                      double pixelAspect,
+                      int x,
+                      int y,
+                      double depth)
+{
+    const double aspect = (double)format.width() * pixelAspect / (double)format.height();
+    const double halfWidth = 18. / 50.;
+    const double halfHeight = halfWidth / aspect;
+    const double u = ((double)x + 0.5 - (double)format.x1) / (double)format.width();
+    const double v = ((double)y + 0.5 - (double)format.y1) / (double)format.height();
+
+    return { 1. + (2. * u - 1.) * halfWidth * depth, 2. + (2. * v - 1.) * halfHeight * depth, 3. - depth };
+}
+} // namespace
+
+TEST_F(DeepWorldSampleToolsTest, WorldPositionWithDefaultsAddsPAndKeepsTheColour)
+{
+    const float zFront = 2.f;
+    const float alpha = 0.5f;
+    const DeepImagePtr image = makeImage({ { zFront, 4.f, 0.1f, 0.2f, 0.3f, alpha } });
+    NodePtr world = createOnSource(PLUGINID_NATRON_DEEPWORLDPOSITION, image);
+    ASSERT_TRUE(bool(world));
+    NodePtr camera = createTrackedNode(PLUGINID_NATRON_USDCAMERA);
+    ASSERT_TRUE(bool(camera));
+    setDouble(camera, kSceneParamTranslate, 1., 0);
+    setDouble(camera, kSceneParamTranslate, 2., 1);
+    setDouble(camera, kSceneParamTranslate, 3., 2);
+    connectNodes(camera, world, 1, true);
+    setChoice(world, kDeepWorldPositionParamFitMode, 1);
+
+    const NodeMetadataConstPtr metadata = world->getInput(0)->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(metadata));
+    const RectI format = metadata->getOutputFormat();
+    ASSERT_FALSE(format.isNull());
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(world, &output));
+    ASSERT_TRUE(bool(output));
+    EXPECT_FALSE(world->hasPersistentMessage());
+    const char* const axes[3] = { "P.x", "P.y", "P.z" };
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const std::array<double, 3> expected = expectedWorldPosition(format, metadata->getPixelAspectRatio(-1), x, y, zFront);
+            const PixelSamples out = pixelSamples(*output, x, y);
+            ASSERT_EQ((std::size_t)1, out.z.size());
+            for (int i = 0; i < 3; ++i) {
+                ASSERT_TRUE(out.channels.count(axes[i]) != 0) << axes[i];
+                // Premultiplied Output is on by default.
+                EXPECT_NEAR(expected[i] * alpha, out.channels.at(axes[i])[0], 1e-3) << axes[i] << " at " << x << "," << y;
+            }
+            EXPECT_FLOAT_EQ(0.1f, out.channels.at("R")[0]);
+            EXPECT_FLOAT_EQ(0.2f, out.channels.at("G")[0]);
+            EXPECT_FLOAT_EQ(0.3f, out.channels.at("B")[0]);
+            EXPECT_FLOAT_EQ(alpha, out.channels.at("A")[0]);
+        }
+    }
+}
+
+TEST_F(DeepWorldSampleToolsTest, PositionMatteWithDefaultsReadsTheWorldPositionWithDefaults)
+{
+    const float zFront = 2.f;
+    const float alpha = 0.5f;
+    const DeepImagePtr image = makeImage({ { zFront, 4.f, 0.1f, 0.2f, 0.3f, alpha } });
+    NodePtr world = createOnSource(PLUGINID_NATRON_DEEPWORLDPOSITION, image);
+    ASSERT_TRUE(bool(world));
+    NodePtr camera = createTrackedNode(PLUGINID_NATRON_USDCAMERA);
+    ASSERT_TRUE(bool(camera));
+    setDouble(camera, kSceneParamTranslate, 1., 0);
+    setDouble(camera, kSceneParamTranslate, 2., 1);
+    setDouble(camera, kSceneParamTranslate, 3., 2);
+    connectNodes(camera, world, 1, true);
+    setChoice(world, kDeepWorldPositionParamFitMode, 1);
+    NodePtr matte = createTrackedNode(PLUGINID_NATRON_DEEPPOSITIONMATTE);
+    ASSERT_TRUE(bool(matte));
+    connectNodes(world, matte, 0, true);
+
+    const NodeMetadataConstPtr metadata = world->getInput(0)->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(metadata));
+    const RectI format = metadata->getOutputFormat();
+    ASSERT_FALSE(format.isNull());
+    const std::array<double, 3> center = expectedWorldPosition(format, metadata->getPixelAspectRatio(-1), 0, 0, zFront);
+    for (int i = 0; i < 3; ++i) {
+        setDouble(matte, kDeepMatteOpParamTranslate, center[i], i);
+    }
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(matte, &output));
+    ASSERT_TRUE(bool(output));
+    EXPECT_FALSE(world->hasPersistentMessage());
+    EXPECT_FALSE(matte->hasPersistentMessage());
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const PixelSamples out = pixelSamples(*output, x, y);
+            ASSERT_EQ((std::size_t)1, out.z.size());
+            ASSERT_TRUE(out.channels.count("deepMatte.alpha") != 0);
+            const float value = out.channels.at("deepMatte.alpha")[0];
+            EXPECT_GE(value, 0.f) << x << "," << y;
+            EXPECT_LE(value, alpha + 1e-6f) << x << "," << y;
+            EXPECT_FLOAT_EQ(0.1f, out.channels.at("R")[0]);
+            EXPECT_FLOAT_EQ(0.2f, out.channels.at("G")[0]);
+            EXPECT_FLOAT_EQ(0.3f, out.channels.at("B")[0]);
+        }
+    }
+    // The sphere is centred on pixel (0, 0)'s world position, so the matte is full there.
+    EXPECT_NEAR(alpha, pixelSamples(*output, 0, 0).channels.at("deepMatte.alpha")[0], 1e-3);
+
+    for (int i = 0; i < 3; ++i) {
+        setDouble(matte, kDeepMatteOpParamTranslate, center[i] + 100., i);
+    }
+    output.reset();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(matte, &output));
+    ASSERT_TRUE(bool(output));
+    EXPECT_EQ(0.f, pixelSamples(*output, 0, 0).channels.at("deepMatte.alpha")[0]);
 }
 
 TEST_F(DeepWorldSampleToolsTest, EveryFalloffSharesTheWholeAlpha)

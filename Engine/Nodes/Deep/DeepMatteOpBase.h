@@ -45,6 +45,7 @@
 #include "Engine/Nodes/NonTrappingMath.h"
 
 #define kDeepMatteOpParamOutput "output"
+#define kDeepMatteOpDefaultOutputLayer "deepMatte"
 #define kDeepMatteOpParamOperation "operation"
 #define kDeepMatteOpParamSelection "selection"
 #define kDeepMatteOpParamTransformOrder "transformOrder"
@@ -139,6 +140,8 @@ typedef std::unique_ptr<const DeepMatteSource> DeepMatteSourcePtr;
 /**
  * @brief How a DeepMatteOpBase node names its input data knob and the unpremult switch below it.
  * A single-channel node picks one channel; the others pick a layer and read its first three.
+ * defaultLayer is the layer a layer knob starts on, empty for None; missingLayerHint follows the
+ * error shown when the Source lacks the chosen layer.
  **/
 struct DeepMatteDataSpec {
     std::string name;
@@ -148,6 +151,8 @@ struct DeepMatteDataSpec {
     QString unpremultLabel;
     QString unpremultHint;
     bool singleChannel;
+    std::string defaultLayer;
+    QString missingLayerHint;
 };
 
 /**
@@ -155,7 +160,8 @@ struct DeepMatteDataSpec {
  * data, and the Output channels of the sample are replaced by it or combined with it by Operation.
  * Unpremult, the masks and Mix then apply as in DeepColorOpBase.
  *
- * A missing input data layer or channel shows an error and passes the Source through.
+ * A missing input data layer or channel shows an error and passes the Source through. Output
+ * defaults to deepMatte.alpha, and an Output layer the Source lacks is added, starting at zero.
  **/
 class DeepMatteOpBase
     : public DeepColorOpBase {
@@ -302,6 +308,8 @@ private:
     virtual std::string channelsKnobName() const OVERRIDE FINAL;
     virtual QString channelsKnobLabel() const OVERRIDE FINAL;
     virtual QString channelsKnobHint() const OVERRIDE FINAL;
+    virtual std::string channelsKnobDefaultLayer() const OVERRIDE FINAL;
+    virtual bool channelsKnobCreatesLayers() const OVERRIDE FINAL;
 
     virtual bool getAuxiliaryChannels(double time,
                                       ViewIdx view,

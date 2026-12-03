@@ -62,7 +62,7 @@ TEST(LayerRegistry, BuiltinOrder)
     LayerRegistry registry;
     std::shared_ptr<const std::vector<LayerRegistryEntry>> snap = registry.snapshot();
 
-    ASSERT_EQ(11u, snap->size());
+    ASSERT_EQ(13u, snap->size());
     EXPECT_EQ(std::string(kNatronColorViewRGBA), (*snap)[0].desc.getLayerID());
     EXPECT_EQ(LayerRegistryEntry::eOriginBuiltin, (*snap)[0].origin);
     EXPECT_EQ(std::string(kNatronColorViewRGB), (*snap)[1].desc.getLayerID());
@@ -78,6 +78,12 @@ TEST(LayerRegistry, BuiltinOrder)
     EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[9].origin);
     EXPECT_EQ("normal", (*snap)[10].desc.getLayerID());
     EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[10].origin);
+    EXPECT_EQ("P", (*snap)[11].desc.getLayerID());
+    EXPECT_EQ(3, (*snap)[11].desc.getNumComponents());
+    EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[11].origin);
+    EXPECT_EQ("deepMatte", (*snap)[12].desc.getLayerID());
+    EXPECT_EQ(1, (*snap)[12].desc.getNumComponents());
+    EXPECT_EQ(LayerRegistryEntry::eOriginUser, (*snap)[12].origin);
 }
 
 TEST(LayerRegistry, ColorViewExactReaddIsUnchangedNoOp)
@@ -317,8 +323,8 @@ TEST(LayerRegistry, ToStoragePlanesFoldsColorViewsToOneRGBAEntry)
     EXPECT_EQ(1, colorCount);
     EXPECT_TRUE(colorIsRgba);
 
-    // Non-colour entries survive untouched: disparityL, disparityR, backward, forward, depth, primId, normal.
-    EXPECT_EQ(std::size_t(11 - 4 + 1), storagePlanes.size());
+    // Non-colour entries survive untouched: disparityL, disparityR, backward, forward, depth, primId, normal, P, deepMatte.
+    EXPECT_EQ(std::size_t(13 - 4 + 1), storagePlanes.size());
 }
 
 TEST(LayerRegistry, RemoveDepthSucceeds)

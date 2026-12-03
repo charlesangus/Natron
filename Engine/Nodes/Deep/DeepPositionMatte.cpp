@@ -94,12 +94,15 @@ DeepPositionMatte::matteDataSpec() const
 
     spec.name = kDeepPositionMatteParamPositionData;
     spec.label = tr("Position Data");
-    spec.hint = tr("The layer holding each sample's position: its first three channels are read as X, Y and Z.");
+    spec.hint = tr("The layer holding each sample's position: its first three channels are read as X, Y and Z. "
+                   "P by default, the layer DeepWorldPosition writes.");
     spec.unpremultName = kDeepPositionMatteParamUnpremultPositionData;
     spec.unpremultLabel = tr("Unpremult Position Data");
     spec.unpremultHint = tr("Divide the position by each sample's alpha before using it. Deep data stores every channel "
                             "premultiplied, so leave this on unless the renderer wrote its position unpremultiplied.");
     spec.singleChannel = false;
+    spec.defaultLayer = "P";
+    spec.missingLayerHint = tr("Add a DeepWorldPosition upstream to write each sample's world position into it.");
 
     return spec;
 }

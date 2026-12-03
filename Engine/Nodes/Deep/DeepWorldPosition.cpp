@@ -62,10 +62,11 @@ DeepWorldPosition::initializeKnobs()
     outputLayer->setAllowNone(true);
     outputLayer->setAnimationEnabled(false);
     outputLayer->setIsMetadataSlave(true);
-    outputLayer->setDefaultValue(outputLayer->encode(std::string(), std::vector<std::string>()));
-    outputLayer->setHintToolTip(tr("The layer the world position is written to: x, y and z go to its first three "
-                                   "channels and any further channel gets 0. A colour layer gets R, G and B and keeps "
-                                   "its alpha. None writes nothing. Choosing \"New layer...\" creates a project layer."));
+    outputLayer->setDefaultValue(outputLayer->encode("P", std::vector<std::string>()));
+    outputLayer->setHintToolTip(tr("The layer the world position is written to, P by default: x, y and z go to its "
+                                   "first three channels and any further channel gets 0. A layer the Source lacks is "
+                                   "added to the output. A colour layer gets R, G and B and keeps its alpha. None "
+                                   "writes nothing. Choosing \"New layer...\" creates a project layer."));
     page->addKnob(outputLayer);
     _outputLayer = outputLayer;
 

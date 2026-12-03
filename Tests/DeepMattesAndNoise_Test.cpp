@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <string>
@@ -58,6 +59,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobChannelSet.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -512,6 +514,15 @@ protected:
         knob->setLayer(layer);
     }
 
+    static void setOutputLayer(const NodePtr& node,
+                               const std::string& layer)
+    {
+        KnobChannelSet* knob = dynamic_cast<KnobChannelSet*>(node->getKnobByName(kDeepMatteOpParamOutput).get());
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setLayer(0, layer, NULL);
+    }
+
     EffectInstance::RenderRoIRetCode renderDeepFrame(const NodePtr& node,
                                                      DeepImagePtr* outputDeepImage)
     {
@@ -616,6 +627,7 @@ TEST_F(DeepMattesAndNoiseTest, MatteOpAppliesEveryOperationToUnpremultipliedValu
         NodePtr node = createNodeOn(kTestPluginIDDeepMatteOp, input);
         ASSERT_TRUE(node != NULL);
         setChannel(node, kDeepMatteOpTestParamData, std::string(kNatronColorViewRGBA) + ".A");
+        setOutputLayer(node, kNatronColorViewRGB);
         setDouble(node, kDeepMatteOpTestParamMatte, matte);
         setChoice(node, kDeepMatteOpParamOperation, op);
         SCOPED_TRACE(op);
@@ -661,9 +673,69 @@ TEST_F(DeepMattesAndNoiseTest, MatteWithAMissingDataLayerPassesThroughWithAnErro
     NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
 
     ASSERT_TRUE(node != NULL);
-    setLayer(node, kDeepPositionMatteParamPositionData, "P");
     expectRender(node, [](int x, int y, int c) { return operationChannels(x, y).at(kColorNames[c]); }, 0.);
     EXPECT_TRUE(node->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("no layer P"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("DeepWorldPosition"))) << message.toStdString();
+}
+
+TEST_F(DeepMattesAndNoiseTest, MatteWritesADeepMatteLayerTheSourceLacksAndKeepsTheColour)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A" }), &operationChannels);
+    const double matte = 0.3;
+    NodePtr node = createNodeOn(kTestPluginIDDeepMatteOp, input);
+
+    ASSERT_TRUE(node != NULL);
+    setChannel(node, kDeepMatteOpTestParamData, std::string(kNatronColorViewRGBA) + ".A");
+    setDouble(node, kDeepMatteOpTestParamMatte, matte);
+
+    std::list<ImageLayerDesc> layers;
+    node->getEffectInstance()->getDeepLayers(kTime, ViewIdx(0), &layers);
+    bool advertised = false;
+    for (std::list<ImageLayerDesc>::const_iterator it = layers.begin(); it != layers.end(); ++it) {
+        advertised = advertised || (it->getLayerID() == kDeepMatteOpDefaultOutputLayer);
+    }
+    EXPECT_TRUE(advertised);
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &output));
+    ASSERT_TRUE(output != NULL);
+    EXPECT_FALSE(node->hasPersistentMessage());
+    ASSERT_TRUE(output->getChannels().count("deepMatte.alpha") != 0);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const Channels in = operationChannels(x, y);
+            // Unpremult is on: the zero the new channel starts at is replaced by the matte and premultiplied again.
+            EXPECT_NEAR(matte * in.at("A"), valueAt(*output, x, y, "deepMatte.alpha"), kTolerance) << x << "," << y;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_EQ((double)in.at(kColorNames[c]), valueAt(*output, x, y, kColorNames[c])) << kColorNames[c] << " at " << x << "," << y;
+            }
+            EXPECT_EQ((double)in.at("A"), valueAt(*output, x, y, "A")) << x << "," << y;
+        }
+    }
+}
+
+TEST_F(DeepMattesAndNoiseTest, MatteAtZeroMixStillAddsItsDeepMatteLayer)
+{
+    const DeepImagePtr input = makeImage(names({ "R", "G", "B", "A" }), &operationChannels);
+    NodePtr node = createNodeOn(kTestPluginIDDeepMatteOp, input);
+
+    ASSERT_TRUE(node != NULL);
+    setChannel(node, kDeepMatteOpTestParamData, std::string(kNatronColorViewRGBA) + ".A");
+    setDouble(node, kOfxMixParamName, 0.);
+
+    DeepImagePtr output;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &output));
+    ASSERT_TRUE(output != NULL);
+    ASSERT_TRUE(output->getChannels().count("deepMatte.alpha") != 0);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            EXPECT_EQ(0., valueAt(*output, x, y, "deepMatte.alpha")) << x << "," << y;
+        }
+    }
 }
 
 namespace {
@@ -714,7 +786,7 @@ TEST_F(DeepMattesAndNoiseTest, PositionMatteInsideEdgeAndOutsideForBothShapesAnd
         for (int falloffType = eDeepPositionMatteFalloffTypeSmooth; falloffType <= eDeepPositionMatteFalloffTypeLinear; ++falloffType) {
             NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
             ASSERT_TRUE(node != NULL);
-            setLayer(node, kDeepPositionMatteParamPositionData, "P");
+            setOutputLayer(node, kNatronColorViewRGB);
             setChoice(node, kDeepPositionMatteParamShape, shape);
             setChoice(node, kDeepPositionMatteParamFalloffType, falloffType);
             SCOPED_TRACE(shape * 2 + falloffType);
@@ -741,7 +813,7 @@ TEST_F(DeepMattesAndNoiseTest, PositionMatteFollowsTheSelectionTransform)
     NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPPOSITIONMATTE, input);
 
     ASSERT_TRUE(node != NULL);
-    setLayer(node, kDeepPositionMatteParamPositionData, "P");
+    setOutputLayer(node, kNatronColorViewRGB);
     setChoice(node, kDeepPositionMatteParamFalloffType, eDeepPositionMatteFalloffTypeLinear);
     setVector(node, kDeepMatteOpParamTranslate, 2., 1., 0.);
     setDouble(node, kDeepMatteOpParamUniformScale, 2.);
@@ -767,6 +839,7 @@ TEST_F(DeepMattesAndNoiseTest, IDMatteMatchesExactlyAndWithinToleranceOnly)
 
     ASSERT_TRUE(node != NULL);
     setChannel(node, kDeepIDMatteParamIdChannel, "object.id");
+    setOutputLayer(node, kNatronColorViewRGB);
     setDouble(node, kDeepIDMatteParamId, 3.);
     setDouble(node, kDeepIDMatteParamTolerance, 0.5);
     // The last pixel's ID is 3 once divided by its alpha of 0.5, and the matte is premultiplied again.
@@ -795,6 +868,7 @@ TEST_F(DeepMattesAndNoiseTest, NormalMatteFromAlignedAtAngleAndOppositeNormals)
         NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPNORMALMATTE, input);
         ASSERT_TRUE(node != NULL);
         setLayer(node, kDeepNormalMatteParamNormalData, "N");
+        setOutputLayer(node, kNatronColorViewRGB);
         const double gamma = (pass == 0) ? 1. : 2.;
         setDouble(node, kDeepNormalMatteParamFalloffGamma, gamma);
         const double ramp = std::pow(half, 1. / gamma);
@@ -819,6 +893,7 @@ TEST_F(DeepMattesAndNoiseTest, NormalMatteFalloffWidthAndDirection)
 
     ASSERT_TRUE(node != NULL);
     setLayer(node, kDeepNormalMatteParamNormalData, "N");
+    setOutputLayer(node, kNatronColorViewRGB);
     setColor(node, kDeepNormalMatteParamDirection, 2., 0., 0.);
     setDouble(node, kDeepNormalMatteParamAngle, 20.);
     setDouble(node, kDeepNormalMatteParamFalloff, 40.);
@@ -836,7 +911,7 @@ TEST_F(DeepMattesAndNoiseTest, NoiseIsDeterministicPerPositionAndFixedSeed)
     for (int pass = 0; pass < 2; ++pass) {
         NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPNOISE, input);
         ASSERT_TRUE(node != NULL);
-        setLayer(node, kDeepNoiseParamPositionData, "P");
+        setOutputLayer(node, kNatronColorViewRGB);
         DeepImagePtr output;
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, renderDeepFrame(node, &output));
         ASSERT_TRUE(output != NULL);
@@ -946,7 +1021,7 @@ TEST_F(DeepMattesAndNoiseTest, NoiseOfZeroAmplitudeIsIdentity)
     NodePtr node = createNodeOn(PLUGINID_NATRON_DEEPNOISE, input);
 
     ASSERT_TRUE(node != NULL);
-    setLayer(node, kDeepNoiseParamPositionData, "P");
+    setOutputLayer(node, kNatronColorViewRGB);
     setChoice(node, kDeepMatteOpParamOperation, eDeepMatteOperationUnion);
     setColor(node, kDeepGradeParamMultiply, 0., 0., 0.);
     expectRender(node, [](int x, int y, int c) { return noiseChannels(x, y).at(kColorNames[c]); }, kTolerance);
@@ -963,8 +1038,8 @@ TEST_F(DeepMattesAndNoiseTest, NoiseGradeMatchesDeepGrade)
     ASSERT_TRUE(plain != NULL);
     ASSERT_TRUE(grade != NULL);
     connectNodes(plain, grade, 0, true);
-    setLayer(graded, kDeepNoiseParamPositionData, "P");
-    setLayer(plain, kDeepNoiseParamPositionData, "P");
+    setOutputLayer(graded, kNatronColorViewRGB);
+    setOutputLayer(plain, kNatronColorViewRGB);
     for (const NodePtr& node : { graded, grade }) {
         setColor(node, kDeepGradeParamBlackPoint, 0.1, 0.05, 0.);
         setColor(node, kDeepGradeParamWhitePoint, 0.9, 0.8, 1.1);

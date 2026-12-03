@@ -966,14 +966,14 @@ ZDefocus::initializeKnobs()
     page->addKnob(depthKnob);
     _depth = depthKnob;
 
-    KnobDoublePtr gainKnob = AppManager::createKnob<KnobDouble>(this, tr("Depth Gain"));
-    gainKnob->setName(kZDefocusParamDepthGain);
-    gainKnob->setHintToolTip(tr("Multiplies the depth before the Depth Units apply. A negative gain swaps near and far."));
-    gainKnob->setDisplayMinimum(-10.);
-    gainKnob->setDisplayMaximum(10.);
-    gainKnob->setDefaultValue(1.);
-    page->addKnob(gainKnob);
-    _depthGain = gainKnob;
+    KnobDoublePtr depthGainKnob = AppManager::createKnob<KnobDouble>(this, tr("Depth Gain"));
+    depthGainKnob->setName(kZDefocusParamDepthGain);
+    depthGainKnob->setHintToolTip(tr("Multiplies the depth before the Depth Units apply. A negative gain swaps near and far."));
+    depthGainKnob->setDisplayMinimum(-10.);
+    depthGainKnob->setDisplayMaximum(10.);
+    depthGainKnob->setDefaultValue(1.);
+    page->addKnob(depthGainKnob);
+    _depthGain = depthGainKnob;
 
     KnobDoublePtr biasKnob = AppManager::createKnob<KnobDouble>(this, tr("Depth Bias"));
     biasKnob->setName(kZDefocusParamDepthBias);

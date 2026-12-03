@@ -1953,8 +1953,8 @@ TEST_F(NativeZDefocusTest, LensCoverageScalesTheFieldRadiusOfTheTracedKernels)
     EXPECT_DOUBLE_EQ(2., wide->rhoAxis().back());
 
     const RectI format(0, 0, 400, 300);
-    const TracedLensSettings settings;
-    const BokehShapeParams shape;
+    const TracedLensSettings settings {};
+    const BokehShapeParams shape {};
     const auto aberration = [&](double coverage) {
         LensAberrationParams params;
         params.perCell = true;

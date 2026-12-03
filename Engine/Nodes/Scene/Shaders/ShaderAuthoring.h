@@ -42,6 +42,7 @@ struct LiveTextureSource;
 struct NetworkAttribute;
 struct SceneLayerEdit;
 class NetworkNode;
+enum class ShaderParameterType;
 
 namespace ShaderAuthoring {
 // node past any Dots, without following an Input of the builder out.
@@ -67,6 +68,9 @@ PXR_NS::SdfValueTypeName inputValueType(const NetworkAttribute& attribute);
 
 // The value type of an output or port of the target's type name type, Token for a closure or object.
 PXR_NS::SdfValueTypeName portValueType(const std::string& type);
+
+// The value type of the interface input a shader Parameter of type is authored as.
+PXR_NS::SdfValueTypeName parameterValueType(ShaderParameterType type);
 
 /**
  * @brief Authors the shader network the material Output node result reads into stage: a

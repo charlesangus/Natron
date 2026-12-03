@@ -1065,8 +1065,12 @@ registerShaderPortTypeTables()
     conversions.classes = numericPortConversions();
     conversions.textureFeedsVarying = true;
     registerPortConversions(kRendererCycles, conversions);
-    registerPortConversions(kRendererMoonRay, conversions);
     registerPortConversions(kRendererPreview, conversions);
+    // A shader Parameter's string output is "string" for every renderer; MoonRay spells it "String".
+    // The preview's asset is a string too, but a Parameter's string is no asset path.
+    PortConversions moonRayConversions = conversions;
+    moonRayConversions.classes.emplace_back(PortTypeClass::String, PortTypeClass::String);
+    registerPortConversions(kRendererMoonRay, moonRayConversions);
 }
 
 std::size_t

@@ -74,6 +74,11 @@ animation as time samples; the shader input connects to it and holds no value
 of its own. To drive another shader parameter of the same type from it,
 right-click that parameter and choose it under Connect to builder parameter.
 
+A Parameter node (Shader > Parameter) does the same from inside the network: wire
+its output into as many shader inputs as it should drive, in any renderer's
+network, and check Show On Builder Panel to add its control to the builder's
+panel.
+
 ## Presets
 
 The nodes menu, under 3D > USD, offers builders that start with a surface

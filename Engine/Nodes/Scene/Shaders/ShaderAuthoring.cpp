@@ -46,6 +46,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -378,6 +379,11 @@ public:
 
             return true;
         }
+        if (dynamic_cast<const ShaderParameter*>(network)) {
+            warn("The Parameter " + node->getScriptName_mt_safe() + " feeds shader inputs only: what it feeds here is not authored.");
+
+            return true;
+        }
         const OutputPortDescriptor* descriptor = output.empty() ? NULL : network->findOutput(output);
         if (!descriptor && !network->getOutputPorts().empty()) {
             descriptor = &network->getOutputPorts().front();
@@ -495,6 +501,13 @@ private:
             const NodePtr upstream = (input >= 0) ? node->getRealInput(input) : NodePtr();
             if (upstream) {
                 if (!checkName(attribute, name)) {
+                    continue;
+                }
+                bool fromParameter = false;
+                if (!authorParameter(upstream, network, attribute, name, *shader, &fromParameter, errorMessage)) {
+                    return false;
+                }
+                if (fromParameter) {
                     continue;
                 }
                 PXR_NS::UsdShadeOutput source;
@@ -637,6 +650,7 @@ private:
 
             return true;
         }
+        claimInterface(interfaceName, parameter.get(), "the builder parameter " + parameter->getName());
         if (!checkName(attribute, nodeName) || !_stage) {
             return true;
         }
@@ -662,6 +676,99 @@ private:
 
         return true;
     } // authorPromoted
+
+    /**
+     * @brief Records that source, described by who, is what the interface input name holds, warning
+     * when another source holds it already: the material has one input per name, holding the
+     * first source's value.
+     **/
+    void claimInterface(const std::string& name,
+                        const KnobI* source,
+                        const std::string& who)
+    {
+        const std::map<std::string, std::pair<const KnobI*, std::string>>::const_iterator claimed = _interfaceSources.find(name);
+        if (claimed == _interfaceSources.end()) {
+            _interfaceSources[name] = std::make_pair(source, who);
+
+            return;
+        }
+        if (claimed->second.first != source) {
+            warn("Both " + claimed->second.second + " and " + who + " are named " + name + ": the material's input " + name + " holds the value of "
+                 + claimed->second.second + ".");
+        }
+    }
+
+    /**
+     * @brief Connects input attribute of the shader nodeName to the interface input of the Parameter
+     * feeding it (past any Dots), authoring that input first. *isParameter is false, authoring
+     * nothing, when no Parameter feeds the input or the Parameter's type cannot feed it.
+     **/
+    bool authorParameter(const NodePtr& upstream,
+                         const NetworkNode& network,
+                         const NetworkAttribute& attribute,
+                         const std::string& nodeName,
+                         PXR_NS::UsdShadeShader shader,
+                         bool* isParameter,
+                         std::string* errorMessage)
+    {
+        *isParameter = false;
+        const NodePtr node = skipDots(upstream);
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
+        if (!parameter) {
+            return true;
+        }
+        const std::string parameterNode = node->getScriptName_mt_safe();
+        std::string reason;
+        if (NetworkNode::checkConnection(*parameter, network.getOutputForInput(attribute.name), network, attribute.name, &reason) != NetworkNode::eConnectionOk) {
+            warn("The Parameter " + parameterNode + " cannot feed the input " + attribute.name + " of " + nodeName + " (" + reason
+                 + "): the input keeps its own value.");
+
+            return true;
+        }
+        *isParameter = true;
+        const KnobIPtr control = parameter->getBuilderControl();
+        const KnobIPtr value = control ? control : parameter->getValueKnob();
+        const NetworkAttribute* valueAttribute = parameter->findAttribute(ShaderParameter::valueAttribute(parameter->getType()));
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::parameterValueType(parameter->getType());
+        const std::string interfaceName = parameter->getParameterName();
+        if (!value || !valueAttribute) {
+            return true;
+        }
+        if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(interfaceName)) {
+            warn("The Parameter " + parameterNode + " has a name USD cannot hold, " + interfaceName + ": the inputs it feeds are not authored.");
+
+            return true;
+        }
+        claimInterface(interfaceName, value.get(), "the Parameter " + parameterNode);
+        if (!_stage) {
+            return true;
+        }
+        std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
+        if (found == _interface.end()) {
+            const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
+            if (!created || !authorValue(*valueAttribute, value, type, SceneNodeAuthoring::isAnimated(value), created.GetAttr())) {
+                *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
+
+                return false;
+            }
+            found = _interface.insert(std::make_pair(interfaceName, created)).first;
+        }
+        const PXR_NS::SdfValueTypeName inputType = ShaderAuthoring::inputValueType(attribute);
+        const PXR_NS::SdfValueTypeName shaderType = inputType ? inputType : ShaderAuthoring::portValueType(attribute.port.type);
+        if (found->second.GetTypeName().GetType() != shaderType.GetType()) {
+            warn("The material's input " + interfaceName + " is a " + found->second.GetTypeName().GetAsToken().GetString() + ", which the input "
+                 + attribute.name + " of " + nodeName + " reads as a " + shaderType.GetAsToken().GetString() + ".");
+        }
+        const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), shaderType);
+        if (!input || !input.ConnectToSource(found->second)) {
+            *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
+
+            return false;
+        }
+
+        return true;
+    } // authorParameter
 
     bool checkName(const NetworkAttribute& attribute,
                    const std::string& nodeName)
@@ -827,6 +934,8 @@ private:
     ShaderAuthoring::InputTextures& _recorded;
     // The material's interface inputs, by name.
     std::map<std::string, PXR_NS::UsdShadeInput> _interface;
+    // The knob each interface input takes its value from, and who that is in a warning, by name.
+    std::map<std::string, std::pair<const KnobI*, std::string>> _interfaceSources;
 };
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -866,6 +975,27 @@ portValueType(const std::string& type)
     const std::map<std::string, PXR_NS::SdfValueTypeName>::const_iterator found = types.find(type);
 
     return (found == types.end()) ? PXR_NS::SdfValueTypeNames->Token : found->second;
+}
+
+PXR_NS::SdfValueTypeName
+parameterValueType(ShaderParameterType type)
+{
+    switch (type) {
+    case ShaderParameterType::Float:
+        return PXR_NS::SdfValueTypeNames->Float;
+    case ShaderParameterType::Int:
+        return PXR_NS::SdfValueTypeNames->Int;
+    case ShaderParameterType::Bool:
+        return PXR_NS::SdfValueTypeNames->Bool;
+    case ShaderParameterType::Vector:
+        return PXR_NS::SdfValueTypeNames->Vector3f;
+    case ShaderParameterType::Color:
+        return PXR_NS::SdfValueTypeNames->Color3f;
+    case ShaderParameterType::String:
+        return PXR_NS::SdfValueTypeNames->String;
+    }
+
+    return PXR_NS::SdfValueTypeNames->Float;
 }
 
 PXR_NS::SdfValueTypeName

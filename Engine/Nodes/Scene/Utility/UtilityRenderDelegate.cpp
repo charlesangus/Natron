@@ -46,6 +46,7 @@
 #include <pxr/imaging/hd/tokens.h>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
@@ -771,17 +772,7 @@ UtilityRenderDelegate::CommitResources(HdChangeTracker* /*tracker*/)
 HdAovDescriptor
 UtilityRenderDelegate::GetDefaultAovDescriptor(const TfToken& name) const
 {
-    if (name == HdAovTokens->color) {
-        return HdAovDescriptor(HdFormatFloat32Vec4, false, VtValue(GfVec4f(0.f)));
-    }
-    if (name == HdAovTokens->depth) {
-        return HdAovDescriptor(HdFormatFloat32, false, VtValue(1.f));
-    }
-    if (name == HdAovTokens->primId || name == HdAovTokens->instanceId) {
-        return HdAovDescriptor(HdFormatInt32, false, VtValue(-1));
-    }
-
-    return HdAovDescriptor();
+    return utilityAovDescriptor(name);
 }
 
 bool

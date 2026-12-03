@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstddef>
 #include <iterator>
+#include <utility>
 #include <vector>
 
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
@@ -390,10 +391,19 @@ renderTile(const WavefrontFrame& frame,
     tile.rect = rect;
     tile.hitGeometry = hits.geometry;
     tile.weight = weights.data();
-    tile.color = color.data();
-    tile.depth = depth.data();
-    tile.primId = primId.data();
-    tile.instanceId = instanceId.data();
+    const WavefrontAovs wanted = film.aovs();
+    const std::pair<UtilityAov, const void*> planes[] = {
+        { UtilityAov::Color, color.data() },
+        { UtilityAov::Depth, depth.data() },
+        { UtilityAov::PrimId, primId.data() },
+        { UtilityAov::InstanceId, instanceId.data() },
+    };
+
+    for (const std::pair<UtilityAov, const void*>& plane : planes) {
+        if (wanted.has(plane.first)) {
+            tile.setPlane(plane.first, plane.second);
+        }
+    }
     tile.background = wavefrontShowsBackground(frame, tables);
     film.writeTile(tile);
 

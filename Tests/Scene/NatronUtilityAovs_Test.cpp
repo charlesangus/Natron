@@ -1,0 +1,520 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec3i.h>
+#include <pxr/base/gf/vec4f.h>
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/types.h>
+#include <pxr/base/vt/value.h>
+#include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/types.h>
+#include <pxr/usd/sdf/path.h>
+
+#include "Global/Macros.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <ostream>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Nodes/Scene/Utility/Tracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
+#include "Engine/Nodes/Scene/Utility/UtilityScene.h"
+#include "Engine/Nodes/Scene/Utility/Wavefront.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBufferPool.h"
+#include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Nodes/Scene/Utility/GpuTracer.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
+#include "Gpu/GpuTestDevice.h"
+#endif
+
+PXR_NAMESPACE_USING_DIRECTIVE
+NATRON_NAMESPACE_USING
+
+namespace {
+
+// One world unit is one pixel: pixel p spans x from p - 8 to p - 7.
+const int kSize = 16;
+const double kHalfSize = 8.;
+const double kCameraZ = 30.;
+// The column the stripe at [0, 1) covers.
+const int kStripeColumn = 8;
+
+// A name each registry entry binds: the name itself, or one of its family for a pattern.
+std::string
+sampleName(const UtilityAovInfo& info)
+{
+    switch (info.pattern) {
+    case UtilityAovPattern::Exact:
+        return info.name;
+    case UtilityAovPattern::AnySuffix:
+        return info.name + "key";
+    case UtilityAovPattern::TwoDigits:
+        return info.name + "00";
+    }
+
+    return info.name;
+}
+
+TEST(NatronUtilityAovs, EveryRegisteredNameHasAValidDescriptor)
+{
+    const UtilityRenderDelegate delegate;
+    const std::vector<UtilityAovInfo>& table = utilityAovTable();
+
+    ASSERT_EQ(kUtilityAovCount, table.size());
+    for (std::size_t index = 0; index < table.size(); ++index) {
+        const UtilityAovInfo& info = table[index];
+        const TfToken name(sampleName(info));
+        const HdAovDescriptor descriptor = delegate.GetDefaultAovDescriptor(name);
+        UtilityAov found = UtilityAov::Count;
+
+        EXPECT_EQ(index, utilityAovIndex(info.aov)) << info.name;
+        EXPECT_NE(HdFormatInvalid, descriptor.format) << name;
+        EXPECT_FALSE(descriptor.clearValue.IsEmpty()) << name;
+        EXPECT_EQ(info.descriptor.format, descriptor.format) << name;
+        EXPECT_EQ(info.descriptor.clearValue, descriptor.clearValue) << name;
+        EXPECT_TRUE(utilityAovFind(name, &found)) << name;
+        EXPECT_EQ(info.aov, found) << name;
+        EXPECT_GT(utilityAovPixelBytes(info.aov), 0u) << name;
+    }
+}
+
+TEST(NatronUtilityAovs, PatternsMatchTheirWholeFamily)
+{
+    const UtilityRenderDelegate delegate;
+    const char* names[] = { "lightgroup:key", "lightgroup:rim", "primvars:displayColor", "CryptoObject00", "CryptoMaterial01", "CryptoAsset12" };
+
+    for (const char* name : names) {
+        EXPECT_NE(HdFormatInvalid, delegate.GetDefaultAovDescriptor(TfToken(name)).format) << name;
+    }
+}
+
+TEST(NatronUtilityAovs, AnUnknownNameHasAnInvalidDescriptor)
+{
+    const UtilityRenderDelegate delegate;
+    const char* names[] = { "normal", "bogus", "", "lightgroup:", "primvars:", "CryptoObject", "CryptoObject0", "CryptoObjectAB", "CryptoObject000", "Color", "colour" };
+
+    for (const char* name : names) {
+        const HdAovDescriptor descriptor = delegate.GetDefaultAovDescriptor(TfToken(name));
+
+        EXPECT_EQ(HdFormatInvalid, descriptor.format) << "'" << name << "'";
+        EXPECT_FALSE(utilityAovFind(TfToken(name), nullptr)) << "'" << name << "'";
+    }
+}
+
+TEST(NatronUtilityAovs, TheProducedAovsKeepTheirDescriptors)
+{
+    const UtilityRenderDelegate delegate;
+
+    const HdAovDescriptor color = delegate.GetDefaultAovDescriptor(HdAovTokens->color);
+    EXPECT_EQ(HdFormatFloat32Vec4, color.format);
+    EXPECT_EQ(VtValue(GfVec4f(0.f)), color.clearValue);
+
+    const HdAovDescriptor depth = delegate.GetDefaultAovDescriptor(HdAovTokens->depth);
+    EXPECT_EQ(HdFormatFloat32, depth.format);
+    EXPECT_EQ(VtValue(1.f), depth.clearValue);
+
+    for (const TfToken& name : { HdAovTokens->primId, HdAovTokens->instanceId }) {
+        const HdAovDescriptor ids = delegate.GetDefaultAovDescriptor(name);
+
+        EXPECT_EQ(HdFormatInt32, ids.format) << name;
+        EXPECT_EQ(VtValue(-1), ids.clearValue) << name;
+    }
+}
+
+TEST(NatronUtilityAovs, OnlyThePickAovsTakePickPlanes)
+{
+    const UtilityPickLayout colorOnly = UtilityPickLayout::of(utilityAovBit(UtilityAov::Color));
+
+    EXPECT_TRUE(colorOnly.empty());
+    EXPECT_EQ(0u, colorOnly.planes);
+    EXPECT_FALSE(colorOnly.has(UtilityPickAov::Depth));
+    EXPECT_FALSE(colorOnly.has(UtilityPickAov::PrimId));
+    EXPECT_FALSE(colorOnly.has(UtilityPickAov::InstanceId));
+    EXPECT_TRUE(UtilityPickLayout::of(utilityAovBit(UtilityAov::P) | utilityAovBit(UtilityAov::N)).empty());
+
+    const UtilityPickLayout depth = UtilityPickLayout::of(utilityAovBit(UtilityAov::Color) | utilityAovBit(UtilityAov::Depth));
+
+    EXPECT_EQ(3u, depth.planes);
+    EXPECT_EQ(2u, depth.plane[static_cast<std::size_t>(UtilityPickAov::Depth)]);
+    EXPECT_FALSE(depth.has(UtilityPickAov::PrimId));
+
+    // A prim id is resolved with its instance, so it brings the instance ids along.
+    const UtilityPickLayout primIds = UtilityPickLayout::of(utilityAovBit(UtilityAov::PrimId));
+
+    EXPECT_EQ(4u, primIds.planes);
+    EXPECT_TRUE(primIds.has(UtilityPickAov::PrimId));
+    EXPECT_TRUE(primIds.has(UtilityPickAov::InstanceId));
+    EXPECT_FALSE(primIds.has(UtilityPickAov::Depth));
+
+    const UtilityPickLayout all = UtilityPickLayout::of(~UtilityAovMask(0));
+
+    EXPECT_EQ(5u, all.planes);
+}
+
+GfFrustum
+orthographicCamera()
+{
+    GfFrustum camera;
+
+    camera.SetOrthographic(-kHalfSize, kHalfSize, -kHalfSize, kHalfSize, 1., 100.);
+    camera.SetPosition(GfVec3d(0., 0., kCameraZ));
+
+    return camera;
+}
+
+// A stripe one pixel wide, covering [0, 1) along x and the frame along y.
+void
+addStripe(UtilityScene& scene)
+{
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/stripe"), 1);
+
+    scene.setTopology(id, VtVec3fArray { GfVec3f(0.f, -50.f, 0.f), GfVec3f(1.f, -50.f, 0.f), GfVec3f(1.f, 50.f, 0.f), GfVec3f(0.f, 50.f, 0.f) }, VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 0.5f, 0.25f, 1.f) });
+    scene.setInstances(id, { GfMatrix4d(1.) });
+}
+
+WavefrontFrame
+makeFrame()
+{
+    const GfFrustum camera = orthographicCamera();
+    WavefrontFrame frame;
+
+    frame.worldToView = camera.ComputeViewMatrix();
+    frame.projection = camera.ComputeProjectionMatrix();
+    frame.window.width = kSize;
+    frame.window.height = kSize;
+    frame.sampling.samplesPerSide = 2;
+    frame.sampling.filter = eKernelPixelFilterBox;
+    frame.sampling.filterWidth = 1.f;
+    frame.sampling.seed = 7;
+    frame.maxRayDepth = 0;
+
+    return frame;
+}
+
+// The buffers of one frame, bound as a render pass binds them, each cleared to its registry clear value.
+class Bound {
+public:
+    void bind(const std::string& name)
+    {
+        const TfToken token(name);
+        const HdAovDescriptor descriptor = utilityAovDescriptor(token);
+        std::unique_ptr<UtilityRenderBuffer> buffer(new UtilityRenderBuffer(SdfPath("/aov" + std::to_string(_buffers.size()))));
+        HdRenderPassAovBinding binding;
+
+        EXPECT_TRUE(buffer->Allocate(GfVec3i(kSize, kSize, 1), descriptor.format, false)) << name;
+        buffer->clear(descriptor.clearValue, true);
+        binding.aovName = token;
+        binding.renderBuffer = buffer.get();
+        binding.clearValue = descriptor.clearValue;
+        _bindings.push_back(binding);
+        _buffers.push_back(std::move(buffer));
+    }
+
+    const HdRenderPassAovBindingVector& bindings() const
+    {
+        return _bindings;
+    }
+
+    // The pixels of the index-th buffer bound, as the last publish left them.
+    template <typename T>
+    std::vector<T> pixels(std::size_t index) const
+    {
+        UtilityRenderBuffer& buffer = *_buffers[index];
+        const T* mapped = static_cast<const T*>(buffer.Map());
+        std::vector<T> out;
+
+        if (mapped) {
+            out.assign(mapped, mapped + kSize * kSize);
+        }
+        buffer.Unmap();
+        EXPECT_EQ(static_cast<std::size_t>(kSize * kSize), out.size());
+
+        return out;
+    }
+
+private:
+    HdRenderPassAovBindingVector _bindings;
+    std::vector<std::unique_ptr<UtilityRenderBuffer>> _buffers;
+};
+
+enum class Backend {
+    Cpu,
+    // The colour comes back to the host in tiles: two buffers bound under it keep it off the device.
+    GpuTiles,
+    GpuFilm,
+};
+
+void
+PrintTo(Backend backend,
+        std::ostream* os)
+{
+    *os << (backend == Backend::Cpu ? "Cpu" : (backend == Backend::GpuTiles ? "GpuTiles" : "GpuFilm"));
+}
+
+class NatronUtilityAovFilm : public ::testing::TestWithParam<Backend> {
+protected:
+    void SetUp() OVERRIDE
+    {
+        _cpu.reset(new WavefrontCpu());
+        if (GetParam() == Backend::Cpu) {
+            _available = true;
+
+            return;
+        }
+#ifdef NATRON_HAVE_GPU
+        const gpu::GpuStatus s = gputest::createDevice(_device);
+
+        GPUTEST_DEVICE_OR_SKIP(s.ok(), s.message);
+
+        const std::string missing = GpuTracer::missingRayQuerySupport(*_device);
+
+        if (!missing.empty()) {
+            GPUTEST_SKIP() << missing;
+        }
+        _registry.reset(new gpu::GpuKernelRegistry(*_device));
+        _pool.reset(new gpu::GpuBufferPool(*_device));
+        // A device film without a runtime hold counts as released, so nothing could stay on the GPU.
+        _gpu.reset(new WavefrontGpu(*_registry, *_pool, std::make_shared<int>(0)));
+        _available = true;
+#else
+        std::printf("[  SKIPPED ] Natron was built without the Vulkan backend, so there is no GPU executor\n");
+#endif
+    }
+
+    void TearDown() OVERRIDE
+    {
+#ifdef NATRON_HAVE_GPU
+        _gpu.reset();
+        if (_device) {
+            EXPECT_TRUE(WavefrontGpu::waitForWarmUps(*_device, std::chrono::milliseconds(60000)));
+            _device->waitIdle();
+        }
+        _pool.reset();
+        _registry.reset();
+        _device.reset();
+        _check.expectClean("the test");
+#endif
+    }
+
+    bool available() const
+    {
+        return _available;
+    }
+
+    // Binds the colour, twice for GpuTiles.
+    void bindColor(Bound& bound) const
+    {
+        bound.bind("color");
+        if (GetParam() == Backend::GpuTiles) {
+            bound.bind("color");
+        }
+    }
+
+    std::size_t colorBuffers() const
+    {
+        return (GetParam() == Backend::GpuTiles) ? 2 : 1;
+    }
+
+    void draw(const UtilityScene& scene,
+              UtilityAovFilm& film)
+    {
+        const std::atomic<bool> stop(false);
+        WavefrontExecutor* executor = executorFor();
+
+        if (!executor) {
+            ADD_FAILURE() << "no executor";
+
+            return;
+        }
+        EXPECT_TRUE(wavefrontDrawSamples(*executor, scene.snapshot(), makeFrame(), WavefrontMotion(), film, stop, 2, std::function<void(std::size_t)>()));
+    }
+
+private:
+    WavefrontExecutor* executorFor()
+    {
+        if (!_available) {
+            return nullptr;
+        }
+        if (GetParam() == Backend::Cpu) {
+            return _cpu.get();
+        }
+#ifdef NATRON_HAVE_GPU
+        return _gpu.get();
+#else
+        return nullptr;
+#endif
+    }
+
+    bool _available = false;
+    std::unique_ptr<WavefrontCpu> _cpu;
+#ifdef NATRON_HAVE_GPU
+    gputest::ValidationCheck _check;
+    std::unique_ptr<gpu::GpuDevice> _device;
+    std::unique_ptr<gpu::GpuKernelRegistry> _registry;
+    std::unique_ptr<gpu::GpuBufferPool> _pool;
+    std::unique_ptr<WavefrontGpu> _gpu;
+#endif
+};
+
+TEST_P(NatronUtilityAovFilm, AColourOnlyFrameAsksForNoDataAovsAndKeepsNoPicks)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    Bound bound;
+
+    addStripe(scene);
+    bindColor(bound);
+
+    UtilityAovFilm film(bound.bindings(), false);
+
+    EXPECT_EQ(utilityAovBit(UtilityAov::Color), film.aovs().mask);
+    EXPECT_TRUE(film.deviceAovs() == nullptr);
+
+    draw(scene, film);
+    for (std::size_t buffer = 0; buffer < colorBuffers(); ++buffer) {
+        const std::vector<GfVec4f> color = bound.pixels<GfVec4f>(buffer);
+
+        ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), color.size());
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                const GfVec4f& pixel = color[static_cast<std::size_t>(y) * kSize + x];
+
+                EXPECT_NEAR((x == kStripeColumn) ? 1.f : 0.f, pixel[3], 1e-5f) << "pixel " << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+
+    addStripe(scene);
+
+    Bound four;
+
+    bindColor(four);
+    four.bind("depth");
+    four.bind("primId");
+    four.bind("instanceId");
+
+    Bound more;
+
+    bindColor(more);
+    more.bind("depth");
+    more.bind("primId");
+    more.bind("instanceId");
+    more.bind("P");
+    more.bind("lightgroup:key");
+
+    UtilityAovFilm fourFilm(four.bindings(), false);
+    UtilityAovFilm moreFilm(more.bindings(), false);
+
+    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::P));
+    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::LightGroup));
+    EXPECT_FALSE(moreFilm.aovs().has(UtilityAov::N));
+    draw(scene, fourFilm);
+    draw(scene, moreFilm);
+
+    const std::size_t depth = colorBuffers();
+    const std::size_t primId = depth + 1;
+    const std::size_t instanceId = depth + 2;
+    const std::vector<GfVec4f> colorFour = four.pixels<GfVec4f>(0);
+    const std::vector<GfVec4f> colorMore = more.pixels<GfVec4f>(0);
+    const std::vector<float> depthFour = four.pixels<float>(depth);
+    const std::vector<float> depthMore = more.pixels<float>(depth);
+    const std::vector<std::int32_t> primFour = four.pixels<std::int32_t>(primId);
+    const std::vector<std::int32_t> primMore = more.pixels<std::int32_t>(primId);
+    const std::vector<std::int32_t> instanceFour = four.pixels<std::int32_t>(instanceId);
+    const std::vector<std::int32_t> instanceMore = more.pixels<std::int32_t>(instanceId);
+    const std::vector<GfVec3f> p = more.pixels<GfVec3f>(instanceId + 1);
+    const std::vector<GfVec3f> lightGroup = more.pixels<GfVec3f>(instanceId + 2);
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), colorMore.size());
+    ASSERT_EQ(colorFour.size(), colorMore.size());
+    ASSERT_EQ(depthFour.size(), depthMore.size());
+    ASSERT_EQ(primFour.size(), primMore.size());
+    ASSERT_EQ(instanceFour.size(), instanceMore.size());
+    ASSERT_EQ(colorMore.size(), p.size());
+    ASSERT_EQ(colorMore.size(), lightGroup.size());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+            const bool hit = x == kStripeColumn;
+
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_EQ(colorFour[at][c], colorMore[at][c]) << "pixel " << x << ", " << y;
+            }
+            EXPECT_EQ(depthFour[at], depthMore[at]) << "pixel " << x << ", " << y;
+            EXPECT_EQ(primFour[at], primMore[at]) << "pixel " << x << ", " << y;
+            EXPECT_EQ(instanceFour[at], instanceMore[at]) << "pixel " << x << ", " << y;
+            if (hit) {
+                EXPECT_LT(depthMore[at], 1.f) << "pixel " << x << ", " << y;
+                EXPECT_GE(primMore[at], 0) << "pixel " << x << ", " << y;
+                EXPECT_GE(instanceMore[at], 0) << "pixel " << x << ", " << y;
+            } else {
+                EXPECT_EQ(1.f, depthMore[at]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(-1, primMore[at]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(-1, instanceMore[at]) << "pixel " << x << ", " << y;
+            }
+            EXPECT_EQ(GfVec3f(0.f), p[at]) << "pixel " << x << ", " << y;
+            EXPECT_EQ(GfVec3f(0.f), lightGroup[at]) << "pixel " << x << ", " << y;
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityAovFilm, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm));
+
+} // namespace

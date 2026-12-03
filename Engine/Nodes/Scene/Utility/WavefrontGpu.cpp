@@ -295,13 +295,11 @@ resolveHitsDesc()
 // outgrows them. Only the arrays the film reads exist.
 struct BatchReadback {
     std::size_t capacity = 0;
-    WavefrontAovs aovs { false, false, false, false };
+    WavefrontAovs aovs;
     gpu::GpuBuffer hitGeometry;
     gpu::GpuBuffer weight;
-    gpu::GpuBuffer color;
-    gpu::GpuBuffer depth;
-    gpu::GpuBuffer primId;
-    gpu::GpuBuffer instanceId;
+    // Indexed by utilityAovIndex().
+    std::array<gpu::GpuBuffer, kUtilityAovCount> planes;
 };
 
 constexpr std::size_t kShadeTableCount = 17;
@@ -371,7 +369,7 @@ bool
 sameAovs(const WavefrontAovs& a,
          const WavefrontAovs& b)
 {
-    return a.color == b.color && a.depth == b.depth && a.primId == b.primId && a.instanceId == b.instanceId;
+    return a.mask == b.mask;
 }
 
 // How often a render waiting for the kernels to compile looks at its stop flag.
@@ -1386,14 +1384,19 @@ WavefrontGpu::Implementation::reserveReadback(std::size_t rays,
         return true;
     }
     if (!stage(rays * sizeof(std::uint32_t), "hit geometry ids", readback.hitGeometry)
-        || !stage(rays * sizeof(float), "sample weights", readback.weight)
-        || (aovs.color && !stage(rays * 4 * sizeof(float), "shaded colour", readback.color))
-        || (aovs.depth && !stage(rays * sizeof(float), "depth", readback.depth))
-        || (aovs.primId && !stage(rays * sizeof(std::int32_t), "prim ids", readback.primId))
-        || (aovs.instanceId && !stage(rays * sizeof(std::int32_t), "instance ids", readback.instanceId))) {
+        || !stage(rays * sizeof(float), "sample weights", readback.weight)) {
         readback = BatchReadback();
 
         return false;
+    }
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        if (aovs.has(aov) && !stage(rays * utilityAovPixelBytes(aov), utilityAovInfo(aov).name.c_str(), readback.planes[index])) {
+            readback = BatchReadback();
+
+            return false;
+        }
     }
     readback.capacity = rays;
     readback.aovs = aovs;
@@ -1470,7 +1473,7 @@ WavefrontGpu::Implementation::deviceAovsOf(const WavefrontFilm& film,
     UtilityDeviceAovs* aovs = film.deviceAovs();
 
     // A window too large for one binding hands its depth and ids over in tiles, batch by batch.
-    if (!aovs || !haveFilmKernels() || !UtilityDeviceAovs::fits(ctx, window.width, window.height)) {
+    if (!aovs || !haveFilmKernels() || !aovs->fits(ctx, window.width, window.height)) {
         return nullptr;
     }
 
@@ -2375,15 +2378,17 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
 {
     const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const std::array<std::uint32_t, 3> threads = { static_cast<std::uint32_t>(count), 1, 1 };
-    WavefrontAovs aovs = film.aovs();
+    WavefrontAovs aovs(film.aovs().mask & wavefrontProducedAovs().mask);
 
     if (deviceColor) {
-        aovs.color = false;
+        aovs.set(UtilityAov::Color, false);
     }
     if (deviceAovs) {
-        aovs.depth = false;
-        aovs.primId = false;
-        aovs.instanceId = false;
+        for (UtilityAov aov : { UtilityAov::Depth, UtilityAov::PrimId, UtilityAov::InstanceId }) {
+            if (deviceAovs->layout().has(aov)) {
+                aovs.set(aov, false);
+            }
+        }
     }
     if (!reserveReadback(count, aovs)) {
         return false;
@@ -2744,10 +2749,10 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     } copies[] = {
         { aovs.any(), hitIds, &readback.hitGeometry, count * sizeof(std::uint32_t) },
         { aovs.any(), weights, &readback.weight, count * sizeof(float) },
-        { aovs.color, color, &readback.color, count * 4 * sizeof(float) },
-        { aovs.depth, depth, &readback.depth, count * sizeof(float) },
-        { aovs.primId, primId, &readback.primId, count * sizeof(std::int32_t) },
-        { aovs.instanceId, instanceId, &readback.instanceId, count * sizeof(std::int32_t) },
+        { aovs.has(UtilityAov::Color), color, &readback.planes[utilityAovIndex(UtilityAov::Color)], count * utilityAovPixelBytes(UtilityAov::Color) },
+        { aovs.has(UtilityAov::Depth), depth, &readback.planes[utilityAovIndex(UtilityAov::Depth)], count * utilityAovPixelBytes(UtilityAov::Depth) },
+        { aovs.has(UtilityAov::PrimId), primId, &readback.planes[utilityAovIndex(UtilityAov::PrimId)], count * utilityAovPixelBytes(UtilityAov::PrimId) },
+        { aovs.has(UtilityAov::InstanceId), instanceId, &readback.planes[utilityAovIndex(UtilityAov::InstanceId)], count * utilityAovPixelBytes(UtilityAov::InstanceId) },
         // Which of the bounces that ran had a path to trace.
         { ran > 0 && !defers, liveBounces, &flagReadback, ran * sizeof(std::uint32_t) },
     };
@@ -2797,10 +2802,13 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     tile.rect = rect;
     tile.hitGeometry = static_cast<const std::uint32_t*>(readback.hitGeometry.mapped());
     tile.weight = static_cast<const float*>(readback.weight.mapped());
-    tile.color = aovs.color ? static_cast<const float*>(readback.color.mapped()) : nullptr;
-    tile.depth = aovs.depth ? static_cast<const float*>(readback.depth.mapped()) : nullptr;
-    tile.primId = aovs.primId ? static_cast<const std::int32_t*>(readback.primId.mapped()) : nullptr;
-    tile.instanceId = aovs.instanceId ? static_cast<const std::int32_t*>(readback.instanceId.mapped()) : nullptr;
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        if (aovs.has(aov)) {
+            tile.setPlane(aov, readback.planes[index].mapped());
+        }
+    }
     tile.background = wavefrontShowsBackground(frame, shadeTables);
 
     const utilityProfile::Scope timed(utilityProfile::Stage::WriteTile);

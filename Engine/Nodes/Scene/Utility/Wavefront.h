@@ -28,6 +28,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -45,6 +46,7 @@
 #include "Global/Macros.h"
 
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
@@ -186,15 +188,33 @@ struct WavefrontFrame {
     bool interactive = false;
 };
 
-// The outputs a film takes in tiles. An executor may leave the arrays of the others null.
+// The outputs a film takes in tiles. An executor may leave the planes of the others null.
 struct WavefrontAovs {
-    bool color = true;
-    bool depth = true;
-    bool primId = true;
-    bool instanceId = true;
+    UtilityAovMask mask = 0;
 
-    bool any() const { return color || depth || primId || instanceId; }
+    WavefrontAovs() = default;
+    explicit WavefrontAovs(UtilityAovMask bits)
+        : mask(bits)
+    {
+    }
+
+    bool has(UtilityAov aov) const { return (mask & utilityAovBit(aov)) != 0; }
+
+    void set(UtilityAov aov,
+             bool on)
+    {
+        mask = on ? (mask | utilityAovBit(aov)) : (mask & ~utilityAovBit(aov));
+    }
+
+    bool any() const { return mask != 0; }
 };
+
+// What the executors produce; a film's other AOVs keep their clear values.
+inline WavefrontAovs
+wavefrontProducedAovs()
+{
+    return WavefrontAovs(utilityAovBit(UtilityAov::Color) | utilityAovBit(UtilityAov::Depth) | utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId));
+}
 
 // One sample of each pixel of a tile, in rows from its bottom. Where hitGeometry is Tracer::kNoHit
 // the arrays other than weight hold nothing.
@@ -203,14 +223,26 @@ struct WavefrontTile {
     const std::uint32_t* hitGeometry = nullptr;
     // The filter weight of each pixel's sample, misses included.
     const float* weight = nullptr;
-    // Four per pixel; null when the colour went to the film's deviceColor() on the device.
-    const float* color = nullptr;
-    const float* depth = nullptr;
-    const std::int32_t* primId = nullptr;
-    const std::int32_t* instanceId = nullptr;
+    // Indexed by utilityAovIndex(): utilityAovComponents() values a pixel, int32s where utilityAovIsInt() and floats
+    // otherwise; null for an AOV the executor does not hand over, the colour among them when it went to the film's
+    // deviceColor() on the device.
+    std::array<const void*, kUtilityAovCount> planes {};
     // Whether a miss's colour is the background a dome light shows rather than the film's clear
     // colour; a miss's other AOVs stay clear either way.
     bool background = false;
+
+    const void* plane(UtilityAov aov) const { return planes[utilityAovIndex(aov)]; }
+
+    void setPlane(UtilityAov aov,
+                  const void* values)
+    {
+        planes[utilityAovIndex(aov)] = values;
+    }
+
+    const float* color() const { return static_cast<const float*>(plane(UtilityAov::Color)); }
+    const float* depth() const { return static_cast<const float*>(plane(UtilityAov::Depth)); }
+    const std::int32_t* primId() const { return static_cast<const std::int32_t*>(plane(UtilityAov::PrimId)); }
+    const std::int32_t* instanceId() const { return static_cast<const std::int32_t*>(plane(UtilityAov::InstanceId)); }
 };
 
 /**
@@ -259,7 +291,7 @@ public:
     // What writeTile() reads, the colour included even when deviceColor() may take it instead.
     virtual WavefrontAovs aovs() const
     {
-        return WavefrontAovs();
+        return wavefrontProducedAovs();
     }
 
     // Whether the passDrawn() that follows the pass now drawing will show it to readers.

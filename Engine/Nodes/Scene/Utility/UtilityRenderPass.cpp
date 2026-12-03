@@ -26,6 +26,7 @@
 #include "UtilityRenderPass.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -124,214 +125,233 @@ sameWindow(const WavefrontRect& a,
 // A watched frame's samples are shown no more often than this, as showing them reads the device back.
 const std::chrono::milliseconds kProgressivePublishInterval(50);
 
-// Writes tiles to the buffers bound under the AOV names the shading produces. Any other AOV keeps its
-// clear value.
-class AovFilm : public WavefrontFilm {
-public:
-    AovFilm(const HdRenderPassAovBindingVector& bindings,
-            bool progressive)
-        : _progressive(progressive)
-    {
-        for (const HdRenderPassAovBinding& binding : bindings) {
-            UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer);
+} // anon namespace
 
-            if (!buffer) {
-                continue;
-            }
-            if (binding.aovName == HdAovTokens->color) {
-                _color.push_back(buffer);
-            } else if (binding.aovName == HdAovTokens->depth) {
-                _depth.push_back(buffer);
-            } else if (binding.aovName == HdAovTokens->primId) {
-                _primId.push_back(buffer);
-            } else if (binding.aovName == HdAovTokens->instanceId) {
-                _instanceId.push_back(buffer);
-            }
+UtilityAovFilm::UtilityAovFilm(const HdRenderPassAovBindingVector& bindings,
+                               bool progressive)
+    : _progressive(progressive)
+{
+    const UtilityAovMask produced = wavefrontProducedAovs().mask;
+
+    for (const HdRenderPassAovBinding& binding : bindings) {
+        UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer);
+        UtilityAov aov = UtilityAov::Color;
+
+        if (!buffer || !utilityAovFind(binding.aovName, &aov)) {
+            continue;
         }
+        _bound |= utilityAovBit(aov);
+        if (produced & utilityAovBit(aov)) {
+            _buffers[utilityAovIndex(aov)].push_back(buffer);
+        }
+    }
 #ifdef NATRON_HAVE_GPU
-        if (!_depth.empty() || !_primId.empty() || !_instanceId.empty()) {
-            _deviceAovs.reset(new UtilityDeviceAovs);
-            _deviceAovs->setMisses(_depth, _primId, _instanceId);
-        }
+    const UtilityPickLayout layout = UtilityPickLayout::of(_bound & produced);
+
+    if (!layout.empty()) {
+        _deviceAovs.reset(new UtilityDeviceAovs(layout));
+        _deviceAovs->setMisses(buffersOf(UtilityAov::Depth), buffersOf(UtilityAov::PrimId), buffersOf(UtilityAov::InstanceId));
+    }
 #endif
-    }
+}
 
-    // A frame's first tiles would otherwise fill whole buffers, which can be hundreds of MB, before any stop is seen.
-    virtual bool prepareTiles(const std::atomic<bool>& stop,
-                              int threads) OVERRIDE
-    {
-        for (const std::vector<UtilityRenderBuffer*>* buffers : { &_color, &_depth, &_primId, &_instanceId }) {
-            for (UtilityRenderBuffer* buffer : *buffers) {
-                if (!buffer->ensureHost(stop, threads)) {
-                    return false;
-                }
+UtilityAovFilm::~UtilityAovFilm()
+{
+}
+
+const std::vector<UtilityRenderBuffer*>&
+UtilityAovFilm::buffersOf(UtilityAov aov) const
+{
+    return _buffers[utilityAovIndex(aov)];
+}
+
+bool
+UtilityAovFilm::prepareTiles(const std::atomic<bool>& stop,
+                             int threads)
+{
+    for (const std::vector<UtilityRenderBuffer*>& buffers : _buffers) {
+        for (UtilityRenderBuffer* buffer : buffers) {
+            if (!buffer->ensureHost(stop, threads)) {
+                return false;
             }
         }
-
-        return true;
     }
 
-    // Only the colour is filtered; the other AOVs take the heaviest sample's value.
-    virtual void writeTile(const WavefrontTile& tile) OVERRIDE
-    {
+    return true;
+}
+
+void
+UtilityAovFilm::writeTile(const WavefrontTile& tile)
+{
+    struct Plane {
+        const std::vector<UtilityRenderBuffer*>* buffers;
+        const unsigned char* values;
+        std::size_t components;
+        std::size_t bytes;
+        bool isInt;
+        bool filtered;
+        // A miss shows the background in the colour; the other AOVs keep their clear values.
+        bool showsBackground;
+    };
+    std::array<Plane, kUtilityAovCount> planes;
+    std::size_t planeCount = 0;
+
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+        const void* values = tile.plane(aov);
+
+        if (!values || _buffers[index].empty()) {
+            continue;
+        }
         // The buffers were cleared for a frame that may stay on the device; a tile is the first need of their host pixels.
-        if (tile.color) {
-            for (UtilityRenderBuffer* buffer : _color) {
-                buffer->ensureHost();
-            }
+        for (UtilityRenderBuffer* buffer : _buffers[index]) {
+            buffer->ensureHost();
         }
-        for (const std::vector<UtilityRenderBuffer*>* buffers : { &_depth, &_primId, &_instanceId }) {
-            for (UtilityRenderBuffer* buffer : *buffers) {
-                buffer->ensureHost();
-            }
-        }
+        planes[planeCount++] = Plane {
+            &_buffers[index],
+            static_cast<const unsigned char*>(values),
+            utilityAovComponents(aov),
+            utilityAovPixelBytes(aov),
+            utilityAovIsInt(aov),
+            utilityAovInfo(aov).kind == UtilityAovKind::Filtered,
+            aov == UtilityAov::Color,
+        };
+    }
+    if (planeCount == 0) {
+        return;
+    }
 
-        std::size_t index = 0;
+    std::size_t index = 0;
 
-        for (int row = 0; row < tile.rect.height; ++row) {
-            const unsigned int y = static_cast<unsigned int>(tile.rect.y + row);
+    for (int row = 0; row < tile.rect.height; ++row) {
+        const unsigned int y = static_cast<unsigned int>(tile.rect.y + row);
 
-            for (int column = 0; column < tile.rect.width; ++column, ++index) {
-                const bool hit = tile.hitGeometry[index] != Tracer::kNoHit;
-                const bool shown = hit || tile.background;
-                const float weight = tile.weight ? tile.weight[index] : 1.f;
-                const unsigned int x = static_cast<unsigned int>(tile.rect.x + column);
+        for (int column = 0; column < tile.rect.width; ++column, ++index) {
+            const bool hit = tile.hitGeometry[index] != Tracer::kNoHit;
+            const float weight = tile.weight ? tile.weight[index] : 1.f;
+            const unsigned int x = static_cast<unsigned int>(tile.rect.x + column);
 
-                if (tile.color) {
-                    for (UtilityRenderBuffer* buffer : _color) {
-                        buffer->addSample(x, y, shown ? tile.color + index * 4 : nullptr, 4, weight, true);
+            for (std::size_t p = 0; p < planeCount; ++p) {
+                const Plane& plane = planes[p];
+                const bool taken = hit || (plane.showsBackground && tile.background);
+                const unsigned char* pixel = taken ? plane.values + index * plane.bytes : nullptr;
+
+                for (UtilityRenderBuffer* buffer : *plane.buffers) {
+                    if (plane.isInt) {
+                        buffer->addSample(x, y, reinterpret_cast<const std::int32_t*>(pixel), weight);
+                    } else {
+                        buffer->addSample(x, y, reinterpret_cast<const float*>(pixel), plane.components, weight, plane.filtered);
                     }
                 }
-                for (UtilityRenderBuffer* buffer : _depth) {
-                    buffer->addSample(x, y, hit ? tile.depth + index : nullptr, 1, weight, false);
-                }
-                for (UtilityRenderBuffer* buffer : _primId) {
-                    buffer->addSample(x, y, hit ? tile.primId + index : nullptr, weight);
-                }
-                for (UtilityRenderBuffer* buffer : _instanceId) {
-                    buffer->addSample(x, y, hit ? tile.instanceId + index : nullptr, weight);
-                }
             }
         }
     }
+} // UtilityAovFilm::writeTile
 
-    virtual UtilityRenderBuffer* deviceColor() const OVERRIDE
-    {
-        return (_color.size() == 1) ? _color.front() : nullptr;
-    }
+UtilityRenderBuffer*
+UtilityAovFilm::deviceColor() const
+{
+    const std::vector<UtilityRenderBuffer*>& color = buffersOf(UtilityAov::Color);
 
-    virtual UtilityDeviceAovs* deviceAovs() const OVERRIDE
-    {
+    return (color.size() == 1) ? color.front() : nullptr;
+}
+
+UtilityDeviceAovs*
+UtilityAovFilm::deviceAovs() const
+{
 #ifdef NATRON_HAVE_GPU
-        return _deviceAovs.get();
+    return _deviceAovs.get();
 #else
-        return nullptr;
+    return nullptr;
 #endif
+}
+
+bool
+UtilityAovFilm::showsNextPass()
+{
+    // Latched, so that the passDrawn() that follows shows the pass the executor finished for it.
+    _showsNext = _progressive && ((_published == 0) || (std::chrono::steady_clock::now() - _publishedAt >= kProgressivePublishInterval));
+    _showsNextLatched = true;
+
+    return _showsNext;
+}
+
+void
+UtilityAovFilm::passDrawn()
+{
+    const bool shows = _showsNextLatched ? _showsNext : showsNextPass();
+
+    _showsNextLatched = false;
+    ++_drawn;
+    if (shows) {
+        publish();
     }
+}
 
-    virtual bool showsNextPass() OVERRIDE
-    {
-        // Latched, so that the passDrawn() that follows shows the pass the executor finished for it.
-        _showsNext = _progressive && ((_published == 0) || (std::chrono::steady_clock::now() - _publishedAt >= kProgressivePublishInterval));
-        _showsNextLatched = true;
-
-        return _showsNext;
+void
+UtilityAovFilm::frameDrawn()
+{
+    if (_published != _drawn) {
+        publish();
     }
+}
 
-    virtual void passDrawn() OVERRIDE
-    {
-        const bool shows = _showsNextLatched ? _showsNext : showsNextPass();
+std::size_t
+UtilityAovFilm::shownPasses(std::size_t done) const
+{
+    return _progressive ? _published : done;
+}
 
-        _showsNextLatched = false;
-        ++_drawn;
-        if (shows) {
-            publish();
-        }
-    }
-
-    virtual void frameDrawn() OVERRIDE
-    {
-        if (_published != _drawn) {
-            publish();
-        }
-    }
-
-    /**
-     * @brief The passes a reader may be shown of done drawn: those published, for a watched frame, whose reader
-     * looks again each time the count changes.
-     **/
-    std::size_t shownPasses(std::size_t done) const
-    {
-        return _progressive ? _published : done;
-    }
-
-    // Before the frame starts over on the host: what the device drew is not shown.
-    void leaveDevice()
-    {
+void
+UtilityAovFilm::leaveDevice()
+{
 #ifdef NATRON_HAVE_GPU
-        if (_deviceAovs) {
-            _deviceAovs->drop();
+    if (_deviceAovs) {
+        _deviceAovs->drop();
+    }
+#endif
+    _drawn = 0;
+    _published = 0;
+}
+
+WavefrontAovs
+UtilityAovFilm::aovs() const
+{
+    return WavefrontAovs(_bound);
+}
+
+void
+UtilityAovFilm::publish()
+{
+    const utilityProfile::Scope timed(utilityProfile::Stage::PublishPass);
+
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+#ifdef NATRON_HAVE_GPU
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        // The device AOVs publish their own buffers, kept or not.
+        if (_deviceAovs && ((aov == UtilityAov::Depth) || (aov == UtilityAov::PrimId) || (aov == UtilityAov::InstanceId))) {
+            continue;
         }
 #endif
-        _drawn = 0;
-        _published = 0;
-    }
-
-    virtual WavefrontAovs aovs() const OVERRIDE
-    {
-        WavefrontAovs aovs;
-
-        aovs.color = !_color.empty();
-        aovs.depth = !_depth.empty();
-        aovs.primId = !_primId.empty();
-        aovs.instanceId = !_instanceId.empty();
-
-        return aovs;
-    }
-
-private:
-    void publish()
-    {
-        const utilityProfile::Scope timed(utilityProfile::Stage::PublishPass);
-
-        for (UtilityRenderBuffer* buffer : _color) {
+        for (UtilityRenderBuffer* buffer : _buffers[index]) {
             buffer->publishPass();
         }
-#ifdef NATRON_HAVE_GPU
-        if (_deviceAovs) {
-            std::string error;
-
-            if (!_deviceAovs->publish(_depth, _primId, _instanceId, &error)) {
-                throw std::runtime_error(error);
-            }
-        } else
-#endif
-        {
-            for (const std::vector<UtilityRenderBuffer*>* buffers : { &_depth, &_primId, &_instanceId }) {
-                for (UtilityRenderBuffer* buffer : *buffers) {
-                    buffer->publishPass();
-                }
-            }
-        }
-        _published = _drawn;
-        _publishedAt = std::chrono::steady_clock::now();
     }
-
-    std::vector<UtilityRenderBuffer*> _color;
-    std::vector<UtilityRenderBuffer*> _depth;
-    std::vector<UtilityRenderBuffer*> _primId;
-    std::vector<UtilityRenderBuffer*> _instanceId;
-    const bool _progressive;
-    std::size_t _drawn = 0;
-    std::size_t _published = 0;
-    std::chrono::steady_clock::time_point _publishedAt;
-    bool _showsNext = false;
-    bool _showsNextLatched = false;
 #ifdef NATRON_HAVE_GPU
-    std::unique_ptr<UtilityDeviceAovs> _deviceAovs;
-#endif
-};
+    if (_deviceAovs) {
+        std::string error;
 
+        if (!_deviceAovs->publish(buffersOf(UtilityAov::Depth), buffersOf(UtilityAov::PrimId), buffersOf(UtilityAov::InstanceId), &error)) {
+            throw std::runtime_error(error);
+        }
+    }
+#endif
+    _published = _drawn;
+    _publishedAt = std::chrono::steady_clock::now();
+}
+
+namespace {
 void
 setBuffersConverged(const HdRenderPassAovBindingVector& bindings,
                     bool converged)
@@ -848,7 +868,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         std::string failure;
 
         try {
-            AovFilm film(frameBindings, progressive);
+            UtilityAovFilm film(frameBindings, progressive);
             WavefrontFrame drawn = frame;
 
             drawn.interactive = interactive;

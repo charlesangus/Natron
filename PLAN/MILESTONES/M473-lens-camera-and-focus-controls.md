@@ -49,7 +49,7 @@ Deps: M292 - Traced Lens Bokeh.
   - verify: tests: offset 0 makes the far depth sharp; the thin-lens offset for 5 m at 50 mm renders identically (1e-5) to Focal Plane 5 m; with Double-Gauss, the offset `Paraxial` gives for 5 m focuses at 5 m within 1%.
   - size: M
 
-- [ ] M473.P2.T2 — Depth Gain and Bias
+- [x] M473.P2.T2 — Depth Gain and Bias
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Gpu/Kernels/zdefocus.slang`, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
   - approach: Add `depthGain` and `depthBias` next to `depth`, applied to the sampled depth before `depthUnits` on CPU and GPU, and in the Focal Point pick, so picking still focuses the picked pixel.
   - verify: tests: defaults are bit-identical; gain 2 with Distance units matches a render of a doubled depth channel exactly; gain −1, bias 10 flips near and far; GPU parity within the node's tolerance.

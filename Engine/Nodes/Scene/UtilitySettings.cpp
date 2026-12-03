@@ -264,6 +264,17 @@ make()
     motionVectorMode.choices = { { "pixelsPerFrame", "Pixels Per Frame", VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) }, { "distance", "Distance", VtValue(TfToken(kUtilityMotionVectorsDistance)) }, { "velocity", "Velocity", VtValue(TfToken(kUtilityMotionVectorsVelocity)) }, { "normalized", "Normalized", VtValue(TfToken(kUtilityMotionVectorsNormalized)) } };
     c.settings.push_back(motionVectorMode);
 
+    RenderSettingsKnobs::CuratedSetting cryptomatteDepth;
+
+    cryptomatteDepth.key = kUtilitySettingCryptomatteDepth;
+    cryptomatteDepth.name = "cryptomatteDepth";
+    cryptomatteDepth.tooltip = "How many objects, materials or assets each pixel of the CryptoObject, CryptoMaterial and CryptoAsset AOVs keeps, with their coverage, two to a layer. Where more meet in a pixel, those covering the least of it are dropped.";
+    cryptomatteDepth.defaultValue = VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth));
+    cryptomatteDepth.hasRange = true;
+    cryptomatteDepth.minimum = 1;
+    cryptomatteDepth.displayMaximum = 16;
+    c.settings.push_back(cryptomatteDepth);
+
     RenderSettingsKnobs::CuratedSetting projection;
 
     projection.key = kUtilitySettingProjection;

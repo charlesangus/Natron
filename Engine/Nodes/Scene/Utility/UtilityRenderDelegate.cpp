@@ -26,6 +26,7 @@
 #include "UtilityRenderDelegate.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -428,6 +429,22 @@ UtilityRenderParam::aovPrimvar() const
     const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
 
     return _aovPrimvar;
+}
+
+void
+UtilityRenderParam::setCryptomatteAovs(const TfTokenVector& names)
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    _cryptomatteAovs = names;
+}
+
+TfTokenVector
+UtilityRenderParam::cryptomatteAovs() const
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    return _cryptomatteAovs;
 }
 
 void
@@ -884,6 +901,7 @@ UtilityRenderDelegate::GetRenderSettingDescriptors() const
         HdRenderSettingDescriptor { "Transform Motion Blur", TfToken(kUtilitySettingTransformMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Deformation Motion Blur", TfToken(kUtilitySettingDeformationMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Motion Vector Mode", TfToken(kUtilitySettingMotionVectorMode), VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) },
+        HdRenderSettingDescriptor { "Cryptomatte Depth", TfToken(kUtilitySettingCryptomatteDepth), VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth)) },
         HdRenderSettingDescriptor { "Subdivision Level", TfToken(kUtilitySettingSubdivLevel), VtValue(UtilitySubdivRefinement::kDefaultLevel) },
         HdRenderSettingDescriptor { "Max Subdivided Triangles", TfToken(kUtilitySettingMaxSubdivTriangles), VtValue(static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles)) },
         HdRenderSettingDescriptor { "Projection", TfToken(kUtilitySettingProjection), VtValue(TfToken(kUtilityProjectionCamera)) },
@@ -946,6 +964,26 @@ UtilityRenderDelegate::GetRenderStats() const
         motionWarning = "The topology of " + motionWarning + " changes within the shutter, so they do not deform there.";
     }
     dictionary[kUtilityStatMotionWarning] = VtValue(motionWarning);
+
+    const TfTokenVector cryptomatteAovs = _renderParam->cryptomatteAovs();
+
+    if (!cryptomatteAovs.empty()) {
+        const std::array<std::set<std::string>, kUtilityCryptomatteLevels> names = _scene->cryptomatteNames();
+        std::array<VtDictionary, kUtilityCryptomatteLevels> metadata;
+
+        for (const TfToken& name : cryptomatteAovs) {
+            UtilityAov aov = UtilityAov::Color;
+            std::size_t level = 0;
+
+            if (!utilityAovFind(name, &aov) || !utilityCryptomatteLevel(aov, &level)) {
+                continue;
+            }
+            if (metadata[level].empty()) {
+                metadata[level] = utilityCryptomatteMetadata(utilityAovInfo(aov).name, names[level]);
+            }
+            dictionary["aovMetadata:" + name.GetString()] = VtValue(metadata[level]);
+        }
+    }
 
     return dictionary;
 }

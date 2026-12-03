@@ -436,6 +436,31 @@ primSource(HdSceneDelegate* sceneDelegate,
     return index ? index->GetPrim(id).dataSource : HdContainerDataSourceHandle();
 }
 
+// The prim's asset at the CryptoAsset level: its innermost ancestor that is a USD model, which the scene index gives a
+// model container, or its top-level ancestor in a scene without models.
+SdfPath
+assetPath(HdSceneDelegate* sceneDelegate,
+          const SdfPath& id)
+{
+    const SdfPathVector prefixes = id.GetPrefixes();
+
+    if (prefixes.empty()) {
+        return SdfPath();
+    }
+
+    static const TfToken model("model");
+
+    for (auto prefix = prefixes.rbegin(); prefix != prefixes.rend(); ++prefix) {
+        const HdContainerDataSourceHandle prim = primSource(sceneDelegate, *prefix);
+
+        if (prim && prim->Get(model)) {
+            return *prefix;
+        }
+    }
+
+    return prefixes.front();
+}
+
 bool
 variesWithin(const HdIntArrayDataSourceHandle& source,
              float open,
@@ -565,6 +590,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         scene->setPrimId(_geometry, GetPrimId());
     } else {
         _geometry = scene->addGeometry(id, GetPrimId());
+        scene->setAssetPath(_geometry, assetPath(sceneDelegate, id));
         _contentSynced = false;
         _transformMotion.reset();
     }

@@ -45,6 +45,7 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
@@ -60,7 +61,8 @@ class UtilityRenderParam;
 class UtilityAovFilm : public WavefrontFilm {
 public:
     UtilityAovFilm(const PXR_NS::HdRenderPassAovBindingVector& bindings,
-                   bool progressive);
+                   bool progressive,
+                   std::uint32_t cryptomatteDepth = kWavefrontDefaultCryptomatteDepth);
     virtual ~UtilityAovFilm();
 
     UtilityAovFilm(const UtilityAovFilm&) = delete;
@@ -97,6 +99,8 @@ private:
     // The bound light groups, by name, and the buffers of each.
     std::vector<PXR_NS::TfToken> _lightGroups;
     std::vector<std::vector<UtilityRenderBuffer*>> _lightGroupBuffers;
+    // The Cryptomatte levels' buffers are in _buffers too, but take their pixels from here rather than from samples.
+    UtilityCryptomatte _cryptomatte;
     const bool _progressive;
     std::size_t _drawn = 0;
     std::size_t _published = 0;
@@ -147,6 +151,7 @@ private:
         bool raster = false;
         int rasterSamples = 0;
         WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+        std::uint32_t cryptomatteDepth = 0;
         UtilityUnwrapTarget unwrap;
         WavefrontSampling sampling;
         WavefrontMotion motion;

@@ -113,12 +113,21 @@ struct ShadeLightsGlobals {
     const NATRON_NAMESPACE::KernelShadeLightsParams* params;
 };
 
+struct CryptomatteGlobals {
+    KernelBuffer hitGeometry;
+    KernelBuffer weights;
+    KernelBuffer ids;
+    KernelBuffer slots;
+    KernelBuffer totals;
+    const NATRON_NAMESPACE::KernelCryptomatteParams* params;
+};
+
 // numthreads in every kernel.
 const std::uint32_t kGroupSize = 64;
 
 // What ShadeSurface's cameraRows binding reads when nothing asks for an AOV of the camera: an identity
 // view, and zero scales that give zero motion vectors.
-const float kNoCameraRows[kKernelCameraRows * 4] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
+const float kNoCameraRows[NATRON_NAMESPACE::kKernelCameraRows * 4] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
 
 const std::uint32_t kNoLightGroups[1] = { NATRON_NAMESPACE::kKernelNoLightGroup };
 
@@ -134,6 +143,7 @@ extern "C" void utilityRayGenUv(KernelVarying*, void* entryPointParams, void* gl
 extern "C" void utilityShadeSurface(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityResolveHits(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityShadeLights(KernelVarying*, void* entryPointParams, void* globalParams);
+extern "C" void utilityCryptomatte(KernelVarying*, void* entryPointParams, void* globalParams);
 
 NATRON_NAMESPACE_ENTER
 
@@ -341,6 +351,34 @@ runShadeLightsKernel(const KernelShadeLightsParams& params,
     };
 
     utilityShadeLights(&varying, nullptr, &globals);
+}
+
+void
+runCryptomatteKernel(const KernelCryptomatteParams& params,
+                     const std::uint32_t* hitGeometry,
+                     const float* weights,
+                     const std::uint32_t* ids,
+                     std::uint32_t* slots,
+                     float* totals)
+{
+    const std::size_t count = params.count;
+
+    if (count == 0) {
+        return;
+    }
+
+    KernelVarying varying = varyingFor(count);
+    const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
+    CryptomatteGlobals globals {
+        { hitGeometry, count },
+        { weights, count },
+        { ids, count },
+        { slots, pixels * params.slots * 2 },
+        { totals, pixels },
+        &params,
+    };
+
+    utilityCryptomatte(&varying, nullptr, &globals);
 }
 
 NATRON_NAMESPACE_EXIT

@@ -70,6 +70,8 @@ const std::uint32_t kWavefrontDefaultMaxCutouts = 16;
 const std::uint32_t kWavefrontDefaultMaxRayDepth = 10;
 const std::uint32_t kWavefrontDefaultReflectionDepth = 1;
 const std::uint32_t kWavefrontDefaultRefractionDepth = 2;
+// The default for WavefrontFrame::cryptomatteDepth.
+const std::uint32_t kWavefrontDefaultCryptomatteDepth = 6;
 // How a pixel is sampled: samplesPerSide squared samples over a filterWidth-pixel square, and which of
 // them a render draws. One sample per pixel goes through its centre with a weight of one.
 struct WavefrontSampling {
@@ -185,6 +187,8 @@ struct WavefrontFrame {
     // that does not. wavefrontDrawSamples() fills it in from the motion it draws with.
     std::vector<float> cameraSteps;
     WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+    // The (id, coverage) ranks each pixel of a Cryptomatte level keeps, two to a layer.
+    std::uint32_t cryptomatteDepth = kWavefrontDefaultCryptomatteDepth;
     // wavefrontDrawSamples() fills it in from the motion it draws with; all zero, the vectors are zero.
     std::array<float, kWavefrontMotionCameraFloats> motionCameras {};
     // Raster mode, for the Camera mapping on a device that draws visibility buffers: each pass rasterizes which
@@ -237,7 +241,9 @@ static_assert(kKernelAovZlinear == utilityAovIndex(UtilityAov::Zlinear) && kKern
                   && kKernelAovCoverage == utilityAovIndex(UtilityAov::Coverage) && kKernelAovPrimvar == utilityAovIndex(UtilityAov::Primvar)
                   && kKernelAovDiffuse == utilityAovIndex(UtilityAov::Diffuse) && kKernelAovSpecular == utilityAovIndex(UtilityAov::Specular)
                   && kKernelAovReflection == utilityAovIndex(UtilityAov::Reflection) && kKernelAovRefraction == utilityAovIndex(UtilityAov::Refraction)
-                  && kKernelAovEmission == utilityAovIndex(UtilityAov::Emission) && kKernelAovShadow == utilityAovIndex(UtilityAov::Shadow),
+                  && kKernelAovEmission == utilityAovIndex(UtilityAov::Emission) && kKernelAovShadow == utilityAovIndex(UtilityAov::Shadow)
+                  && kKernelAovCryptoObject == utilityAovIndex(UtilityAov::CryptoObject) && kKernelAovCryptoMaterial == utilityAovIndex(UtilityAov::CryptoMaterial)
+                  && kKernelAovCryptoAsset == utilityAovIndex(UtilityAov::CryptoAsset),
               "ShadeSurface's data AOVs are named by their UtilityAov index");
 
 // The colour, depth and ids, which a film that names no AOVs of its own takes.
@@ -289,6 +295,16 @@ wavefrontDataAovOffset(std::uint32_t dataAovs,
                        std::size_t count)
 {
     return kernelDataAovStart(dataAovs, static_cast<std::uint32_t>(utilityAovIndex(aov))) * count;
+}
+
+// The bytes per sample of aov's plane in a WavefrontTile: a Cryptomatte level's is the one float of the id a
+// sample hit, which the film ranks into the four floats of each of its buffers' pixels.
+inline std::size_t
+wavefrontTilePlaneBytes(UtilityAov aov)
+{
+    const std::size_t index = utilityAovIndex(aov);
+
+    return (index < 32 && ((kKernelCryptoAovs >> index) & 1u)) ? sizeof(float) : utilityAovPixelBytes(aov);
 }
 
 // Where light group plane group starts in an aovOut of count rays holding dataAovs, in floats.

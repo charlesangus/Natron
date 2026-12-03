@@ -195,9 +195,15 @@ const std::uint32_t kKernelAovReflection = 20;
 const std::uint32_t kKernelAovRefraction = 21;
 const std::uint32_t kKernelAovEmission = 22;
 const std::uint32_t kKernelAovShadow = 23;
+const std::uint32_t kKernelAovCryptoObject = 25;
+const std::uint32_t kKernelAovCryptoMaterial = 26;
+const std::uint32_t kKernelAovCryptoAsset = 27;
+// The Cryptomatte levels, kCryptoAovs in Kernels/AovData.slang: a camera ray writes one float, the bits of the
+// hashed name it hit at that level, which the film ranks per pixel rather than averages.
+const std::uint32_t kKernelCryptoAovs = (1u << kKernelAovCryptoObject) | (1u << kKernelAovCryptoMaterial) | (1u << kKernelAovCryptoAsset);
 const std::uint32_t kKernelDataAovs = (1u << kKernelAovZlinear) | (1u << kKernelAovZdistance) | (1u << kKernelAovP) | (1u << kKernelAovPeye) | (1u << kKernelAovN)
     | (1u << kKernelAovNg) | (1u << kKernelAovNeye) | (1u << kKernelAovUv) | (1u << kKernelAovSt) | (1u << kKernelAovMotionFwd) | (1u << kKernelAovMotionBwd) | (1u << kKernelAovAlbedo) | (1u << kKernelAovCoverage)
-    | (1u << kKernelAovPrimvar);
+    | (1u << kKernelAovPrimvar) | kKernelCryptoAovs;
 // The lighting lobes, kLightingAovs in Kernels/AovData.slang, which every bounce adds to.
 const std::uint32_t kKernelLightingAovs = (1u << kKernelAovDiffuse) | (1u << kKernelAovSpecular) | (1u << kKernelAovReflection) | (1u << kKernelAovRefraction)
     | (1u << kKernelAovEmission) | (1u << kKernelAovShadow);
@@ -210,7 +216,7 @@ const std::size_t kKernelShadowLobeWords = 8;
 inline std::size_t
 kernelDataAovComponents(std::uint32_t aov)
 {
-    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage) {
+    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage || ((kKernelCryptoAovs >> aov) & 1u)) {
         return 1;
     }
     if (aov == kKernelAovUv || aov == kKernelAovSt || aov == kKernelAovMotionFwd || aov == kKernelAovMotionBwd) {
@@ -266,6 +272,19 @@ struct KernelShadeLightsParams {
     std::uint32_t padding[3];
 };
 
+// Mirrors CryptomatteParams in Kernels/Cryptomatte.slang: count samples of a tile tileWidth pixels wide at
+// (tileX, tileY), landing in a film filmWidth by filmHeight pixels with slots ids per pixel.
+struct KernelCryptomatteParams {
+    std::uint32_t count;
+    std::uint32_t tileX;
+    std::uint32_t tileY;
+    std::uint32_t tileWidth;
+    std::uint32_t filmWidth;
+    std::uint32_t filmHeight;
+    std::uint32_t slots;
+    std::uint32_t padding;
+};
+
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.
 struct KernelResolveParams {
     float pixelFootprint[4];
@@ -319,6 +338,11 @@ struct KernelGeometryRecord {
     std::uint32_t normalStride;
     std::uint32_t primvarOffset;
     std::uint32_t primvarBinding;
+    // The Cryptomatte hashes of the prim's path, its material's and its asset's; 0 for none.
+    std::uint32_t cryptoObject;
+    std::uint32_t cryptoMaterial;
+    std::uint32_t cryptoAsset;
+    std::uint32_t padding;
 };
 
 const std::uint32_t kKernelStBindingNone = 0xffffffffu;
@@ -545,6 +569,18 @@ void runShadeLightsKernel(const KernelShadeLightsParams& params,
                           const std::uint32_t* shadowLobes = nullptr,
                           float* aovOut = nullptr,
                           std::size_t aovFloats = 0);
+
+/**
+ * @brief Runs the C++ build of Cryptomatte.slang over a tile's params.count samples: each of positive filter
+ * weight adds it to its pixel's totals and, when it hit something with a nonzero id, to that id's slot of the pixel's
+ * params.slots in slots, as (id, the weight's bits) pairs. MT-safe for tiles that do not overlap.
+ **/
+void runCryptomatteKernel(const KernelCryptomatteParams& params,
+                          const std::uint32_t* hitGeometry,
+                          const float* weights,
+                          const std::uint32_t* ids,
+                          std::uint32_t* slots,
+                          float* totals);
 
 NATRON_NAMESPACE_EXIT
 

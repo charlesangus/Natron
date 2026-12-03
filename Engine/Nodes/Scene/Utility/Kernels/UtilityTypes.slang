@@ -125,6 +125,11 @@ public struct GeometryRecord
     public uint normalStride;
     public uint primvarOffset;
     public uint primvarBinding;
+    // The Cryptomatte hashes of the prim's path, its material's and its asset's; 0 for none.
+    public uint cryptoObject;
+    public uint cryptoMaterial;
+    public uint cryptoAsset;
+    public uint padding;
 };
 
 // UtilityMaterialDesc::Kind

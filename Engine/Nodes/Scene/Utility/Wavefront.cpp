@@ -1013,6 +1013,10 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             normalCount,
             primvarOffset,
             primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvarBinding) : kKernelPrimvarBindingNone,
+            geometry.cryptoObject,
+            geometry.cryptoMaterial,
+            geometry.cryptoAsset,
+            0u,
         };
 
         _geometries.push_back(record);

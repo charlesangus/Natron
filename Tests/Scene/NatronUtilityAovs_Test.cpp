@@ -34,6 +34,7 @@
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/aov.h>
@@ -62,6 +63,7 @@
 
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
@@ -240,6 +242,31 @@ addStripeAt(UtilityScene& scene,
     scene.setInstances(id, { GfMatrix4d(1.) });
 
     return id;
+}
+
+// A rectangle covering [x0, x1) along x and the frame along y.
+void
+addSpan(UtilityScene& scene,
+        const std::string& path,
+        float x0,
+        float x1)
+{
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath(path), 1);
+
+    scene.setTopology(id, VtVec3fArray { GfVec3f(x0, -50.f, 0.f), GfVec3f(x1, -50.f, 0.f), GfVec3f(x1, 50.f, 0.f), GfVec3f(x0, 50.f, 0.f) }, VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 0.5f, 0.25f, 1.f) });
+    scene.setInstances(id, { GfMatrix4d(1.) });
+}
+
+// The bits of a Cryptomatte id, which a layer stores as a float.
+std::uint32_t
+idBits(float id)
+{
+    std::uint32_t bits;
+
+    std::memcpy(&bits, &id, sizeof(bits));
+
+    return bits;
 }
 
 // A block eight pixels wide, covering [-4, 4) along x and the frame along y, that moves 10 pixels a frame
@@ -589,7 +616,7 @@ TEST_P(NatronUtilityAovFilm, AColourOnlyFrameAsksForNoDataAovsAndKeepsNoPicks)
     }
 }
 
-TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
+TEST_P(NatronUtilityAovFilm, UnboundAovsCostNothingAndACryptomatteLevelAddsOneFloatARay)
 {
     if (!available()) {
         return;
@@ -616,8 +643,11 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     UtilityAovFilm fourFilm(four.bindings(), false);
     UtilityAovFilm moreFilm(more.bindings(), false);
 
+    EXPECT_EQ(0u, wavefrontDataAovs(fourFilm.aovs()));
+    EXPECT_EQ(0u, wavefrontAovFloats(fourFilm.aovs()));
     EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::CryptoObject));
     EXPECT_FALSE(moreFilm.aovs().has(UtilityAov::N));
+    EXPECT_EQ(1u, wavefrontAovFloats(moreFilm.aovs()));
     draw(scene, fourFilm);
     draw(scene, moreFilm);
 
@@ -633,6 +663,7 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     const std::vector<std::int32_t> instanceFour = four.pixels<std::int32_t>(instanceId);
     const std::vector<std::int32_t> instanceMore = more.pixels<std::int32_t>(instanceId);
     const std::vector<GfVec4f> crypto = more.pixels<GfVec4f>(instanceId + 1);
+    const std::uint32_t stripe = utilityCryptomatteHash("/stripe");
 
     ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), colorMore.size());
     ASSERT_EQ(colorFour.size(), colorMore.size());
@@ -655,12 +686,125 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
                 EXPECT_LT(depthMore[at], 1.f) << "pixel " << x << ", " << y;
                 EXPECT_GE(primMore[at], 0) << "pixel " << x << ", " << y;
                 EXPECT_GE(instanceMore[at], 0) << "pixel " << x << ", " << y;
+                EXPECT_EQ(stripe, idBits(crypto[at][0])) << "pixel " << x << ", " << y;
+                EXPECT_NEAR(1.f, crypto[at][1], 1e-6f) << "pixel " << x << ", " << y;
+                EXPECT_EQ(0.f, crypto[at][2]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(0.f, crypto[at][3]) << "pixel " << x << ", " << y;
             } else {
                 EXPECT_EQ(1.f, depthMore[at]) << "pixel " << x << ", " << y;
                 EXPECT_EQ(-1, primMore[at]) << "pixel " << x << ", " << y;
                 EXPECT_EQ(-1, instanceMore[at]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(GfVec4f(0.f), crypto[at]) << "pixel " << x << ", " << y;
             }
-            EXPECT_EQ(GfVec4f(0.f), crypto[at]) << "pixel " << x << ", " << y;
+        }
+    }
+}
+
+TEST_P(NatronUtilityAovFilm, TwoPrimsHalfCoveringAPixelTakeTwoRanksOfHalfItsCoverage)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    Bound bound;
+
+    addSpan(scene, "/left", 0.f, 0.5f);
+    addSpan(scene, "/right", 0.5f, 1.f);
+    bindColor(bound);
+    bound.bind("CryptoObject00");
+    bound.bind("CryptoObject01");
+
+    UtilityAovFilm film(bound.bindings(), false);
+    WavefrontFrame frame = makeFrame();
+
+    frame.sampling.samplesPerSide = 8;
+    draw(scene, film, WavefrontMotion(), frame);
+
+    const std::vector<GfVec4f> ranks = bound.pixels<GfVec4f>(colorBuffers());
+    const std::vector<GfVec4f> deeper = bound.pixels<GfVec4f>(colorBuffers() + 1);
+    const std::uint32_t left = utilityCryptomatteHash("/left");
+    const std::uint32_t right = utilityCryptomatteHash("/right");
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), ranks.size());
+    ASSERT_EQ(ranks.size(), deeper.size());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+            const GfVec4f& pixel = ranks[at];
+
+            EXPECT_EQ(GfVec4f(0.f), deeper[at]) << "pixel " << x << ", " << y;
+            if (x != kStripeColumn) {
+                EXPECT_EQ(GfVec4f(0.f), pixel) << "pixel " << x << ", " << y;
+                continue;
+            }
+
+            const std::uint32_t first = idBits(pixel[0]);
+            const std::uint32_t second = idBits(pixel[2]);
+
+            EXPECT_TRUE((first == left && second == right) || (first == right && second == left)) << "pixel " << x << ", " << y;
+            EXPECT_NEAR(0.5f, pixel[1], 0.07f) << "pixel " << x << ", " << y;
+            EXPECT_NEAR(0.5f, pixel[3], 0.07f) << "pixel " << x << ", " << y;
+            EXPECT_GE(pixel[1], pixel[3]) << "pixel " << x << ", " << y;
+            EXPECT_NEAR(1.f, pixel[1] + pixel[3], 1e-5f) << "pixel " << x << ", " << y;
+        }
+    }
+}
+
+TEST_P(NatronUtilityAovFilm, MoreIdsThanTheDepthKeepTheSixCoveringTheMost)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    Bound bound;
+    // Widths in 32nds of the pixel, which the samples' 32 columns cover exactly; the last two fall past the depth.
+    const int widths[] = { 9, 7, 5, 4, 3, 2, 1, 1 };
+    const std::size_t count = sizeof(widths) / sizeof(widths[0]);
+    std::vector<std::uint32_t> ids;
+    int start = 0;
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string path = "/span" + std::to_string(i);
+
+        addSpan(scene, path, start / 32.f, (start + widths[i]) / 32.f);
+        ids.push_back(utilityCryptomatteHash(path));
+        start += widths[i];
+    }
+    ASSERT_EQ(32, start);
+    bindColor(bound);
+    for (const char* name : { "CryptoObject00", "CryptoObject01", "CryptoObject02", "CryptoObject03" }) {
+        bound.bind(name);
+    }
+
+    UtilityAovFilm film(bound.bindings(), false);
+    WavefrontFrame frame = makeFrame();
+
+    frame.sampling.samplesPerSide = 32;
+    draw(scene, film, WavefrontMotion(), frame);
+
+    std::vector<std::vector<GfVec4f>> layers;
+
+    for (std::size_t layer = 0; layer < 4; ++layer) {
+        layers.push_back(bound.pixels<GfVec4f>(colorBuffers() + layer));
+        ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), layers.back().size());
+    }
+    for (int y = 0; y < kSize; ++y) {
+        const std::size_t at = static_cast<std::size_t>(y) * kSize + kStripeColumn;
+
+        for (std::size_t layer = 0; layer < layers.size(); ++layer) {
+            const GfVec4f& pixel = layers[layer][at];
+
+            for (std::size_t pair = 0; pair < 2; ++pair) {
+                const std::size_t rank = 2 * layer + pair;
+
+                if (rank < kWavefrontDefaultCryptomatteDepth) {
+                    EXPECT_EQ(ids[rank], idBits(pixel[2 * pair])) << "rank " << rank << " row " << y;
+                    EXPECT_NEAR(widths[rank] / 32.f, pixel[2 * pair + 1], 0.02f) << "rank " << rank << " row " << y;
+                } else {
+                    EXPECT_EQ(0.f, pixel[2 * pair]) << "rank " << rank << " row " << y;
+                    EXPECT_EQ(0.f, pixel[2 * pair + 1]) << "rank " << rank << " row " << y;
+                }
+            }
         }
     }
 }
@@ -1069,5 +1213,64 @@ TEST_P(NatronUtilityAovFilm, TheLightGroupsSumToTheColour)
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityAovFilm, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm));
+
+TEST(NatronUtilityAovs, TheRenderStatsMapEachBoundLayersNamesToTheirHashes)
+{
+    UtilityRenderDelegate delegate;
+    UtilityRenderParam* const param = static_cast<UtilityRenderParam*>(delegate.GetRenderParam());
+    UtilityScene* const scene = param->scene();
+    const UtilityScene::GeometryId left = scene->addGeometry(SdfPath("/World/Left"), 1);
+    const UtilityScene::GeometryId right = scene->addGeometry(SdfPath("/World/Right"), 2);
+
+    scene->setMaterialId(left, SdfPath("/Materials/Red"));
+    scene->setAssetPath(left, SdfPath("/World"));
+    scene->setAssetPath(right, SdfPath("/World"));
+    param->setCryptomatteAovs({ TfToken("CryptoObject00"), TfToken("CryptoObject01"), TfToken("CryptoMaterial00") });
+
+    const VtDictionary stats = delegate.GetRenderStats();
+    char objects[128];
+    char materials[64];
+
+    std::snprintf(objects, sizeof(objects), "{\"/World/Left\":\"%08x\",\"/World/Right\":\"%08x\"}", utilityCryptomatteHash("/World/Left"), utilityCryptomatteHash("/World/Right"));
+    std::snprintf(materials, sizeof(materials), "{\"/Materials/Red\":\"%08x\"}", utilityCryptomatteHash("/Materials/Red"));
+
+    const struct {
+        const char* aov;
+        const char* name;
+        const char* manifest;
+    } expected[] = {
+        { "CryptoObject00", "CryptoObject", objects },
+        { "CryptoObject01", "CryptoObject", objects },
+        { "CryptoMaterial00", "CryptoMaterial", materials },
+    };
+
+    for (const auto& layer : expected) {
+        const std::string key = std::string("aovMetadata:") + layer.aov;
+
+        ASSERT_EQ(1u, stats.count(key)) << key;
+
+        const VtDictionary metadata = VtDictionaryGet<VtDictionary>(stats, key, VtDefault = VtDictionary());
+
+        EXPECT_EQ(std::string(layer.name), VtDictionaryGet<std::string>(metadata, "name", VtDefault = std::string())) << key;
+        EXPECT_EQ(std::string("MurmurHash3_32"), VtDictionaryGet<std::string>(metadata, "hash", VtDefault = std::string())) << key;
+        EXPECT_EQ(std::string("uint32_to_float32"), VtDictionaryGet<std::string>(metadata, "conversion", VtDefault = std::string())) << key;
+        EXPECT_EQ(std::string(layer.manifest), VtDictionaryGet<std::string>(metadata, "manifest", VtDefault = std::string())) << key;
+    }
+    EXPECT_EQ(0u, stats.count("aovMetadata:CryptoAsset00"));
+
+    char assets[64];
+
+    std::snprintf(assets, sizeof(assets), "{\"/World\":\"%08x\"}", utilityCryptomatteHash("/World"));
+    EXPECT_EQ(std::string(assets), utilityCryptomatteManifest(scene->cryptomatteNames()[2]));
+}
+
+TEST(NatronUtilityAovs, AManifestEscapesWhatJsonCannotHoldBare)
+{
+    char expected[64];
+
+    std::snprintf(expected, sizeof(expected), "{\"/a\\\"b\":\"%08x\"}", utilityCryptomatteHash("/a\"b"));
+    EXPECT_EQ(std::string(expected), utilityCryptomatteManifest({ "/a\"b" }));
+    EXPECT_EQ(std::string("{}"), utilityCryptomatteManifest({}));
+}
 
 } // namespace

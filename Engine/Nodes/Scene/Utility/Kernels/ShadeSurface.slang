@@ -494,6 +494,9 @@ void writeDataAovs(uint index, GeometryRecord geometry, uint instance, uint prim
         writeAov(kAovUv, index, float3(0.0));
         writeAov(kAovSt, index, float3(0.0));
     }
+    writeAov(kAovCryptoObject, index, float3(asfloat(geometry.cryptoObject)));
+    writeAov(kAovCryptoMaterial, index, float3(asfloat(geometry.cryptoMaterial)));
+    writeAov(kAovCryptoAsset, index, float3(asfloat(geometry.cryptoAsset)));
     if (aovWanted(mask, kAovMotionFwd))
         writeAov(kAovMotionFwd, index, float3(motionVector(0, geometry, instance, primitive, u, v), 0.0));
     if (aovWanted(mask, kAovMotionBwd))

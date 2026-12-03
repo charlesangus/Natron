@@ -23,6 +23,10 @@ public static const uint kAovReflection = 20;
 public static const uint kAovRefraction = 21;
 public static const uint kAovEmission = 22;
 public static const uint kAovShadow = 23;
+public static const uint kAovCryptoObject = 25;
+public static const uint kAovCryptoMaterial = 26;
+public static const uint kAovCryptoAsset = 27;
+public static const uint kCryptoAovs = (1u << kAovCryptoObject) | (1u << kAovCryptoMaterial) | (1u << kAovCryptoAsset);
 public static const uint kLightingAovs = (1u << kAovDiffuse) | (1u << kAovSpecular) | (1u << kAovReflection) | (1u << kAovRefraction)
     | (1u << kAovEmission) | (1u << kAovShadow);
 
@@ -42,7 +46,7 @@ public bool aovWanted(uint mask, uint aov)
 // The floats of one pixel of an AOV, as utilityAovComponents() counts them.
 public uint aovComponents(uint aov)
 {
-    if (aov == kAovZlinear || aov == kAovZdistance || aov == kAovCoverage)
+    if (aov == kAovZlinear || aov == kAovZdistance || aov == kAovCoverage || aovWanted(kCryptoAovs, aov))
         return 1;
     if (aov == kAovUv || aov == kAovSt || aov == kAovMotionFwd || aov == kAovMotionBwd)
         return 2;

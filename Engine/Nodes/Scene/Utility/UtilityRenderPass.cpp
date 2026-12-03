@@ -143,8 +143,10 @@ boundAovPrimvar(const HdRenderPassAovBindingVector& bindings)
 } // anon namespace
 
 UtilityAovFilm::UtilityAovFilm(const HdRenderPassAovBindingVector& bindings,
-                               bool progressive)
-    : _progressive(progressive)
+                               bool progressive,
+                               std::uint32_t cryptomatteDepth)
+    : _cryptomatte(cryptomatteDepth)
+    , _progressive(progressive)
 {
     const UtilityAovMask produced = wavefrontProducedAovs().mask;
     const TfToken primvar = boundAovPrimvar(bindings);
@@ -171,8 +173,17 @@ UtilityAovFilm::UtilityAovFilm(const HdRenderPassAovBindingVector& bindings,
             _lightGroupBuffers[plane].push_back(buffer);
             continue;
         }
-        if (produced & utilityAovBit(aov)) {
-            _buffers[utilityAovIndex(aov)].push_back(buffer);
+        if (!(produced & utilityAovBit(aov))) {
+            continue;
+        }
+        _buffers[utilityAovIndex(aov)].push_back(buffer);
+
+        std::size_t level = 0;
+
+        if (utilityCryptomatteLevel(aov, &level)) {
+            const std::string digits = utilityAovSuffix(binding.aovName).GetString();
+
+            _cryptomatte.bind(level, buffer, static_cast<unsigned int>((digits[0] - '0') * 10 + (digits[1] - '0')));
         }
     }
 #ifdef NATRON_HAVE_GPU
@@ -238,8 +249,9 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
     for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
         const UtilityAov aov = static_cast<UtilityAov>(index);
         const void* values = tile.plane(aov);
+        std::size_t level = 0;
 
-        if (!values || _buffers[index].empty()) {
+        if (!values || _buffers[index].empty() || utilityCryptomatteLevel(aov, &level)) {
             continue;
         }
         // The buffers were cleared for a frame that may stay on the device; a tile is the first need of their host pixels.
@@ -275,6 +287,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
             });
         }
     }
+    _cryptomatte.gather(tile);
     if (planes.empty()) {
         return;
     }
@@ -367,6 +380,7 @@ UtilityAovFilm::leaveDevice()
         _deviceAovs->drop();
     }
 #endif
+    _cryptomatte.reset();
     _drawn = 0;
     _published = 0;
 }
@@ -386,6 +400,7 @@ UtilityAovFilm::publish()
 {
     const utilityProfile::Scope timed(utilityProfile::Stage::PublishPass);
 
+    _cryptomatte.resolve();
     for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
 #ifdef NATRON_HAVE_GPU
         const UtilityAov aov = static_cast<UtilityAov>(index);
@@ -739,7 +754,7 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -822,6 +837,18 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         return;
     }
 
+    TfTokenVector cryptomatteAovs;
+
+    for (const HdRenderPassAovBinding& binding : bindings) {
+        UtilityAov aov = UtilityAov::Color;
+        std::size_t level = 0;
+
+        if (utilityAovFind(binding.aovName, &aov) && utilityCryptomatteLevel(aov, &level)) {
+            cryptomatteAovs.push_back(binding.aovName);
+        }
+    }
+    _renderParam->setCryptomatteAovs(cryptomatteAovs);
+
     UtilityScene* const scene = _renderParam->scene();
 
     const VtValue shown = GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kRenderDelegateUtilityShownTagsSetting));
@@ -858,6 +885,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
     frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
     frame.motionVectors = motionVectorsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMotionVectorMode)));
+    frame.cryptomatteDepth = static_cast<std::uint32_t>(std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingCryptomatteDepth)), static_cast<int>(kWavefrontDefaultCryptomatteDepth))));
 
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*GetRenderIndex()->GetRenderDelegate());
 
@@ -888,6 +916,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.raster = frame.raster;
     key.rasterSamples = frame.rasterSamples;
     key.motionVectors = frame.motionVectors;
+    key.cryptomatteDepth = frame.cryptomatteDepth;
     key.unwrap = unwrap;
     key.maxCutouts = frame.maxCutouts;
     key.maxRayDepth = frame.maxRayDepth;
@@ -975,7 +1004,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         std::string failure;
 
         try {
-            UtilityAovFilm film(frameBindings, progressive);
+            UtilityAovFilm film(frameBindings, progressive, frame.cryptomatteDepth);
             WavefrontFrame drawn = frame;
 
             drawn.interactive = interactive;

@@ -147,6 +147,10 @@
 #define kUtilityMotionVectorsVelocity "velocity"
 #define kUtilityMotionVectorsNormalized "normalized"
 
+// Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
+// kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
+#define kUtilitySettingCryptomatteDepth "cryptomatteDepth"
+
 // How pixels map to rays: Projection, a TfToken, one of the four values below. Overscan, an int, is how
 // many pixels the frame grows by on every side, for each projection but uvUnwrap. A uvUnwrap render
 // bakes the prim at UV Prim, a std::string path, through its UV Primvar, a std::string, over the UDIM
@@ -284,6 +288,10 @@ public:
     void setAovPrimvar(const PXR_NS::TfToken& name);
     PXR_NS::TfToken aovPrimvar() const;
 
+    // The names of the Cryptomatte layers the last frame bound, which the render stats give metadata for. MT-safe.
+    void setCryptomatteAovs(const PXR_NS::TfTokenVector& names);
+    PXR_NS::TfTokenVector cryptomatteAovs() const;
+
     /**
      * @brief Runs body on a thread of its own and returns at once, because Hydra's sync and everything
      * else under Render() holds locks the host's main thread can block on. Returns false, without
@@ -335,6 +343,7 @@ private:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
     mutable std::mutex _aovPrimvarMutex;
     PXR_NS::TfToken _aovPrimvar;
+    PXR_NS::TfTokenVector _cryptomatteAovs;
     // Serializes starting and waiting for frames, and is held only for as long as a cancelled frame takes to return.
     std::mutex _threadMutex;
     // One thread draws every frame, so a frame does not pay for a thread's creation.

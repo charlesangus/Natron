@@ -159,7 +159,7 @@ static_assert(utility_resolve_hits_storage_buffers == 15);
 static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes && utility_raster_hits_storage_buffers == 5);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
-static_assert(sizeof(KernelGeometryRecord) == 64);
+static_assert(sizeof(KernelGeometryRecord) == 80);
 static_assert(sizeof(KernelMaterialRecord) == 144 && sizeof(KernelTextureBinding) == 112 && sizeof(KernelProjectionRecord) == 256);
 
 const std::size_t kRayArrays = kUtilityRayArrays;
@@ -1403,7 +1403,7 @@ WavefrontGpu::Implementation::reserveReadback(std::size_t rays,
         if (aov == UtilityAov::LightGroup) {
             continue;
         }
-        if (aovs.has(aov) && !stage(rays * utilityAovPixelBytes(aov), utilityAovInfo(aov).name.c_str(), readback.planes[index])) {
+        if (aovs.has(aov) && !stage(rays * wavefrontTilePlaneBytes(aov), utilityAovInfo(aov).name.c_str(), readback.planes[index])) {
             readback = BatchReadback();
 
             return false;
@@ -2018,7 +2018,7 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
     const std::uint64_t lights = std::min<std::uint64_t>(shadeTables.lightCount(), kLightBatch);
     const std::uint64_t resolve = kRayArrays * f + 2 * kHitArrays * f;
     // The rays, weights, hits, hit ids, colours, depths, prim and instance ids, the visibility buffer, and the AOVs
-    // with the light group planes.
+    // with the light group planes, a Cryptomatte level's id among them; its ranks are kept on the host.
     std::uint64_t bytes = kRayArrays * f + f + 2 * kHitArrays * f + 4 * f + 3 * f + 2 * sizeof(std::uint32_t) + wavefrontAovFloats(aovs) * f;
     const std::uint64_t lobes = wavefrontSplitsLighting(aovs) ? kKernelShadowLobeWords * sizeof(std::uint32_t) : 0;
 
@@ -2851,7 +2851,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
             const UtilityAov aov = static_cast<UtilityAov>(index);
             const VkDeviceSize offset = wavefrontDataAovOffset(dataAovs, aov, count) * sizeof(float);
 
-            if (gpu::GpuStatus s = rec.ctx().copyBuffer(*aovOut, offset, readback.planes[index], 0, count * utilityAovPixelBytes(aov)); !s) {
+            if (gpu::GpuStatus s = rec.ctx().copyBuffer(*aovOut, offset, readback.planes[index], 0, count * wavefrontTilePlaneBytes(aov)); !s) {
                 return fail("WavefrontGpu could not read a batch back", s);
             }
         }

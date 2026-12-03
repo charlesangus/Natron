@@ -272,6 +272,7 @@ set(Tests_SOURCES
     RenderSchedulerAbort_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
+    RenderOutput_Test.cpp
     RotoLayer_Test.cpp
     SchedulerAbortLatency_Test.cpp
     SchedulerEquivalence_Test.cpp

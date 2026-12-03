@@ -84,7 +84,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
   - approach: replace the oneslice and wide cases with matte, erode, softness, fill extent and edge mask cases, then re-record them (≤256 px crops). Rewrite the doc and description, naming every knob and the kit stages.
   - verify: `ctest -R NativeGolden`; every knob is named in the doc.
   - size: M
-- [ ] M238.P3.T2 — Xvfb GUI check
+- [x] M238.P3.T2 — Xvfb GUI check
   - files: `Tests/gui/m238_edgepush.py`
   - approach: at 1920x1080, create EdgePush, connect a Matte, cycle the `matte` options, erode in both directions, softness 0 and 0.2, both fill extents, and the edge mask layer set to `edge.mask`. The panel must fit without scrolling. Take screenshots.
   - verify: passes on the remote GUI runner.

@@ -100,7 +100,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
   - verify: every field of realflare's `Project` model appears in the table, with no MISSING rows.
   - size: S
 
-- [ ] M466.P3.T3 — Goldens, docs and GUI check
+- [x] M466.P3.T3 — Goldens, docs and GUI check
   - files: `Tests/Native/goldens/LensFlare/` (new, ≤256 px half-float crops), `Engine/Nodes/Generator/docs/LensFlare.md`, `Tests/gui/m466_lensflare.py` (new)
   - approach: Goldens of the default lens and light, an off-axis light, coatings seed 1 and an isolated ghost. Docs: lights, lens selection, coatings, quality knobs and cost, and the sources (realflare, Hullin 2011, Ritschel 2009). The GUI script adds a second light, drags both handles under Xvfb and screenshots the viewer.
   - verify: `ctest -R "NativeLensFlare|LensFlareGhosts"` passes; the GUI script passes; screenshots are shared with the user (collected at F31 - Lens Flares' UAT).

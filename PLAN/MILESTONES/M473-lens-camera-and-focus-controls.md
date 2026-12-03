@@ -63,7 +63,7 @@ Deps: M292 - Traced Lens Bokeh.
   - verify: tests: sizeScale 2 doubles every slice's diameter; coverage 0 gives every cell the ρ = 0 kernel; coverage 1 is bit-identical to M292; coverage 2 at ρ = 0.5 equals coverage 1 at ρ = 1 within 1e-6.
   - size: M
 
-- [ ] M473.P3.T2 — Highlight gamma and rolloff
+- [x] M473.P3.T2 — Highlight gamma and rolloff
   - files: `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Gpu/Kernels/defocus.slang`, `Engine/Gpu/Kernels/zdefocus.slang`, `Tests/Native/NativeDefocus_Test.cpp`, `Tests/Native/NativeDefocusGpu_Test.cpp`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
   - approach: Today's boost multiplies the excess over `highlightThreshold` by `highlightGain`. Normalise the excess to the threshold, raise it to `highlightGamma`, then apply the gain. A gamma above 1 lifts the mids of the excess, and below 1 only the brightest. With `highlightRolloff` > 0, multiply the added amount by a smooth taper reaching 0 at the rolloff value (smoothstep over the last 20% below it), and leave values at or above it alone. Same maths in both shaders.
   - verify: tests: defaults are bit-identical; across 10⁴ random values the boosted value is never below the input; values ≥ rolloff are unchanged; gamma 2 boosts a value just above the threshold less than gamma 1 does; GPU parity.

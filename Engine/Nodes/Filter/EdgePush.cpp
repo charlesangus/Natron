@@ -799,6 +799,42 @@ writeEdgeMaskPlane(const ImagePtr& dst,
 
     return eStatusOK;
 }
+
+// The source's colour plane, which the fill and the edge mask read whichever plane is rendered. A
+// render of the edge mask layer alone resolves the source in that layer, which holds no colour; the
+// colour plane the render's needed list carries is read then, so that the mask's weights are the
+// colour's, from the same cached fill.
+bool
+sourceColourLayer(EffectInstance& effect,
+                  int sourceInput,
+                  double time,
+                  ViewIdx view,
+                  ImageLayerDesc* layer)
+{
+    if ((sourceInput < 0) || !effect.getInput(sourceInput)) {
+        return false;
+    }
+    if (effect.resolveInputPlaneForRender(sourceInput, time, view, layer, NULL) && layer->isColorLayer()) {
+        return true;
+    }
+    EffectInstance::ComponentsNeededMapPtr needed;
+    if (!effect.getThreadLocalNeededComponents(&needed) || !needed) {
+        return false;
+    }
+    const EffectInstance::ComponentsNeededMap::const_iterator found = needed->find(sourceInput);
+    if (found == needed->end()) {
+        return false;
+    }
+    for (const ImageLayerDesc& candidate : found->second) {
+        if (candidate.isColorLayer() && (candidate.getNumComponents() > 0)) {
+            *layer = candidate;
+
+            return true;
+        }
+    }
+
+    return false;
+}
 } // anonymous namespace
 
 bool
@@ -1129,7 +1165,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
     EdgeFillKit::workingLuma(getApp(), luma.data());
 
     ImageLayerDesc sourceLayer;
-    const bool hasSource = (sourceInput >= 0) && getInput(sourceInput) && resolveInputPlaneForRender(sourceInput, args.time, args.view, &sourceLayer, NULL);
+    const bool hasSource = sourceColourLayer(*this, sourceInput, args.time, args.view, &sourceLayer);
     const EffectInstancePtr matteInput = getInput(kEdgePushInputMatte);
     const bool readsMatte = edgeFillMatteReadsInput(params.fill.matte) && matteInput;
 

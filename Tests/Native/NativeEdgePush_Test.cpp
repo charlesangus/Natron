@@ -34,6 +34,7 @@
 #include <cstring>
 #include <functional>
 #include <list>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -748,9 +749,13 @@ TEST_F(NativeEdgePushTest, FillIsComputedOncePerFrame)
     ASSERT_TRUE(bool(node));
     appPTR->clearAllCaches();
     std::atomic<int> computes(0);
-    RawNodeSupport::setFrameComputedHookForTests([&computes](const char* what, U64 /*key*/) {
+    std::mutex keysMutex;
+    std::string keys;
+    RawNodeSupport::setFrameComputedHookForTests([&computes, &keysMutex, &keys](const char* what, U64 key) {
         if (std::string(what) == kEdgePushFillCache) {
             ++computes;
+            std::lock_guard<std::mutex> lock(keysMutex);
+            keys += ' ' + std::to_string(key);
         }
     });
 
@@ -759,11 +764,11 @@ TEST_F(NativeEdgePushTest, FillIsComputedOncePerFrame)
     RenderedPlane bottom, top, middle;
     EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, rod.y1, rod.x2, half), &bottom));
     EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, half, rod.x2, rod.y2), &top));
-    EXPECT_EQ(1, computes.load());
+    EXPECT_EQ(1, computes.load()) << "keys:" << keys;
 
     EXPECT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.5 }));
     EXPECT_TRUE(renderRGBA(node, RectI(rod.x1 + 4, rod.y1 + 4, rod.x2 - 4, rod.y2 - 4), &middle));
-    EXPECT_EQ(2, computes.load());
+    EXPECT_EQ(2, computes.load()) << "keys:" << keys;
 
     RawNodeSupport::setFrameComputedHookForTests(std::function<void(const char*, U64)>());
     appPTR->clearAllCaches();

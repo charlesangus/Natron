@@ -131,8 +131,9 @@ TEST(NativeEdgeFillKitMath, SolidWeightStepAtTheThreshold)
 
 TEST(NativeEdgeFillKitMath, SolidWeightRampsAcrossTheSoftness)
 {
-    // [0.3, 0.7] around 0.5.
-    EXPECT_EQ(0.f, EdgeFillKit::solidWeight(0.3f, 0.5, 0.4));
+    // [0.3, 0.7] around 0.5. 0.3f is a little above 0.3, so its weight is a little above 0.
+    EXPECT_NEAR(0., EdgeFillKit::solidWeight(0.3f, 0.5, 0.4), 1e-6);
+    EXPECT_EQ(0.f, EdgeFillKit::solidWeight(0.25f, 0.5, 0.4));
     EXPECT_NEAR(0.25, EdgeFillKit::solidWeight(0.4f, 0.5, 0.4), 1e-6);
     EXPECT_NEAR(0.5, EdgeFillKit::solidWeight(0.5f, 0.5, 0.4), 1e-6);
     EXPECT_NEAR(0.75, EdgeFillKit::solidWeight(0.6f, 0.5, 0.4), 1e-6);
@@ -532,6 +533,7 @@ TEST_F(NativeEdgeFillKitTest, MatteAlphaSelectsTheSolidPixels)
     resetProject();
     NodePtr node = makeEdgePush();
     ASSERT_TRUE(bool(node));
+    disconnectNodes(node->getInput(0), node, true);
     connectNodes(makeBoxMatte(), node, 0, true);
     connectNodes(makeBoxMatte(), node, kEdgePushInputMatte, true);
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));

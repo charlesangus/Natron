@@ -35,6 +35,7 @@
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Spectral.h"
 #include "Engine/Optics/Trace.h"
 
 using namespace Natron::LensFlareGhosts;
@@ -284,4 +285,195 @@ TEST(LensFlareGhosts, AbortReturnsNoGhosts)
     std::vector<GhostGrid> grids(3);
     EXPECT_FALSE(preprocessGhosts(system, 0, offAxis(50.), PreprocessSettings(), 4, [] { return true; }, &grids));
     EXPECT_TRUE(grids.empty());
+}
+
+namespace {
+
+GhostGrid
+testGrid(int divisions)
+{
+    GhostGrid grid;
+    grid.divisions = divisions;
+    grid.radius = 1.;
+    grid.ghostIndex = 7;
+
+    return grid;
+}
+
+// The grid's own vertices scaled, as a trace of a perfect image.
+std::vector<TraceResult>
+scaledTrace(const GhostGrid& grid, double scale)
+{
+    const std::vector<Vec2> local = DiscMesh::vertices(grid.radius, grid.divisions);
+    std::vector<TraceResult> rays(local.size());
+    for (size_t i = 0; i < local.size(); ++i) {
+        rays[i].valid = true;
+        rays[i].ray.position = Vec3 { local[i].x * scale, local[i].y * scale, 0. };
+        rays[i].rrel = 0.5;
+    }
+
+    return rays;
+}
+
+TriangleSettings
+settingsWith(double minArea, double minSliver)
+{
+    TriangleSettings s;
+    s.minArea = minArea;
+    s.minSliver = minSliver;
+
+    return s;
+}
+
+} // namespace
+
+TEST(LensFlareGhosts, UndistortedTrianglesHaveIntensityAboutOne)
+{
+    const GhostGrid grid = testGrid(4);
+    const GhostMesh mesh = buildGhostMesh(grid, { scaledTrace(grid, 1.) }, settingsWith(0.01, 0.5));
+    EXPECT_EQ(mesh.ghostIndex, 7);
+    EXPECT_EQ(mesh.indices.size(), 3u * DiscMesh::triangleCount(4));
+    ASSERT_EQ(mesh.wavelengths.size(), 1u);
+    ASSERT_EQ((int)mesh.wavelengths[0].intensity.size(), DiscMesh::vertexCount(4));
+    for (float i : mesh.wavelengths[0].intensity) {
+        EXPECT_GT(i, 0.8f);
+        EXPECT_LT(i, 1.3f);
+    }
+
+    const double original = DiscMesh::triangleArea(1., 4);
+    const std::vector<Vec2> v = DiscMesh::vertices(1., 4);
+    const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(4);
+    const std::array<int, 3>& t = triangles[0];
+    const double base = triangleIntensity(v[t[0]], v[t[1]], v[t[2]], original, settingsWith(1e-6, 0.));
+    const Vec2 a { 2. * v[t[0]].x, 2. * v[t[0]].y };
+    const Vec2 b { 2. * v[t[1]].x, 2. * v[t[1]].y };
+    const Vec2 c { 2. * v[t[2]].x, 2. * v[t[2]].y };
+    EXPECT_NEAR(triangleIntensity(a, b, c, original, settingsWith(1e-6, 0.)), base / 4., 1e-9);
+}
+
+TEST(LensFlareGhosts, CollapsingTriangleIsFlooredByMinArea)
+{
+    const Vec2 a { 0., 0. };
+    const Vec2 b { 1., 0. };
+    const Vec2 flat { 0.5, 0. };
+    EXPECT_NEAR(triangleIntensity(a, b, flat, 2., settingsWith(0.01, 0.)), 100., 1e-9);
+    EXPECT_NEAR(triangleIntensity(a, b, flat, 2., settingsWith(0.5, 0.)), 2., 1e-9);
+    EXPECT_EQ(triangleIntensity(a, b, flat, 0., settingsWith(0.01, 0.)), 0.);
+}
+
+TEST(LensFlareGhosts, MinSliverOneRemovesSlivers)
+{
+    const Vec2 a { 0., 0. };
+    const Vec2 b { 1., 0. };
+    const Vec2 sliver { 0.5, 0.02 };
+    const Vec2 equilateral { 0.5, std::sqrt(3.) / 2. };
+    EXPECT_GT(triangleIntensity(a, b, sliver, 0.01, settingsWith(0.01, 0.)), 0.);
+    EXPECT_EQ(triangleIntensity(a, b, sliver, 0.01, settingsWith(0.01, 1.)), 0.);
+    EXPECT_NEAR(triangleIntensity(a, b, equilateral, 0.433, settingsWith(0.01, 1.)), 0.433 / (std::sqrt(3.) / 4.), 1e-9);
+}
+
+TEST(LensFlareGhosts, FullyVignettedGhostHasNoTriangles)
+{
+    const GhostGrid grid = testGrid(3);
+    std::vector<TraceResult> rays = scaledTrace(grid, 1.);
+    for (TraceResult& r : rays) {
+        r.rrel = 2.;
+    }
+    const GhostMesh mesh = buildGhostMesh(grid, { rays, rays }, TriangleSettings());
+    EXPECT_TRUE(mesh.indices.empty());
+    EXPECT_TRUE(mesh.wavelengths.empty());
+}
+
+TEST(LensFlareGhosts, TriangleSurvivesWhileAnyWavelengthIsInsideTheHousing)
+{
+    const GhostGrid grid = testGrid(3);
+    std::vector<TraceResult> inside = scaledTrace(grid, 1.);
+    std::vector<TraceResult> outside = inside;
+    for (TraceResult& r : outside) {
+        r.rrel = 2.;
+    }
+    const GhostMesh mesh = buildGhostMesh(grid, { outside, inside }, TriangleSettings());
+    EXPECT_EQ(mesh.indices.size(), 3u * DiscMesh::triangleCount(3));
+    EXPECT_EQ(mesh.wavelengths.size(), 2u);
+}
+
+TEST(LensFlareGhosts, InvalidRaysDropTheirTrianglesAndVertexIntensityAveragesTheRest)
+{
+    const GhostGrid grid = testGrid(3);
+    std::vector<TraceResult> rays = scaledTrace(grid, 1.);
+    const int broken = DiscMesh::vertexIndex(0, 0);
+    rays[broken].valid = false;
+    const GhostMesh mesh = buildGhostMesh(grid, { rays }, settingsWith(0.01, 0.));
+    const std::vector<std::array<int, 6>> neighbours = DiscMesh::neighbours(3);
+    const int dropped = (int)std::count_if(neighbours[broken].begin(), neighbours[broken].end(), [](int f) { return f >= 0; });
+    ASSERT_GT(dropped, 0);
+    EXPECT_EQ(mesh.indices.size(), 3u * (DiscMesh::triangleCount(3) - dropped));
+    for (size_t i = 0; i < mesh.indices.size(); ++i) {
+        EXPECT_NE(mesh.indices[i], broken);
+    }
+
+    const std::vector<Vec2> v = DiscMesh::vertices(1., 3);
+    const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(3);
+    const double original = DiscMesh::triangleArea(1., 3);
+    double sum = 0.;
+    int n = 0;
+    for (int face : neighbours[0]) {
+        const std::array<int, 3>& t = triangles[face];
+        if (t[0] == broken || t[1] == broken || t[2] == broken) {
+            continue;
+        }
+        sum += triangleIntensity(v[t[0]], v[t[1]], v[t[2]], original, settingsWith(0.01, 0.));
+        ++n;
+    }
+    ASSERT_GT(n, 0);
+    EXPECT_NEAR(mesh.wavelengths[0].intensity[0], sum / n, 1e-5);
+}
+
+TEST(LensFlareGhosts, MeshCarriesPositionsReflectanceAndStop)
+{
+    const GhostGrid grid = testGrid(2);
+    std::vector<TraceResult> rays = scaledTrace(grid, 3.);
+    for (size_t i = 0; i < rays.size(); ++i) {
+        rays[i].reflectance = 0.25;
+        rays[i].stopX = 0.1 * (double)i;
+        rays[i].stopY = -0.5;
+    }
+    const GhostMesh mesh = buildGhostMesh(grid, { rays }, settingsWith(0.01, 0.));
+    ASSERT_EQ(mesh.wavelengths.size(), 1u);
+    const GhostWavelengthMesh& w = mesh.wavelengths[0];
+    const std::vector<Vec2> v = DiscMesh::vertices(1., 2);
+    for (size_t i = 0; i < v.size(); ++i) {
+        EXPECT_NEAR(w.position[i].x, 3. * v[i].x, 1e-12);
+        EXPECT_NEAR(w.position[i].y, 3. * v[i].y, 1e-12);
+        EXPECT_FLOAT_EQ(w.reflectance[i], 0.25f);
+        EXPECT_NEAR(w.stop[i].x, 0.1 * (double)i, 1e-6);
+        EXPECT_FLOAT_EQ(w.stop[i].y, -0.5f);
+    }
+}
+
+TEST(LensFlareGhosts, TraceGhostMeshesTracesEveryWavelength)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., Natron::Optics::sampleWavelengths(3));
+    const Vec3 direction = offAxis(50.);
+    PreprocessSettings preprocessSettings;
+    preprocessSettings.cullPercentage = 0.;
+    const std::vector<GhostGrid> grids = preprocess(system, direction, preprocessSettings);
+    ASSERT_FALSE(grids.empty());
+
+    std::vector<GhostMesh> meshes;
+    ASSERT_TRUE(traceGhostMeshes(system, grids, direction, TriangleSettings(), 4, std::function<bool()>(), &meshes));
+    ASSERT_EQ(meshes.size(), grids.size());
+    int lit = 0;
+    for (size_t i = 0; i < grids.size(); ++i) {
+        EXPECT_EQ(meshes[i].ghostIndex, grids[i].ghostIndex);
+        if (!meshes[i].indices.empty()) {
+            ++lit;
+            EXPECT_EQ(meshes[i].wavelengths.size(), 3u);
+        }
+    }
+    EXPECT_GT(lit, 0);
+
+    EXPECT_FALSE(traceGhostMeshes(system, grids, direction, TriangleSettings(), 4, [] { return true; }, &meshes));
+    EXPECT_TRUE(meshes.empty());
 }

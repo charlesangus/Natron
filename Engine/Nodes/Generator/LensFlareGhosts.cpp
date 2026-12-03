@@ -433,6 +433,148 @@ preprocessGhosts(const Optics::TraceSystem& system,
     return true;
 }
 
+double
+triangleIntensity(const Vec2& a,
+                  const Vec2& b,
+                  const Vec2& c,
+                  double originalArea,
+                  const TriangleSettings& settings)
+{
+    const double area = std::fabs((a.x - b.x) * (c.y - a.y) - (a.y - b.y) * (c.x - a.x)) / 2.;
+    const double safeArea = std::max(area, settings.minArea * originalArea);
+    if (!(safeArea > 0.)) {
+        return 0.;
+    }
+    double intensity = originalArea / safeArea;
+
+    const double squares = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)
+        + (c.x - b.x) * (c.x - b.x) + (c.y - b.y) * (c.y - b.y)
+        + (a.x - c.x) * (a.x - c.x) + (a.y - c.y) * (a.y - c.y);
+    const double quality = squares > 0. ? 4. * std::sqrt(3.) * area / squares : 0.;
+    const double high = settings.minSliver;
+    const double low = std::clamp(settings.minSliver - 0.5, 0., 0.1);
+    double fade;
+    if (high <= low) {
+        fade = quality >= high ? 1. : 0.;
+    } else {
+        const double t = std::clamp((quality - low) / (high - low), 0., 1.);
+        fade = t * t * (3. - 2. * t);
+    }
+
+    return intensity * fade;
+}
+
+GhostMesh
+buildGhostMesh(const GhostGrid& grid,
+               const std::vector<std::vector<Optics::TraceResult>>& rays,
+               const TriangleSettings& settings)
+{
+    GhostMesh mesh;
+    mesh.ghostIndex = grid.ghostIndex;
+    mesh.divisions = grid.divisions;
+    const int wavelengthCount = (int)rays.size();
+    const int vertexCount = DiscMesh::vertexCount(grid.divisions);
+    const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(grid.divisions);
+    const double originalArea = DiscMesh::triangleArea(grid.radius, grid.divisions);
+
+    std::vector<std::vector<float>> triangleIntensities(wavelengthCount, std::vector<float>(triangles.size(), 0.f));
+    std::vector<char> kept(triangles.size(), 0);
+    for (size_t t = 0; t < triangles.size(); ++t) {
+        bool usable = wavelengthCount > 0;
+        bool housed = false;
+        for (int w = 0; w < wavelengthCount && usable; ++w) {
+            const Optics::TraceResult* r[3] = { &rays[w][triangles[t][0]], &rays[w][triangles[t][1]], &rays[w][triangles[t][2]] };
+            for (const Optics::TraceResult* ray : r) {
+                if (!ray->valid || !std::isfinite(ray->reflectance)) {
+                    usable = false;
+                }
+            }
+            if (!usable) {
+                break;
+            }
+            housed = housed || r[0]->rrel <= 1. || r[1]->rrel <= 1. || r[2]->rrel <= 1.;
+            const Vec2 a { r[0]->ray.position.x, r[0]->ray.position.y };
+            const Vec2 b { r[1]->ray.position.x, r[1]->ray.position.y };
+            const Vec2 c { r[2]->ray.position.x, r[2]->ray.position.y };
+            triangleIntensities[w][t] = (float)triangleIntensity(a, b, c, originalArea, settings);
+        }
+        if (usable && housed) {
+            kept[t] = 1;
+            mesh.indices.insert(mesh.indices.end(), triangles[t].begin(), triangles[t].end());
+        }
+    }
+    if (mesh.indices.empty()) {
+        return mesh;
+    }
+
+    const std::vector<std::array<int, 6>> neighbours = DiscMesh::neighbours(grid.divisions);
+    mesh.wavelengths.resize(wavelengthCount);
+    for (int w = 0; w < wavelengthCount; ++w) {
+        GhostWavelengthMesh& out = mesh.wavelengths[w];
+        out.position.resize(vertexCount);
+        out.intensity.assign(vertexCount, 0.f);
+        out.reflectance.assign(vertexCount, 0.f);
+        out.stop.resize(vertexCount);
+        for (int v = 0; v < vertexCount; ++v) {
+            const Optics::TraceResult& r = rays[w][v];
+            if (r.valid && std::isfinite(r.reflectance)) {
+                out.position[v] = Vec2 { r.ray.position.x, r.ray.position.y };
+                out.reflectance[v] = (float)r.reflectance;
+                out.stop[v] = Vec2 { r.stopX, r.stopY };
+            }
+            double sum = 0.;
+            int n = 0;
+            for (int face : neighbours[v]) {
+                if (face >= 0 && kept[face]) {
+                    sum += triangleIntensities[w][face];
+                    ++n;
+                }
+            }
+            if (n > 0) {
+                out.intensity[v] = (float)(sum / n);
+            }
+        }
+    }
+
+    return mesh;
+}
+
+bool
+traceGhostMeshes(const Optics::TraceSystem& system,
+                 const std::vector<GhostGrid>& grids,
+                 const Optics::Vec3& direction,
+                 const TriangleSettings& settings,
+                 int maxThreads,
+                 const std::function<bool()>& aborted,
+                 std::vector<GhostMesh>* meshes)
+{
+    meshes->clear();
+    const int count = (int)grids.size();
+    const int wavelengthCount = (int)system.wavelengths().size();
+    std::vector<GhostMesh> result(count);
+    std::atomic<bool> stopped(false);
+    parallelForOnGlobalPool(count, maxThreads, [&](int i) {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (aborted && aborted()) {
+            stopped.store(true, std::memory_order_relaxed);
+            return;
+        }
+        std::vector<std::vector<Optics::TraceResult>> rays(wavelengthCount);
+        for (int w = 0; w < wavelengthCount; ++w) {
+            rays[w] = traceGrid(system, grids[i], direction, w);
+        }
+        result[i] = buildGhostMesh(grids[i], rays, settings);
+    });
+    if (stopped.load() || (aborted && aborted())) {
+        return false;
+    }
+    *meshes = std::move(result);
+
+    return true;
+}
+
 } // namespace LensFlareGhosts
 
 NATRON_NAMESPACE_EXIT

@@ -149,6 +149,58 @@ bool preprocessGhosts(const Optics::TraceSystem& system,
                       const std::function<bool()>& aborted,
                       std::vector<GhostGrid>* survivors);
 
+struct TriangleSettings {
+    // The smallest traced triangle area, as a fraction of the area its grid triangle starts with.
+    double minArea = 0.01;
+    // Triangles whose quality (1 for an equilateral one) is below this fade out; 0 keeps every one.
+    double minSliver = 0.5;
+};
+
+// The brightness of a triangle from the positions of its three traced rays: the grid triangle's
+// area over the traced one (floored by minArea), times the sliver fade. 0 for a degenerate one.
+double triangleIntensity(const Vec2& a, const Vec2& b, const Vec2& c, double originalArea, const TriangleSettings& settings);
+
+// One ghost at one wavelength, one entry per grid vertex.
+struct GhostWavelengthMesh {
+    // On the image plane, in the sensor's mm.
+    std::vector<Vec2> position;
+    // The mean intensity of the kept triangles around the vertex; 0 when it has none.
+    std::vector<float> intensity;
+    std::vector<float> reflectance;
+    // Where the ray crossed the stop, in the stop's semi-diameters (+y up); sample an aperture mask
+    // with it.
+    std::vector<Vec2> stop;
+};
+
+// A ghost's triangles with their traced vertices at every wavelength of the system.
+struct GhostMesh {
+    int ghostIndex = 0;
+    int divisions = 0;
+    // Three grid vertex indices per kept triangle, in DiscMesh::triangles() order. Triangles with a
+    // ray that misses or has no reflectance at any wavelength are not kept, nor those whose rays are
+    // all outside the lens housing at every wavelength.
+    std::vector<int> indices;
+    // Per wavelength of the system.
+    std::vector<GhostWavelengthMesh> wavelengths;
+};
+
+// rays[w] is the grid's trace at wavelength w, in DiscMesh vertex order.
+GhostMesh buildGhostMesh(const GhostGrid& grid,
+                         const std::vector<std::vector<Optics::TraceResult>>& rays,
+                         const TriangleSettings& settings);
+
+// Traces each grid at every wavelength of the system and builds its mesh. meshes has one entry per
+// grid, empty (no indices) for a ghost without a kept triangle. Grids run on up to maxThreads
+// threads of the global pool; once aborted returns true the function returns false with meshes
+// empty.
+bool traceGhostMeshes(const Optics::TraceSystem& system,
+                      const std::vector<GhostGrid>& grids,
+                      const Optics::Vec3& direction,
+                      const TriangleSettings& settings,
+                      int maxThreads,
+                      const std::function<bool()>& aborted,
+                      std::vector<GhostMesh>* meshes);
+
 } // namespace LensFlareGhosts
 
 NATRON_NAMESPACE_EXIT

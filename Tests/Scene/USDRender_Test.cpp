@@ -75,6 +75,9 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Deep/DeepFromImage.h"
+#include "Engine/Nodes/Deep/DeepMerge.h"
+#include "Engine/Nodes/Deep/DeepToImage.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
@@ -3289,6 +3292,202 @@ decodeRank(const std::map<std::string, std::string>& manifest,
     return false;
 }
 } // anon namespace
+
+namespace {
+// Boxes seen by /World/Cam, which the settings node frames; each at 9.5 units from it.
+std::string
+deepCubeScene(bool right)
+{
+    std::string text = "#usda 1.0\n\ndef Xform \"World\"\n{\n"
+                       "    def Cube \"Left\"\n    {\n        double size = 1\n"
+                       "        double3 xformOp:translate = (-0.8, 0, 0)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    if (right) {
+        text += "    def Cube \"Right\"\n    {\n        double size = 1\n"
+                "        double3 xformOp:translate = (0.8, 0, 0)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    }
+    text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text;
+}
+} // anon namespace
+
+class USDRenderDeepTest
+    : public USDRenderAovTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderAovTest::SetUp();
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+        USDRenderAovTest::TearDown();
+    }
+
+    // A USDRender of scene under renderer, lit by its headlight, whose Output is deep when deep is set.
+    NodePtr createLitRender(const std::string& scene,
+                            const char* renderer,
+                            bool deep)
+    {
+        NodePtr node = createRender(scene.c_str());
+        if (!node) {
+            return NodePtr();
+        }
+        KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+        KnobChoice* outputKind = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamOutputKind).get());
+        if (!headlight || !outputKind || !selectRenderer(rendererKnob(node), renderer)) {
+            ADD_FAILURE() << "USDRender lacks the Headlight or Output knob, or the renderer";
+
+            return NodePtr();
+        }
+        headlight->setValue(true);
+        if (deep) {
+            outputKind->setValueFromID("deep", 0);
+            EXPECT_EQ(eDataKindDeep, node->getEffectiveOutputDataKind());
+        }
+
+        return node;
+    }
+
+    NodePtr createAfter(const char* pluginID,
+                        const NodePtr& input,
+                        int inputNb = 0)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+        if (!node) {
+            ADD_FAILURE() << pluginID << " is not registered";
+
+            return NodePtr();
+        }
+        connectNodes(input, node, inputNb, true);
+
+        return node;
+    }
+
+    // The RGBA of node's frame 1, empty with a gtest failure when it cannot be rendered.
+    bool renderRgba(const NodePtr& node,
+                    RenderedPlane* plane)
+    {
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error);
+        EXPECT_TRUE(ok) << error;
+        if (!ok || planes.empty() || (planes[0].channels.size() != 4)) {
+            return false;
+        }
+        *plane = planes[0];
+
+        return true;
+    }
+};
+
+// A deep render flattened with DeepToImage is the flat render.
+TEST_F(USDRenderDeepTest, DeepOutputFlattensToTheFlatRender)
+{
+    const std::string scene = deepCubeScene(true);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-cubes.usda", scene);
+    ASSERT_FALSE(path.empty());
+    NodePtr flat = createLitRender(path, kRenderDelegateUtilityId, false);
+    NodePtr deep = createLitRender(path, kRenderDelegateUtilityId, true);
+    ASSERT_TRUE(flat && deep);
+    NodePtr toImage = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, deep);
+    ASSERT_TRUE(bool(toImage));
+
+    RenderedPlane expected;
+    RenderedPlane actual;
+    ASSERT_TRUE(renderRgba(flat, &expected));
+    ASSERT_TRUE(renderRgba(toImage, &actual));
+    ASSERT_EQ(expected.pixels.size(), actual.pixels.size());
+    int covered = 0;
+    for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
+        EXPECT_NEAR(expected.pixels[i], actual.pixels[i], 2e-3f) << "value " << i;
+        covered += (i % 4 == 3) && (expected.pixels[i] > 0.5f);
+    }
+    EXPECT_GT(covered, 0) << "the flat render shows no surface";
+}
+
+// A deep render held out by a card in front of one box loses that box and keeps the other.
+TEST_F(USDRenderDeepTest, DeepOutputIsHeldOutByADeepFromImageCard)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string both = writeScene(tmp, "both.usda", deepCubeScene(true));
+    const std::string leftOnly = writeScene(tmp, "left.usda", deepCubeScene(false));
+    ASSERT_FALSE(both.empty() || leftOnly.empty());
+    NodePtr deep = createLitRender(both, kRenderDelegateUtilityId, true);
+    NodePtr flat = createLitRender(both, kRenderDelegateUtilityId, false);
+    NodePtr cardImage = createLitRender(leftOnly, kRenderDelegateUtilityId, false);
+    ASSERT_TRUE(deep && flat && cardImage);
+    NodePtr card = createAfter(PLUGINID_NATRON_DEEPFROMIMAGE, cardImage);
+    ASSERT_TRUE(bool(card));
+    KnobDouble* depth = dynamic_cast<KnobDouble*>(card->getKnobByName("depth").get());
+    ASSERT_TRUE(depth != nullptr);
+    depth->setValue(1.);
+    NodePtr merge = createAfter(PLUGINID_NATRON_DEEPMERGE, deep, 0);
+    ASSERT_TRUE(bool(merge));
+    connectNodes(card, merge, 1, true);
+    KnobChoice* operation = dynamic_cast<KnobChoice*>(merge->getKnobByName("operation").get());
+    ASSERT_TRUE(operation != nullptr);
+    operation->setValueFromID("holdout", 0);
+    NodePtr toImage = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, merge);
+    ASSERT_TRUE(bool(toImage));
+
+    RenderedPlane scene;
+    RenderedPlane cardPlane;
+    RenderedPlane held;
+    ASSERT_TRUE(renderRgba(flat, &scene));
+    ASSERT_TRUE(renderRgba(cardImage, &cardPlane));
+    ASSERT_TRUE(renderRgba(toImage, &held));
+    ASSERT_EQ(scene.pixels.size(), held.pixels.size());
+    ASSERT_EQ(scene.pixels.size(), cardPlane.pixels.size());
+    int gone = 0;
+    int kept = 0;
+    for (std::size_t p = 0; p < scene.pixels.size() / 4; ++p) {
+        const float cardAlpha = cardPlane.pixels[p * 4 + 3];
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(scene.pixels[p * 4 + (std::size_t)c] * (1.f - cardAlpha), held.pixels[p * 4 + (std::size_t)c], 2e-3f) << "pixel " << p << " channel " << c;
+        }
+        const float alpha = scene.pixels[p * 4 + 3];
+        gone += (alpha > 0.5f) && (cardAlpha > 0.5f);
+        kept += (alpha > 0.5f) && (cardAlpha < 0.5f);
+    }
+    EXPECT_GT(gone, 0) << "the card holds out nothing";
+    EXPECT_GT(kept, 0) << "the card holds out the whole render";
+}
+
+// A renderer with no deep output is the node's error, naming it.
+TEST_F(USDRenderDeepTest, ARendererWithoutDeepOutputIsAnErrorNamingIt)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-cubes.usda", deepCubeScene(true));
+    ASSERT_FALSE(path.empty());
+    NodePtr deep = createLitRender(path, kRenderDelegateStormId, true);
+    ASSERT_TRUE(bool(deep));
+    NodePtr toImage = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, deep);
+    ASSERT_TRUE(bool(toImage));
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    renderNodePlanesDirect(toImage, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error);
+    ASSERT_TRUE(deep->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    deep->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Storm"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("deep"))) << message.toStdString();
+}
 
 TEST_F(USDRenderAovTest, UtilityAovsGiveTheirLayersAndAWriteCarriesTheCryptomatteHeader)
 {

@@ -2118,6 +2118,36 @@ saturatedHalvesF16c(const float* from,
 }
 #endif
 
+const TfToken kDeepAovName("deep");
+
+// Copies into *deep the HydraDeepBuffer the delegate's resource for AOV name holds; false when the
+// delegate has no such buffer, or its resource is not a valid HydraDeepBuffer.
+bool
+readDeepResource(const EngineEntry& entry,
+                 const TfToken& name,
+                 HydraDeepBuffer* deep)
+{
+    if (std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), name) != entry.refusedAovs.end()) {
+        return false;
+    }
+    HdRenderBuffer* buffer = entry.engine->GetAovRenderBuffer(name);
+    if (!buffer) {
+        return false;
+    }
+    buffer->Resolve();
+    const VtValue resource = buffer->GetResource(false);
+    if (!resource.IsHolding<HydraDeepBuffer>()) {
+        return false;
+    }
+    const HydraDeepBuffer& held = resource.UncheckedGet<HydraDeepBuffer>();
+    if (!held.valid()) {
+        return false;
+    }
+    *deep = held;
+
+    return true;
+}
+
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
 // null), and the metadata its delegate's stats hold for them; false when cancel is set before
 // they are all read.
@@ -2133,7 +2163,14 @@ readAovs(const EngineEntry& entry,
     result->aovs.clear();
     result->rejectedAovs.clear();
     result->aovMetadata.clear();
+    result->deep = HydraDeepBuffer();
     for (const HydraRender::Aov& aov : entry.aovs) {
+        if (aov.name == kDeepAovName) {
+            if (!readDeepResource(entry, aov.name, &result->deep)) {
+                result->rejectedAovs.push_back(aov.name);
+            }
+            continue;
+        }
         if (std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), aov.name) != entry.refusedAovs.end()) {
             result->rejectedAovs.push_back(aov.name);
             continue;

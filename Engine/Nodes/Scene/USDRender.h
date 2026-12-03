@@ -55,6 +55,7 @@
 
 #define kUSDRenderParamSettingsPrim "settingsPrim"
 #define kUSDRenderParamHeadlight "headlight"
+#define kUSDRenderParamOutputKind "outputKind"
 #define kUSDRenderParamRenderer "renderer"
 #define kUSDRenderParamRenderPurpose "renderPurpose"
 #define kUSDRenderParamProxyPurpose "proxyPurpose"
@@ -107,7 +108,7 @@ public:
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDRender.png",
-        .outputKind = eDataKindImage,
+        .outputKind = eDataKindPolymorphic,
         .inputs = kInputs,
     };
 
@@ -140,6 +141,15 @@ public:
                                              RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The output is deep when the Output knob says so, an image otherwise.
+    virtual DataKindEnum resolveOutputDataKind(bool* isAmbiguous) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void getDeepLayers(double time,
+                               ViewIdx view,
+                               std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
+
+    virtual StatusEnum renderDeep(const DeepRenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual void getComponentsNeededAndProduced(double time,
                                                 ViewIdx view,
@@ -258,6 +268,16 @@ private:
     virtual ImageMetadata deriveOutputMetadata(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void scheduleSettingsPrimMenuRefresh();
+
+    bool isDeepOutput() const;
+
+    // Invalidates the node's data-kind cache when the Output knob has moved the kind.
+    void refreshOutputDataKind();
+
+    // The channels of a deep output over spec's declared layers, each as its name in the output and
+    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'.
+    static void deepChannelPlan(const SpecAovs* spec,
+                                std::vector<std::pair<std::string, std::string>>* plan);
 
     // Keeps a loaded renderer that is not installed as an entry of its own, so the project keeps it.
     void keepLoadedRenderer();
@@ -532,6 +552,7 @@ private:
     KnobBoolWPtr _proxyPurpose;
     KnobBoolWPtr _guidePurpose;
     KnobChoiceWPtr _renderer;
+    KnobChoiceWPtr _outputKind;
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main

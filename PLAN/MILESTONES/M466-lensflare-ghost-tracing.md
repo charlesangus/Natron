@@ -68,7 +68,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
   - verify: gtest: an on-axis light gives grids centred on the axis; `cullPercentage` 0.5 keeps half of the non-zero ghosts; a higher-distortion ghost gets more divisions; the grid of a ghost covers all its valid rays.
   - size: L
 
-- [ ] M466.P2.T2 — Full trace and triangle weights
+- [x] M466.P2.T2 — Full trace and triangle weights
   - files: `Engine/Nodes/Generator/LensFlareGhosts.{h,cpp}`, `Tests/Native/LensFlareGhosts_Test.cpp`
   - approach: Trace each surviving ghost's grid at `wavelengths` mid-bin wavelengths (M462). Per triangle and wavelength, as `flare_prim.comp`: shoelace area, intensity = original area / max(area, minArea × original area), sliver factor 4√3·A/(a²+b²+c²) through smoothstep(clamp(minSliver − 0.5, 0, 0.1), minSliver, q), and culling when every ray is invalid or outside the housing. Per-vertex intensity averages the valid neighbouring triangles. Multi-threaded per ghost.
   - verify: gtest: an undistorted ghost's triangles have intensity ≈ 1; a collapsing triangle is floored by minArea; minSliver 1 removes slivers; a fully vignetted ghost produces no triangles.

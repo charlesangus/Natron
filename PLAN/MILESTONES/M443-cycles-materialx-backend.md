@@ -5,7 +5,7 @@ Render MaterialX materials in Cycles, in `USDRender` and the progressive viewer,
 ## Scope
 
 **In:**
-- A Cycles backend registered with the core, with the render-context handling M439 - MaterialX Translation Spike chose. If hdCycles must list `mtlx` after `cycles`, that change goes in the Cycles fork (`charlesangus/cycles` `natron/deep-5.2`).
+- A Cycles backend registered with the core through `MtlxSceneIndex::registerBackend`. No Cycles fork change: M440 - MaterialX Translation Core's `MtlxSceneIndex` synthesizes the `cycles` context from `mtlx` (design note `Engine/Nodes/Scene/docs/materialx-translation.md`).
 - Direct surface mappings onto `principled_bsdf` for open_pbr_surface, standard_surface, UsdPreviewSurface, gltf_pbr and disney_principled. A committed per-parameter table, with approximations flagged.
 - pbrlib closures onto Cycles BSDF and closure nodes, so every other surface renders through inlining.
 - Every non-procedural atomic node: math, conditional, channel, compositing, adjustment, colour transform, geometric, texture (`image`, `tiledimage`), application. Typed values split and combine across Cycles' float, colour and vector sockets.
@@ -30,8 +30,8 @@ Render MaterialX materials in Cycles, in `USDRender` and the progressive viewer,
 ## Phase 443.1: Backend
 
 - [ ] M443.P1.T1 — Register the Cycles backend
-  - files: `Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.{h,cpp}`, `Engine/AppManager.cpp`, the Cycles fork's `src/hydra/render_delegate.cpp` if the note calls for it, `Tests/Scene/USDRenderCyclesMtlx_Test.cpp`
-  - approach: register the backend for Cycles, with the type-bridging helpers every mapping uses: separate and combine nodes for swizzles and vector4/colour4, float to colour, and float to vector. Apply M439 - MaterialX Translation Spike's context handling; a fork change is pushed to `natron/deep-5.2` and `NATRON_CYCLES_COMMIT` is bumped in `tools/ci/local/Dockerfile`. Build the flat magenta fallback as a `principled_bsdf`.
+  - files: `Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.{h,cpp}`, `Engine/AppManager.cpp`, `Tests/Scene/USDRenderCyclesMtlx_Test.cpp`
+  - approach: register the backend for Cycles, with the type-bridging helpers every mapping uses: separate and combine nodes for swizzles and vector4/colour4, float to colour, and float to vector. Register it under the renderer display name `RenderDelegates.cpp` reports for Cycles; translated node names are single tokens (hdCycles fails on `/`). Map the nodes default geometric properties read through (`ND_normal_vector3`, `ND_tangent_vector3`, `ND_texcoord_vector2`), or every surface using those defaults falls back (M440 decision). Build the flat magenta fallback as a `principled_bsdf`.
   - verify: gtest — an `mtlx` material of constant into multiply into a direct-mapped surface renders in Cycles matching a reference crop; an untranslatable one renders magenta with the warning.
   - size: L
 
@@ -86,3 +86,7 @@ Render MaterialX materials in Cycles, in `USDRender` and the progressive viewer,
   - size: M
 
 **Verification gate:** release gate green per `.local/build-mode`; `USDRenderCyclesMtlx_Test`, `MtlxCyclesBackend_Test`, `MtlxParityCycles_Test` and `MtlxCoverage_Test` pass; `scene_mtlx_cycles.py` passes under Xvfb. The user's sign-off on references, screenshots and the unsupported list is collected at the UAT of F26 - MaterialX Rendering.
+
+## Decisions
+
+- 2026-12-03 — Freshness check at claim: no Cycles fork change. M439's reviewed note and M440's `MtlxSceneIndex` synthesize the `cycles` context, so T1 registers the backend only.

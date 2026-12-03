@@ -1405,7 +1405,8 @@ checkGridRefs(const GeoDetail& d,
     });
 }
 
-// geoPackedDetail() and finish() trust every packed geometry primitive to hold a table index + 1, or 0 for none.
+// geoPackedDetail() and finish() trust every packed geometry primitive to hold a table index + 1; 0 would make
+// geoPackedDetail() throw later.
 void
 checkPackedDetailRefs(const GeoDetail& d,
                       std::size_t detailCount,
@@ -1429,8 +1430,8 @@ checkPackedDetailRefs(const GeoDetail& d,
             throw GeoFileError(errors.error(section, std::string("the ") + kGeoPackedDetailAttr + " attribute is not a single int32"));
         }
         const std::int32_t ref = refs->get<std::int32_t>(std::size_t(offset));
-        if (ref < 0 || std::size_t(ref) > detailCount) {
-            throw GeoFileError(errors.error(section, prim + " refers to embedded detail " + std::to_string(ref) + " of " + std::to_string(detailCount)));
+        if (ref < 1 || std::size_t(ref) > detailCount) {
+            throw GeoFileError(errors.error(section, prim + " has " + kGeoPackedDetailAttr + " reference " + std::to_string(ref) + " (1-based) but the embedded detail table has " + std::to_string(detailCount) + " entries"));
         }
     });
 }

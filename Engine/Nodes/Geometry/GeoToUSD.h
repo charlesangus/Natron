@@ -47,6 +47,7 @@
 #define kGeoToUSDParamPathPrefix "pathPrefix"
 #define kGeoToUSDParamPrefixAbsolutePaths "prefixAbsolutePaths"
 #define kGeoToUSDParamMode "mode"
+#define kGeoToUSDParamDeactivateRemovedPrimitives "deactivateRemovedPrimitives"
 #define kGeoToUSDParamOtherPrimitives "otherPrimitives"
 #define kGeoToUSDParamDefineOnlyLeafPrimitives "defineOnlyLeafPrimitives"
 #define kGeoToUSDParamPackedUsdPrimitives "packedUsdPrimitives"
@@ -223,6 +224,7 @@ private:
     KnobStringWPtr _pathPrefix;
     KnobBoolWPtr _prefixAbsolutePaths;
     KnobChoiceWPtr _mode;
+    KnobBoolWPtr _deactivateRemovedPrimitives;
     KnobChoiceWPtr _otherPrimitives;
     KnobBoolWPtr _defineOnlyLeafPrimitives;
     KnobChoiceWPtr _packedUsdPrimitives;

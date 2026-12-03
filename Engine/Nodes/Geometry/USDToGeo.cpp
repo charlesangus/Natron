@@ -69,6 +69,20 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
+void
+writeReadPrims(GeoDetailBuilder& builder,
+               const std::vector<std::string>& readPrims)
+{
+    if (readPrims.empty()) {
+        return;
+    }
+    GeoAttributeDesc desc;
+    desc.name = kGeoUsdReadPrimsAttr;
+    desc.storage = eGeoStorageString;
+    desc.isArray = true;
+    builder.addAttribute(eGeoAttribClassDetail, desc).setStringArray(0, std::span<const std::string>(readPrims.data(), readPrims.size()));
+}
+
 bool
 boolAt(const KnobBoolWPtr& knob,
        double time,
@@ -1331,6 +1345,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
         const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(scene, readFrame, fps));
         PXR_NS::UsdGeomXformCache xforms(time);
+        std::vector<std::string> readPrims;
         PXR_NS::GfMatrix4d frameWorld(1.);
         if (space == eUSDToGeoSpaceComponent && !roots.frame.IsEmpty() && roots.frame != PXR_NS::SdfPath::AbsoluteRootPath()) {
             const PXR_NS::UsdPrim framePrim = stage->GetPrimAtPath(roots.frame);
@@ -1368,11 +1383,13 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 const PXR_NS::GfMatrix4d local = xforms.GetLocalTransformation(prim, &resetsXformStack);
                 const PXR_NS::GfMatrix4d parentWorld = resetsXformStack ? PXR_NS::GfMatrix4d(1.) : xforms.GetParentToWorldTransform(prim);
                 appendPacked(context, prim, parentWorld, local * parentWorld, prim.IsActive());
+                readPrims.push_back(prim.GetPath().GetString());
             }
             writePackedRecords(builder, records, pathAttribute, nameAttribute);
             if (!dropped.empty()) {
                 builder.deletePrimitives(std::span<const GeoOffset>(dropped.data(), dropped.size()), true);
             }
+            writeReadPrims(builder, readPrims);
 
             return eStatusOK;
         }
@@ -1403,11 +1420,14 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             readOptions.rootXform = &primSpaceOf.rootXform;
             std::string readError;
             const bool bake = space != eUSDToGeoSpaceLocal;
-            if (!geoUsdReadPrim(prim, time, bake ? &primSpaceOf.usdXform : nullptr, readOptions, builder, &warnings, &readError)) {
+            if (geoUsdReadPrim(prim, time, bake ? &primSpaceOf.usdXform : nullptr, readOptions, builder, &warnings, &readError)) {
+                readPrims.push_back(prim.GetPath().GetString());
+            } else {
                 skipped.push_back(prim.GetPath().GetString() + ": " + readError);
             }
         }
         readOptions.rootXform = nullptr;
+        writeReadPrims(builder, readPrims);
 
         return eStatusOK;
     },

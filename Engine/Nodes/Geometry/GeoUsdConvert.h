@@ -37,6 +37,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoPacked.h"
@@ -228,6 +229,9 @@ struct GeoUsdInputPrim {
 /** @brief The input stage's prims at a detail's paths and their ancestors; absent prims are not listed. */
 struct GeoUsdInputScene {
     std::unordered_map<PXR_NS::SdfPath, GeoUsdInputPrim, PXR_NS::SdfPath::Hash> prims;
+    // The names of all the children, active or not, of the prims new geometry may be named
+    // beneath, so that a suffixed name never lands on a prim the detail does not name.
+    std::unordered_map<PXR_NS::SdfPath, std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor>, PXR_NS::SdfPath::Hash> children;
     U64 hash = 0;
 
     const GeoUsdInputPrim* find(const PXR_NS::SdfPath& path) const
@@ -235,6 +239,17 @@ struct GeoUsdInputScene {
         const auto it = prims.find(path);
 
         return it == prims.end() ? nullptr : &it->second;
+    }
+
+    /** @brief Whether the stage holds a prim at @p path, as far as was captured. */
+    bool holds(const PXR_NS::SdfPath& path) const
+    {
+        if (find(path)) {
+            return true;
+        }
+        const auto it = children.find(path.GetParentPath());
+
+        return (it != children.end()) && (it->second.count(path.GetNameToken()) > 0);
     }
 };
 
@@ -270,6 +285,13 @@ struct GeoUsdConvertOptions {
     // the prims, and native instances, that shear on any frame of a time-sampled range, so that
     // every frame authors the same ops.
     std::vector<PXR_NS::SdfPath> matrixTransforms;
+    // Sorted property paths (points, normals, and xformOpOrder for a packed USD primitive's
+    // transform) written even when they match the input within rounding: those some frame of a
+    // time-sampled range writes, so that every frame writes them.
+    std::vector<PXR_NS::SdfPath> keptValues;
+    // With mode eGeoUsdModeEditSourcePrims, the prims kGeoUsdReadPrimsAttr lists that no geometry
+    // still comes back to are deactivated.
+    bool deactivateRemovedPrimitives = true;
     // Meshes get the catmullClark subdivision scheme instead of none. With subdivisionGroup set,
     // only polygons in a primitive group it matches (a geoNameMatchesPattern() pattern) do, and
     // the others become a sibling mesh. A mesh the input scene already gives another subdivision
@@ -331,6 +353,10 @@ struct GeoUsdDetailPaths {
     std::vector<PXR_NS::SdfPath> sourcePaths;
     // The prims kGeoUsdMaterialPathAttr names, when options.bindMaterials is set.
     std::vector<PXR_NS::SdfPath> materialTargets;
+    // The prims new geometry may be named beneath with a suffix: the root and the parents of paths.
+    std::vector<PXR_NS::SdfPath> siblingParents;
+    // The prims kGeoUsdReadPrimsAttr lists that paths does not, when removed prims are deactivated.
+    std::vector<PXR_NS::SdfPath> readPrims;
 };
 GeoUsdDetailPaths geoUsdDetailPaths(const GeoDetail& detail,
                                     const GeoUsdConvertOptions& options);
@@ -357,39 +383,49 @@ PXR_NS::SdfPath geoUsdPlacedPath(const PXR_NS::SdfPath& requested,
 /**
  * @brief Captures @p stage at @p paths and all their ancestors at @p time. Values are read for
  * @p paths only, minus @p transformOnly. The prims of @p materialTargets that exist are captured
- * with what they resolve to as a binding.
+ * with what they resolve to as a binding, and the children's names of @p siblingParents.
  **/
 GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& stage,
                                                  PXR_NS::UsdTimeCode time,
                                                  const std::vector<PXR_NS::SdfPath>& paths,
                                                  const std::vector<PXR_NS::SdfPath>& transformOnly,
-                                                 const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>());
+                                                 const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>(),
+                                                 const std::vector<PXR_NS::SdfPath>& siblingParents = std::vector<PXR_NS::SdfPath>());
 
 /**
  * @brief The translation between a GeoDetail and USD scene description.
  *
  * The detail is partitioned into USD prims by the path attributes (options.pathAttributes,
  * `path` then `name`): each primitive takes the first one with a non-empty value. Components are
- * made valid identifiers (invalid characters become `_`); a relative value goes under the root
- * path, and an absolute one too with options.prefixAbsolutePaths. Primitives with no value go in
- * one prim per type under the root (mesh_0, curves_0, points_0, instancer_0). Primitives of
- * incompatible types sharing a path become siblings suffixed _0, _1 in first-use order, with a
- * warning; primitives of one type sharing a path are one prim. Polygons become a UsdGeomMesh,
+ * made valid identifiers (invalid characters become `_`); a relative value goes under the read
+ * root when kGeoUsdRootPathAttr names a single one (beside it when that root is a gprim), under
+ * the root path otherwise, and an absolute one under the root path too with
+ * options.prefixAbsolutePaths. Primitives with no value go in one prim per type under the root
+ * (mesh_0, curves_0, points_0, instancer_0). Primitives of incompatible types sharing a path
+ * become siblings suffixed _0, _1 in first-use order, skipping names the input already holds,
+ * with a warning; primitives of one type sharing a path are one prim. Polygons become a UsdGeomMesh,
  * polylines a linear UsdGeomBasisCurves (one USD point per vertex, since curves cannot share
  * points), unconnected points a UsdGeomPoints, placed by their own path attributes when they have
  * them. Packed USD primitives become an over on their source path carrying xformOp:transform, or
- * nothing (options.packedUsdPrimitives); packed geometry becomes a UsdGeomPointInstancer, native
+ * nothing (options.packedUsdPrimitives); the over's transform is the packed transform relative to
+ * the recorded parent transform, both in the detail's space, and is left out when it matches the
+ * input's local transform. Packed geometry becomes a UsdGeomPointInstancer, native
  * instances, an Xform per primitive or unpacked geometry, by mode. A point instancer cannot hold
  * shear, so packed geometry whose transform shears becomes native instances instead, with a
- * warning. Packed transforms are in the detail's space, which is world space. Each primitive (each
- * point of a points prim) is carried into its prim's space on its own: geometry whose
- * kGeoUsdSourcePathAttr is the prim's path by the inverse of its kGeoUsdXformAttr, which undoes
- * what the read baked in; other geometry, with options.adjustTransformsForInputHierarchy, by its
- * kGeoUsdRootXformAttr (the identity when absent) into world space and then relative to the world
- * transform the input gives the prim it lands under, so the composed result keeps the detail's
- * positions. Normal attributes follow by the inverse transpose, vector attributes by the matrix.
+ * warning. Each primitive (each point of a points prim) is carried into its prim's space on its
+ * own: geometry whose kGeoUsdSourcePathAttr is the prim's path by the inverse of its
+ * kGeoUsdXformAttr, which undoes what the read baked in; geometry moved to another path by its
+ * kGeoUsdRootXformAttr into world space and then relative to the world transform the prim gets;
+ * geometry without a source, with options.adjustTransformsForInputHierarchy, from the frame of
+ * the read root its path lies under (world space under none) relative to that world transform,
+ * and unchanged without it (newGeometryPlacements()). Packed geometry without a source follows
+ * the same frames. Normal attributes follow by the inverse transpose, vector attributes by the
+ * matrix.
  * With options.mode eGeoUsdModeEditSourcePrims, a mesh, curves or points partition holding
- * geometry read from the prim at its path is an over of that prim when the input holds it.
+ * geometry read from the prim at its path is an over of that prim when the input holds it, and
+ * the prims kGeoUsdReadPrimsAttr lists that no geometry goes back to are deactivated
+ * (options.deactivateRemovedPrimitives). Without an input scene, such a partition carries its
+ * source's world transform as one matrix op.
  *
  * Meshes, curves and points are defs, or overs by options.otherPrimitives; intermediate prims
  * are defs of options.parentPrimitiveType where the input lacks them, typeless defs where it holds
@@ -406,7 +442,8 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * options.translateUvToSt), Cd -> primvars:displayColor, pscale -> widths (points and curves),
  * the rest to primvars:<name>, or to custom attributes <name> (options.customAttributes).
  * `path`, `name`, kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr,
- * kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr and the packed intrinsics are not exported. Primitive groups matching options.subsetGroups
+ * kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdReadPrimsAttr and the packed intrinsics
+ * are not exported. Primitive groups matching options.subsetGroups
  * become UsdGeomSubsets on meshes and bool uniform primvars on curves; point groups become bool
  * vertex primvars; vertex and edge groups are dropped with a warning, as are array attributes.
  *
@@ -462,6 +499,31 @@ public:
     const std::vector<PXR_NS::SdfPath>& matrixTransforms() const
     {
         return _matrixTransforms;
+    }
+
+    /**
+     * @brief The sorted property paths options.keptValues describes that this conversion writes:
+     * the points, normals and packed transforms that differ from the input's on this frame, or
+     * that options.keptValues forces.
+     **/
+    const std::vector<PXR_NS::SdfPath>& keptValues() const
+    {
+        return _keptValues;
+    }
+
+    /**
+     * @brief The prims of geometry carrying no kGeoUsdSourcePathAttr, each with the root it is
+     * placed in the frame of; an empty root means world space.
+     **/
+    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& newGeometryPlacements() const
+    {
+        return _placements;
+    }
+
+    /** @brief The sorted source prims deactivated because no geometry comes back to them. */
+    const std::vector<PXR_NS::SdfPath>& deactivatedPrims() const
+    {
+        return _deactivated;
     }
 
     /** @brief The prims holding packed geometry written as native instances for its shear. */
@@ -547,6 +609,17 @@ private:
     void build(bool nested);
     // Whether options.matrixTransforms lists path.
     bool forcedMatrix(const PXR_NS::SdfPath& path) const;
+    // Whether options.keptValues lists the property.
+    bool forcedValue(const PXR_NS::SdfPath& primPath,
+                     const PXR_NS::TfToken& name) const;
+    // Whether the partition's own prim is defined, without an input to compose over, at the source
+    // prim its geometry was read from: it then carries that prim's world transform itself.
+    bool placesOwnSource(const Partition& partition) const;
+    // The world transform of the first element that goes back to the prim it was read from,
+    // its kGeoUsdXformAttr times its kGeoUsdRootXformAttr.
+    PXR_NS::GfMatrix4d sourceWorld(const Partition& partition) const;
+    // Deactivates the prims of @p readPrims that the input holds and no partition goes back to.
+    void deactivateRemoved(const std::vector<std::string>& readPrims);
     SpecEntry& ensurePrim(const PXR_NS::SdfPath& path,
                           PXR_NS::SdfSpecifier specifier,
                           const PXR_NS::TfToken& typeName);
@@ -602,6 +675,9 @@ private:
     std::vector<PXR_NS::SdfPath> _matrixTransforms;
     std::vector<PXR_NS::SdfPath> _overlaysWithoutPrim;
     std::vector<PXR_NS::SdfPath> _droppedTopology;
+    std::vector<PXR_NS::SdfPath> _keptValues;
+    std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _placements;
+    std::vector<PXR_NS::SdfPath> _deactivated;
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
@@ -612,6 +688,12 @@ private:
  * the same transform ops on every frame: every path any of them writes as a matrix, sorted.
  **/
 std::vector<PXR_NS::SdfPath> geoUsdRangeMatrixTransforms(const std::vector<const GeoUsdConvert*>& converts);
+
+/**
+ * @brief The options.keptValues under which the converts of one time-sampled range write the
+ * same points, normals and packed transforms on every frame: every one any of them keeps, sorted.
+ **/
+std::vector<PXR_NS::SdfPath> geoUsdRangeKeptValues(const std::vector<const GeoUsdConvert*>& converts);
 
 /** @brief GeoMatrix4 (column vectors) as a GfMatrix4d (row vectors), and back. */
 PXR_NS::GfMatrix4d geoUsdMatrix(const GeoMatrix4& m);

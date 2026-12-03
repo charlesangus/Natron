@@ -29,10 +29,13 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoDelete.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -192,6 +195,34 @@ expectPointsNear(const std::vector<PXR_NS::GfVec3d>& expected,
     }
 }
 
+// Each point of one set lies within @p tolerance of a point of the other: a written mesh need not
+// keep the order of the points it was built from.
+void
+expectSamePointSet(const std::vector<PXR_NS::GfVec3d>& expected,
+                   const std::vector<PXR_NS::GfVec3d>& got,
+                   double tolerance)
+{
+    ASSERT_FALSE(expected.empty());
+    ASSERT_FALSE(got.empty());
+    const auto nearest = [](const PXR_NS::GfVec3d& p, const std::vector<PXR_NS::GfVec3d>& in) {
+        double best = -1.;
+        for (const PXR_NS::GfVec3d& q : in) {
+            const double d = (p - q).GetLength();
+            if ((best < 0.) || (d < best)) {
+                best = d;
+            }
+        }
+
+        return best;
+    };
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_LT(nearest(expected[i], got), tolerance) << "expected point " << i;
+    }
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        EXPECT_LT(nearest(got[i], expected), tolerance) << "written point " << i;
+    }
+}
+
 // The flattened stage from its first prim on: the layer header names the files it came from.
 std::string
 flattenedPrims(const PXR_NS::UsdStageRefPtr& stage)
@@ -322,6 +353,37 @@ protected:
         connectNodes(scene, node, kGeoToUSDInputScene, true);
 
         return node;
+    }
+
+    // GeoWrangle(geometry) running @p snippet over primitives.
+    NodePtr wrangled(const NodePtr& geometry,
+                     const std::string& snippet)
+    {
+        NodePtr wrangle = add(PLUGINID_NATRON_GEOWRANGLE);
+        if (!wrangle) {
+            return NodePtr();
+        }
+        if (KnobString* k = knob<KnobString>(wrangle, kGeoWrangleParamSnippet)) {
+            k->setValue(snippet);
+        }
+        setChoice(wrangle, kGeoWrangleParamRunOver, 1);
+        connectNodes(geometry, wrangle, 0, true);
+
+        return wrangle;
+    }
+
+    // GeoMerge(first, second).
+    NodePtr merged(const NodePtr& first,
+                   const NodePtr& second)
+    {
+        NodePtr merge = add(PLUGINID_NATRON_GEOMERGE);
+        if (!merge) {
+            return NodePtr();
+        }
+        connectNodes(first, merge, 0, true);
+        connectNodes(second, merge, 1, true);
+
+        return merge;
     }
 
     static ScenePayload evaluateScene(const NodePtr& node,
@@ -686,4 +748,196 @@ TEST_F(GeoComponentRoundTripTest, ASmallEditIsWritten)
         expected.push_back(rootWorld.Transform(transformed(corner, primToRoot) + PXR_NS::GfVec3d(0., 1e-3, 0.)));
     }
     expectPointsNear(expected, worldPoints(after, "/set/chair/seat/mesh", 1.), 1e-5);
+}
+
+TEST_F(GeoComponentRoundTripTest, AMergedSphereLandsUnderTheRootInItsFrame)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/chair", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    const NodePtr shape = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(shape != nullptr);
+    if (KnobChoice* type = knob<KnobChoice>(shape, kGeoPrimitiveParamType)) {
+        type->setValueFromID("sphere", 0);
+    }
+    const NodePtr sphere = wrangled(shape, "s@path = \"sphere\";");
+    ASSERT_TRUE(sphere != nullptr);
+    const NodePtr merge = merged(toGeo, sphere);
+    ASSERT_TRUE(merge != nullptr);
+    const NodePtr toUSD = toUsd(merge, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+
+    const GeoDetailConstPtr sphereDetail = evaluate(sphere);
+    ASSERT_TRUE(sphereDetail != nullptr);
+    const PXR_NS::GfMatrix4d rootWorld = worldOf("/set/chair");
+    std::vector<PXR_NS::GfVec3d> expected;
+    for (GeoIndex i = 0; i < sphereDetail->pointCount(); ++i) {
+        expected.push_back(transformed(pointAt(*sphereDetail, i), rootWorld));
+    }
+
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(after);
+    const PXR_NS::UsdPrim written = after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/sphere"));
+    ASSERT_TRUE(written.IsValid());
+    EXPECT_TRUE(written.IsA<PXR_NS::UsdGeomMesh>());
+    expectSamePointSet(expected, worldPoints(after, "/set/chair/sphere", 1.), 1e-4);
+    expectPointsNear(worldPoints(_stage, "/set/chair/seat/mesh", 1.), worldPoints(after, "/set/chair/seat/mesh", 1.), 1e-4);
+}
+
+TEST_F(GeoComponentRoundTripTest, RenamingThePathDefinesTheGeometryAtTheNewPath)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/chair", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    const NodePtr renamed = wrangled(toGeo, "s@path = \"/set/chair/seat2\";");
+    ASSERT_TRUE(renamed != nullptr);
+    const NodePtr toUSD = toUsd(renamed, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+    setBool(toUSD, kGeoToUSDParamDeactivateRemovedPrimitives, false);
+
+    {
+        const ScenePayload result = evaluateScene(toUSD);
+        SceneQueryPool::Lease resultLease;
+        const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+        ASSERT_TRUE(after);
+        const PXR_NS::UsdPrim copy = after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat2"));
+        ASSERT_TRUE(copy.IsValid());
+        EXPECT_TRUE(copy.IsA<PXR_NS::UsdGeomMesh>());
+        expectPointsNear(worldPoints(_stage, "/set/chair/seat/mesh", 1.), worldPoints(after, "/set/chair/seat2", 1.), 1e-4);
+        EXPECT_TRUE(after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh")).IsActive());
+
+        const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+        ASSERT_TRUE(geo);
+        const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat2"));
+        ASSERT_TRUE(spec);
+        EXPECT_EQ(PXR_NS::SdfSpecifierDef, spec->GetSpecifier());
+    }
+
+    // Moving all of a prim's geometry away removes it from the prim.
+    setBool(toUSD, kGeoToUSDParamDeactivateRemovedPrimitives, true);
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(after);
+    EXPECT_TRUE(after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat2")).IsActive());
+    EXPECT_FALSE(after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh")).IsActive());
+    EXPECT_TRUE(after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat")).IsActive());
+}
+
+TEST_F(GeoComponentRoundTripTest, AnUneditedPackedReadAuthorsNoTransform)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/chair", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    setBool(toGeo, kUSDToGeoParamUnpack, false);
+    setChoice(toGeo, kUSDToGeoParamPivotLocation, (int)eUSDToGeoPivotLocationOrigin);
+    const NodePtr toUSD = toUsd(toGeo, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(after);
+    expectMatrixNear(worldOf("/set/chair/seat/mesh"), PXR_NS::UsdGeomXformable(after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.)), 1e-9);
+
+    if (const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result)) {
+        if (const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"))) {
+            for (const PXR_NS::SdfAttributeSpecHandle& attribute : spec->GetAttributes()) {
+                EXPECT_TRUE(attribute->GetName().rfind("xformOp", 0) != 0) << attribute->GetName();
+            }
+        }
+    }
+}
+
+TEST_F(GeoComponentRoundTripTest, BlastingTheSeatDeactivatesOnlyItsMesh)
+{
+    NodePtr reader;
+    const NodePtr first = chain("/set/chair", &reader);
+    const NodePtr second = chain("/set/chair2");
+    ASSERT_TRUE(first && second);
+    const NodePtr merge = merged(first, second);
+    ASSERT_TRUE(merge != nullptr);
+    const NodePtr blast = add(PLUGINID_NATRON_GEODELETE);
+    ASSERT_TRUE(blast != nullptr);
+    if (KnobString* group = knob<KnobString>(blast, kGeoDeleteParamGroup)) {
+        group->setValue("0");
+    }
+    setChoice(blast, kGeoDeleteParamGroupType, 1);
+    connectNodes(merge, blast, 0, true);
+    const NodePtr toUSD = toUsd(blast, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+
+    const char* const kept[] = { "/set", "/set/chair", "/set/chair/seat", "/set/chair2", "/set/chair2/seat", "/set/chair2/seat/mesh" };
+    {
+        const ScenePayload result = evaluateScene(toUSD);
+        SceneQueryPool::Lease resultLease;
+        const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+        ASSERT_TRUE(after);
+        const PXR_NS::UsdPrim mesh = after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"));
+        ASSERT_TRUE(mesh.IsValid());
+        EXPECT_FALSE(mesh.IsActive());
+        for (const char* path : kept) {
+            EXPECT_TRUE(after->GetPrimAtPath(PXR_NS::SdfPath(path)).IsActive()) << path;
+        }
+    }
+
+    setBool(toUSD, kGeoToUSDParamDeactivateRemovedPrimitives, false);
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(after);
+    EXPECT_TRUE(after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh")).IsActive());
+    for (const char* path : kept) {
+        EXPECT_TRUE(after->GetPrimAtPath(PXR_NS::SdfPath(path)).IsActive()) << path;
+    }
+}
+
+TEST_F(GeoComponentRoundTripTest, MergingTwoReadsUnionsTheirReadPrims)
+{
+    const NodePtr first = chain("/set/chair");
+    const NodePtr second = chain("/set/chair2");
+    ASSERT_TRUE(first && second);
+    const NodePtr merge = merged(first, second);
+    ASSERT_TRUE(merge != nullptr);
+
+    const GeoDetailConstPtr detail = evaluate(merge);
+    ASSERT_TRUE(detail != nullptr);
+    const GeoAttribute* listed = detail->findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
+    ASSERT_TRUE(listed != nullptr);
+    EXPECT_TRUE(listed->isArray());
+    std::vector<std::string> paths;
+    listed->getStringArray(0, paths);
+    const std::vector<std::string> expected = { "/set/chair/seat/mesh", "/set/chair2/seat/mesh" };
+    EXPECT_EQ(expected, paths);
+}
+
+TEST_F(GeoComponentRoundTripTest, CreatePrimsWithoutASceneDefinesTheSourcesInPlace)
+{
+    const NodePtr toGeo = chain("/set/chair");
+    ASSERT_TRUE(toGeo != nullptr);
+    const NodePtr toUSD = add(PLUGINID_NATRON_GEOTOUSD);
+    ASSERT_TRUE(toUSD != nullptr);
+    connectNodes(toGeo, toUSD, kGeoToUSDInputGeometry, true);
+    setChoice(toUSD, kGeoToUSDParamMode, 1);
+
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(after);
+    const PXR_NS::UsdPrim mesh = after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"));
+    ASSERT_TRUE(mesh.IsValid());
+    EXPECT_TRUE(mesh.IsA<PXR_NS::UsdGeomMesh>());
+    expectPointsNear(worldPoints(_stage, "/set/chair/seat/mesh", 1.), worldPoints(after, "/set/chair/seat/mesh", 1.), 1e-5);
+
+    bool resets = false;
+    const std::vector<PXR_NS::UsdGeomXformOp> ops = PXR_NS::UsdGeomXformable(mesh).GetOrderedXformOps(&resets);
+    ASSERT_EQ(std::size_t(1), ops.size());
+    EXPECT_EQ(PXR_NS::UsdGeomXformOp::TypeTransform, ops.front().GetOpType());
+    for (const char* path : { "/set", "/set/chair", "/set/chair/seat" }) {
+        const PXR_NS::UsdPrim ancestor = after->GetPrimAtPath(PXR_NS::SdfPath(path));
+        ASSERT_TRUE(ancestor.IsValid()) << path;
+        EXPECT_TRUE(ancestor.IsA<PXR_NS::UsdGeomXform>()) << path;
+    }
 }

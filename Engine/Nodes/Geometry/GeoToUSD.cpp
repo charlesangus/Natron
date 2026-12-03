@@ -423,6 +423,17 @@ GeoToUSD::initializeKnobs()
     page->addKnob(mode);
     _mode = mode;
 
+    KnobBoolPtr deactivateRemoved = createKnob<KnobBool>(tr("Deactivate Removed Primitives"));
+    deactivateRemoved->setName(kGeoToUSDParamDeactivateRemovedPrimitives);
+    deactivateRemoved->setHintToolTip(tr("Deactivates each prim USDToGeo read that no geometry goes back to any more: "
+                                         "geometry deleted after the read, or all of it moved to other paths. Only in "
+                                         "Edit Source Prims mode, and only for prims the Scene input holds.")
+                                          .toStdString());
+    deactivateRemoved->setDefaultValue(true);
+    deactivateRemoved->setAnimationEnabled(false);
+    page->addKnob(deactivateRemoved);
+    _deactivateRemovedPrimitives = deactivateRemoved;
+
     KnobChoicePtr otherPrimitives = createKnob<KnobChoice>(tr("Other Primitives"));
     otherPrimitives->setName(kGeoToUSDParamOtherPrimitives);
     otherPrimitives->setHintToolTip(tr("What meshes, curves and points become, apart from those Mode makes overs of "
@@ -934,6 +945,8 @@ GeoToUSD::updateKnobsEnabled()
     // A referenced layer is converted without the Scene input and served, never copied.
     enable(_layerStyle, !reference);
     enable(_mode, !reference);
+    const KnobChoicePtr mode = _mode.lock();
+    enable(_deactivateRemovedPrimitives, !reference && (!mode || mode->getValue() == 0));
     enable(_adjustTransformsForInputHierarchy, !reference);
     enable(_authorTimeSamples, copy);
     const KnobBoolPtr missingWidths = _setMissingWidths.lock();
@@ -962,7 +975,7 @@ GeoToUSD::knobChanged(KnobI* k,
                       bool /*originatedFromMainThread*/)
 {
     const KnobI* watched[] = { _loadAsReference.lock().get(), _layerStyle.lock().get(), _referencePrimitive.lock().get(),
-                               _setMissingWidths.lock().get(), _polygonsAsSubdivision.lock().get() };
+                               _setMissingWidths.lock().get(), _polygonsAsSubdivision.lock().get(), _mode.lock().get() };
     if (k && (std::find(std::begin(watched), std::end(watched), k) != std::end(watched))) {
         updateKnobsEnabled();
 
@@ -1047,6 +1060,8 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     options.prefixSubsets = boolValue(node->_prefixSubsets, false);
     options.translateUvToSt = boolValue(node->_translateUvToSt, true);
     options.mode = (choiceValue(node->_mode, 0) == 1) ? eGeoUsdModeCreatePrims : eGeoUsdModeEditSourcePrims;
+    // A group leaves the geometry outside it out of the conversion without removing it.
+    options.deactivateRemovedPrimitives = boolValue(node->_deactivateRemovedPrimitives, true) && isBlank(settings->group);
     switch (choiceValue(node->_otherPrimitives, 0)) {
     case 1:
         options.otherPrimitives = eGeoUsdOtherOverlay;
@@ -1224,6 +1239,9 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         for (const PXR_NS::SdfPath& path : paths.materialTargets) {
             named.push_back(path.GetString());
         }
+        for (const PXR_NS::SdfPath& path : paths.readPrims) {
+            named.push_back(path.GetString());
+        }
         if (settings.reference) {
             named.push_back(options.rootPath.GetString());
         }
@@ -1242,7 +1260,9 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         if (settings.reference) {
             out->referenceScene = geoUsdCaptureInputScene(stage, time, std::vector<PXR_NS::SdfPath>(), std::vector<PXR_NS::SdfPath> { options.rootPath });
         } else {
-            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, paths.sourcePaths, paths.materialTargets);
+            std::vector<PXR_NS::SdfPath> transformOnly = paths.sourcePaths;
+            transformOnly.insert(transformOnly.end(), paths.readPrims.begin(), paths.readPrims.end());
+            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets, paths.siblingParents);
         }
     }
     if (!settings.reference) {
@@ -1271,6 +1291,7 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendI64((std::int64_t)options.otherPrimitives);
     h.appendBool(options.defineOnlyLeafPrimitives);
     h.appendI64((std::int64_t)options.mode);
+    h.appendBool(options.deactivateRemovedPrimitives);
     h.appendI64((std::int64_t)options.packedUsdPrimitives);
     h.appendString(options.parentPrimitiveType.GetString());
     h.appendI64((std::int64_t)options.kindAuthoring);
@@ -1692,12 +1713,34 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         if (cancel.check()) {
             return eStatusFailed;
         }
+        std::vector<const GeoUsdConvert*> frameConverts;
+        const auto collectFrameConverts = [&]() {
+            frameConverts.clear();
+            for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
+                frameConverts.push_back(convert.get());
+            }
+        };
+        // A frame that leaves out a value matching the input would show the samples other frames
+        // write, so a value written on any frame is written on every frame.
+        collectFrameConverts();
+        const std::vector<PXR_NS::SdfPath> keptValues = geoUsdRangeKeptValues(frameConverts);
+        if (!keptValues.empty()) {
+            parallelForCancellable((int)gathered.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, [&](int i) {
+                if (!converts[i] || (converts[i]->keptValues() == keptValues)) {
+                    return;
+                }
+                GeoUsdConvertOptions options = settings.options;
+                options.inputScene = gathered[i].inputScene;
+                options.keptValues = keptValues;
+                converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
+            });
+            if (cancel.check()) {
+                return eStatusFailed;
+            }
+        }
         // The time samples of one prim share one xformOpOrder, so a transform that shears on any
         // frame is a matrix on every frame.
-        std::vector<const GeoUsdConvert*> frameConverts;
-        for (const std::unique_ptr<const GeoUsdConvert>& convert : converts) {
-            frameConverts.push_back(convert.get());
-        }
+        collectFrameConverts();
         matrixTransforms = geoUsdRangeMatrixTransforms(frameConverts);
         if (!matrixTransforms.empty()) {
             parallelForCancellable((int)gathered.size(), appPTR ? appPTR->getNCPUsAvailableForEffect() : 1, cancel, [&](int i) {
@@ -1706,6 +1749,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
                 }
                 GeoUsdConvertOptions options = settings.options;
                 options.inputScene = gathered[i].inputScene;
+                options.keptValues = keptValues;
                 options.matrixTransforms = matrixTransforms;
                 converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
             });
@@ -1948,6 +1992,21 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         }
         if (count > kListed) {
             message += QString::fromUtf8("\n  ") + tr("and %1 more").arg((qulonglong)(count - kListed));
+        }
+    }
+    if (reported && !reported->newGeometryPlacements().empty()) {
+        // Unsourced geometry follows the frame of the root it lands under, so say which one each got.
+        section(tr("Geometry not read from USD:"));
+        for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& placed : reported->newGeometryPlacements()) {
+            const QString where = placed.second.IsEmpty() ? tr("in world space")
+                                                          : tr("in the frame of %1").arg(QString::fromStdString(placed.second.GetString()));
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(placed.first.GetString()) + QString::fromUtf8("  ") + where;
+        }
+    }
+    if (reported && !reported->deactivatedPrims().empty()) {
+        section(tr("Read from these prims, but no geometry goes back to them, so they are deactivated:"));
+        for (const PXR_NS::SdfPath& path : reported->deactivatedPrims()) {
+            message += QString::fromUtf8("\n  ") + QString::fromStdString(path.GetString());
         }
     }
     if (!overlaysWithoutPrim.empty()) {

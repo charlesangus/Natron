@@ -132,6 +132,9 @@ std::atomic<U64> gExpressionFunctionsGeneration { 1 };
 std::atomic<U64> gExpressionFunctionsResolved { 0 };
 std::atomic<U64> gExpressionScriptsRun { 0 };
 std::atomic<U64> gExpressionEvaluations { 0 };
+std::atomic<U64> gExpressionResultStoresDroppedByGeneration { 0 };
+std::atomic<U64> gExpressionResultStoresDroppedByBindings { 0 };
+std::atomic<U64> gExpressionResultClears { 0 };
 } // anon namespace
 
 using std::make_pair; using std::pair;
@@ -4821,6 +4824,36 @@ U64
 KnobHelper::getExpressionEvaluationCount()
 {
     return gExpressionEvaluations.load();
+}
+
+U64
+KnobHelper::getExpressionResultStoresDroppedByGeneration()
+{
+    return gExpressionResultStoresDroppedByGeneration.load();
+}
+
+U64
+KnobHelper::getExpressionResultStoresDroppedByBindings()
+{
+    return gExpressionResultStoresDroppedByBindings.load();
+}
+
+U64
+KnobHelper::getExpressionResultClears()
+{
+    return gExpressionResultClears.load();
+}
+
+void
+KnobHelper::noteExpressionResultStoreDropped(bool byBindings)
+{
+    (byBindings ? gExpressionResultStoresDroppedByBindings : gExpressionResultStoresDroppedByGeneration).fetch_add(1);
+}
+
+void
+KnobHelper::noteExpressionResultsCleared()
+{
+    gExpressionResultClears.fetch_add(1);
 }
 
 void

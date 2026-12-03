@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +52,32 @@ readAtView(const KnobDoubleBasePtr& knob,
 {
     return knob->getValueAtTime(time, 0, ViewSpec(view), false);
 }
+
+struct ExpressionCounters {
+    U64 evaluations;
+    U64 droppedByGeneration;
+    U64 droppedByBindings;
+    U64 clears;
+
+    ExpressionCounters()
+        : evaluations(KnobHelper::getExpressionEvaluationCount())
+        , droppedByGeneration(KnobHelper::getExpressionResultStoresDroppedByGeneration())
+        , droppedByBindings(KnobHelper::getExpressionResultStoresDroppedByBindings())
+        , clears(KnobHelper::getExpressionResultClears())
+    {
+    }
+
+    std::string deltaSince(const ExpressionCounters& before) const
+    {
+        std::ostringstream ss;
+        ss << "evaluations +" << (evaluations - before.evaluations)
+           << ", stores dropped by generation +" << (droppedByGeneration - before.droppedByGeneration)
+           << ", stores dropped by bindings +" << (droppedByBindings - before.droppedByBindings)
+           << ", clears +" << (clears - before.clears);
+
+        return ss.str();
+    }
+};
 
 } // namespace
 
@@ -91,21 +118,30 @@ TEST_F(KnobExpressionCacheTest, ResultsAreKeptPerView)
     // Setting the expression may have evaluated it already.
     static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
 
-    U64 before = KnobHelper::getExpressionEvaluationCount();
+    ExpressionCounters before;
     EXPECT_DOUBLE_EQ(1., readAtView(offset, 3., 0));
     EXPECT_DOUBLE_EQ(11., readAtView(offset, 3., 1));
-    EXPECT_EQ(2u, KnobHelper::getExpressionEvaluationCount() - before);
+    {
+        const ExpressionCounters now;
+        EXPECT_EQ(2u, now.evaluations - before.evaluations) << now.deltaSince(before);
+    }
 
-    before = KnobHelper::getExpressionEvaluationCount();
+    before = ExpressionCounters();
     EXPECT_DOUBLE_EQ(1., readAtView(offset, 3., 0));
     EXPECT_DOUBLE_EQ(11., readAtView(offset, 3., 1));
-    EXPECT_EQ(0u, KnobHelper::getExpressionEvaluationCount() - before);
+    {
+        const ExpressionCounters now;
+        EXPECT_EQ(0u, now.evaluations - before.evaluations) << now.deltaSince(before);
+    }
 
     static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
-    before = KnobHelper::getExpressionEvaluationCount();
+    before = ExpressionCounters();
     EXPECT_DOUBLE_EQ(11., readAtView(offset, 3., 1));
     EXPECT_DOUBLE_EQ(1., readAtView(offset, 3., 0));
-    EXPECT_EQ(2u, KnobHelper::getExpressionEvaluationCount() - before);
+    {
+        const ExpressionCounters now;
+        EXPECT_EQ(2u, now.evaluations - before.evaluations) << now.deltaSince(before);
+    }
 }
 
 TEST_F(KnobExpressionCacheTest, ClassifiesTimeIndependence)
@@ -167,35 +203,48 @@ TEST_F(KnobExpressionCacheTest, TimeIndependentExpressionEvaluatesOnce)
     // Setting the expression may have evaluated it already.
     static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
 
-    U64 before = KnobHelper::getExpressionEvaluationCount();
+    ExpressionCounters before;
     for (int frame = 1; frame <= 100; ++frame) {
         EXPECT_DOUBLE_EQ(0.5, readAtView(offset, frame, 0));
     }
-    EXPECT_EQ(1u, KnobHelper::getExpressionEvaluationCount() - before);
+    {
+        const ExpressionCounters now;
+        EXPECT_EQ(1u, now.evaluations - before.evaluations) << now.deltaSince(before);
+    }
 
-    before = KnobHelper::getExpressionEvaluationCount();
+    before = ExpressionCounters();
     for (int frame = 1; frame <= 100; ++frame) {
         EXPECT_DOUBLE_EQ(0.5, readAtView(offset, frame + 0.5, 1));
     }
-    EXPECT_EQ(1u, KnobHelper::getExpressionEvaluationCount() - before);
+    {
+        const ExpressionCounters now;
+        EXPECT_EQ(1u, now.evaluations - before.evaluations) << now.deltaSince(before);
+    }
 
     // Counted from the edit: the refresh of the knob's listeners may read it first.
-    before = KnobHelper::getExpressionEvaluationCount();
+    before = ExpressionCounters();
     mix->setValue(0.75, ViewSpec::all(), 0);
     EXPECT_DOUBLE_EQ(1.5, readAtView(offset, 42., 0));
-    EXPECT_LE(1u, KnobHelper::getExpressionEvaluationCount() - before);
-    before = KnobHelper::getExpressionEvaluationCount();
+    {
+        const ExpressionCounters now;
+        EXPECT_LE(1u, now.evaluations - before.evaluations) << now.deltaSince(before);
+    }
+    before = ExpressionCounters();
     for (int frame = 1; frame <= 100; ++frame) {
         EXPECT_DOUBLE_EQ(1.5, readAtView(offset, frame, 0));
     }
-    EXPECT_EQ(0u, KnobHelper::getExpressionEvaluationCount() - before);
+    {
+        const ExpressionCounters now;
+        EXPECT_EQ(0u, now.evaluations - before.evaluations) << now.deltaSince(before);
+    }
 
-    // Once the knob read is animated each frame has its own result.
+    // Once the knob read is animated each frame has its own result. The mix is capped at 1, and
+    // 1.5 is what the kept result of the static value would answer.
     mix->setValueAtTime(1., 0.25, ViewSpec::all(), 0);
-    mix->setValueAtTime(11., 1.25, ViewSpec::all(), 0);
+    mix->setValueAtTime(11., 0.5, ViewSpec::all(), 0);
     EXPECT_DOUBLE_EQ(0.5, readAtView(offset, 1., 0));
-    EXPECT_DOUBLE_EQ(2.5, readAtView(offset, 11., 0));
-    EXPECT_DOUBLE_EQ(1.5, readAtView(offset, 6., 0));
+    EXPECT_DOUBLE_EQ(1., readAtView(offset, 11., 0));
+    EXPECT_DOUBLE_EQ(0.75, readAtView(offset, 6., 0));
 }
 
 // Reads of a kept result from many threads all see it while another thread clears and fills it.

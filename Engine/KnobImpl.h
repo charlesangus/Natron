@@ -572,6 +572,8 @@ Knob<T>::storeExpressionResult(int dimension,
     QWriteLocker k(&_exprResMutex);
 
     if (_exprResGenerations[dimension] != generation) {
+        noteExpressionResultStoreDropped(false);
+
         return;
     }
     if (byContext) {
@@ -633,6 +635,8 @@ Knob<T>::getValueFromExpression(double time,
     // Stored unclamped: the same result serves clamped and unclamped reads.
     if (bindings.isCurrent()) {
         storeExpressionResult(dimension, time, view, byContext, contextKey, *ret, generation, timeIndependent);
+    } else {
+        noteExpressionResultStoreDropped(true);
     }
     if (clamp) {
         *ret =  clampToMinMax(*ret, dimension);
@@ -727,6 +731,8 @@ Knob<T>::getValueFromExpression_pod(double time,
     // Stored unclamped: the same result serves clamped and unclamped reads.
     if (bindings.isCurrent()) {
         storeExpressionResult(dimension, time, view, byContext, contextKey, (T)*ret, generation, timeIndependent);
+    } else {
+        noteExpressionResultStoreDropped(true);
     }
     if (clamp) {
         *ret =  clampToMinMax(*ret, dimension);

@@ -2105,6 +2105,19 @@ public:
     static U64 getExpressionEvaluationCount();
 
     /**
+     * @brief For tests: how many computed results were discarded because the results of their
+     * dimension were cleared or replaced while they were computed, and how many because a
+     * binding of the context key was edited meanwhile.
+     **/
+    static U64 getExpressionResultStoresDroppedByGeneration();
+    static U64 getExpressionResultStoresDroppedByBindings();
+
+    /**
+     * @brief For tests: how many times the results of a dimension were cleared or its expression replaced.
+     **/
+    static U64 getExpressionResultClears();
+
+    /**
      * @brief For tests: how many listener refreshes refreshListenersAfterValueChange() made.
      **/
     static U64 getListenerRefreshCount();
@@ -2590,6 +2603,9 @@ public:
     virtual void clearExpressionsResults(int /*dimension*/) OVERRIDE {}
 
 protected:
+    static void noteExpressionResultStoreDropped(bool byBindings);
+    static void noteExpressionResultsCleared();
+
     /**
      * @brief Called once the expression of dimension was set or cleared, after its
      * classification: results computed for the expression before must not be stored under it.
@@ -3184,6 +3200,7 @@ private:
 
     virtual void clearExpressionsResults(int dimension) OVERRIDE FINAL
     {
+        noteExpressionResultsCleared();
         QWriteLocker k(&_exprResMutex);
 
         _exprRes[dimension].clear();
@@ -3195,6 +3212,7 @@ private:
 protected:
     virtual void onExpressionReplaced(int dimension) OVERRIDE FINAL
     {
+        noteExpressionResultsCleared();
         QWriteLocker k(&_exprResMutex);
 
         ++_exprResGenerations[dimension];

@@ -12,20 +12,26 @@ where Tests/gui/run-gui-test.sh puts them; see guitest.py. Remote: build.sh --gu
 """
 import os
 import sys
+import time
 import traceback
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
 
 STARTUP_TIMEOUT_S = 60.0
-WATCHDOG_S = 220
+WATCHDOG_S = 900
 SETTLE_MS = 500
 RENDER_MS = 4000
 POLL_TIMEOUT_S = 20.0
+RENDER_TIMEOUT_S = 150.0
+STABLE_S = 3.0
+GRAB_INTERVAL_S = 0.4
 ALL_SECTIONS = ("film-format", "focus-method", "coverage", "panel")
 
 PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_MERGE = "Merge"
+PLUGIN_RAMP = "Ramp"
+PLUGIN_SHUFFLE_COPY = "ShuffleCopy"
 PLUGIN_VIEWER = "Viewer"
 PLUGIN_ZDEFOCUS = "ZDefocus"
 
@@ -41,6 +47,12 @@ LIGHT_WIDTH = 4.0
 LIGHT_VALUE = 10.0
 PIXEL_DIFF_MIN = 12
 COVERAGE_LIGHT_WIDTH = 10.0
+# Metres, with the focus well in front of the lights: a circle of confusion far past Max Size, so the
+# blur is capped at COVERAGE_MAX_SIZE pixels and every light is a wide disc.
+DEPTH_M = 8.0
+FOCUS_M = 1.0
+COVERAGE_MAX_SIZE = 64.0
+DEFOCUSED_FRACTION_MIN = 0.02
 COVERAGE_FSTOP = 1.2
 COVERAGE_CHANGED_FRACTION_MIN = 0.004
 NOISE_MARGIN = 8
@@ -125,6 +137,24 @@ try:
         param(checker, "centerlineWidth").set(0.0)
         return checker
 
+    def make_plate(lights, w, h):
+        """The lights with a constant depth of DEPTH_M metres copied into their alpha."""
+        ramp = create(PLUGIN_RAMP, 200, 150)
+        param(ramp, "point0").set(w / 2.0, 0.0)
+        param(ramp, "point1").set(w / 2.0, h)
+        param(ramp, "color0").set(DEPTH_M, DEPTH_M, DEPTH_M, DEPTH_M)
+        param(ramp, "color1").set(DEPTH_M, DEPTH_M, DEPTH_M, DEPTH_M)
+        plate = create(PLUGIN_SHUFFLE_COPY, 100, 300)
+        # ShuffleCopy's in2 reads input 0, its main input, and in1 reads input 1.
+        connect(plate, 0, lights)
+        connect(plate, 1, ramp)
+        mapping = param(plate, "mapping")
+        for c in range(3):
+            mapping.connect("in2.#%d" % c, "out1.#%d" % c)
+        mapping.connect("in1.#0", "out1.#3")
+        param(plate, "bbox").set("2")
+        return plate, [plate, ramp]
+
     def make_lights(line_width):
         probe = create(PLUGIN_CHECKER, -400, 0)
         try:
@@ -141,7 +171,8 @@ try:
         set_choice(lights, "operation", "multiply")
         connect(lights, 0, columns)
         connect(lights, 1, rows)
-        return lights, [lights, columns, rows]
+        plate, plate_nodes = make_plate(lights, w, h)
+        return plate, plate_nodes + [lights, columns, rows]
 
     def viewer_node():
         v = app.getNode("Viewer1")
@@ -187,6 +218,28 @@ try:
                 continue
         report("NOTE could not frame the viewer: no centerViewer slot found")
 
+    def settled(previous=None):
+        """A predicate true once the viewer holds still for STABLE_S, and, when previous is given, differs
+        from it: a long render leaves the old image up, which is still for just as long."""
+        state = {"last": None, "since": 0.0, "next": 0.0}
+
+        def predicate():
+            now = time.time()
+            if now < state["next"]:
+                return False
+            state["next"] = now + GRAB_INTERVAL_S
+            img = viewer_grab()
+            if img is None or (previous is not None and img == previous):
+                state["last"] = None
+                return False
+            if state["last"] is not None and img == state["last"]:
+                return now - state["since"] >= STABLE_S
+            state["last"] = img
+            state["since"] = now
+            return False
+
+        return predicate
+
     def show(viewer, node):
         if viewer.getInput(0) is not None:
             viewer.disconnectInput(0)
@@ -194,6 +247,8 @@ try:
         yield ("sleep", RENDER_MS)
         frame_all()
         yield ("sleep", RENDER_MS)
+        ok = yield ("until", settled(), RENDER_TIMEOUT_S)
+        check(ok, "the viewer render of %s finishes" % node.getLabel())
 
     def main_gui():
         guis = [w for w in gt.widgets_of("Gui") if w.isVisible()]
@@ -297,6 +352,10 @@ try:
         lights, nodes = make_lights(line_width)
         node = create(PLUGIN_ZDEFOCUS, 0, 450)
         connect(node, 0, lights)
+        param(node, "depth").set("rgba.A")
+        set_choice(node, "depthUnits", "distance")
+        param(node, "focalPlane").set(FOCUS_M)
+        param(node, "maxSize").set(COVERAGE_MAX_SIZE)
         set_choice(node, "mode", "lens")
         set_choice(node, "lensModel", "database")
         param(node, "lens").set(LENS_ID)
@@ -353,16 +412,22 @@ try:
         param(node, "lensAberrations").setOpened(True)
         param(node, "lensCoverage").set(0.0)
         check(param(node, "lensCoverage").get() == 0.0, "Lens Coverage is 0")
+        yield from show(viewer, nodes[1])
+        sharp = viewer_grab()
         yield from show(viewer, node)
         flat = viewer_grab()
         gt.shot("m473-coverage-0.png")
         yield ("sleep", SETTLE_MS)
         flat_again = viewer_grab()
         noise, _ = changed_pixels(flat, flat_again)
+        blurred, total = changed_pixels(sharp, flat)
+        check(blurred >= int(total * DEFOCUSED_FRACTION_MIN),
+              "the lights are defocused: ZDefocus differs from its source in %d of %d sampled pixels" % (blurred, total))
 
         param(node, "lensCoverage").set(2.0)
         check(param(node, "lensCoverage").get() == 2.0, "Lens Coverage is 2")
-        yield ("sleep", RENDER_MS)
+        ok = yield ("until", settled(flat), RENDER_TIMEOUT_S)
+        check(ok, "the viewer render with Lens Coverage 2 finishes")
         wide = viewer_grab()
         gt.shot("m473-coverage-2.png")
         moved, total = changed_pixels(flat, wide)

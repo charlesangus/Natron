@@ -28,25 +28,25 @@ Prove the mechanism F26 - MaterialX Rendering is built on before anything lands:
 
 ## Phase 439.1: Prove the mechanism
 
-- [ ] M439.P1.T1 — Run a renderer-specific scene index filter
+- [x] M439.P1.T1 — Run a renderer-specific scene index filter
   - files: scratch filter and registration in `Engine/Nodes/Scene/` (not landed), `Engine/Nodes/Scene/docs/materialx-translation.md`
   - approach: register a pass-through `HdMaterialFilteringSceneIndexBase` subclass with `HdSceneIndexPluginRegistry::RegisterSceneIndexForRenderer` for the display names that `RenderDelegates.cpp:77` reports for Cycles and MoonRay. Register it at startup beside `SceneCaches::registerLiveTextures` (`Engine/AppManager.cpp:700`). Log each material it sees. Run one material through `USDRender` and through the progressive viewer, with both renderers. If it never fires, try inserting the filter where `HydraRenderImpl` creates its engine and record which works.
   - verify: the log shows the filter seeing the material in all four cases (two renderers, USDRender and viewer); the note records the registration that works and the insertion phase used.
   - size: L
 
-- [ ] M439.P1.T2 — Capture MaterialX networks at the filter
+- [x] M439.P1.T2 — Capture MaterialX networks at the filter
   - files: scratch USD and `.mtlx` fixtures under `build/`, `Engine/Nodes/Scene/docs/materialx-translation.md`
   - approach: author an `outputs:mtlx:surface` material in USD that uses an open_pbr_surface fed by an image, a noise3d and a nodegraph. Reference the same material from a `.mtlx` file through `usdMtlx`, and open the `.mtlx` with USDRead. Dump the network the filter receives: contexts, node ids, parameters, connections, `colorSpace` metadata. Record the image's MaterialX version, whether `ND_open_pbr_surface_surfaceshader` exists in it, and whether `usdMtlx` is on the plug-in path in the build tree and the AppImage. Test whether the filter can hand a delegate the `mtlx` network under the delegate's own context, or whether the forks need `mtlx` added to `GetMaterialRenderContexts` after their native one.
   - verify: the note holds the dumped network for both sources and a recommendation on context handling, with the evidence for it.
   - size: L
 
-- [ ] M439.P1.T3 — Inline nodegraph-implemented nodes
+- [x] M439.P1.T3 — Inline nodegraph-implemented nodes
   - files: `Tests/Scene/MtlxInlineSpike_Test.cpp` (not landed), `Engine/Nodes/Scene/docs/materialx-translation.md`
   - approach: load the standard libraries with `MaterialX::loadLibraries`, and for each nodedef follow `NodeDef::getImplementation` to its NodeGraph, recursively, until reaching nodedefs that have only per-language implementations. Expand `ND_standard_surface_surfaceshader`, `ND_UsdPreviewSurface_surfaceshader` and `ND_checkerboard_color3` as worked examples. List the resulting atomic nodedefs grouped by category, and count them.
   - verify: the gtest expands the three examples to atomic nodes only; the note lists the atomic set with its count.
   - size: M
 
-- [ ] M439.P1.T4 — Prototype a reference evaluator
+- [x] M439.P1.T4 — Prototype a reference evaluator
   - files: scratch script under `tools/` (not landed), `Engine/Nodes/Scene/docs/materialx-translation.md`
   - approach: find whether the image has OSL's `testshade` and MaterialX's OSL source libraries. If it does, generate OSL for one atomic node (`ND_noise3d_float`) with MaterialX's OSL generator and evaluate it on a 64×64 grid of positions into a float EXR. If not, use MaterialXRender's GLSL path offscreen under Xvfb. Record the commands, run time, and what each route needs.
   - verify: a 64×64 float EXR of noise3d over a known position grid exists, and the note states the chosen route and how a test would call it.
@@ -69,3 +69,4 @@ Prove the mechanism F26 - MaterialX Rendering is built on before anything lands:
 ## Decisions
 
 - 2026-12-03 — Experiments run on a Vast VM (user): no Docker on the executing host, so scratch code lives on `spike/m439-materialx` (never merged), is built once on Actions with `--appimage`, and every T1/T2/T4/T5 experiment runs on one long-lived Vast VM with a real GPU Xorg. Only the design note lands, on `milestone/m439-materialx-translation-spike`.
+- 2026-12-03 — Spike results (GPU VM run cloud-gpu-20261203T103504Z, local CPU runs): registry filter fires for Cycles/MoonRay/GL in batch and viewer; engine insertion impossible in USD 26.08; filter remaps `mtlx` into the delegate context, so no fork change is needed for M442/M443; translated node names must be single tokens; `ND_blur_*` must be rejected before inlining; atomic set 540 nodedefs. T5 open: Storm renders black in batch on the VM even with the filter off (GL context below 4.5), and the GUI viewer draws no geometry. Note on `milestone/m439-materialx-translation-spike` (5d6e5d3ad5), sent to the user.

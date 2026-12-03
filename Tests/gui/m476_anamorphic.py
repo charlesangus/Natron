@@ -39,6 +39,10 @@ SQUEEZED_FORMAT = ("m476squeezed", 2.0, (640, 360))
 DESQUEEZED_FORMAT = ("m476desqueezed", 1.0, (1280, 360))
 ISOLATED_DIVISIONS = None
 ISOLATED_LIGHT_SIZE = 8.0
+ISOLATED_FOCUS_M = 2.0
+ISOLATED_MAX_SIZE = 200.0
+ISOLATED_WINDOW_HALF = 90
+DISC_AREA_MIN_FACTOR = 4.0
 ORIENTATION_MIN = 1.3
 DISC_THRESHOLD = 0.3
 DISC_PEAK_MIN = 30
@@ -376,7 +380,7 @@ try:
         yield ("sleep", 300)
         return shown
 
-    def setup(pixel_format, divisions):
+    def setup(pixel_format, divisions, focus=FOCUS_M, max_size=MAX_SIZE):
         """The lights, and a ZDefocus in Lens mode with the 2x anamorphic fixture as its lens file."""
         use_format(*pixel_format)
         viewer = viewer_node()
@@ -385,8 +389,8 @@ try:
         connect(node, 0, lights)
         param(node, "depth").set("rgba.A")
         set_choice(node, "depthUnits", "distance")
-        param(node, "focalPlane").set(FOCUS_M)
-        param(node, "maxSize").set(MAX_SIZE)
+        param(node, "focalPlane").set(focus)
+        param(node, "maxSize").set(max_size)
         set_choice(node, "mode", "lens")
         set_choice(node, "lensModel", "fromFile", "from file")
         param(node, "lensFile").set(LENS_FILE)
@@ -408,11 +412,14 @@ try:
         yield ("sleep", 200)
 
     def central_disc(image):
-        """(width, height) in widget pixels of the bright blob around the image's centre, or None."""
+        """(width, height, lit pixel count) in widget pixels of the bright blob around the image's centre,
+        or None. Only a window tight around the light is read, so the viewer's dotted RoD overlay and
+        the frame edge never count; pixels dimmer than DISC_THRESHOLD of the window's peak are ignored."""
         if image is None:
             return None
         cx, cy = image.width() // 2, image.height() // 2
-        half_w, half_h = image.width() // 4, image.height() // 4
+        half_w = min(image.width() // 4, ISOLATED_WINDOW_HALF)
+        half_h = min(image.height() // 4, ISOLATED_WINDOW_HALF)
         luma = {}
         peak = 0
         for y in range(cy - half_h, cy + half_h):
@@ -426,19 +433,20 @@ try:
         lit = [p for p, v in luma.items() if v >= DISC_THRESHOLD * peak]
         xs = [p[0] for p in lit]
         ys = [p[1] for p in lit]
-        return max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+        return max(xs) - min(xs) + 1, max(ys) - min(ys) + 1, len(lit)
 
-    def render_plate(pixel_format, shot_name, divisions=(LIGHTS_X, LIGHTS_Y)):
-        viewer, node, nodes = yield from setup(pixel_format, divisions)
+    def render_plate(pixel_format, shot_name, divisions=(LIGHTS_X, LIGHTS_Y), focus=FOCUS_M, max_size=MAX_SIZE):
+        viewer, node, nodes = yield from setup(pixel_format, divisions, focus, max_size)
         yield from show(viewer, nodes[1])
         sharp = viewer_grab()
         yield from show(viewer, node)
         image = viewer_grab()
         gt.shot(shot_name)
-        blurred, total = changed_pixels(sharp, image)
-        check(blurred >= int(total * DEFOCUSED_FRACTION_MIN),
-              "%s is defocused: it differs from its source in %d of %d sampled pixels, need %d" % (
-                  pixel_format[0], blurred, total, int(total * DEFOCUSED_FRACTION_MIN)))
+        if divisions is not None:
+            blurred, total = changed_pixels(sharp, image)
+            check(blurred >= int(total * DEFOCUSED_FRACTION_MIN),
+                  "%s is defocused: it differs from its source in %d of %d sampled pixels, need %d" % (
+                      pixel_format[0], blurred, total, int(total * DEFOCUSED_FRACTION_MIN)))
         shown = yield from plate_widget_visible(node)
         check(shown, "Anamorphic Plate is visible for the 2x fixture lens on %s" % pixel_format[0])
         yield from teardown(viewer, nodes)
@@ -457,11 +465,15 @@ try:
         gt.section("desqueezed")
         desqueezed = yield from render_plate(DESQUEEZED_FORMAT, "m476-desqueezed.png")
         gt.section("isolated desqueezed")
-        isolated = yield from render_plate(DESQUEEZED_FORMAT, "m476-desqueezed-isolated.png", ISOLATED_DIVISIONS)
+        isolated = yield from render_plate(DESQUEEZED_FORMAT, "m476-desqueezed-isolated.png", ISOLATED_DIVISIONS,
+                                      ISOLATED_FOCUS_M, ISOLATED_MAX_SIZE)
         disc = central_disc(isolated)
         check(disc is not None, "an isolated bokeh disc is found at the centre of the desqueezed plate")
         if disc is not None:
-            width, height = disc
+            width, height, area = disc
+            check(area >= DISC_AREA_MIN_FACTOR * ISOLATED_LIGHT_SIZE * ISOLATED_LIGHT_SIZE,
+                  "the isolated light is defocused into a disc: %d lit pixels, need %d" % (
+                      area, int(DISC_AREA_MIN_FACTOR * ISOLATED_LIGHT_SIZE * ISOLATED_LIGHT_SIZE)))
             check(width > 0 and height > 0 and width < isolated.width() // 2 and height < isolated.height() // 2,
                   "the isolated disc is smaller than the frame: %d x %d in a %d x %d view" % (
                       width, height, isolated.width(), isolated.height()))

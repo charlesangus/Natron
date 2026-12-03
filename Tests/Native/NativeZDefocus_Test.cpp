@@ -1308,34 +1308,44 @@ TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
     aberration.coverage = 0.;
     const LensAberration cells(aberration, RectI(0, 0, 400, 300), 1., 1., 1.);
     const BokehShapeParams shape {};
-    const auto extents = [&](bool desqueezed, int* width, int* height) {
-        TracedLensSettings settings;
-        settings.enabled = true;
-        settings.desqueezed = desqueezed;
-        BokehRunCache cache;
-        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, -0.5, 10., 10., 10., 10., 60, 60, 1, 0, 0);
-        ASSERT_TRUE(bool(runs));
-        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
-        for (const BokehRun& run : *runs) {
-            if (run.weight <= 0.f) {
-                continue;
-            }
-            x0 = std::min(x0, (int)run.dx0);
-            x1 = std::max(x1, (int)run.dx0 + (int)run.length - 1);
-            y0 = std::min(y0, (int)run.dy);
-            y1 = std::max(y1, (int)run.dy);
-        }
-        *width = x1 - x0 + 1;
-        *height = y1 - y0 + 1;
+    struct Case {
+        double u;
+        double radius;
+        double infinity;
+        int cap;
     };
-    int squeezedWidth = 0, squeezedHeight = 0, desqueezedWidth = 0, desqueezedHeight = 0;
-    extents(false, &squeezedWidth, &squeezedHeight);
-    extents(true, &desqueezedWidth, &desqueezedHeight);
-    ASSERT_GT(squeezedWidth, 0);
-    ASSERT_GT(desqueezedWidth, 0);
-    EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth);
-    EXPECT_EQ(squeezedWidth, desqueezedWidth);
-    EXPECT_EQ(squeezedHeight, desqueezedHeight);
+    // Beyond focus, and a circle of confusion held to Max Size well under the lens's at infinity.
+    const Case cases[] = { { -0.5, 10., 10., 60 }, { 0.875, 30., 34., 160 }, { 0.2, 32., 150., 200 } };
+    for (const Case& c : cases) {
+        const auto extents = [&](bool desqueezed, int* width, int* height) {
+            TracedLensSettings settings;
+            settings.enabled = true;
+            settings.desqueezed = desqueezed;
+            BokehRunCache cache;
+            const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, c.u, c.radius, c.radius, c.infinity, c.infinity, c.cap, c.cap, 1, 0, 0);
+            ASSERT_TRUE(bool(runs));
+            int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+            for (const BokehRun& run : *runs) {
+                if (run.weight <= 0.f) {
+                    continue;
+                }
+                x0 = std::min(x0, (int)run.dx0);
+                x1 = std::max(x1, (int)run.dx0 + (int)run.length - 1);
+                y0 = std::min(y0, (int)run.dy);
+                y1 = std::max(y1, (int)run.dy);
+            }
+            *width = x1 - x0 + 1;
+            *height = y1 - y0 + 1;
+        };
+        int squeezedWidth = 0, squeezedHeight = 0, desqueezedWidth = 0, desqueezedHeight = 0;
+        extents(false, &squeezedWidth, &squeezedHeight);
+        extents(true, &desqueezedWidth, &desqueezedHeight);
+        ASSERT_GT(squeezedWidth, 0) << "u " << c.u;
+        ASSERT_GT(desqueezedWidth, 0) << "u " << c.u;
+        EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth) << "u " << c.u;
+        EXPECT_EQ(squeezedWidth, desqueezedWidth) << "u " << c.u;
+        EXPECT_EQ(squeezedHeight, desqueezedHeight) << "u " << c.u;
+    }
 }
 
 // An Image kernel with no Kernel input leaves the image unchanged and warns.

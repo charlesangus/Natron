@@ -1053,9 +1053,17 @@ public:
      * kind at inputNumber -- the half of checkDataKindCompatibility() that judges a single edge on
      * its own, without simulating what the connection would mean further downstream. This is what
      * an already-restored graph is judged by: it names the node that is holding an input it cannot
-     * handle, which is the node that must show the error.
+     * handle, which is the node that must show the error. When the input is refused through
+     * EffectInstance::inputRefusesDataKind(), *reason receives the effect's explanation.
      **/
-    bool isInputDataKindUnacceptable(const NodePtr& input, int inputNumber) const WARN_UNUSED_RETURN;
+    bool isInputDataKindUnacceptable(const NodePtr& input, int inputNumber, std::string* reason = 0) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether input, whose kind nothing yet fixes, is able to carry kind out of its own
+     * output: false when it is a polymorphic node that refuses kind at one of its inputs, with
+     * the reason in *reason.
+     **/
+    bool upstreamCanCarryKind(const NodePtr& input, DataKindEnum kind, std::string* reason) const WARN_UNUSED_RETURN;
 
     /** @brief Adds the node parent to the input inputNumber of the
      * node. Returns true if it succeeded, false otherwise.

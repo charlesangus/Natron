@@ -40,13 +40,11 @@
 
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
-#include "Engine/Nodes/Geometry/GeoTimeShift.h"
 #include "Engine/Nodes/Geometry/GeoTrail.h"
 
 NATRON_NAMESPACE_USING
 
 static_assert(GeoTrail::kNodeSpec.outputKind == eDataKindGeometry, "GeoTrail produces geometry");
-static_assert(GeoTimeShift::kNodeSpec.outputKind == eDataKindGeometry, "GeoTimeShift produces geometry");
 
 namespace {
 constexpr double kTolerance = 1e-4;
@@ -217,48 +215,6 @@ TEST(GeoTrail, MissingInputFrameFails)
     std::string error;
     EXPECT_FALSE(geoTrail(p, 5., 24., inputs, &out, nullptr, &error));
     EXPECT_FALSE(error.empty());
-}
-
-TEST(GeoTimeShift, OffsetMinusOneReadsThePreviousFrame)
-{
-    GeoTimeShiftParams p;
-    p.method = eGeoTimeShiftMethodByOffset;
-    p.offset = -1.;
-    EXPECT_EQ(geoTimeShiftFrame(p, 10., 24.), 9.);
-    EXPECT_EQ(geoTimeShiftFrame(p, 1., 24.), 0.);
-}
-
-TEST(GeoTimeShift, ClampHoldsTheBoundaryFrame)
-{
-    GeoTimeShiftParams p;
-    p.method = eGeoTimeShiftMethodByOffset;
-    p.offset = 0.;
-    p.startFrame = 5.;
-    p.endFrame = 20.;
-    p.clamp = eGeoTimeShiftClampBoth;
-    EXPECT_EQ(geoTimeShiftFrame(p, 1., 24.), 5.);
-    EXPECT_EQ(geoTimeShiftFrame(p, 12., 24.), 12.);
-    EXPECT_EQ(geoTimeShiftFrame(p, 30., 24.), 20.);
-    p.clamp = eGeoTimeShiftClampFirst;
-    EXPECT_EQ(geoTimeShiftFrame(p, 30., 24.), 30.);
-    p.clamp = eGeoTimeShiftClampLast;
-    EXPECT_EQ(geoTimeShiftFrame(p, 1., 24.), 1.);
-}
-
-TEST(GeoTimeShift, ByFrameRoundsAndByTimeUsesTheFrameRate)
-{
-    GeoTimeShiftParams p;
-    p.method = eGeoTimeShiftMethodByFrame;
-    p.frame = 7.4;
-    EXPECT_EQ(geoTimeShiftFrame(p, 100., 24.), 7.);
-    p.integerFrame = false;
-    EXPECT_DOUBLE_EQ(geoTimeShiftFrame(p, 100., 24.), 7.4);
-    p.method = eGeoTimeShiftMethodByTime;
-    p.time = 2.;
-    EXPECT_DOUBLE_EQ(geoTimeShiftFrame(p, 100., 25.), 50.);
-    p.clamp = eGeoTimeShiftClampLast;
-    p.endTime = 1.;
-    EXPECT_DOUBLE_EQ(geoTimeShiftFrame(p, 100., 25.), 25.);
 }
 
 namespace {

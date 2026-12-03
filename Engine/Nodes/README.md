@@ -629,7 +629,9 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   them only through `UsdIncludes.h`.
 - `eDataKindPolymorphic` -- on an input, "I accept any kind"; on an output,
   "I have no fixed kind of my own." For pass-through utility nodes (`Dot`, the
-  other `NoOps`, group boundaries, `TypedPassthrough`), and for a source whose
+  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that only
+  route their input to another time (`FrameHold`, `TimeOffset`, see "Polymorphic
+  time nodes" below), and for a source whose
   kind follows one of its knobs (the native Read, see "Knob-driven source
   kinds" below), not for nodes that otherwise produce or transform data. Only
   nodes that override the kind
@@ -692,6 +694,23 @@ others, or those branches are typed, rendered and connection-checked as the
 kind the switch outputs. The default is true, matching the engine default
 below, which follows every polymorphic-declared input at once -- so a node
 without a policy needs nothing here.
+
+**Polymorphic time nodes.** `FrameHold` and `TimeOffset` are Route ops
+(`Engine/Nodes/Time/TimeRouteNode.h`) with a polymorphic Source and output.
+They render nothing: each render path asks `isIdentity()`, which answers from
+`route()`, and follows the answer to the Source at another time, so images,
+deep images and geometry (VDB volumes travel as geometry) all go through the
+same controls. `ImagePipelineSpec` allows a polymorphic output for a Route op
+only. A Source whose frame range is bounded (GeoFileCache's manual range, a
+Read's sequence) drives Reverse Input and Clip To Input Range; an unbounded one
+leaves them without effect, for every kind. A scene is refused, because the
+scene path stacks layers without evaluating them at a time, so routing one to
+another time would hand it on unchanged. The refusal goes through
+`EffectInstance::inputRefusesDataKind()`: a polymorphic input naming a kind it
+refuses is treated like a declared kind that does not match. The connection is
+refused at connection time, including through pass-throughs upstream. An edge
+that comes to carry the kind puts the node in error with the effect's own
+explanation. Evaluating the node as a scene fails.
 
 **Knob-driven source kinds.** A source node whose kind depends on what it
 reads declares `outputKind = eDataKindPolymorphic` and overrides

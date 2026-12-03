@@ -3241,6 +3241,13 @@ Node::findDataKindConflictDownstream(const DataKindConstraint& constraint,
             }
             continue;
         }
+        if (!constraint.ambiguous && (constraint.kind != eDataKindPolymorphic) && consumer->getEffectInstance()->canRefuseInputKinds() && consumer->getEffectInstance()->inputRefusesDataKind(slot, constraint.kind, 0)) {
+            if (conflictingNode) {
+                *conflictingNode = consumer;
+            }
+
+            return true;
+        }
         if (consumer->getEffectInstance()->getOutputDataKind() != eDataKindPolymorphic) {
             continue;
         }
@@ -3279,13 +3286,37 @@ Node::findDataKindConflictInsideGroup(int inputNb,
 }
 
 bool
+Node::upstreamCanCarryKind(const NodePtr& input,
+                           DataKindEnum kind,
+                           std::string* reason) const
+{
+    const EffectInstancePtr inputEffect = input->getEffectInstance();
+    if (!inputEffect->canRefuseInputKinds() || (inputEffect->getOutputDataKind() != eDataKindPolymorphic)) {
+        return true;
+    }
+    for (int i = 0; i < inputEffect->getNInputs(); ++i) {
+        if ((inputEffect->getInputDataKind(i) == eDataKindPolymorphic) && inputEffect->inputRefusesDataKind(i, kind, reason)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 Node::isInputDataKindUnacceptable(const NodePtr& input,
-                                  int inputNumber) const
+                                  int inputNumber,
+                                  std::string* reason) const
 {
     DataKindEnum requiredKind = _imp->effect->getInputDataKind(inputNumber);
 
     if (requiredKind == eDataKindPolymorphic) {
-        return false;
+        if (!_imp->effect->canRefuseInputKinds()) {
+            return false;
+        }
+        const DataKindConstraint upstream = effectiveDataKindConstraintOf(input);
+
+        return !upstream.ambiguous && (upstream.kind != eDataKindPolymorphic) && _imp->effect->inputRefusesDataKind(inputNumber, upstream.kind, reason);
     }
 
     DataKindConstraint upstream = effectiveDataKindConstraintOf(input);
@@ -3293,7 +3324,12 @@ Node::isInputDataKindUnacceptable(const NodePtr& input,
     if (upstream.ambiguous) {
         return true;
     }
-    if ((upstream.kind == eDataKindPolymorphic) || (requiredKind == upstream.kind)) {
+    if (upstream.kind == eDataKindPolymorphic) {
+        // An input with nothing yet to give it a kind would take on the kind required here, so
+        // it must be able to carry it.
+        return !upstreamCanCarryKind(input, requiredKind, reason);
+    }
+    if (requiredKind == upstream.kind) {
         return false;
     }
 
@@ -3464,7 +3500,12 @@ Node::refreshDataKindConflictMessage()
 
     for (int i = 0; i < nInputs; ++i) {
         NodePtr inputNode = getRealInput(i);
-        if (!inputNode || !isInputDataKindUnacceptable(inputNode, i)) {
+        std::string reason;
+        if (!inputNode || !isInputDataKindUnacceptable(inputNode, i, &reason)) {
+            continue;
+        }
+        if (!reason.empty()) {
+            unhandled.push_back(QString::fromUtf8(reason.c_str()));
             continue;
         }
         unhandled.push_back(tr("Input \"%1\" is connected to %2, which carries a kind of data this node cannot handle.")

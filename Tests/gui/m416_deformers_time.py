@@ -6,7 +6,7 @@ Chains, each viewed in turn with the Geometry Spreadsheet panel split beside the
   - GeoPrimitive grid -> GeoPointDeform, whose rest points are the grid and whose deformed points are the grid
     through a GeoTransform rotate;
   - GeoPrimitive sphere -> GeoTransform with a translate keyed on frames 1 and 10 -> GeoTrail (Preserve
-    Original, length 3), a second GeoTrail (Compute Velocity) and GeoTimeShift (offset -1);
+    Original, length 3), a second GeoTrail (Compute Velocity) and TimeOffset (offset 1);
   - GeoPrimitive grid -> GeoMountain.
 
 Checks:
@@ -16,7 +16,7 @@ Checks:
   - GeoPointDeform changes P and keeps the point count;
   - at frame 5 GeoTrail Preserve Original outputs four times the input's points, and Compute Velocity writes a
     non-zero v;
-  - GeoTimeShift at frame 5 outputs the animated input of frame 4;
+  - TimeOffset at frame 5 outputs the animated input of frame 4;
   - GeoMountain lifts the flat grid out of its plane.
 
 One screenshot per node goes to $NATRON_GUI_TEST_OUT (default build/gui-test-out/) for sign-off. Run through
@@ -113,9 +113,8 @@ try:
     velocity.getParam("resultType").setValue(3)
     link(velocity, 0, mover)
 
-    shift = make("GeoTimeShift")
-    shift.getParam("method").setValue(1)
-    shift.getParam("offset").setValue(-1.)
+    shift = make("TimeOffset")
+    shift.getParam("timeOffset").setValue(1.)
     link(shift, 0, mover)
 
     flat = primitive(GRID)
@@ -315,15 +314,15 @@ try:
         if all(s is not None for s in speeds):
             check(max(abs(x) for s in speeds for x in s) > 1e-6, "the velocity of the moving points is not zero")
 
-        section("timeshift")
+        section("timeoffset")
         yield from cook(mover, "")
         now_x = component("P", "x")
-        yield from cook(shift, "m416-timeshift.png")
+        yield from cook(shift, "m416-timeoffset.png")
         shifted_x = component("P", "x")
-        check(now_x is not None and shifted_x is not None and len(now_x) == len(shifted_x), "GeoTimeShift keeps the points")
+        check(now_x is not None and shifted_x is not None and len(now_x) == len(shifted_x), "TimeOffset keeps the points")
         if now_x and shifted_x and len(now_x) == len(shifted_x):
             check(mean(shifted_x) < mean(now_x) - TOLERANCE,
-                  "offset -1 outputs the earlier position (mean X %g, input %g)" % (mean(shifted_x), mean(now_x)))
+                  "offset 1 outputs the earlier position (mean X %g, input %g)" % (mean(shifted_x), mean(now_x)))
 
         section("mountain")
         yield from cook(flat, "")

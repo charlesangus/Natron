@@ -120,7 +120,7 @@ FrameHoldOp::route(const Params& params,
 }
 
 FrameHold::FrameHold(NodePtr node)
-    : ImageNode<FrameHoldOp>(node)
+    : TimeRouteNode<FrameHoldOp>(node)
 {
 }
 

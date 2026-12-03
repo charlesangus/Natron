@@ -72,6 +72,11 @@ try:
         fmt.setValue(1 if before == 0 else 0)
         check(fmt.getValue() != before, "%s: the project format changes (%d -> %d)" % (label, before, fmt.getValue()))
 
+    def reset_project(label):
+        # A project with nodes that is not saved asks whether to save it, modally, before a reset.
+        require(app.saveProjectAs(os.path.join(folder, "%s.ntpz" % label)), "%s: save, so the reset does not ask to save" % label)
+        require(app.resetProject(), "%s: reset the project" % label)
+
     def close(dialog):
         dialog.reject()
         return ("until", lambda: opened.get("returned", False), POLL_TIMEOUT_S)
@@ -90,7 +95,7 @@ try:
         check(button.isEnabled(), "the preview toggle is enabled, so the preview viewer exists")
         ok = yield close(dialog)
         require(ok, "the dialog closes")
-        require(app.resetProject(), "reset the project")
+        reset_project("after-close")
         yield ("sleep", SETTLE_MS)
         change_project_format("after the reset")
         yield ("sleep", SETTLE_MS)
@@ -106,7 +111,7 @@ try:
         button.click()
         ok = yield ("until", lambda: visible_preview(dialog) is not None, POLL_TIMEOUT_S)
         check(ok, "the preview shows before the reset")
-        require(app.resetProject(), "reset the project with the dialog open")
+        reset_project("dialog-open")
         yield ("sleep", SETTLE_MS)
         change_project_format("with the dialog open")
         yield ("sleep", SETTLE_MS)

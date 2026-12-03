@@ -2058,7 +2058,9 @@ Project::initializeKnobs()
     _imp->frameRangeEdited->setName("frameRangeEdited");
     _imp->frameRangeEdited->setDefaultValue(false);
     _imp->frameRangeEdited->setAnimationEnabled(false);
-    _imp->frameRangeEdited->setSecret(true);
+    // Not setSecret(): a reset restores the default secretness, and a knob whose secretness is not
+    // its default is always saved, so a process that reset its project would save it differently.
+    _imp->frameRangeEdited->setSecretByDefault(true);
     _imp->frameRangeEdited->setEvaluateOnChange(false);
     page->addKnob(_imp->frameRangeEdited);
 
@@ -5106,21 +5108,16 @@ void
 Project::setFrameRangeFromReader(int first,
                                  int last)
 {
-    // A single image would make a one-frame project.
-    if ((first == last) || _imp->lockFrameRange->getValue() || _imp->frameRangeEdited->getValue()) {
+    // A single image would make a one-frame project. A loaded project keeps the range it saved,
+    // even one no Read ever set.
+    if ((first == last) || isLoadingProject() || _imp->lockFrameRange->getValue() || _imp->frameRangeEdited->getValue()) {
         return;
     }
-    const bool changed = (first != _imp->frameRange->getValue(0)) || (last != _imp->frameRange->getValue(1));
     beginChanges();
     _imp->frameRangeEdited->setValue(true);
     _imp->frameRange->setValue(first, ViewSpec::all(), 0);
     _imp->frameRange->setValue(last, ViewSpec::all(), 1);
     endChanges();
-    // No value-changed handler runs while a project loads, and nodes hashed earlier in the load
-    // saw the saved range.
-    if (changed && isLoadingProject()) {
-        rehashNodesUsingFrameRange();
-    }
 }
 
 void

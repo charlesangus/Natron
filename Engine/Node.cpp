@@ -8712,8 +8712,9 @@ Node::onFileNameParameterChanged(KnobI* fileKnob)
 {
     if (_imp->effect->isReader()) {
         // Replaying an edit, as a live session does another peer's, must not set the range again:
-        // where the edit was made, setting it was recorded too.
-        if (!GraphEditRecorder::isSuppressed() && !getApp()->getProject()->isFrameRangeLocked()) {
+        // where the edit was made, setting it was recorded too. A reader out of the project, such
+        // as a file dialog's preview, is no Read of the project.
+        if (isPartOfProject() && !GraphEditRecorder::isSuppressed() && !getApp()->getProject()->isFrameRangeLocked()) {
             double leftBound = std::numeric_limits<int>::min(), rightBound = std::numeric_limits<int>::max();
             _imp->effect->getFrameRange_public(getHashValue(), &leftBound, &rightBound, true);
 

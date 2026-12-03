@@ -38,6 +38,7 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -92,6 +93,29 @@ protected:
         }
 
         return node;
+    }
+
+    void setFile(const NodePtr& node,
+                 const std::string& file)
+    {
+        KnobFile* fileKnob = dynamic_cast<KnobFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get());
+        ASSERT_TRUE(fileKnob != NULL);
+        fileKnob->setValue(file);
+    }
+
+    KnobBool* lockKnob()
+    {
+        return dynamic_cast<KnobBool*>(getApp()->getProject()->getKnobByName("lockRange").get());
+    }
+
+    void saveResetAndLoad(const char* fileName)
+    {
+        ProjectPtr project = getApp()->getProject();
+        const QString dirPath = _dir.path() + QLatin1Char('/');
+        QString savedFilePath;
+        ASSERT_TRUE(project->saveProject(dirPath, QString::fromUtf8(fileName), &savedFilePath));
+        project->reset(false, true);
+        ASSERT_TRUE(project->loadProject(dirPath, QString::fromUtf8(fileName)));
     }
 
     KnobInt* frameRangeKnob()
@@ -196,11 +220,64 @@ TEST_F(ProjectFrameRangeFromReadTest, ASingleImageLeavesTheRangeToTheNextRead)
 
 TEST_F(ProjectFrameRangeFromReadTest, ALockedRangeIsNeverSetByARead)
 {
-    KnobBool* lock = dynamic_cast<KnobBool*>(getApp()->getProject()->getKnobByName("lockRange").get());
+    KnobBool* lock = lockKnob();
     ASSERT_TRUE(lock != NULL);
     lock->setValue(true);
 
     ASSERT_TRUE(bool(createRead(writeSequence("seq", 1, 3))));
+    expectRange(1, 250);
+    EXPECT_FALSE(isRangeEdited());
+}
+
+TEST_F(ProjectFrameRangeFromReadTest, TheEditedFlagStaysHiddenAndUnsavedAfterAReset)
+{
+    // SetUp reset the project already.
+    KnobIPtr edited = getApp()->getProject()->getKnobByName("frameRangeEdited");
+    ASSERT_TRUE(bool(edited));
+    EXPECT_TRUE(edited->getIsSecret());
+    EXPECT_FALSE(edited->hasModificationsForSerialization());
+}
+
+TEST_F(ProjectFrameRangeFromReadTest, AReaderOutOfTheProjectLeavesTheRangeAlone)
+{
+    // As a file dialog's preview reader is created.
+    CreateNodeArgs args(PLUGINID_NATRON_READ, NodeCollectionPtr());
+    args.setProperty<int>(kCreateNodeArgsPropPluginVersion, PLUGIN_MAJOR_NATRON_READ, 0);
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    NodePtr preview = getApp()->createNode(args);
+    ASSERT_TRUE(bool(preview));
+    setFile(preview, writeSequence("preview", 1, 3));
+    expectRange(1, 250);
+    EXPECT_FALSE(isRangeEdited());
+
+    ASSERT_TRUE(bool(createRead(writeSequence("seq", 11, 5))));
+    expectRange(11, 15);
+}
+
+TEST_F(ProjectFrameRangeFromReadTest, ALoadedProjectKeepsTheRangeItSaved)
+{
+    ASSERT_TRUE(bool(createRead(writeSequence("seq", 1, 3))));
+    expectRange(1, 3);
+    ASSERT_TRUE(isRangeEdited());
+
+    saveResetAndLoad("edited.ntpz");
+    expectRange(1, 3);
+    EXPECT_TRUE(isRangeEdited());
+}
+
+TEST_F(ProjectFrameRangeFromReadTest, LoadingAReadIsNoNewReadForAnUneditedRange)
+{
+    KnobBool* lock = lockKnob();
+    ASSERT_TRUE(lock != NULL);
+    lock->setValue(true);
+    ASSERT_TRUE(bool(createRead(writeSequence("seq", 1, 3))));
+    lock->setValue(false);
+    expectRange(1, 250);
+    ASSERT_FALSE(isRangeEdited());
+
+    saveResetAndLoad("unedited.ntpz");
     expectRange(1, 250);
     EXPECT_FALSE(isRangeEdited());
 }

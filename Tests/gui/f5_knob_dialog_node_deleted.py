@@ -138,6 +138,8 @@ try:
         read = app.createReader(plate)
         require(read is not None, "read-reset: create a Read")
         yield from open_file_dialog("read-reset", read)
+        # A project with nodes that is not saved asks whether to save it, modally, before a reset.
+        require(app.saveProjectAs(os.path.join(folder, "read-reset.ntpz")), "read-reset: save, so the reset does not ask to save")
         require(app.resetProject(), "read-reset: reset the project with the dialog open")
         yield from expect_closed("read-reset")
 

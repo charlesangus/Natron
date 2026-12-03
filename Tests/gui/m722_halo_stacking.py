@@ -177,8 +177,12 @@ try:
             if not beside:
                 continue
             halo_rows += 1
+            halo_colour = pixel(image, beside[0], row)
             under = [pixel(image, c, row) for c in range(lo, hi + 1)]
-            if any(c is not None and distance(c, pipe_colour) <= COLOUR_TOLERANCE for c in under):
+            # At the low level of detail the pipe lets about a sixth of what is under it through, so
+            # over the white halo it is lighter than over the background it was sampled on; the
+            # order shows in whether it is nearer its own colour than the halo's.
+            if any(c is not None and distance(c, pipe_colour) < distance(c, halo_colour) for c in under):
                 covered_rows += 1
         check(halo_rows > 0, "%s: the halo shows beside the pipe (%d rows of the top band)" % (label, halo_rows))
         check(halo_rows > 0 and covered_rows == halo_rows,

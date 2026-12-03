@@ -43,7 +43,8 @@ NATRON_NAMESPACE_ENTER
  * @brief Picks a shader input for a USDShaderTweak row: the materials of the node's input scene,
  * unloaded, each with its own interface inputs and its shaders, each shader with its inputs, their
  * types and values. Confirming adds a row for the input, of its type and set to its value, and
- * sets the Material Pattern to the input's material when the pattern is blank. Non-modal.
+ * sets the Material Pattern to the input's material when the pattern is blank. A texture file
+ * input can instead be swapped for the image on one of the node's Image inputs. Non-modal.
  **/
 class ShaderTweakPicker
     : public QDialog {
@@ -71,6 +72,11 @@ private:
     void updateButtons();
 
     void onAccepted();
+
+    // Adds a row swapping the picked texture file for the image on Image input image.
+    void onSwap(int image);
+
+    void setPatternIfBlank(const QTreeWidgetItem* item);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

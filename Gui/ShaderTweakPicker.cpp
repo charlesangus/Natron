@@ -192,6 +192,8 @@ struct ShaderTweakPicker::Implementation {
     QLabel* status = nullptr;
     QTreeWidget* tree = nullptr;
     QDialogButtonBox* buttons = nullptr;
+    // One per Image input of the node, for a texture file input.
+    std::vector<QPushButton*> swaps;
     std::shared_ptr<SceneNodeStageSource> source;
     bool filled = false;
 };
@@ -259,6 +261,15 @@ ShaderTweakPicker::ShaderTweakPicker(const NodePtr& node,
     _imp->buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     _imp->buttons->setObjectName(QString::fromUtf8("shaderTweakPickerButtons"));
     _imp->buttons->button(QDialogButtonBox::Ok)->setText(tr("Add Tweak"));
+    for (int image = 1; image <= kUSDShaderTweakImageInputCount; ++image) {
+        QPushButton* swap = _imp->buttons->addButton(tr("Swap With Image %1").arg(image), QDialogButtonBox::ActionRole);
+        swap->setObjectName(QString::fromUtf8("shaderTweakPickerSwap%1").arg(image));
+        const NodePtr source = node ? node->getInput(kUSDShaderTweakInputScene + image) : NodePtr();
+        swap->setToolTip(source ? tr("Adds a row that points the texture file at the image of %1, on Image %2.").arg(QString::fromStdString(source->getLabel())).arg(image)
+                                : tr("Adds a row that points the texture file at the image on Image %1, which nothing is connected to yet.").arg(image));
+        QObject::connect(swap, &QPushButton::clicked, this, [this, image]() { onSwap(image); });
+        _imp->swaps.push_back(swap);
+    }
     layout->addWidget(_imp->buttons);
 
     QObject::connect(_imp->buttons, &QDialogButtonBox::accepted, this, [this]() { onAccepted(); });
@@ -392,8 +403,45 @@ ShaderTweakPicker::updateButtons()
 {
     const QList<QTreeWidgetItem*> selected = _imp->tree->selectedItems();
     const bool picked = !selected.isEmpty() && selected.front()->data(eColumnName, eItemRoleInput).isValid();
+    const bool textureFile = picked && (selected.front()->data(eColumnName, eItemRoleType).toString() == QString::fromUtf8("asset"));
 
     _imp->buttons->button(QDialogButtonBox::Ok)->setEnabled(picked);
+    for (QPushButton* swap : _imp->swaps) {
+        swap->setEnabled(textureFile);
+    }
+}
+
+void
+ShaderTweakPicker::onSwap(int image)
+{
+    const QList<QTreeWidgetItem*> selected = _imp->tree->selectedItems();
+    if (selected.isEmpty() || (selected.front()->data(eColumnName, eItemRoleType).toString() != QString::fromUtf8("asset"))) {
+        return;
+    }
+    const QTreeWidgetItem* item = selected.front();
+    NodePtr node = _imp->node.lock();
+    std::shared_ptr<USDShaderTweak> effect = node ? std::dynamic_pointer_cast<USDShaderTweak>(node->getEffectInstance()) : std::shared_ptr<USDShaderTweak>();
+    if (!effect) {
+        reject();
+
+        return;
+    }
+    const int id = effect->addImageSwap(item->data(eColumnName, eItemRoleShader).toString().toStdString(),
+                                        item->data(eColumnName, eItemRoleInput).toString().toStdString(),
+                                        image);
+    setPatternIfBlank(item);
+    setProperty("natronPickerAddedRow", id);
+    accept();
+}
+
+void
+ShaderTweakPicker::setPatternIfBlank(const QTreeWidgetItem* item)
+{
+    NodePtr node = _imp->node.lock();
+    KnobStringPtr pattern = node ? std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUSDShaderTweakParamMaterialPattern)) : KnobStringPtr();
+    if (pattern && PrimSelector::isBlank(pattern->getValue())) {
+        pattern->setValue(item->data(eColumnName, eItemRoleMaterial).toString().toStdString());
+    }
 }
 
 void
@@ -420,10 +468,7 @@ ShaderTweakPicker::onAccepted()
                                     item->data(eColumnName, eItemRoleType).toString().toStdString(),
                                     numbers,
                                     item->data(eColumnName, eItemRoleText).toString().toStdString());
-    KnobStringPtr pattern = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUSDShaderTweakParamMaterialPattern));
-    if (pattern && PrimSelector::isBlank(pattern->getValue())) {
-        pattern->setValue(item->data(eColumnName, eItemRoleMaterial).toString().toStdString());
-    }
+    setPatternIfBlank(item);
     setProperty("natronPickerAddedRow", id);
     accept();
 }

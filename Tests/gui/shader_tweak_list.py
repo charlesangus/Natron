@@ -8,7 +8,9 @@ blank Material Pattern with the material. The value is then set to red and anima
 current frame, blue 20 frames on). A probe USDWrite flattens the scene for pxr to check the
 authored time samples, and the box in the scene view turns from grey to red. The project is
 saved, closed and reopened: the row is still there, typed and animated, and the scene and viewer
-are the same.
+are the same. The reopened panel lays the row out one field per line under a "Tweak 1" header, with
+every row label shown whole and the Shader and Input fields wide enough to read, and keeps the
+Image knob of a swap row hidden on this Replace row.
 
 Screenshots (full window, each 3D view one with a _viewer.png crop of the scene view):
 shader_tweak_list_before.png, shader_tweak_list_picker.png (window only),
@@ -389,9 +391,23 @@ try:
         yield from open_panel(reloaded)
         labels = panel_labels(reloaded)
         report("NOTE panel labels %r" % labels)
-        for label in ("Material Pattern", "Ignore Missing", "Tweak 1 Enabled", "Tweak 1 Shader", "Tweak 1 Input",
-                      "Tweak 1 Mode", "Tweak 1 Value"):
+        for label in ("Material Pattern", "Ignore Missing", "Tweak 1", "Tweak 1 Enabled", "Tweak 1 Shader",
+                      "Tweak 1 Input", "Tweak 1 Mode", "Tweak 1 Value"):
             check(label in labels, "the reopened panel shows %s" % label)
+        check("Tweak 1 Image" not in labels, "a Replace row hides its Image knob (%r)" % labels)
+        panel = panel_of(reloaded)
+        require(panel is not None, "the reopened panel is open")
+        for w in panel.findChildren(QLabel):
+            text = w.text().rstrip(":")
+            if not w.isVisible() or not text.startswith("Tweak 1"):
+                continue
+            needed = w.fontMetrics().horizontalAdvance(w.text())
+            check(w.width() >= needed, "the label %r is shown whole (%d of %d px)" % (text, w.width(), needed))
+        for field, expected in (("Shader", "Surface"), ("Input", "diffuseColor")):
+            edits = [w for w in panel.findChildren(QLineEdit) if w.isVisible() and w.text() == expected]
+            check(len(edits) == 1, "the panel has one Tweak 1 %s field reading %s (%d)" % (field, expected, len(edits)))
+            if edits:
+                check(edits[0].width() >= 250, "the Tweak 1 %s field is wide enough to read (%d px)" % (field, edits[0].width()))
         shot("shader_tweak_list_panel.png")
 
     run(steps())

@@ -49,9 +49,11 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SchemaKnobMapper.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -62,6 +64,10 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const char* const kDefaultTweakType = "float";
+
+const char* const kSwapTweakType = "asset";
+
+const char* const kLiveTextureLayer = "rgba";
 
 const std::string kInputsPrefix("inputs:");
 
@@ -205,6 +211,16 @@ struct Op {
     USDShaderTweak::ModeEnum mode = USDShaderTweak::eModeReplace;
     SchemaKnobMapper::AttributeKnob description;
     KnobIPtr value;
+    // For a swap, the index of its Image input among the Image inputs.
+    int image = -1;
+};
+
+// An input authored beside a swapped texture file so that the image is read as it is.
+struct Setting {
+    PXR_NS::TfToken name;
+    PXR_NS::SdfValueTypeName type;
+    bool uniform = false;
+    PXR_NS::VtValue value;
 };
 
 // An input the node authors, with the rows on it in list order.
@@ -214,7 +230,9 @@ struct Target {
     PXR_NS::SdfValueTypeName type;
     bool uniform = false;
     PXR_NS::UsdAttribute upstream;
+    PXR_NS::TfToken shaderId;
     std::vector<Op> ops;
+    std::vector<Setting> settings;
 };
 
 // A row's knobs, read once per render.
@@ -225,7 +243,29 @@ struct RowState {
     USDShaderTweak::ModeEnum mode = USDShaderTweak::eModeReplace;
     SchemaKnobMapper::AttributeKnob description;
     KnobIPtr value;
+    int image = 0;
 };
+
+bool
+isArithmeticMode(USDShaderTweak::ModeEnum mode)
+{
+    return (mode == USDShaderTweak::eModeAdd) || (mode == USDShaderTweak::eModeMultiply);
+}
+
+// value as a value of type, a token and a string converting to each other.
+PXR_NS::VtValue
+convertSetting(const PXR_NS::VtValue& value,
+               const PXR_NS::TfType& type)
+{
+    if (value.IsHolding<PXR_NS::TfToken>() && (type == PXR_NS::TfType::Find<std::string>())) {
+        return PXR_NS::VtValue(value.UncheckedGet<PXR_NS::TfToken>().GetString());
+    }
+    if (value.IsHolding<std::string>() && (type == PXR_NS::TfType::Find<PXR_NS::TfToken>())) {
+        return PXR_NS::VtValue(PXR_NS::TfToken(value.UncheckedGet<std::string>()));
+    }
+
+    return castTo(value, type);
+}
 
 void
 setKnobValue(const KnobIPtr& knob,
@@ -338,6 +378,8 @@ USDShaderTweak::initializeKnobs()
     tweakList->setSecret(true);
     page->addKnob(tweakList);
     _tweakList = tweakList;
+
+    SceneNodeAuthoring::createDeletedTextureSourcesKnob(this, page);
 } // USDShaderTweak::initializeKnobs
 
 std::vector<USDShaderTweak::RowSpec>
@@ -414,6 +456,49 @@ USDShaderTweak::createRow(int id,
         return row;
     }
 
+    // One field per line: the paths and names are long, and side by side they would be cut short.
+    KnobSeparatorPtr header = AppManager::createKnob<KnobSeparator>(this, tr("Tweak %1").arg(id).toStdString(), 1, false);
+    header->setName(std::string(kUSDShaderTweakRowPrefix) + std::to_string(id));
+    header->setIsPersistent(false);
+    group->addKnob(header);
+    row.header = header;
+
+    KnobStringPtr shader = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowShader));
+    shader->setName(getRowKnobName(id, kUSDShaderTweakRowShader));
+    shader->setHintToolTip(tr("The shader's path relative to the material (Surface, or Network/Texture), empty for the "
+                              "material's own interface inputs.")
+                               .toStdString());
+    shader->setAnimationEnabled(false);
+    group->addKnob(shader);
+    row.shader = shader;
+
+    KnobStringPtr input = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowInput));
+    input->setName(getRowKnobName(id, kUSDShaderTweakRowInput));
+    input->setHintToolTip(tr("The input's name, with or without inputs: (roughness, diffuseColor).").toStdString());
+    input->setAnimationEnabled(false);
+    group->addKnob(input);
+    row.input = input;
+
+    KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(this, rowLabel(id, kUSDShaderTweakRowMode));
+    mode->setName(getRowKnobName(id, kUSDShaderTweakRowMode));
+    mode->setHintToolTip(tr("Replace sets the input to the value; Add adds the value to the input's own and Multiply "
+                            "multiplies it, component by component, for number, vector and colour inputs only. Swap "
+                            "Image points a texture file input at the image on the row's Image input, read as it is.")
+                             .toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("replace", tr("Replace").toStdString(), ""));
+        options.push_back(ChoiceOption("add", tr("Add").toStdString(), ""));
+        options.push_back(ChoiceOption("multiply", tr("Multiply").toStdString(), ""));
+        options.push_back(ChoiceOption("swapImage", tr("Swap Image").toStdString(), ""));
+        mode->populateChoices(options);
+    }
+    mode->setDefaultValue((int)eModeReplace);
+    mode->setAnimationEnabled(false);
+    mode->setAddNewLine(false);
+    group->addKnob(mode);
+    row.mode = mode;
+
     KnobBoolPtr enabled = AppManager::createKnob<KnobBool>(this, rowLabel(id, kUSDShaderTweakRowEnabled));
     enabled->setName(getRowKnobName(id, kUSDShaderTweakRowEnabled));
     enabled->setHintToolTip(tr("Whether the row applies.").toStdString());
@@ -423,45 +508,10 @@ USDShaderTweak::createRow(int id,
     group->addKnob(enabled);
     row.enabled = enabled;
 
-    KnobStringPtr shader = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowShader));
-    shader->setName(getRowKnobName(id, kUSDShaderTweakRowShader));
-    shader->setHintToolTip(tr("The shader's path relative to the material (Surface, or Network/Texture), empty for the "
-                              "material's own interface inputs.")
-                               .toStdString());
-    shader->setAnimationEnabled(false);
-    shader->setAddNewLine(false);
-    group->addKnob(shader);
-    row.shader = shader;
-
-    KnobStringPtr input = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowInput));
-    input->setName(getRowKnobName(id, kUSDShaderTweakRowInput));
-    input->setHintToolTip(tr("The input's name, with or without inputs: (roughness, diffuseColor).").toStdString());
-    input->setAnimationEnabled(false);
-    input->setAddNewLine(false);
-    group->addKnob(input);
-    row.input = input;
-
-    KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(this, rowLabel(id, kUSDShaderTweakRowMode));
-    mode->setName(getRowKnobName(id, kUSDShaderTweakRowMode));
-    mode->setHintToolTip(tr("Replace sets the input to the value; Add adds the value to the input's own and Multiply "
-                            "multiplies it, component by component, for number, vector and colour inputs only.")
-                             .toStdString());
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("replace", tr("Replace").toStdString(), ""));
-        options.push_back(ChoiceOption("add", tr("Add").toStdString(), ""));
-        options.push_back(ChoiceOption("multiply", tr("Multiply").toStdString(), ""));
-        mode->populateChoices(options);
-    }
-    mode->setDefaultValue((int)eModeReplace);
-    mode->setAnimationEnabled(false);
-    mode->setAddNewLine(false);
-    group->addKnob(mode);
-    row.mode = mode;
-
     KnobButtonPtr remove = AppManager::createKnob<KnobButton>(this, rowLabel(id, kUSDShaderTweakRowRemove));
     remove->setName(getRowKnobName(id, kUSDShaderTweakRowRemove));
     remove->setHintToolTip(tr("Removes the row.").toStdString());
+    remove->setIconLabel(NATRON_ICONS_PATH "lucide/minus.svg");
     remove->setEvaluateOnChange(false);
     group->addKnob(remove);
     row.remove = remove;
@@ -472,6 +522,24 @@ USDShaderTweak::createRow(int id,
     }
     row.value = value;
 
+    KnobChoicePtr image = AppManager::createKnob<KnobChoice>(this, rowLabel(id, kUSDShaderTweakRowImage));
+    image->setName(getRowKnobName(id, kUSDShaderTweakRowImage));
+    image->setHintToolTip(tr("The Image input whose image the texture file input reads, live from the node connected "
+                             "to it.")
+                              .toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        for (int i = 1; i <= kUSDShaderTweakImageInputCount; ++i) {
+            options.push_back(ChoiceOption("image" + std::to_string(i), tr("Image %1").arg(i).toStdString(), ""));
+        }
+        image->populateChoices(options);
+    }
+    image->setDefaultValue(0);
+    image->setAnimationEnabled(false);
+    group->addKnob(image);
+    row.image = image;
+    refreshRowVisibility(row);
+
     return row;
 } // USDShaderTweak::createRow
 
@@ -479,18 +547,34 @@ void
 USDShaderTweak::deleteRow(const Row& row)
 {
     const KnobIPtr knobs[] = {
+        row.header.lock(),
         row.enabled.lock(),
         row.shader.lock(),
         row.input.lock(),
         row.mode.lock(),
         row.remove.lock(),
         row.value.lock(),
+        row.image.lock(),
     };
 
     for (const KnobIPtr& knob : knobs) {
         if (knob) {
             deleteKnob(knob.get(), false);
         }
+    }
+}
+
+void
+USDShaderTweak::refreshRowVisibility(const Row& row)
+{
+    const KnobChoicePtr mode = row.mode.lock();
+    const bool swap = mode && (mode->getValue() == (int)eModeSwapImage);
+
+    if (const KnobIPtr value = row.value.lock()) {
+        value->setSecret(swap);
+    }
+    if (const KnobChoicePtr image = row.image.lock()) {
+        image->setSecret(!swap);
     }
 }
 
@@ -624,9 +708,11 @@ USDShaderTweak::setTweakType(int id,
             if (r.id == id) {
                 r.typeName = built;
                 r.value = value;
+                row = r;
             }
         }
     }
+    refreshRowVisibility(row);
     if (!_applying) {
         const KnobStringPtr tweakList = _tweakList.lock();
         std::vector<RowSpec> specs;
@@ -717,6 +803,34 @@ USDShaderTweak::addTweak(const std::string& shader,
 
     return added.id;
 } // USDShaderTweak::addTweak
+
+int
+USDShaderTweak::addImageSwap(const std::string& shader,
+                             const std::string& input,
+                             int image)
+{
+    const int id = addTweak(shader, input, kSwapTweakType);
+    Row row;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        std::vector<Row>::const_iterator found = std::find_if(_rows.begin(), _rows.end(), [id](const Row& r) { return r.id == id; });
+        if (found == _rows.end()) {
+            return 0;
+        }
+        row = *found;
+    }
+    _applying = true;
+    if (KnobChoicePtr imageKnob = row.image.lock()) {
+        (void)imageKnob->setValue(std::max(0, std::min(image - 1, kUSDShaderTweakImageInputCount - 1)), ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+    }
+    if (KnobChoicePtr mode = row.mode.lock()) {
+        (void)mode->setValue((int)eModeSwapImage, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+    }
+    _applying = false;
+    refreshRowVisibility(row);
+
+    return id;
+}
 
 void
 USDShaderTweak::removeTweak(int id)
@@ -818,6 +932,11 @@ USDShaderTweak::knobChanged(KnobI* k,
 
             return true;
         }
+        if (k == row.mode.lock().get()) {
+            refreshRowVisibility(row);
+
+            return true;
+        }
         if (edited && !_applying && ((k == row.shader.lock().get()) || (k == row.input.lock().get()))) {
             startTypeLookup(row.id);
 
@@ -860,6 +979,30 @@ USDShaderTweak::onKnobsLoaded()
 
     if (tweakList) {
         applyTweakList(decodeTweakList(tweakList->getValue()));
+    }
+    std::vector<Row> rows;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        rows = _rows;
+    }
+    for (const Row& row : rows) {
+        refreshRowVisibility(row);
+    }
+}
+
+void
+USDShaderTweak::onInputChanged(int inputNo)
+{
+    NativeEffectBase::onInputChanged(inputNo);
+    SceneNodeAuthoring::forgetDeletedTextureSourceIfConnected(*this, inputNo);
+}
+
+void
+USDShaderTweak::onInputSourceDeleted(int inputNo,
+                                     const std::string& sourceName)
+{
+    if (inputNo != kUSDShaderTweakInputScene) {
+        SceneNodeAuthoring::recordDeletedTextureSource(*this, inputNo, sourceName);
     }
 }
 
@@ -988,7 +1131,9 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
             state.shader = QString::fromStdString(shader->getValue()).trimmed().toStdString();
             state.input = stripInputsPrefix(input->getValue());
             const int modeIndex = mode->getValue();
-            state.mode = (modeIndex == (int)eModeAdd) ? eModeAdd : ((modeIndex == (int)eModeMultiply) ? eModeMultiply : eModeReplace);
+            state.mode = ((modeIndex >= (int)eModeReplace) && (modeIndex <= (int)eModeSwapImage)) ? (ModeEnum)modeIndex : eModeReplace;
+            const KnobChoicePtr image = row.image.lock();
+            state.image = image ? std::max(0, std::min(image->getValue(), kUSDShaderTweakImageInputCount - 1)) : 0;
             if (state.input.empty()) {
                 continue;
             }
@@ -1038,6 +1183,10 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
 
+    // Read once per Image input a swap row names: 1 when something is connected, -1 when not.
+    std::vector<LiveTextureSource> images(kUSDShaderTweakImageInputCount);
+    std::vector<int> imageConnected(kUSDShaderTweakImageInputCount, 0);
+    std::vector<bool> imageUsed(kUSDShaderTweakImageInputCount, false);
     std::map<PXR_NS::SdfPath, std::size_t> targetIndex;
     for (const RowState& row : rows) {
         const QString rowName = tr("Tweak %1").arg(row.id);
@@ -1051,6 +1200,16 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(kInputsPrefix + row.input)) {
             warnings += tr("%1: \"%2\" is not an input name.").arg(rowName).arg(QString::fromStdString(row.input));
             continue;
+        }
+        if (row.mode == eModeSwapImage) {
+            int& connected = imageConnected[row.image];
+            if (connected == 0) {
+                connected = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDShaderTweakInputScene + 1 + row.image, kLiveTextureLayer, &images[row.image]) ? 1 : -1;
+            }
+            if (connected < 0) {
+                warnings += tr("%1: nothing is connected to Image %2, so the row is skipped.").arg(rowName).arg(row.image + 1);
+                continue;
+            }
         }
         const PXR_NS::TfToken name(kInputsPrefix + row.input);
         const PXR_NS::SdfValueTypeName rowType = SchemaKnobMapper::getValueTypeName(row.description);
@@ -1092,7 +1251,7 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                 warnings += tr("%1: %2.%3 is an array (%4), which the node does not edit.").arg(rowName).arg(shaderText).arg(inputText).arg(inputTypeText);
                 continue;
             }
-            if ((row.mode != eModeReplace) && !isArithmetic(inputType.GetType())) {
+            if (isArithmeticMode(row.mode) && !isArithmetic(inputType.GetType())) {
                 warnings += tr("%1: %2.%3 is a %4 input, which can only be replaced, not added to or multiplied.")
                                 .arg(rowName)
                                 .arg(shaderText)
@@ -1100,7 +1259,16 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                                 .arg(inputTypeText);
                 continue;
             }
-            if ((rowType.GetType() != inputType.GetType()) && castTo(SchemaKnobMapper::getValue(row.description, row.value, args.time), inputType.GetType()).IsEmpty()) {
+            if (row.mode == eModeSwapImage) {
+                if (inputType.GetType() != PXR_NS::SdfValueTypeNames->Asset.GetType()) {
+                    warnings += tr("%1: %2.%3 is a %4 input, not a texture file, so no image can be swapped in.")
+                                    .arg(rowName)
+                                    .arg(shaderText)
+                                    .arg(inputText)
+                                    .arg(inputTypeText);
+                    continue;
+                }
+            } else if ((rowType.GetType() != inputType.GetType()) && castTo(SchemaKnobMapper::getValue(row.description, row.value, args.time), inputType.GetType()).IsEmpty()) {
                 warnings += tr("%1: %2.%3 is a %4 input, which a %5 value cannot set.")
                                 .arg(rowName)
                                 .arg(shaderText)
@@ -1109,7 +1277,7 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                                 .arg(QString::fromStdString(rowType.GetAsToken().GetString()));
                 continue;
             }
-            if ((row.mode != eModeReplace) && !attribute.HasValue()) {
+            if (isArithmeticMode(row.mode) && !attribute.HasValue()) {
                 warnings += tr("%1: %2.%3 has no value to add to or multiply.").arg(rowName).arg(shaderText).arg(inputText);
                 continue;
             }
@@ -1123,6 +1291,7 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                 target.type = inputType;
                 target.uniform = (attribute.GetVariability() == PXR_NS::SdfVariabilityUniform);
                 target.upstream = attribute;
+                (void)PXR_NS::UsdShadeShader(prim).GetShaderId(&target.shaderId);
                 index = targets.size();
                 targets.push_back(target);
                 targetIndex[attributePath] = index;
@@ -1134,7 +1303,39 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
             op.mode = row.mode;
             op.description = row.description;
             op.value = row.value;
+            if (row.mode == eModeSwapImage) {
+                op.image = row.image;
+                imageUsed[row.image] = true;
+            }
             targets[index].ops.push_back(op);
+        }
+    }
+    // A texture file whose last row swaps an image in reads the image as it is, where the manifest
+    // of its shader says how.
+    for (Target& target : targets) {
+        std::vector<ShaderAuthoring::ImageSetting> settings;
+        if ((target.ops.back().mode != eModeSwapImage) || !ShaderAuthoring::findImageSettings(target.shaderId.GetString(), target.name.GetString().substr(kInputsPrefix.size()), &settings)) {
+            continue;
+        }
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(target.prim);
+        for (const ShaderAuthoring::ImageSetting& setting : settings) {
+            if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(kInputsPrefix + setting.input)) {
+                continue;
+            }
+            Setting authored;
+            authored.name = PXR_NS::TfToken(kInputsPrefix + setting.input);
+            const PXR_NS::UsdAttribute existing = prim ? prim.GetAttribute(authored.name) : PXR_NS::UsdAttribute();
+            authored.type = existing ? existing.GetTypeName() : setting.type;
+            authored.uniform = existing && (existing.GetVariability() == PXR_NS::SdfVariabilityUniform);
+            authored.value = convertSetting(setting.value, authored.type.GetType());
+            if (authored.value.IsEmpty()) {
+                warnings += tr("%1.%2 is a %3 input, which cannot be set to read the swapped image as it is.")
+                                .arg(QString::fromStdString(target.prim.GetString()))
+                                .arg(QString::fromStdString(authored.name.GetString()))
+                                .arg(QString::fromStdString(authored.type.GetAsToken().GetString()));
+                continue;
+            }
+            target.settings.push_back(authored);
         }
     }
     if (warnings.size() > kMaxWarnings) {
@@ -1162,8 +1363,9 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         const Target& target = targets[i];
         bool readsUpstream = false;
         for (const Op& op : target.ops) {
-            animated[i] = animated[i] || SceneNodeAuthoring::isAnimated(op.value);
-            readsUpstream = readsUpstream || (op.mode != eModeReplace);
+            const bool varies = (op.mode == eModeSwapImage) ? images[op.image].varying : SceneNodeAuthoring::isAnimated(op.value);
+            animated[i] = animated[i] || varies;
+            readsUpstream = readsUpstream || isArithmeticMode(op.mode);
         }
         if (readsUpstream && target.upstream.ValueMightBeTimeVarying()) {
             animated[i] = true;
@@ -1179,9 +1381,15 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
             facts.appendU64((U64)op.rowId);
         }
     }
+    for (int i = 0; i < kUSDShaderTweakImageInputCount; ++i) {
+        facts.appendBool(imageUsed[i]);
+        if (imageUsed[i]) {
+            SceneNodeAuthoring::appendLiveTextureSource(images[i], &facts);
+        }
+    }
 
-    SceneLayerMemo::AuthorFunc author = [&targets, &animated](const SceneLayerEdit& edit,
-                                                              std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [&targets, &animated, &images, &imageUsed](const SceneLayerEdit& edit,
+                                                                                   std::string* error) {
         PXR_NS::UsdStageRefPtr layerStage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!layerStage) {
             if (error->empty()) {
@@ -1190,13 +1398,42 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
 
             return false;
         }
+        // Recorded in the edit so that the viewer and renderers render the images before a frame.
+        std::vector<LiveTextureSource> recorded(images.size());
+        for (std::size_t i = 0; i < images.size(); ++i) {
+            if (imageUsed[i]) {
+                recorded[i] = SceneNodeAuthoring::recordLiveTexture(edit, images[i]);
+            }
+        }
+        // Before the rows' values, so that a row on a setting input wins over the setting.
+        for (const Target& target : targets) {
+            for (const Setting& setting : target.settings) {
+                const PXR_NS::UsdPrim prim = layerStage->OverridePrim(target.prim);
+                const PXR_NS::UsdAttribute attribute = prim ? prim.CreateAttribute(setting.name, setting.type, false,
+                                                                                   setting.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying)
+                                                            : PXR_NS::UsdAttribute();
+                if (!attribute || !attribute.Set(setting.value)) {
+                    *error = tr("USD could not author %1 on %2.")
+                                 .arg(QString::fromStdString(setting.name.GetString()))
+                                 .arg(QString::fromStdString(target.prim.GetString()))
+                                 .toStdString();
+
+                    return false;
+                }
+            }
+        }
         for (std::size_t i = 0; i < targets.size(); ++i) {
             const Target& target = targets[i];
             const PXR_NS::TfType type = target.type.GetType();
-            const auto valueAt = [&target, &edit, &type](double frame) {
+            const auto valueAt = [&target, &edit, &type, &recorded](double frame) {
                 PXR_NS::VtValue current;
                 bool read = false;
                 for (const Op& op : target.ops) {
+                    if (op.mode == eModeSwapImage) {
+                        current = PXR_NS::VtValue(PXR_NS::SdfAssetPath(recorded[op.image].getUri(frame)));
+                        read = true;
+                        continue;
+                    }
                     const PXR_NS::VtValue operand = castTo(SchemaKnobMapper::getValue(op.description, op.value, frame), type);
                     if (op.mode == eModeReplace) {
                         current = operand;
@@ -1242,6 +1479,16 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
+    }
+    // Checked on every evaluation: a live texture can fail to render while the layer stays the same.
+    for (int i = 0; i < kUSDShaderTweakImageInputCount; ++i) {
+        const std::string failure = imageUsed[i] ? SceneNodeAuthoring::getLiveTextureFailure(images[i], args.time) : std::string();
+        if (!failure.empty()) {
+            warnings += tr("Image %1: the live texture %2 shows magenta, the missing-texture colour: %3.")
+                            .arg(i + 1)
+                            .arg(QString::fromStdString(images[i].getUri(args.time)))
+                            .arg(QString::fromStdString(failure));
+        }
     }
     if (warnings.isEmpty()) {
         clearPersistentMessage(false);

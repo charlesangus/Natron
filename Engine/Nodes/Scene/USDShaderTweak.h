@@ -58,6 +58,11 @@
 #define kUSDShaderTweakRowMode "Mode"
 #define kUSDShaderTweakRowValue "Value"
 #define kUSDShaderTweakRowRemove "Remove"
+#define kUSDShaderTweakRowImage "Image"
+
+#define kUSDShaderTweakInputScene 0
+// The Image inputs follow the Scene input: Image 1 is input 1.
+#define kUSDShaderTweakImageInputCount 4
 
 NATRON_NAMESPACE_ENTER
 
@@ -71,15 +76,21 @@ class USDShaderTweak
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Scene", .kind = eDataKindScene, .optional = true },
+        InputSpec { .label = "Image 1", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Image 2", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Image 3", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Image 4", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
     };
 
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDSHADERTWEAK,
         .label = "USDShaderTweak",
-        .description = "Replace, add to or multiply the inputs of the shaders of the materials a pattern matches.",
+        .description = "Replace, add to or multiply the inputs of the shaders of the materials a pattern matches, or point "
+                       "their texture files at the images on the Image inputs.",
         .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDShaderTweak.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,
@@ -93,7 +104,9 @@ public:
     enum ModeEnum {
         eModeReplace = 0,
         eModeAdd,
-        eModeMultiply
+        eModeMultiply,
+        // The input, a texture file, reads the image on the row's Image input instead.
+        eModeSwapImage
     };
 
     // Opens the input picker for the node; the GUI installs it so the engine has no GUI dependency.
@@ -118,6 +131,14 @@ public:
                  const std::vector<double>& numbers = std::vector<double>(),
                  const std::string& text = std::string());
 
+    /**
+     * @brief Appends a row swapping the texture file input named input of the shader at shader for
+     * the image on Image input image (1 for Image 1). Returns the row's id. Main thread only.
+     **/
+    int addImageSwap(const std::string& shader,
+                     const std::string& input,
+                     int image);
+
     // Main thread only.
     void removeTweak(int id);
 
@@ -138,12 +159,14 @@ private:
     struct Row {
         int id = 0;
         std::string typeName;
+        KnobSeparatorWPtr header;
         KnobBoolWPtr enabled;
         KnobStringWPtr shader;
         KnobStringWPtr input;
         KnobChoiceWPtr mode;
         KnobButtonWPtr remove;
         KnobIWPtr value;
+        KnobChoiceWPtr image;
     };
 
     struct RowSpec {
@@ -165,6 +188,11 @@ private:
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
 
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+
+    virtual void onInputSourceDeleted(int inputNo,
+                                      const std::string& sourceName) OVERRIDE FINAL;
+
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -184,6 +212,9 @@ private:
                              std::string* builtType);
 
     void deleteRow(const Row& row);
+
+    // Shows the Image knob of a swap row in place of its Value knob.
+    void refreshRowVisibility(const Row& row);
 
     void scheduleGuiRefresh();
 

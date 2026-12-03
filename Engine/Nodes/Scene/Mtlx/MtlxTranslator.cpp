@@ -359,8 +359,9 @@ struct Entry {
 
 class Session {
 public:
-    Session(const MtlxBackend& backend, HdMaterialNetworkInterface* network)
+    Session(const MtlxBackend& backend, HdMaterialNetworkInterface* network, const MtlxColour* colour)
         : _backend(backend)
+        , _colour(colour)
         , _network(network)
         , _material(network->GetMaterialPrimPath())
     {
@@ -409,6 +410,9 @@ public:
 
     MtlxTranslation finish()
     {
+        if (_errors.empty()) {
+            convertColours();
+        }
         if (_errors.empty()) {
             mapNetwork();
         }
@@ -509,7 +513,7 @@ private:
         Resolved resolved;
         resolved.parameter.type = type;
         resolved.parameter.value = toVtValue(element->getValue(), type);
-        resolved.parameter.colorSpace = element->getColorSpace();
+        resolved.parameter.colorSpace = element->getActiveColorSpace();
         if (!resolved.parameter.value.IsEmpty()) {
             resolved.kind = Resolved::Kind::Value;
         }
@@ -763,6 +767,48 @@ private:
         std::map<std::string, MtlxConnection> expandedOutputs;
     };
 
+    // A colour authored with no space of its own, its nodegraph's or its document's is taken to be in
+    // the working space already, which is what the usdMtlx path hands over for an unmarked input.
+    void convertColours()
+    {
+        if (!_colour) {
+            return;
+        }
+        for (auto& node : _result.nodes) {
+            for (auto& entry : node.second.parameters) {
+                MtlxParameter& parameter = entry.second;
+                if (parameter.colorSpace.empty()) {
+                    continue;
+                }
+                if (parameter.type == "filename") {
+                    const std::string name = _colour->resolve(parameter.colorSpace);
+                    if (name.empty()) {
+                        reportAt(MtlxUntranslatable::Reason::UnknownColourSpace, node.first,
+                                 "input '" + entry.first + "': colour space '" + parameter.colorSpace + "' is not in the OCIO config");
+                        continue;
+                    }
+                    parameter.colorSpace = name;
+                    continue;
+                }
+                if (parameter.type != "color3" && parameter.type != "color4") {
+                    continue;
+                }
+                float c[4];
+                const int count = components(parameter.value, c);
+                if (count != 3 && count != 4) {
+                    continue;
+                }
+                std::string error;
+                if (!_colour->toWorking(parameter.colorSpace, c, &error)) {
+                    reportAt(MtlxUntranslatable::Reason::UnknownColourSpace, node.first, "input '" + entry.first + "': " + error);
+                    continue;
+                }
+                parameter.value = fromComponents(c, count);
+                parameter.colorSpace.clear();
+            }
+        }
+    }
+
     void mapNetwork()
     {
         for (const auto& node : _result.nodes) {
@@ -955,6 +1001,7 @@ private:
     }
 
     const MtlxBackend& _backend;
+    const MtlxColour* _colour;
     HdMaterialNetworkInterface* _network;
     SdfPath _material;
     std::map<std::string, std::string> _hydraByMx;
@@ -978,9 +1025,10 @@ private:
 
 } // namespace
 
-MtlxTranslator::MtlxTranslator(const MtlxBackend& backend, const MtlxLibrary& library)
+MtlxTranslator::MtlxTranslator(const MtlxBackend& backend, const MtlxLibrary& library, std::shared_ptr<const MtlxColour> colour)
     : _backend(backend)
     , _library(library)
+    , _colour(std::move(colour))
 {
 }
 
@@ -990,7 +1038,7 @@ MtlxTranslator::translate(HdMaterialNetworkInterface* network) const
     if (!network) {
         return MtlxTranslation();
     }
-    Session session(_backend, network);
+    Session session(_backend, network, _colour.get());
     for (const TfToken& terminal : network->GetTerminalNames()) {
         session.translateTerminal(terminal, _library.document());
     }

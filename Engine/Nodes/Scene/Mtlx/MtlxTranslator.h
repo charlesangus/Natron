@@ -28,10 +28,12 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxColour.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxNetwork.h"
 
@@ -58,7 +60,8 @@ struct MtlxUntranslatable {
         NoImplementation,
         NotSupported,
         Rejected,
-        BadGraph
+        BadGraph,
+        UnknownColourSpace
     };
 
     Reason reason;
@@ -104,7 +107,15 @@ struct MtlxTranslation {
  **/
 class MtlxTranslator {
 public:
-    explicit MtlxTranslator(const MtlxBackend& backend, const MtlxLibrary& library = MtlxLibrary::standard());
+    /**
+     * @brief colour carries the project's OCIO config and working space for this translation. Colour
+     * constants with a resolved colour space are converted into the working space, and image
+     * colour spaces become the config's names. A space the config cannot resolve is an
+     * UnknownColourSpace error naming it. With a null colour, values are left as authored. The
+     * result depends on colour->cacheKey(), so a cache of translations keys on it.
+     **/
+    explicit MtlxTranslator(const MtlxBackend& backend, const MtlxLibrary& library = MtlxLibrary::standard(),
+                            std::shared_ptr<const MtlxColour> colour = nullptr);
 
     MtlxTranslation translate(PXR_NS::HdMaterialNetworkInterface* network) const;
 
@@ -129,6 +140,7 @@ public:
 private:
     const MtlxBackend& _backend;
     const MtlxLibrary& _library;
+    std::shared_ptr<const MtlxColour> _colour;
 };
 
 NATRON_NAMESPACE_EXIT

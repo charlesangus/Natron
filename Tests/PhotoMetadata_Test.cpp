@@ -422,6 +422,31 @@ TEST_F(PhotoMetadataTest, WriteSidecarBacksUpAnUnparseableSidecar)
     EXPECT_EQ(2, *m.user.rating);
 }
 
+TEST_F(PhotoMetadataTest, DanglingSidecarSymlinkIsAnErrorNotMissing)
+{
+    const std::string image = makeJpeg("dl.jpg");
+    const std::string sidecar = PhotoMetadata::sidecarPath(image);
+    std::error_code ec;
+    std::filesystem::create_symlink((std::filesystem::path(_dir) / "nowhere.xmp"), sidecar, ec);
+    ASSERT_FALSE(ec);
+
+    const PhotoMetadata m = PhotoMetadata::read(image);
+    EXPECT_TRUE(m.hasSidecar);
+    EXPECT_FALSE(m.warning.empty());
+    EXPECT_FALSE(PhotoMetadata::writeSidecar(image, PhotoUserFields()).empty());
+    EXPECT_TRUE(std::filesystem::is_symlink(std::filesystem::symlink_status(sidecar)));
+}
+
+TEST_F(PhotoMetadataTest, StandardLabelWinsOverDarktableColorLabels)
+{
+    const std::string path = makeJpeg("lbl.jpg");
+    Exiv2::XmpData xmp;
+    xmp["Xmp.xmp.Label"] = "Blue";
+    xmp["Xmp.darktable.colorlabels"] = "0";
+    writeSidecarPacket(path, xmp);
+    EXPECT_EQ(PhotoColorLabel::eBlue, PhotoMetadata::read(path).user.colorLabel);
+}
+
 TEST_F(PhotoMetadataTest, WriteSidecarReportsAnUnwritableLocation)
 {
     PhotoUserFields fields;

@@ -580,10 +580,13 @@ applyXmp(const Exiv2::XmpData& xmp, PhotoMetadata& m)
     if (const Exiv2::Xmpdatum* d = findXmp(xmp, "Xmp.nucleon.Pick")) {
         m.user.picked = d->toInt64(0) != 0;
     }
-    if (const Exiv2::Xmpdatum* d = findXmp(xmp, "Xmp.xmp.Label")) {
-        m.user.colorLabel = labelFromName(d->toString());
+    const Exiv2::Xmpdatum* labelDatum = findXmp(xmp, "Xmp.xmp.Label");
+    const bool hasLabel = labelDatum && !trimmed(labelDatum->toString()).empty();
+    if (hasLabel) {
+        m.user.colorLabel = labelFromName(labelDatum->toString());
     }
-    if (const Exiv2::Xmpdatum* d = findXmp(xmp, "Xmp.darktable.colorlabels")) {
+    // darktable's reader only consults its private sequence when no standard xmp:Label is present.
+    if (const Exiv2::Xmpdatum* d = hasLabel ? nullptr : findXmp(xmp, "Xmp.darktable.colorlabels")) {
         if (d->count() > 0) {
             // darktable stores the label indices 0..4 as red, yellow, green, blue, purple.
             switch ((int)d->toInt64(0)) {
@@ -619,10 +622,15 @@ FileRead
 readWholeFile(const std::string& path, std::string& out)
 {
     std::error_code ec;
-    const std::filesystem::file_status st = std::filesystem::status(path, ec);
-    if (st.type() == std::filesystem::file_type::not_found) {
+    const std::filesystem::file_status lst = std::filesystem::symlink_status(path, ec);
+    if (lst.type() == std::filesystem::file_type::not_found) {
         return FileRead::eMissing;
     }
+    if (ec) {
+        return FileRead::eFailed;
+    }
+    // A dangling symlink is an existing, unreadable sidecar, not a missing one.
+    const std::filesystem::file_status st = std::filesystem::status(path, ec);
     if (ec || st.type() != std::filesystem::file_type::regular) {
         return FileRead::eFailed;
     }

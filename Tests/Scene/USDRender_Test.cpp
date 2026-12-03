@@ -3235,7 +3235,12 @@ TEST_F(USDRenderAovTest, AProvisionalLayerAnswerIsCorrectedOnceTheSettingsAreRea
 {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
-    const std::string scene = writeScene(tmp, "utility-scene-default.usda", kUtilityAovWorld);
+    // With no USDRenderSettings node downstream, only the stage's metadata makes the prim active.
+    std::string text(kUtilityAovWorld);
+    const std::string header("#usda 1.0\n");
+    ASSERT_EQ(0u, text.find(header));
+    text.replace(0, header.size(), "#usda 1.0\n(\n    renderSettingsPrimPath = \"/Render/rendersettings\"\n)\n");
+    const std::string scene = writeScene(tmp, "utility-scene-default.usda", text);
     ASSERT_FALSE(scene.empty());
     settleSceneJobs();
     NodePtr reader = createReader(scene.c_str());

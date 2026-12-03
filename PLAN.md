@@ -452,7 +452,7 @@ future core work has solid ground to build on.
 | M475 | Aperture Maps And Front Filter | todo | M292, M474 |  | E24 | F13 | | [M475-aperture-maps-and-front-filter.md](PLAN/MILESTONES/M475-aperture-maps-and-front-filter.md) |
 | M476 | Traced Anamorphic Bokeh | todo | M292 |  | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
 | M477 | Lens Cross-Section Panel | todo | M292, M473, M474, M476 |  | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
-| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-6 | E24 | F13 | | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
+| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-6 | E24 | F13 | response | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | todo | M291, M292, M293, M473, M474, M475, M476 |  | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
 | M479 | Lens Bokeh Parity Audit | todo | M292, M294, M473, M474, M475, M476, M477, M478 |  | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
@@ -870,6 +870,8 @@ future core work has solid ground to build on.
 | F45 | Photo Library | open | natron-executor-7 |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
 
 # Open questions
+
+- **M478 - Cinema And Vintage Lens Prescriptions (natron-executor-6, 2026-12-03):** approve `tools/optics/patent-lenses/CANDIDATES.md` (on milestone/m478-cinema-and-vintage-lens-prescriptions; sent in chat)? Patent pages were unreachable from this host, so 28 of 49 rows are excluded for lack of a retrievable patent and most numbers need checking. Also: allow patent-only anamorphic rows A2-A4? Ship Super Speed as an alias of the existing Planar/Distagon designs? Close generic rows I1, I10, I11 as covered? Source for the Petzval? Does "Biotar 50/1.4" mean the 58/2 Biotar? Re-run the excluded rows from a host that can fetch patents?
 
 - **M654 - Centred Node Icons (natron-executor-6, 2026-12-03):** approve the toolbar and Filter menu screenshots of the re-centred icons (sent in chat; PR #500)? The gate is green and PR CI is running; merge into F44 - UI Polish Batch III waits on this.
 

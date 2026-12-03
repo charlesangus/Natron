@@ -1,0 +1,156 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Generator_LensFlareGhosts_h
+#define Engine_Nodes_Generator_LensFlareGhosts_h
+
+/*
+ * The LensFlare ghost engine: light directions, ghost ray grids and the preprocessing that sizes
+ * them. Ported from realflare (https://github.com/beatreichenbach/realflare, GPL-3.0-or-later,
+ * v1.0.3 at 9ce30b0): flare/engine/tasks/common/disc.py, flare/engine/tasks/preprocess.py,
+ * flare/engine/tasks/shaders/preprocess.comp and get_direction / get_transforms of
+ * flare/engine/tasks/raytrace.py; this port is GPL-3.0-or-later.
+ *
+ * Lengths are mm in the prescription's frame (Engine/Optics/Trace.h): light travels +z and grids
+ * lie on the front surface. Free of Engine, Qt and Python headers.
+ */
+
+#include "Global/Macros.h"
+
+#include <array>
+#include <functional>
+#include <vector>
+
+#include "Engine/Optics/Trace.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace LensFlareGhosts {
+
+struct Vec2 {
+    double x = 0.;
+    double y = 0.;
+};
+
+// A triangulated disc: vertex 0 at the centre, then ring r (0-based) of 6(r + 1) vertices at
+// (r + 1) / divisions of the radius, counter-clockwise from +x. A grid of d divisions is the first
+// vertexCount(d) vertices of any finer one, scaled.
+class DiscMesh {
+public:
+    static int vertexCount(int divisions) { return 1 + 3 * divisions * (divisions + 1); }
+    static int triangleCount(int divisions) { return 6 * divisions * divisions; }
+
+    // Ring -1 is the centre vertex; point wraps around its ring.
+    static int vertexIndex(int ring, int point);
+
+    static std::vector<Vec2> vertices(double radius, int divisions);
+    static std::vector<std::array<int, 3>> triangles(int divisions);
+    // The triangles around each vertex, padded with -1.
+    static std::vector<std::array<int, 6>> neighbours(int divisions);
+    // The disc's area shared evenly among its triangles; they are not all the same size.
+    static double triangleArea(double radius, int divisions);
+};
+
+// A rectangle in canonical coordinates.
+struct FilmFormat {
+    double x1 = 0.;
+    double y1 = 0.;
+    double x2 = 0.;
+    double y2 = 0.;
+};
+
+// The unit direction of the light imaged at (x, y), canonical coordinates over format: the film
+// spans sensorWidthMm across the format's width and the format's aspect vertically, and the angle
+// goes through the focal length. A light on the axis gives (0, 0, 1).
+Optics::Vec3 lightDirection(double x, double y, const FilmFormat& format, double sensorWidthMm, double focalLengthMm);
+
+// The unit vector of the light direction's azimuth on the film; (1, 0) for a light on the axis.
+Vec2 lightAzimuth(const Optics::Vec3& direction);
+
+constexpr int kPreprocessDivisions = 16;
+// The middle of the traced 390 to 730 nm band.
+constexpr double kPreprocessWavelengthNm = 560.;
+// Ghosts whose mean triangle intensity is at most this are black.
+constexpr double kBlackGhostIntensity = 1e-9;
+
+// One ghost's ray grid on the front surface: a DiscMesh of divisions rings and radius, its x axis
+// turned to the light's azimuth and moved to centre.
+struct GhostGrid {
+    Optics::GhostPath path;
+    // Index into Optics::enumerateGhosts() of the lens.
+    int ghostIndex = 0;
+    int divisions = kPreprocessDivisions;
+    double radius = 0.;
+    Vec2 centre;
+    Vec2 axis { 1., 0. };
+    // From the preprocessing trace: the mean triangle intensity and the squared coefficient of
+    // variation of the triangle areas on the image plane.
+    double meanIntensity = 0.;
+    double areaVariation = 0.;
+
+    // Front-surface position of a point given in the grid's unrotated, uncentred frame.
+    Vec2 position(const Vec2& local) const;
+};
+
+// The grid every ghost starts from: the whole front surface, centred on the axis.
+GhostGrid initialGrid(const Optics::Prescription& lens,
+                      const Optics::GhostPath& path,
+                      int ghostIndex,
+                      const Optics::Vec3& direction,
+                      int divisions = kPreprocessDivisions);
+
+// One ray per grid vertex, in DiscMesh order, travelling along direction.
+std::vector<Optics::Ray> gridRays(const Optics::TraceSystem& system, const GhostGrid& grid, const Optics::Vec3& direction);
+
+std::vector<Optics::TraceResult> traceGrid(const Optics::TraceSystem& system,
+                                           const GhostGrid& grid,
+                                           const Optics::Vec3& direction,
+                                           int wavelengthIndex);
+
+// The rays a grid is fitted to: traced, inside every clear aperture (rrel <= 1), and through the
+// stop within 1 / fStop of its semi-diameter. The stop test is dropped when no ray passes it.
+std::vector<char> raysInsideGhost(const std::vector<Optics::TraceResult>& rays, double fStop);
+
+struct PreprocessSettings {
+    double fStop = 2.8;
+    // The fraction of the non-black ghosts dropped, the dimmest first.
+    double cullPercentage = 0.5;
+    int minDivisions = 16;
+    int maxDivisions = 64;
+    // Keeps only this ghost (an enumerateGhosts() index), however dim; -1 keeps by intensity.
+    int isolateGhost = -1;
+};
+
+// Traces every ghost's initial grid at the system's wavelengthIndex, drops black, dim and fully
+// vignetted ghosts, gives the rest divisions by how unevenly their triangles are stretched and fits
+// their grids to the rays that reach the image. survivors is in enumerateGhosts() order. Ghosts run
+// on up to maxThreads threads of the global pool; once aborted returns true the function returns
+// false with survivors empty.
+bool preprocessGhosts(const Optics::TraceSystem& system,
+                      int wavelengthIndex,
+                      const Optics::Vec3& direction,
+                      const PreprocessSettings& settings,
+                      int maxThreads,
+                      const std::function<bool()>& aborted,
+                      std::vector<GhostGrid>* survivors);
+
+} // namespace LensFlareGhosts
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Generator_LensFlareGhosts_h

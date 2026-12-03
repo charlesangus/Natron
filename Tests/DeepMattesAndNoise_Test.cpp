@@ -1191,6 +1191,7 @@ TEST_F(DeepMattesAndNoiseTest, PositionDeepPickIsOneUndoStepForCenterAndTranslat
     const double translate[] = { 7., 8., 9. };
     const double picked[] = { 1., 2., 3. };
 
+    setLayer(node, kDeepPositionMatteParamPositionData, "");
     InstalledRecorder installed(getApp());
     // No Position Data layer: the pick fails and records and changes nothing.
     ASSERT_TRUE(pickAndWait(matte, 2.5, 1.5));

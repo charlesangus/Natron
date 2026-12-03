@@ -27,7 +27,7 @@ Blur's content centre is about 30 px right of the middle. EdgeDetect is off by -
 
 ## Phase 654.1: Centring
 
-- [ ] M654.P1.T1 — Re-centre the native node PNGs
+- [x] M654.P1.T1 — Re-centre the native node PNGs
   - files: `tools/icons/recentre_icons.py` (new), `Gui/Resources/Images/NativeNodes/*.png`
   - approach: a Python script using Pillow (pip `--user --break-system-packages` if it is missing). For
     each PNG it finds the alpha bounding box (alpha > 8) and pastes the cropped content centred on a

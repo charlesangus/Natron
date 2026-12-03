@@ -522,8 +522,14 @@ namespace Optics {
         if (kept.size() < 2) {
             return fail(error, lineNumber, "no lens surfaces before the image surface");
         }
-        lens.imageDistance = kept[kept.size() - 2].spacing;
-        kept.pop_back();
+        const Surface& last = kept.back();
+        const bool lastIsImage = last.type == SurfaceType::Standard && last.curvature == 0. && !last.isGlass();
+        if (lastIsImage) {
+            lens.imageDistance = kept[kept.size() - 2].spacing;
+            kept.pop_back();
+        } else {
+            lens.imageDistance = last.spacing;
+        }
         lens.surfaces = kept;
         lens.source = note;
         if (lens.stopCount() != 1) {

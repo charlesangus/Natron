@@ -3,7 +3,7 @@
 Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/node_icon_centring.py
 
 Asserts:
-  - the opaque-pixel centroid of the Filter toolbar button's icon is within 1 px of the icon rect's centre;
+  - the bounding-box centre of the opaque pixels (alpha > 8) of the Filter toolbar button's icon is within 1 px of the icon rect's centre;
   - the same holds for the Blur entry's icon in the Filter menu.
 
 Shots: node-icon-centring-toolbar.png (the toolbox), node-icon-centring-filter-menu.png (the Filter menu open).
@@ -18,6 +18,7 @@ STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 WATCHDOG_S = 120
 TOLERANCE_PX = 1.0
+ALPHA_THRESHOLD = 8
 
 PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
@@ -53,28 +54,32 @@ try:
                     return w
         return None
 
-    def centroid_offset(icon, size):
+    def bbox_centre_offset(icon, size):
         # The pixmap is rendered at the icon rect's size, so its centre is the icon rect's centre.
         image = icon.pixmap(QSize(size, size)).toImage()
         w, h = image.width(), image.height()
-        sx = sy = n = 0
+        x0 = y0 = None
+        x1 = y1 = -1
         for y in range(h):
             for x in range(w):
-                if image.pixelColor(x, y).alpha() > 127:
-                    sx += x + 0.5
-                    sy += y + 0.5
-                    n += 1
-        if n == 0:
+                if image.pixelColor(x, y).alpha() > ALPHA_THRESHOLD:
+                    if x0 is None or x < x0:
+                        x0 = x
+                    if y0 is None or y < y0:
+                        y0 = y
+                    x1 = max(x1, x)
+                    y1 = max(y1, y)
+        if x0 is None:
             return None
-        return (sx / n - w / 2.0, sy / n - h / 2.0)
+        return ((x0 + x1 + 1) / 2.0 - w / 2.0, (y0 + y1 + 1) / 2.0 - h / 2.0)
 
     def check_centred(label, icon, size):
         check(not icon.isNull(), label + " has an icon")
-        off = centroid_offset(icon, size)
+        off = bbox_centre_offset(icon, size)
         check(off is not None, label + " icon has opaque pixels")
         if off is not None:
             check(abs(off[0]) <= TOLERANCE_PX and abs(off[1]) <= TOLERANCE_PX,
-                  "%s icon centroid is within %g px of the icon rect centre (offset %.2f, %.2f)" %
+                  "%s icon bounding-box centre is within %g px of the icon rect centre (offset %.2f, %.2f)" %
                   (label, TOLERANCE_PX, off[0], off[1]))
 
     def steps():

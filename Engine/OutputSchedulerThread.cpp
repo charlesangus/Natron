@@ -3095,7 +3095,9 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
     }
 
     if (_imp->scheduler) {
-        ret |= _imp->scheduler->abortThreadedTaskIfWorking(keepOldestRender);
+        // A viewer's queued playback is either dropped by abortRenderingNoRestart() first, or meant to restart.
+        const bool isViewer = dynamic_cast<const ViewerRenderEngine*>(this) != NULL;
+        ret |= _imp->scheduler->abortThreadedTaskIfWorking(keepOldestRender, !isViewer);
     }
 
     return ret;
@@ -3777,6 +3779,29 @@ ViewerCurrentFrameRequestScheduler::executeOnMainThread(const GenericThreadExecO
         const utilityProfile::Span timed("viewer_process_frame");
         _imp->processProducedFrame(args->stats, args->frames, args->strokeMark);
     }
+}
+
+int
+ViewerCurrentFrameRequestScheduler::countTilesToShowForTesting(const GenericThreadExecOnMainThreadArgsPtr& args)
+{
+    const ViewerCurrentFrameRequestSchedulerExecOnMT* request = dynamic_cast<const ViewerCurrentFrameRequestSchedulerExecOnMT*>(args.get());
+    if (!request) {
+        return 0;
+    }
+    int count = 0;
+    for (BufferableObjectPtrList::const_iterator it = request->frames.begin(); it != request->frames.end(); ++it) {
+        const UpdateViewerParamsPtr params = std::dynamic_pointer_cast<UpdateViewerParams>(*it);
+        if (!params) {
+            continue;
+        }
+        for (std::list<UpdateViewerParams::CachedTile>::const_iterator tile = params->tiles.begin(); tile != params->tiles.end(); ++tile) {
+            if (tile->ramBuffer) {
+                ++count;
+            }
+        }
+    }
+
+    return count;
 }
 
 void

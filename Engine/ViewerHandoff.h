@@ -139,6 +139,14 @@ struct ViewerHandoffResult {
 };
 
 /**
+ * @brief Compiles the viewer process of a display processor for a format, as ViewerHandoff::prepare() does, on the
+ * calling thread. It holds the device it was taken from, not the ViewerHandoff, so it stays safe to call after the
+ * ViewerHandoff is destroyed.
+ **/
+using ViewerHandoffPrepareFn = std::function<ViewerHandoffResult(const ProjectColorManagement::DisplayProcessorPtr&,
+                                                                 ViewerHandoffFormat)>;
+
+/**
  * @brief Hands GPU-rendered viewer roots to the viewer's GL textures: runs the viewer process on
  * the device and uploads its output through GlInterop, one ring of slots per texture index (the
  * A and B inputs of a wipe).
@@ -199,6 +207,12 @@ public:
      **/
     ViewerHandoffResult prepare(const ProjectColorManagement::DisplayProcessorPtr& processor,
                                 ViewerHandoffFormat format);
+
+    /**
+     * @brief What prepare() would run, bound to the current device, so that a caller can take it under a lock and
+     * compile once it has released the lock.
+     **/
+    ViewerHandoffPrepareFn preparer() const;
 
     /**
      * @brief Starts compiling the viewer process of \p format, with the display processor that \p processor returns

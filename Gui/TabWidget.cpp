@@ -710,7 +710,8 @@ TabWidget::floatPane(QPoint* position)
         parent = parent->parentWidget();
     }
 
-
+    // Read the size before closing the splitter: the relayout can shrink this pane below its toolbars.
+    const QSize dockedSize = size();
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
     //setParent(0);
@@ -718,8 +719,7 @@ TabWidget::floatPane(QPoint* position)
         closeSplitterAndMoveOtherSplitToParent(parentSplitter);
     }
 
-
-    floatingW->setWidget(this);
+    floatingW->setWidget(this, dockedSize);
 
     if (position) {
         floatingW->move(*position);

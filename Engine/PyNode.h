@@ -102,6 +102,11 @@ class UserParamHolder
 {
     KnobHolder* _holder;
 
+protected:
+    // Set when _holder is a node's effect, which is deleted with the node while the Python handle
+    // can live on; unset for the project, which lives as long as the app.
+    NodeWPtr _holderNode;
+
 public:
 
     UserParamHolder();
@@ -112,6 +117,9 @@ public:
 
     void setHolder(KnobHolder* holder);
 
+    /**
+     * @brief Raises and returns false when the holder's node was deleted or the holder is read-only.
+     **/
     bool checkIsEditable() const;
 
     /////////////Functions to create custom parameters//////////////////////////
@@ -257,6 +265,11 @@ public:
     ~Effect();
 
     NodePtr getInternalNode() const;
+
+    /**
+     * @brief getInternalNode() through lockOrRaise().
+     **/
+    NodePtr getLiveNode() const;
 
     bool isReaderNode();
 

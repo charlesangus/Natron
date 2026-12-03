@@ -249,6 +249,9 @@ SceneTopBar::removeToolOptions(QWidget* container)
         if (it->container == container) {
             _toolOptionsLayout->removeWidget(it->divider);
             _toolOptionsLayout->removeWidget(it->name);
+            // deleteLater leaves them children of _toolOptions, still shown, until the event loop runs.
+            it->divider->hide();
+            it->name->hide();
             it->divider->deleteLater();
             it->name->deleteLater();
             _toolOptionsEntries.erase(it);

@@ -1678,6 +1678,15 @@ public:
         return true;
     }
 
+    /**
+     * @brief The values a cell of column "col" may hold, edited with a menu. The id is the value
+     * the table stores, the label what the GUI shows. Empty means the cell is free text.
+     **/
+    virtual std::vector<ChoiceOption> getColumnChoices(int /*col*/) const
+    {
+        return std::vector<ChoiceOption>();
+    }
+
     virtual bool useEditButton() const
     {
         return true;
@@ -1789,15 +1798,31 @@ private:
 /**
  * @brief A table of strings whose columns the holder sets right after creating the knob: each
  * column has a label, a stable tag persisted in the table value, and the text a new row starts
- * with. Every cell is edited in place.
+ * with. A column with choices is edited with a menu of them, the others in place. In a column
+ * of unique values a new row gets a numbered default when the default is taken.
  **/
 class KnobRowTable
     : public KnobTable {
 public:
     struct Column {
+        Column(const std::string& label_,
+               const std::string& tag_,
+               const std::string& defaultValue_,
+               const std::vector<ChoiceOption>& choices_ = std::vector<ChoiceOption>(),
+               bool uniqueValues_ = false)
+            : label(label_)
+            , tag(tag_)
+            , defaultValue(defaultValue_)
+            , choices(choices_)
+            , uniqueValues(uniqueValues_)
+        {
+        }
+
         std::string label;
         std::string tag;
         std::string defaultValue;
+        std::vector<ChoiceOption> choices;
+        bool uniqueValues;
     };
 
     static KnobHelper* BuildKnob(KnobHolder* holder,
@@ -1852,10 +1877,21 @@ public:
         return true;
     }
 
+    virtual std::vector<ChoiceOption> getColumnChoices(int col) const OVERRIDE FINAL
+    {
+        return ((col >= 0) && (col < (int)_columns.size())) ? _columns[col].choices : std::vector<ChoiceOption>();
+    }
+
     virtual bool useEditButton() const OVERRIDE FINAL
     {
         return false;
     }
+
+    /**
+     * @brief The row the GUI's Add button appends to the current table: each column's default,
+     * numbered from 1 in a column of unique values until no row holds it.
+     **/
+    std::vector<std::string> makeNewRow();
 
     static const std::string& typeNameStatic() WARN_UNUSED_RETURN;
 

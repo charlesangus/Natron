@@ -712,6 +712,162 @@ TEST_F(GeoAttribPaintNodeTest, RenamingAPaintedRowMovesItsStrokesAndCache)
     EXPECT_EQ(replayed, node->getReplayedStrokeCount());
 }
 
+TEST_F(GeoAttribPaintNodeTest, AddingARowLeavesThePaintOnItsAttributeAndTheNewOneUnpainted)
+{
+    const NodePtr paint = paintOverGrid();
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    KnobRowTable* table = knob<KnobRowTable>(paint, kGeoAttribPaintParamAttributes);
+    ASSERT_TRUE(table != NULL);
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 1.) }));
+    ASSERT_TRUE(bool(pull(paint)));
+    node->applyPendingCacheWrite();
+
+    // The Add button appends makeNewRow(), then the user picks the new row's type and name.
+    const std::vector<std::string> added = table->makeNewRow();
+    const std::vector<std::string> expectedAdded = { "color", "attrib" };
+    EXPECT_EQ(expectedAdded, added);
+    table->appendRow(added);
+    setTable(paint, { { "color", "Cd" }, { "float", "attrib" } });
+    setTable(paint, { { "color", "Cd" }, { "float", "mask" } });
+
+    std::list<std::vector<std::string>> rows;
+    table->getTable(&rows);
+    const std::list<std::vector<std::string>> expectedRows = { { "color", "Cd" }, { "float", "mask" } };
+    EXPECT_EQ(expectedRows, rows);
+    const std::vector<GeoPaintStroke> strokes = decoded(knob<KnobString>(paint, kGeoAttribPaintParamStrokeGeometry)->getValue());
+    ASSERT_EQ(1u, strokes.size());
+    EXPECT_EQ("Cd", strokes[0].attribute);
+    EXPECT_EQ("Cd", knob<KnobChoice>(paint, kGeoAttribPaintParamAttribute)->getActiveEntry().id);
+    const GeoDetailConstPtr out = pull(paint);
+    ASSERT_TRUE(bool(out));
+    for (GeoIndex p = 0; p < out->pointCount(); ++p) {
+        expectTuple(pointTuple(out, "Cd", p), 1., 0., 0.);
+        EXPECT_NEAR(0., pointTuple(out, "mask", p)[0], kTolerance);
+    }
+}
+
+TEST_F(GeoAttribPaintNodeTest, RenamingARowThatDuplicatesAPaintedNameLeavesThePaint)
+{
+    const NodePtr paint = paintOverGrid();
+    ASSERT_TRUE(bool(paint));
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 1.) }));
+    ASSERT_TRUE(bool(pull(paint)));
+
+    KnobRowTable* table = knob<KnobRowTable>(paint, kGeoAttribPaintParamAttributes);
+    ASSERT_TRUE(table != NULL);
+
+    setTable(paint, { { "color", "Cd" }, { "color", "Cd" } });
+    setTable(paint, { { "color", "Cd" }, { "float", "Cd" } });
+    std::list<std::vector<std::string>> rows;
+    table->getTable(&rows);
+    const std::list<std::vector<std::string>> retyped = { { "color", "Cd" }, { "float", "Cd" } };
+    EXPECT_EQ(retyped, rows);
+
+    setTable(paint, { { "color", "Cd" }, { "color", "Cd" } });
+    setTable(paint, { { "color", "Cd" }, { "color", "tint" } });
+    const std::vector<GeoPaintStroke> strokes = decoded(knob<KnobString>(paint, kGeoAttribPaintParamStrokeGeometry)->getValue());
+    ASSERT_EQ(1u, strokes.size());
+    EXPECT_EQ("Cd", strokes[0].attribute);
+    const GeoDetailConstPtr out = pull(paint);
+    ASSERT_TRUE(bool(out));
+    expectTuple(pointTuple(out, "Cd", 0), 1., 0., 0.);
+    expectTuple(pointTuple(out, "tint", 0), 1., 1., 1.);
+}
+
+TEST_F(GeoAttribPaintNodeTest, ReorderingAndRemovingRowsLeavesThePaintOnItsAttribute)
+{
+    const NodePtr paint = paintOverGrid();
+    ASSERT_TRUE(bool(paint));
+    setTable(paint, { { "color", "Cd" }, { "color", "tint" } });
+    setString(paint, kGeoAttribPaintParamStrokeGeometry,
+              encodeStrokes({ fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 1.),
+                              fillStroke(eGeoPaintModeOver, { 0., 0., 1. }, 1., "tint") }));
+    ASSERT_TRUE(bool(pull(paint)));
+
+    setTable(paint, { { "color", "tint" }, { "color", "Cd" } });
+    std::vector<GeoPaintStroke> strokes = decoded(knob<KnobString>(paint, kGeoAttribPaintParamStrokeGeometry)->getValue());
+    ASSERT_EQ(2u, strokes.size());
+    EXPECT_EQ("Cd", strokes[0].attribute);
+    EXPECT_EQ("tint", strokes[1].attribute);
+    GeoDetailConstPtr out = pull(paint);
+    ASSERT_TRUE(bool(out));
+    expectTuple(pointTuple(out, "Cd", 0), 1., 0., 0.);
+    expectTuple(pointTuple(out, "tint", 0), 0., 0., 1.);
+
+    setTable(paint, { { "color", "Cd" } });
+    strokes = decoded(knob<KnobString>(paint, kGeoAttribPaintParamStrokeGeometry)->getValue());
+    ASSERT_EQ(2u, strokes.size());
+    EXPECT_EQ("Cd", strokes[0].attribute);
+    out = pull(paint);
+    ASSERT_TRUE(bool(out));
+    expectTuple(pointTuple(out, "Cd", 0), 1., 0., 0.);
+    EXPECT_TRUE(out->findAttribute(eGeoAttribClassPoint, "tint") == nullptr);
+}
+
+TEST_F(GeoAttribPaintNodeTest, RenamingThePaintedAttributeKeepsItChosen)
+{
+    const NodePtr paint = paintOverGrid();
+    ASSERT_TRUE(bool(paint));
+    setTable(paint, { { "color", "Cd" }, { "float", "mask" } });
+    setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 1., 0., 0. }, 1.) }));
+    ASSERT_TRUE(bool(pull(paint)));
+    setChoice(paint, kGeoAttribPaintParamAttribute, "Cd");
+
+    setTable(paint, { { "color", "tint" }, { "float", "mask" } });
+    EXPECT_EQ("tint", knob<KnobChoice>(paint, kGeoAttribPaintParamAttribute)->getActiveEntry().id);
+}
+
+TEST_F(GeoAttribPaintNodeTest, TheTypeColumnOffersAMenuOfTheTypesAndEachRoundTrips)
+{
+    const NodePtr paint = make(PLUGINID_NATRON_GEOATTRIBPAINT);
+    GeoAttribPaint* node = effect(paint);
+    ASSERT_TRUE(node != NULL);
+    KnobRowTable* table = knob<KnobRowTable>(paint, kGeoAttribPaintParamAttributes);
+    ASSERT_TRUE(table != NULL);
+    ASSERT_EQ(2, table->getColumnsCount());
+    EXPECT_EQ("Attribute Type", table->getColumnLabel(0));
+    EXPECT_EQ("Attribute Name", table->getColumnLabel(1));
+    EXPECT_TRUE(table->getColumnChoices(1).empty());
+
+    const std::vector<ChoiceOption> choices = table->getColumnChoices(0);
+    const std::vector<std::string> ids = { "color", "float", "integer" };
+    const std::vector<std::string> labels = { "Color", "Float", "Integer" };
+    const GeoPaintAttribTypeEnum types[] = { eGeoPaintAttribColor, eGeoPaintAttribFloat, eGeoPaintAttribInteger };
+    ASSERT_EQ(ids.size(), choices.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        EXPECT_EQ(ids[i], choices[i].id);
+        EXPECT_EQ(labels[i], choices[i].label);
+
+        setTable(paint, { { choices[i].id, "v" } });
+        std::list<std::vector<std::string>> rows;
+        table->getTable(&rows);
+        ASSERT_EQ(1u, rows.size());
+        EXPECT_EQ(ids[i], rows.front()[0]);
+        std::vector<GeoAttribPaintAttribute> attributes;
+        std::string error;
+        ASSERT_TRUE(node->getAttributes(&attributes, &error)) << error;
+        ASSERT_EQ(1u, attributes.size());
+        EXPECT_EQ(types[i], attributes[0].type);
+        EXPECT_EQ("v", attributes[0].name);
+    }
+}
+
+TEST_F(GeoAttribPaintNodeTest, ANewRowGetsANameNoRowHolds)
+{
+    const NodePtr paint = make(PLUGINID_NATRON_GEOATTRIBPAINT);
+    ASSERT_TRUE(bool(paint));
+    KnobRowTable* table = knob<KnobRowTable>(paint, kGeoAttribPaintParamAttributes);
+    ASSERT_TRUE(table != NULL);
+    table->appendRow(table->makeNewRow());
+    table->appendRow(table->makeNewRow());
+    table->appendRow(table->makeNewRow());
+    std::list<std::vector<std::string>> rows;
+    table->getTable(&rows);
+    const std::list<std::vector<std::string>> expected = { { "color", "Cd" }, { "color", "attrib" }, { "color", "attrib1" }, { "color", "attrib2" } };
+    EXPECT_EQ(expected, rows);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Replay and the point cache
 

@@ -49,8 +49,8 @@ try:
     from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QModelIndex, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QMainWindow, QMessageBox, QTabWidget, QTableView,
-                                   QToolButton, QTreeView, QWidget)
+    from PySide6.QtWidgets import (QApplication, QComboBox, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+                                   QTabWidget, QTableView, QToolButton, QTreeView, QWidget)
 
     import guitest
     from guitest import OUT, check, finish, menu_of, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
@@ -421,6 +421,67 @@ try:
         check(rows is not None and len(rows) == GRID_POINTS, "Ctrl+Z with the pen down undid nothing (%d points)"
               % (len(rows) if rows else -1))
 
+    def panel_children(cls):
+        p = panel_of(paint)
+        try:
+            return p.findChildren(cls) if p is not None else []
+        except RuntimeError:
+            return []
+
+    def attributes_view():
+        for t in panel_children(QTreeView):
+            if t.metaObject().className().split("::")[-1] == "TableView":
+                return hold(t)
+        return None
+
+    def show_page(title):
+        for tabs in panel_children(QTabWidget):
+            titles = [tabs.tabText(i) for i in range(tabs.count())]
+            if title in titles:
+                tabs.setCurrentIndex(titles.index(title))
+                return True
+        return False
+
+    def table_section():
+        section("attributes table")
+        attributes = paint.getParam("attributes")
+        attribute = paint.getParam("attribute")
+        check(show_page("Attributes"), "the GeoAttribPaint panel has an Attributes page")
+        yield settle()
+        adds = [b for b in panel_children(QPushButton) if b.text() == "Add..."]
+        require(len(adds) == 1, "the Attributes table has one Add... button (%d)" % len(adds))
+        adds[0].click()
+        QApplication.processEvents()
+        added = "<type>color</type><name>Cd</name><type>color</type><name>attrib</name>"
+        ok = yield ("until", lambda: attributes.getValue() == added, POLL_TIMEOUT_S)
+        check(ok, "Add... appends a color row named attrib (%r)" % (attributes.getValue(),))
+        ok = yield ("until", painted_red, POLL_TIMEOUT_S)
+        check(ok, "adding a row leaves the paint on Cd")
+        check(attribute.getValue() == 0, "Attribute stays on Cd after a row is added (%r)" % (attribute.getValue(),))
+
+        view_ = attributes_view()
+        require(view_ is not None, "the Attributes table is in the panel")
+        index = view_.model().index(1, 0)
+        check(view_.model().data(index) == "color", "the new row's type is color (%r)" % (view_.model().data(index),))
+        view_.edit(index)
+        QApplication.processEvents()
+        combos = [hold(c) for c in view_.findChildren(QComboBox)]
+        require(len(combos) == 1, "editing a type cell opens a menu (%d menus)" % len(combos))
+        labels = [combos[0].itemText(i) for i in range(combos[0].count())]
+        check(labels == ["Color", "Float", "Integer"], "the type menu lists Color, Float and Integer (%r)" % (labels,))
+        yield settle()
+        shot("m429-type-menu.png")
+        combos[0].setCurrentIndex(1)
+        combos[0].activated.emit(1)
+        retyped = "<type>color</type><name>Cd</name><type>float</type><name>attrib</name>"
+        ok = yield ("until", lambda: attributes.getValue() == retyped, POLL_TIMEOUT_S)
+        check(ok, "picking Float stores float in the table (%r)" % (attributes.getValue(),))
+        ok = yield ("until", painted_red, POLL_TIMEOUT_S)
+        check(ok, "retyping the new row leaves the paint on Cd")
+        yield settle()
+        shot("m429-attributes-table.png")
+        show_page("Main")
+
     def mask_section():
         section("mask")
         paint.getParam("attributes").setValue(TWO_ATTRIBUTES)
@@ -617,6 +678,7 @@ try:
         require(ok, "with its settings panel open the view paints the GeoAttribPaint (target %r)" % (target(),))
 
         yield from paint_section()
+        yield from table_section()
         yield from mask_section()
         yield from closed_section()
         yield from saved_section()

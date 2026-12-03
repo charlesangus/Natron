@@ -3188,6 +3188,35 @@ KnobTable::removeRow(int index)
     setTable(table);
 }
 
+std::vector<std::string>
+KnobRowTable::makeNewRow()
+{
+    std::list<std::vector<std::string>> table;
+    getTable(&table);
+    std::vector<std::string> row;
+    for (std::size_t c = 0; c < _columns.size(); ++c) {
+        const Column& column = _columns[c];
+        std::string value = column.defaultValue;
+        if (column.uniqueValues) {
+            const auto taken = [&table, c](const std::string& candidate) {
+                for (const std::vector<std::string>& existing : table) {
+                    if ((c < existing.size()) && (existing[c] == candidate)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
+            for (int n = 1; taken(value); ++n) {
+                value = column.defaultValue + std::to_string(n);
+            }
+        }
+        row.push_back(value);
+    }
+
+    return row;
+}
+
 const std::string KnobRowTable::_typeNameStr("RowTable");
 const std::string&
 KnobRowTable::typeNameStatic()

@@ -618,13 +618,20 @@ GeoAttribPaint::initializeKnobs()
     page = createKnob<KnobPage>(tr("Attributes").toStdString());
     {
         KnobRowTablePtr knob = createKnob<KnobRowTable>(tr("Attributes").toStdString());
-        knob->setColumns({ KnobRowTable::Column { "Attribute Type", "type", "color" },
-                           KnobRowTable::Column { "Attribute Name", "name", "Cd" } });
+        const std::vector<ChoiceOption> types = {
+            ChoiceOption("color", tr("Color").toStdString(), tr("Three floats, painted with FG Color and BG Color.").toStdString()),
+            ChoiceOption("float", tr("Float").toStdString(), tr("One float, painted with FG Float and BG Float.").toStdString()),
+            ChoiceOption("integer", tr("Integer").toStdString(), tr("One integer, painted with FG Integer and BG Integer.").toStdString()),
+        };
+        knob->setColumns({ KnobRowTable::Column("Attribute Type", "type", "color", types),
+                           KnobRowTable::Column("Attribute Name", "name", "attrib", std::vector<ChoiceOption>(), true) });
         knob->setDefaultValue(knob->encodeToKnobTableFormat({ { "color", "Cd" } }));
         finish(knob, kGeoAttribPaintParamAttributes,
-               tr("The point attributes to paint, each a type (color, float or integer) and a name. Each is "
-                  "created at its default (color white, float and integer 0) when the input lacks it. Renaming "
-                  "a painted row moves its strokes; its type cannot change while it has paint."));
+               tr("The point attributes to paint, each a type (Color, Float or Integer, picked from a menu) and "
+                  "a name. Each is created at its default (color white, float and integer 0) when the input lacks "
+                  "it. Paint belongs to the attribute's name: adding, removing or reordering rows leaves it where "
+                  "it is, and a new row starts unpainted under a fresh name. Renaming a painted row moves its "
+                  "strokes; its type cannot change while it has paint."));
         _attributes = knob;
     }
     _resetAttribute = createButton(tr("Reset Attribute"), kGeoAttribPaintParamResetAttribute,
@@ -1447,6 +1454,11 @@ GeoAttribPaint::onAttributesTableChanged()
     std::string warning;
     bool reverted = false;
     if (!loading && (table.size() == _lastTable.size())) {
+        const auto rowsNamed = [](const std::list<std::vector<std::string>>& rows, const std::string& name) {
+            return std::count_if(rows.begin(), rows.end(), [&name](const std::vector<std::string>& row) {
+                return (row.size() >= 2) && (row[1] == name);
+            });
+        };
         auto before = _lastTable.begin();
         for (auto after = table.begin(); after != table.end(); ++after, ++before) {
             if ((before->size() < 2) || (after->size() < 2)) {
@@ -1454,12 +1466,18 @@ GeoAttribPaint::onAttributesTableChanged()
             }
             const std::string& oldType = (*before)[0];
             const std::string& oldName = (*before)[1];
-            if (((*after)[1] == oldName) && ((*after)[0] != oldType) && isPainted(oldName)) {
+            // A row whose name another row also held does not own that name's paint, and a name
+            // still listed after the edit keeps its paint: rows are matched by name, not position.
+            if ((rowsNamed(_lastTable, oldName) != 1) || !isPainted(oldName)) {
+                continue;
+            }
+            const std::string& newName = (*after)[1];
+            if ((newName == oldName) && ((*after)[0] != oldType)) {
                 (*after)[0] = oldType;
                 reverted = true;
                 warning = "The type of \"" + oldName + "\" cannot change while it has paint; use Reset Attribute first.";
-            } else if (((*after)[1] != oldName) && ((*after)[0] == oldType) && !(*after)[1].empty() && isPainted(oldName)) {
-                renames.emplace_back(oldName, (*after)[1]);
+            } else if ((newName != oldName) && ((*after)[0] == oldType) && !newName.empty() && (rowsNamed(table, oldName) == 0) && (rowsNamed(table, newName) == 1) && (rowsNamed(_lastTable, newName) == 0)) {
+                renames.emplace_back(oldName, newName);
             }
         }
     }
@@ -1532,8 +1550,19 @@ GeoAttribPaint::onAttributesTableChanged()
             setHidden(activeKnob, encodeStrokes(active), false);
         }
     }
+    const KnobChoicePtr choice = _attribute.lock();
+    const std::string target = choice ? choice->getActiveEntry().id : std::string();
+    std::string renamedTarget;
+    for (const auto& rename : renames) {
+        if (target == rename.first) {
+            renamedTarget = rename.second;
+        }
+    }
     _lastTable = table;
     refreshAttributeChoice();
+    if (!renamedTarget.empty()) {
+        choice->setValueFromID(renamedTarget, 0);
+    }
     bumpDisplayRevision();
 }
 

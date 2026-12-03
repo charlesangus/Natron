@@ -94,9 +94,10 @@ On the Main page, **Reset All Changes** removes every stroke and the cache, so t
 
 ## The Attributes table
 
-Each row of **Attributes** has an **Attribute Type** (`color`, three floats; `float`; or `integer`) and an **Attribute Name**.
+Each row of **Attributes** has an **Attribute Type** and an **Attribute Name**. Double-click a type cell to pick the type from a menu: **Color** (three floats), **Float** or **Integer**. Double-click a name cell to type the name. In a script the table stores the types as `color`, `float` and `integer`.
 
-- Renaming a row that has paint moves its strokes and cache to the new name.
+- Paint belongs to an attribute's name, not to a row. **Add...** appends a Color row named `attrib` (or `attrib1`, `attrib2` and so on when that name is listed), which starts unpainted; the attribute being painted stays the one chosen in **Attribute** until another is chosen there. Adding, removing or reordering rows never moves paint between attributes.
+- Renaming a row that has paint moves its strokes and cache to the new name, and Attribute follows the rename. A name another row also holds, or still holds after the edit, is not a rename, so its paint stays.
 - The type of a row cannot change while it has paint: the cell reverts and the node warns. Use Reset Attribute first.
 - Deleting a row keeps its strokes, which apply again if a row of that name and type returns.
 - If the input already has a point attribute of that name with another type or size (for example a one-float `Cd`), the node stops with an error naming both. A vertex or primitive attribute of the same name is left alone, and the node warns that it hides the painted point attribute downstream.

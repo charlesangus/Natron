@@ -91,7 +91,7 @@ Code (origin/main, 2026-11-29):
 
 ## Phase 657.3: Select upstream
 
-- [ ] M657.P3.T1 — E selects all visible upstream nodes
+- [x] M657.P3.T1 — E selects all visible upstream nodes
   - files: `Gui/ActionShortcuts.h`, `Gui/GuiApplicationManager10.cpp`, `Gui/NodeGraph25.cpp`,
     `Gui/NodeGraph.h`
   - approach: register `kShortcutIDActionGraphSelectAllUpstream` ("selAllUpstream", "Select All Upstream",

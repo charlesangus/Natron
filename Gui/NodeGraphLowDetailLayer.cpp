@@ -418,6 +418,13 @@ NodeGraphLowDetailLayer::applyDetailLevel(QGraphicsItem* item,
         item->setOpacity(opacity);
     }
     if (isNode) {
+        // A backdrop paints itself and its halo at this level too, and the halo's outline would
+        // cover the about one pixel wide ring as it does in the layers.
+        NodeGui* nodeGui = dynamic_cast<NodeGui*>(item);
+        NodeGraphRectItem* halo = nodeGui ? nodeGui->getStateIndicator() : NULL;
+        if (halo && !nodeGui->isStateIndicatorSibling()) {
+            halo->setPlainFill(lowDetail && !faded);
+        }
         const QGraphicsItem::CacheMode mode = faded ? kNodeCacheModeLowDetail : kNodeCacheModeFullDetail;
         if (item->cacheMode() != mode) {
             item->setCacheMode(mode);

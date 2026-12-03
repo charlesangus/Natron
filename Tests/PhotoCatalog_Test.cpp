@@ -925,11 +925,16 @@ TEST_F(PhotoMetadataEditTest, CatalogIsBusyThroughoutAnImportIncludingBeforeItsW
         return true;
     });
     EXPECT_EQ("", result.error);
-    ASSERT_EQ(5u, seen.size());
-    for (std::size_t i = 0; i < 4; ++i) {
-        EXPECT_EQ("catalog busy: import in progress", seen[i]) << i;
+    const std::size_t perCallback = 5;
+    ASSERT_GE(seen.size(), 2 * perCallback);
+    ASSERT_EQ(0u, seen.size() % perCallback);
+    for (std::size_t i = 0; i < seen.size(); ++i) {
+        if (i % perCallback < 4) {
+            EXPECT_EQ("catalog busy: import in progress", seen[i]) << i;
+        } else {
+            EXPECT_EQ("open", seen[i]) << i;
+        }
     }
-    EXPECT_EQ("open", seen[4]);
     EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 2));
 }
 

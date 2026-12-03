@@ -543,7 +543,7 @@ future core work has solid ground to build on.
 | M436 | Overlays On Projected Geometry | todo | M435 |  | E23 | F25 | | [M436-overlays-on-projected-geometry.md](PLAN/MILESTONES/M436-overlays-on-projected-geometry.md) |
 | M437 | CardProject25D | todo | M433, M434 |  | E9 | F25 | | [M437-cardproject25d.md](PLAN/MILESTONES/M437-cardproject25d.md) |
 | M438 | Lens Distortion In The USD Scene | done | - | | E9 |  | | [M438-lens-distortion-in-the-usd-scene.md](PLAN/MILESTONES/M438-lens-distortion-in-the-usd-scene.md) |
-| M439 | MaterialX Translation Spike | todo | - |  | E9 | F26 | | [M439-materialx-translation-spike.md](PLAN/MILESTONES/M439-materialx-translation-spike.md) |
+| M439 | MaterialX Translation Spike | doing | - | natron-executor-7 | E9 | F26 | | [M439-materialx-translation-spike.md](PLAN/MILESTONES/M439-materialx-translation-spike.md) |
 | M440 | MaterialX Translation Core | todo | M439 |  | E9 | F26 | | [M440-materialx-translation-core.md](PLAN/MILESTONES/M440-materialx-translation-core.md) |
 | M441 | MoonRay MaterialX Shaders Build | todo | - |  | E9 | F26 | | [M441-moonray-materialx-shaders-build.md](PLAN/MILESTONES/M441-moonray-materialx-shaders-build.md) |
 | M442 | MoonRay MaterialX Backend | todo | M440, M441 |  | E9 | F26 | | [M442-moonray-materialx-backend.md](PLAN/MILESTONES/M442-moonray-materialx-backend.md) |
@@ -760,7 +760,7 @@ future core work has solid ground to build on.
 | M678 | MoonRay Hang And SceneWorker Threads | todo | - |  | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
 | M679 | Viewer Budget Orbit Performance | todo | M481 |  | E9 |  | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |
 | M680 | CopyToPoints 2.0 Parity | done | - | bosley-executor-2 | E9 | F21 | | [M680-copytopoints-2-0-parity.md](PLAN/MILESTONES/M680-copytopoints-2-0-parity.md) |
-| M681 | Photo Metadata Via Exiv2 | todo | - |  | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
+| M681 | Photo Metadata Via Exiv2 | doing | - | natron-executor-7 | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
 | M682 | Photo Catalog Core | todo | M681 |  | E29 | F45 | | [M682-photo-catalog-core.md](PLAN/MILESTONES/M682-photo-catalog-core.md) |
 | M683 | Render Output Node | todo | - |  | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |
 | M684 | Versioned Photo Takes | todo | M682, M683 |  | E29 | F45 | | [M684-versioned-photo-takes.md](PLAN/MILESTONES/M684-versioned-photo-takes.md) |

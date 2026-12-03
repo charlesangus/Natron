@@ -33,6 +33,7 @@
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 
 NATRON_NAMESPACE_USING
 
@@ -166,4 +167,66 @@ TEST(AovLayersTest, FormatChannelsAreRemembered)
     AovLayers::rememberFormatChannels("NatronTestAovRenderer", "primvars:st", 3);
     EXPECT_EQ(3, AovLayers::formatChannels("NatronTestAovRenderer", "primvars:st"));
     EXPECT_EQ(0, AovLayers::formatChannels(kRenderDelegateCyclesId, "primvars:st"));
+}
+
+namespace {
+ImageLayerDesc
+utilityLayer(const char* aov,
+             const char* dataType = "",
+             int formatChannels = 0)
+{
+    return AovLayers::layer(kRenderDelegateUtilityId, aov, dataType, "", formatChannels, nullptr);
+}
+} // anon namespace
+
+TEST(AovLayersTest, UtilityDepthAovsAreScalarZ)
+{
+    EXPECT_EQ("Zlinear", utilityLayer("Zlinear").getLayerID());
+    EXPECT_EQ(channels("Z"), utilityLayer("Zlinear").getChannels());
+    EXPECT_EQ(channels("Z"), utilityLayer("Zdistance", "float").getChannels());
+    EXPECT_EQ(channels("Y"), utilityLayer("coverage").getChannels());
+}
+
+TEST(AovLayersTest, UtilityVectorAovs)
+{
+    EXPECT_EQ(channels("X", "Y", "Z"), utilityLayer("Ng").getChannels());
+    EXPECT_EQ(channels("X", "Y", "Z"), utilityLayer("N", "float3").getChannels());
+    EXPECT_EQ(channels("X", "Y"), utilityLayer("motionFwd").getChannels());
+    EXPECT_EQ(channels("X", "Y"), utilityLayer("motionBwd", "float2", 2).getChannels());
+}
+
+TEST(AovLayersTest, UtilityColourAovs)
+{
+    for (const char* aov : { "albedo", "diffuse", "specular", "reflection", "refraction", "emission", "shadow" }) {
+        EXPECT_EQ(aov, utilityLayer(aov).getLayerID());
+        EXPECT_EQ(channels("R", "G", "B"), utilityLayer(aov).getChannels()) << aov;
+    }
+}
+
+TEST(AovLayersTest, UtilityUvAndStAreTwoChannelsBeforeARender)
+{
+    for (const char* aov : { "uv", "st" }) {
+        const ImageLayerDesc uv = utilityLayer(aov);
+        EXPECT_EQ(aov, uv.getLayerID());
+        EXPECT_EQ(channels("U", "V"), uv.getChannels()) << aov;
+        EXPECT_EQ(channels("U", "V"), utilityLayer(aov, "", 2).getChannels()) << aov;
+    }
+    EXPECT_EQ(channels("U", "V", "W"), utilityLayer("primvars:st").getChannels());
+}
+
+TEST(AovLayersTest, UtilityLightGroupsKeepTheirPrefix)
+{
+    const ImageLayerDesc group = utilityLayer("lightgroup:key");
+    EXPECT_EQ("lightgroup_key", group.getLayerID());
+    EXPECT_EQ(channels("R", "G", "B"), group.getChannels());
+}
+
+TEST(AovLayersTest, UtilityCryptomatteRanksAreRgba)
+{
+    for (const char* aov : { "CryptoObject00", "CryptoMaterial01", "CryptoAsset02" }) {
+        const ImageLayerDesc crypto = utilityLayer(aov, "float4", 4);
+        EXPECT_EQ(aov, crypto.getLayerID());
+        EXPECT_EQ(channels("R", "G", "B", "A"), crypto.getChannels()) << aov;
+        EXPECT_EQ(channels("R", "G", "B", "A"), utilityLayer(aov).getChannels()) << aov;
+    }
 }

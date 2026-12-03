@@ -32,6 +32,8 @@
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/vt/types.h>
+#include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/renderPassState.h>
 #include <pxr/usd/sdf/path.h>
 
 #include "Global/Macros.h"
@@ -43,6 +45,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -50,8 +53,13 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
@@ -322,6 +330,77 @@ protected:
 #endif
     }
 
+    void drawFilm(WavefrontFilm& film)
+    {
+        const std::atomic<bool> stop(false);
+        WavefrontCpu cpu;
+        WavefrontExecutor* executor = &cpu;
+
+#ifdef NATRON_HAVE_GPU
+        if (GetParam() == Backend::Gpu) {
+            executor = _gpu.get();
+        }
+#endif
+        EXPECT_TRUE(wavefrontDrawSamples(*executor, _scene.snapshot(), makeFrame(), WavefrontMotion(), film, stop, 2, std::function<void(std::size_t)>()));
+    }
+
+    struct Rendered {
+        std::vector<GfVec4f> color;
+        HydraDeepBuffer deep;
+    };
+
+    // The flat colour of the scene, and with withDeep the deep AOV bound beside it and drawn after it as a frame does.
+    Rendered renderColorAndDeep(bool withDeep,
+                                const UtilityDeepSettings& settings)
+    {
+        Rendered out;
+        const TfToken colorName("color");
+        const HdAovDescriptor descriptor = utilityAovDescriptor(colorName);
+        UtilityRenderBuffer colorBuffer(SdfPath("/color"));
+        UtilityDeepBuffer deepBuffer(SdfPath("/aov_deep"));
+        HdRenderPassAovBindingVector bindings;
+        HdRenderPassAovBinding colorBinding;
+
+        EXPECT_TRUE(colorBuffer.Allocate(GfVec3i(kSize, kSize, 1), descriptor.format, false));
+        colorBuffer.clear(descriptor.clearValue, true);
+        colorBinding.aovName = colorName;
+        colorBinding.renderBuffer = &colorBuffer;
+        colorBinding.clearValue = descriptor.clearValue;
+        bindings.push_back(colorBinding);
+        if (withDeep) {
+            HdRenderPassAovBinding deepBinding;
+
+            EXPECT_TRUE(deepBuffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+            deepBinding.aovName = TfToken("deep");
+            deepBinding.renderBuffer = &deepBuffer;
+            bindings.push_back(deepBinding);
+        }
+
+        UtilityAovFilm flat(bindings, false);
+
+        drawFilm(flat);
+        if (withDeep) {
+            UtilityDeepFilm deepFilm(deepBuffer, flat.aovs(), std::string(), settings);
+
+            drawFilm(deepFilm);
+            const VtValue resource = deepBuffer.GetResource(false);
+
+            EXPECT_TRUE(resource.IsHolding<HydraDeepBuffer>());
+            if (resource.IsHolding<HydraDeepBuffer>()) {
+                out.deep = resource.UncheckedGet<HydraDeepBuffer>();
+            }
+        }
+
+        const GfVec4f* mapped = static_cast<const GfVec4f*>(colorBuffer.Map());
+
+        if (mapped) {
+            out.color.assign(mapped, mapped + kSize * kSize);
+        }
+        colorBuffer.Unmap();
+
+        return out;
+    }
+
     UtilityScene _scene;
     int _nextPrimId = 1;
 
@@ -558,5 +637,124 @@ TEST_P(NatronUtilityDeep, DeepBinsTakeTheirBytesOutOfTheGpusBatches)
     EXPECT_LT(gpuExecutor()->batchBytesPerRay(frame, fewer), withBins);
 }
 #endif
+
+namespace {
+UtilityDeepSettings
+compactionOff()
+{
+    UtilityDeepSettings settings;
+
+    settings.compaction.mergeDistance = 0.f;
+    settings.compaction.maxSamples = 0;
+    settings.compaction.alphaCull = 0.f;
+    settings.compaction.occlusionCutoff = 1.f;
+
+    return settings;
+}
+
+// Composites the samples of a pixel front to back over nothing: alpha, then the colour channels.
+GfVec4f
+flatten(const HydraDeepBuffer& deep,
+        std::uint32_t x,
+        std::uint32_t y)
+{
+    const int a = deep.channelIndex("A");
+    const int r = deep.channelIndex("R");
+    const int g = deep.channelIndex("G");
+    const int b = deep.channelIndex("B");
+    float alpha = 0.f;
+    float color[3] = { 0.f, 0.f, 0.f };
+
+    EXPECT_TRUE(a >= 0 && r >= 0 && g >= 0 && b >= 0);
+    if (a < 0 || r < 0 || g < 0 || b < 0) {
+        return GfVec4f(0.f);
+    }
+    for (std::uint32_t s = 0; s < deep.sampleCount(x, y); ++s) {
+        const float remaining = 1.f - alpha;
+
+        color[0] += deep.channel(r, x, y)[s] * remaining;
+        color[1] += deep.channel(g, x, y)[s] * remaining;
+        color[2] += deep.channel(b, x, y)[s] * remaining;
+        alpha += deep.channel(a, x, y)[s] * remaining;
+    }
+
+    return GfVec4f(color[0], color[1], color[2], alpha);
+}
+} // anon namespace
+
+TEST_P(NatronUtilityDeep, TheResolvedBufferFlattensToTheFlatColourWithCompactionOff)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("Near", 0., 0.5f);
+    addCard("Mid", -3., 0.25f);
+    addCard("Far", -6., 0.6f);
+
+    const Rendered rendered = renderColorAndDeep(true, compactionOff());
+
+    ASSERT_TRUE(rendered.deep.valid());
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), rendered.color.size());
+    EXPECT_EQ(0, rendered.deep.channelIndex("Z"));
+    EXPECT_EQ(1, rendered.deep.channelIndex("ZBack"));
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const GfVec4f flat = flatten(rendered.deep, x, y);
+            const GfVec4f expected = rendered.color[std::size_t(y) * kSize + x];
+
+            ASSERT_EQ(3u, rendered.deep.sampleCount(x, y)) << x << ", " << y;
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_NEAR(expected[c], flat[c], 1e-4f) << "channel " << c << " of pixel " << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST_P(NatronUtilityDeep, MaxSamplesTwoCapsEveryPixel)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("Near", 0., 0.5f);
+    addCard("Mid", -3., 0.25f);
+    addCard("Far", -6., 0.6f);
+
+    UtilityDeepSettings capped = compactionOff();
+
+    capped.compaction.maxSamples = 2;
+
+    const Rendered whole = renderColorAndDeep(true, compactionOff());
+    const Rendered rendered = renderColorAndDeep(true, capped);
+
+    ASSERT_TRUE(whole.deep.valid());
+    ASSERT_TRUE(rendered.deep.valid());
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(3u, whole.deep.sampleCount(x, y)) << x << ", " << y;
+            EXPECT_GE(rendered.deep.sampleCount(x, y), 1u) << x << ", " << y;
+            EXPECT_LE(rendered.deep.sampleCount(x, y), 2u) << x << ", " << y;
+        }
+    }
+}
+
+TEST_P(NatronUtilityDeep, BindingDeepBesideColourLeavesTheColourUnchanged)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("Near", 0., 0.5f);
+    addCard("Far", -5., 0.5f);
+
+    const Rendered colorOnly = renderColorAndDeep(false, compactionOff());
+    const Rendered both = renderColorAndDeep(true, compactionOff());
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), colorOnly.color.size());
+    ASSERT_EQ(colorOnly.color.size(), both.color.size());
+    for (std::size_t i = 0; i < colorOnly.color.size(); ++i) {
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(colorOnly.color[i][c], both.color[i][c], 1e-4f) << "channel " << c << " of pixel " << i;
+        }
+    }
+}
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityDeep, ::testing::Values(Backend::Cpu, Backend::Gpu));

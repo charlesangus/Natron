@@ -1,0 +1,125 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_HydraDeepBuffer_h
+#define Engine_Nodes_Scene_HydraDeepBuffer_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+// Free of USD and of any delegate, so that every delegate returns the same handle from HdRenderBuffer::GetResource()
+// in a VtValue and the host converts it without knowing which renderer made it.
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief The samples of a deep frame, front to back within each pixel.
+ *
+ * Pixels run row by row from the bottom row, x increasing, as the flat render buffers lay out theirs. Pixel i has
+ * sampleCounts[i] samples, whose values in each channel are channels[c][offsets[i] + s] for s from 0, nearest first.
+ **/
+struct HydraDeepSamples {
+    std::vector<std::uint32_t> sampleCounts;
+    std::vector<std::uint64_t> offsets;
+    // One array of the frame's total sample count per channel, in the order of HydraDeepBuffer::channelNames.
+    std::vector<std::vector<float>> channels;
+};
+
+/**
+ * @brief What a render buffer holding a deep frame hands out as its resource. Copies share the samples.
+ *
+ * Channels, by name: "Z" and "ZBack", the view-space distance of a sample's front and back along the view axis,
+ * equal for a surface; "A", "R", "G" and "B", the sample's coverage and its premultiplied colour; then the
+ * per-sample AOVs of the frame, named as the flat AOVs' layers are, "<layer>.<channel>", such as "N.X" or
+ * "primId.id". Every channel but an id channel (its last component "id") is premultiplied by A, so that the same
+ * rule composites them all; an id is the value of the contributor that covered most of the sample.
+ **/
+struct HydraDeepBuffer {
+    // Changes when the layout above does.
+    static const std::uint32_t kLayoutVersion = 1;
+
+    std::uint32_t layoutVersion = kLayoutVersion;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::string> channelNames;
+    std::shared_ptr<const HydraDeepSamples> samples;
+
+    bool valid() const
+    {
+        return samples && (layoutVersion == kLayoutVersion) && (samples->sampleCounts.size() == std::size_t(width) * height)
+            && (samples->channels.size() == channelNames.size());
+    }
+
+    // The index of the channel named name in channelNames, or -1.
+    int channelIndex(const std::string& name) const
+    {
+        for (std::size_t i = 0; i < channelNames.size(); ++i) {
+            if (channelNames[i] == name) {
+                return static_cast<int>(i);
+            }
+        }
+
+        return -1;
+    }
+
+    std::uint32_t sampleCount(std::uint32_t x,
+                              std::uint32_t y) const
+    {
+        return samples->sampleCounts[std::size_t(y) * width + x];
+    }
+
+    std::uint64_t offset(std::uint32_t x,
+                         std::uint32_t y) const
+    {
+        return samples->offsets[std::size_t(y) * width + x];
+    }
+
+    const float* channel(int index,
+                         std::uint32_t x,
+                         std::uint32_t y) const
+    {
+        return samples->channels[static_cast<std::size_t>(index)].data() + offset(x, y);
+    }
+
+    bool operator==(const HydraDeepBuffer& other) const
+    {
+        return (layoutVersion == other.layoutVersion) && (width == other.width) && (height == other.height) && (channelNames == other.channelNames)
+            && (samples == other.samples);
+    }
+
+    bool operator!=(const HydraDeepBuffer& other) const
+    {
+        return !(*this == other);
+    }
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_HydraDeepBuffer_h

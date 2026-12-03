@@ -770,6 +770,11 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingMaxCutouts,
         kUtilitySettingMotionVectorMode,
         kUtilitySettingCryptomatteDepth,
+        kUtilitySettingDeepMergeDistance,
+        kUtilitySettingDeepMaxSamples,
+        kUtilitySettingDeepAlphaCull,
+        kUtilitySettingDeepOcclusionCutoff,
+        kUtilitySettingDeepWorkingSamples,
     };
 
     if (a.size() != b.size()) {

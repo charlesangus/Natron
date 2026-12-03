@@ -29,6 +29,22 @@ where it is drawn normally and is editable. A node that offsets or retimes time 
 overlay show another frame of its node than the one being viewed. Such a retimed overlay is drawn
 dimmed and is not editable: handles do not respond to drags, clicks or double-clicks.
 
+An overlay also bends through the warps between its node and the viewed node: a LensDistortion,
+an STMap, a SplineWarp or any other node that moves pixels non-linearly. Curves and shapes are drawn
+along the warped image, so a Roto edge stays on the matte edge the viewer shows; handles and
+points follow their position but keep their on-screen size. The mapping runs off the interface
+thread, so after a change to a warp the overlay may draw through the part of the chain that is
+ready and show a yellow "Overlay mapping pending" note at the bottom left of the viewer until the
+mapping lands. Editing works through the warp too: a handle stays under the pen while it is
+dragged, and its hit area stays the same size on screen even where the warp compresses the image.
+A pen position outside the area the warp covers holds the last position inside it. Where a warp
+folds the image over itself, the overlay folds with it.
+
+A third-party OFX overlay cannot be drawn as geometry. Behind a non-linear warp it is drawn into a
+texture, and the texture is bent through the warp, so its handles are placed approximately and
+the viewer notes that the overlay is approximated. Pen events on it are mapped back through the
+warp the same way.
+
 Port audit (every OFX and Nuke control):
 
 | OFX (net.sf.openfx.FrameHold) | Nuke (FrameHold) | Natron knob | Default | Status |

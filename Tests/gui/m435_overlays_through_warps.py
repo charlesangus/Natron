@@ -1,0 +1,541 @@
+"""Overlays are drawn and edited through the warps between their node and the viewed node.
+
+A blue Constant feeds a Roto holding one square Bezier, then a Premult (so the matte shows as blue on
+black), then a warp, and the viewer shows the warp's output with the Roto panel open. Cases, in order:
+  roto-lens        LensDistortion, k1 = 0.1
+  roto-splinewarp  a SplineWarp whose destination curve is a wider shape than its source
+  roto-stmap       an STMap whose UV input is a LensDistortion in STMap output mode
+  ofx-lens         the bundled OFX CornerPin (a handle overlay) behind a LensDistortion
+For each Roto case the test waits for the "Overlay mapping pending" cue to clear, then
+  - measures where the drawn top edge crosses a column of the viewer, against where the rendered matte's
+    edge crosses it (the overlay hidden with the O key for the matte grab), and requires 1 px;
+  - drags the square's top-right corner by a viewer offset and requires the corner of the re-rendered
+    matte to have moved by that offset to within 3 px (the point stays under the cursor) and the
+    Roto point to have moved.
+For the OFX case it compares the drawn handle with the corner of the rendered quad within 2 px, and
+requires the handle to have left its matrix-only position towards the rendered corner. The offset
+measured is recorded either way.
+
+The overlay is told from the render by colour: the render has no red or green (blue matte on black), the
+overlay does. The pending cue is yellow text at the viewer's bottom left.
+
+Run in the natron-dev container (software GL needs the same setup as the other GUI scripts):
+    docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
+        NATRON_GUI_TEST_OUT=build/m435-overlays/out GUI_TEST_TIMEOUT=420 \\
+        Tests/gui/run-gui-test.sh Tests/gui/m435_overlays_through_warps.py <AppImage or build/fast/App/Natron>'
+Screenshots: m435_<case>_before.png and m435_<case>_after.png for each Roto case (the lens pair is the
+P1.T2 and P1.T3 evidence), m435_ofx_lens.png for the OFX case.
+
+Canonical coordinates are mapped to viewer widget pixels through the ViewerGL's
+natronCanonicalToWidget property [origin x, origin y, pixels per unit x, pixels per unit y].
+"""
+import math
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+STARTUP_TIMEOUT_S = 60.0
+POLL_TIMEOUT_S = 30.0
+WATCHDOG_S = 400
+SETTLE_MS = 500
+RENDER_MS = 1500
+CUE_CLEAR_TIMEOUT_S = 60.0
+PLUGIN_OFX = "net.sf.openfx.CornerPinPlugin"
+K1 = 0.1
+T_CORNER = 2
+HALF_FRACTION = 0.3
+EDGE_WINDOW = 70
+CORNER_RADIUS = 90
+DRAG_PX = (-30.0, 25.0)
+DRAG_STEPS = 6
+EDGE_TOL_PX = 1.0
+DRAG_TOL_PX = 3.0
+OFX_TOL_PX = 2.0
+OFX_MOVE_MIN_PX = 1.0
+OVERLAY_MIN = 40
+BLUE_MIN = 128
+
+try:
+    import NatronEngine
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QMainWindow
+
+    import guitest as gt
+    from guitest import check, report
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    held = {}
+
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and w.isVisible():
+                return w
+        return None
+
+    def activate():
+        win = main_window()
+        if win is not None:
+            win.activateWindow()
+            win.raise_()
+            QApplication.processEvents()
+
+    def mapping():
+        value = held["gl"].property("natronCanonicalToWidget")
+        if not value or len(value) != 4:
+            return None
+        m = tuple(float(v) for v in value)
+        return m if m[2] != 0. and m[3] != 0. else None
+
+    def to_widget(x, y):
+        ox, oy, sx, sy = mapping()
+        return (ox + sx * x, oy + sy * y)
+
+    def to_canonical(wx, wy):
+        ox, oy, sx, sy = mapping()
+        return ((wx - ox) / sx, (wy - oy) / sy)
+
+    def mouse(kind, wx, wy, button, buttons):
+        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(wx, wy), button, buttons, Qt.NoModifier))
+        QApplication.processEvents()
+
+    def key(k, mods=Qt.NoModifier):
+        QApplication.sendEvent(held["gl"], QKeyEvent(QEvent.KeyPress, k, mods))
+        QApplication.sendEvent(held["gl"], QKeyEvent(QEvent.KeyRelease, k, mods))
+        QApplication.processEvents()
+
+    def create(plugin_id, panel=False):
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(panel)}
+        node = app.createNode(plugin_id, -1, None, props)
+        gt.require(node is not None, "create %s" % plugin_id, gt.plugin_problem(plugin_id))
+        held.setdefault("nodes", []).append(node)
+        return node
+
+    def param(node, name):
+        p = node.getParam(name)
+        gt.require(p is not None, "%s has a parameter %s" % (node.getScriptName(), name))
+        return p
+
+    def connect(node, index, source):
+        gt.require(node.connectInput(index, source), "%s input %d reads %s" % (node.getScriptName(), index, source.getScriptName()))
+
+    def show(node):
+        viewer = held["viewer"]
+        if viewer.getInput(0) is not None:
+            viewer.disconnectInput(0)
+        gt.require(viewer.connectInput(0, node), "the viewer shows %s" % node.getScriptName())
+        QApplication.processEvents()
+
+    def destroy_case():
+        viewer = held["viewer"]
+        if viewer.getInput(0) is not None:
+            viewer.disconnectInput(0)
+        gt.close_all_panels()
+        for node in reversed(held.pop("nodes", [])):
+            node.destroy()
+        held.pop("shapes", None)
+        QApplication.processEvents()
+
+    def widget_with_tip(class_name, needle):
+        for w in gt.widgets_of(class_name):
+            try:
+                if w.isVisible() and needle in (w.toolTip() or ""):
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def choose(combo, text):
+        items = [str(i) for i in (combo.property("natronItems") or [])]
+        for index, item in enumerate(items):
+            if text.lower() in item.lower():
+                from PySide6.QtCore import Q_ARG, QMetaObject
+                QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, index))
+                QApplication.processEvents()
+                return True
+        return False
+
+    # ---- pixels ----------------------------------------------------------------------------
+
+    def grab():
+        QApplication.processEvents()
+        gl = held["gl"]
+        origin = gl.mapToGlobal(QPoint(0, 0))
+        return QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), gl.width(), gl.height()).toImage()
+
+    def overlay_weight(c):
+        return c.red() + c.green()
+
+    def overlay_pixel_count(img):
+        n = 0
+        for y in range(0, img.height(), 2):
+            for x in range(0, img.width(), 2):
+                if overlay_weight(img.pixelColor(x, y)) > 120:
+                    n += 1
+        return n
+
+    def cue_visible(img):
+        """The yellow pending text: the cue's own colour is (200, 200, 0), at the bottom left."""
+        for y in range(max(0, img.height() - 80), img.height()):
+            for x in range(0, min(img.width(), 360)):
+                c = img.pixelColor(x, y)
+                if c.red() > 150 and c.green() > 150 and c.blue() < 70:
+                    return True
+        return False
+
+    def toggle_overlays():
+        activate()
+        key(Qt.Key_O)
+
+    def matte_grab():
+        """A grab with the overlays hidden (the O key); the overlays come back after."""
+        with_overlay = overlay_pixel_count(grab())
+        toggle_overlays()
+        return with_overlay
+
+    def edge_crossing(img, x, y_expected):
+        """Sub-pixel y where blue rises through half along column x going down, near y_expected."""
+        y0 = max(1, int(y_expected) - EDGE_WINDOW)
+        y1 = min(img.height() - 1, int(y_expected) + EDGE_WINDOW)
+        for y in range(y0, y1):
+            b0 = img.pixelColor(x, y - 1).blue()
+            b1 = img.pixelColor(x, y).blue()
+            if b0 < BLUE_MIN <= b1:
+                return (y - 1 + 0.5) + (BLUE_MIN - b0) / float(b1 - b0)
+        return None
+
+    def overlay_crossing(img, x, y_expected):
+        """Weighted centre in y of the overlay cluster nearest y_expected along column x, or None."""
+        y0 = max(0, int(y_expected) - EDGE_WINDOW)
+        y1 = min(img.height(), int(y_expected) + EDGE_WINDOW)
+        clusters = []
+        current = []
+        for y in range(y0, y1):
+            w = overlay_weight(img.pixelColor(x, y))
+            if w > 30:
+                current.append((y + 0.5, float(w)))
+            elif current:
+                clusters.append(current)
+                current = []
+        if current:
+            clusters.append(current)
+        best = None
+        for cl in clusters:
+            total = sum(w for _, w in cl)
+            centre = sum(y * w for y, w in cl) / total
+            if best is None or abs(centre - y_expected) < abs(best - y_expected):
+                best = centre
+        return best
+
+    def render_corner(img, w0, v):
+        """The blue pixel (x, y) furthest along v within CORNER_RADIUS of w0: the rendered corner."""
+        best, best_dot = None, -1e9
+        cx, cy = int(round(w0[0])), int(round(w0[1]))
+        for y in range(max(0, cy - CORNER_RADIUS), min(img.height(), cy + CORNER_RADIUS)):
+            for x in range(max(0, cx - CORNER_RADIUS), min(img.width(), cx + CORNER_RADIUS)):
+                if img.pixelColor(x, y).blue() >= BLUE_MIN:
+                    d = (x + 0.5 - w0[0]) * v[0] + (y + 0.5 - w0[1]) * v[1]
+                    if d > best_dot:
+                        best, best_dot = (x + 0.5, y + 0.5), d
+        return best
+
+    def overlay_centroid(img, near, radius):
+        sx = sy = total = 0.0
+        cx, cy = int(round(near[0])), int(round(near[1]))
+        for y in range(max(0, cy - radius), min(img.height(), cy + radius)):
+            for x in range(max(0, cx - radius), min(img.width(), cx + radius)):
+                w = overlay_weight(img.pixelColor(x, y))
+                if w > 60:
+                    sx += (x + 0.5) * w
+                    sy += (y + 0.5) * w
+                    total += w
+        return (sx / total, sy / total) if total else None
+
+    def unit(dx, dy):
+        n = math.hypot(dx, dy) or 1.0
+        return (dx / n, dy / n)
+
+    # ---- scene -----------------------------------------------------------------------------
+
+    def square():
+        """(ax, ay, half) in canonical units: the viewer centre and a square of HALF_FRACTION of the viewer."""
+        gl = held["gl"]
+        cx, cy = to_canonical(gl.width() / 2.0, gl.height() / 2.0)
+        ox, oy, sx, sy = mapping()
+        half = HALF_FRACTION * min(gl.width(), gl.height()) / min(abs(sx), abs(sy))
+        return float(round(cx)), float(round(cy)), float(round(half))
+
+    def corners(ax, ay, half):
+        return [(ax - half, ay - half), (ax + half, ay - half), (ax + half, ay + half), (ax - half, ay + half)]
+
+    def make_square(ctx, pts, t):
+        bez = ctx.createBezier(pts[0][0], pts[0][1], t)
+        gt.require(bez is not None, "createBezier made a curve")
+        for p in pts[1:]:
+            bez.addControlPoint(p[0], p[1])
+        bez.setCurveFinished(True)
+        held.setdefault("shapes", []).append(bez)
+        return bez
+
+    def matte_source(ax, ay, half, t):
+        """Blue Constant -> Roto (the square) -> Premult. Returns (roto node, shape, premult node)."""
+        bg = create("Constant")
+        param(bg, "color").set(0.0, 0.0, 1.0, 0.0)
+        roto = create("Roto", True)
+        connect(roto, 0, bg)
+        ctx = roto.getRotoContext()
+        gt.require(ctx is not None, "the Roto node has a roto context")
+        shape = make_square(ctx, corners(ax, ay, half), t)
+        premult = create("Premult")
+        connect(premult, 0, roto)
+        return roto, shape, premult, bg
+
+    def build_lens(ax, ay, half, t):
+        roto, shape, premult, bg = matte_source(ax, ay, half, t)
+        lens = create("LensDistortion")
+        param(lens, "k1").set(K1)
+        connect(lens, 0, premult)
+        return roto, shape, lens
+
+    def set_output_warped(on):
+        for button in QApplication.instance().allWidgets():
+            if (isinstance(button, QAbstractButton) and button.isVisible() and button.isCheckable()
+                    and "Source unwarped" in button.toolTip()):
+                if button.isChecked() != on:
+                    button.click()
+                QApplication.processEvents()
+                return button.isChecked() == on
+        report("NOTE no visible Output Warped button")
+        return False
+
+    def build_splinewarp(ax, ay, half, t):
+        roto, shape, premult, bg = matte_source(ax, ay, half, t)
+        warp = create("SplineWarp")
+        connect(warp, 0, premult)
+        ctx = warp.getRotoContext()
+        sw = warp.getSplineWarp()
+        gt.require(ctx is not None and sw is not None, "the SplineWarp has curves and links")
+        big = 1.35 * half
+        src = make_square(ctx, corners(ax, ay, big), t)
+        # A destination that pushes the top corners outwards and the sides in: a clearly non-affine warp.
+        spread = 0.25 * half
+        dst_pts = [(ax - big + spread, ay - big), (ax + big - spread, ay - big),
+                   (ax + big + spread, ay + big), (ax - big - spread, ay + big)]
+        dst = make_square(ctx, dst_pts, t)
+        held["warp"] = sw
+        link = sw.link(src, dst)
+        gt.require(link is not None, "the SplineWarp links its source and destination curves")
+        return roto, shape, warp
+
+    def build_stmap(ax, ay, half, t):
+        roto, shape, premult, bg = matte_source(ax, ay, half, t)
+        lens = create("LensDistortion")
+        param(lens, "k1").set(K1)
+        connect(lens, 0, bg)
+        param(lens, "outputMode").set("STMap")
+        stmap = create("STMap")
+        connect(stmap, 0, lens)
+        connect(stmap, 1, premult)
+        return roto, shape, stmap
+
+    # ---- the Roto cases ----------------------------------------------------------------------
+
+    def wait_cue_clear(label):
+        state = {"clean": 0}
+
+        def clear():
+            if cue_visible(grab()):
+                state["clean"] = 0
+                return False
+            state["clean"] += 1
+            return state["clean"] >= 3
+
+        ok = yield ("until", clear, CUE_CLEAR_TIMEOUT_S)
+        check(ok, "%s: the Overlay mapping pending cue clears" % label)
+        yield ("sleep", SETTLE_MS)
+
+    def roto_case(label, build):
+        gt.section(label)
+        t = app.timelineGetTime()
+        ax, ay, half = square()
+        roto, shape, viewed = build(ax, ay, half, t)
+        if label == "roto-splinewarp":
+            show(viewed)
+            yield ("sleep", RENDER_MS)
+            check(set_output_warped(True), "%s: the SplineWarp shows its warped output" % label)
+        show(viewed)
+        yield ("sleep", RENDER_MS)
+        activate()
+        key(Qt.Key_Q)
+        for cmd in wait_cue_clear(label):
+            yield cmd
+        gt.shot("m435_%s_before.png" % label)
+
+        # The top edge: drawn overlay against rendered matte, in the column of the top edge's middle.
+        mid = to_widget(ax, ay + half)
+        column = int(round(mid[0]))
+        with_overlay = grab()
+        drawn_pixels = overlay_pixel_count(with_overlay)
+        check(drawn_pixels >= OVERLAY_MIN, "%s: the Roto overlay is drawn (%d overlay pixels)" % (label, drawn_pixels))
+        drawn_edge = overlay_crossing(with_overlay, column, mid[1])
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        matte = grab()
+        hidden_pixels = overlay_pixel_count(matte)
+        check(hidden_pixels < drawn_pixels / 4, "%s: the O key hides the overlay (%d pixels left)" % (label, hidden_pixels))
+        rendered_edge = edge_crossing(matte, column, mid[1])
+        check(drawn_edge is not None and rendered_edge is not None,
+              "%s: found the drawn edge (%r) and the rendered edge (%r) in column %d" % (label, drawn_edge, rendered_edge, column))
+        if drawn_edge is not None and rendered_edge is not None:
+            check(abs(drawn_edge - rendered_edge) <= EDGE_TOL_PX,
+                  "%s: the drawn top edge is at y = %.2f and the rendered matte edge at y = %.2f (within %g px; matrix-only position y = %.2f)"
+                  % (label, drawn_edge, rendered_edge, EDGE_TOL_PX, mid[1]))
+
+        # The corner drag: press where the matte's corner is rendered, move by DRAG_PX, release.
+        corner = corners(ax, ay, half)[T_CORNER]
+        w0 = to_widget(*corner)
+        centre = to_widget(ax, ay)
+        v = unit(w0[0] - centre[0], w0[1] - centre[1])
+        start = render_corner(matte, w0, v)
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        gt.require(start is not None, "%s: found the rendered corner near (%.0f, %.0f)" % (label, w0[0], w0[1]))
+        before = shape.getControlPointPosition(T_CORNER, t)
+        end = (start[0] + DRAG_PX[0], start[1] + DRAG_PX[1])
+        report("NOTE %s: matrix-only corner at widget (%.1f, %.1f), rendered at (%.1f, %.1f), pen to (%.1f, %.1f)"
+               % (label, w0[0], w0[1], start[0], start[1], end[0], end[1]))
+        activate()
+        mouse(QEvent.MouseButtonPress, start[0], start[1], Qt.LeftButton, Qt.LeftButton)
+        for i in range(1, DRAG_STEPS + 1):
+            mouse(QEvent.MouseMove, start[0] + (end[0] - start[0]) * i / DRAG_STEPS,
+                  start[1] + (end[1] - start[1]) * i / DRAG_STEPS, Qt.NoButton, Qt.LeftButton)
+        mouse(QEvent.MouseButtonRelease, end[0], end[1], Qt.LeftButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
+        for cmd in wait_cue_clear(label):
+            yield cmd
+        gt.shot("m435_%s_after.png" % label)
+        after = shape.getControlPointPosition(T_CORNER, t)
+        moved = math.hypot(after[0] - before[0], after[1] - before[1])
+        ox, oy, sx, sy = mapping()
+        matrix_delta = (DRAG_PX[0] / sx, DRAG_PX[1] / sy)
+        report("NOTE %s: the Roto point moved from (%.2f, %.2f) to (%.2f, %.2f), by (%.2f, %.2f); the matrix-only drag would be (%.2f, %.2f)"
+               % (label, before[0], before[1], after[0], after[1], after[0] - before[0], after[1] - before[1],
+                  matrix_delta[0], matrix_delta[1]))
+        check(moved > 0.5 / min(abs(sx), abs(sy)), "%s: the drag moved the Roto point (by %.2f units)" % (label, moved))
+
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        matte_after = grab()
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        w1 = to_widget(*after[:2])
+        stop = render_corner(matte_after, (end[0], end[1]), v)
+        gt.require(stop is not None, "%s: found the rendered corner after the drag" % label)
+        actual = (stop[0] - start[0], stop[1] - start[1])
+        error = math.hypot(actual[0] - DRAG_PX[0], actual[1] - DRAG_PX[1])
+        check(error <= DRAG_TOL_PX,
+              "%s: the rendered corner moved by (%.1f, %.1f) px for a pen drag of (%.1f, %.1f), off by %.2f px (within %g; matrix-only target at (%.1f, %.1f))"
+              % (label, actual[0], actual[1], DRAG_PX[0], DRAG_PX[1], error, DRAG_TOL_PX, w1[0], w1[1]))
+
+    # ---- the OFX case -------------------------------------------------------------------------
+
+    def ofx_case():
+        label = "ofx-lens"
+        gt.section(label)
+        ax, ay, half = square()
+        bg = create("Constant")
+        param(bg, "color").set(0.0, 0.0, 1.0, 1.0)
+        cp = create(PLUGIN_OFX, True)
+        connect(cp, 0, bg)
+        pts = corners(ax, ay, half)
+        # CornerPin's to1..to4 run bottom left, bottom right, top right, top left.
+        for i, p in enumerate(pts):
+            param(cp, "to%d" % (i + 1)).set(p[0], p[1])
+        lens = create("LensDistortion")
+        param(lens, "k1").set(K1)
+        connect(lens, 0, cp)
+        show(lens)
+        yield ("sleep", RENDER_MS)
+        activate()
+        for cmd in wait_cue_clear(label):
+            yield cmd
+        gt.shot("m435_ofx_lens.png")
+
+        w0 = to_widget(*pts[T_CORNER])
+        centre = to_widget(ax, ay)
+        v = unit(w0[0] - centre[0], w0[1] - centre[1])
+        with_overlay = grab()
+        handle = overlay_centroid(with_overlay, w0, 40)
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        matte = grab()
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        rendered = render_corner(matte, w0, v)
+        check(rendered is not None, "%s: the quad's corner is rendered near (%.0f, %.0f)" % (label, w0[0], w0[1]))
+        check(handle is not None, "%s: the OFX handle is drawn near (%.0f, %.0f)" % (label, w0[0], w0[1]))
+        if rendered is None or handle is None:
+            return
+        offset = math.hypot(handle[0] - rendered[0], handle[1] - rendered[1])
+        shift = (rendered[0] - w0[0], rendered[1] - w0[1])
+        moved = (handle[0] - w0[0], handle[1] - w0[1])
+        report("NOTE %s: matrix-only position (%.1f, %.1f), rendered corner (%.1f, %.1f), drawn handle (%.1f, %.1f); handle off the rendered corner by %.2f px"
+               % (label, w0[0], w0[1], rendered[0], rendered[1], handle[0], handle[1], offset))
+        check(offset <= OFX_TOL_PX,
+              "%s: the handle is within %g px of where the render moves its point (%.2f px)" % (label, OFX_TOL_PX, offset))
+        along = (moved[0] * shift[0] + moved[1] * shift[1]) / (math.hypot(*shift) or 1.0)
+        check(math.hypot(*shift) < OFX_MOVE_MIN_PX or along >= OFX_MOVE_MIN_PX * 0.5,
+              "%s: the handle left its matrix-only position towards the rendered corner (moved %.2f px along a %.2f px shift)"
+              % (label, along, math.hypot(*shift)))
+
+    # ---- driver ------------------------------------------------------------------------------
+
+    def steps():
+        ok = yield ("until", lambda: main_window() is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the main window is up")
+        gt.close_all_panels()
+        gt.section("setup")
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode("Viewer")
+        gt.require(viewer is not None, "the project has a viewer", gt.plugin_problem("Viewer"))
+        held["viewer"] = viewer
+        probe = create("Constant")
+        show(probe)
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        gt.require(ok, "a viewer is up")
+        held["gl"] = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()][0]
+        view_combo = widget_with_tip("ComboBox", "View:")
+        gt.require(view_combo is not None, "found the viewer's View menu")
+        check(choose(view_combo, "Un-tone-mapped") or choose(view_combo, "Raw"),
+              "the viewer shows the Un-tone-mapped (or Raw) view")
+        activate()
+        ok = yield ("until", lambda: mapping() is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "the viewer publishes natronCanonicalToWidget")
+        yield ("sleep", RENDER_MS)
+        destroy_case()
+        yield ("sleep", SETTLE_MS)
+
+        for label, build in (("roto-lens", build_lens), ("roto-splinewarp", build_splinewarp), ("roto-stmap", build_stmap)):
+            for cmd in roto_case(label, build):
+                yield cmd
+            destroy_case()
+            yield ("sleep", SETTLE_MS)
+        for cmd in ofx_case():
+            yield cmd
+        destroy_case()
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

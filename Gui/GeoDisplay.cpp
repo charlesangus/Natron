@@ -64,6 +64,7 @@ const char* const kHighlightEdgesName = "HighlightEdges";
 const char* const kPackedBoundsName = "PackedBounds";
 const char* const kSelectedPointsName = "SelectedPoints";
 const char* const kSelectedPrimitivesName = "SelectedPrimitives";
+const char* const kSelectedEdgesName = "SelectedEdges";
 const char* const kFalloffPointsName = "FalloffPoints";
 // The prim of a marker guide holding the selected components' share, when their settings differ.
 const char* const kSelectedSuffix = "Selected";
@@ -462,6 +463,7 @@ struct ExtraGuides {
     VtVec3fArray packedBounds;
     VtVec3fArray selectedPoints;
     VtVec3fArray selectedPrimitives;
+    VtVec3fArray selectedEdges;
 };
 
 GfVec3f
@@ -1445,8 +1447,9 @@ paintAnchors(QPainter& painter,
     }
 } // paintAnchors
 
-// The picked points, which the point guide drawn over the markers holds in this order, and the
-// bounds of the picked packed primitives.
+// The picked points, which the point guide drawn over the markers holds in this order, the
+// picked edges as segments, and the bounds of the picked packed primitives. Storm only draws an
+// edge selection on a wireframe, so a shaded view would show none of the picked edges.
 void
 collectSelectionGuides(const GeoDetail& detail,
                        const GeoComponentSelection& selection,
@@ -1466,6 +1469,15 @@ collectSelectionGuides(const GeoDetail& detail,
             const GeoOffset primitive = detail.primitiveMap().offsetFromIndex(index);
             if ((primitive >= 0) && geoPrimitiveIsPacked(detail.primitiveType(primitive))) {
                 addBox(&guides->selectedPrimitives, geoPackedWorldBounds(detail, primitive));
+            }
+        }
+    } else if (selection.type == eGeoComponentEdges) {
+        const GeoIndexMap& points = detail.pointMap();
+        for (const GeoEdge& edge : selection.edges) {
+            const GeoOffset a = points.offsetFromIndex(edge.p0);
+            const GeoOffset b = points.offsetFromIndex(edge.p1);
+            if ((a >= 0) && (b >= 0)) {
+                addSegment(&guides->selectedEdges, toVec(detail.pointPosition(a)), toVec(detail.pointPosition(b)));
             }
         }
     }
@@ -2187,9 +2199,16 @@ GeoDisplay::editStage(SceneStage& stage,
                 } else {
                     removed(root, kSelectedPrimitivesName);
                 }
+                if (!extras.selectedEdges.empty()) {
+                    authorGuide(layer, root, kSelectedEdgesName, true, extras.selectedEdges, selectedLine, kSelectionColour);
+                    authored(kSelectedEdgesName, int(extras.selectedEdges.size() / 2), selectedLine);
+                } else {
+                    removed(root, kSelectedEdgesName);
+                }
             } else {
                 resized(root, kSelectedPointsName, selectedPoint);
                 resized(root, kSelectedPrimitivesName, selectedLine);
+                resized(root, kSelectedEdgesName, selectedLine);
             }
             if (falloffOwed) {
                 if (!falloffPoints.empty()) {

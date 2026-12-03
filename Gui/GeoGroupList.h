@@ -77,6 +77,15 @@ public:
     // Called after the user colours or uncolours a group.
     void setHighlightCallback(const std::function<void()>& callback);
 
+    /**
+     * @brief The coloured groups as "class:name" strings, class being points, edges or primitives,
+     * in the order they were turned on: what a viewer saves.
+     **/
+    std::vector<std::string> highlightKeys() const;
+
+    // Colours the groups keys names, as highlightKeys() gives them, and no other; no callback.
+    void setHighlightKeys(const std::vector<std::string>& keys);
+
 private:
     virtual bool eventFilter(QObject* watched, QEvent* e) OVERRIDE FINAL;
 
@@ -88,6 +97,7 @@ private:
     void rebuild(bool hasDetail);
     void selectGroup(GeoComponentEnum type, const std::string& name, Qt::KeyboardModifiers modifiers);
     void setHighlighted(GeoComponentEnum type, const std::string& name, bool on);
+    void refreshSwatches();
     std::array<float, 3> nextColour() const;
 
     QPointer<SceneViewport> _viewport;

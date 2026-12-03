@@ -140,6 +140,11 @@ namespace YamlDetail {
                 em << YAML::Value;
                 emitBool(em, bars.*(flag.second));
             }
+            if (!bars.groupColours.empty()) {
+                emitKey(em, "groupColours");
+                em << YAML::Value;
+                emitStringList(em, bars.groupColours);
+            }
             em << YAML::EndMap;
         }
 
@@ -154,6 +159,10 @@ namespace YamlDetail {
                 if (YAML::Node value = reader.get(flag.first)) {
                     bars.*(flag.second) = readBool(value, context + "." + flag.first);
                 }
+            }
+            if (YAML::Node colours = reader.get("groupColours")) {
+                const std::list<std::string> keys = readStringList(colours, context + ".groupColours");
+                bars.groupColours.assign(keys.begin(), keys.end());
             }
             reader.finish();
 

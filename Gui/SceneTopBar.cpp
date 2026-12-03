@@ -25,11 +25,14 @@
 
 #include "SceneTopBar.h"
 
+#include <QEvent>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QToolButton>
 
 #include "Engine/AppManager.h"
+#include "Engine/Node.h"
 #include "Engine/Utils.h" // convertFromPlainText
 #include "Engine/ViewerInstance.h"
 #include "Gui/Button.h"
@@ -202,12 +205,29 @@ SceneTopBar::getRefineSamplesLabel() const
 }
 
 void
-SceneTopBar::addToolOptions(QWidget* container)
+SceneTopBar::addToolOptions(QWidget* container,
+                            const NodePtr& node)
 {
     if (!container || hasToolOptions(container)) {
         return;
     }
+    ToolOptionsEntry entry;
+    entry.container = container;
+    entry.divider = SceneBar::makeSeparator(_toolOptions, false);
+    entry.divider->setObjectName(QString::fromUtf8("sceneToolOptionsDivider"));
+    entry.name = new Label(node ? QString::fromStdString(node->getLabel()) : QString(), _toolOptions);
+    entry.name->setObjectName(QString::fromUtf8("sceneToolOptionsNode"));
+    if (node) {
+        Label* name = entry.name;
+        QObject::connect(node.get(), &Node::labelChanged, name, [name](const QString& label) {
+            name->setText(label);
+        });
+    }
+    _toolOptionsLayout->addWidget(entry.divider);
+    _toolOptionsLayout->addWidget(entry.name);
     _toolOptionsLayout->addWidget(container);
+    _toolOptionsEntries.push_back(entry);
+    container->installEventFilter(this);
     refreshToolOptions();
 }
 
@@ -223,14 +243,48 @@ SceneTopBar::removeToolOptions(QWidget* container)
     if (!hasToolOptions(container)) {
         return;
     }
+    container->removeEventFilter(this);
     _toolOptionsLayout->removeWidget(container);
+    for (std::vector<ToolOptionsEntry>::iterator it = _toolOptionsEntries.begin(); it != _toolOptionsEntries.end(); ++it) {
+        if (it->container == container) {
+            _toolOptionsLayout->removeWidget(it->divider);
+            _toolOptionsLayout->removeWidget(it->name);
+            it->divider->deleteLater();
+            it->name->deleteLater();
+            _toolOptionsEntries.erase(it);
+            break;
+        }
+    }
     refreshToolOptions();
+}
+
+bool
+SceneTopBar::eventFilter(QObject* watched,
+                         QEvent* event)
+{
+    if ((event->type() == QEvent::ShowToParent) || (event->type() == QEvent::HideToParent)) {
+        for (const ToolOptionsEntry& entry : _toolOptionsEntries) {
+            if (entry.container == watched) {
+                refreshToolOptions();
+                break;
+            }
+        }
+    }
+
+    return QWidget::eventFilter(watched, event);
 }
 
 void
 SceneTopBar::refreshToolOptions()
 {
-    _toolOptions->setVisible(_toolOptionsLayout->count() > 0);
+    bool any = false;
+    for (const ToolOptionsEntry& entry : _toolOptionsEntries) {
+        const bool shown = !entry.container->isHidden();
+        entry.divider->setVisible(shown);
+        entry.name->setVisible(shown);
+        any = any || shown;
+    }
+    _toolOptions->setVisible(any);
 }
 
 NATRON_NAMESPACE_EXIT

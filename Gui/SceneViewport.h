@@ -678,7 +678,7 @@ public:
 
     double getGuideSize() const;
 
-    // Whether prims of the proxy, render and guide purposes are drawn: proxy only by default.
+    // Whether prims of the proxy, render and guide purposes are drawn: all of them by default.
     void setShowProxy(bool show);
 
     bool getShowProxy() const;

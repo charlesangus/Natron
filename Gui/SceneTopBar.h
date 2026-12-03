@@ -28,9 +28,14 @@
 
 #include "Global/Macros.h"
 
+#include <vector>
+
 #include <QPointer>
 #include <QWidget>
 
+#include "Engine/EngineFwd.h"
+
+class QFrame;
 class QHBoxLayout;
 class QToolButton;
 
@@ -65,15 +70,28 @@ public:
     Button* getRenderEverythingButton() const;
     Label* getRefineSamplesLabel() const;
 
-    // Adds the viewer controls of a node to the tool options; the area takes no room while empty.
-    void addToolOptions(QWidget* container);
+    /**
+     * @brief Adds the viewer controls of node to the tool options, after a divider and node's
+     * label, which follows renames. The divider and label show while container does; the area
+     * takes no room while empty.
+     **/
+    void addToolOptions(QWidget* container, const NodePtr& node);
 
     // Whether container is in the tool options.
     bool hasToolOptions(QWidget* container) const;
 
     void removeToolOptions(QWidget* container);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
+    struct ToolOptionsEntry {
+        QWidget* container;
+        QFrame* divider;
+        Label* name;
+    };
+
     void refreshToolOptions();
     // Shows on the View button whether the view is in perspective or orthographic.
     void refreshView();
@@ -87,6 +105,7 @@ private:
     Label* _refineSamples;
     QWidget* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;
+    std::vector<ToolOptionsEntry> _toolOptionsEntries;
 };
 
 NATRON_NAMESPACE_EXIT

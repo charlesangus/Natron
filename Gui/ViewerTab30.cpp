@@ -698,7 +698,7 @@ ViewerTab::setPluginViewerInterface(const NodeGuiPtr& n)
     }
 
     if (newContainer && showsToolOptions(n)) {
-        _imp->sceneTopBar->addToolOptions(newContainer);
+        _imp->sceneTopBar->addToolOptions(newContainer, n->getNode());
         QMutexLocker l(&_imp->visibleToolbarsMutex);
         newContainer->setVisible(_imp->topToolbarVisible);
     } else if (newContainer) {

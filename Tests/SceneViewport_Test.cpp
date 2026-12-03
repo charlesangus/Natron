@@ -1342,6 +1342,7 @@ TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
         return;
     }
     EXPECT_EQ(SceneViewportRenderer::eLightingModeAuto, _renderer.getLightingMode()) << "a new view lights with Auto";
+    EXPECT_TRUE(_renderer.getShowProxy() && _renderer.getShowRender() && _renderer.getShowGuidePurpose()) << "a new view draws every purpose";
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
 
     const Rgb byDefault = pixel(render(), 128, 128);

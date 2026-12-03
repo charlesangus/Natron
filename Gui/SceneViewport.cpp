@@ -1382,8 +1382,8 @@ struct SceneViewportRenderer::Implementation {
     bool showGrid = true;
     bool showGuides = true;
     bool showProxy = true;
-    bool showRender = false;
-    bool showGuidePurpose = false;
+    bool showRender = true;
+    bool showGuidePurpose = true;
     LightingModeEnum lightingMode = eLightingModeAuto;
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
@@ -15580,6 +15580,16 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
         if (!(busy && *busy)) {
             selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, faces, selection.type, w, h,
                                                 QRectF(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1), true);
+        }
+    }
+    if (selection.empty() && (selection.type == eGeoComponentEdges) && !(busy && *busy)) {
+        // A click inside a face picks that face's edge nearest the pointer, however far it is.
+        std::vector<GeoViewerLayer::ComponentHit> face;
+        runWithEngineContext([&]() { face = _imp->renderer.pickComponents(eGeoComponentPrimitives, x, y, x, y, w, h, true, busy); });
+        if (!(busy && *busy)) {
+            const double span = 2. * std::max(w, h);
+            selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, face, selection.type, w, h,
+                                                QRectF(x + 0.5 - span, y + 0.5 - span, 2. * span, 2. * span), true);
         }
     }
 

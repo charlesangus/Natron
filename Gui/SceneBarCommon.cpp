@@ -32,6 +32,7 @@
 #include <QToolButton>
 
 #include "Engine/AppManager.h"
+#include "Gui/ActionShortcuts.h"
 #include "Gui/ThemedIcon.h"
 
 NATRON_NAMESPACE_ENTER
@@ -50,10 +51,10 @@ makeIconButton(QWidget* parent,
     button->setAutoRaise(true);
     button->setCheckable(checkable);
     button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    const int iconSize = TO_DPIX(18);
+    const int iconSize = TO_DPIX(NATRON_VIEWER_BAR_ICON_SIZE);
     button->setIconSize(QSize(iconSize, iconSize));
     setIcon(button, iconPath);
-    button->setFixedSize(TO_DPIX(kBarSize - 4), TO_DPIY(kBarSize - 4));
+    button->setFixedSize(TO_DPIX(NATRON_VIEWER_BAR_BUTTON_SIZE), TO_DPIY(NATRON_VIEWER_BAR_BUTTON_SIZE));
 
     return button;
 }
@@ -68,7 +69,7 @@ setIcon(QToolButton* button,
         return;
     }
     button->setProperty("natronIcon", path);
-    button->setIcon(ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH) + path, 18));
+    button->setIcon(ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH) + path, NATRON_VIEWER_BAR_ICON_SIZE));
 }
 
 QFrame*
@@ -97,6 +98,15 @@ std::string
 tipWithShortcut(const QString& tip)
 {
     return "<p>" + tip.toStdString() + "</p><p><b>" + QCoreApplication::translate("SceneBar", "Keyboard shortcut: %1").toStdString() + "</b></p>";
+}
+
+void
+setShortcutTip(QWidget* widget,
+               const char* group,
+               const char* actionID,
+               const std::string& tip)
+{
+    new ToolTipActionShortcut(group, actionID, tip, widget);
 }
 
 } // namespace SceneBar

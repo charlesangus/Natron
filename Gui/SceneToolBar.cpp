@@ -96,7 +96,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     };
     for (const auto& tool : tools) {
         QToolButton* button = SceneBar::makeIconButton(this, tool.name, tool.icon, true);
-        setToolTipWithShortcut(kShortcutGroupViewer3D, tool.shortcut, SceneBar::tipWithShortcut(tool.tip), button);
+        SceneBar::setShortcutTip(button, kShortcutGroupViewer3D, tool.shortcut, SceneBar::tipWithShortcut(tool.tip));
         const int index = int(_toolButtons.size());
         QObject::connect(button, &QToolButton::clicked, this, [this, index]() {
             if (_viewport && (index < _viewport->getTransformToolActions().size())) {
@@ -108,7 +108,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         layout->addWidget(button, 0, Qt::AlignHCenter);
     }
     _nodeHandle = SceneBar::makeIconButton(this, "sceneToolNodeHandle", kNodeHandleIcon, true);
-    setToolTipWithShortcut(kShortcutGroupViewer3D, kShortcutIDActionViewer3DNodeHandleTool, SceneBar::tipWithShortcut(noNodeHandleTip()), _nodeHandle);
+    SceneBar::setShortcutTip(_nodeHandle, kShortcutGroupViewer3D, kShortcutIDActionViewer3DNodeHandleTool, SceneBar::tipWithShortcut(noNodeHandleTip()));
     QObject::connect(_nodeHandle, &QToolButton::clicked, this, [this]() {
         if (_viewport) {
             for (QAction* action : _viewport->getTransformToolActions()) {
@@ -177,7 +177,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     for (const auto& pick : picks) {
         QToolButton* button = SceneBar::makeIconButton(this, pick.name, pick.icon, true);
         button->setChecked(pick.mode == eGeoComponentObjects);
-        setToolTipWithShortcut(kShortcutGroupViewer3D, pick.shortcut, SceneBar::tipWithShortcut(pick.tip + QString::fromUtf8(" ") + pickTip), button);
+        SceneBar::setShortcutTip(button, kShortcutGroupViewer3D, pick.shortcut, SceneBar::tipWithShortcut(pick.tip + QString::fromUtf8(" ") + pickTip));
         _pickModes->addButton(button, int(pick.mode));
         layout->addWidget(button, 0, Qt::AlignHCenter);
     }
@@ -198,12 +198,10 @@ QToolButton*
 SceneToolBar::makeSnapButton()
 {
     _snap = SceneBar::makeIconButton(this, "sceneToolSnap", "natron/snap.svg", true);
-    setToolTipWithShortcut(kShortcutGroupViewer3D, kShortcutIDActionViewer3DSnapHold,
-                           SceneBar::tipWithShortcut(tr("Snapping: handle drags move onto the grid shown, or go in whole "
-                                                        "increments, as its menu says. Ctrl snaps a drag to increments; "
-                                                        "holding the key below snaps the other way while it is down. "
-                                                        "Right-click or hold for the mode and the increments.")),
-                           _snap);
+    SceneBar::setShortcutTip(_snap, kShortcutGroupViewer3D, kShortcutIDActionViewer3DSnapHold, SceneBar::tipWithShortcut(tr("Snapping: handle drags move onto the grid shown, or go in whole "
+                                                                                                                            "increments, as its menu says. Ctrl snaps a drag to increments; "
+                                                                                                                            "holding the key below snaps the other way while it is down. "
+                                                                                                                            "Right-click or hold for the mode and the increments.")));
     QObject::connect(_snap, &QToolButton::clicked, this, [this](bool on) {
         if (_viewport) {
             _viewport->setSnap(on);

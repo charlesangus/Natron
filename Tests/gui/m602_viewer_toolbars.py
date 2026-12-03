@@ -2,9 +2,10 @@
 bar on the right and top bar above it, their controls, and the per-viewer bar flags.
 
 Graph: GeoPrimitive -> Viewer1 (geometry), GeoPrimitive -> GeoToUSD -> USDEditTransform. Then it:
-  - checks the three bars show in the 3D view and the side bars are 28 px icon columns, that Hide
-    All hides them and Show All brings them back, and that the draw mode menu shows its keys
-    before any context menu has been opened;
+  - checks the three bars show in the 3D view and the side bars are 34 px icon columns whose
+    buttons are 30 px with 24 px icons, as the node toolbar's, and fit in the bar at 1920x1080;
+    that only buttons with a menu draw a menu arrow; that Hide All hides them and Show All brings
+    them back, and that the draw mode menu shows its keys before any context menu has been opened;
   - clicks the Translate button (natronSceneTransformTool follows), presses Q and T in the view
     (the buttons follow) and checks the tool tooltips carry their shortcut;
   - clicks the Points pick button (natronGeoPickMode follows) and back to Objects;
@@ -16,10 +17,11 @@ Graph: GeoPrimitive -> Viewer1 (geometry), GeoPrimitive -> GeoToUSD -> USDEditTr
   - views GeoToUSD, a scene: the geometry toggles are disabled, not hidden;
   - picks the renderer and the free camera from the top bar's menus; on Storm the progressive
     controls are hidden and Render Everything shows;
-  - shows each purpose set from the Purposes menu and checks the button's tile (P, R, G, D for the
-    default prims alone, stacked for several); switches the view to Front and back and checks the
-    View button's camera (orthographic, perspective);
-  - opens the USDEditTransform panel: its Mode shows in the top bar's tool options; Select draws
+  - starts with every purpose shown and Auto lighting; shows each purpose set from the Purposes
+    menu and checks the button's tile (P, R, G, D for the default prims alone, stacked
+    for several); switches the view to Front and back and checks the View button's camera (orthographic, perspective);
+  - opens the USDEditTransform panel: its Mode shows in the top bar's tool options, after a divider
+    and the node's name, which follows a rename; Select draws
     none of its handles, the node handle tool draws them, and closing the panel hides the options
     and switches back to Select;
   - with no panel open, Return passes on; with the panel open, the view takes it and it picks the
@@ -43,7 +45,10 @@ LOAD_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 STORM_ID = "HdStormRendererPlugin"
-BAR_WIDTH = 28
+BAR_WIDTH = 34
+# The node toolbar's icon and button sizes, which the bars' buttons share.
+BUTTON_ICON = 24
+BUTTON_SIZE = 30
 CONSTANT_ID = "net.sf.openfx.ConstantPlugin"
 MESH = "/geo/mesh_0"
 
@@ -51,7 +56,7 @@ try:
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QContextMenuEvent, QKeyEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QWidget
+    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QToolButton, QWidget
 
     import guitest as gt
     from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
@@ -296,6 +301,22 @@ try:
         for name in ("sceneToolBar", "sceneDisplayBar"):
             b = bar(name)
             check(b is not None and b.width() == BAR_WIDTH, "the %s is %d px wide (%r)" % (name, BAR_WIDTH, b.width() if b else None))
+        for name in ("sceneToolBar", "sceneDisplayBar", "sceneTopBar"):
+            b = bar(name)
+            if b is None:
+                continue
+            buttons = [w for w in b.findChildren(QToolButton) if w.isVisible() and w.objectName().startswith("scene")]
+            _held.extend(buttons)
+            wrong = [w.objectName() for w in buttons
+                     if w.width() != BUTTON_SIZE or w.iconSize().width() != BUTTON_ICON]
+            check(not wrong, "the %s's buttons are %d px with %d px icons (not: %r)" % (name, BUTTON_SIZE, BUTTON_ICON, wrong))
+            clipped = [w.objectName() for w in buttons
+                       if w.geometry().bottom() >= b.height() or w.geometry().right() >= b.width()]
+            check(not clipped, "every button of the %s fits in it at 1920x1080 (clipped: %r)" % (name, clipped))
+            # Qt draws a menu arrow for a menu, or for any action besides the default one.
+            arrowed = [w.objectName() for w in buttons
+                       if gt.menu_of(w) is None and len(w.actions()) > (1 if w.defaultAction() is not None else 0)]
+            check(not arrowed, "no button of the %s draws a menu arrow without a menu (%r)" % (name, arrowed))
         QMetaObject.invokeMethod(tab(), "hideAllToolbars")
         yield settle()
         for name in ("sceneToolBar", "sceneDisplayBar", "sceneTopBar"):
@@ -367,6 +388,9 @@ try:
         check(len(bar_menu_texts("sceneDisplayBar", "scenePurposes")) == 3, "the purposes menu has the three purposes")
         purposes_before = [n for n in ("proxy", "render", "guide")
                            if bar_menu_action("sceneDisplayBar", "scenePurposes", n).isChecked()]
+        check(purposes_before == ["proxy", "render", "guide"], "the view starts with every purpose shown (%r)" % (purposes_before,))
+        auto = bar_menu_action("sceneDisplayBar", "sceneLighting", "auto")
+        check(auto is not None and auto.isChecked(), "the view starts with Auto lighting")
         for wanted, tile in (([], "purpose-default"), (["proxy"], "purpose-proxy"), (["render"], "purpose-render"),
                              (["guide"], "purpose-guide"), (["proxy", "guide"], "purpose-several")):
             set_purposes(wanted)
@@ -475,6 +499,19 @@ try:
         check(ok, "opening the USDEditTransform panel shows its tool options in the top bar")
         mode = [w for w in options.findChildren(QWidget) if w.isVisible() and w.metaObject().className().split("::")[-1] == "ComboBox"]
         check(bool(mode), "the tool options show the Mode choice")
+        divider = [w for w in options.findChildren(QWidget) if w.objectName() == "sceneToolOptionsDivider" and w.isVisible()]
+        names = [w for w in options.findChildren(QWidget) if w.objectName() == "sceneToolOptionsNode" and w.isVisible()]
+        _held.extend(divider + names)
+        check(len(divider) == 1, "a divider separates the camera controls from the node's tool options (%d)" % len(divider))
+        check(len(names) == 1 and names[0].text() == edit.getLabel(),
+              "the tool options start with the node's name (%r, node %r)" % ([n.text() for n in names], edit.getLabel()))
+        if len(names) == 1:
+            old_label = edit.getLabel()
+            edit.setLabel("RenamedEdit")
+            ok = yield ("until", lambda: names[0].text() == "RenamedEdit", POLL_TIMEOUT_S)
+            check(ok, "renaming the node renames it in the top bar (%r)" % (names[0].text(),))
+            edit.setLabel(old_label)
+            yield ("until", lambda: names[0].text() == old_label, POLL_TIMEOUT_S)
         node_handle = control("sceneToolBar", "sceneToolNodeHandle")
         ok = yield ("until", lambda: node_handle.isEnabled(), POLL_TIMEOUT_S)
         check(ok, "the open USDEditTransform panel enables the node handle tool")
@@ -494,6 +531,9 @@ try:
         gt.close_all_panels()
         ok = yield ("until", lambda: not options.isVisible(), POLL_TIMEOUT_S)
         check(ok, "closing the panel clears the tool options")
+        left = [w for w in options.findChildren(QWidget)
+                if w.objectName() in ("sceneToolOptionsDivider", "sceneToolOptionsNode") and not w.isHidden()]
+        check(not left, "and hides the divider and the node's name (%r)" % ([w.objectName() for w in left],))
         ok = yield ("until", lambda: not node_handle.isEnabled(), POLL_TIMEOUT_S)
         check(ok, "closing the panel disables the node handle tool")
         select = control("sceneToolBar", "sceneToolSelect")

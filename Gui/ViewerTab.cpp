@@ -596,9 +596,9 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     _imp->firstRowLayout->addWidget(_imp->zoomCombobox);
 
-    const int pixmapIconSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
-    const QSize buttonSize( TO_DPIX(NATRON_MEDIUM_BUTTON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE) );
-    const QSize buttonIconSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_ICON_SIZE));
+    const int pixmapIconSize = TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE);
+    const QSize buttonSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
+    const QSize buttonIconSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_ICON_SIZE));
     QIcon lockIcon;
     appPTR->getIcon(NATRON_PIXMAP_UNLOCKED, NATRON_PIXMAP_LOCKED, pixmapIconSize, &lockIcon);
 
@@ -1245,7 +1245,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->timeFormat->setCurrentIndex_no_emit(1);
     _imp->timeFormat->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Set the time display format.")
                                                                          , NATRON_NAMESPACE::WhiteSpaceNormal));
-    _imp->timeFormat->setFixedSize(_imp->timeFormat->widthToFit(QStringList() << tr("TC") << tr("TF")), TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE));
+    _imp->timeFormat->setFixedSize(_imp->timeFormat->widthToFit(QStringList() << tr("TC") << tr("TF")), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
 
     QIcon icFreeze;
     appPTR->getIcon(NATRON_PIXMAP_FREEZE_ENABLED, pixmapIconSize, &icFreeze);
@@ -1745,13 +1745,20 @@ ViewerTab::createSceneViewport()
     _imp->sceneToolBar->setViewport(_imp->sceneViewport);
     _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
     _imp->groupList = new GeoGroupList(_imp->sceneViewport);
-    _imp->groupList->setHighlightCallback([this]() { refreshSceneRenderFromKnobs(); });
+    _imp->groupList->setHighlightKeys(_imp->bars.groupColours);
+    _imp->groupList->setHighlightCallback([this]() {
+        _imp->bars.groupColours = _imp->groupList->highlightKeys();
+        if (_imp->viewerNode) {
+            _imp->viewerNode->setViewerBars(_imp->bars);
+            if (Gui* gui = getGui()) {
+                gui->getApp()->triggerAutoSave();
+            }
+        }
+        refreshSceneRenderFromKnobs();
+    });
     _imp->sceneDisplayBar->setGroupListCallback([this](bool shown) {
         if (_imp->groupList) {
             _imp->groupList->setRequested(shown);
-            if (!_imp->groupList->highlightGroups().empty()) {
-                refreshSceneRenderFromKnobs();
-            }
         }
     });
     _imp->sceneTopBar->setViewport(_imp->sceneViewport);
@@ -2164,8 +2171,7 @@ ViewerTab::refreshSceneRenderFromKnobs()
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
     }
-    // Hidden with the list, which is the only control that explains or removes them.
-    if (_imp->groupList && _imp->groupList->isRequested()) {
+    if (_imp->groupList) {
         geoOptions.highlightGroups = _imp->groupList->highlightGroups();
     }
     _imp->sceneDisplayBar->setOptions(geoOptions, _imp->viewerNode ? _imp->viewerNode->getMarkerCategory() : eViewerMarkerCategoryDisplayed);
@@ -2310,6 +2316,10 @@ ViewerTab::loadViewerBars()
 {
     if (_imp->viewerNode) {
         _imp->bars = _imp->viewerNode->getViewerBars();
+    }
+    if (_imp->groupList && (_imp->groupList->highlightKeys() != _imp->bars.groupColours)) {
+        _imp->groupList->setHighlightKeys(_imp->bars.groupColours);
+        refreshSceneRenderFromKnobs();
     }
     refreshSceneRenderRow();
 }

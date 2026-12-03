@@ -12,17 +12,21 @@ Checks:
   - the display bar's Group List toggle (sceneGroupList) shows the list over the view; clicking
     "top" selects as many points as the list counts for it;
   - colouring "top" and "bottom" through their swatches authors two highlight guides,
-    HighlightPoints0 and HighlightPoints1;
+    HighlightPoints0 and HighlightPoints1, which stay while the list is hidden, and the reopened
+    list shows both swatches checked;
   - Shift+P opens the pattern field (geoPatternField); @P.y>0 selects the same points as the "top"
     group, the upper half of the sphere, and fewer than all of them;
   - on a second branch, GeoPrimitive -> GeoPython (names every point pieceN, past the 200-entry cap)
     -> GeoTransform, the dropdown shows its filter field; typing "piece12" there key by key keeps
-    the focus in the field and narrows the @name entries at each key.
+    the focus in the field and narrows the @name entries at each key;
+  - with the Viewer back on the first GeoTransform and the list hidden, the project is saved, reset
+    and reopened: top and bottom are coloured again.
 
 The three points are selected through the pattern field rather than by clicking, so the test does
 not depend on where the sphere's points land on screen.
 
-Shots: m608-dropdown.png, m608-reselect.png, m608-group-list.png, m608-pattern.png.
+Shots: m608-dropdown.png, m608-reselect.png, m608-group-list.png, m608-group-colours-list-hidden.png,
+m608-pattern.png.
 
 Key and mouse events are sent to the widgets (synthesized window-system events do not reach
 Natron's widgets under Xvfb). Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go
@@ -50,6 +54,7 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QMenu, QToolButton, QTreeWidget
 
+    import guitest
     from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     primitive = app.createNode("GeoPrimitive")
@@ -333,6 +338,20 @@ try:
         check(ok, "colouring two groups authors two highlight guides (%r, %r)" % (guide("HighlightPoints0"), guide("HighlightPoints1")))
         yield settle()
         shot("m608-group-list.png")
+        toggle.click()
+        ok = yield ("until", lambda: find_widget(QTreeWidget, "geoGroupListTree") is None, PICK_TIMEOUT_S)
+        check(ok, "the Group List toggle hides the list")
+        yield settle()
+        check((guide("HighlightPoints0") or [0])[0] > 0 and (guide("HighlightPoints1") or [0])[0] > 0,
+              "the coloured groups stay coloured with the list hidden (%r, %r)" % (guide("HighlightPoints0"), guide("HighlightPoints1")))
+        shot("m608-group-colours-list-hidden.png")
+        toggle.click()
+        ok = yield ("until", lambda: find_widget(QTreeWidget, "geoGroupListTree") is not None, PICK_TIMEOUT_S)
+        require(ok, "the Group List shows again")
+        tree = find_widget(QTreeWidget, "geoGroupListTree")
+        yield ("until", lambda: swatch("top") is not None and swatch("bottom") is not None, POLL_TIMEOUT_S)
+        check(all(swatch(n) is not None and swatch(n).isChecked() for n in ("top", "bottom")),
+              "reopened, the list shows top and bottom checked")
 
         section("pattern selection")
         bottom_count = int(list_item(tree, "bottom").text(2))
@@ -384,6 +403,30 @@ try:
         check(len(narrow) == 11 and all("piece12" in t for t in narrow),
               "piece12 narrows the list to piece12 and piece120-129 (%r)" % (narrow,))
         menu.close()
+
+        section("saved group colours")
+        viewer.disconnectInput(0)
+        require(viewer.connectInput(0, transform), "connect the Viewer to the GeoTransform again")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the 3D view shows the GeoTransform again")
+        toggle = find_widget(QToolButton, "sceneGroupList")
+        if toggle is not None and toggle.isChecked():
+            toggle.click()
+        yield settle()
+        path = os.path.join(guitest.OUT, "m608_group_picker.ntpz")
+        require(app.saveProjectAs(path), "save the project to " + path)
+        require(app.resetProject(), "reset the project")
+        yield ("sleep", SETTLE_MS)
+        del _held[:]
+        require(app.loadProject(path) is not None, "reopen " + path)
+        ok = yield ("until", lambda: app.getNode("Viewer1") is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the Viewer is back after reopening")
+        ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
+        require(ok, "the reopened Viewer shows the GeoTransform")
+        ok = yield ("until", lambda: (guide("HighlightPoints0") or [0])[0] > 0 and (guide("HighlightPoints1") or [0])[0] > 0,
+                    POLL_TIMEOUT_S)
+        check(ok, "the reopened project colours top and bottom with the list hidden (%r, %r)"
+              % (guide("HighlightPoints0"), guide("HighlightPoints1")))
 
     run(steps())
 except Exception:

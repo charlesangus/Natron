@@ -871,6 +871,9 @@ setGroupFromComponents(Gui* gui,
             typeKnob.reset();
         }
     }
+    if ((group->getValue(0) == pattern) && (!typeKnob || (typeKnob->getValue(0) == typeIndex))) {
+        return;
+    }
     const QString label = tr("Set %1 of %2").arg(QString::fromStdString(group->getLabel()), QString::fromStdString(node->getLabel()));
     history->push(new SetGeoGroupCommand(group, pattern, typeKnob, typeIndex, label), UndoScope(UndoScope::holderForNode(node)));
 }
@@ -1969,6 +1972,36 @@ createFromComponents(Gui* gui,
         setGroupFromComponents(gui, created, detail, selection);
     };
     TabMenuBridge::launch(graph, context);
+}
+
+void
+setGroupFromViewerSelection(Gui* gui,
+                            const NodePtr& created)
+{
+    if (!gui || !created) {
+        return;
+    }
+    const auto selectionOf = [](ViewerTab* tab, GeoDetailConstPtr* detail) -> const GeoComponentSelection* {
+        SceneViewport* view = tab ? tab->getSceneViewport() : nullptr;
+        if (!view || (view->getGeoPickMode() == eGeoComponentObjects) || view->getComponentSelection().empty()) {
+            return nullptr;
+        }
+        *detail = view->shownDetail();
+
+        return *detail ? &view->getComponentSelection() : nullptr;
+    };
+    GeoDetailConstPtr detail;
+    const GeoComponentSelection* selection = selectionOf(gui->getActiveViewer(), &detail);
+    if (!selection) {
+        for (ViewerTab* tab : gui->getViewersList()) {
+            if ((selection = selectionOf(tab, &detail))) {
+                break;
+            }
+        }
+    }
+    if (selection) {
+        setGroupFromComponents(gui, created, detail, *selection);
+    }
 }
 
 struct ReselectSession::Implementation {

@@ -36,6 +36,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -435,15 +436,76 @@ GeoGroupList::setHighlighted(GeoComponentEnum type,
     } else {
         _highlights.erase(found);
     }
-    for (QToolButton* swatch : _tree->findChildren<QToolButton*>(QString::fromUtf8("geoGroupListColour"))) {
-        if ((GeoComponentEnum(swatch->property("groupType").toInt()) != type) || (swatch->property("groupName").toString().toStdString() != name)) {
-            continue;
-        }
-        swatch->setIcon(swatchIcon(on ? &_highlights.back().colour : nullptr));
-    }
+    refreshSwatches();
     if (_highlightCallback) {
         _highlightCallback();
     }
+}
+
+void
+GeoGroupList::refreshSwatches()
+{
+    for (QToolButton* swatch : _tree->findChildren<QToolButton*>(QString::fromUtf8("geoGroupListColour"))) {
+        const GeoComponentEnum type = GeoComponentEnum(swatch->property("groupType").toInt());
+        const std::string name = swatch->property("groupName").toString().toStdString();
+        const auto found = std::find_if(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
+            return (h.type == type) && (h.name == name);
+        });
+        const bool coloured = (found != _highlights.end());
+        const QSignalBlocker blocker(swatch);
+        swatch->setChecked(coloured);
+        swatch->setIcon(swatchIcon(coloured ? &found->colour : nullptr));
+    }
+}
+
+namespace {
+const struct
+{
+    GeoComponentEnum type;
+    const char* id;
+} kHighlightClasses[] = {
+    { eGeoComponentPoints, "points" },
+    { eGeoComponentEdges, "edges" },
+    { eGeoComponentPrimitives, "primitives" },
+};
+} // anonymous namespace
+
+std::vector<std::string>
+GeoGroupList::highlightKeys() const
+{
+    std::vector<std::string> keys;
+    for (const GeoHighlightGroup& group : _highlights) {
+        for (const auto& c : kHighlightClasses) {
+            if (c.type == group.type) {
+                keys.push_back(std::string(c.id) + ":" + group.name);
+            }
+        }
+    }
+
+    return keys;
+}
+
+void
+GeoGroupList::setHighlightKeys(const std::vector<std::string>& keys)
+{
+    _highlights.clear();
+    for (const std::string& key : keys) {
+        const std::size_t colon = key.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+        const std::string id = key.substr(0, colon);
+        for (const auto& c : kHighlightClasses) {
+            if (id == c.id) {
+                GeoHighlightGroup group;
+                group.type = c.type;
+                group.name = key.substr(colon + 1);
+                group.colour = nextColour();
+                _highlights.push_back(group);
+            }
+        }
+    }
+    refreshSwatches();
 }
 
 NATRON_NAMESPACE_EXIT

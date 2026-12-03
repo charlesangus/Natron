@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include "Gui/GuiDefines.h"
+
 #include <string>
 
 #include <QString>
@@ -43,8 +45,8 @@ NATRON_NAMESPACE_ENTER
 // What the 3D view's tool, display and top bars build their buttons from.
 namespace SceneBar {
 
-// The width of the tool and display bars, and the height of the top bar's buttons (logical px).
-const int kBarSize = 28;
+// The width of the tool and display bars, and the height of the top bar (logical px).
+const int kBarSize = NATRON_VIEWER_BAR_BUTTON_SIZE + 4;
 
 /**
  * @brief An icon button of a bar, named name, with the icon at iconPath under the icon resources
@@ -64,6 +66,13 @@ void showActionChecked(QAbstractButton* button, const QAction* action);
 
 // The tooltip text tip, with the shortcut line ToolTipActionShortcut fills in.
 std::string tipWithShortcut(const QString& tip);
+
+/**
+ * @brief Gives widget the tooltip tip, its %1 replaced by the shortcut actionID of group has, kept
+ * up to date as the shortcut is edited. Unlike setToolTipWithShortcut() it adds no action to
+ * widget, which a QToolButton would take for a menu and draw a menu arrow for.
+ **/
+void setShortcutTip(QWidget* widget, const char* group, const char* actionID, const std::string& tip);
 
 } // namespace SceneBar
 

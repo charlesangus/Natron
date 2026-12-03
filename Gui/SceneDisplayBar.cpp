@@ -165,8 +165,7 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     _lighting = makeMenuButton(this, "sceneLighting", "natron/lighting-scene.svg",
                                tr("Lighting: the scene's lights, a headlight, or the scene's lights when it has any."), &_lightingMenu);
     _showGrid = SceneBar::makeIconButton(this, "sceneShowGrid", "natron/show-grid.svg", true);
-    setToolTipWithShortcut(kShortcutGroupViewer3D, kShortcutIDActionViewer3DShowGrid,
-                           SceneBar::tipWithShortcut(tr("Show Grid: draws the ground grid.")), _showGrid);
+    SceneBar::setShortcutTip(_showGrid, kShortcutGroupViewer3D, kShortcutIDActionViewer3DShowGrid, SceneBar::tipWithShortcut(tr("Show Grid: draws the ground grid.")));
     QObject::connect(_drawModeMenu, &QMenu::aboutToShow, this, [this]() {
         if (_viewport) {
             _viewport->refreshActionShortcuts();

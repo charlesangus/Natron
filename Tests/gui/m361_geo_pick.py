@@ -14,7 +14,9 @@ Checks:
     on it keeps one point; Ctrl+click on it toggles it off; a marquee over the view selects points;
   - switching to Edges converts the picked points to the edges whose two ends are both picked;
   - Edges: a click on the middle of the square's right side selects one edge, a point pair
-    ("p<a>-<b>"); a marquee over the view selects edges;
+    ("p<a>-<b>"), and the view draws it as the SelectedEdges guide; a marquee over the view
+    selects edges, each drawn; a click inside a face, away from its edges, selects
+    its nearest edge;
   - Primitives: a click at the centre selects one primitive; a marquee over the view selects
     primitives;
   - packed USD from USDToGeo picks as one whole primitive, and not in Edges mode;
@@ -187,6 +189,10 @@ try:
                 return pos
         return None
 
+    def guide_count(name):
+        entry = (prop("natronGeoGuides", {}) or {}).get(name)
+        return int(entry[0]) if entry else 0
+
     def around(pos, radius=6, step=3):
         yield pos
         for r in range(step, radius + 1, step):
@@ -293,12 +299,20 @@ try:
         if check(hit is not None, "a click on the cube's right side selects one edge (%r)" % pattern()):
             check(pattern().startswith("p") and pattern().count("-") == 1,
                   "the edge is a point pair (%r)" % pattern())
+            ok = yield ("until", lambda: guide_count("SelectedEdges") == 1, PICK_TIMEOUT_S)
+            check(ok, "the view draws the picked edge (SelectedEdges %d)" % guide_count("SelectedEdges"))
             yield settle()
             shot("m361-edge.png")
         marquee(start, end)
         ok = yield ("until", lambda: count() >= 1, PICK_TIMEOUT_S)
         report("NOTE edges marquee %r" % pattern())
         check(ok and count() <= 12, "a marquee over the view selects the cube's edges (%d)" % count())
+        ok = yield ("until", lambda: guide_count("SelectedEdges") == count(), PICK_TIMEOUT_S)
+        check(ok, "the view draws every marqueed edge (SelectedEdges %d of %d)" % (guide_count("SelectedEdges"), count()))
+        if count() > 1:
+            hit = yield from pick_until([centre], lambda: count() == 1)
+            check(hit is not None and pattern().count("-") == 1,
+                  "a click inside the front face selects one of its edges (%r)" % pattern())
 
         ok = yield set_mode(3)
         require(ok, "Primitives mode is on")

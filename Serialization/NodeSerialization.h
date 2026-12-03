@@ -111,8 +111,8 @@ struct SceneViewSerialization {
 };
 
 /**
- * @brief Which of a viewer's 3D bars show, kept apart for its 2D and 3D views. The top bar shows
- * only in the 3D view, so it has no 2D state.
+ * @brief Which of a viewer's 3D bars show, kept apart for its 2D and 3D views, and the groups its
+ * 3D view's group list colours. The top bar shows only in the 3D view, so it has no 2D state.
  **/
 struct ViewerBarsSerialization {
     bool toolBar2D = false;
@@ -120,6 +120,8 @@ struct ViewerBarsSerialization {
     bool displayBar2D = false;
     bool displayBar3D = true;
     bool topBar3D = true;
+    // "class:name", class being points, edges or primitives, in the order they were coloured.
+    std::vector<std::string> groupColours;
 
     bool operator==(const ViewerBarsSerialization&) const = default;
 

@@ -715,6 +715,30 @@ TEST(ProjectYaml, ViewerBarsRoundTripAndAreLeftOutAtTheirDefaults)
     EXPECT_TRUE(decodedOne.nodes.nodes.back()->viewerBars == viewer->viewerBars);
 }
 
+TEST(ProjectYaml, ViewerGroupColoursRoundTripInOrder)
+{
+    ProjectSerialization project = exampleProject();
+    NodeSerializationPtr viewer = project.nodes.nodes.back();
+    ASSERT_EQ("Viewer1", viewer->scriptName);
+    viewer->viewerBars.groupColours = { "primitives:top", "points:corner", "edges:seam" };
+
+    Serialization::MemoryBlobStore blobs;
+    const std::string text = Serialization::encodeProjectYaml(project, blobs);
+    EXPECT_NE(std::string::npos, text.find("groupColours:")) << text;
+
+    YamlWarnings warnings;
+    const ProjectSerialization decoded = Serialization::decodeProjectYaml(text, blobs, &warnings);
+    EXPECT_TRUE(warnings.empty());
+    const NodeSerializationPtr decodedViewer = decoded.nodes.nodes.back();
+    EXPECT_EQ(viewer->viewerBars.groupColours, decodedViewer->viewerBars.groupColours);
+    EXPECT_TRUE(decodedViewer->viewerBars.toolBar3D);
+    EXPECT_EQ(text, Serialization::encodeProjectYaml(decoded, blobs));
+
+    viewer->viewerBars.groupColours.clear();
+    Serialization::MemoryBlobStore noColourBlobs;
+    EXPECT_EQ(std::string::npos, Serialization::encodeProjectYaml(project, noColourBlobs).find("viewerBars"));
+}
+
 TEST(ProjectYaml, ViewerSceneViewRoundTripsAndIsLeftOutWhenEmpty)
 {
     ProjectSerialization project = exampleProject();

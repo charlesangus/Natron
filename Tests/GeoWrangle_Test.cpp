@@ -302,6 +302,26 @@ TEST_F(GeoWrangleTest, APrimitiveRunWithAGroupTouchesOnlyThatGroup)
     }
 }
 
+TEST_F(GeoWrangleTest, AMaskedWriteLeavesTheOtherElementsUnchanged)
+{
+    NodePtr seeding = wrangle(_cube, "f@mark = @primnum + 10;", 1);
+    ASSERT_TRUE(seeding != NULL);
+    NodePtr masking = wrangle(seeding, "if (@primnum == 1) f@mark = 99;", 1);
+    ASSERT_TRUE(masking != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(masking, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+
+    const std::vector<float> mark = primitiveFloats(*result, "mark");
+    ASSERT_EQ(std::size_t(result->primitiveCount()), mark.size());
+    ASSERT_GT(mark.size(), std::size_t(1));
+    for (std::size_t i = 0; i < mark.size(); ++i) {
+        EXPECT_FLOAT_EQ(i == 1 ? 99.f : float(i + 10), mark[i]) << "primitive " << i;
+    }
+}
+
 TEST_F(GeoWrangleTest, AMissingGroupIsANodeError)
 {
     NodePtr node = wrangle(_cube, "f@mark = 1;", 1, "nowhere");

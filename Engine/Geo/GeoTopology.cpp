@@ -95,6 +95,12 @@ geoPrimitiveIsPacked(GeoPrimitiveTypeEnum type)
 }
 
 bool
+geoPrimitiveIsSingleVertex(GeoPrimitiveTypeEnum type)
+{
+    return geoPrimitiveIsPacked(type) || type == eGeoPrimitiveVDB;
+}
+
+bool
 geoBezierVertexCountValid(std::int32_t order,
                           bool closed,
                           GeoOffset vertexCount)
@@ -120,6 +126,7 @@ geoPrimitiveMinVertexCount(GeoPrimitiveTypeEnum type)
         return 2;
     case eGeoPrimitivePackedGeometry:
     case eGeoPrimitivePackedUSD:
+    case eGeoPrimitiveVDB:
         return 1;
     }
 

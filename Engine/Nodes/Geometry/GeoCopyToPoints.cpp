@@ -47,6 +47,7 @@
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
@@ -426,7 +427,7 @@ isBlank(const std::string& text)
 bool
 isPackedIntrinsic(const std::string& name)
 {
-    return (name == kGeoPackedXformAttr) || (name == kGeoPackedBoundsAttr) || (name == kGeoPackedDetailAttr) || (name == kGeoPackedUSDPathAttr) || (name == kGeoPackedUSDParentXformAttr);
+    return (name == kGeoPackedXformAttr) || (name == kGeoPackedBoundsAttr) || (name == kGeoPackedDetailAttr) || (name == kGeoPackedUSDPathAttr) || (name == kGeoPackedUSDParentXformAttr) || (name == kGeoVDBGridAttr) || (name == kGeoVDBBoundsAttr);
 }
 
 bool
@@ -741,6 +742,15 @@ expandCopy(const Piece& piece,
                                             transform, geoPackedLocalBounds(source, primitive));
             }
             finishPrimitive(primitive, packed);
+
+            return;
+        }
+        if (type == eGeoPrimitiveVDB) {
+            flush();
+            const GeoOffset pivot = firstPoint + localPoint[(std::size_t)source.vertexPoint(range.start)];
+            const GeoOffset vdb = geoAppendVDB(output, pivot, geoVDB(source, primitive), geoVDBName(source, primitive));
+            geoTransformVDB(output, vdb, xform.m);
+            finishPrimitive(primitive, vdb);
 
             return;
         }

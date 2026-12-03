@@ -46,6 +46,7 @@ enum GeoPrimitiveTypeEnum : std::int32_t {
     eGeoPrimitivePolyline,
     eGeoPrimitivePackedGeometry,
     eGeoPrimitivePackedUSD,
+    eGeoPrimitiveVDB,
     eGeoPrimitiveBezierCurve,
 };
 
@@ -63,9 +64,12 @@ inline constexpr std::int32_t kGeoBezierDefaultOrder = 4;
  **/
 bool geoBezierVertexCountValid(std::int32_t order, bool closed, GeoOffset vertexCount);
 
+/** @brief Packed and VDB primitives: exactly one vertex, on the primitive's point. */
+bool geoPrimitiveIsSingleVertex(GeoPrimitiveTypeEnum type);
+
 /**
  * @brief Fewest vertices a primitive of this type keeps before a point delete destroys it as
- * degenerate: 3 for a polygon, 2 for a polyline or a Bezier curve, 1 for a packed primitive.
+ * degenerate: 3 for a polygon, 2 for a polyline or a Bezier curve, 1 for a packed or VDB primitive.
  **/
 GeoOffset geoPrimitiveMinVertexCount(GeoPrimitiveTypeEnum type);
 

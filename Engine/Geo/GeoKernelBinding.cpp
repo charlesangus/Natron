@@ -212,6 +212,29 @@ isParameterReader(Fn fn)
     return fn == Fn::eChFloat || fn == Fn::eChInt || fn == Fn::eChVector || fn == Fn::eChString || fn == Fn::eChRamp;
 }
 
+std::optional<Fn>
+parameterReaderFn(std::string_view function)
+{
+    if (function == "ch" || function == "chf") {
+        return Fn::eChFloat;
+    }
+    if (function == "chi") {
+        return Fn::eChInt;
+    }
+    if (function == "chv") {
+        return Fn::eChVector;
+    }
+    if (function == "chs") {
+        return Fn::eChString;
+    }
+    if (function == "chramp") {
+        return Fn::eChRamp;
+    }
+    return std::nullopt;
+}
+
+void readParameterAs(Fn fn, const KernelCall& call, const GeoKernelParameter& parameter);
+
 bool
 parameterReadable(Fn fn, GeoKernelParameterKind kind)
 {
@@ -583,7 +606,6 @@ private:
     void gatherSlot(std::size_t slot, std::size_t first, int laneCount, KernelRegisters& registers);
     void scatterSlot(std::size_t slot, std::size_t first, int laneCount, const KernelRegisters& registers);
     void readElement(const KernelCall& call, const CallSite& site);
-    void readParameter(const KernelCall& call, const GeoKernelParameter& parameter);
     void surfaceQuery(const KernelCall& call, const CallSite& site);
     void rayQuery(const KernelCall& call, const CallSite& site);
     void interpolatePrimitive(const KernelCall& call, const CallSite& site);
@@ -1518,7 +1540,7 @@ GeoKernelWorker::call(const KernelCall& call)
     case Fn::eChVector:
     case Fn::eChString:
     case Fn::eChRamp:
-        readParameter(call, *site.parameter);
+        readParameterAs(site.fn, call, *site.parameter);
         return;
     }
 }
@@ -1656,10 +1678,9 @@ GeoKernelWorker::interpolatePrimitive(const KernelCall& call, const CallSite& si
 }
 
 void
-GeoKernelWorker::readParameter(const KernelCall& call, const GeoKernelParameter& parameter)
+readParameterAs(Fn fn, const KernelCall& call, const GeoKernelParameter& parameter)
 {
     KernelRegisters& r = call.registers;
-    const Fn fn = functionTable()[std::size_t(call.function.signature.id)].fn;
     if (fn == Fn::eChString) {
         std::string* out = r.s(call.results[0].reg);
         for (int l = 0; l < call.laneCount; ++l) {
@@ -1720,6 +1741,29 @@ builtinTable()
 }
 
 } // namespace
+
+std::string
+geoKernelParameterError(const GeoKernelParameters* parameters,
+                        std::string_view function,
+                        const std::string& name)
+{
+    const std::optional<Fn> fn = parameterReaderFn(function);
+    if (!fn) {
+        return "'" + std::string(function) + "' does not read parameters";
+    }
+    return parameterError(parameters, *fn, std::string(function).c_str(), name);
+}
+
+void
+geoKernelReadParameter(const KernelCall& call,
+                       const GeoKernelParameter& parameter)
+{
+    const std::optional<Fn> fn = parameterReaderFn(call.function.signature.name);
+    if (!fn) {
+        throw KernelRunError("'" + call.function.signature.name + "' does not read parameters");
+    }
+    readParameterAs(*fn, call, parameter);
+}
 
 GeoKernelBinding::GeoKernelBinding(GeoAttribClassEnum runOver,
                                    const GeoKernelParameters* parameters)

@@ -291,6 +291,8 @@ kindName(GeoPrimitiveTypeEnum type)
         return "packedUSD";
     case eGeoPrimitiveBezierCurve:
         return "bezierCurve";
+    case eGeoPrimitiveVDB:
+        return "vdb";
     }
 
     return "";

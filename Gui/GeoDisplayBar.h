@@ -72,6 +72,7 @@ private:
     QCheckBox* _normals;
     QDoubleSpinBox* _normalScale;
     QLineEdit* _highlightGroup;
+    QDoubleSpinBox* _sdfAdaptivity;
     QButtonGroup* _pickModes;
     std::function<void(int)> _pickModeCallback;
     std::function<void(const GeoDisplayOptions&)> _callback;

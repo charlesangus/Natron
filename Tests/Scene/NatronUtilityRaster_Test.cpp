@@ -377,16 +377,16 @@ public:
                 const bool hit = tile.hitGeometry[index] != Tracer::kNoHit;
                 const float w = tile.weight ? tile.weight[index] : 1.f;
 
-                if (hit && tile.color) {
-                    color[pixel] += w * GfVec4f(tile.color[4 * index], tile.color[4 * index + 1], tile.color[4 * index + 2], tile.color[4 * index + 3]);
+                if (hit && tile.color()) {
+                    color[pixel] += w * GfVec4f(tile.color()[4 * index], tile.color()[4 * index + 1], tile.color()[4 * index + 2], tile.color()[4 * index + 3]);
                 }
                 weight[pixel] += w;
                 if (w > heaviest[pixel]) {
                     heaviest[pixel] = w;
                     geometry[pixel] = tile.hitGeometry[index];
-                    depth[pixel] = hit && tile.depth ? tile.depth[index] : 0.f;
-                    primId[pixel] = hit && tile.primId ? tile.primId[index] : -1;
-                    instanceId[pixel] = hit && tile.instanceId ? tile.instanceId[index] : -1;
+                    depth[pixel] = hit && tile.depth() ? tile.depth()[index] : 0.f;
+                    primId[pixel] = hit && tile.primId() ? tile.primId()[index] : -1;
+                    instanceId[pixel] = hit && tile.instanceId() ? tile.instanceId()[index] : -1;
                 }
             }
         }
@@ -924,11 +924,19 @@ protected:
     std::unique_ptr<gpu::GpuBufferPool> _pool;
     std::shared_ptr<GpuTracer> _tracer;
 };
+
+// One ctest entry runs a whole suite, and each case here compiles llvmpipe pipelines for tens of
+// seconds, so the cases are spread over these suites to keep every entry well inside its timeout.
+// They are grouped to balance run time, not by topic.
+class NatronUtilityRasterPart1 : public NatronUtilityRaster { };
+class NatronUtilityRasterPart2 : public NatronUtilityRaster { };
+class NatronUtilityRasterPart3 : public NatronUtilityRaster { };
+class NatronUtilityRasterPart4 : public NatronUtilityRaster { };
 } // anon namespace
 
 // Three turned cubes that hide parts of one another: the nearest surface wins whatever the draw order, and
 // the ids are those a ray through each texel centre reports.
-GPU_TEST_F(NatronUtilityRaster, StaticCubesMatchTheRaysIds)
+GPU_TEST_F(NatronUtilityRasterPart1, StaticCubesMatchTheRaysIds)
 {
     UtilityScene scene;
     const UtilityScene::GeometryId cube = scene.addGeometry(SdfPath("/cube"), 1);
@@ -956,7 +964,7 @@ GPU_TEST_F(NatronUtilityRaster, StaticCubesMatchTheRaysIds)
 }
 
 // At mid-shutter a quad that moves 4 to the right over it sits 2 along, which a ray at that time also sees.
-GPU_TEST_F(NatronUtilityRaster, ATranslatingQuadSitsAtItsInterpolatedPosition)
+GPU_TEST_F(NatronUtilityRasterPart1, ATranslatingQuadSitsAtItsInterpolatedPosition)
 {
     UtilityScene scene;
     const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/quad"), 1);
@@ -997,7 +1005,7 @@ GPU_TEST_F(NatronUtilityRaster, ATranslatingQuadSitsAtItsInterpolatedPosition)
 
 // Rotation is slerped: half-way through a quarter turn the quad has turned 45 degrees and kept its size,
 // where blending the matrices would have shrunk it.
-GPU_TEST_F(NatronUtilityRaster, ASpinningQuadMatchesTheRaysAtItsTime)
+GPU_TEST_F(NatronUtilityRasterPart1, ASpinningQuadMatchesTheRaysAtItsTime)
 {
     UtilityScene scene;
     const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/quad"), 1);
@@ -1017,7 +1025,7 @@ GPU_TEST_F(NatronUtilityRaster, ASpinningQuadMatchesTheRaysAtItsTime)
 
 // One pass at the pixel centres and mid-shutter rebuilds the hits a ray query finds: away from the edges the
 // colour, through the barycentrics, and the depth agree, and every id is the same.
-GPU_TEST_F(NatronUtilityRaster, OnePassMatchesRayModeOnACardAndACube)
+GPU_TEST_F(NatronUtilityRasterPart1, OnePassMatchesRayModeOnACardAndACube)
 {
     UtilityScene scene;
 
@@ -1076,7 +1084,7 @@ GPU_TEST_F(NatronUtilityRaster, OnePassMatchesRayModeOnACardAndACube)
 // A stripe that moves one pixel over the shutter smears into a box: with the pixel filter narrowed to its
 // centre, each pixel is white for the part of the shutter the stripe covers its centre, which N passes at
 // the centres of N equal spans of the shutter find to within one span.
-GPU_TEST_F(NatronUtilityRaster, AStripeMovingOnePixelSmearsIntoABox)
+GPU_TEST_F(NatronUtilityRasterPart1, AStripeMovingOnePixelSmearsIntoABox)
 {
     const int passes = 16;
     const double from = -0.25;
@@ -1111,7 +1119,7 @@ GPU_TEST_F(NatronUtilityRaster, AStripeMovingOnePixelSmearsIntoABox)
 // adds a ninth of the edge's brightness, which the pixel filter's 1.5 pixels of jitter can move by a pixel but
 // never weigh up or down, so no pixel steps by more than about a pass's share and the ramp's mean sits where
 // the edge is at mid-shutter.
-GPU_TEST_F(NatronUtilityRaster, AnEdgeMovingUnderTheDefaultFilterSmearsEvenlyOverThePasses)
+GPU_TEST_F(NatronUtilityRasterPart1, AnEdgeMovingUnderTheDefaultFilterSmearsEvenlyOverThePasses)
 {
     const int passes = 9;
     const double distance = 2. * passes;
@@ -1148,7 +1156,7 @@ GPU_TEST_F(NatronUtilityRaster, AnEdgeMovingUnderTheDefaultFilterSmearsEvenlyOve
 }
 
 // A closed shutter draws every pass at the frame's own time, which is the scene without its motion.
-GPU_TEST_F(NatronUtilityRaster, AClosedShutterEqualsTheStaticRender)
+GPU_TEST_F(NatronUtilityRasterPart2, AClosedShutterEqualsTheStaticRender)
 {
     UtilityScene moving;
     UtilityScene still;
@@ -1173,7 +1181,7 @@ GPU_TEST_F(NatronUtilityRaster, AClosedShutterEqualsTheStaticRender)
 }
 
 // Tiles of a few pixels draw the same frame as one tile does.
-GPU_TEST_F(NatronUtilityRaster, SmallTilesEqualOneTile)
+GPU_TEST_F(NatronUtilityRasterPart2, SmallTilesEqualOneTile)
 {
     UtilityScene scene;
 
@@ -1210,11 +1218,7 @@ public:
 
     virtual WavefrontAovs aovs() const override
     {
-        WavefrontAovs wanted;
-
-        wanted.depth = false;
-        wanted.primId = false;
-        wanted.instanceId = false;
+        WavefrontAovs wanted(utilityAovBit(UtilityAov::Color));
 
         return wanted;
     }
@@ -1226,7 +1230,7 @@ public:
 
 // A frame of more rays than the smallest batch, on a device with the memory for all of them, draws each pass
 // in one batch: one compute submission in Ray mode, and one visibility submission before it in Raster mode.
-GPU_TEST_F(NatronUtilityRaster, APassThatFitsInMemoryIsOneSubmission)
+GPU_TEST_F(NatronUtilityRasterPart2, APassThatFitsInMemoryIsOneSubmission)
 {
     UtilityScene scene;
 
@@ -1255,7 +1259,7 @@ GPU_TEST_F(NatronUtilityRaster, APassThatFitsInMemoryIsOneSubmission)
 
 // The camera rays' hits come from the visibility buffer, and the shadow rays from them are traced: the panel
 // above the frame shades the floor as in Ray mode.
-GPU_TEST_F(NatronUtilityRaster, ShadowsShowAsInRayMode)
+GPU_TEST_F(NatronUtilityRasterPart3, ShadowsShowAsInRayMode)
 {
     UtilityScene scene;
     UtilityScene plain;
@@ -1265,7 +1269,7 @@ GPU_TEST_F(NatronUtilityRaster, ShadowsShowAsInRayMode)
     expectRasterShowsTheEffect(scene, pixelFrame(), plain, pixelFrame());
 }
 
-GPU_TEST_F(NatronUtilityRaster, AMirrorReflectionShowsAsInRayMode)
+GPU_TEST_F(NatronUtilityRasterPart3, AMirrorReflectionShowsAsInRayMode)
 {
     UtilityScene scene;
 
@@ -1281,7 +1285,7 @@ GPU_TEST_F(NatronUtilityRaster, AMirrorReflectionShowsAsInRayMode)
     expectRasterShowsTheEffect(scene, reflected, scene, unreflected);
 }
 
-GPU_TEST_F(NatronUtilityRaster, ARefractingBallShowsAsInRayMode)
+GPU_TEST_F(NatronUtilityRasterPart3, ARefractingBallShowsAsInRayMode)
 {
     UtilityScene scene;
 
@@ -1299,7 +1303,7 @@ GPU_TEST_F(NatronUtilityRaster, ARefractingBallShowsAsInRayMode)
 
 // With no cutouts, lights or bounces every hit comes from the visibility buffer, so the frame builds no
 // structure, and draws as it does with them built. A later frame that bounces builds them over the same scene.
-GPU_TEST_F(NatronUtilityRaster, ARasterFrameWithNothingToTraceBuildsNoStructures)
+GPU_TEST_F(NatronUtilityRasterPart3, ARasterFrameWithNothingToTraceBuildsNoStructures)
 {
     UtilityScene scene;
 
@@ -1346,7 +1350,7 @@ GPU_TEST_F(NatronUtilityRaster, ARasterFrameWithNothingToTraceBuildsNoStructures
 
 // A Raster frame that traces shadows or bounces builds the structures itself when it is the executor's first,
 // and matches Ray mode as it does after a Ray frame built them.
-GPU_TEST_F(NatronUtilityRaster, AFirstRasterFrameWithShadowsOrBouncesTracesAsRayMode)
+GPU_TEST_F(NatronUtilityRasterPart3, AFirstRasterFrameWithShadowsOrBouncesTracesAsRayMode)
 {
     const int side = 4;
 
@@ -1381,7 +1385,7 @@ GPU_TEST_F(NatronUtilityRaster, AFirstRasterFrameWithShadowsOrBouncesTracesAsRay
 
 // Over a moving panel, a frame that changes only its seed takes no new shutter snapshot and builds, refits and
 // rebuilds nothing; an edit of the panel's points takes the snapshot again and refits its structure.
-GPU_TEST_F(NatronUtilityRaster, OnlyAGeometryEditRedoesTheFramesSetup)
+GPU_TEST_F(NatronUtilityRasterPart2, OnlyAGeometryEditRedoesTheFramesSetup)
 {
     for (const bool raster : { false, true }) {
         SCOPED_TRACE(raster ? "Raster" : "Ray");
@@ -1446,7 +1450,7 @@ GPU_TEST_F(NatronUtilityRaster, OnlyAGeometryEditRedoesTheFramesSetup)
     }
 }
 
-GPU_TEST_F(NatronUtilityRaster, AnEditThatLeavesTheShadingTablesAsTheyWereUploadsNone)
+GPU_TEST_F(NatronUtilityRasterPart2, AnEditThatLeavesTheShadingTablesAsTheyWereUploadsNone)
 {
     UtilityScene scene;
     const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/panel"), 1);
@@ -1545,11 +1549,7 @@ public:
 
     virtual WavefrontAovs aovs() const override
     {
-        WavefrontAovs aovs;
-
-        aovs.depth = false;
-        aovs.primId = false;
-        aovs.instanceId = false;
+        WavefrontAovs aovs(utilityAovBit(UtilityAov::Color));
 
         return aovs;
     }
@@ -1560,7 +1560,7 @@ public:
 
 // Set NATRON_UTILITY_RASTER_BENCH to run: an HD frame of a card carrying a plate projected from a camera, sliding
 // and turning over an open shutter, drawn in Ray mode and in Raster mode at the same samples a pixel.
-GPU_TEST_F(NatronUtilityRaster, BenchAProjectedCardWithMotionBlurInRayAndRasterModes)
+GPU_TEST_F(NatronUtilityRasterPart2, BenchAProjectedCardWithMotionBlurInRayAndRasterModes)
 {
     if (!std::getenv("NATRON_UTILITY_RASTER_BENCH")) {
         std::printf("[  SKIPPED ] set NATRON_UTILITY_RASTER_BENCH to run the bench\n");
@@ -1718,7 +1718,7 @@ public:
 
     virtual WavefrontAovs aovs() const override
     {
-        return WavefrontAovs();
+        return wavefrontBaseAovs();
     }
 
     virtual void frameDrawn() override
@@ -1753,7 +1753,7 @@ public:
 
 // Every pass's depth and ids kept on the device and read back at the end are those a film taking each pass's
 // tiles keeps: each pixel's heaviest sample, the first of equal ones, and the clear values where it missed.
-GPU_TEST_F(NatronUtilityRaster, DepthAndIdsKeptOnTheDeviceMatchThoseTakenInTiles)
+GPU_TEST_F(NatronUtilityRasterPart4, DepthAndIdsKeptOnTheDeviceMatchThoseTakenInTiles)
 {
     UtilityScene scene;
 
@@ -1811,7 +1811,7 @@ GPU_TEST_F(NatronUtilityRaster, DepthAndIdsKeptOnTheDeviceMatchThoseTakenInTiles
 }
 
 // Frames whose depth and ids nobody maps read none of them back, and a later frame's mapped after them are its own.
-GPU_TEST_F(NatronUtilityRaster, DepthAndIdsReadBackOnlyWhenMapped)
+GPU_TEST_F(NatronUtilityRasterPart4, DepthAndIdsReadBackOnlyWhenMapped)
 {
     UtilityScene scene;
 
@@ -1910,7 +1910,7 @@ public:
 // Picks published after every pass are handed over without a copy, and the passes after merge into a copy of
 // their own: a reader of earlier picks still sees them as they were, and the frame's last ones are those a film
 // taking tiles keeps.
-GPU_TEST_F(NatronUtilityRaster, PicksPublishedEveryPassStayAsTheyWere)
+GPU_TEST_F(NatronUtilityRasterPart4, PicksPublishedEveryPassStayAsTheyWere)
 {
     UtilityScene scene;
 
@@ -1969,7 +1969,7 @@ public:
 
 // Passes left running on the device, several ahead of the host, accumulate the colour that passes waited for one by one
 // do, in Ray and Raster mode and with the short submissions of an interactive frame.
-GPU_TEST_F(NatronUtilityRaster, PassesLeftRunningDrawWhatPassesWaitedForDraw)
+GPU_TEST_F(NatronUtilityRasterPart4, PassesLeftRunningDrawWhatPassesWaitedForDraw)
 {
     UtilityScene scene;
 
@@ -2058,7 +2058,7 @@ const double kFastPassNsPerWork = 1e-3;
 
 // On a device fast enough, the passes the film does not show go several to a submission, and draw what passes
 // submitted and waited for one by one draw.
-GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWaitedForDraw)
+GPU_TEST_F(NatronUtilityRasterPart4, PassesBatchedIntoOneSubmissionDrawWhatPassesWaitedForDraw)
 {
     UtilityScene scene;
 
@@ -2106,7 +2106,7 @@ GPU_TEST_F(NatronUtilityRaster, PassesBatchedIntoOneSubmissionDrawWhatPassesWait
 
 // A stop between submissions ends the frame at once, dropping the passes recorded and not yet submitted, and the
 // next frame draws all its passes as though none had been.
-GPU_TEST_F(NatronUtilityRaster, AStopBetweenBatchedSubmissionsEndsTheFrameAndTheNextDrawsWhole)
+GPU_TEST_F(NatronUtilityRasterPart4, AStopBetweenBatchedSubmissionsEndsTheFrameAndTheNextDrawsWhole)
 {
     UtilityScene scene;
 
@@ -2215,7 +2215,7 @@ projectedCardOverBackdrop(UtilityScene& scene,
 
 // Unlit surfaces under a sun, at the default ray depth: neither the light nor the bounces change a pixel, so the
 // frame is drawn from its camera hits alone and matches the frame that traces them.
-GPU_TEST_F(NatronUtilityRaster, AnUnlitCardAndCubeDrawUntracedAsTraced)
+GPU_TEST_F(NatronUtilityRasterPart1, AnUnlitCardAndCubeDrawUntracedAsTraced)
 {
     UtilityScene scene;
 
@@ -2230,7 +2230,7 @@ GPU_TEST_F(NatronUtilityRaster, AnUnlitCardAndCubeDrawUntracedAsTraced)
 
 // A projection's holes are left undrawn by the visibility pass, which shows the backdrop behind them as tracing
 // past them does, over a shutter that moves the card between the passes.
-GPU_TEST_F(NatronUtilityRaster, AProjectedCardWithHolesAndMotionBlurDrawsUntracedAsTraced)
+GPU_TEST_F(NatronUtilityRasterPart2, AProjectedCardWithHolesAndMotionBlurDrawsUntracedAsTraced)
 {
     QTemporaryDir dir;
 
@@ -2275,7 +2275,7 @@ GPU_TEST_F(NatronUtilityRaster, AProjectedCardWithHolesAndMotionBlurDrawsUntrace
 
 // What lights or bounces change keeps tracing: a lit floor under a sun with a shadow on it, a mirror at the
 // default ray depth, and a black PreviewSurface that emits but whose default specular lobe still reflects.
-GPU_TEST_F(NatronUtilityRaster, AFrameThatShadowsOrReflectsIsTraced)
+GPU_TEST_F(NatronUtilityRasterPart3, AFrameThatShadowsOrReflectsIsTraced)
 {
     for (int which = 0; which < 3; ++which) {
         SCOPED_TRACE(which == 0 ? "shadows" : which == 1 ? "mirror"

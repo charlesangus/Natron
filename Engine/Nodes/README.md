@@ -660,7 +660,9 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   node can declare an input or output as `eDataKindGeometry` and have that
   participate in connection typing, but there is no detail type, no geometry
   cache and no `renderGeometry()` path yet. Geometry pipes take the Native 3D node
-  colour preference (`native3DNodesColor`).
+  colour preference (`native3DNodesColor`), except pipes leaving a node in the
+  VDB grouping, which take their own preference (`edgeVDBColor`) whatever kind
+  they carry.
 
 A node declares kinds via `NodeSpec::inputs[i].kind` and
 `NodeSpec::outputKind` (or, off `NativeEffectBase`, by

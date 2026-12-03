@@ -47,8 +47,9 @@ NATRON_NAMESPACE_ENTER
  * number of detail records) and then one record per distinct detail, embedded packed details
  * first and the root last. A record stores P's precision, the element counts, the indices of
  * the records its sharedDetails() entries refer to, the topology (primitive types, vertex
- * counts, vertex points), every attribute of every class in creation order, the point, vertex
- * and primitive groups and the edge groups.
+ * counts, vertex points), every attribute of every class in creation order, the shared VDB
+ * grids (each its save-float-as-half flag and an OpenVDB stream blob always written at full
+ * precision), the point, vertex and primitive groups and the edge groups.
  *
  * Every column is stored per page of kGeoPageSize elements, each page on its own: a constant
  * or uniform page as one element, any other page zstd-compressed (or raw when that is not

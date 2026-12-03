@@ -1276,7 +1276,7 @@ public:
     NodeCategoryEnum getNodeCategory() const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The domain half of getNodeCategory(): Deep, Native 3D or USD 3D, from the
+     * @brief The domain half of getNodeCategory(): Deep, Native 3D, USD 3D or VDB, from the
      * plugin grouping already split into its components. Returns false for any other grouping.
      **/
     static bool domainCategoryFromGrouping(const std::list<std::string>& grouping,

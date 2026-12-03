@@ -12,7 +12,7 @@ A typed Parameter node (float, int, bool, vector, colour, string) for shader net
 
 ## Phase 716.1: Spike
 
-- [ ] M716.P1.T1 — Spike: confirm Storm, hdCycles and hdMoonRay resolve interface-input connections
+- [x] M716.P1.T1 — Spike: confirm Storm, hdCycles and hdMoonRay resolve interface-input connections
   - files: a throwaway USD stage under build/ and the existing delegate render tests (Tests/Scene/USDRender*_Test.cpp)
   - approach: Author a material whose shader inputs connect to a `UsdShadeMaterial` `inputs:` interface input with a time-sampled value; render with each delegate and record whether the connection resolves. Write the result into this milestone under `## Decisions`.
   - verify: A recorded result per delegate; any delegate that fails names the workaround before P2 starts.
@@ -33,3 +33,7 @@ A typed Parameter node (float, int, bool, vector, colour, string) for shader net
   - size: M
 
 **Verification gate:** the new gtests pass, the spike result is recorded, and the Parameter renders in each delegate that the spike confirmed; PR CI green.
+
+## Decisions
+
+- 2026-12-02 — **Spike result (M716.P1.T1):** Storm, hdCycles and hdMoonRay all resolve a shader input connected to a time-sampled `UsdShadeMaterial` `inputs:<name>`. `AnInterfaceInputDrivesAShaderInputOverTime` in USDRenderStorm_Test, USDRenderCyclesShaders_Test and USDRenderMoonRayShaders_Test render red at frame 1 and green at frame 2 (gate run 47017932609, e189b949da). UsdImaging's `dataSourceMaterial.cpp` resolves the connection with `GetValueProducingAttributes()` and hands each delegate a plain time-varying parameter, so no workaround is needed.
